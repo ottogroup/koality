@@ -67,6 +67,25 @@ The name/alias of the attached database. This is used to:
 - Prefix table references in queries
 - Route queries through the appropriate execution method
 
+For attached databases other than BigQuery, a check's `table` is read from the `database_accessor` catalog,
+so no `USE` statement is needed in `database_setup` to read source tables. With `database_accessor: warehouse`:
+
+| `table`                  | Reads from                        |
+|--------------------------|-----------------------------------|
+| `orders`                 | `warehouse`, its default schema   |
+| `sales.orders`           | `warehouse.sales.orders`          |
+| `warehouse.orders`       | `warehouse`, its default schema   |
+| `other.sales.orders`     | `other.sales.orders` (as given)   |
+
+A three-part name is always unambiguous: write `warehouse.<schema>.<table>` if a schema has the same name as the
+catalog. Dots separate name parts, as in SQL; double-quote a part that contains a dot, e.g. `table: '"my.orders"'`.
+
+If a table without a schema (e.g. `orders`) does not exist in the `database_accessor` catalog and that catalog is
+the session's current database (e.g. `database_accessor: memory`, or after `USE warehouse`), Koality logs a warning
+and reads a `TEMP` table of that name instead. It never reads a table from any other catalog.
+
+For BigQuery, `table` is passed to BigQuery as written, e.g. `dataset.table` or `project.dataset.table`.
+
 ### Examples
 
 **DuckDB (in-memory with local file):**

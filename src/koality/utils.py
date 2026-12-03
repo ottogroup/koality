@@ -45,6 +45,86 @@ def identify_database_provider(
     return DatabaseProvider(**dict(zip(column_names, rows[0], strict=False)))
 
 
+_FULLY_QUALIFIED_PARTS = 3
+# One part of a dotted name: a double-quoted identifier ("" escapes a quote) or non-empty plain text up to the
+# next dot that doesn't start with a quote, even after whitespace (so an unbalanced quote is rejected)
+_NAME_PART = re.compile(r'"((?:[^"]|"")*)"|([^".][^.]*)')
+
+
+def quote_identifier(name: str) -> str:
+    """Quote `name` as a SQL identifier, escaping embedded double quotes."""
+    return '"' + name.replace('"', '""') + '"'
+
+
+def split_table_name(table: str) -> list[str]:
+    """Split a dotted table name into its parts; double-quoted parts may contain dots.
+
+    Example:
+        >>> split_table_name('sales."my.orders"')
+        ['sales', 'my.orders']
+
+    """
+    parts: list[str] = []
+    pos = 0
+    while True:
+        match = _NAME_PART.match(table, pos)
+        if (
+            match is None
+            or (match.end() < len(table) and table[match.end()] != ".")
+            or match.group(1) == ""
+            or (match.group(1) is None and (not match.group(2).strip() or match.group(2).lstrip().startswith('"')))
+        ):
+            msg = f"Invalid table name: {table!r}"
+            raise ValueError(msg)
+        quoted, plain = match.group(1), match.group(2)
+        parts.append(quoted.replace('""', '"') if quoted is not None else plain.strip())
+        pos = match.end()
+        if pos >= len(table):
+            return parts
+        pos += 1
+
+
+def qualify_table_name(database_accessor: str, table: str) -> str:
+    """Return a quoted reference to `table` inside the attached `database_accessor` catalog.
+
+    Each dot-separated part is quoted separately; quote a part that contains a dot, e.g. '"my.orders"'.
+    Accepted forms:
+        - "orders" -> "accessor"."orders" (catalog's default schema)
+        - "sales.orders" -> "accessor"."sales"."orders"
+        - "accessor.orders" -> "accessor"."orders"
+        - "catalog.schema.orders" -> used as given
+    Without an accessor, the parts are only quoted.
+
+    Example:
+        >>> qualify_table_name("warehouse", "sales.orders")
+        '"warehouse"."sales"."orders"'
+
+    """
+    catalog, rest = split_catalog(database_accessor, table)
+    catalog = catalog or database_accessor
+    return ".".join(quote_identifier(part) for part in ([catalog] if catalog else []) + rest)
+
+
+def split_catalog(database_accessor: str, table: str) -> tuple[str | None, list[str]]:
+    """Split `table` into its catalog (None if it names none) and the remaining name parts.
+
+    A two-part name counts as `catalog.table` only if its first part is the accessor; otherwise it is
+    `schema.table`. Three or more parts always start with the catalog.
+
+    Example:
+        >>> split_catalog("warehouse", "warehouse.orders")
+        ('warehouse', ['orders'])
+        >>> split_catalog("warehouse", "sales.orders")
+        (None, ['sales', 'orders'])
+
+    """
+    parts = split_table_name(table)
+    names_accessor = bool(database_accessor) and parts[0].lower() == database_accessor.lower()
+    if len(parts) >= _FULLY_QUALIFIED_PARTS or (len(parts) == _FULLY_QUALIFIED_PARTS - 1 and names_accessor):
+        return parts[0], parts[1:]
+    return None, parts
+
+
 def execute_query(
     query: str,
     duckdb_client: duckdb.DuckDBPyConnection,

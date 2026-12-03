@@ -5,7 +5,17 @@ import datetime as dt
 
 import pytest
 
-from koality.utils import format_filter_value, format_threshold, parse_date, substitute_variables, to_set
+from koality.utils import (
+    format_filter_value,
+    format_threshold,
+    parse_date,
+    qualify_table_name,
+    quote_identifier,
+    split_catalog,
+    split_table_name,
+    substitute_variables,
+    to_set,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -181,3 +191,71 @@ def test_format_threshold(value: float | None, expected: str) -> None:
 def test_format_filter_value(value: str | float | None, operator: str, expected: str) -> None:
     """Test format_filter_value with various inputs."""
     assert format_filter_value(value, operator) == expected
+
+
+@pytest.mark.parametrize(
+    ("accessor", "table", "expected"),
+    [
+        ("warehouse", "orders", '"warehouse"."orders"'),
+        ("warehouse", "sales.orders", '"warehouse"."sales"."orders"'),
+        ("warehouse", "warehouse.orders", '"warehouse"."orders"'),
+        ("Warehouse", "warehouse.orders", '"warehouse"."orders"'),
+        ("warehouse", "warehouse.sales.orders", '"warehouse"."sales"."orders"'),
+        ("warehouse", "other.sales.orders", '"other"."sales"."orders"'),
+        ("warehouse", 'weird"name', '"warehouse"."weird""name"'),
+        ("warehouse", '"my.orders"', '"warehouse"."my.orders"'),
+        ("warehouse", 'sales."my.orders"', '"warehouse"."sales"."my.orders"'),
+        ("", "orders", '"orders"'),
+        ("", "sales.orders", '"sales"."orders"'),
+        ("", '"my.orders"', '"my.orders"'),
+    ],
+)
+def test_qualify_table_name(accessor: str, table: str, expected: str) -> None:
+    """Test that tables are qualified with the accessor catalog and each part is quoted."""
+    assert qualify_table_name(accessor, table) == expected
+
+
+@pytest.mark.parametrize(
+    ("table", "expected"),
+    [
+        ("orders", ["orders"]),
+        ("sales.orders", ["sales", "orders"]),
+        ('"my.orders"', ["my.orders"]),
+        ('sales."my.orders"', ["sales", "my.orders"]),
+        ('"a""b".c', ['a"b', "c"]),
+    ],
+)
+def test_split_table_name(table: str, expected: list[str]) -> None:
+    """Test that dotted names are split, except inside double-quoted parts."""
+    assert split_table_name(table) == expected
+
+
+@pytest.mark.parametrize(
+    "table",
+    ['"orders"x', '"orders', "", "sales.", ".orders", "sales..orders", '""', 'sales. "my.orders"'],
+)
+def test_split_table_name_rejects_malformed_names(table: str) -> None:
+    """Test that unbalanced quotes, text after a quoted part and empty parts are rejected."""
+    with pytest.raises(ValueError, match="Invalid table name"):
+        split_table_name(table)
+
+
+def test_quote_identifier_escapes_quotes() -> None:
+    """Test that embedded double quotes are doubled."""
+    assert quote_identifier('a"b') == '"a""b"'
+
+
+@pytest.mark.parametrize(
+    ("table", "expected"),
+    [
+        ("orders", (None, ["orders"])),
+        ("sales.orders", (None, ["sales", "orders"])),
+        ("warehouse.orders", ("warehouse", ["orders"])),
+        ("WAREHOUSE.orders", ("WAREHOUSE", ["orders"])),
+        ("warehouse.sales.orders", ("warehouse", ["sales", "orders"])),
+        ("other.sales.orders", ("other", ["sales", "orders"])),
+    ],
+)
+def test_split_catalog(table: str, expected: tuple[str | None, list[str]]) -> None:
+    """Test that a catalog is recognized for three-part names and for two-part names starting with the accessor."""
+    assert split_catalog("warehouse", table) == expected
