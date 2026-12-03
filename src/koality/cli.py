@@ -40,6 +40,10 @@ EXIT_CHECKS_FAILED = 1
 EXIT_ERROR = 2
 EXIT_INTERRUPTED = 130
 
+# Shorter database_setup variable values are not masked: they rarely are secrets, and masking them would garble
+# messages
+_MIN_MASKED_LENGTH = 4
+
 
 class RunError(click.ClickException):
     """A configuration, connection or execution error of `koality run`."""
@@ -136,6 +140,8 @@ def run(
         130: The run was interrupted.
 
     """
+    # Error messages may repeat database_setup (e.g. a DuckDB syntax error), so variable values are masked
+    variables: dict[str, str] = {}
     try:
         variables = _get_variables_with_env(database_setup_variable)
         config = _load_config_with_overwrites(config_path, overwrites, variables)
@@ -144,17 +150,16 @@ def run(
     except click.UsageError:
         raise
     except click.ClickException as e:
-        raise RunError(e.format_message()) from e
+        raise RunError(_mask_variables(e.format_message(), variables)) from e
     except (ValidationError, yaml.YAMLError, KoalityError, duckdb.Error) as e:
         cause = f": {e.__cause__}" if isinstance(e, KoalityError) and e.__cause__ else ""
-        msg = f"{e}{cause}"
-        raise RunError(msg) from e
+        raise RunError(_mask_variables(f"{e}{cause}", variables)) from e
     except Exception as e:
         # DuckDB turns SIGINT during a query into RuntimeError("Query interrupted") instead of KeyboardInterrupt
         if isinstance(e, RuntimeError) and str(e) == "Query interrupted":
             _exit_interrupted()
         # Keep the traceback, but don't exit with 1, which means "checks failed"
-        click.echo(traceback.format_exc(), err=True)
+        click.echo(_mask_variables(traceback.format_exc(), variables), err=True)
         raise SystemExit(EXIT_ERROR) from e
     except KeyboardInterrupt:
         _exit_interrupted()
@@ -162,6 +167,22 @@ def run(
     exit_code = _exit_code(check_executor)
     if exit_code != EXIT_OK and not exit_zero:
         raise SystemExit(exit_code)
+
+
+def _mask_variables(text: str, variables: dict[str, str]) -> str:
+    """Replace database_setup variable values in `text` with ***.
+
+    Messages may truncate a value next to "..." (e.g. DuckDB's parser errors), so such fragments are masked too.
+    """
+    for value in sorted(variables.values(), key=len, reverse=True):
+        if len(value) < _MIN_MASKED_LENGTH:
+            continue
+        text = text.replace(value, "***")
+        if "..." not in text:
+            continue
+        for length in range(len(value) - 1, _MIN_MASKED_LENGTH - 1, -1):
+            text = text.replace(f"...{value[-length:]}", "...***").replace(f"{value[:length]}...", "***...")
+    return text
 
 
 def _exit_interrupted() -> NoReturn:
@@ -247,9 +268,10 @@ def _parse_env_variables(env_value: str) -> dict[str, str]:
         if not var_stripped:
             continue
         if "=" not in var_stripped:
+            # The entry isn't echoed: it may be part of a value that contains a comma, e.g. a token
             msg = (
-                f"Invalid variable format in {DATABASE_SETUP_VARIABLES_ENV}: '{var_stripped}'. "
-                f"Expected format: VAR1=value1,VAR2=value2"
+                f"Invalid variable format in {DATABASE_SETUP_VARIABLES_ENV}: an entry has no '='. "
+                f"Expected format: VAR1=value1,VAR2=value2 (values can't contain commas)"
             )
             raise click.ClickException(msg)
         name, value = var_stripped.split("=", 1)
@@ -526,14 +548,18 @@ def _load_config_with_overwrites(
     config_path: Path,
     overwrites: tuple[str, ...],
     variables: dict[str, str] | None = None,
+    *,
+    substitute: bool = True,
 ) -> Config:
-    """Load and parse config file, applying overwrites and variables before validation.
+    """Load and parse config file, applying overwrites before validation and variables after it.
 
     Args:
         config_path: Path to the YAML configuration file.
         overwrites: Tuple of "key=value" overwrite strings.
         variables: Dict of variable name -> value for ${VAR} substitution
             in database_setup.
+        substitute: Whether to return database_setup with variables substituted. If False, undefined
+            variables are still reported, but database_setup keeps its ${VAR} placeholders.
 
     Returns:
         Parsed and validated Config object with overwrites and variables applied.
@@ -548,17 +574,13 @@ def _load_config_with_overwrites(
         overwrite_dict = _parse_overwrites(overwrites)
         _apply_overwrites_to_dict(config_dict, overwrite_dict)
 
-    # Apply variable substitution to database_setup
-    if "database_setup" in config_dict:
-        try:
-            config_dict["database_setup"] = substitute_variables(
-                config_dict["database_setup"],
-                variables or {},
-            )
-        except ValueError as e:
-            raise click.ClickException(str(e)) from None
-
-    return Config.model_validate(config_dict)
+    # Substituted after validation, so validation errors (which echo input values) never contain variable values
+    config = Config.model_validate(config_dict)
+    try:
+        database_setup = substitute_variables(config.database_setup, variables or {})
+    except ValueError as e:
+        raise click.ClickException(str(e)) from None
+    return config.model_copy(update={"database_setup": database_setup}) if substitute else config
 
 
 @cli.command()
@@ -631,12 +653,20 @@ def validate(config_path: Path) -> None:
     "(format: VAR1=value1,VAR2=value2). CLI options override env vars. "
     "Example: -dsv PROJECT_ID=my-gcp-project",
 )
+@click.option(
+    "--show-secrets",
+    is_flag=True,
+    default=False,
+    help="Print database_setup with variables substituted. By default it is printed as written, "
+    "with ${VAR_NAME} placeholders, so values passed as variables (e.g. tokens) don't end up in logs.",
+)
 def print_config(
     config_path: Path,
     output_format: str,
     indent: int,
     overwrites: tuple[str, ...],
     database_setup_variable: tuple[str, ...],
+    show_secrets: bool,  # noqa: FBT001
 ) -> None:
     """Print the resolved koality configuration.
 
@@ -647,9 +677,9 @@ def print_config(
     propagate to all checks automatically.
 
     Database setup variables can be provided using --database_setup_variable (-dsv)
-    to substitute ${VAR_NAME} placeholders in the database_setup SQL. Variables
-    can also be set via the DATABASE_SETUP_VARIABLES environment variable using
-    comma-separated VAR=value pairs.
+    or the DATABASE_SETUP_VARIABLES environment variable (comma-separated VAR=value
+    pairs). They must all be defined, but database_setup is printed as written, with
+    its ${VAR_NAME} placeholders, unless --show-secrets is given.
 
     Output formats:
 
@@ -668,14 +698,14 @@ def print_config(
 
         koality print --config_path checks.yaml -o partition_date=2023-01-01
 
-        koality print --config_path checks.yaml -dsv PROJECT_ID=my-gcp-project
+        koality print --config_path checks.yaml -dsv PROJECT_ID=my-gcp-project --show-secrets
 
         DATABASE_SETUP_VARIABLES="PROJECT_ID=my-project" koality print --config_path checks.yaml
 
     """
     variables = _get_variables_with_env(database_setup_variable)
     try:
-        config = _load_config_with_overwrites(config_path, overwrites, variables)
+        config = _load_config_with_overwrites(config_path, overwrites, variables, substitute=show_secrets)
     except ValidationError as e:
         click.echo(f"Configuration '{config_path}' is invalid:\n{e}", err=True)
         raise SystemExit(1) from None

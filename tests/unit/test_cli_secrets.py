@@ -1,0 +1,136 @@
+# Copyright (c) 2026 koality maintainers
+"""Unit tests: values passed as database_setup variables must not leak into CLI output."""
+
+from pathlib import Path
+from textwrap import dedent
+
+import pytest
+from click.testing import CliRunner
+
+from koality.cli import _mask_variables, cli
+
+pytestmark = pytest.mark.unit
+
+SECRET = "ya29.super-secret-token"  # noqa: S105 -- fake token for the tests
+
+
+def _config(tmp_path: Path, database_setup: str) -> Path:
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        dedent(f"""\
+        name: secrets
+        database_setup: "{database_setup}"
+        database_accessor: ""
+        defaults: {{}}
+        check_bundles: []
+        """),
+    )
+    return config_path
+
+
+@pytest.fixture
+def config_path(tmp_path: Path) -> Path:
+    """Create a config whose database_setup uses a TOKEN variable."""
+    return _config(tmp_path, "CREATE SECRET s (TYPE bigquery, ACCESS_TOKEN '${TOKEN}');")
+
+
+@pytest.mark.parametrize("output_format", ["yaml", "json", "model"])
+def test_print_does_not_show_variable_values(config_path: Path, output_format: str) -> None:
+    """Test that print shows database_setup as written, with the placeholder instead of the value."""
+    result = CliRunner().invoke(
+        cli,
+        ["print", "--config_path", str(config_path), "--format", output_format, "-dsv", f"TOKEN={SECRET}"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert SECRET not in result.output
+    assert "${TOKEN}" in result.output
+
+
+def test_print_does_not_show_values_from_environment(config_path: Path) -> None:
+    """Test that values from DATABASE_SETUP_VARIABLES are not shown either."""
+    result = CliRunner().invoke(
+        cli,
+        ["print", "--config_path", str(config_path)],
+        env={"DATABASE_SETUP_VARIABLES": f"TOKEN={SECRET}"},
+    )
+
+    assert result.exit_code == 0, result.output
+    assert SECRET not in result.output
+
+
+def test_print_show_secrets(config_path: Path) -> None:
+    """Test that --show-secrets prints database_setup with the variables substituted."""
+    result = CliRunner().invoke(
+        cli,
+        ["print", "--config_path", str(config_path), "--show-secrets", "-dsv", f"TOKEN={SECRET}"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert SECRET in result.output
+
+
+def test_print_still_requires_variables(config_path: Path) -> None:
+    """Test that undefined variables are still reported, although their values are not printed."""
+    result = CliRunner().invoke(cli, ["print", "--config_path", str(config_path)], env={"DATABASE_SETUP_VARIABLES": ""})
+
+    assert result.exit_code != 0
+    assert "TOKEN" in result.output
+
+
+def test_run_masks_variable_values_in_errors(tmp_path: Path) -> None:
+    """Test that a failing database_setup, which DuckDB echoes in its error, does not leak the value."""
+    config_path = _config(tmp_path, "SELEC '${TOKEN}';")
+
+    result = CliRunner().invoke(cli, ["run", "--config_path", str(config_path), "-dsv", f"TOKEN={SECRET}"])
+
+    assert result.exit_code == 2
+    assert SECRET not in result.output
+    assert "***" in result.output
+
+
+def test_mask_variables_skips_short_values() -> None:
+    """Test that values are masked longest first and very short values are kept, so messages stay readable."""
+    text = "project dev-project-1 in dev with token abcd1234"
+    variables = {"ENV": "dev", "PROJECT": "dev-project-1", "TOKEN": "abcd1234"}
+
+    assert _mask_variables(text, variables) == "project *** in dev with token ***"
+
+
+@pytest.mark.parametrize("command", ["print", "run"])
+def test_validation_errors_do_not_show_variable_values(tmp_path: Path, command: str) -> None:
+    """Test that a validation error, which echoes the (truncated) input, doesn't contain the value."""
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        "database_accessor: ''\ndefaults: {}\ncheck_bundles: []\ndatabase_setup: \"SET x='${TOKEN}'\"\n",
+    )
+
+    result = CliRunner().invoke(cli, [command, "--config_path", str(config_path), "-dsv", f"TOKEN={SECRET}"])
+
+    assert result.exit_code != 0
+    assert "name" in result.output
+    assert SECRET[-8:] not in result.output
+
+
+def test_run_masks_truncated_variable_values_in_errors(tmp_path: Path) -> None:
+    """Test that a value DuckDB truncates in a parser error is masked too."""
+    secret = SECRET + "x" * 200
+    config_path = _config(tmp_path, "SET x = '${TOKEN}' SELEC;")
+
+    result = CliRunner().invoke(cli, ["run", "--config_path", str(config_path), "-dsv", f"TOKEN={secret}"])
+
+    assert result.exit_code == 2
+    assert "xxxx" not in result.output
+
+
+def test_invalid_environment_variables_are_not_shown(config_path: Path) -> None:
+    """Test that a malformed DATABASE_SETUP_VARIABLES entry, e.g. part of a value with a comma, is not echoed."""
+    result = CliRunner().invoke(
+        cli,
+        ["run", "--config_path", str(config_path)],
+        env={"DATABASE_SETUP_VARIABLES": "TOKEN=abc,secret-part"},
+    )
+
+    assert result.exit_code == 2
+    assert "Invalid variable format" in result.output
+    assert "secret-part" not in result.output

@@ -1053,6 +1053,7 @@ class TestDatabaseSetupVariables:
             cli,
             [
                 "print",
+                "--show-secrets",
                 "--config_path",
                 str(config_path),
                 "--format",
@@ -1096,6 +1097,7 @@ class TestDatabaseSetupVariables:
             cli,
             [
                 "print",
+                "--show-secrets",
                 "--config_path",
                 str(config_path),
                 "--format",
@@ -1301,6 +1303,7 @@ class TestDatabaseSetupVariables:
             cli,
             [
                 "print",
+                "--show-secrets",
                 "--config_path",
                 str(config_path),
                 "--format",
@@ -1344,6 +1347,7 @@ class TestDatabaseSetupVariables:
             cli,
             [
                 "print",
+                "--show-secrets",
                 "--config_path",
                 str(config_path),
                 "--format",
