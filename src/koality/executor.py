@@ -1,6 +1,7 @@
 # Copyright (c) 2026 koality maintainers
 """Module containing the actual check execution logic."""
 
+import copy
 import datetime as dt
 import logging
 import uuid
@@ -12,6 +13,7 @@ import duckdb
 from tqdm import tqdm
 
 from koality import checks
+from koality.backends import Backend, backend_for
 from koality.checks import (
     DataQualityCheck,
     IqrOutlierCheck,
@@ -22,20 +24,13 @@ from koality.checks import (
     validate_table_name,
 )
 from koality.exceptions import DatabaseError
-from koality.models import _CHECK_FIELDS_BY_TYPE, Config, DatabaseProvider
+from koality.models import _CHECK_FIELDS_BY_TYPE, Config
 from koality.utils import (
-    bigquery_literal,
-    execute_query,
     identify_database_provider,
-    is_bigquery,
-    qualify_table_name,
-    quote_identifier,
-    split_catalog,
 )
 
 # Internal constants
 _DATE_RANGE_TUPLE_SIZE = 2
-_CATALOG_TABLE_PARTS = 2
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger(__name__)
@@ -79,6 +74,9 @@ class CheckExecutor:
         self.database_provider = None
         if self.config.database_accessor:
             self.database_provider = identify_database_provider(self.duckdb_client, self.config.database_accessor)
+        self._backend: Backend | None = None
+        self._backend_key: tuple = ()
+        self._backend_assigned = False
 
         self.kwargs = kwargs
 
@@ -98,6 +96,36 @@ class CheckExecutor:
         self._data_existence_cache: dict[tuple, dict] = {}
         # Unique per executor, so it never collides with user catalogs or concurrent executors
         self.staging_catalog = f"koality_stage_{uuid.uuid4().hex}"
+
+    @property
+    def backend(self) -> Backend:
+        """The backend that reads source tables and writes results for the attached database.
+
+        It follows `duckdb_client`, `database_provider` and `config.database_accessor`, so it is rebuilt if any
+        of them changes, unless a backend was assigned explicitly.
+        """
+        backend = self._backend
+        if backend is not None and self._backend_assigned:
+            return backend
+        # Compared with what the backend was built from, not its attributes, which a backend may normalize;
+        # the provider is copied, so changing it in place (e.g. its type) also rebuilds the backend
+        provider = self.database_provider
+        key = (self.duckdb_client, self.config.database_accessor, copy.copy(provider))
+        if backend is None or self._backend_key != key:
+            backend = backend_for(
+                self.duckdb_client,
+                self.config.database_accessor,
+                provider,
+                owns_connection=self._owns_connection,
+            )
+            self._backend = backend
+            self._backend_key = key
+        return backend
+
+    @backend.setter
+    def backend(self, backend: Backend) -> None:
+        self._backend = backend
+        self._backend_assigned = True
 
     @staticmethod
     def aggregate_values(value_list: list[str]) -> str:
@@ -298,8 +326,7 @@ class CheckExecutor:
         except duckdb.Error as e:
             msg = f"Could not attach staging catalog {self.staging_catalog}"
             raise DatabaseError(msg) from e
-        # Filter values in the fetch query are sent to the source database, so they use its literal syntax
-        source_is_bigquery = is_bigquery(self.database_provider)
+        format_value = self.backend.format_filter_value
         for table, requirements in data_requirements.items():
             # Use configured column names when building the SELECT list. For columns that
             # reference nested fields (e.g., "value.shopId") keep the configured expression
@@ -382,7 +409,7 @@ class CheckExecutor:
                     where_clause = DataQualityCheck.assemble_where_statement(
                         date_filter_dict,
                         strip_dotted_columns=False,
-                        bigquery=source_is_bigquery,
+                        format_value=format_value,
                     )
                     if where_clause.strip().startswith("WHERE"):
                         conditions = where_clause.strip()[len("WHERE") :].strip()
@@ -398,7 +425,7 @@ class CheckExecutor:
                     where_clause = DataQualityCheck.assemble_where_statement(
                         filter_dict,
                         strip_dotted_columns=False,
-                        bigquery=source_is_bigquery,
+                        format_value=format_value,
                     )
                     if where_clause.strip().startswith("WHERE"):
                         conditions = where_clause.strip()[len("WHERE") :].strip()
@@ -435,48 +462,14 @@ class CheckExecutor:
 
     def _read_source_table(self, table: str, columns: str, where_clause: str) -> duckdb.DuckDBPyRelation:
         """Run the bulk SELECT for `table` against the source database and return the relation."""
-        if is_bigquery(self.database_provider):
-            table_ref = f"`{table}`"
-        else:
-            table_ref = qualify_table_name(self.config.database_accessor, table)
-            if not self._table_exists(table_ref):
-                fallback = self._temp_table_ref(table)
-                if fallback and self._table_exists(fallback):
-                    log.warning("Table %s not found as %s, using TEMP table %s", table, table_ref, fallback)
-                    table_ref = fallback
-
         select_query = f"""
             SELECT {columns}
-            FROM {table_ref}
+            FROM {self.backend.table_ref(table)}
             {where_clause}
             """  # noqa: S608
         if self.verbose:
             log.debug("Fetching data for table %s\nQuery:\n%s", table, select_query)
-        return execute_query(select_query, self.duckdb_client, self.config.database_accessor, self.database_provider)
-
-    def _temp_table_ref(self, table: str) -> str | None:
-        """Return the TEMP table reference for an unqualified `table`, if TEMP tables may be read for it.
-
-        TEMP tables live in DuckDB's `temp` catalog. They are only considered when the accessor is the
-        session's current database and the name has no schema, so no other catalog's table can be read.
-        """
-        accessor = self.config.database_accessor
-        # A single remaining part means no schema; split_catalog only returns the accessor as its catalog then
-        _, rest = split_catalog(accessor, table)
-        if len(rest) != 1:
-            return None
-        current = self.duckdb_client.query("SELECT current_database()").fetchall()[0][0]
-        if current.lower() != accessor.lower():
-            return None
-        return f'"temp".main.{quote_identifier(rest[0])}'
-
-    def _table_exists(self, table_ref: str) -> bool:
-        """Return whether `table_ref` binds; only the name is bound, so column or filter errors don't matter."""
-        try:
-            self.duckdb_client.query(f"SELECT * FROM {table_ref} LIMIT 0")  # noqa: S608
-        except duckdb.CatalogException:
-            return False
-        return True
+        return self.backend.query(select_query)
 
     def _detach_staging_catalog(self) -> None:
         """Free staged data once checks have run."""
@@ -671,9 +664,9 @@ class CheckExecutor:
     def load_to_database(self) -> None:
         """Append koality's DQM results to `result_table`.
 
-        For BigQuery, results are written through BigQuery itself. Otherwise `result_table` is created if needed
-        and resolved like a check's `table`: inside the `database_accessor` database, or the session's current
-        database without an accessor.
+        The backend of the attached database writes them (see `koality.backends`): for DuckDB-attached
+        databases, `result_table` is created if needed and resolved like a check's `table`; for BigQuery,
+        it is written through BigQuery itself.
         """
         result_table = self.result_table
         if result_table is None:
@@ -689,125 +682,8 @@ class CheckExecutor:
         rows = self._aggregate_result_dicts(self.result_dicts)
         now = dt.datetime.now(tz=dt.UTC)
 
-        provider = self.database_provider
-        if is_bigquery(provider):
-            target = self._load_to_bigquery(result_table, provider, rows, identifier_column, now)
-        else:
-            target = self._load_to_duckdb(result_table, rows, identifier_column, now)
+        target = self.backend.write_results(result_table, rows, identifier_column, now)
         log.info("%d entries were persisted to %s", len(rows), target)
-
-    def _load_to_duckdb(self, result_table: str, rows: list[dict], identifier_column: str, now: dt.datetime) -> str:
-        """Append `rows` to `result_table` in a DuckDB-attached database using bound parameters."""
-        target = qualify_table_name(self.config.database_accessor, result_table)
-        columns = {
-            "DATE": "DATE",
-            "METRIC_NAME": "VARCHAR",
-            "TABLE": "VARCHAR",
-            identifier_column: "VARCHAR",
-            "COLUMN": "VARCHAR",
-            "VALUE": "DOUBLE",
-            "LOWER_THRESHOLD": "DOUBLE",
-            "UPPER_THRESHOLD": "DOUBLE",
-            "RESULT": "VARCHAR",
-            "INSERT_TIMESTAMP": "TIMESTAMP",
-        }
-        column_definitions = ", ".join(f"{quote_identifier(name)} {type_}" for name, type_ in columns.items())
-        column_list = ", ".join(quote_identifier(name) for name in columns)
-        row_placeholders = "(" + ", ".join("?" for _ in columns) + ")"
-        value_columns = list(columns)[:-1]
-        # Stored as naive UTC
-        insert_timestamp = now.replace(tzinfo=None)
-        # One multi-row INSERT, so a failing row persists nothing and attached databases get a single statement
-        values = [value for row in rows for value in [*(row.get(name) for name in value_columns), insert_timestamp]]
-        try:
-            self.duckdb_client.sql(f"CREATE TABLE IF NOT EXISTS {target} ({column_definitions})")
-            self.duckdb_client.execute(
-                f"INSERT INTO {target} ({column_list}) VALUES {', '.join(row_placeholders for _ in rows)}",  # noqa: S608
-                values,
-            ).fetchall()
-        except duckdb.Error as e:
-            msg = f"Could not persist results to {target}"
-            raise DatabaseError(msg) from e
-
-        if self._owns_connection and self._is_in_memory(result_table):
-            log.warning(
-                "Results were persisted to %s in an in-memory database and are lost when koality exits. "
-                "Attach a database file in database_setup and point result_table at it.",
-                target,
-            )
-        return target
-
-    def _is_in_memory(self, table: str) -> bool:
-        """Return whether `table` (resolved like a check's table) lives in an in-memory DuckDB database."""
-        databases = {
-            name.lower(): (path, type_)
-            for name, path, type_ in self.duckdb_client.execute(
-                "SELECT database_name, path, type FROM duckdb_databases()",
-            ).fetchall()
-        }
-        catalog, rest = split_catalog(self.config.database_accessor, table)
-        catalog = catalog or self.config.database_accessor
-        # Without an accessor, DuckDB binds `name.table` to an attached catalog `name` as well
-        if not catalog and len(rest) == _CATALOG_TABLE_PARTS and rest[0].lower() in databases:
-            catalog = rest[0]
-        if not catalog:
-            catalog = self.duckdb_client.query("SELECT current_database()").fetchall()[0][0]
-        return databases.get(catalog.lower()) == (None, "duckdb")
-
-    def _load_to_bigquery(
-        self,
-        result_table: str,
-        provider: DatabaseProvider,
-        rows: list[dict],
-        identifier_column: str,
-        now: dt.datetime,
-    ) -> str:
-        """Append `rows` to `result_table` through BigQuery (`bigquery_execute`).
-
-        Values are written as escaped BigQuery literals, since BigQuery runs the statement itself.
-        """
-        columns = {
-            "DATE": "DATE",
-            "METRIC_NAME": "STRING",
-            "TABLE": "STRING",
-            identifier_column: "STRING",
-            "COLUMN": "STRING",
-            "VALUE": "FLOAT64",
-            "LOWER_THRESHOLD": "FLOAT64",
-            "UPPER_THRESHOLD": "FLOAT64",
-            "RESULT": "STRING",
-            "INSERT_TIMESTAMP": "TIMESTAMP",
-        }
-        column_definitions = ", ".join(f"`{name}` {type_}" for name, type_ in columns.items())
-        column_list = ", ".join(f"`{name}`" for name in columns)
-        value_columns = list(columns)[:-1]
-        values = ", ".join(
-            "("
-            + ", ".join([*(bigquery_literal(row.get(name)) for name in value_columns), bigquery_literal(str(now))])
-            + ")"
-            for row in rows
-        )
-        try:
-            execute_query(
-                f"CREATE TABLE IF NOT EXISTS {result_table} ({column_definitions})",
-                self.duckdb_client,
-                self.config.database_accessor,
-                provider,
-            )
-        except duckdb.Error as e:
-            msg = f"Could not create or replace table {result_table}"
-            raise DatabaseError(msg) from e
-        try:
-            execute_query(
-                f"INSERT INTO {result_table} ({column_list}) VALUES {values}",  # noqa: S608
-                self.duckdb_client,
-                self.config.database_accessor,
-                provider,
-            )
-        except duckdb.Error as e:
-            msg = f"Could not insert rows into table {result_table}"
-            raise DatabaseError(msg) from e
-        return f"{self.config.database_accessor}.{result_table}"
 
     def __call__(self) -> list[dict]:
         """Execute all checks and return results."""

@@ -1,0 +1,100 @@
+# Copyright (c) 2026 koality maintainers
+"""The interface between koality and the database attached as `database_accessor`."""
+
+import abc
+import datetime as dt
+from typing import ClassVar
+
+import duckdb
+
+from koality.models import DatabaseProvider
+from koality.utils import format_filter_value
+
+
+def result_columns(identifier_column: str, type_names: dict[str, str]) -> dict[str, str]:
+    """Return the `result_table` columns in order, with their types named by `type_names`.
+
+    `type_names` maps each generic type ("date", "text", "float" and "timestamp") to the database's type name.
+    """
+    columns = {
+        "DATE": "date",
+        "METRIC_NAME": "text",
+        "TABLE": "text",
+        identifier_column: "text",
+        "COLUMN": "text",
+        "VALUE": "float",
+        "LOWER_THRESHOLD": "float",
+        "UPPER_THRESHOLD": "float",
+        "RESULT": "text",
+        "INSERT_TIMESTAMP": "timestamp",
+    }
+    return {name: type_names[type_] for name, type_ in columns.items()}
+
+
+class Backend(abc.ABC):
+    """How koality reads source tables from, and writes results to, one kind of attached database.
+
+    Koality copies the rows its checks need into DuckDB and runs every check there, so a backend only
+    covers the source side: naming a source table, formatting filter values for the source's SQL,
+    running SQL against the source, and appending results to `result_table`.
+
+    A backend is chosen by the attached database's type in `duckdb_databases()` (e.g. "bigquery");
+    register one with `koality.backends.register_backend` or the `koality.backends` entry point group.
+    The type comes from the database attached in `database_setup`, so a source needs a DuckDB extension that
+    attaches it with its own type. A backend may still fetch the data another way (e.g. through the source's
+    API) as long as `query` returns a DuckDB relation on `duckdb_client`, for instance
+    `self.duckdb_client.from_arrow(...)`; a relation from another connection (such as `duckdb.from_arrow`)
+    cannot be staged. Failures should be raised as `duckdb.Error` or `koality.exceptions.DatabaseError`, which
+    koality reports as database errors.
+    """
+
+    #: The `duckdb_databases().type` of the attached databases this backend handles
+    type: ClassVar[str]
+
+    def __init__(
+        self,
+        duckdb_client: duckdb.DuckDBPyConnection,
+        database_accessor: str,
+        database_provider: DatabaseProvider | None,
+        *,
+        owns_connection: bool = False,
+    ) -> None:
+        """Bind the backend to a connection and the attached database named `database_accessor`.
+
+        Args:
+            duckdb_client: The DuckDB connection koality runs on.
+            database_accessor: The name of the attached database ("" if there is none).
+            database_provider: The attached database's entry in `duckdb_databases()`, if any.
+            owns_connection: Whether koality created the connection, so that in-memory data is lost when
+                koality exits.
+
+        """
+        self.duckdb_client = duckdb_client
+        self.database_accessor = database_accessor
+        self.database_provider = database_provider
+        self.owns_connection = owns_connection
+
+    @abc.abstractmethod
+    def table_ref(self, table: str) -> str:
+        """Return the SQL reference to the source `table`, for use in queries passed to `query`."""
+
+    def format_filter_value(self, value: object, operator: str) -> str:
+        """Format a filter value for the source's SQL dialect (DuckDB by default)."""
+        return format_filter_value(value, operator)
+
+    @abc.abstractmethod
+    def query(self, sql: str) -> duckdb.DuckDBPyRelation:
+        """Run `sql` against the source database and return the result as a DuckDB relation."""
+
+    @abc.abstractmethod
+    def write_results(self, result_table: str, rows: list[dict], identifier_column: str, now: dt.datetime) -> str:
+        """Append result `rows` to `result_table`, creating it if needed, and return where they were written.
+
+        Args:
+            result_table: The configured `result_table`.
+            rows: Aggregated result dicts with the keys DATE, METRIC_NAME, TABLE, `identifier_column`,
+                COLUMN, VALUE, LOWER_THRESHOLD, UPPER_THRESHOLD and RESULT.
+            identifier_column: The name of the identifier field (e.g. IDENTIFIER).
+            now: The insert timestamp (UTC).
+
+        """

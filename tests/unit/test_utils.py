@@ -6,9 +6,9 @@ import datetime as dt
 import duckdb
 import pytest
 
+from koality.backends import BigQueryBackend, bigquery_literal
 from koality.models import DatabaseProvider
 from koality.utils import (
-    bigquery_literal,
     execute_query,
     format_filter_value,
     identify_database_provider,
@@ -305,8 +305,11 @@ def test_sql_literal(value: object, expected: str) -> None:
     ],
 )
 def test_format_filter_value_escapes_per_dialect(value: object, operator: str, bigquery: bool, expected: str) -> None:  # noqa: FBT001
-    """Test that filter values are escaped for DuckDB or BigQuery."""
-    assert format_filter_value(value, operator, bigquery=bigquery) == expected
+    """Test that filter values are escaped for DuckDB, or for BigQuery by its backend."""
+    if bigquery:
+        assert BigQueryBackend(duckdb.connect(), "bq", None).format_filter_value(value, operator) == expected
+    else:
+        assert format_filter_value(value, operator) == expected
 
 
 class _CapturingClient:

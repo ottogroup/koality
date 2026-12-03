@@ -8,7 +8,7 @@ import re
 from ast import literal_eval
 from collections.abc import Callable, Iterable
 from logging import getLogger
-from typing import Any, TypeGuard
+from typing import Any
 
 import duckdb
 
@@ -133,38 +133,16 @@ def execute_query(
     database_accessor: str | None,
     database_provider: DatabaseProvider | None,
 ) -> duckdb.DuckDBPyRelation:
-    """Execute a query, using bigquery_query() if the accessor is a BigQuery database.
+    """Run `query` against the attached database `database_provider` (on the connection if there is none).
 
-    This handles the limitation where BigQuery's Storage Read API cannot read views.
-    When a BigQuery accessor is detected, the query is wrapped in bigquery_query()
-    which uses the Jobs API instead.
-
-    Note: bigquery_query() only works for SELECT queries. Write operations
-    (INSERT, CREATE, UPDATE, DELETE) use standard DuckDB execution with the accessor prefix.
+    Delegates to the database's backend (see `koality.backends`), e.g. BigQuery runs it through
+    `bigquery_query` / `bigquery_execute`.
     """
-    if database_provider:
-        if is_bigquery(database_provider):
-            # Check if this is a write operation
-            query_upper = query.strip().upper()
-            is_write_operation = query_upper.startswith(("INSERT", "CREATE", "UPDATE", "DELETE", "DROP", "ALTER"))
+    if database_provider is None:
+        return duckdb_client.query(query)
+    from koality.backends import backend_for  # noqa: PLC0415 - backends import this module
 
-            # Dollar-quote the query, with a tag that cannot occur in it (e.g. inside a filter value);
-            # "$tag" rather than "$tag$" also excludes a query ending in "$tag", which would close early
-            tag = "bq"
-            while f"${tag}" in query:
-                tag += "_"
-            accessor = sql_literal(database_accessor)
-            if is_write_operation:
-                # Use bigquery_execute for write operations
-                wrapped_query = f"CALL bigquery_execute({accessor}, ${tag}${query}${tag}$)"
-            else:
-                # Use bigquery_query for read operations (supports views)
-                wrapped_query = f"SELECT * FROM bigquery_query({accessor}, ${tag}${query}${tag}$)"  # noqa: S608
-
-            return duckdb_client.query(wrapped_query)
-        log.info("Database is of type '%s'. Using standard query execution.", database_provider.type)
-
-    return duckdb_client.query(query)
+    return backend_for(duckdb_client, database_accessor or "", database_provider).query(query)
 
 
 def parse_date(date: str) -> str:
@@ -262,12 +240,7 @@ def substitute_variables(text: str, variables: dict[str, str]) -> str:
     return pattern.sub(replace, text)
 
 
-def is_bigquery(database_provider: DatabaseProvider | None) -> TypeGuard[DatabaseProvider]:
-    """Return whether `database_provider` is an attached BigQuery database."""
-    return database_provider is not None and str(database_provider.type).lower() == "bigquery"
-
-
-def _literal(value: object, quote: Callable[[str], str], float_type: str) -> str:
+def literal_with(value: object, quote: Callable[[str], str], float_type: str) -> str:
     """Return `value` as an SQL literal; `quote` turns a string into a quoted string literal."""
     if value is None:
         return "NULL"
@@ -284,23 +257,8 @@ def _literal(value: object, quote: Callable[[str], str], float_type: str) -> str
     return quote(str(value))
 
 
-def _bigquery_quote(text: str) -> str:
-    escaped = text.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n").replace("\r", "\\r")
-    return f"'{escaped}'"
-
-
 def _duckdb_quote(text: str) -> str:
     return "'" + text.replace("'", "''") + "'"
-
-
-def bigquery_literal(value: object) -> str:
-    r"""Return `value` as a BigQuery SQL literal.
-
-    Strings are single-quoted with backslash escapes (BigQuery does not accept doubled quotes), and
-    infinite or NaN floats are cast from their string form, as BigQuery has no literal for them.
-    For example, `O'Brien` becomes `'O\'Brien'` and `-inf` becomes `CAST('-Infinity' AS FLOAT64)`.
-    """
-    return _literal(value, _bigquery_quote, "FLOAT64")
 
 
 def sql_literal(value: object) -> str:
@@ -309,31 +267,26 @@ def sql_literal(value: object) -> str:
     Strings are single-quoted with embedded quotes doubled; DuckDB takes backslashes literally, so
     they need no escaping. Infinite or NaN floats are cast from their string form.
     """
-    return _literal(value, _duckdb_quote, "DOUBLE")
+    return literal_with(value, _duckdb_quote, "DOUBLE")
 
 
 def format_filter_value(
     value: object,
     operator: str,
     *,
-    bigquery: bool = False,
+    literal: Callable[[object], str] = sql_literal,
 ) -> str:
     """Format a filter value as an SQL literal (or a parenthesized list for IN/NOT IN).
 
     Args:
         value: The filter value (can be a single value or list for IN/NOT IN).
         operator: The SQL operator being used.
-        bigquery: Format for BigQuery, which escapes quotes differently than DuckDB.
+        literal: Formats a single value; DuckDB's `sql_literal` by default (backends pass their dialect's).
 
     Returns:
         Formatted SQL value string.
 
     """
-    literal = bigquery_literal if bigquery else sql_literal
-    if bigquery and operator in ("LIKE", "NOT LIKE") and isinstance(value, str):
-        # BigQuery's LIKE treats a backslash as an escape, DuckDB's (where checks run) does not:
-        # escape it so BigQuery matches the same rows as the checks
-        value = value.replace("\\", "\\\\")
     if operator in ("IN", "NOT IN"):
         values = value if isinstance(value, (list, tuple, set)) else [value]
         return "(" + ", ".join(literal(v) for v in values) + ")"

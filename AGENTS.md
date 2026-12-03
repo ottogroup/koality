@@ -19,8 +19,11 @@ Purpose: Guide Copilot to produce accurate, minimal, and maintainable changes fo
   - Pydantic models validate YAML; defaults propagate from `defaults` → `check_bundles.defaults` → individual checks
 - src/koality/cli.py
   - Click entrypoint invoking the executor
+- src/koality/backends/
+  - A `Backend` per attached-database type (`duckdb_databases().type`) reads source tables and writes `result_table`: `table_ref`, `query`, `format_filter_value`, `write_results`
+  - `DuckDBBackend` (default, any catalog DuckDB attaches) and `BigQueryBackend`; `backend_for()` picks one, third parties add theirs via `register_backend()` or the `koality.backends` entry point group
 - src/koality/utils.py
-  - `identify_database_provider()` inspects attached DBs to adapt SQL; filters built via `assemble_where_statement()` from `{name}_filter_*` pairs
+  - `identify_database_provider()` inspects attached DBs (used to pick the backend); filters built via `assemble_where_statement()` from `{name}_filter_*` pairs
 
 ## Setup and developer commands
 - Dependencies: `uv sync --all-groups`
@@ -46,7 +49,7 @@ Purpose: Guide Copilot to produce accurate, minimal, and maintainable changes fo
 ## Configuration model expectations
 - YAML → Pydantic `Config` with default propagation
 - Filter system: checks accept `{name}_filter_column` + `{name}_filter_value` parameter pairs; use `get_filters()` and `assemble_where_statement()`
-- DB provider detection informs SQL differences; avoid vendor-specific SQL unless guarded by provider checks
+- Source-specific SQL (table references, literals, reads, writes) belongs in the database's backend in `src/koality/backends/`; don't branch on the provider elsewhere
 
 ## CLI behavior
 - Primary command: `koality --config_path <file>`
@@ -64,5 +67,5 @@ Purpose: Guide Copilot to produce accurate, minimal, and maintainable changes fo
 ## How Copilot should respond when editing this repo
 - Be concise; propose surgical diffs touching the minimum lines/files
 - Reuse repo commands and architecture; don’t invent new workflows
-- For SQL, prefer portable DuckDB-compatible syntax unless gated by provider checks
+- For SQL, prefer portable DuckDB-compatible syntax; checks run on DuckDB, source-specific SQL goes in a backend
 - If adding a new check, document it briefly in code and add minimal tests validating SQL and threshold behavior

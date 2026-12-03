@@ -62,6 +62,15 @@ Types of changes:
 - New logo: a pixel-grid koala and wordmark as small SVGs (`docs/assets/logo/`), with a dark variant for the README
   header and the icon as docs logo and favicon. The 10 MB of PNG illustrations are removed
   ([#136](https://github.com/ottogroup/koality/issues/136))
+- Backend-specific logic moved into `koality.backends`: a `Backend` reads source tables (`table_ref`, `query`,
+  `format_filter_value`) and writes `result_table` (`write_results`) for one type of attached database.
+  `DuckDBBackend` handles every database DuckDB attaches as a catalog, `BigQueryBackend` handles BigQuery;
+  third-party backends can be added with `register_backend` or the `koality.backends` entry point group.
+  `utils.execute_query` delegates to the backend; `utils.format_filter_value` takes a `literal` function instead
+  of a `bigquery` flag (use `BigQueryBackend.format_filter_value` for BigQuery, which also escapes backslashes in
+  `LIKE` patterns), `DataQualityCheck.assemble_where_statement` takes a `format_value` function instead of a
+  `bigquery` flag, `bigquery_literal` moved to `koality.backends`, and `utils.is_bigquery` was removed
+  ([#105](https://github.com/ottogroup/koality/issues/105))
 
 ### Fixed
 

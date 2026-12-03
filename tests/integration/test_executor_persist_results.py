@@ -8,6 +8,7 @@ from pathlib import Path
 import duckdb
 import pytest
 
+from koality.backends import BigQueryBackend
 from koality.exceptions import DatabaseError, KoalityError
 from koality.executor import CheckExecutor
 from koality.models import Config, DatabaseProvider
@@ -208,7 +209,7 @@ def test_bigquery_sql(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     executor.result_dicts = [_result(IDENTIFIER="shop=O'Brien")]
     queries: list[str] = []
-    monkeypatch.setattr("koality.executor.execute_query", lambda query, *_args: queries.append(query))
+    monkeypatch.setattr(BigQueryBackend, "query", lambda _backend, sql: queries.append(sql))
 
     executor.load_to_database()
 

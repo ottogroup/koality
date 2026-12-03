@@ -1,0 +1,113 @@
+# Copyright (c) 2026 koality maintainers
+"""The default backend: any database DuckDB attaches as a catalog (DuckDB files, Postgres, MySQL, SQLite, ...)."""
+
+import datetime as dt
+import logging
+from typing import ClassVar
+
+import duckdb
+
+from koality.backends.base import Backend, result_columns
+from koality.exceptions import DatabaseError
+from koality.utils import qualify_table_name, quote_identifier, split_catalog
+
+log = logging.getLogger(__name__)
+
+_CATALOG_TABLE_PARTS = 2
+
+
+class DuckDBBackend(Backend):
+    """Reads and writes through DuckDB's catalog of the attached database, or the session's own tables.
+
+    Used for every attached database without a dedicated backend. `table` and `result_table` resolve
+    inside the `database_accessor` catalog (see `koality.utils.qualify_table_name`).
+    """
+
+    type: ClassVar[str] = "duckdb"
+
+    def table_ref(self, table: str) -> str:
+        """Return `table` qualified with the accessor catalog, or a TEMP table of that name if only that exists."""
+        table_ref = qualify_table_name(self.database_accessor, table)
+        if not self._table_exists(table_ref):
+            fallback = self._temp_table_ref(table)
+            if fallback and self._table_exists(fallback):
+                log.warning("Table %s not found as %s, using TEMP table %s", table, table_ref, fallback)
+                return fallback
+        return table_ref
+
+    def query(self, sql: str) -> duckdb.DuckDBPyRelation:
+        """Run `sql` on the DuckDB connection."""
+        return self.duckdb_client.query(sql)
+
+    def write_results(self, result_table: str, rows: list[dict], identifier_column: str, now: dt.datetime) -> str:
+        """Append `rows` to `result_table` in one INSERT with bound parameters."""
+        target = qualify_table_name(self.database_accessor, result_table)
+        columns = result_columns(
+            identifier_column,
+            {"date": "DATE", "text": "VARCHAR", "float": "DOUBLE", "timestamp": "TIMESTAMP"},
+        )
+        column_definitions = ", ".join(f"{quote_identifier(name)} {type_}" for name, type_ in columns.items())
+        column_list = ", ".join(quote_identifier(name) for name in columns)
+        row_placeholders = "(" + ", ".join("?" for _ in columns) + ")"
+        # Stored as naive UTC
+        insert_timestamp = now.replace(tzinfo=None)
+        # One multi-row INSERT, so a failing row persists nothing and attached databases get a single statement
+        values = [insert_timestamp if name == "INSERT_TIMESTAMP" else row.get(name) for row in rows for name in columns]
+        try:
+            self.duckdb_client.sql(f"CREATE TABLE IF NOT EXISTS {target} ({column_definitions})")
+            self.duckdb_client.execute(
+                f"INSERT INTO {target} ({column_list}) VALUES {', '.join(row_placeholders for _ in rows)}",  # noqa: S608
+                values,
+            ).fetchall()
+        except duckdb.Error as e:
+            msg = f"Could not persist results to {target}"
+            raise DatabaseError(msg) from e
+
+        if self.owns_connection and self._is_in_memory(result_table):
+            log.warning(
+                "Results were persisted to %s in an in-memory database and are lost when koality exits. "
+                "Attach a database file in database_setup and point result_table at it.",
+                target,
+            )
+        return target
+
+    def _temp_table_ref(self, table: str) -> str | None:
+        """Return the TEMP table reference for an unqualified `table`, if TEMP tables may be read for it.
+
+        TEMP tables live in DuckDB's `temp` catalog. They are only considered when the accessor is the
+        session's current database and the name has no schema, so no other catalog's table can be read.
+        """
+        accessor = self.database_accessor
+        # A single remaining part means no schema; split_catalog only returns the accessor as its catalog then
+        _, rest = split_catalog(accessor, table)
+        if len(rest) != 1:
+            return None
+        current = self.duckdb_client.query("SELECT current_database()").fetchall()[0][0]
+        if current.lower() != accessor.lower():
+            return None
+        return f'"temp".main.{quote_identifier(rest[0])}'
+
+    def _table_exists(self, table_ref: str) -> bool:
+        """Return whether `table_ref` binds; only the name is bound, so column or filter errors don't matter."""
+        try:
+            self.duckdb_client.query(f"SELECT * FROM {table_ref} LIMIT 0")  # noqa: S608
+        except duckdb.CatalogException:
+            return False
+        return True
+
+    def _is_in_memory(self, table: str) -> bool:
+        """Return whether `table` (resolved like a check's table) lives in an in-memory DuckDB database."""
+        databases = {
+            name.lower(): (path, type_)
+            for name, path, type_ in self.duckdb_client.execute(
+                "SELECT database_name, path, type FROM duckdb_databases()",
+            ).fetchall()
+        }
+        catalog, rest = split_catalog(self.database_accessor, table)
+        catalog = catalog or self.database_accessor
+        # Without an accessor, DuckDB binds `name.table` to an attached catalog `name` as well
+        if not catalog and len(rest) == _CATALOG_TABLE_PARTS and rest[0].lower() in databases:
+            catalog = rest[0]
+        if not catalog:
+            catalog = self.duckdb_client.query("SELECT current_database()").fetchall()[0][0]
+        return databases.get(catalog.lower()) == (None, "duckdb")
