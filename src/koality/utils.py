@@ -38,11 +38,11 @@ def identify_database_provider(
     # Check if the database accessor is of type bigquery
     result = duckdb_client.query(f"SELECT * FROM duckdb_databases() WHERE database_name = '{database_accessor}'")  # noqa: S608
     column_names = [desc[0] for desc in result.description]
-    first = result.fetchone()
-    if first is None:
+    rows = result.fetchall()
+    if not rows:
         msg = f"Database accessor '{database_accessor}' not found in duckdb databases."
         raise DatabaseError(msg)
-    return DatabaseProvider(**dict(zip(column_names, first, strict=False)))
+    return DatabaseProvider(**dict(zip(column_names, rows[0], strict=False)))
 
 
 def execute_query(
