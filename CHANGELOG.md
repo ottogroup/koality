@@ -86,6 +86,15 @@ Types of changes:
 - With `identifier_format: filter_name` or `column_name`, an identifier named like a fixed result field (e.g. a
   filter named `date`) is now rejected; it silently overwrote that field in the results
   ([#99](https://github.com/ottogroup/koality/issues/99))
+- Values in generated SQL are now escaped: a quote in a filter value, `value_set` entry, `regex_to_match` or table
+  name (e.g. `O'Brien`) broke the check queries. DuckDB queries double quotes (`sql_literal()`); filters in fetch
+  queries sent to BigQuery use BigQuery's backslash escaping, and backslashes in `LIKE` patterns are kept literal
+  there as in DuckDB, so both select the same rows. A value containing `$bq$` no longer breaks the dollar-quoted
+  BigQuery query. `RelCountChangeCheck` also corrupted filter values containing the word `WHERE`;
+  `IqrOutlierCheck` failed with a naming-only identifier filter; a single-string `value_set` such as `"O'Brien"`
+  passed to a check in Python raised `SyntaxError`. Configs that doubled quotes by hand as a workaround (e.g.
+  `O''Brien`) now match two quotes and must be changed back to a single one
+  ([#101](https://github.com/ottogroup/koality/issues/101))
 
 ## [0.14.0] - 2026-11-12
 
