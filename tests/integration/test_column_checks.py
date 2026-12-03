@@ -792,3 +792,46 @@ def test_iqr_outlier_check_failure_oven_2024_02_13(duckdb_client_iqr_oven: duckd
     result = check(duckdb_client_iqr_oven)
     assert result["VALUE"] == 583.0
     assert result["RESULT"] == "FAIL"
+
+
+@pytest.mark.parametrize(
+    ("rolling_days", "expected"),
+    [
+        (14, 0.75),  # default window: 2023-01-01 (2/4 toys) is exactly 14 days back, with 2023-01-15 (4/4)
+        (13, 1.0),  # one day shorter leaves out 2023-01-01
+        (30, 0.75),
+    ],
+)
+def test_rolling_values_in_set_check_rolling_days(
+    duckdb_client: duckdb.DuckDBPyConnection,
+    rolling_days: int,
+    expected: float,
+) -> None:
+    """The window length comes from rolling_days."""
+    check = RollingValuesInSetCheck(
+        database_accessor="",
+        database_provider=None,
+        table="dummy_table",
+        check_column="assortment",
+        filters={
+            "date": {"column": "DATE", "value": "2023-01-15", "type": "date"},
+            "shop_id": {"column": "shop_code", "value": "SHOP001", "type": "identifier"},
+        },
+        value_set='("toys")',
+        rolling_days=rolling_days,
+    )
+    assert check(duckdb_client)["VALUE"] == expected
+
+
+def test_rolling_values_in_set_check_window_defaults_to_14_days() -> None:
+    """Leaving rolling_days out keeps the 14-day window."""
+    check = RollingValuesInSetCheck(
+        database_accessor="",
+        database_provider=None,
+        table="dummy_table",
+        check_column="assortment",
+        filters={"date": {"column": "DATE", "value": "2023-01-15", "type": "date"}},
+        value_set='("toys")',
+    )
+    assert check.rolling_days == 14
+    assert "INTERVAL 14 DAY" in check.assemble_query()

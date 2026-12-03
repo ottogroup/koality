@@ -284,8 +284,7 @@ class CheckExecutor:
                     elif isinstance(check, IqrOutlierCheck):
                         window_days = int(check.interval_days)
                     elif isinstance(check, RollingValuesInSetCheck):
-                        # RollingValuesInSetCheck currently uses a 14-day window
-                        window_days = 14
+                        window_days = int(check.rolling_days)
                     else:
                         window_days = 0
 

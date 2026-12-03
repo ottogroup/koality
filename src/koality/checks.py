@@ -821,12 +821,14 @@ class RollingValuesInSetCheck(ValuesInSetCheck):
     """Check share of values matching a value set over a rolling time period.
 
     Similar to `ValuesInSetCheck`, but the share is computed for a longer time period
-    (currently also including data of the 14 days before the actual check date).
+    (also including data of the `rolling_days` days before the actual check date,
+    14 by default).
     It inherits from `koality.checks.ValuesInSetCheck`, and thus, also from
     `koality.checks.ColumnTransformationCheck`, so we refer to argument descriptions
     in its super class.
 
     Args:
+        rolling_days: Number of days before the check date that are included (default 14).
         filters: Filter configuration dict. Must include a 'date' filter with column and value.
 
     Example:
@@ -857,9 +859,13 @@ class RollingValuesInSetCheck(ValuesInSetCheck):
         value_set: str | bytes | Iterable,
         lower_threshold: float = -math.inf,
         upper_threshold: float = math.inf,
+        *,
+        rolling_days: int = 14,
         **options: Unpack[CheckOptions],
     ) -> None:
         """Initialize the rolling values in set check."""
+        self.rolling_days = rolling_days
+
         super().__init__(
             database_accessor=database_accessor,
             database_provider=database_provider,
@@ -887,8 +893,9 @@ class RollingValuesInSetCheck(ValuesInSetCheck):
 
         main_query += (
             "WHERE\n    "
-            f"CAST({date_col} AS DATE) BETWEEN (DATE '{date_val}' - INTERVAL 14 DAY) AND DATE '{date_val}'"
-        )  # TODO: maybe parameterize interval days
+            f"CAST({date_col} AS DATE) BETWEEN (DATE '{date_val}' - INTERVAL {self.rolling_days} DAY) "
+            f"AND DATE '{date_val}'"
+        )
 
         if where_statement := self.assemble_where_statement(self.filters, database_accessor=self.database_accessor):
             return main_query + "\nAND\n" + where_statement.removeprefix("WHERE\n")
@@ -1308,7 +1315,7 @@ class MatchRateCheck(DataQualityCheck):
         """
 
 
-class RelCountChangeCheck(DataQualityCheck):  # TODO: (non)distinct counts parameter?
+class RelCountChangeCheck(DataQualityCheck):
     """Check the relative change of a count compared to historic average.
 
     Compares the count to the average counts of a number of historic days before
@@ -1319,6 +1326,8 @@ class RelCountChangeCheck(DataQualityCheck):  # TODO: (non)distinct counts param
         check_column: Name of column to be checked (e.g., "category")
         rolling_days: The number of historic days to be taken into account for
                       the historic average baseline for the comparison (e.g., 7).
+        distinct: If True (default), count distinct values of the column per day;
+                  if False, count the non-null values.
         lower_threshold: Check will fail if check result < lower_threshold
         upper_threshold: Check will fail if check result > upper_threshold
         monitor_only: If True, no checks will be performed
@@ -1351,10 +1360,13 @@ class RelCountChangeCheck(DataQualityCheck):  # TODO: (non)distinct counts param
         rolling_days: int,
         lower_threshold: float = -math.inf,
         upper_threshold: float = math.inf,
+        *,
+        distinct: bool = True,
         **options: Unpack[CheckOptions],
     ) -> None:
         """Initialize the relative count change check."""
         self.rolling_days = rolling_days
+        self.distinct = distinct
 
         super().__init__(
             database_accessor=database_accessor,
@@ -1386,12 +1398,14 @@ class RelCountChangeCheck(DataQualityCheck):  # TODO: (non)distinct counts param
         date_col = self.date_filter["column"]
         date_val = self.date_filter["value"]
 
+        count_expr = f"COUNT(DISTINCT {self.in_memory_column})" if self.distinct else f"COUNT({self.in_memory_column})"
+
         return f"""
         WITH
             base AS (
                 SELECT
                     CAST({date_col} AS DATE) AS date_col_cast,
-                    COUNT(DISTINCT {self.in_memory_column}) AS dist_cnt
+                    {count_expr} AS dist_cnt
                 FROM
                     {self.table_ref(self.table)}
                 WHERE

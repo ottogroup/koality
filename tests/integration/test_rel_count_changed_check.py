@@ -247,3 +247,45 @@ def test_rel_count_change_check_timestamp_data_exists(
     # No data for 2023-01-05, should trigger data_exists check
     assert result["METRIC_NAME"] == "data_exists"
     assert result["DATE"] == "2023-01-05"
+
+
+@pytest.mark.parametrize(
+    ("distinct", "change_rate"),
+    [
+        (True, 0.5),  # 3 distinct today vs 2 distinct yesterday: (3 - 2) / 2
+        (False, -0.25),  # 3 rows today vs 4 rows yesterday: (3 - 4) / 4
+    ],
+)
+def test_rel_count_change_check_distinct(*, distinct: bool, change_rate: float) -> None:
+    """Distinct switches between COUNT(DISTINCT col) and COUNT(col)."""
+    conn = duckdb.connect(":memory:")
+    conn.execute("CREATE TABLE repeats (DATE DATE, product_number VARCHAR)")
+    conn.execute("""
+        INSERT INTO repeats VALUES
+        ('2023-01-01', 'a'), ('2023-01-01', 'a'), ('2023-01-01', 'a'), ('2023-01-01', 'b'),
+        ('2023-01-02', 'a'), ('2023-01-02', 'b'), ('2023-01-02', 'c')
+    """)
+    check = RelCountChangeCheck(
+        database_accessor="",
+        database_provider=None,
+        table="repeats",
+        check_column="product_number",
+        rolling_days=1,
+        distinct=distinct,
+        filters={"date": {"column": "DATE", "value": "2023-01-02", "type": "date"}},
+    )
+    assert check(conn)["VALUE"] == change_rate
+
+
+def test_rel_count_change_check_counts_distinct_values_by_default() -> None:
+    """Leaving distinct out keeps COUNT(DISTINCT ...)."""
+    check = RelCountChangeCheck(
+        database_accessor="",
+        database_provider=None,
+        table="repeats",
+        check_column="product_number",
+        rolling_days=1,
+        filters={"date": {"column": "DATE", "value": "2023-01-02", "type": "date"}},
+    )
+    assert check.distinct is True
+    assert "COUNT(DISTINCT product_number)" in check.assemble_query()

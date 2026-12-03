@@ -284,13 +284,15 @@ Validates that column values are within an allowed set.
 
 ### RollingValuesInSetCheck
 
-Rolling window version of ValuesInSetCheck (14-day window). Requires a filter with `type: date`.
+Rolling window version of ValuesInSetCheck. The window covers the check date and the `rolling_days` days before it
+(default 14). Requires a filter with `type: date`.
 
 ```yaml
 - check_type: RollingValuesInSetCheck
   table: my_table
   check_column: category
   value_set: ["A", "B", "C"]
+  rolling_days: 14   # optional, default 14
   filters:
     partition_date:
       column: created_at
@@ -354,13 +356,15 @@ Validates join match rates between two tables.
 
 ### RelCountChangeCheck
 
-Detects relative count changes over a rolling window. Requires a filter with `type: date`.
+Detects relative count changes over a rolling window. Requires a filter with `type: date`. By default it counts
+distinct values of `check_column` per day; set `distinct: false` to count non-null values instead.
 
 ```yaml
 - check_type: RelCountChangeCheck
   table: my_table
   check_column: "*"
   rolling_days: 7
+  # distinct: true   # default; false counts non-null values
   filters:
     partition_date:
       column: date

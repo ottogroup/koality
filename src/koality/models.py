@@ -319,6 +319,7 @@ class _RollingValuesInSetCheck(_BaseValuesInSetCheck):
     """Config model for RollingValuesInSetCheck."""
 
     check_type: Literal["RollingValuesInSetCheck"]
+    rolling_days: int = Field(default=14, ge=1)
 
 
 class _DuplicateCheck(_SingleTableCheck):
@@ -394,6 +395,7 @@ class _RelCountChangeCheck(_SingleTableCheck):
 
     check_type: Literal["RelCountChangeCheck"]
     rolling_days: int = Field(ge=1)
+    distinct: bool = True
 
 
 class _IqrOutlierCheck(_SingleTableCheck):

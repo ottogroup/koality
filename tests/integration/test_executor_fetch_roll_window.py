@@ -3,7 +3,7 @@
 
 import duckdb
 
-from koality.checks import RelCountChangeCheck
+from koality.checks import RelCountChangeCheck, RollingValuesInSetCheck
 from koality.executor import CheckExecutor
 from koality.models import Config, _CheckBundle, _GlobalDefaults
 
@@ -84,3 +84,43 @@ def test_fetch_data_into_memory_respects_rolling_window() -> None:
     assert res == expected
     # The source table is left untouched
     assert conn.execute('SELECT COUNT(*) FROM "dummy_table"').fetchall() == [(5,)]
+
+
+def test_fetch_data_requirements_use_rolling_days_of_rolling_values_in_set_check() -> None:
+    """The staged window of a RollingValuesInSetCheck follows its rolling_days."""
+    conn = duckdb.connect(":memory:")
+    conn.execute("CREATE TABLE dummy_table (DATE DATE, assortment VARCHAR)")
+    conn.execute(
+        """
+        INSERT INTO dummy_table VALUES
+        ('2023-01-01', 'toys'), ('2023-01-08', 'toys'), ('2023-01-10', 'shoes')
+        """,
+    )
+    check = RollingValuesInSetCheck(
+        database_accessor="",
+        database_provider=None,
+        table="dummy_table",
+        check_column="assortment",
+        value_set='("toys")',
+        rolling_days=3,
+        filters={"date": {"column": "DATE", "value": "2023-01-10", "type": "date"}},
+    )
+    cfg = Config(
+        name="test",
+        database_setup="",
+        database_accessor="",
+        defaults=_GlobalDefaults(),
+        check_bundles=[_CheckBundle(name="bundle", checks=[])],
+    )
+    executor = CheckExecutor(cfg, duckdb_client=conn)
+    executor.checks.append(check)
+    executor.fetch_data_into_memory(executor.get_data_requirements())
+
+    staged = [
+        row[0].isoformat()
+        for row in conn.execute(
+            f'SELECT DATE FROM "{executor.staging_catalog}".main."dummy_table" ORDER BY DATE',  # noqa: S608
+        ).fetchall()
+    ]
+    # 2023-01-10 minus 3 days is 2023-01-07: the 2023-01-01 row is not staged.
+    assert staged == ["2023-01-08", "2023-01-10"]

@@ -16,6 +16,12 @@ Types of changes:
 
 ## [Unreleased]
 
+### Added
+
+- `RollingValuesInSetCheck` takes a `rolling_days` parameter for its window (default 14, as before), and
+  `RelCountChangeCheck` takes `distinct` (default `true`, as before) to count non-null values instead of distinct
+  values ([#125](https://github.com/ottogroup/koality/issues/125))
+
 ### Changed
 
 - Require `duckdb>=2.0.1,<3` (was `>=1.4.2,<2`). DuckDB 2.0 ships stable-ABI (`abi3`) wheels, so koality installs on

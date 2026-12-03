@@ -299,3 +299,29 @@ def test_persist_results_overwrite_on_check_is_unknown_key() -> None:
     config = _config()
     _apply_overwrites_to_dict(config, [("check_bundles.orders.0.persist_results", "true")])
     assert config["check_bundles"][0]["checks"][0]["persist_results"] == "true"
+
+
+ROLLING = {"check_type": "RollingValuesInSetCheck", "value_set": ["a"], "check_column": "c"}
+REL_COUNT = {"check_type": "RelCountChangeCheck", "rolling_days": 7}
+
+
+def _first_check(check: dict) -> object:
+    return Config.model_validate(_config(check=check)).check_bundles[0].checks[0]
+
+
+def test_rolling_values_in_set_check_takes_rolling_days() -> None:
+    """rolling_days defaults to 14 and can be set."""
+    assert _first_check(ROLLING).rolling_days == 14
+    assert _first_check(ROLLING | {"rolling_days": 7}).rolling_days == 7
+
+
+def test_rolling_days_of_a_rolling_values_in_set_check_must_be_positive() -> None:
+    """A zero window is refused."""
+    with pytest.raises(ValidationError):
+        _first_check(ROLLING | {"rolling_days": 0})
+
+
+def test_rel_count_change_check_takes_distinct() -> None:
+    """Distinct defaults to true and can be turned off."""
+    assert _first_check(REL_COUNT).distinct is True
+    assert _first_check(REL_COUNT | {"distinct": False}).distinct is False
