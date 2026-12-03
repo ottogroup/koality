@@ -55,7 +55,7 @@ uv sync --group dev --group docs
 # Or with pip
 python -m venv .venv
 source .venv/bin/activate  # On Windows: .venv\Scripts\activate
-pip install -e ".[dev,docs]"
+pip install -e . --group dev --group docs  # pip >= 25.1
 ```
 
 ### Running Tests
