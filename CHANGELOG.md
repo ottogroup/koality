@@ -16,6 +16,14 @@ Types of changes:
 
 ## [Unreleased]
 
+### Added
+
+- `BigQueryBackend.query_options`: named arguments passed to every `bigquery_query` call, e.g.
+  `{"use_rest_api": True}` in a subclass to read results through the REST API instead of the Storage Read API
+- The backend contract suite also runs against emulated services (Postgres, Parquet and CSV files on S3 via moto,
+  Iceberg REST, BigQuery emulator), started with testcontainers: opt-in with `poe test_services` and the
+  `services` dependency group, and run in CI ([#107](https://github.com/ottogroup/koality/issues/107))
+
 ### Changed
 
 - Require `duckdb>=2.0.1,<3` (was `>=1.4.2,<2`). DuckDB 2.0 ships stable-ABI (`abi3`) wheels, so koality installs on

@@ -1,24 +1,34 @@
 # Copyright (c) 2026 koality maintainers
-"""Contract suite: every check type gives the same results on every local backend.
+"""Contract suite: every check type gives the same results on every backend.
 
-The same fixture data and check configs run through `CheckExecutor` once per backend that needs no service:
-the session's in-memory DuckDB database, an attached DuckDB file and an attached SQLite file. The data is
-adversarial on purpose: quotes in values and filter values, NULLs, a mixed-case table and column, an empty
-table and (where the backend has structs) a dotted struct column.
+The same fixture data and check configs run through `CheckExecutor` once per backend: the session's in-memory
+DuckDB database, an attached DuckDB file and an attached SQLite file, and (marked `services`, opt-in with
+KOALITY_SERVICES=1) emulated services started with testcontainers: Postgres, Parquet and CSV files on S3 (moto),
+Iceberg through a REST catalog, and BigQuery (goccy/bigquery-emulator). The data is adversarial on purpose:
+quotes in values and filter values, NULLs, a mixed-case table and column, an empty table and (where the backend
+has structs) a dotted struct column.
 """
 
 import difflib
 import functools
 import os
-from collections.abc import Callable, Iterator
+import time
+import urllib.request
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING, ClassVar
 
 import duckdb
 import pytest
+from duckdb.sqltypes import DuckDBPyType
 
+from koality.backends import BigQueryBackend, bigquery_literal, register_backend
 from koality.executor import CHECK_MAP, CheckExecutor
 from koality.models import Config
+
+if TYPE_CHECKING:
+    from testcontainers.core.network import Network
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("no_installed_plugins")]
 
@@ -54,14 +64,23 @@ INSERT INTO {p}events VALUES
 """
 
 
+def _fixture_sql(p: str, *, structs: bool) -> str:
+    """Return the fixture SQL with catalog prefix `p`, with the struct table if the backend has structs."""
+    return FIXTURE_SQL.format(p=p) + (STRUCT_SQL.format(p=p) if structs else "")
+
+
 @dataclass(frozen=True)
 class Backend:
-    """A local backend: how to set up the fixture data and how a config reaches it."""
+    """A backend: how to set up the fixture data and how a config reaches it."""
 
     name: str
     accessor: str
     has_structs: bool
-    database_setup: Callable[[Path], str] = field(repr=False)
+    # Returns the config's database_setup; a service backend's from the session fixture named by `service`
+    database_setup: Callable[[Path], str] | None = field(default=None, repr=False)
+    service: str | None = None
+    # Prepended to the cases' table names, e.g. BigQuery's dataset
+    table_prefix: str = ""
 
 
 def _setup_attached(attach: str, *, structs: bool) -> Callable[[Path], str]:
@@ -69,9 +88,7 @@ def _setup_attached(attach: str, *, structs: bool) -> Callable[[Path], str]:
         statement = attach.format(path=tmp_path / "source.db")
         conn = duckdb.connect()
         conn.execute(statement)
-        conn.execute(FIXTURE_SQL.format(p="src."))
-        if structs:
-            conn.execute(STRUCT_SQL.format(p="src."))
+        conn.execute(_fixture_sql("src.", structs=structs))
         conn.close()
         return statement
 
@@ -83,7 +100,7 @@ BACKENDS = [
         "duckdb_memory",
         accessor="",
         has_structs=True,
-        database_setup=lambda _: FIXTURE_SQL.format(p="") + STRUCT_SQL.format(p=""),
+        database_setup=lambda _: _fixture_sql("", structs=True),
     ),
     Backend(
         "duckdb_file",
@@ -98,6 +115,267 @@ BACKENDS = [
         database_setup=_setup_attached("ATTACH '{path}' AS src (TYPE sqlite)", structs=False),
     ),
 ]
+
+
+# Service backends: containers are started once per session, and only with KOALITY_SERVICES=1 (see CONTRIBUTING.md)
+SERVICES_ENV = "KOALITY_SERVICES"
+POSTGRES_IMAGE = "postgres:17-alpine"
+MOTO_IMAGE = "motoserver/moto:5.1.18"
+ICEBERG_REST_IMAGE = "apache/iceberg-rest-fixture:1.10.0"
+BIGQUERY_EMULATOR_IMAGE = "ghcr.io/goccy/bigquery-emulator:0.8.1"
+S3_KEY = "koality"
+
+SERVICE_BACKENDS = [
+    Backend("postgres", accessor="src", has_structs=False, service="postgres_service"),
+    Backend("s3_parquet", accessor="", has_structs=True, service="s3_parquet_service"),
+    Backend("s3_csv", accessor="", has_structs=False, service="s3_csv_service"),
+    Backend("iceberg_rest", accessor="src", has_structs=True, service="iceberg_service", table_prefix="contract."),
+    Backend("bigquery_emulator", accessor="bq", has_structs=True, service="bigquery_service", table_prefix="contract."),
+]
+
+
+@dataclass(frozen=True)
+class Service:
+    """A started service with the fixture data: the database_setup reaching it, and the backend to use for it."""
+
+    database_setup: str
+    backend: type[BigQueryBackend] | None = None
+
+
+@dataclass(frozen=True)
+class S3:
+    """The moto S3 server: its endpoint from the host, and the network other containers reach it on as `moto`."""
+
+    endpoint: str
+    network: "Network"
+    secret_sql: str
+
+
+class EmulatorBigQueryBackend(BigQueryBackend):
+    """The BigQuery backend, reading results through the REST API.
+
+    The bigquery extension always opens the Storage Read API's gRPC channel with TLS, which the emulator
+    doesn't serve.
+    """
+
+    query_options: ClassVar[Mapping[str, object]] = {"use_rest_api": True}
+
+
+def _fixture_tables(*, structs: bool) -> duckdb.DuckDBPyConnection:
+    """Return an in-memory connection with the fixture tables, to copy into a service."""
+    conn = duckdb.connect()
+    conn.execute(_fixture_sql("", structs=structs))
+    return conn
+
+
+def _connect(setup: str, attempts: int = 30) -> duckdb.DuckDBPyConnection:
+    """Return a connection that ran `setup`, retrying while a just-started service refuses connections."""
+    for _ in range(attempts - 1):
+        conn = duckdb.connect()
+        try:
+            return conn.execute(setup)
+        except duckdb.IOException:
+            conn.close()
+            time.sleep(1)
+    return duckdb.connect().execute(setup)
+
+
+def _execute_each(conn: duckdb.DuckDBPyConnection, sql: str) -> None:
+    """Run each statement of `sql` in its own transaction (Iceberg can't insert into a table it created in one)."""
+    for statement in duckdb.extract_statements(sql):
+        conn.execute(statement)
+
+
+@pytest.fixture(scope="session")
+def services_enabled() -> None:
+    """Skip the service backends unless enabled (they need Docker and the `services` dependency group)."""
+    if not os.environ.get(SERVICES_ENV):
+        pytest.skip(f"Set {SERVICES_ENV}=1 to run the contract suite against emulated services (needs Docker).")
+    try:
+        import testcontainers  # noqa: F401, PLC0415
+    except ImportError:
+        pytest.fail("The service backends need testcontainers: install it with `uv sync --group services`.")
+
+
+@pytest.fixture(scope="session")
+def postgres_service(services_enabled: None) -> Iterator[Service]:  # noqa: ARG001
+    """Start Postgres with the fixture tables, attached through DuckDB's postgres extension."""
+    from testcontainers.core.container import DockerContainer  # noqa: PLC0415
+    from testcontainers.core.wait_strategies import LogMessageWaitStrategy  # noqa: PLC0415
+
+    container = (
+        DockerContainer(POSTGRES_IMAGE)
+        .with_envs(**{f"POSTGRES_{name}": "koality" for name in ("USER", "PASSWORD", "DB")})
+        .with_exposed_ports(5432)
+        # The server restarts once after initializing the database
+        .waiting_for(LogMessageWaitStrategy("database system is ready to accept connections", times=2))
+    )
+    with container:
+        host, port = container.get_container_host_ip(), container.get_exposed_port(5432)
+        setup = (
+            "INSTALL postgres; LOAD postgres; "
+            f"ATTACH 'host={host} port={port} user=koality password=koality dbname=koality' AS src (TYPE postgres)"
+        )
+        conn = _connect(setup)
+        _execute_each(conn, _fixture_sql("src.", structs=False))
+        conn.close()
+        yield Service(setup)
+
+
+@pytest.fixture(scope="session")
+def s3_service(services_enabled: None) -> Iterator[S3]:  # noqa: ARG001
+    """Start a moto S3 server, for files and for the Iceberg warehouse."""
+    from testcontainers.core.container import DockerContainer  # noqa: PLC0415
+    from testcontainers.core.network import Network  # noqa: PLC0415
+    from testcontainers.core.wait_strategies import HttpWaitStrategy  # noqa: PLC0415
+
+    with Network() as network:
+        container = (
+            DockerContainer(MOTO_IMAGE)
+            .with_exposed_ports(5000)
+            .with_network(network)
+            .with_network_aliases("moto")
+            .waiting_for(HttpWaitStrategy(5000, "/moto-api/"))
+        )
+        with container:
+            endpoint = f"{container.get_container_host_ip()}:{container.get_exposed_port(5000)}"
+            secret_sql = (
+                f"INSTALL httpfs; LOAD httpfs; CREATE SECRET (TYPE s3, KEY_ID '{S3_KEY}', SECRET '{S3_KEY}', "
+                f"REGION 'us-east-1', ENDPOINT '{endpoint}', URL_STYLE 'path', USE_SSL false); "
+            )
+            for bucket in ("files", "warehouse"):
+                # moto accepts unsigned requests
+                bucket_url = f"http://{endpoint}/{bucket}"
+                with urllib.request.urlopen(urllib.request.Request(bucket_url, method="PUT"), timeout=30):
+                    pass
+            yield S3(endpoint, network, secret_sql)
+
+
+def _s3_files_service(s3: S3, file_format: str, *, structs: bool) -> Service:
+    """Copy the fixture tables to S3 as `file_format` files, and return views over them."""
+    conn = _fixture_tables(structs=structs)
+    conn.execute(s3.secret_sql)
+    views = []
+    for (table,) in conn.execute("SHOW TABLES").fetchall():
+        path = f"s3://files/{table}.{file_format}"
+        conn.execute(f"COPY \"{table}\" TO '{path}' (FORMAT {file_format})")
+        views.append(f"CREATE VIEW \"{table}\" AS SELECT * FROM read_{file_format}('{path}')")  # noqa: S608
+    conn.close()
+    return Service(s3.secret_sql + "; ".join(views))
+
+
+@pytest.fixture(scope="session")
+def s3_parquet_service(s3_service: S3) -> Service:
+    """Put the fixture tables on S3 as Parquet files, read through views."""
+    return _s3_files_service(s3_service, "parquet", structs=True)
+
+
+@pytest.fixture(scope="session")
+def s3_csv_service(s3_service: S3) -> Service:
+    """Put the fixture tables on S3 as CSV files, read through views."""
+    return _s3_files_service(s3_service, "csv", structs=False)
+
+
+@pytest.fixture(scope="session")
+def iceberg_service(s3_service: S3) -> Iterator[Service]:
+    """Start an Iceberg REST catalog with its warehouse on S3, attached through DuckDB's iceberg extension."""
+    from testcontainers.core.container import DockerContainer  # noqa: PLC0415
+    from testcontainers.core.wait_strategies import HttpWaitStrategy  # noqa: PLC0415
+
+    container = (
+        DockerContainer(ICEBERG_REST_IMAGE)
+        .with_envs(
+            AWS_ACCESS_KEY_ID=S3_KEY,
+            AWS_SECRET_ACCESS_KEY=S3_KEY,
+            AWS_REGION="us-east-1",
+            CATALOG_WAREHOUSE="s3://warehouse/",
+            CATALOG_IO__IMPL="org.apache.iceberg.aws.s3.S3FileIO",
+            CATALOG_S3_ENDPOINT="http://moto:5000",
+            CATALOG_S3_PATH__STYLE__ACCESS="true",
+        )
+        .with_exposed_ports(8181)
+        .with_network(s3_service.network)
+        .waiting_for(HttpWaitStrategy(8181, "/v1/config"))
+    )
+    with container:
+        endpoint = f"http://{container.get_container_host_ip()}:{container.get_exposed_port(8181)}"
+        setup = (
+            f"{s3_service.secret_sql}INSTALL iceberg; LOAD iceberg; "
+            f"ATTACH 'warehouse' AS src (TYPE iceberg, ENDPOINT '{endpoint}', AUTHORIZATION_TYPE 'none')"
+        )
+        conn = _connect(setup)
+        # The REST fixture's table metadata has no metadata log, which DuckDB otherwise needs to insert
+        conn.execute("SET iceberg_use_metadata_log = false")
+        # An Iceberg catalog has no default namespace, so the tables are named `contract.<table>`
+        conn.execute("CREATE SCHEMA src.contract")
+        _execute_each(conn, _fixture_sql("src.contract.", structs=True))
+        conn.close()
+        yield Service(setup)
+
+
+def _bigquery_type(type_: DuckDBPyType) -> str:
+    if type_.id == "struct":
+        return "STRUCT<" + ", ".join(f"{name} {_bigquery_type(child)}" for name, child in type_.children) + ">"
+    return {"date": "DATE", "varchar": "STRING", "double": "FLOAT64"}[type_.id]
+
+
+def _bigquery_value(value: object, type_: DuckDBPyType) -> str:
+    if value is None:
+        return f"CAST(NULL AS {_bigquery_type(type_)})"
+    if type_.id == "struct":
+        assert isinstance(value, dict)
+        fields = ", ".join(f"{_bigquery_value(value[name], child)} AS {name}" for name, child in type_.children)
+        return f"STRUCT({fields})"
+    return f"CAST({bigquery_literal(value)} AS {_bigquery_type(type_)})"
+
+
+@pytest.fixture(scope="session")
+def bigquery_service(services_enabled: None) -> Iterator[Service]:  # noqa: ARG001
+    """Start the BigQuery emulator with the fixture tables in dataset `contract`, attached as `bq`.
+
+    The emulator lacks INFORMATION_SCHEMA, which the extension's catalog needs, so the tables are created with
+    BigQuery SQL through `bigquery_execute`; koality's BigQuery backend only runs SQL in BigQuery anyway.
+    """
+    from testcontainers.core.container import DockerContainer  # noqa: PLC0415
+    from testcontainers.core.wait_strategies import LogMessageWaitStrategy  # noqa: PLC0415
+
+    container = (
+        DockerContainer(BIGQUERY_EMULATOR_IMAGE)
+        .with_command("--project=koality --dataset=contract")
+        .with_exposed_ports(9050)
+        .waiting_for(LogMessageWaitStrategy("REST server listening"))
+    )
+    with container:
+        endpoint = f"http://{container.get_container_host_ip()}:{container.get_exposed_port(9050)}"
+        setup = (
+            "INSTALL bigquery FROM community; LOAD bigquery; "
+            # The emulator accepts any token
+            "CREATE SECRET (TYPE bigquery, SCOPE 'bq://koality', ACCESS_TOKEN 'emulator'); "
+            f"ATTACH 'project=koality api_endpoint={endpoint}' AS bq (TYPE bigquery)"
+        )
+        conn = _fixture_tables(structs=True)
+        conn.execute(setup)
+        for (table,) in conn.execute("SHOW TABLES").fetchall():
+            relation = conn.table(f'"{table}"')
+            columns = list(zip(relation.columns, relation.types, strict=True))
+            statements = [
+                f"CREATE TABLE contract.{table} ("
+                + ", ".join(f"{name} {_bigquery_type(type_)}" for name, type_ in columns)
+                + ")",
+            ]
+            if rows := relation.fetchall():
+                values = ", ".join(
+                    "("
+                    + ", ".join(_bigquery_value(value, type_) for value, (_, type_) in zip(row, columns, strict=True))
+                    + ")"
+                    for row in rows
+                )
+                columns_list = ", ".join(relation.columns)
+                statements.append(f"INSERT INTO contract.{table} ({columns_list}) VALUES {values}")  # noqa: S608
+            for statement in statements:
+                conn.execute("CALL bigquery_execute('bq', ?)", [statement])
+        conn.close()
+        yield Service(setup, EmulatorBigQueryBackend)
 
 
 @dataclass(frozen=True)
@@ -234,6 +512,8 @@ def _config(backend: Backend, database_setup: str, check: dict) -> Config:
     # MatchRateCheck filters its left table only; its right table is a dimension table without a date
     if check["check_type"] != "MatchRateCheck":
         check = {**check, "filters": {**DATE_FILTER, **check.get("filters", {})}}
+    tables = {key: backend.table_prefix + check[key] for key in ("table", "left_table", "right_table") if key in check}
+    check = {**check, **tables}
     return Config.model_validate(
         {
             "name": "contract",
@@ -258,13 +538,32 @@ def _sqlite_unavailable() -> str | None:
     return None
 
 
-@pytest.fixture(params=BACKENDS, ids=lambda backend: backend.name)
+@pytest.fixture(
+    params=[
+        *BACKENDS,
+        *(pytest.param(backend, marks=pytest.mark.services, id=backend.name) for backend in SERVICE_BACKENDS),
+    ],
+    ids=lambda backend: backend.name,
+)
 def backend(request: pytest.FixtureRequest) -> Backend:
-    """Each local backend, skipped if DuckDB cannot load its extension."""
+    """Each backend, skipped if DuckDB cannot load its extension (a service is skipped by `services_enabled`)."""
     backend: Backend = request.param
     if backend.name == "sqlite" and (reason := _sqlite_unavailable()):
         pytest.skip(f"DuckDB's sqlite extension is not available: {reason}")
     return backend
+
+
+@pytest.fixture
+def database_setup(backend: Backend, tmp_path: Path, request: pytest.FixtureRequest) -> str:
+    """Return the database_setup that reaches the backend's fixture data, creating the data if needed."""
+    if backend.service is None:
+        assert backend.database_setup is not None
+        return backend.database_setup(tmp_path)
+    service: Service = request.getfixturevalue(backend.service)
+    if service.backend is not None:
+        request.getfixturevalue("registry")
+        register_backend(service.backend)
+    return service.database_setup
 
 
 @pytest.fixture
@@ -285,13 +584,13 @@ def make_executor() -> Iterator[Callable[[Config], CheckExecutor]]:
 def test_check_gives_the_same_result_on_every_backend(
     backend: Backend,
     case: Case,
-    tmp_path: Path,
+    database_setup: str,
     make_executor: Callable[[Config], CheckExecutor],
 ) -> None:
     """The check's value and result match the expectation computed by hand from the fixture data."""
     if case.needs_structs and not backend.has_structs:
         pytest.skip(f"{backend.name} has no STRUCT type")
-    executor = make_executor(_config(backend, backend.database_setup(tmp_path), case.check))
+    executor = make_executor(_config(backend, database_setup, case.check))
 
     results = executor()
 
@@ -304,17 +603,22 @@ def test_check_gives_the_same_result_on_every_backend(
 
 def test_empty_table_reports_missing_data(
     backend: Backend,
-    tmp_path: Path,
+    database_setup: str,
     make_executor: Callable[[Config], CheckExecutor],
 ) -> None:
     """A check on a table without rows for the date gives a data_exists record (no value) and fails the run."""
     check = {"check_type": "CountCheck", "table": "empty_orders", "check_column": "*"}
-    executor = make_executor(_config(backend, backend.database_setup(tmp_path), check))
+    executor = make_executor(_config(backend, database_setup, check))
 
     results = executor()
 
     assert results == [
-        {"DATE": DATE, "METRIC_NAME": "data_exists", "IDENTIFIER": "ALL", "TABLE": "empty_orders"},
+        {
+            "DATE": DATE,
+            "METRIC_NAME": "data_exists",
+            "IDENTIFIER": "ALL",
+            "TABLE": f"{backend.table_prefix}empty_orders",
+        },
     ]
     assert executor.check_failed
     assert not executor.check_errored

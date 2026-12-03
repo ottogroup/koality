@@ -84,6 +84,9 @@ docs = [
     "mkdocs-material>=9.1.15,<10",
     "mkdocstrings-python>=1.1.2,<3",
 ]
+services = [
+    "testcontainers>=4.15.0,<5",
+]
 
 [tool.ruff]
 include = ["pyproject.toml", "src/**/*.py", "tests/**/*.py"]
@@ -112,6 +115,7 @@ markers = [
     "unit: unit tests",
     "integration: integration tests",
     "bigquery_live: live BigQuery tests requiring real GCP credentials (opt-in, excluded by default)",
+    "services: contract tests against emulated services started with testcontainers (opt-in, excluded by default)",
 ]
 testpaths = ["tests"]
 
@@ -132,9 +136,10 @@ check_unused_dependencies = "deptry src/koality"
 check_githubactions = "zizmor .github/workflows/"
 # Testing.
 test_unit = "pytest -m unit"
-test_integration = "pytest -m integration"
-test = "pytest -m \"not bigquery_live\"" # runs unit + integration, excludes opt-in live BigQuery tests
+test_integration = "pytest -m \"integration and not services\""
+test = "pytest -m \"not bigquery_live and not services\"" # runs unit + integration, excludes opt-in live and service tests
 test_bigquery_live = "pytest -m bigquery_live"
+test_services = { cmd = "pytest -m services", env = { KOALITY_SERVICES = "1" } }
 # Docs
 docs_serve = "mkdocs serve"
 

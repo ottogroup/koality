@@ -70,6 +70,28 @@ jobs:
           KOALITY_BIGQUERY_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
         run: uv run poe test_bigquery_live
 
+  tests-services:
+    # The contract suite against emulated services (Postgres, S3, Iceberg REST, BigQuery), started by
+    # testcontainers on the runner's Docker
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    name: Contract suite against emulated services
+    steps:
+      - name: Acquire sources
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@v10.3.3
+        with:
+          python-version: "3.15"
+
+      - name: Install project
+        run: uv sync --group services
+
+      - name: Run service tests
+        run: uv run poe test_services
+
   tests-lowest:
     # Verify the lower bounds in pyproject.toml: resolve only the runtime dependencies at their
     # minimum versions. `uv sync --resolution lowest-direct` would resolve them together with the
@@ -103,4 +125,4 @@ jobs:
           uv pip install --requirements "$RUNNER_TEMP/lowest.txt" --editable . pytest pytest-xdist
 
       - name: Run tests
-        run: uv run --no-sync pytest -m "not bigquery_live" -n auto
+        run: uv run --no-sync pytest -m "not bigquery_live and not services" -n auto

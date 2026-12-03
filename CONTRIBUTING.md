@@ -68,6 +68,46 @@ poe test_unit
 poe test_integration
 ```
 
+#### Contract Suite Against Emulated Services (opt-in)
+
+`tests/integration/test_backend_contract.py` runs every check type on every
+backend. Besides the local backends, it covers backends that need a service,
+emulated in Docker containers that [testcontainers](https://testcontainers.com/)
+starts and removes for the test session:
+
+| Backend | Emulation |
+|---|---|
+| Postgres | `postgres` image, attached with DuckDB's `postgres` extension |
+| Parquet and CSV files on S3 | [moto](https://docs.getmoto.org/) server, read with `httpfs` |
+| Iceberg | `apache/iceberg-rest-fixture` with its warehouse on moto, attached with the `iceberg` extension |
+| BigQuery | [`goccy/bigquery-emulator`](https://github.com/goccy/bigquery-emulator), attached with the `bigquery` extension |
+
+These tests are marked `services` and excluded from `poe test`. They need Docker
+and the `services` dependency group:
+
+```bash
+uv sync --group services
+poe test_services  # sets KOALITY_SERVICES=1, without which the tests are skipped
+```
+
+With [Colima](https://github.com/abiosoft/colima) instead of Docker Desktop, point
+testcontainers at Colima's socket first:
+
+```bash
+export DOCKER_HOST="unix://$HOME/.colima/default/docker.sock"
+export TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/var/run/docker.sock
+```
+
+These are emulators, not the real services: they check the SQL koality writes and
+the DuckDB extensions it goes through, not every behaviour of the service. Only
+Postgres is the real database; moto is a community S3 mock, the Iceberg image is
+the Iceberg project's REST catalog test fixture, and the BigQuery emulator is a
+community project (Google has none). For BigQuery, the live tests below remain the
+authoritative check. The images are pinned in the test module. The BigQuery emulator serves the Storage
+Read API without TLS, which the `bigquery` extension does not support, so these
+tests read results through the REST API (`BigQueryBackend.query_options`). CI runs
+the suite in the `Tests` workflow's "Contract suite against emulated services" job.
+
 #### Live BigQuery Tests (opt-in)
 
 `tests/live/` contains tests that run against a real BigQuery project instead

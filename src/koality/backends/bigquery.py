@@ -2,6 +2,8 @@
 """Backend for BigQuery, attached through DuckDB's community `bigquery` extension."""
 
 import datetime as dt
+from collections.abc import Mapping
+from types import MappingProxyType
 from typing import ClassVar
 
 import duckdb
@@ -32,10 +34,13 @@ class BigQueryBackend(Backend):
     """Runs SQL in BigQuery itself, through `bigquery_query` (reads, which supports views) and `bigquery_execute`.
 
     `table` and `result_table` are passed to BigQuery as written (`dataset.table` or `project.dataset.table`),
-    and filter values are written as BigQuery literals.
+    and filter values are written as BigQuery literals. `query_options` are named arguments passed to every
+    `bigquery_query` call; a subclass setting it to `{"use_rest_api": True}` reads results through the REST API
+    instead of the Storage Read API (e.g. for an emulator, or without permission to create read sessions).
     """
 
     type: ClassVar[str] = "bigquery"
+    query_options: ClassVar[Mapping[str, object]] = MappingProxyType({})
 
     def table_ref(self, table: str) -> str:
         """Return `table` in backticks, as BigQuery resolves it."""
@@ -59,7 +64,8 @@ class BigQueryBackend(Backend):
         accessor = sql_literal(self.database_accessor)
         if sql.strip().upper().startswith(_WRITE_STATEMENTS):
             return self.duckdb_client.query(f"CALL bigquery_execute({accessor}, ${tag}${sql}${tag}$)")
-        return self.duckdb_client.query(f"SELECT * FROM bigquery_query({accessor}, ${tag}${sql}${tag}$)")  # noqa: S608
+        options = "".join(f", {name} := {sql_literal(value)}" for name, value in self.query_options.items())
+        return self.duckdb_client.query(f"SELECT * FROM bigquery_query({accessor}, ${tag}${sql}${tag}${options})")  # noqa: S608
 
     def write_results(self, result_table: str, rows: list[dict], identifier_column: str, now: dt.datetime) -> str:
         """Append `rows` to `result_table` through BigQuery, with values as escaped BigQuery literals."""
