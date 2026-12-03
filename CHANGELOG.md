@@ -49,6 +49,9 @@ Types of changes:
   value set directly on a check (`- shop_id: SHOP01`) was always ignored and is now an error; use
   `filters: {shop_id: SHOP01}`. `extra_info` and `date_info` can now be set in YAML
   ([#100](https://github.com/ottogroup/koality/issues/100))
+- New logo: a pixel-grid koala and wordmark as small SVGs (`docs/assets/logo/`), with a dark variant for the README
+  header and the icon as docs logo and favicon. The 10 MB of PNG illustrations are removed
+  ([#136](https://github.com/ottogroup/koality/issues/136))
 
 ### Fixed
 
