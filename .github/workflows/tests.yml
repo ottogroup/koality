@@ -90,6 +90,9 @@ jobs:
         run: uv sync --group services
 
       - name: Run service tests
+        env:
+          # The runner is discarded after the job, so testcontainers' reaper container isn't needed
+          TESTCONTAINERS_RYUK_DISABLED: "true"
         run: uv run poe test_services
 
   tests-lowest:

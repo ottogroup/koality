@@ -120,8 +120,8 @@ BACKENDS = [
 # Service backends: containers are started once per session, and only with KOALITY_SERVICES=1 (see CONTRIBUTING.md)
 SERVICES_ENV = "KOALITY_SERVICES"
 POSTGRES_IMAGE = "postgres:17-alpine"
-MOTO_IMAGE = "motoserver/moto:5.1.18"
-ICEBERG_REST_IMAGE = "apache/iceberg-rest-fixture:1.10.0"
+MOTO_IMAGE = "motoserver/moto:5.2.6"
+ICEBERG_REST_IMAGE = "apache/iceberg-rest-fixture:1.10.1"
 BIGQUERY_EMULATOR_IMAGE = "ghcr.io/goccy/bigquery-emulator:0.8.1"
 S3_KEY = "koality"
 
@@ -333,8 +333,10 @@ def _bigquery_value(value: object, type_: DuckDBPyType) -> str:
 def bigquery_service(services_enabled: None) -> Iterator[Service]:  # noqa: ARG001
     """Start the BigQuery emulator with the fixture tables in dataset `contract`, attached as `bq`.
 
-    The emulator lacks INFORMATION_SCHEMA, which the extension's catalog needs, so the tables are created with
-    BigQuery SQL through `bigquery_execute`; koality's BigQuery backend only runs SQL in BigQuery anyway.
+    The extension's catalog can't be used: the emulator doesn't resolve the project-qualified
+    `INFORMATION_SCHEMA.COLUMNS` it looks columns up in, and without that the catalog reads and writes through the
+    Storage APIs over gRPC with TLS, which the emulator doesn't serve. So the tables are created with BigQuery SQL
+    through `bigquery_execute`; koality's BigQuery backend only runs SQL in BigQuery anyway.
     """
     from testcontainers.core.container import DockerContainer  # noqa: PLC0415
     from testcontainers.core.wait_strategies import LogMessageWaitStrategy  # noqa: PLC0415
