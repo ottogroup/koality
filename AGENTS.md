@@ -34,7 +34,8 @@ Purpose: Guide Copilot to produce accurate, minimal, and maintainable changes fo
 
 ## Testing guidance
 - Tests live in `tests/unit` and `tests/integration` with pytest markers
-- Integration tests use in-memory DuckDB fixtures from `tests/conftest.py`
+- Integration tests use in-memory DuckDB fixtures from `tests/integration/conftest.py`
+- `tests/integration/test_backend_contract.py` runs every check type on every local backend (in-memory DuckDB, attached DuckDB file, SQLite) and pins each check's SQL in `tests/integration/snapshots/check_sql/`; after an intended SQL change, regenerate with `KOALITY_UPDATE_SNAPSHOTS=1 poe test_integration` and review the diff. Its SQLite backend is the one sanctioned exception to "no external services": DuckDB downloads its `sqlite` extension on first use (skipped when that's impossible, e.g. offline)
 - When adding features, include focused unit tests and, when SQL/duckdb behavior is involved, an integration test
 - `tests/live/` is a sanctioned, opt-in exception to the "no external services" rule below: real BigQuery tests, marked `bigquery_live`, excluded from `poe test` and skipped unless `KOALITY_BIGQUERY_LIVE=1` plus GCP credentials are present
 

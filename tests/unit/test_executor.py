@@ -11,7 +11,7 @@ import pytest
 from pydantic_yaml import parse_yaml_raw_as
 
 from koality.checks import CountCheck, NullRatioCheck
-from koality.executor import CheckExecutor
+from koality.executor import CheckExecutor, _filter_key
 from koality.models import Config
 
 
@@ -375,3 +375,14 @@ def test_config_verbose_mode_logs_query(caplog: pytest.LogCaptureFixture) -> Non
 
     query_logs = [r.message for r in caplog.records if "Query" in r.message]
     assert query_logs, "Expected DEBUG query logs when defaults.verbose=True"
+
+
+@pytest.mark.unit
+def test_filter_key_is_hashable_for_list_values() -> None:
+    """IN / NOT IN filters have list values; their key must still be hashable (and equal for equal filters)."""
+    filters = {"shop": {"column": "shop", "value": ["O'Brien", "B"], "operator": "IN", "type": "other"}}
+
+    key = _filter_key(filters)
+
+    assert {key} == {_filter_key({"shop": {**filters["shop"], "value": ["O'Brien", "B"]}})}
+    assert dict(dict(key)["shop"])["value"] == ("O'Brien", "B")
