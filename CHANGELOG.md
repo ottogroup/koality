@@ -22,6 +22,10 @@ Types of changes:
   Python 3.15 without building DuckDB from source; 2.0.1 also contains a security fix for remote path traversal.
   Relation `fetchone()` calls, removed in DuckDB 2.0, were replaced
   ([#103](https://github.com/ottogroup/koality/issues/103))
+- Raise minimum versions that did not work: `click>=8.2.0` (8.1.x exits 0 instead of 2 when called without a
+  command), `pydantic>=2.14.0` (first release whose `pydantic-core` has Python 3.15 wheels) and `pyyaml>=6.0.1`
+  (6.0 cannot be installed on Python 3.12). CI now tests the lowest allowed runtime dependencies on Python 3.12
+  and 3.15.
 
 ### Fixed
 

@@ -1,7 +1,6 @@
 name: Tests
 
 permissions:
-    id-token: write
     contents: read
 
 on:
@@ -21,6 +20,10 @@ concurrency:
 jobs:
   tests:
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      # Workload Identity Federation for the live BigQuery tests
+      id-token: write
     strategy:
       matrix:
         os: ["ubuntu-latest"]
@@ -66,3 +69,38 @@ jobs:
           KOALITY_BIGQUERY_COLUMN: ${{ vars.BIGQUERY_TEST_COLUMN }}
           KOALITY_BIGQUERY_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
         run: uv run poe test_bigquery_live
+
+  tests-lowest:
+    # Verify the lower bounds in pyproject.toml: resolve only the runtime dependencies at their
+    # minimum versions. `uv sync --resolution lowest-direct` would resolve them together with the
+    # dev group, which can silently raise runtime minimums (e.g. poethepoet requires newer pyyaml).
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.12", "3.15"]
+    name: Python ${{ matrix.python-version }} with lowest dependencies
+    env:
+      PYTHON_VERSION: ${{ matrix.python-version }}
+    steps:
+      - name: Acquire sources
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@v10.3.3
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Resolve lowest runtime dependencies
+        run: |
+          uv pip compile pyproject.toml --resolution lowest-direct --python-version "$PYTHON_VERSION" \
+            --output-file "$RUNNER_TEMP/lowest.txt"
+          cat "$RUNNER_TEMP/lowest.txt"
+
+      - name: Install project with lowest runtime dependencies
+        run: |
+          uv venv
+          uv pip install --requirements "$RUNNER_TEMP/lowest.txt" --editable . pytest pytest-xdist
+
+      - name: Run tests
+        run: uv run --no-sync pytest -m "not bigquery_live" -n auto
