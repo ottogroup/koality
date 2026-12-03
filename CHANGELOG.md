@@ -59,6 +59,9 @@ Types of changes:
   `query_wrapped`/`bytes_billed` attributes are removed. A bundle's `defaults.check_type` must now be a concrete
   check type (`DataQualityCheck` and `ColumnTransformationCheck` are rejected)
   ([#104](https://github.com/ottogroup/koality/issues/104))
+- New logo: a pixel-grid koala and wordmark as small SVGs (`docs/assets/logo/`), with a dark variant for the README
+  header and the icon as docs logo and favicon. The 10 MB of PNG illustrations are removed
+  ([#136](https://github.com/ottogroup/koality/issues/136))
 
 ### Fixed
 

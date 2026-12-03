@@ -5,8 +5,8 @@ repo_name: ottogroup/koality
 
 theme:
   name: "material"
-  logo: assets/icon.png
-  favicon: assets/icon.png
+  logo: assets/logo/icon.svg
+  favicon: assets/logo/icon.svg
   language: en
   custom_dir: docs/overrides
   icon:

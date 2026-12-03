@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="docs/assets/logo.png" alt="Koality Logo" width="400">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo/lockup-dark.svg">
+    <img src="docs/assets/logo/lockup.svg" alt="Koality Logo" width="400">
+  </picture>
 </p>
 
 <p align="center">
