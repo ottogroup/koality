@@ -119,6 +119,13 @@ markers = [
 ]
 testpaths = ["tests"]
 
+[tool.coverage.run]
+branch = true
+source = ["koality"]
+
+[tool.coverage.report]
+fail_under = 85
+
 [tool.poe.tasks]
 # Linting and formatting.
 format = [
