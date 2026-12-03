@@ -46,6 +46,7 @@ jobs:
         run: uv sync
 
       - name: Run tests, with coverage
+        id: tests
         env:
           KOALITY_BIGQUERY_LIVE: "1"
           KOALITY_BIGQUERY_PROJECT: ${{ secrets.BIGQUERY_TEST_PROJECT }}
@@ -54,14 +55,15 @@ jobs:
           KOALITY_BIGQUERY_COLUMN: ${{ vars.BIGQUERY_TEST_COLUMN }}
           KOALITY_BIGQUERY_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
         run: |
-          uv run pytest --cov=koality tests/
-          uv run coverage xml
+          uv run pytest --cov=koality --cov-report=term-missing --cov-report=xml tests/
 
       - name: Upload coverage report to Codecov
+        # Upload also when coverage is below the threshold, so Codecov reports the drop
+        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
         uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }} # zizmor: ignore[secrets-outside-env]
-          file: ./coverage.xml
+          files: ./coverage.xml
           flags: unittests
           env_vars: OS,PYTHON
           name: codecov-umbrella

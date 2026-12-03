@@ -166,6 +166,48 @@ def test_identifier_column_name(duckdb_client: duckdb.DuckDBPyConnection) -> Non
     assert duckdb_client.execute('SELECT DISTINCT "SHOP" FROM dqm_results').fetchall() == [("SHOP01",)]
 
 
+def test_missing_data_is_persisted_as_one_row_per_table_and_date(duckdb_client: duckdb.DuckDBPyConnection) -> None:
+    """Missing-data records of several checks and identifiers are written as one FAIL row listing the identifiers."""
+    duckdb_client.execute(ORDERS.format(catalog=""))
+
+    def bundle(shop: str) -> dict:
+        return {
+            "name": shop,
+            "defaults": {
+                "table": "orders",
+                "filters": {"shop": {"column": "shop", "value": shop, "type": "identifier"}},
+            },
+            "checks": [
+                {"check_type": "CountCheck", "check_column": "*"},
+                {"check_type": "NullRatioCheck", "check_column": "i"},
+            ],
+        }
+
+    config = Config.model_validate(
+        {
+            "name": "persist",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {
+                "result_table": "dqm_results",
+                "filters": {"d": {"column": "d", "value": "2024-01-01", "type": "date"}},
+            },
+            "check_bundles": [bundle("SHOP01"), bundle("SHOP98"), bundle("SHOP99")],
+        },
+    )
+
+    CheckExecutor(config, duckdb_client=duckdb_client)()
+
+    rows = duckdb_client.execute(
+        'SELECT "METRIC_NAME", "TABLE", "IDENTIFIER", "COLUMN", "VALUE", "RESULT" FROM dqm_results ORDER BY ALL',
+    ).fetchall()
+    assert rows == [
+        ("data_exists", "orders", "shop=SHOP98, shop=SHOP99", None, None, "FAIL"),
+        ("i_null_ratio", "orders", "shop=SHOP01", "i", 0.0, "SUCCESS"),
+        ("row_count", "orders", "shop=SHOP01", "*", 5.0, "SUCCESS"),
+    ]
+
+
 def _result(**overrides: object) -> dict:
     return {
         "DATE": "2024-01-01",

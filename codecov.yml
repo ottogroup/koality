@@ -2,8 +2,8 @@ coverage:
   status:
     project:
       default:
-        target: 75%
+        target: 85%
 
     patch:
       default:
-        informational: true
+        target: 80%
