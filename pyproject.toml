@@ -90,7 +90,7 @@ services = [
 [tool.uv.sources]
 # Zensical's fork of mike, published only on GitHub, until Zensical ships native versioning:
 # https://zensical.org/docs/compatibility/mkdocs/mike/
-mike = { git = "https://github.com/squidfunk/mike" }
+mike = { git = "https://github.com/squidfunk/mike", rev = "2d4ad799442f4592db8ad53b179bfb33db8c69ac" }
 
 [tool.ruff]
 include = ["pyproject.toml", "src/**/*.py", "tests/**/*.py"]

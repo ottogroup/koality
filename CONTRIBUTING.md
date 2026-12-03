@@ -176,7 +176,7 @@ mkdocstrings. Zensical needs a regular (not free-threaded) CPython build.
 # Serve docs locally with live reload
 poe docs_serve
 
-# Build the docs into site/, failing on warnings
+# Build the docs into site/, failing on Zensical warnings such as broken links (griffe docstring warnings do not fail it)
 poe docs_build
 ```
 

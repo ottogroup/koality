@@ -458,7 +458,7 @@ dev = [
     { name = "zizmor", specifier = ">=1.2.2,<2" },
 ]
 docs = [
-    { name = "mike", git = "https://github.com/squidfunk/mike" },
+    { name = "mike", git = "https://github.com/squidfunk/mike?rev=2d4ad799442f4592db8ad53b179bfb33db8c69ac" },
     { name = "mkdocstrings-python", specifier = ">=1.1.2,<3" },
     { name = "zensical", specifier = ">=0.1.5,<1" },
 ]
@@ -598,7 +598,7 @@ wheels = [
 [[package]]
 name = "mike"
 version = "2.2.0+zensical.0.1.0"
-source = { git = "https://github.com/squidfunk/mike#2d4ad799442f4592db8ad53b179bfb33db8c69ac" }
+source = { git = "https://github.com/squidfunk/mike?rev=2d4ad799442f4592db8ad53b179bfb33db8c69ac#2d4ad799442f4592db8ad53b179bfb33db8c69ac" }
 dependencies = [
     { name = "jinja2" },
     { name = "pyparsing" },
