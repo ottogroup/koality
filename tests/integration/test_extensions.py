@@ -11,10 +11,10 @@ import http.server
 import threading
 from collections.abc import Iterator
 from pathlib import Path
-from textwrap import dedent
 
 import duckdb
 import pytest
+import yaml
 from click.testing import CliRunner
 
 from koality.cli import EXIT_ERROR, EXIT_OK, cli
@@ -190,31 +190,33 @@ def test_config_reads_over_httpfs_without_install_in_database_setup(
     executor.duckdb_client.close()
 
 
-def _setup_config(tmp_path: Path, extensions: str, database_setup: str = '""') -> Path:
+def _setup_config(tmp_path: Path, extensions: list, database_setup: str = "") -> Path:
     config_path = tmp_path / "checks.yaml"
-    config_path.write_text(
-        dedent(f"""\
-            name: setup
-            extensions: {extensions}
-            extension_directory: {tmp_path / "extensions"}
-            database_setup: {database_setup}
-            database_accessor: ""
-            defaults:
-              filters:
-                d: {{column: d, value: "2024-01-01", type: date}}
-            check_bundles:
-              - name: orders
-                checks:
-                  - {{check_type: CountCheck, table: src.orders, check_column: "*", lower_threshold: 1}}
-            """),
-    )
+    # Dumped rather than written by hand, so paths (with backslashes on Windows) are quoted correctly
+    config = {
+        "name": "setup",
+        "extensions": extensions,
+        "extension_directory": str(tmp_path / "extensions"),
+        "database_setup": database_setup,
+        "database_accessor": "",
+        "defaults": {"filters": {"d": {"column": "d", "value": "2024-01-01", "type": "date"}}},
+        "check_bundles": [
+            {
+                "name": "orders",
+                "checks": [
+                    {"check_type": "CountCheck", "table": "src.orders", "check_column": "*", "lower_threshold": 1},
+                ],
+            },
+        ],
+    }
+    config_path.write_text(yaml.safe_dump(config))
     return config_path
 
 
 def test_setup_then_offline_run(tmp_path: Path) -> None:
     """`koality setup` installs the extensions; `koality run` then loads them without network access."""
     runner = CliRunner()
-    setup_config = _setup_config(tmp_path, "[sqlite]")
+    setup_config = _setup_config(tmp_path, ["sqlite"])
 
     first = runner.invoke(cli, ["setup", "--config_path", str(setup_config)])
     if first.exit_code != EXIT_OK:
@@ -225,11 +227,9 @@ def test_setup_then_offline_run(tmp_path: Path) -> None:
     assert (second.exit_code, second.output.split(",")[0]) == (EXIT_OK, "sqlite: Already installed")
 
     source = tmp_path / "source.db"
-    database_setup = (
-        f"\"ATTACH '{source}' AS src (TYPE sqlite); CREATE TABLE src.orders AS SELECT DATE '2024-01-01' AS d\""
-    )
+    database_setup = f"ATTACH '{source}' AS src (TYPE sqlite); CREATE TABLE src.orders AS SELECT DATE '2024-01-01' AS d"
     # The run can't reach this repository, so it works only because the extension is already installed
-    run_config = _setup_config(tmp_path, f"[{{name: sqlite, repository: '{UNREACHABLE_REPOSITORY}'}}]", database_setup)
+    run_config = _setup_config(tmp_path, [{"name": "sqlite", "repository": UNREACHABLE_REPOSITORY}], database_setup)
     result = runner.invoke(cli, ["run", "--config_path", str(run_config)])
 
     assert result.exit_code == EXIT_OK, result.output
@@ -237,7 +237,7 @@ def test_setup_then_offline_run(tmp_path: Path) -> None:
 
 def test_setup_fails_when_an_extension_cannot_be_installed(tmp_path: Path) -> None:
     """`koality setup` exits with 2 and names the extension it could not install."""
-    config_path = _setup_config(tmp_path, f"[{{name: missing_ext, repository: '{UNREACHABLE_REPOSITORY}'}}]")
+    config_path = _setup_config(tmp_path, [{"name": "missing_ext", "repository": UNREACHABLE_REPOSITORY}])
 
     result = CliRunner().invoke(cli, ["setup", "--config_path", str(config_path)])
 
@@ -248,7 +248,7 @@ def test_setup_fails_when_an_extension_cannot_be_installed(tmp_path: Path) -> No
 
 def test_setup_without_extensions(tmp_path: Path) -> None:
     """A config without extensions has nothing to set up."""
-    config_path = _setup_config(tmp_path, "[]")
+    config_path = _setup_config(tmp_path, [])
 
     result = CliRunner().invoke(cli, ["setup", "--config_path", str(config_path)])
 
@@ -257,7 +257,7 @@ def test_setup_without_extensions(tmp_path: Path) -> None:
 
 def test_setup_with_invalid_config(tmp_path: Path) -> None:
     """An invalid config exits with 2 without installing anything."""
-    config_path = _setup_config(tmp_path, "[http fs]")
+    config_path = _setup_config(tmp_path, ["http fs"])
 
     result = CliRunner().invoke(cli, ["setup", "--config_path", str(config_path)])
 
