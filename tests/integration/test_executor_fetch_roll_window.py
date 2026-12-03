@@ -65,12 +65,13 @@ def test_fetch_data_into_memory_respects_rolling_window() -> None:
     data_reqs = executor.get_data_requirements()
     executor.fetch_data_into_memory(data_reqs)
 
-    # Query the in-memory table
+    # Query the staged in-memory table
     # Normalize DATE to ISO string for comparison
     res = [
         (row[0].isoformat(), row[1], row[2])
         for row in conn.execute(
-            'SELECT DATE, shop_id, product_number FROM "dummy_table" ORDER BY DATE, product_number',
+            f'SELECT DATE, shop_id, product_number FROM "{executor.staging_catalog}".main."dummy_table" '  # noqa: S608
+            "ORDER BY DATE, product_number",
         ).fetchall()
     ]
 
@@ -81,3 +82,5 @@ def test_fetch_data_into_memory_respects_rolling_window() -> None:
     ]
 
     assert res == expected
+    # The source table is left untouched
+    assert conn.execute('SELECT COUNT(*) FROM "dummy_table"').fetchone() == (5,)

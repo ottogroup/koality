@@ -16,6 +16,11 @@ from koality.utils import execute_query, format_filter_value, parse_date, to_set
 FLOAT_PRECISION = 4
 
 
+def staged_table_ref(staging_catalog: str, table: str) -> str:
+    """Return the fully qualified reference of `table` in a staging catalog."""
+    return f'"{staging_catalog}".main."{table}"'
+
+
 class DataQualityCheck(abc.ABC):
     """Abstract class for all data quality checks.
 
@@ -61,6 +66,8 @@ class DataQualityCheck(abc.ABC):
         self.status = "NOT_EXECUTED"
         self.message: str | None = None
         self.bytes_billed: int = 0
+        # Set by the executor once the check's data has been staged (see `table_ref`)
+        self.staging_catalog: str | None = None
 
         # Identifier format configuration
         self.identifier_format = identifier_format
@@ -130,6 +137,16 @@ class DataQualityCheck(abc.ABC):
             if self.database_accessor:
                 return self.check_column.replace(".", "_")
         return self.check_column
+
+    def table_ref(self, table: str) -> str:
+        """Return the reference to use for `table` in in-memory queries.
+
+        Data fetched by the executor lives in the staging catalog (see
+        `CheckExecutor.fetch_data_into_memory`); otherwise the table is queried as-is.
+        """
+        if self.staging_catalog:
+            return staged_table_ref(self.staging_catalog, table)
+        return f'"{table}"'
 
     @property
     def query(self) -> str:
@@ -562,7 +579,7 @@ class ColumnTransformationCheck(DataQualityCheck, abc.ABC):
         SELECT
             {metric_statement}
         FROM
-            "{self.table}"
+            {self.table_ref(self.table)}
         """
 
     def assemble_query(self) -> str:
@@ -584,7 +601,7 @@ class ColumnTransformationCheck(DataQualityCheck, abc.ABC):
         SELECT
             IF(COUNT(*) > 0, '', '{self.table}') AS empty_table
         FROM
-            "{self.table}"
+            {self.table_ref(self.table)}
         """
 
         if where_statement := self.assemble_where_statement(self.filters, database_accessor=self.database_accessor):
@@ -1402,14 +1419,14 @@ class MatchRateCheck(DataQualityCheck):
                     {right_column_statement},
                     TRUE AS in_right_table
                 FROM
-                    "{self.right_table}"
+                    {self.table_ref(self.right_table)}
                 {self.assemble_where_statement(self.filters_right, database_accessor=self.database_accessor)}
             ),
             lefty AS (
                 SELECT
                     *
                 FROM
-                    "{self.left_table}"
+                    {self.table_ref(self.left_table)}
                 {self.assemble_where_statement(self.filters_left, database_accessor=self.database_accessor)}
             )
 
@@ -1439,7 +1456,7 @@ class MatchRateCheck(DataQualityCheck):
             SELECT
                 COUNT(*) AS right_counter,
             FROM
-                "{self.right_table}"
+                {self.table_ref(self.right_table)}
             {self.assemble_where_statement(self.filters_right, database_accessor=self.database_accessor)}
         ),
 
@@ -1447,7 +1464,7 @@ class MatchRateCheck(DataQualityCheck):
             SELECT
                 COUNT(*) AS left_counter,
             FROM
-                "{self.left_table}"
+                {self.table_ref(self.left_table)}
             {self.assemble_where_statement(self.filters_left, database_accessor=self.database_accessor)}
         )
 
@@ -1569,7 +1586,7 @@ class RelCountChangeCheck(DataQualityCheck):  # TODO: (non)distinct counts param
                     CAST({date_col} AS DATE) AS date_col_cast,
                     COUNT(DISTINCT {self.in_memory_column}) AS dist_cnt
                 FROM
-                    "{self.table}"
+                    {self.table_ref(self.table)}
                 WHERE
                     CAST({date_col} AS DATE) BETWEEN (DATE '{date_val}' - INTERVAL {self.rolling_days} DAY)
                     AND DATE '{date_val}'
@@ -1618,7 +1635,7 @@ class RelCountChangeCheck(DataQualityCheck):  # TODO: (non)distinct counts param
         SELECT
             IF(COUNT(*) > 0, '', '{self.table}') AS empty_table
         FROM
-            "{self.table}"
+            {self.table_ref(self.table)}
         """
         if not self.date_filter:
             msg = "RelCountChangeCheck requires a filter with type='date'"
@@ -1761,7 +1778,7 @@ class IqrOutlierCheck(ColumnTransformationCheck):
                     {self.in_memory_column}
                     {filter_columns}
                 FROM
-                    "{self.table}"
+                    {self.table_ref(self.table)}
                 WHERE
                     DATE({date_col}) BETWEEN (DATE '{date_val}' - INTERVAL {self.interval_days} DAY)
                     AND DATE '{date_val}'
@@ -1821,7 +1838,7 @@ class IqrOutlierCheck(ColumnTransformationCheck):
         SELECT
             IF(COUNTIF({self.in_memory_column} IS NOT NULL) > 0, '', '{self.table}') AS empty_table
         FROM
-            "{self.table}"
+            {self.table_ref(self.table)}
         """
         filters = {k: v for k, v in self.filters.items() if v["type"] != "date"}
 
