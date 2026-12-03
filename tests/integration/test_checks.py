@@ -207,14 +207,15 @@ def test_identifier_format_identifier_default(duckdb_client: duckdb.DuckDBPyConn
     assert check.identifier_column == "IDENTIFIER"
 
 
-def test_missing_table_maps_to_table_exists() -> None:
-    """Querying a non-existent table should produce a table_exists failure."""
+@pytest.mark.parametrize("table", ["missing_table", "column_stats"])
+def test_missing_table_maps_to_table_exists(table: str) -> None:
+    """Querying a non-existent table should produce a table_exists failure, even if its name contains "column"."""
     conn = duckdb.connect(":memory:")
 
     check = CountCheck(
         database_accessor="",
         database_provider=None,
-        table="missing_table",
+        table=table,
         check_column="*",
         filters={
             "shop_id": {"column": "shop_code", "value": "SHOP001", "type": "identifier"},
@@ -227,4 +228,4 @@ def test_missing_table_maps_to_table_exists() -> None:
 
     assert result["METRIC_NAME"] == "table_exists"
     assert result["RESULT"] == "FAIL"
-    assert result["TABLE"] == "missing_table"
+    assert result["TABLE"] == table

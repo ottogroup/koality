@@ -109,6 +109,23 @@ else:
 koality run --config_path checks.yaml
 ```
 
+#### Exit Codes
+
+`koality run` reports the outcome through its exit code, so it can gate CI jobs and orchestrator tasks:
+
+| Code | Meaning                                                                                                   |
+|------|-----------------------------------------------------------------------------------------------------------|
+| `0`  | All checks passed.                                                                                        |
+| `1`  | At least one check failed: its value is outside its thresholds, or its data is missing.                   |
+| `2`  | At least one check errored (e.g. its query failed), the configuration or database setup is invalid, a table is missing, or data could not be loaded from the `database_accessor` database. |
+| `130`| The run was interrupted (e.g. Ctrl-C or SIGINT).                                                       |
+
+Checks with `monitor_only: true` never fail a run because of their thresholds, but missing data still fails it
+and errors still count. This matches `CheckExecutor.check_failed` and `CheckExecutor.check_errored` in Python.
+
+Use `--exit-zero` to exit with `0` even if checks fail or error. Configuration, database setup, data loading
+(e.g. a missing table) and result persistence (`result_table`) errors still exit with `2`.
+
 #### Override Configuration at Runtime
 
 Use the `--overwrites` (`-o`) option to override configuration values without modifying the YAML file:

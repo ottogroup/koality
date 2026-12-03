@@ -133,6 +133,7 @@ class CheckExecutor:
 
         self.checks: list[DataQualityCheck] = []
         self.check_failed = False
+        self.check_errored = False
 
         self.jobs_: list = []
 
@@ -220,7 +221,8 @@ class CheckExecutor:
 
         filters_key = frozenset(filters_items)
 
-        return table, database_accessor, date_value, filters_key
+        # Checks such as IqrOutlierCheck run their own data-exists query, so it must be part of the key
+        return table, database_accessor, date_value, filters_key, check_instance.assemble_data_exists_query()
 
     def get_data_requirements(self) -> defaultdict[str, defaultdict[str, set]]:  # noqa: C901, PLR0912, PLR0915
         """Aggregate data requirements from all checks.
@@ -571,10 +573,8 @@ class CheckExecutor:
         finally:
             self._detach_staging_catalog()
 
-        for check in self.checks:
-            if check.status in ("FAIL", "ERROR"):
-                self.check_failed = True
-                break
+        self.check_errored = any(check.status == "ERROR" for check in self.checks)
+        self.check_failed = self.check_errored or any(check.status == "FAIL" for check in self.checks)
 
         self.result_dicts = results
 
@@ -589,6 +589,9 @@ class CheckExecutor:
                 self._data_existence_cache[cache_key] = data_check_result
             else:
                 data_check_result = self._data_existence_cache[cache_key]
+                if data_check_result:
+                    # Same missing data as the check that filled the cache
+                    check_instance.status = "FAIL"
 
             if data_check_result:
                 results.append(data_check_result)

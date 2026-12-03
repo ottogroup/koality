@@ -593,3 +593,67 @@ def test_executor_iqr_outlier_check_from_config(tmp_path: Path, duckdb_client: d
     assert item["UPPER_THRESHOLD"] == 189.125
     assert item["RESULT"] == "SUCCESS"
     assert not executor.check_failed
+
+
+@pytest.mark.integration
+def test_cached_missing_data_marks_every_check_failed(duckdb_client: duckdb.DuckDBPyConnection) -> None:
+    """Checks that reuse a cached missing-data result get status FAIL, not NOT_EXECUTED."""
+    duckdb_client.execute("CREATE TABLE t AS SELECT DATE '2024-01-01' AS d, 1 AS id")
+    config = Config.model_validate(
+        {
+            "name": "cache",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {"filters": {"d": {"column": "d", "value": "2024-01-02", "type": "date"}}},
+            "check_bundles": [
+                {
+                    "name": "b",
+                    "defaults": {"table": "t"},
+                    "checks": [
+                        {"check_type": "CountCheck", "check_column": "*"},
+                        {"check_type": "NullRatioCheck", "check_column": "id"},
+                    ],
+                },
+            ],
+        },
+    )
+    executor = CheckExecutor(config=config, duckdb_client=duckdb_client)
+    executor()
+
+    assert [check.status for check in executor.checks] == ["FAIL", "FAIL"]
+
+
+@pytest.mark.integration
+def test_data_exists_cache_distinguishes_check_specific_queries(duckdb_client: duckdb.DuckDBPyConnection) -> None:
+    """An IqrOutlierCheck's 'no non-NULL values' result must not be reused for other checks on the same data."""
+    duckdb_client.execute(
+        "CREATE TABLE t AS SELECT DATE '2024-01-01' AS d, NULL::DOUBLE AS x, i AS id FROM range(3) t(i)",
+    )
+    config = Config.model_validate(
+        {
+            "name": "cache",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {"filters": {"d": {"column": "d", "value": "2024-01-01", "type": "date"}}},
+            "check_bundles": [
+                {
+                    "name": "b",
+                    "defaults": {"table": "t"},
+                    "checks": [
+                        {
+                            "check_type": "IqrOutlierCheck",
+                            "check_column": "x",
+                            "interval_days": 1,
+                            "how": "both",
+                            "iqr_factor": 1.5,
+                        },
+                        {"check_type": "CountCheck", "check_column": "*", "lower_threshold": 3},
+                    ],
+                },
+            ],
+        },
+    )
+    executor = CheckExecutor(config=config, duckdb_client=duckdb_client)
+    executor()
+
+    assert [check.status for check in executor.checks] == ["FAIL", "SUCCESS"]

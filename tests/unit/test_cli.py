@@ -24,7 +24,7 @@ pytestmark = pytest.mark.unit
 
 VALID_CONFIG = dedent("""\
     name: test_config
-    database_setup: ""
+    database_setup: "CREATE TABLE test_table AS SELECT 1 AS id;"
     database_accessor: memory
 
     defaults:
@@ -280,6 +280,9 @@ class TestRunCommand:
         captured: dict[str, object] = {}
 
         class DummyExecutor:
+            check_failed = False
+            check_errored = False
+
             def __init__(self, config: object, verbose: bool | None = None) -> None:  # noqa: FBT001
                 captured["config_verbose"] = config.defaults.verbose
                 captured["verbose"] = verbose
