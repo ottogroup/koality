@@ -39,9 +39,21 @@ Types of changes:
   `CheckExecutor.check_errored` tells errors apart. Pass `--exit-zero` to keep exiting with `0` on failed or
   errored checks. An interrupted run exits with `130`; an empty config file is reported as a validation error
   ([#98](https://github.com/ottogroup/koality/issues/98))
+- Unknown configuration keys are now rejected instead of silently ignored, with the location and check type in the
+  error (e.g. `check_bundles.0.checks.0.CountCheck.uper_threshold`). This applies to checks, filters, bundles and
+  the root. A typo in `defaults` or a bundle's `defaults` is reported once where it is written, with a "did you
+  mean" hint. A default applies to the checks whose type has that argument (e.g. `table` is not applied to
+  `MatchRateCheck`), and must apply to at least one of them (`join_columns` in a bundle of `CountCheck`s is an
+  error). Run-level settings (`result_table`, `log_path`, `verbose`, ...) are only allowed in the
+  top-level `defaults` and are no longer merged into checks, so `koality print` YAML output validates again. A filter
+  value set directly on a check (`- shop_id: SHOP01`) was always ignored and is now an error; use
+  `filters: {shop_id: SHOP01}`. `extra_info` and `date_info` can now be set in YAML
+  ([#100](https://github.com/ottogroup/koality/issues/100))
 
 ### Fixed
 
+- A shorthand filter value on a check (`filters: {shop_id: SHOP01}`) no longer leaks into its sibling checks, which
+  previously all ran with the last check's value when the filter came from `defaults` or bundle `defaults`
 - Running checks no longer overwrites source tables: fetched data is now staged in a dedicated in-memory
   `koality_stage_<id>` catalog instead of the session's default catalog (e.g. after `USE <accessor>` or with
   `database_accessor: memory`). Each run uses its own staging catalog, which is detached afterwards

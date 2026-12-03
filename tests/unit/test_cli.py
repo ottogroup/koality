@@ -426,10 +426,10 @@ class TestOverwrites:
         }
 
         # Apply overwrite at bundle level using explicit check_bundles prefix
-        _apply_overwrites_to_dict(config_dict, [("check_bundles.my_bundle.identifier_format", "column_name")])
+        _apply_overwrites_to_dict(config_dict, [("check_bundles.my_bundle.monitor_only", "true")])
 
         # Verify bundle-level override
-        assert config_dict["check_bundles"][0]["defaults"]["identifier_format"] == "column_name"
+        assert config_dict["check_bundles"][0]["defaults"]["monitor_only"] is True
         # Global default should be unchanged
         assert config_dict["defaults"]["identifier_format"] == "filter_name"
 

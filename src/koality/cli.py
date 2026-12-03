@@ -19,7 +19,7 @@ Example:
 import os
 import traceback
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any, NoReturn, get_args
 
 import click
 import duckdb
@@ -29,7 +29,7 @@ from yaml.nodes import ScalarNode
 
 from koality.exceptions import KoalityError
 from koality.executor import CheckExecutor
-from koality.models import Config
+from koality.models import _CHECK_FIELDS, CHECK, Config, _GlobalDefaults
 from koality.utils import substitute_variables
 
 DATABASE_SETUP_VARIABLES_ENV = "DATABASE_SETUP_VARIABLES"
@@ -285,7 +285,7 @@ def _apply_overwrites_to_dict(config_dict: dict[str, Any], overwrites: list[tupl
     - Simple field: identifier_format=filter_name -> defaults.identifier_format
     - Filter value: filters.partition_date=2023-01-01 -> defaults.filters.partition_date.value
     - Explicit defaults: defaults.identifier_format=column_name -> defaults.identifier_format
-    - Bundle default: check_bundles.bundle_name.identifier_format=x -> bundle.defaults.identifier_format
+    - Bundle default: check_bundles.bundle_name.monitor_only=true -> bundle.defaults.monitor_only
     - Bundle filter: check_bundles.bundle_name.filters.date=x -> bundle.defaults.filters.date.value
     - Check field: check_bundles.bundle_name.0.table=x -> bundle.checks[0].table
     - Check filter: check_bundles.bundle_name.0.filters.date=x -> bundle.checks[0].filters.date.value
@@ -473,36 +473,23 @@ def _set_single_field(target: dict[str, Any], field_name: str, value: str, *, is
     else:
         # Direct field assignment (e.g., identifier_format, monitor_only, table)
         target[field_name] = _convert_value(field_name, value)
+        if field_name == "result_table":
+            # persist_results (e.g. in `koality print` output) is derived from result_table, so it must follow it
+            target.pop("persist_results", None)
 
 
-# Known check-level fields that should be set directly, not treated as filters
-_KNOWN_CHECK_FIELDS = frozenset(
-    {
-        "check_type",
-        "table",
-        "left_table",
-        "right_table",
-        "check_column",
-        "lower_threshold",
-        "upper_threshold",
-        "monitor_only",
-        "result_table",
-        "log_path",
-        "identifier_format",
-        "date_info",
-        "extra_info",
-        "regex_to_match",
-        "value_set",
-        "distinct",
-        "max_or_min",
-        "join_columns",
-        "join_columns_left",
-        "join_columns_right",
-        "rolling_days",
-        "interval_days",
-        "how",
-        "iqr_factor",
-    },
+# Known fields that should be set directly, not treated as filters; run-level settings are included so that
+# setting one on a check is reported as an unknown key rather than as a filter without a column
+_KNOWN_CHECK_FIELDS = (
+    _CHECK_FIELDS | frozenset(_GlobalDefaults.model_fields) | frozenset(_GlobalDefaults.model_computed_fields)
+)
+
+# Fields typed as strings, which are not converted to numbers (e.g. date_info=2024 or identifier_placeholder=0)
+_STRING_FIELDS = frozenset(
+    name
+    for model in (*get_args(CHECK.__value__), _GlobalDefaults)
+    for name, field in model.model_fields.items()
+    if field.annotation in (str, str | None)
 )
 
 
@@ -518,8 +505,11 @@ def _convert_value(field_name: str, value: str) -> str | bool | int | float:
 
     """
     # Boolean fields
-    if field_name in ("monitor_only", "fail_if_no_rows", "verbose"):
+    if field_name in ("monitor_only", "verbose"):
         return value.lower() in ("true", "1", "yes")
+
+    if field_name in _STRING_FIELDS:
+        return value
 
     # Try numeric conversion
     if value.isdigit():
