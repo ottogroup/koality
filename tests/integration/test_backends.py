@@ -10,6 +10,7 @@ import duckdb
 import pytest
 
 import koality.backends
+import koality.exceptions
 from koality.backends import Backend, BigQueryBackend, DuckDBBackend, backend_for, register_backend
 from koality.executor import CheckExecutor
 from koality.models import Config, DatabaseProvider
@@ -326,3 +327,83 @@ def test_executor_keeps_an_assigned_backend() -> None:
     executor.backend = backend
 
     assert executor.backend is backend
+
+
+def test_columns_of_a_duckdb_table(duckdb_client: duckdb.DuckDBPyConnection) -> None:
+    """The default Backend.columns binds a query on the table, keeping its column names; a missing table raises."""
+    duckdb_client.execute("ATTACH ':memory:' AS src")
+    duckdb_client.execute('CREATE TABLE src."Orders" (d DATE, "skuCode" VARCHAR, info STRUCT(shop VARCHAR))')
+    backend = DuckDBBackend(duckdb_client, "src", _provider("duckdb"))
+
+    assert backend.columns("Orders") == ["d", "skuCode", "info"]
+    with pytest.raises(duckdb.CatalogException):
+        backend.columns("returns")
+
+
+def test_bigquery_columns_reads_information_schema(monkeypatch: pytest.MonkeyPatch) -> None:
+    """BigQueryBackend.columns asks the dataset's INFORMATION_SCHEMA, so the table itself is never scanned."""
+    duckdb_client = duckdb.connect()
+    queries: list[str] = []
+
+    def fake_query(_: BigQueryBackend, sql: str) -> duckdb.DuckDBPyRelation:
+        queries.append(sql)
+        found = "orders" in sql
+        return duckdb_client.query("SELECT * FROM (VALUES ('d'), ('shop')) t(column_name) WHERE ?", params=[found])
+
+    monkeypatch.setattr(BigQueryBackend, "query", fake_query)
+    backend = BigQueryBackend(duckdb_client, "bq", _provider("bigquery"))
+
+    assert backend.columns("my-project.sales.orders") == ["d", "shop"]
+    assert queries == [
+        (
+            "SELECT column_name FROM `my-project.sales`.INFORMATION_SCHEMA.COLUMNS "
+            "WHERE table_name = 'orders' ORDER BY ordinal_position"
+        ),
+    ]
+    with pytest.raises(koality.exceptions.DatabaseError, match=r"'sales\.returns' not found in BigQuery"):
+        backend.columns("sales.returns")
+
+
+def test_bigquery_columns_of_a_wildcard_table(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A wildcard table (events_*) has the columns of its newest table, as in BigQuery, and _TABLE_SUFFIX."""
+    duckdb_client = duckdb.connect()
+    queries: list[str] = []
+
+    def fake_query(_: BigQueryBackend, sql: str) -> duckdb.DuckDBPyRelation:
+        queries.append(sql)
+        return duckdb_client.query("SELECT * FROM (VALUES ('d'), ('shop')) t(column_name)")
+
+    monkeypatch.setattr(BigQueryBackend, "query", fake_query)
+    backend = BigQueryBackend(duckdb_client, "bq", _provider("bigquery"))
+
+    assert backend.columns("analytics.events_*") == ["d", "shop", "_TABLE_SUFFIX"]
+    assert queries == [
+        (
+            "SELECT column_name FROM `analytics`.INFORMATION_SCHEMA.COLUMNS "
+            "WHERE table_name = (SELECT table_name FROM `analytics`.INFORMATION_SCHEMA.TABLES "
+            "WHERE STARTS_WITH(table_name, 'events_') AND table_type = 'BASE TABLE' "
+            "ORDER BY creation_time DESC LIMIT 1) ORDER BY ordinal_position"
+        ),
+    ]
+
+
+def test_bigquery_columns_of_an_ingestion_time_partitioned_table(monkeypatch: pytest.MonkeyPatch) -> None:
+    """INFORMATION_SCHEMA lists _PARTITIONTIME but not _PARTITIONDATE, which can be filtered on as well."""
+    duckdb_client = duckdb.connect()
+
+    def fake_query(_: BigQueryBackend, __: str) -> duckdb.DuckDBPyRelation:
+        return duckdb_client.query("SELECT * FROM (VALUES ('d'), ('_PARTITIONTIME')) t(column_name)")
+
+    monkeypatch.setattr(BigQueryBackend, "query", fake_query)
+    backend = BigQueryBackend(duckdb_client, "bq", _provider("bigquery"))
+
+    assert backend.columns("sales.orders") == ["d", "_PARTITIONTIME", "_PARTITIONDATE"]
+
+
+@pytest.mark.parametrize("table", ["orders", "sales.`orders`"])
+def test_bigquery_columns_rejects_names_it_cannot_look_up(table: str) -> None:
+    """A BigQuery table must be dataset.table or project.dataset.table, without backticks."""
+    backend = BigQueryBackend(duckdb.connect(), "bq", _provider("bigquery"))
+
+    with pytest.raises(koality.exceptions.DatabaseError, match=r"must be written as dataset\.table"):
+        backend.columns(table)

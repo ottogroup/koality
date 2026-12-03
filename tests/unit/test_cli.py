@@ -98,7 +98,7 @@ class TestValidateCommand:
     def test_validate_invalid_config(self, runner: CliRunner, invalid_config_file: Path) -> None:
         """Test validate command with invalid configuration."""
         result = runner.invoke(cli, ["validate", "--config_path", str(invalid_config_file)])
-        assert result.exit_code == 1
+        assert result.exit_code == 2
         assert "is invalid" in result.output
 
     def test_validate_missing_file(self, runner: CliRunner) -> None:

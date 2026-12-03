@@ -18,6 +18,10 @@ Types of changes:
 
 ### Added
 
+- `koality validate --connect` runs `database_setup` and checks that every table and every check, filter, join and
+  date column the checks read exists, reporting all missing ones at once with their bundle, check and column. It
+  uses the new `Backend.columns(table)`, which reads no rows (BigQuery: the dataset's `INFORMATION_SCHEMA.COLUMNS`)
+  ([#110](https://github.com/ottogroup/koality/issues/110))
 - Declare DuckDB extensions in a config's `extensions` (a name, or `{name, repository}`), with an optional
   `extension_directory`: koality installs each one that is missing and loads it before `database_setup`, with a clear
   error when an extension can't be downloaded or doesn't load with the installed DuckDB version. The new
@@ -32,6 +36,10 @@ Types of changes:
 
 ### Changed
 
+- `koality validate` loads the configuration as `koality run` does: it accepts `-o` overwrites and `-dsv` variables
+  (or `DATABASE_SETUP_VARIABLES`), and reports an undefined `${VAR_NAME}` in `database_setup`. It now exits with `2`
+  (was `1`) for an invalid configuration, matching `koality run`
+  ([#110](https://github.com/ottogroup/koality/issues/110))
 - Require `duckdb>=2.0.1,<3` (was `>=1.4.2,<2`). DuckDB 2.0 ships stable-ABI (`abi3`) wheels, so koality installs on
   Python 3.15 without building DuckDB from source; 2.0.1 also contains a security fix for remote path traversal.
   Relation `fetchone()` calls, removed in DuckDB 2.0, were replaced

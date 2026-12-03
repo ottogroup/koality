@@ -11,6 +11,8 @@ from textwrap import dedent
 import duckdb
 import pytest
 
+from koality.backends import BigQueryBackend
+from koality.exceptions import DatabaseError
 from koality.executor import CheckExecutor
 from koality.models import Config
 
@@ -66,3 +68,19 @@ def test_null_ratio_check_runs_against_real_table(
     results = CheckExecutor(config)()
 
     assert len(results) == 1
+
+
+def test_backend_columns_of_real_table(
+    duckdb_bigquery_client: duckdb.DuckDBPyConnection,
+    bigquery_table_ref: tuple[str, str],
+    bigquery_column: str,
+) -> None:
+    """BigQueryBackend.columns reads a real table's columns from INFORMATION_SCHEMA, and fails for a missing one."""
+    dataset, table = bigquery_table_ref
+    backend = BigQueryBackend(duckdb_bigquery_client, "bq", None)
+
+    columns = backend.columns(f"{dataset}.{table}")
+
+    assert bigquery_column.lower() in {column.lower() for column in columns}
+    with pytest.raises(DatabaseError, match="not found in BigQuery"):
+        backend.columns(f"{dataset}.koality_no_such_table")

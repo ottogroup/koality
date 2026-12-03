@@ -162,6 +162,26 @@ Validate your configuration file without executing checks:
 koality validate --config_path checks.yaml
 ```
 
+The configuration is loaded as `koality run` loads it, so pass the same `-o` overwrites and `-dsv` variables (or set
+`DATABASE_SETUP_VARIABLES`); an undefined `${VAR_NAME}` in `database_setup` is reported as an error.
+
+With `--connect`, koality also runs `database_setup` and looks up every table the checks read, with each check,
+filter, join and date column, without reading any data. All missing tables and columns are reported at once:
+
+```bash
+koality validate --config_path checks.yaml --connect -dsv PROJECT_ID=my-gcp-project
+```
+
+```text
+Error: Configuration 'checks.yaml' reads tables or columns that don't exist or can't be read:
+- bundle 'orders', check 0 (NullRatioCheck): column 'amout' not found in table 'orders'
+- bundle 'orders', check 2 (CountCheck): table 'returns' can't be read: Catalog Error: Table with name returns does not exist!
+```
+
+`koality validate` exits with `0` if the configuration is valid and `2` otherwise, like `koality run` for an invalid
+configuration. For BigQuery, columns are looked up in the dataset's `INFORMATION_SCHEMA.COLUMNS`, so no table is
+scanned.
+
 ### 5. Print Resolved Configuration
 
 View the fully resolved configuration (after default propagation) in different formats:
