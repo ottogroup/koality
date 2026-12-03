@@ -2,6 +2,8 @@
 """Unit tests for utility functions."""
 
 import datetime as dt
+from collections.abc import Mapping
+from typing import ClassVar
 
 import duckdb
 import pytest
@@ -334,6 +336,24 @@ def test_bigquery_query_dollar_tag_does_not_occur_in_query(query: str, expected_
     execute_query(query, client, "o'x", provider)  # ty: ignore[invalid-argument-type]
 
     assert client.queries == [f"SELECT * FROM bigquery_query('o''x', {expected_tag}{query}{expected_tag})"]  # noqa: S608
+
+
+def test_bigquery_query_options_are_passed_to_reads_only() -> None:
+    """Test that a BigQuery backend's query_options are appended to bigquery_query calls, not bigquery_execute."""
+
+    class RestApiBackend(BigQueryBackend):
+        query_options: ClassVar[Mapping[str, object]] = {"use_rest_api": True}
+
+    client = _CapturingClient()
+    backend = RestApiBackend(client, "bq", None)  # ty: ignore[invalid-argument-type]
+
+    backend.query("SELECT 1")
+    backend.query("INSERT INTO t (a) VALUES (1)")
+
+    assert client.queries == [
+        "SELECT * FROM bigquery_query('bq', $bq$SELECT 1$bq$, use_rest_api := TRUE)",
+        "CALL bigquery_execute('bq', $bq$INSERT INTO t (a) VALUES (1)$bq$)",
+    ]
 
 
 def test_identify_database_provider_with_quote_in_name() -> None:
