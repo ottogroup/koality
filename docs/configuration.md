@@ -171,7 +171,7 @@ Global defaults are applied to all checks unless overridden at the bundle or che
 | Field               | Type   | Description                                                   |
 |---------------------|--------|---------------------------------------------------------------|
 | `monitor_only`      | bool   | If `true`, check failures don't fail the overall run          |
-| `result_table`      | string | Table name for persisting check results                       |
+| `result_table`      | string | Table to append check results to, resolved like a check's `table` ([details](getting-started.md#persisting-results)) |
 | `log_path`          | string | File path to write failed checks log                          |
 | `identifier_format` | string | How to format identifier in output (see below)                |
 | `filters`           | object | Default filters applied to all checks (see Filtering section) |

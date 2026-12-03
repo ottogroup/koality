@@ -23,6 +23,21 @@ FilterValue = str | int | float | datetime | list[str | int | float | datetime] 
 # - "column_name": uses the database column name as header (e.g., "shop_code")
 IdentifierFormat = Literal["identifier", "filter_name", "column_name"]
 
+# Fixed fields of a check result (the identifier field is named per identifier_format)
+RESULT_FIELDS = frozenset(
+    {
+        "DATE",
+        "METRIC_NAME",
+        "TABLE",
+        "COLUMN",
+        "VALUE",
+        "LOWER_THRESHOLD",
+        "UPPER_THRESHOLD",
+        "RESULT",
+        "INSERT_TIMESTAMP",
+    },
+)
+
 
 class FilterConfig(BaseModel):
     """Configuration for a single filter.
@@ -487,6 +502,27 @@ class Config(BaseModel):
             )
             raise ValueError(msg)
 
+        return self
+
+    @model_validator(mode="after")
+    def validate_identifier_is_not_a_result_field(self) -> Self:
+        """Validate that a named identifier field doesn't overwrite a fixed result field such as DATE or VALUE."""
+        identifier_format = self.defaults.identifier_format
+        if identifier_format == "identifier":
+            return self
+        names = {
+            name if identifier_format == "filter_name" else config.column or ""
+            for bundle in self.check_bundles
+            for check in bundle.checks
+            for name, config in check.filters.items()
+            if config.type == "identifier"
+        }
+        if clashes := sorted(name for name in names if name.upper() in RESULT_FIELDS):
+            msg = (
+                f"When identifier_format='{identifier_format}', the identifier is stored as a result field, "
+                f"so it must not be named like one of {sorted(RESULT_FIELDS)}. Found: {clashes}"
+            )
+            raise ValueError(msg)
         return self
 
     @model_validator(mode="after")

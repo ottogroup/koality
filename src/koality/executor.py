@@ -27,9 +27,10 @@ from koality.checks import (
     RollingValuesInSetCheck,
     ValuesInSetCheck,
     staged_table_ref,
+    validate_table_name,
 )
 from koality.exceptions import DatabaseError
-from koality.models import CHECK_TYPE, Config
+from koality.models import CHECK_TYPE, Config, DatabaseProvider
 from koality.utils import (
     execute_query,
     format_threshold,
@@ -41,6 +42,7 @@ from koality.utils import (
 
 # Internal constants
 _DATE_RANGE_TUPLE_SIZE = 2
+_CATALOG_TABLE_PARTS = 2
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger(__name__)
@@ -120,6 +122,8 @@ class CheckExecutor:
         if self.verbose:
             log.setLevel(logging.DEBUG)
         self.config = config
+        # A connection created here only lives as long as the executor, so in-memory results would be lost
+        self._owns_connection = duckdb_client is None
         if duckdb_client is not None:
             self.duckdb_client = duckdb_client
         else:
@@ -139,6 +143,8 @@ class CheckExecutor:
 
         self.result_dicts: list[dict] = []
         self.result_table = self.config.defaults.result_table
+        if self.result_table is not None:
+            validate_table_name(self.result_table, "result_table")
         self.persist_results = self.config.defaults.persist_results
         self.log_path = self.config.defaults.log_path
 
@@ -717,11 +723,14 @@ class CheckExecutor:
         return "\n".join(failed_checks_msgs)
 
     def load_to_database(self) -> None:
-        """Persist koality's DQM results in a BQ table.
+        """Append koality's DQM results to `result_table`.
 
-        The result table is partitioned by DATE. DQM data is always appended to table.
+        For BigQuery, results are written through BigQuery itself. Otherwise `result_table` is created if needed
+        and resolved like a check's `table`: inside the `database_accessor` database, or the session's current
+        database without an accessor.
         """
-        if self.result_table is None:
+        result_table = self.result_table
+        if result_table is None:
             log.info("result_table is None. Results were not persisted.")
             return
 
@@ -729,88 +738,147 @@ class CheckExecutor:
             log.info("No entries in results from checks, so no results were persisted.")
             return
 
-        now = dt.datetime.now(tz=dt.UTC)
-
         # Get the identifier column name from the first check (all checks have the same column name)
         identifier_column = self.checks[0].identifier_column if self.checks else "IDENTIFIER"
+        rows = self._aggregate_result_dicts(self.result_dicts)
+        now = dt.datetime.now(tz=dt.UTC)
 
-        # Copy rows first, cause INSERT_TIMESTAMP and AUTO value is only a BQ feature and not needed anywhere else
-        results_with_it: list[dict] = self._aggregate_result_dicts(self.result_dicts).copy()
-        # Add INSERT_TIMESTAMP col with AUTO value to automatically set insert_timestamp (BQ feature)
-        for row in results_with_it:
-            row["INSERT_TIMESTAMP"] = now
+        provider = self.database_provider
+        if provider and provider.type.lower() == "bigquery":
+            target = self._load_to_bigquery(result_table, provider, rows, identifier_column, now)
+        else:
+            target = self._load_to_duckdb(result_table, rows, identifier_column, now)
+        log.info("%d entries were persisted to %s", len(rows), target)
 
-        if self.config.database_accessor and (self.database_provider and self.database_provider.type):
-            query_create_or_replace_table = f"""
-                CREATE TABLE IF NOT EXISTS {self.result_table} (
-                    DATE {DATA_TYPES["DATE"][self.database_provider.type]},
-                    METRIC_NAME {DATA_TYPES["VARCHAR"][self.database_provider.type]},
-                    `TABLE` {DATA_TYPES["VARCHAR"][self.database_provider.type]},
-                    {identifier_column} {DATA_TYPES["VARCHAR"][self.database_provider.type]},
-                    `COLUMN` {DATA_TYPES["VARCHAR"][self.database_provider.type]},
-                    VALUE {DATA_TYPES["VARCHAR"][self.database_provider.type]},
-                    LOWER_THRESHOLD {DATA_TYPES["NUMERIC"][self.database_provider.type]},
-                    UPPER_THRESHOLD {DATA_TYPES["NUMERIC"][self.database_provider.type]},
-                    RESULT {DATA_TYPES["VARCHAR"][self.database_provider.type]},
-                    INSERT_TIMESTAMP {DATA_TYPES["TIMESTAMP"][self.database_provider.type]} DEFAULT CURRENT_TIMESTAMP
+    def _load_to_duckdb(self, result_table: str, rows: list[dict], identifier_column: str, now: dt.datetime) -> str:
+        """Append `rows` to `result_table` in a DuckDB-attached database using bound parameters."""
+        target = qualify_table_name(self.config.database_accessor, result_table)
+        columns = {
+            "DATE": "DATE",
+            "METRIC_NAME": "VARCHAR",
+            "TABLE": "VARCHAR",
+            identifier_column: "VARCHAR",
+            "COLUMN": "VARCHAR",
+            "VALUE": "DOUBLE",
+            "LOWER_THRESHOLD": "DOUBLE",
+            "UPPER_THRESHOLD": "DOUBLE",
+            "RESULT": "VARCHAR",
+            "INSERT_TIMESTAMP": "TIMESTAMP",
+        }
+        column_definitions = ", ".join(f"{quote_identifier(name)} {type_}" for name, type_ in columns.items())
+        column_list = ", ".join(quote_identifier(name) for name in columns)
+        row_placeholders = "(" + ", ".join("?" for _ in columns) + ")"
+        value_columns = list(columns)[:-1]
+        # Stored as naive UTC
+        insert_timestamp = now.replace(tzinfo=None)
+        # One multi-row INSERT, so a failing row persists nothing and attached databases get a single statement
+        values = [value for row in rows for value in [*(row.get(name) for name in value_columns), insert_timestamp]]
+        try:
+            self.duckdb_client.sql(f"CREATE TABLE IF NOT EXISTS {target} ({column_definitions})")
+            self.duckdb_client.execute(
+                f"INSERT INTO {target} ({column_list}) VALUES {', '.join(row_placeholders for _ in rows)}",  # noqa: S608
+                values,
+            ).fetchall()
+        except duckdb.Error as e:
+            msg = f"Could not persist results to {target}"
+            raise DatabaseError(msg) from e
+
+        if self._owns_connection and self._is_in_memory(result_table):
+            log.warning(
+                "Results were persisted to %s in an in-memory database and are lost when koality exits. "
+                "Attach a database file in database_setup and point result_table at it.",
+                target,
+            )
+        return target
+
+    def _is_in_memory(self, table: str) -> bool:
+        """Return whether `table` (resolved like a check's table) lives in an in-memory DuckDB database."""
+        databases = {
+            name.lower(): (path, type_)
+            for name, path, type_ in self.duckdb_client.execute(
+                "SELECT database_name, path, type FROM duckdb_databases()",
+            ).fetchall()
+        }
+        catalog, rest = split_catalog(self.config.database_accessor, table)
+        catalog = catalog or self.config.database_accessor
+        # Without an accessor, DuckDB binds `name.table` to an attached catalog `name` as well
+        if not catalog and len(rest) == _CATALOG_TABLE_PARTS and rest[0].lower() in databases:
+            catalog = rest[0]
+        if not catalog:
+            catalog = self.duckdb_client.query("SELECT current_database()").fetchall()[0][0]
+        return databases.get(catalog.lower()) == (None, "duckdb")
+
+    def _load_to_bigquery(
+        self,
+        result_table: str,
+        provider: DatabaseProvider,
+        rows: list[dict],
+        identifier_column: str,
+        now: dt.datetime,
+    ) -> str:
+        """Append `rows` to `result_table` through BigQuery (`bigquery_execute`)."""
+        provider_type = provider.type
+        numeric_type = DATA_TYPES["NUMERIC"][provider_type]
+        query_create_or_replace_table = f"""
+            CREATE TABLE IF NOT EXISTS {result_table} (
+                DATE {DATA_TYPES["DATE"][provider_type]},
+                METRIC_NAME {DATA_TYPES["VARCHAR"][provider_type]},
+                `TABLE` {DATA_TYPES["VARCHAR"][provider_type]},
+                {identifier_column} {DATA_TYPES["VARCHAR"][provider_type]},
+                `COLUMN` {DATA_TYPES["VARCHAR"][provider_type]},
+                VALUE {DATA_TYPES["VARCHAR"][provider_type]},
+                LOWER_THRESHOLD {numeric_type},
+                UPPER_THRESHOLD {numeric_type},
+                RESULT {DATA_TYPES["VARCHAR"][provider_type]},
+                INSERT_TIMESTAMP {DATA_TYPES["TIMESTAMP"][provider_type]} DEFAULT CURRENT_TIMESTAMP
+            )
+        """
+        try:
+            execute_query(
+                query_create_or_replace_table,
+                self.duckdb_client,
+                self.config.database_accessor,
+                provider,
+            )
+        except duckdb.Error as e:
+            msg = f"Could not create or replace table {result_table}"
+            raise DatabaseError(msg) from e
+
+        values_clause = ", ".join(
+            [
+                f"""
+                (
+                    '{row["DATE"]}',
+                    '{row["METRIC_NAME"]}',
+                    '{row["TABLE"]}',
+                    '{row[identifier_column]}',
+                    {f"'{row['COLUMN']}'" if row["COLUMN"] is not None else "NULL"},
+                    {row["VALUE"] if row["VALUE"] is not None else "NULL"},
+                    {format_threshold(row["LOWER_THRESHOLD"]).format(numeric_type=numeric_type)},
+                    {format_threshold(row["UPPER_THRESHOLD"]).format(numeric_type=numeric_type)},
+                    '{row["RESULT"]}',
+                    '{now}'
                 )
             """
-            try:
-                # make sure table exists
-                execute_query(
-                    query_create_or_replace_table,
-                    self.duckdb_client,
-                    self.config.database_accessor,
-                    self.database_provider,
-                )
-            except duckdb.Error as e:
-                msg = f"Could not create or replace table {self.result_table}"
-                raise DatabaseError(msg) from e
-
-            # Convert results_with_it to VALUES clause
-
-            values_clause = ", ".join(
-                [
-                    f"""
-                    (
-                        '{row["DATE"]}',
-                        '{row["METRIC_NAME"]}',
-                        '{row["TABLE"]}',
-                        '{row[identifier_column]}',
-                        {f"'{row['COLUMN']}'" if row["COLUMN"] is not None else "NULL"},
-                        {row["VALUE"] if row["VALUE"] is not None else "NULL"},
-                        {format_threshold(row["LOWER_THRESHOLD"]).format(numeric_type=DATA_TYPES["NUMERIC"][self.database_provider.type])},
-                        {format_threshold(row["UPPER_THRESHOLD"]).format(numeric_type=DATA_TYPES["NUMERIC"][self.database_provider.type])},
-                        '{row["RESULT"]}',
-                        '{row["INSERT_TIMESTAMP"]}'
-                    )
-                """
-                    for row in results_with_it
-                ],
+                for row in rows
+            ],
+        )
+        query_insert_values_into_result_table = f"""
+            INSERT INTO {result_table}
+            (DATE, METRIC_NAME, `TABLE`, {identifier_column}, `COLUMN`, VALUE, LOWER_THRESHOLD, UPPER_THRESHOLD, RESULT, INSERT_TIMESTAMP)
+            VALUES {values_clause}
+        """  # noqa: S608, E501
+        try:
+            execute_query(
+                query_insert_values_into_result_table,
+                self.duckdb_client,
+                self.config.database_accessor,
+                provider,
             )
-            query_insert_values_into_result_table = f"""
-                INSERT INTO {self.result_table}
-                (DATE, METRIC_NAME, `TABLE`, {identifier_column}, `COLUMN`, VALUE, LOWER_THRESHOLD, UPPER_THRESHOLD, RESULT, INSERT_TIMESTAMP)
-                VALUES {values_clause}
-            """  # noqa: S608, E501
-            try:
-                execute_query(
-                    query_insert_values_into_result_table,
-                    self.duckdb_client,
-                    self.config.database_accessor,
-                    self.database_provider,
-                )
-            except duckdb.Error as e:
-                msg = f"Could not insert rows into table {self.result_table}"
-                raise DatabaseError(msg) from e
-
-            accessor_prefix = f"{self.config.database_accessor}." if self.config.database_accessor else ""
-            log.info(
-                "%d entries were persisted to %s%s",
-                len(results_with_it),
-                accessor_prefix,
-                self.result_table,
-            )
+        except duckdb.Error as e:
+            msg = f"Could not insert rows into table {result_table}"
+            raise DatabaseError(msg) from e
+        return f"{self.config.database_accessor}.{result_table}"
 
     def __call__(self) -> list[dict]:
         """Execute all checks and return results."""

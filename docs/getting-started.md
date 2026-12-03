@@ -199,6 +199,28 @@ Each check returns a result dictionary with the following fields:
 | `UPPER_THRESHOLD` | Upper threshold for passing                                      |
 | `RESULT`          | `SUCCESS`, `FAIL`, `MONITOR_ONLY`, or `ERROR`                    |
 
+### Persisting Results
+
+Set `defaults.result_table` to append each run's results, plus an `INSERT_TIMESTAMP`, to a table. The table is
+created if it does not exist and is resolved like a check's `table`: inside the `database_accessor` database, or the
+session's current database if there is no accessor.
+
+```yaml
+database_setup: |
+  ATTACH 'warehouse.duckdb' AS warehouse;
+database_accessor: warehouse
+defaults:
+  result_table: dqm_results    # -> warehouse.main.dqm_results
+```
+
+Outside BigQuery, `VALUE`, `LOWER_THRESHOLD` and `UPPER_THRESHOLD` are `DOUBLE` (open thresholds are `±inf`, so
+the database must support infinite doubles, as DuckDB and PostgreSQL do), `DATE` is a `DATE`, `INSERT_TIMESTAMP` is a
+UTC `TIMESTAMP`, and the other fields are `VARCHAR`. The identifier column is named as in the result dictionary
+(`IDENTIFIER`, or per `identifier_format`).
+
+`koality run` uses an in-memory DuckDB session. If `result_table` resolves to an in-memory database (e.g. no
+`database_accessor` and no attached file), the results are lost when koality exits, and koality logs a warning.
+
 ## Next Steps
 
 - Learn about [Configuration](configuration.md) options

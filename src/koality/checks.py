@@ -30,6 +30,18 @@ def staged_table_ref(staging_catalog: str, table: str) -> str:
     return f"{quote_identifier(staging_catalog)}.main.{quote_identifier(table)}"
 
 
+def validate_table_name(name: str, label: str = "table name") -> None:
+    """Raise KoalityError if `name` cannot be parsed or has more than catalog.schema.table parts."""
+    try:
+        parts = split_table_name(name)
+    except ValueError as e:
+        msg = f"Invalid {label}: {name!r} cannot be parsed"
+        raise KoalityError(msg) from e
+    if len(parts) > MAX_TABLE_NAME_PARTS:
+        msg = f"Invalid {label}: {name!r} has more than {MAX_TABLE_NAME_PARTS} parts (catalog.schema.table)"
+        raise KoalityError(msg)
+
+
 class DataQualityCheck(abc.ABC):
     """Abstract class for all data quality checks.
 
@@ -151,13 +163,7 @@ class DataQualityCheck(abc.ABC):
     def _validate_table_names(self) -> None:
         """Fail at construction on malformed table names instead of when a query is assembled."""
         for name in self.source_tables():
-            try:
-                parts = split_table_name(name)
-            except ValueError as e:
-                raise KoalityError(str(e)) from e
-            if len(parts) > MAX_TABLE_NAME_PARTS:
-                msg = f"Invalid table name: {name!r} has more than {MAX_TABLE_NAME_PARTS} parts (catalog.schema.table)"
-                raise KoalityError(msg)
+            validate_table_name(name)
 
     def source_tables(self) -> list[str]:
         """Return the names of the tables this check reads."""

@@ -110,7 +110,7 @@ database_setup: |
 database_accessor: bq
 
 defaults:
-  result_table: bq.dqm.results
+  result_table: dqm.results           # BigQuery dataset.table
   log_path: dqm_failures.txt
   filters:
     partition_date:
@@ -122,7 +122,7 @@ check_bundles:
   - name: null_ratio_checks
     defaults:
       check_type: NullRatioCheck
-      table: bq.dataset.orders
+      table: dataset.orders
       lower_threshold: 0
       upper_threshold: 0.05
     checks:
