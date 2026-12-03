@@ -18,6 +18,12 @@ Types of changes:
 
 ### Added
 
+- Declare DuckDB extensions in a config's `extensions` (a name, or `{name, repository}`), with an optional
+  `extension_directory`: koality installs each one that is missing and loads it before `database_setup`, with a clear
+  error when an extension can't be downloaded or doesn't load with the installed DuckDB version. The new
+  `koality setup` command installs them without running checks (e.g. while building a Docker image), so
+  `koality run` then needs no network access for them; `--force` reinstalls them
+  ([#109](https://github.com/ottogroup/koality/issues/109))
 - `BigQueryBackend.query_options`: named arguments passed to every `bigquery_query` call, e.g.
   `{"use_rest_api": True}` in a subclass to read results through the REST API instead of the Storage Read API
 - The backend contract suite also runs against emulated services (Postgres, Parquet and CSV files on S3 via moto,

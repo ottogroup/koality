@@ -64,16 +64,18 @@ check_bundles:
 
 #### Understanding database_setup and database_accessor
 
-- **`database_setup`**: SQL commands executed when the CheckExecutor initializes. Use this to install extensions, attach databases, and configure connections.
+- **`extensions`**: DuckDB extensions to install (if missing) and load before `database_setup` runs, e.g. `bigquery` from the `community` repository. See [DuckDB extensions](configuration.md#duckdb-extensions).
+- **`database_setup`**: SQL commands executed when the CheckExecutor initializes. Use this to attach databases, create secrets, and configure connections.
 - **`database_accessor`**: The alias/name of your attached database. Koality uses this to identify the database type and route queries appropriately.
 
 **Example for Google Cloud BigQuery:**
 
 ```yaml
 name: bigquery_checks
+extensions:
+  - name: bigquery
+    repository: community
 database_setup: |
-  INSTALL bigquery FROM community;
-  LOAD bigquery;
   ATTACH 'project=my-gcp-project' AS bq (TYPE bigquery, READ_ONLY);
 database_accessor: bq
 ```

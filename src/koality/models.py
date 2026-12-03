@@ -444,16 +444,45 @@ class _CheckBundle(BaseModel):
     checks: list[Annotated[CHECK, Field(discriminator="check_type")]]
 
 
+class ExtensionConfig(BaseModel):
+    """A DuckDB extension to install (if missing) and load before `database_setup` runs.
+
+    In a config, an extension is written as its name (`httpfs`) or as a mapping with the repository to install it
+    from (`{name: bigquery, repository: community}`): a repository name such as `core` or `community`, or a URL or
+    path of a custom repository (a relative path needs a slash, e.g. `./repository`, or it is read as a name).
+    Without a repository, DuckDB's default (`core`) is used.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(pattern=r"^[A-Za-z0-9_]+$")
+    repository: str | None = Field(default=None, min_length=1)
+
+
 class Config(BaseModel):
     """Root configuration model for koality check execution."""
 
     model_config = ConfigDict(extra="forbid")
 
     name: str
+    # Installed if missing and loaded before database_setup runs, for connections koality creates
+    extensions: list[ExtensionConfig] = Field(default_factory=list)
+    # Where DuckDB installs and looks for extensions (DuckDB's default: ~/.duckdb/extensions)
+    extension_directory: str | None = Field(default=None, min_length=1)
     database_setup: str
     database_accessor: str
     defaults: _GlobalDefaults
     check_bundles: list[_CheckBundle]
+
+    @field_validator("extensions", mode="before")
+    @classmethod
+    def extension_names_to_mappings(cls, value: object) -> object:
+        """Accept an extension written as its name, e.g. `httpfs` for `{name: httpfs}`, and an empty `extensions:`."""
+        if value is None:
+            return []
+        if isinstance(value, list):
+            return [{"name": item} if isinstance(item, str) else item for item in value]
+        return value
 
     @model_validator(mode="before")
     @classmethod

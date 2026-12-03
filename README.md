@@ -104,10 +104,13 @@ dependencies = [
 # koality_config.yaml
 name: My Data Quality Checks
 
+# DuckDB extensions - installed if missing (or beforehand with `koality setup`) and loaded
+extensions:
+  - name: bigquery
+    repository: community
+
 # Database connection setup - executed before running checks
 database_setup: |
-  INSTALL bigquery FROM community;
-  LOAD bigquery;
   ATTACH 'project=${PROJECT_ID}' AS bq (TYPE bigquery);  -- not READ_ONLY: result_table is written
 
 # Prefix for table references (use attached database name)

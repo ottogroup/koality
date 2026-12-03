@@ -24,6 +24,7 @@ from koality.checks import (
     validate_table_name,
 )
 from koality.exceptions import DatabaseError
+from koality.extensions import connect, load_extensions
 from koality.models import _CHECK_FIELDS_BY_TYPE, Config
 from koality.utils import (
     identify_database_provider,
@@ -56,7 +57,8 @@ class CheckExecutor:
     Args:
         config: Koality configuration object
         duckdb_client: DuckDB client for interacting with DuckDB (optional).
-            If not provided, an in-memory connection will be created.
+            If not provided, an in-memory connection will be created, with the config's `extensions` loaded
+            and its `database_setup` run; a provided client is used as it is.
 
     """
 
@@ -77,8 +79,13 @@ class CheckExecutor:
         if duckdb_client is not None:
             self.duckdb_client = duckdb_client
         else:
-            self.duckdb_client = duckdb.connect(":memory:")
-            self.duckdb_client.query(self.config.database_setup)
+            self.duckdb_client = connect(self.config.extension_directory)
+            try:
+                load_extensions(self.duckdb_client, self.config.extensions)
+                self.duckdb_client.query(self.config.database_setup)
+            except BaseException:
+                self.duckdb_client.close()
+                raise
         self.database_provider = None
         if self.config.database_accessor:
             self.database_provider = identify_database_provider(self.duckdb_client, self.config.database_accessor)

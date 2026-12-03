@@ -22,6 +22,8 @@ Purpose: Guide Copilot to produce accurate, minimal, and maintainable changes fo
 - src/koality/backends/
   - A `Backend` per attached-database type (`duckdb_databases().type`) reads source tables and writes `result_table`: `table_ref`, `query`, `format_filter_value`, `write_results`
   - `DuckDBBackend` (default, any catalog DuckDB attaches) and `BigQueryBackend`; `backend_for()` picks one, third parties add theirs via `register_backend()` or the `koality.backends` entry point group
+- src/koality/extensions.py
+  - Installs (if missing) and loads the config's `extensions` before `database_setup`; `koality setup` installs them ahead of a run
 - src/koality/utils.py
   - `identify_database_provider()` inspects attached DBs (used to pick the backend); filters built via `assemble_where_statement()` from `{name}_filter_*` pairs
 
@@ -35,7 +37,7 @@ Purpose: Guide Copilot to produce accurate, minimal, and maintainable changes fo
 ## Testing guidance
 - Tests live in `tests/unit` and `tests/integration` with pytest markers
 - Integration tests use in-memory DuckDB fixtures from `tests/integration/conftest.py`
-- `tests/integration/test_backend_contract.py` runs every check type on every backend (locally: in-memory DuckDB, attached DuckDB file, SQLite) and pins each check's SQL in `tests/integration/snapshots/check_sql/`; after an intended SQL change, regenerate with `KOALITY_UPDATE_SNAPSHOTS=1 poe test_integration` and review the diff. Its SQLite backend is a sanctioned exception to "no external services": DuckDB downloads its `sqlite` extension on first use (skipped when that's impossible, e.g. offline); its backends marked `services` (Postgres, S3 via moto, Iceberg REST, BigQuery emulator) run in Docker containers started by testcontainers, opt-in with `poe test_services` (`services` dependency group), and are excluded from `poe test`
+- `tests/integration/test_backend_contract.py` runs every check type on every backend (locally: in-memory DuckDB, attached DuckDB file, SQLite) and pins each check's SQL in `tests/integration/snapshots/check_sql/`; after an intended SQL change, regenerate with `KOALITY_UPDATE_SNAPSHOTS=1 poe test_integration` and review the diff. Its SQLite backend is a sanctioned exception to "no external services": DuckDB downloads its `sqlite` extension on first use (skipped when that's impossible, e.g. offline); likewise `tests/integration/test_extensions.py` downloads the `sqlite` and `httpfs` extensions to test installing them (skipped when impossible); its backends marked `services` (Postgres, S3 via moto, Iceberg REST, BigQuery emulator) run in Docker containers started by testcontainers, opt-in with `poe test_services` (`services` dependency group), and are excluded from `poe test`
 - When adding features, include focused unit tests and, when SQL/duckdb behavior is involved, an integration test
 - `tests/live/` is a sanctioned, opt-in exception to the "no external services" rule below: real BigQuery tests, marked `bigquery_live`, excluded from `poe test` and skipped unless `KOALITY_BIGQUERY_LIVE=1` plus GCP credentials are present
 
@@ -54,6 +56,7 @@ Purpose: Guide Copilot to produce accurate, minimal, and maintainable changes fo
 
 ## CLI behavior
 - Primary command: `koality --config_path <file>`
+- `koality setup --config_path <file>` installs the config's DuckDB extensions without running checks
 - Executor coordinates loading config, running checks, aggregating results, and optional persistence
 
 ## Security and privacy
