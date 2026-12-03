@@ -3,6 +3,7 @@
 
 import datetime as dt
 import logging
+import uuid
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,7 @@ from koality.checks import (
     RelCountChangeCheck,
     RollingValuesInSetCheck,
     ValuesInSetCheck,
+    staged_table_ref,
 )
 from koality.exceptions import DatabaseError
 from koality.models import CHECK_TYPE, Config
@@ -133,6 +135,8 @@ class CheckExecutor:
         self.log_path = self.config.defaults.log_path
 
         self._data_existence_cache: dict[tuple, dict] = {}
+        # Unique per executor, so it never collides with user catalogs or concurrent executors
+        self.staging_catalog = f"koality_stage_{uuid.uuid4().hex}"
 
     @staticmethod
     def aggregate_values(value_list: list[str]) -> str:
@@ -330,7 +334,16 @@ class CheckExecutor:
         This method aggregates all data requirements (tables, columns, filters) from the checks,
         constructs efficient bulk-SELECT queries, and executes them to populate in-memory DuckDB tables.
         This avoids executing a separate query for each check.
+
+        Data is written to this executor's own in-memory staging catalog, never to
+        the session's default catalog, so source tables are not modified.
         """
+        try:
+            # READ_WRITE allows staging even when the session itself is read-only
+            self.duckdb_client.sql(f"ATTACH IF NOT EXISTS ':memory:' AS \"{self.staging_catalog}\" (READ_WRITE)")
+        except duckdb.Error as e:
+            msg = f"Could not attach staging catalog {self.staging_catalog}"
+            raise DatabaseError(msg) from e
         for table, requirements in data_requirements.items():
             # Use configured column names when building the SELECT list. For columns that
             # reference nested fields (e.g., "value.shopId") keep the configured expression
@@ -466,8 +479,9 @@ class CheckExecutor:
                     self.config.database_accessor,
                     self.database_provider,
                 )
-                # Create a table in DuckDB from the relation
-                self.duckdb_client.sql(f'CREATE OR REPLACE TABLE "{table}" AS SELECT * FROM relation')  # noqa: S608
+                # Create a table in the staging catalog from the relation
+                staged_table = staged_table_ref(self.staging_catalog, table)
+                self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {staged_table} AS SELECT * FROM relation")  # noqa: S608
                 msg = f"Successfully loaded data for table {table} into memory."
                 log.info(msg)
             except duckdb.Error as e:
@@ -476,15 +490,26 @@ class CheckExecutor:
                 # Decide if we should raise the error or continue
                 raise DatabaseError(msg) from e
 
-    def execute_checks(self) -> None:  # noqa: C901
+        for check in self.checks:
+            check.staging_catalog = self.staging_catalog
+
+    def _detach_staging_catalog(self) -> None:
+        """Free staged data once checks have run."""
+        for check in self.checks:
+            check.staging_catalog = None
+        try:
+            self.duckdb_client.sql(f'DETACH DATABASE IF EXISTS "{self.staging_catalog}"')
+        except duckdb.Error:
+            # Must not mask an error raised while fetching or running checks
+            log.warning("Could not detach staging catalog %s", self.staging_catalog, exc_info=True)
+
+    def execute_checks(self) -> None:
         """Instantiate and execute all checks.
 
         When walking through the different checks, parameters are updated using global
         defaults, check defaults of bundles, and a check's parameters. Check results
         are stored in a results dict for further processing.
         """
-        results = []
-
         # First, instantiate all the checks
         for check_bundle in self.config.check_bundles:
             for check_config in check_bundle.checks:
@@ -505,11 +530,26 @@ class CheckExecutor:
         # Now, fetch all data into memory if using a database accessor
         # this is required so that we can run all checks against the in-memory data and rely solely on
         # DuckDB functionality like regexp_matches and others
-        if self.config.database_accessor:
-            data_requirements = self.get_data_requirements()
-            self.fetch_data_into_memory(data_requirements)
+        try:
+            if self.config.database_accessor:
+                data_requirements = self.get_data_requirements()
+                self.fetch_data_into_memory(data_requirements)
 
-        # Then, execute the checks against the in-memory data
+            # Then, execute the checks against the in-memory data
+            results = self._run_checks()
+        finally:
+            self._detach_staging_catalog()
+
+        for check in self.checks:
+            if check.status in ("FAIL", "ERROR"):
+                self.check_failed = True
+                break
+
+        self.result_dicts = results
+
+    def _run_checks(self) -> list[dict]:
+        """Run all instantiated checks against the in-memory data and return their results."""
+        results = []
         for check_instance in tqdm(self.checks, desc="Executing checks", unit="check"):
             # From now on, we query the in-memory DB, so we don't need the accessor
             cache_key = self._get_dataset_cache_key(check_instance)
@@ -525,13 +565,7 @@ class CheckExecutor:
                 if self.verbose:
                     log.debug("Check: %s\nQuery:\n%s", check_instance, check_instance.query)
                 results.append(check_instance.check(self.duckdb_client))
-
-        for check in self.checks:
-            if check.status in ("FAIL", "ERROR"):
-                self.check_failed = True
-                break
-
-        self.result_dicts = results
+        return results
 
     def _aggregate_checks_msgs(self, msg_list: list[str]) -> list[str]:
         """Aggregate a list of (failure) check messages.

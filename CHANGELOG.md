@@ -23,6 +23,13 @@ Types of changes:
   Relation `fetchone()` calls, removed in DuckDB 2.0, were replaced
   ([#103](https://github.com/ottogroup/koality/issues/103))
 
+### Fixed
+
+- Running checks no longer overwrites source tables: fetched data is now staged in a dedicated in-memory
+  `koality_stage_<id>` catalog instead of the session's default catalog (e.g. after `USE <accessor>` or with
+  `database_accessor: memory`). Each run uses its own staging catalog, which is detached afterwards
+  ([#96](https://github.com/ottogroup/koality/issues/96))
+
 ## [0.14.0] - 2026-11-12
 
 ### Added
