@@ -8,6 +8,7 @@ from pydantic_yaml import parse_yaml_raw_as
 
 from koality.checks import DataQualityCheck
 from koality.models import Config, FilterConfig, _Defaults
+from koality.utils import SqlDialect
 
 pytestmark = pytest.mark.unit
 
@@ -430,6 +431,24 @@ class TestAssembleWhereStatement:
         result = DataQualityCheck.assemble_where_statement(filters)
 
         assert result == "WHERE\n    product_name LIKE '%widget%'"
+
+    def test_date_filter_uses_dialect(self) -> None:
+        """Date filters cast the column and write the value as the dialect's date column and date literal."""
+
+        class TextDates(SqlDialect):
+            def date_column(self, column: str) -> str:
+                return f"to_date({column})"
+
+            def date_literal(self, value: object) -> str:
+                return f"to_date({self.format_filter_value(value, '=')})"
+
+        filters = {"date": {"column": "d", "value": "2023-01-01", "operator": ">=", "type": "date"}}
+
+        assert DataQualityCheck.assemble_where_statement(filters) == "WHERE\n    CAST(d AS DATE) >= DATE '2023-01-01'"
+        assert (
+            DataQualityCheck.assemble_where_statement(filters, dialect=TextDates())
+            == "WHERE\n    to_date(d) >= to_date('2023-01-01')"
+        )
 
     def test_multiple_filters_sql(self) -> None:
         """Test multiple filters in SQL WHERE clause."""

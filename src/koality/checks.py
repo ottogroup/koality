@@ -4,7 +4,7 @@
 import abc
 import datetime as dt
 import math
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from typing import Any, Literal, TypedDict, Unpack
 
 import duckdb
@@ -12,6 +12,8 @@ import duckdb
 from koality.exceptions import DatabaseError, KoalityError
 from koality.models import DatabaseProvider, FilterConfig
 from koality.utils import (
+    DUCKDB_DIALECT,
+    SqlDialect,
     execute_query,
     format_filter_value,
     parse_date,
@@ -469,7 +471,7 @@ class DataQualityCheck(abc.ABC):
         *,
         strip_dotted_columns: bool = True,
         database_accessor: str | None = None,
-        format_value: Callable[[object, str], str] = format_filter_value,
+        dialect: SqlDialect = DUCKDB_DIALECT,
     ) -> str:
         """Generate the where statement for the check query using the specified filters.
 
@@ -484,8 +486,8 @@ class DataQualityCheck(abc.ABC):
             database_accessor: Optional database accessor string. When provided and non-empty,
                 indicates data was loaded from external source and dotted columns should be
                 converted to underscores.
-            format_value: Formats a filter value for the target SQL (DuckDB by default; the fetch query
-                uses the source backend's, e.g. BigQuery literals).
+            dialect: How values, date columns and date literals are written (DuckDB by default; the fetch
+                query uses the source's backend, e.g. BigQuery literals).
 
                 Example filters:
                 `{
@@ -545,7 +547,7 @@ class DataQualityCheck(abc.ABC):
             # Cast date columns for proper comparison
             is_date_filter = filter_dict.get("type") == "date"
             if is_date_filter:
-                column = f"CAST({column} AS DATE)"
+                column = dialect.date_column(column)
 
             # Handle NULL values with IS NULL / IS NOT NULL
             if value is None:
@@ -555,10 +557,10 @@ class DataQualityCheck(abc.ABC):
                     filters_statements.append(f"    {column} IS NULL")
                 continue
 
-            formatted_value = format_value(value, operator)
-            # Prefix DATE for date type filters
             if is_date_filter and operator not in ("BETWEEN", "IN", "NOT IN"):
-                formatted_value = f"DATE {formatted_value}"
+                formatted_value = dialect.date_literal(value)
+            else:
+                formatted_value = dialect.format_filter_value(value, operator)
             filters_statements.append(f"    {column} {operator} {formatted_value}")
 
         if len(filters_statements) == 0:

@@ -292,3 +292,27 @@ def format_filter_value(
         return "(" + ", ".join(literal(v) for v in values) + ")"
     # A single boolean has always been compared as text ('True'), unlike booleans in IN lists
     return literal(str(value) if isinstance(value, bool) else value)
+
+
+class SqlDialect:
+    """How filter conditions are written in SQL; DuckDB's by default.
+
+    Checks run in DuckDB and use these defaults. The query that fetches the data from the source uses the
+    source's backend instead (`koality.backends.Backend` subclasses this), so a backend can override how
+    filter values, date columns and date literals are written for its database.
+    """
+
+    def format_filter_value(self, value: object, operator: str) -> str:
+        """Format a filter value (or the parenthesized list for IN / NOT IN) as an SQL literal."""
+        return format_filter_value(value, operator)
+
+    def date_column(self, column: str) -> str:
+        """Return `column` converted to a date, as compared by date filters."""
+        return f"CAST({column} AS DATE)"
+
+    def date_literal(self, value: object) -> str:
+        """Return the date `value` (an ISO date string) as a date literal."""
+        return f"DATE {self.format_filter_value(value, '=')}"
+
+
+DUCKDB_DIALECT = SqlDialect()

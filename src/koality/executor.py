@@ -326,7 +326,7 @@ class CheckExecutor:
         except duckdb.Error as e:
             msg = f"Could not attach staging catalog {self.staging_catalog}"
             raise DatabaseError(msg) from e
-        format_value = self.backend.format_filter_value
+        backend = self.backend
         for table, requirements in data_requirements.items():
             # Use configured column names when building the SELECT list. For columns that
             # reference nested fields (e.g., "value.shopId") keep the configured expression
@@ -391,10 +391,11 @@ class CheckExecutor:
                         val = cfg.get("value")
                         if col and isinstance(val, (list, tuple)) and len(val) == _DATE_RANGE_TUPLE_SIZE and val[0]:
                             start_iso, end_iso = val
-                            cond = f"CAST({col} AS DATE) BETWEEN DATE '{start_iso}' AND DATE '{end_iso}'"
+                            start, end = backend.date_literal(start_iso), backend.date_literal(end_iso)
+                            cond = f"{backend.date_column(col)} BETWEEN {start} AND {end}"
                             date_filters_sql.add(f"({cond})")
                         elif col and isinstance(val, (list, tuple)) and len(val) == _DATE_RANGE_TUPLE_SIZE:
-                            cond = f"CAST({col} AS DATE) <= DATE '{val[1]}'"
+                            cond = f"{backend.date_column(col)} <= {backend.date_literal(val[1])}"
                             date_filters_sql.add(f"({cond})")
                         # date_range handled; continue to next group
                         continue
@@ -409,7 +410,7 @@ class CheckExecutor:
                     where_clause = DataQualityCheck.assemble_where_statement(
                         date_filter_dict,
                         strip_dotted_columns=False,
-                        format_value=format_value,
+                        dialect=backend,
                     )
                     if where_clause.strip().startswith("WHERE"):
                         conditions = where_clause.strip()[len("WHERE") :].strip()
@@ -425,7 +426,7 @@ class CheckExecutor:
                     where_clause = DataQualityCheck.assemble_where_statement(
                         filter_dict,
                         strip_dotted_columns=False,
-                        format_value=format_value,
+                        dialect=backend,
                     )
                     if where_clause.strip().startswith("WHERE"):
                         conditions = where_clause.strip()[len("WHERE") :].strip()
