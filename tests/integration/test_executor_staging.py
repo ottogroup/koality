@@ -59,7 +59,7 @@ def test_attached_source_table_is_not_overwritten_with_use(tmp_path: Path) -> No
 
     assert results[0]["VALUE"] == ROWS_PER_DATE
     with duckdb.connect(str(db_path), read_only=True) as conn:
-        assert conn.execute("SELECT COUNT(*) FROM orders").fetchone() == (SOURCE_ROWS,)
+        assert conn.execute("SELECT COUNT(*) FROM orders").fetchall() == [(SOURCE_ROWS,)]
 
 
 @pytest.mark.integration
@@ -71,7 +71,7 @@ def test_default_catalog_source_table_is_not_overwritten(duckdb_client: duckdb.D
     results = executor()
 
     assert results[0]["VALUE"] == ROWS_PER_DATE
-    assert duckdb_client.execute("SELECT COUNT(*) FROM memory.main.orders").fetchone() == (SOURCE_ROWS,)
+    assert duckdb_client.execute("SELECT COUNT(*) FROM memory.main.orders").fetchall() == [(SOURCE_ROWS,)]
 
 
 @pytest.mark.integration
@@ -94,7 +94,7 @@ def test_read_only_connection_can_stage(tmp_path: Path) -> None:
         _create_orders(conn)
 
     with duckdb.connect(str(db_path), read_only=True) as conn:
-        catalog = conn.execute("SELECT current_database()").fetchone()[0]
+        catalog = conn.execute("SELECT current_database()").fetchall()[0][0]
         results = CheckExecutor(_config("", catalog), duckdb_client=conn)()
 
     assert results[0]["VALUE"] == ROWS_PER_DATE
@@ -110,7 +110,7 @@ def test_user_catalog_named_like_staging_is_untouched(duckdb_client: duckdb.Duck
     results = CheckExecutor(_config("", "memory"), duckdb_client=duckdb_client)()
 
     assert results[0]["VALUE"] == ROWS_PER_DATE
-    assert duckdb_client.execute("SELECT COUNT(*) FROM koality_stage.main.orders").fetchone() == (SOURCE_ROWS,)
+    assert duckdb_client.execute("SELECT COUNT(*) FROM koality_stage.main.orders").fetchall() == [(SOURCE_ROWS,)]
 
 
 @pytest.mark.integration

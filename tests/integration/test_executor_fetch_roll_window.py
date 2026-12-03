@@ -83,4 +83,4 @@ def test_fetch_data_into_memory_respects_rolling_window() -> None:
 
     assert res == expected
     # The source table is left untouched
-    assert conn.execute('SELECT COUNT(*) FROM "dummy_table"').fetchone() == (5,)
+    assert conn.execute('SELECT COUNT(*) FROM "dummy_table"').fetchall() == [(5,)]
