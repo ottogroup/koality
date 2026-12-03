@@ -33,14 +33,21 @@ def minimal_config(tmp_path: Path) -> Config:
           - name: bundle-1
             defaults:
               check_type: CountCheck
+              filters:
+                shop_id:
+                  column: shop_code
+                  type: identifier
               table: test_table
               check_column: "*"
               lower_threshold: 0
               upper_threshold: 1000
             checks:
-              - shop_id: SHOP001
-              - shop_id: SHOP002
-              - shop_id: SHOP003
+              - filters:
+                  shop_id: SHOP001
+              - filters:
+                  shop_id: SHOP002
+              - filters:
+                  shop_id: SHOP003
         """,
     ).strip()
     return parse_yaml_raw_as(Config, content)
@@ -135,16 +142,23 @@ def test_yaml_parsing_infinite_thresholds(tmp_path: Path) -> None:
           - name: test-bundle
             defaults:
               check_type: CountCheck
+              filters:
+                shop_id:
+                  column: shop_code
+                  type: identifier
               table: test_table
               check_column: "*"
             checks:
-              - shop_id: TEST001
+              - filters:
+                  shop_id: TEST001
                 lower_threshold: -.inf
                 upper_threshold: .inf
-              - shop_id: TEST002
+              - filters:
+                  shop_id: TEST002
                 lower_threshold: 0
                 upper_threshold: .inf
-              - shop_id: TEST003
+              - filters:
+                  shop_id: TEST003
                 lower_threshold: -.inf
                 upper_threshold: 100
         """,
@@ -190,11 +204,16 @@ def test_bundle_monitor_only_propagation() -> None:
           - name: bundle-monitor
             defaults:
               check_type: CountCheck
+              filters:
+                shop_id:
+                  column: shop_code
+                  type: identifier
               table: test_table
               check_column: "*"
               monitor_only: True
             checks:
-              - shop_id: TEST001
+              - filters:
+                  shop_id: TEST001
         """,
     ).strip()
 
@@ -224,11 +243,16 @@ def test_check_level_monitor_only_overrides_bundle() -> None:
           - name: bundle-monitor-override
             defaults:
               check_type: CountCheck
+              filters:
+                shop_id:
+                  column: shop_code
+                  type: identifier
               table: test_table
               check_column: "*"
               monitor_only: False
             checks:
-              - shop_id: TEST001
+              - filters:
+                  shop_id: TEST001
                 monitor_only: True
         """,
     ).strip()

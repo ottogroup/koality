@@ -75,24 +75,36 @@ def config_file_success(tmp_path: Path) -> Path:
           - name: check-bundle-1
             defaults:
               check_type: CountCheck
+              filters:
+                shop_id:
+                  column: shop_code
+                  type: identifier
               table: dummy_table
               check_column: "*"
               lower_threshold: 0
               upper_threshold: 1000
             checks:
-              - shop_id: SHOP001
-              - shop_id: SHOP002
+              - filters:
+                  shop_id: SHOP001
+              - filters:
+                  shop_id: SHOP002
 
           - name: check-bundle-2
             defaults:
               check_type: CountCheck
+              filters:
+                shop_id:
+                  column: shop_code
+                  type: identifier
               table: dummy_table
               check_column: "*"
               lower_threshold: 0
               upper_threshold: 1000
             checks:
-              - shop_id: SHOP001
-              - shop_id: SHOP002
+              - filters:
+                  shop_id: SHOP001
+              - filters:
+                  shop_id: SHOP002
         """,
     ).strip()
     tmp_file = tmp_path / "koality_config.yaml"
@@ -147,13 +159,19 @@ def config_file_failure_v2(tmp_path: Path) -> Path:
           - name: check-bundle-1
             defaults:
               check_type: CountCheck
+              filters:
+                shop_id:
+                  column: shop_code
+                  type: identifier
               table: dummy_table
               check_column: "*"
             checks:
-              - shop_id: SHOP001
+              - filters:
+                  shop_id: SHOP001
                 lower_threshold: 0
                 upper_threshold: 1000
-              - shop_id: SHOP002
+              - filters:
+                  shop_id: SHOP002
                 lower_threshold: 0
                 upper_threshold: 10
         """,
@@ -181,13 +199,19 @@ def config_file_missing_data_v2(tmp_path: Path) -> Path:
           - name: check-bundle-1
             defaults:
               check_type: CountCheck
+              filters:
+                shop_id:
+                  column: shop_code
+                  type: identifier
               table: empty_table
               check_column: "*"
               lower_threshold: 0
               upper_threshold: 1000
             checks:
-              - shop_id: SHOP001
-              - shop_id: SHOP002
+              - filters:
+                  shop_id: SHOP001
+              - filters:
+                  shop_id: SHOP002
         """,
     ).strip()
     tmp_file = tmp_path / "koality_config.yaml"
@@ -222,7 +246,8 @@ def test_executor_failure(config_file_failure_v2: Path, duckdb_client: duckdb.Du
     check_message = message_file.read_text()
     # SHOP002 has 100 rows but threshold is 0-10, so it should fail
     assert "row_count failed" in check_message
-    assert "ALL" in check_message
+    assert "shop_code=SHOP002" in check_message
+    assert "shop_code=SHOP001" not in check_message
     assert executor.check_failed is True
 
 
@@ -657,3 +682,34 @@ def test_data_exists_cache_distinguishes_check_specific_queries(duckdb_client: d
     executor()
 
     assert [check.status for check in executor.checks] == ["FAIL", "SUCCESS"]
+
+
+@pytest.mark.integration
+def test_extra_info_from_yaml_appears_in_failure_message(duckdb_client: duckdb.DuckDBPyConnection) -> None:
+    """extra_info and date_info set in YAML are part of the failure message."""
+    config = parse_yaml_raw_as(
+        Config,
+        dedent(
+            """
+            name: extra-info
+            database_setup: ""
+            database_accessor: ""
+            defaults: {}
+            check_bundles:
+              - name: b
+                checks:
+                  - check_type: CountCheck
+                    table: dummy_table
+                    check_column: "*"
+                    upper_threshold: 10
+                    extra_info: "Ask the data team."
+                    date_info: "daily load"
+            """,
+        ),
+    )
+    executor = CheckExecutor(config=config, duckdb_client=duckdb_client)
+    executor()
+
+    message = executor.get_failed_checks_msg()
+    assert "(daily load)" in message
+    assert message.endswith("Ask the data team.")

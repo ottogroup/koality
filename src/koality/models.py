@@ -1,12 +1,13 @@
 # Copyright (c) 2026 koality maintainers
 """Pydantic models for koality configuration validation."""
 
+import difflib
 import math
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Annotated, Literal, Self
+from typing import Annotated, Literal, Self, get_args
 
-from pydantic import BaseModel, Field, computed_field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
 
 # Supported SQL comparison operators
 FilterOperator = Literal["=", "!=", "<", ">", "<=", ">=", "IN", "NOT IN", "LIKE", "NOT LIKE"]
@@ -77,6 +78,8 @@ class FilterConfig(BaseModel):
             operator: ">="
 
     """
+
+    model_config = ConfigDict(extra="forbid")
 
     column: str | None = None
     value: FilterValue = None
@@ -187,32 +190,80 @@ class _CheckDefaults(_Defaults):
     check_column: str | None = None
     lower_threshold: float = -math.inf
     upper_threshold: float = math.inf
+    # Appended to failure messages
+    extra_info: str | None = None
+    date_info: str | None = None
+
+
+def _reject_unknown_keys(data: object, allowed: frozenset[str]) -> None:
+    """Raise a ValueError naming unknown keys of a defaults mapping, with the closest allowed key as a hint."""
+    if not isinstance(data, dict):
+        return
+    unknown = sorted(set(data) - allowed, key=str)
+    if unknown:
+        hints = []
+        for key in unknown:
+            close = difflib.get_close_matches(str(key), allowed, n=1)
+            hints.append(f"{key!r}" + (f" (did you mean {close[0]!r}?)" if close else ""))
+        msg = f"Unknown key(s): {', '.join(hints)}"
+        raise ValueError(msg)
 
 
 class _LocalDefaults(_CheckDefaults):
+    # Keep keys of other check types (e.g. `table`), so they survive a model instance being merged into checks
+    model_config = ConfigDict(extra="allow")
+
     check_type: CHECK_TYPE | None = None
     right_table: str | None = None
     left_table: str | None = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def reject_unknown_keys(cls, data: object) -> object:
+        """Allow any key of any check type, since bundle defaults are merged into its checks."""
+        _reject_unknown_keys(data, _CHECK_FIELDS)
+        return data
+
 
 class _GlobalDefaults(_Defaults):
+    model_config = ConfigDict(extra="allow")
+
     monitor_only: bool = False
     verbose: bool = False
     result_table: str | None = None
     identifier_format: IdentifierFormat = "identifier"
     # Placeholder used when an identifier filter has no concrete value (e.g., naming-only filters)
     identifier_placeholder: str = "ALL"
+    log_path: str | None = None
 
     @computed_field
     @property
     def persist_results(self) -> bool:
         return self.result_table is not None
 
-    log_path: str | None = None
+    @model_validator(mode="before")
+    @classmethod
+    def reject_unknown_keys(cls, data: object) -> object:
+        """Allow run-level settings and any key of any check type, since defaults are merged into all checks."""
+        _reject_unknown_keys(data, _CHECK_FIELDS | frozenset(cls.model_fields) | frozenset(cls.model_computed_fields))
+        # persist_results is derived from result_table; it is only accepted so that printed configs validate again
+        if isinstance(data, dict) and "persist_results" in data:
+            if data["persist_results"] != (data.get("result_table") is not None):
+                msg = "persist_results is derived from result_table; set or remove result_table instead"
+                raise ValueError(msg)
+            data = {key: value for key, value in data.items() if key != "persist_results"}
+        return data
 
 
+# Run-level settings (result_table, verbose, ...) are not check fields and are not merged into checks
 class _Check(_CheckDefaults):
-    """Base model for all check configurations."""
+    """Base model for all check configurations.
+
+    Unknown keys are rejected here rather than in the defaults models, because global and bundle
+    defaults are merged into every check before validation (see `Config.propagate_defaults_to_checks`).
+    """
+
+    model_config = ConfigDict(extra="forbid")
 
     @model_validator(mode="after")
     def validate_filters_have_columns(self) -> Self:
@@ -362,14 +413,49 @@ class _IqrOutlierCheck(_SingleTableCheck):
     iqr_factor: float = Field(gt=0)
 
 
+# The keys each check type accepts, and every key some check type accepts (defaults may set any of them)
+_CHECK_FIELDS_BY_TYPE = {
+    get_args(model.model_fields["check_type"].annotation)[0]: frozenset(model.model_fields)
+    for model in get_args(CHECK.__value__)
+}
+_CHECK_FIELDS = frozenset().union(*_CHECK_FIELDS_BY_TYPE.values())
+
+
+def _defaults_dict(values: object) -> dict:
+    """Return defaults as a dict; they may be model instances when a Config is built in code."""
+    if isinstance(values, BaseModel):
+        return values.model_dump(exclude_unset=True)
+    return values if isinstance(values, dict) else {}
+
+
+def _check_defaults(values: dict) -> dict:
+    """Return the defaults that are check fields; run-level settings stay global, unknown keys are reported."""
+    return {key: value for key, value in values.items() if key in _CHECK_FIELDS}
+
+
+def _valid_default_filters(filters: object) -> dict:
+    """Return default filters without those that have unknown keys, which the defaults models report once."""
+    if not isinstance(filters, dict):
+        return {}
+    return {
+        name: config
+        for name, config in filters.items()
+        if not (isinstance(config, dict) and set(config) - set(FilterConfig.model_fields))
+    }
+
+
 class _CheckBundle(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     name: str
     defaults: _LocalDefaults = Field(default_factory=_LocalDefaults)
-    checks: list[CHECK]
+    checks: list[Annotated[CHECK, Field(discriminator="check_type")]]
 
 
 class Config(BaseModel):
     """Root configuration model for koality check execution."""
+
+    model_config = ConfigDict(extra="forbid")
 
     name: str
     database_setup: str
@@ -393,7 +479,9 @@ class Config(BaseModel):
         if not isinstance(data, dict):
             return data
 
-        defaults = data.get("defaults", {})
+        defaults = _defaults_dict(data.get("defaults"))
+        global_check_defaults = _check_defaults(defaults)
+        global_filters = _valid_default_filters(defaults.get("filters"))
         check_bundles = data.get("check_bundles", [])
 
         if not check_bundles:
@@ -405,21 +493,31 @@ class Config(BaseModel):
                 updated_bundles.append(bundle)
                 continue
 
-            bundle_defaults = bundle.get("defaults", {})
             checks = bundle.get("checks", [])
+            if not isinstance(checks, list | tuple):
+                # Reported by _CheckBundle validation
+                updated_bundles.append(bundle)
+                continue
+
+            bundle_defaults = _defaults_dict(bundle.get("defaults"))
+            inherited = {**global_check_defaults, **_check_defaults(bundle_defaults)}
+            bundle_filters = _valid_default_filters(bundle_defaults.get("filters"))
 
             merged_checks = []
             for check in checks:
                 if isinstance(check, dict):
+                    # A default only applies to check types with that argument (e.g. `table` not to MatchRateCheck)
+                    check_type = check.get("check_type", inherited.get("check_type"))
+                    accepted = (
+                        _CHECK_FIELDS_BY_TYPE.get(check_type, _CHECK_FIELDS)
+                        if isinstance(check_type, str)
+                        else _CHECK_FIELDS
+                    )
                     # Merge order: defaults -> check_bundle.defaults -> check
-                    merged = {**defaults, **bundle_defaults, **check}
+                    merged = {**{key: value for key, value in inherited.items() if key in accepted}, **check}
 
                     # Deep merge for 'filters' dict
-                    merged["filters"] = cls._merge_filters(
-                        defaults.get("filters", {}),
-                        bundle_defaults.get("filters", {}),
-                        check.get("filters", {}),
-                    )
+                    merged["filters"] = cls._merge_filters(global_filters, bundle_filters, check.get("filters", {}))
 
                     merged_checks.append(merged)
                 else:
@@ -445,7 +543,8 @@ class Config(BaseModel):
                 continue
             for name, config in filters.items():
                 if name not in result:
-                    result[name] = config if isinstance(config, dict) else {"value": config}
+                    # Copy, so the shorthand branch below doesn't mutate a shared defaults dict
+                    result[name] = dict(config) if isinstance(config, dict) else {"value": config}
                 elif isinstance(config, dict):
                     result[name] = {**result[name], **config}
                 else:
@@ -502,6 +601,33 @@ class Config(BaseModel):
             )
             raise ValueError(msg)
 
+        return self
+
+    @model_validator(mode="after")
+    def validate_defaults_apply_to_some_check(self) -> Self:
+        """Reject a default that none of the checks it covers accepts (e.g. join_columns for CountChecks)."""
+
+        def unused(defaults: BaseModel, checks: list) -> list[str]:
+            if not checks:
+                return []
+            accepted = frozenset().union(*(_CHECK_FIELDS_BY_TYPE[check.check_type] for check in checks))
+            values = {
+                **{key: getattr(defaults, key) for key in defaults.model_fields_set},
+                **(defaults.model_extra or {}),
+            }
+            # None means "not set" (e.g. in `koality print` output)
+            return sorted(k for k, v in values.items() if v is not None and k in _CHECK_FIELDS and k not in accepted)
+
+        problems = [
+            f"bundle '{bundle.name}' defaults {names}"
+            for bundle in self.check_bundles
+            if (names := unused(bundle.defaults, bundle.checks))
+        ]
+        if names := unused(self.defaults, [check for bundle in self.check_bundles for check in bundle.checks]):
+            problems.append(f"defaults {names}")
+        if problems:
+            msg = f"Not an argument of any check they apply to: {'; '.join(problems)}"
+            raise ValueError(msg)
         return self
 
     @model_validator(mode="after")

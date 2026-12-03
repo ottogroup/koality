@@ -44,8 +44,15 @@ check_bundles:                  # List of check bundles
     checks:                     # List of checks
       - check_type: string      # Type of check (required)
         filters: {...}          # Check-level filters (merged with defaults)
+        extra_info: string      # Appended to the failure message (optional)
+        date_info: string       # Shown after the date in the failure message (optional)
         # ... check-specific arguments
 ```
+
+Unknown keys are rejected, so a typo such as `uper_threshold` fails validation instead of being ignored. Keys in
+`defaults` and in a bundle's `defaults` must be arguments of some check type; each applies to the checks whose type
+has that argument (e.g. `table` is not applied to `MatchRateCheck`), and must apply to at least one of them.
+Run-level settings such as `result_table`, `log_path` and `verbose` are only allowed in the top-level `defaults`.
 
 ## Database Connection
 
@@ -658,7 +665,7 @@ Overwrites can target different levels of the configuration hierarchy:
 
 # Bundle-level defaults (only affects that bundle's checks)
 -o check_bundles.orders.filters.partition_date=2023-06-15
--o check_bundles.orders.identifier_format=filter_name
+-o check_bundles.orders.monitor_only=true
 
 # Check-level (only affects a specific check by index)
 -o check_bundles.orders.0.table=orders_archive
