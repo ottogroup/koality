@@ -19,10 +19,10 @@ pytestmark = pytest.mark.bigquery_live
 
 def test_attach_lists_tables(duckdb_bigquery_client: duckdb.DuckDBPyConnection) -> None:
     """Authenticate and attach to the configured BigQuery project."""
-    result = duckdb_bigquery_client.query(
+    rows = duckdb_bigquery_client.query(
         "SELECT * FROM duckdb_databases() WHERE database_name = 'bq'",
-    ).fetchone()
-    assert result is not None
+    ).fetchall()
+    assert len(rows) == 1
 
 
 def test_null_ratio_check_runs_against_real_table(
