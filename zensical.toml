@@ -1,0 +1,65 @@
+# Documentation site, built with Zensical (https://zensical.org/docs/setup/basics/)
+[project]
+site_name = "Koality"
+repo_url = "https://github.com/ottogroup/koality"
+repo_name = "ottogroup/koality"
+copyright = "Copyright &copy; 2025 Otto Group data.works GmbH"
+nav = [
+  { "Introduction" = "index.md" },
+  { "Getting Started" = "getting-started.md" },
+  { "Configuration" = "configuration.md" },
+  { "Identifier filters" = "identifier_filters.md" },
+  { "Reference" = [
+    { "Overview" = "machinery/index.md" },
+    { "Checks" = "machinery/checks.md" },
+    { "Executor" = "machinery/executor.md" },
+    { "Backends" = "machinery/backends.md" },
+    { "Extensions" = "machinery/extensions.md" },
+    { "Models" = "machinery/models.md" },
+    { "Utils" = "machinery/utils.md" },
+    { "Exceptions" = "machinery/exceptions.md" },
+    { "CLI" = "machinery/cli.md" },
+  ] },
+]
+
+[project.theme]
+language = "en"
+logo = "assets/logo/icon.svg"
+favicon = "assets/logo/icon.svg"
+# Custom icons in overrides/.icons/koality (the one.O marks of the footer's social links)
+custom_dir = "overrides"
+
+[project.theme.icon]
+repo = "fontawesome/brands/github"
+
+# API reference pages (`::: koality.…`), read from the source files, so the package needn't be installed
+[project.plugins.mkdocstrings.handlers.python]
+paths = ["src"]
+
+[project.extra]
+# The footer shows the copyright and the social links only
+generator = false
+
+# Version selector for the versions mike deploys (https://zensical.org/docs/compatibility/mkdocs/mike/)
+[project.extra.version]
+provider = "mike"
+
+[[project.extra.social]]
+icon = "fontawesome/brands/linkedin"
+link = "https://de.linkedin.com/company/otto-group-data-works"
+name = "OG data.works on LinkedIn"
+
+[[project.extra.social]]
+icon = "koality/oneo-linkedin"
+link = "https://de.linkedin.com/company/ottogroup-one-o"
+name = "one.O on LinkedIn"
+
+[[project.extra.social]]
+icon = "koality/oneo"
+link = "https://www.og1o.com"
+name = "Otto Group one.O"
+
+[[project.extra.social]]
+icon = "fontawesome/brands/github"
+link = "https://github.com/ottogroup"
+name = "Otto Group on GitHub"

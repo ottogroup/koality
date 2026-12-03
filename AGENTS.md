@@ -31,7 +31,7 @@ Purpose: Guide Copilot to produce accurate, minimal, and maintainable changes fo
 - Dependencies: `uv sync --all-groups`
 - Tests: `poe test` (or `poe test_unit`, `poe test_integration`)
 - Lint/format: `poe lint` (check), `poe format` (auto-fix)
-- Docs (Zensical, configured in `mkdocs.yml`): `poe docs_serve`, `poe docs_build` (strict); needs a non-free-threaded CPython
+- Docs (Zensical, configured in `zensical.toml`): `poe docs_serve`, `poe docs_build` (strict); needs a non-free-threaded CPython
 - Security: `poe check_vulnerable_dependencies`, `poe check_unused_dependencies`
 
 ## Testing guidance

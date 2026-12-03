@@ -169,8 +169,9 @@ poe check_githubactions
 
 ### Documentation
 
-The docs are built with [Zensical](https://zensical.org/) from `mkdocs.yml`; the API reference is rendered by
-mkdocstrings. Zensical needs a regular (not free-threaded) CPython build.
+The docs are built with [Zensical](https://zensical.org/), configured in `zensical.toml`; the API reference is
+rendered by mkdocstrings from the source in `src/`. Custom icons (e.g. the footer's one.O marks) live in
+`overrides/.icons/koality/`. Zensical needs a regular (not free-threaded) CPython build.
 
 ```bash
 # Serve docs locally with live reload

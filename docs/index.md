@@ -63,3 +63,9 @@ uv add koality
 - [Getting Started](getting-started.md) - Installation and first steps
 - [Configuration](configuration.md) - YAML configuration reference
 - [API Reference](machinery/index.md) - Full API documentation
+
+## About
+
+Koality is developed at the Otto Group by
+[Otto Group data.works](https://de.linkedin.com/company/otto-group-data-works) and
+[Otto Group one.O](https://www.og1o.com).
