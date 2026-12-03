@@ -9,6 +9,8 @@ nav = [
   { "Getting Started" = "getting-started.md" },
   { "Configuration" = "configuration.md" },
   { "Identifier filters" = "identifier_filters.md" },
+  { "Identifier placeholder" = "identifier_placeholder.md" },
+  { "MatchRateCheck columns" = "checks/matchrate.md" },
   { "Reference" = [
     { "Overview" = "machinery/index.md" },
     { "Checks" = "machinery/checks.md" },
@@ -21,6 +23,31 @@ nav = [
     { "CLI" = "machinery/cli.md" },
   ] },
 ]
+
+# Listed explicitly: Zensical's defaults also turn $…$ (math), ^…^, ~…~, ==…== and --> into markup, which would
+# garble placeholders such as ${VAR_NAME} in the docs and docstrings
+[project.markdown_extensions]
+abbr = {}
+admonition = {}
+attr_list = {}
+def_list = {}
+footnotes = {}
+md_in_html = {}
+toc.permalink = true
+pymdownx.betterem = {}
+pymdownx.details = {}
+pymdownx.emoji.emoji_generator = "zensical.extensions.emoji.to_svg"
+pymdownx.emoji.emoji_index = "zensical.extensions.emoji.twemoji"
+pymdownx.highlight.anchor_linenums = true
+pymdownx.highlight.line_spans = "__span"
+pymdownx.highlight.pygments_lang_class = true
+pymdownx.inlinehilite = {}
+pymdownx.keys = {}
+pymdownx.magiclink = {}
+pymdownx.superfences = {}
+pymdownx.tabbed.alternate_style = true
+pymdownx.tabbed.combine_header_slug = true
+pymdownx.tasklist.custom_checkbox = true
 
 [project.theme]
 language = "en"

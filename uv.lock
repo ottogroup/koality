@@ -459,7 +459,7 @@ dev = [
 ]
 docs = [
     { name = "mike", git = "https://github.com/squidfunk/mike?rev=2d4ad799442f4592db8ad53b179bfb33db8c69ac" },
-    { name = "mkdocstrings-python", specifier = ">=1.1.2,<3" },
+    { name = "mkdocstrings-python", specifier = ">=2.0,<3" },
     { name = "zensical", specifier = ">=0.1.5,<1" },
 ]
 services = [{ name = "testcontainers", specifier = ">=4.15.0,<5" }]

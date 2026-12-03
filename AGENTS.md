@@ -28,7 +28,7 @@ Purpose: Guide Copilot to produce accurate, minimal, and maintainable changes fo
   - `identify_database_provider()` inspects attached DBs (used to pick the backend); filters built via `assemble_where_statement()` from `{name}_filter_*` pairs
 
 ## Setup and developer commands
-- Dependencies: `uv sync --all-groups`
+- Dependencies: `uv sync --all-groups` (the `docs` group needs a non-free-threaded CPython; `uv sync --group dev` otherwise)
 - Tests: `poe test` (or `poe test_unit`, `poe test_integration`)
 - Lint/format: `poe lint` (check), `poe format` (auto-fix)
 - Docs (Zensical, configured in `zensical.toml`): `poe docs_serve`, `poe docs_build` (strict); needs a non-free-threaded CPython

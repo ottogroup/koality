@@ -47,6 +47,9 @@ git clone https://github.com/YOUR_USERNAME/koality.git
 cd koality
 
 # Create a virtual environment and install dependencies
+uv sync --group dev
+
+# Also install the docs tools (Zensical needs a regular, not free-threaded, CPython such as 3.13)
 uv sync --group dev --group docs
 
 # Or with pip
@@ -183,7 +186,7 @@ poe docs_build
 
 Releases deploy versioned docs to GitHub Pages with
 [Zensical's fork of mike](https://zensical.org/docs/compatibility/mkdocs/mike/), which is installed from GitHub
-(see `[tool.uv.sources]` in `pyproject.toml`).
+(see the `docs` dependency group in `pyproject.toml`).
 
 ## Pull Request Guidelines
 

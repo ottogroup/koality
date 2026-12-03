@@ -79,18 +79,16 @@ dev = [
 ]
 
 docs = [
-    "mike>=2.2.0,<3",
-    "mkdocstrings-python>=1.1.2,<3",
+    # Zensical's fork of mike, published only on GitHub, until Zensical ships native versioning:
+    # https://zensical.org/docs/compatibility/mkdocs/mike/
+    "mike @ git+https://github.com/squidfunk/mike@2d4ad799442f4592db8ad53b179bfb33db8c69ac",
+    # Zensical's mkdocstrings support needs mkdocstrings >= 1 (mkdocstrings-python 2)
+    "mkdocstrings-python>=2.0,<3",
     "zensical>=0.1.5,<1",
 ]
 services = [
     "testcontainers>=4.15.0,<5",
 ]
-
-[tool.uv.sources]
-# Zensical's fork of mike, published only on GitHub, until Zensical ships native versioning:
-# https://zensical.org/docs/compatibility/mkdocs/mike/
-mike = { git = "https://github.com/squidfunk/mike", rev = "2d4ad799442f4592db8ad53b179bfb33db8c69ac" }
 
 [tool.ruff]
 include = ["pyproject.toml", "src/**/*.py", "tests/**/*.py"]
