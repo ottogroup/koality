@@ -40,6 +40,7 @@ Purpose: Guide Copilot to produce accurate, minimal, and maintainable changes fo
 - Prefer using existing utilities (e.g., filter assembly, provider detection) over new helpers
 - Avoid introducing new dependencies unless strictly necessary
 - Follow existing patterns for new checks: subclass appropriate base, implement SQL assembly method(s), compare to thresholds, ensure serialization/aggregation compatibility
+- A new check needs two changes: the class in `checks.py` (a simple column check only sets `transformation_name` and implements `transformation_statement`) and its config model, added to the `CHECK` union in `models.py`; `executor.CHECK_MAP` looks the class up by its `check_type`
 - Keep comments sparse and only where non-obvious
 
 ## Configuration model expectations

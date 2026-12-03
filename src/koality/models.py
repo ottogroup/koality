@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Annotated, Literal, Self, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator, model_validator
 
 # Supported SQL comparison operators
 FilterOperator = Literal["=", "!=", "<", ">", "<=", ">=", "IN", "NOT IN", "LIKE", "NOT LIKE"]
@@ -133,24 +133,6 @@ class DatabaseProvider:
     options: str | None = None
 
 
-type CHECK_TYPE = Literal[
-    "DataQualityCheck",
-    "ColumnTransformationCheck",
-    "NullRatioCheck",
-    "RegexMatchCheck",
-    "ValuesInSetCheck",
-    "RollingValuesInSetCheck",
-    "DuplicateCheck",
-    "CountCheck",
-    "AverageCheck",
-    "MaxCheck",
-    "MinCheck",
-    "OccurrenceCheck",
-    "MatchRateCheck",
-    "RelCountChangeCheck",
-    "IqrOutlierCheck",
-]
-
 type CHECK = (
     _NullRatioCheck
     | _RegexMatchCheck
@@ -213,7 +195,17 @@ class _LocalDefaults(_CheckDefaults):
     # Keep keys of other check types (e.g. `table`), so they survive a model instance being merged into checks
     model_config = ConfigDict(extra="allow")
 
-    check_type: CHECK_TYPE | None = None
+    check_type: str | None = None
+
+    @field_validator("check_type")
+    @classmethod
+    def validate_check_type(cls, value: str | None) -> str | None:
+        """Accept only the check types of the config models in `CHECK`."""
+        if value is not None and value not in _CHECK_FIELDS_BY_TYPE:
+            msg = f"Unknown check_type {value!r}; expected one of {sorted(_CHECK_FIELDS_BY_TYPE)}"
+            raise ValueError(msg)
+        return value
+
     right_table: str | None = None
     left_table: str | None = None
 
