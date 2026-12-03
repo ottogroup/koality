@@ -21,6 +21,11 @@ entry point group (see [Backends](machinery/backends.md)).
 
 ```yaml
 name: string                    # Name of the configuration
+extensions:                     # DuckDB extensions to install (if missing) and load (optional)
+  - string                      # An extension's name, e.g. httpfs
+  - name: string                # ... or its name and
+    repository: string          #     repository: core, community, or a URL or path
+extension_directory: string     # Where extensions are installed (optional, DuckDB's default otherwise)
 database_setup: string          # SQL to set up database connections
 database_accessor: string       # Database accessor prefix for tables
 
@@ -65,9 +70,12 @@ The `database_setup` and `database_accessor` fields work together to configure h
 
 A SQL string that is executed when the `CheckExecutor` is initialized (if no custom DuckDB client is provided). Use this to:
 
-- Install and load DuckDB extensions
 - Attach external databases
+- Create secrets
 - Configure connection settings
+
+Extensions are best declared in `extensions` (see [DuckDB extensions](#duckdb-extensions)) rather than with
+`INSTALL`/`LOAD` in `database_setup`, which downloads them again in every fresh environment, such as a new container.
 
 ### database_accessor
 
@@ -96,6 +104,82 @@ and reads a `TEMP` table of that name instead. It never reads a table from any o
 
 For BigQuery, `table` is passed to BigQuery as written, e.g. `dataset.table` or `project.dataset.table`.
 
+### DuckDB extensions
+
+`extensions` lists the DuckDB extensions a config needs. When koality creates its connection, it installs each one
+that is not installed yet, then loads it, before `database_setup` runs. An extension is written as its name, or with
+the repository to install it from: `core` (DuckDB's default), `community`, or the URL or path of a custom repository
+(write a relative path with a slash, e.g. `./repository`, or it is read as a repository name).
+
+```yaml
+extensions:
+  - httpfs
+  - name: bigquery
+    repository: community
+extension_directory: /opt/duckdb/extensions   # optional
+```
+
+DuckDB installs extensions into `extension_directory`, by default `~/.duckdb/extensions`, in a subdirectory per
+DuckDB version and platform. A relative `extension_directory` is relative to the working directory koality runs in,
+not to the config file. DuckDB also installs and loads some core extensions, such as `httpfs` or `postgres`,
+automatically when they are first used, downloading them if they are missing; community extensions such as `bigquery`
+must be declared (or installed in `database_setup`).
+
+**Running without network access.** `koality setup` installs the declared extensions without running checks, and
+loads each to check that it works with the installed DuckDB version:
+
+```bash
+koality setup --config_path checks.yaml
+```
+
+Afterwards `koality run` only loads them, so it needs no access to the extension repositories. An extension DuckDB
+installs automatically (e.g. `httpfs` for an `s3://` path) is still downloaded at run time if it isn't declared, so
+declare every extension a run needs to run it offline. Run `koality setup` where the environment is built:
+
+- **Docker:** in the Dockerfile, so the extensions are part of the image instead of being downloaded at every
+  container start. Build the image for the platform it runs on, and run checks as the same user (or with the same
+  `extension_directory`), since extensions are looked up in that directory.
+
+    ```dockerfile
+    COPY checks.yaml .
+    RUN koality setup --config_path checks.yaml
+    CMD ["koality", "run", "--config_path", "checks.yaml"]
+    ```
+
+- **CI:** in a step before the run, and cache `extension_directory` (e.g. `~/.duckdb/extensions` with
+  `actions/cache`, keyed on the DuckDB version).
+
+Extensions are installed per DuckDB version: after upgrading DuckDB, run `koality setup` again. If an extension
+fails to load, e.g. because it was built for another DuckDB version, `koality setup --force` reinstalls it. An
+installed extension is kept when its `repository` changes in the config; run `koality setup --force` to reinstall it
+from the new one. Extensions from a custom repository must be signed (e.g. a mirror of `core` or `community`), since
+koality does not enable DuckDB's `allow_unsigned_extensions`.
+
+`extensions` and `extension_directory` only apply to connections koality creates; a `CheckExecutor` given its own
+DuckDB client uses it as it is.
+
+### Secrets
+
+Credentials for attached databases and object storage are [DuckDB secrets](https://duckdb.org/docs/stable/configuration/secrets_manager).
+Create them in `database_setup`, after the extension that provides the secret type is loaded:
+
+```yaml
+extensions:
+  - httpfs
+database_setup: |
+  CREATE SECRET (TYPE s3, PROVIDER credential_chain);
+```
+
+Or create a persistent secret once, outside koality, e.g. in the DuckDB CLI:
+
+```sql
+CREATE PERSISTENT SECRET my_s3 (TYPE s3, PROVIDER credential_chain);
+```
+
+DuckDB stores persistent secrets unencrypted in `~/.duckdb/stored_secrets` and loads them in every connection, so
+`database_setup` doesn't need to repeat them. In a container, a persistent secret must be created in (or mounted
+into) the image, and prefer a provider such as `credential_chain` over a key written into the secret.
+
 ### Examples
 
 **DuckDB (in-memory with local file):**
@@ -111,9 +195,10 @@ database_accessor: warehouse
 
 ```yaml
 name: bigquery_checks
+extensions:
+  - name: bigquery
+    repository: community
 database_setup: |
-  INSTALL bigquery FROM community;
-  LOAD bigquery;
   ATTACH 'project=my-gcp-project' AS bq (TYPE bigquery, READ_ONLY);
 database_accessor: bq
 ```
@@ -153,9 +238,10 @@ DATABASE_SETUP_VARIABLES="PROJECT_ID=my-project,DATASET=prod" koality run --conf
 
 ```yaml
 name: bigquery_checks
+extensions:
+  - name: bigquery
+    repository: community
 database_setup: |
-  INSTALL bigquery FROM community;
-  LOAD bigquery;
   ATTACH 'project=${PROJECT_ID}' AS bq (TYPE bigquery, READ_ONLY);
 database_accessor: bq
 ```

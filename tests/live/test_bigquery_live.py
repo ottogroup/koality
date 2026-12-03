@@ -36,10 +36,10 @@ def test_null_ratio_check_runs_against_real_table(
     config = Config.model_validate(
         {
             "name": "bigquery-live-smoke-test",
+            # Declared rather than installed in database_setup (test_bigquery_persist_live keeps INSTALL/LOAD)
+            "extensions": [{"name": "bigquery", "repository": "community"}],
             "database_setup": dedent(
                 f"""
-                INSTALL bigquery FROM community;
-                LOAD bigquery;
                 {bigquery_secret_setup_sql}
                 ATTACH 'project={bigquery_project}' AS bq (TYPE bigquery, READ_ONLY);
                 """,

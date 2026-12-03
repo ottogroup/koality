@@ -7,11 +7,13 @@ Koality data quality check configurations.
 Commands:
     run: Execute data quality checks from a configuration file.
     validate: Validate a configuration file without executing checks.
+    setup: Install the DuckDB extensions a configuration declares, without executing checks.
     print: Print the resolved configuration in various formats.
 
 Example:
     $ koality run --config_path checks.yaml
     $ koality validate --config_path checks.yaml
+    $ koality setup --config_path checks.yaml
     $ koality print --config_path checks.yaml --format json
 
 """
@@ -29,6 +31,7 @@ from yaml.nodes import ScalarNode
 
 from koality.exceptions import KoalityError
 from koality.executor import CheckExecutor
+from koality.extensions import SETUP_INSTALL_HINT, ExtensionError, connect, load_extensions
 from koality.models import _CHECK_FIELDS, CHECK, Config, _GlobalDefaults
 from koality.utils import substitute_variables
 
@@ -46,7 +49,7 @@ _MIN_MASKED_LENGTH = 4
 
 
 class RunError(click.ClickException):
-    """A configuration, connection or execution error of `koality run`."""
+    """A configuration, connection or execution error of `koality run` (or `koality setup`)."""
 
     exit_code = EXIT_ERROR
 
@@ -152,7 +155,12 @@ def run(
     except click.ClickException as e:
         raise RunError(_mask_variables(e.format_message(), variables)) from e
     except (ValidationError, yaml.YAMLError, KoalityError, duckdb.Error) as e:
-        cause = f": {e.__cause__}" if isinstance(e, KoalityError) and e.__cause__ else ""
+        # ExtensionError's message already repeats its cause
+        cause = (
+            f": {e.__cause__}"
+            if isinstance(e, KoalityError) and e.__cause__ and not isinstance(e, ExtensionError)
+            else ""
+        )
         raise RunError(_mask_variables(f"{e}{cause}", variables)) from e
     except Exception as e:
         # DuckDB turns SIGINT during a query into RuntimeError("Query interrupted") instead of KeyboardInterrupt
@@ -613,6 +621,76 @@ def validate(config_path: Path) -> None:
     except ValidationError as e:
         click.echo(f"Configuration '{config_path}' is invalid:\n{e}", err=True)
         raise SystemExit(1) from None
+
+
+@cli.command()
+@click.option(
+    "--config_path",
+    required=True,
+    type=click.Path(exists=True, dir_okay=False),
+    help="Path to the YAML configuration file.",
+)
+@click.option(
+    "--force",
+    is_flag=True,
+    default=False,
+    help="Reinstall extensions that are already installed, e.g. one installed for another DuckDB version.",
+)
+def setup(config_path: Path, force: bool) -> None:  # noqa: FBT001
+    """Install the DuckDB extensions a configuration declares, without running checks.
+
+    Installs each extension in `extensions` that isn't installed yet into `extension_directory` (DuckDB's
+    default if not set), and loads it to check that it works with this DuckDB version. Run it while building
+    a Docker image or in a cached CI step: `koality run` then loads the extensions without network access.
+
+    Exit codes:
+
+        0: All extensions are installed and load.
+
+        2: The configuration is invalid, or an extension could not be installed or loaded.
+
+    Examples:
+        koality setup --config_path checks.yaml
+
+        koality setup --config_path checks.yaml --force
+
+    """
+    try:
+        config_dict = yaml.safe_load(Path(config_path).read_text()) or {}
+        config = Config.model_validate(config_dict)
+    except (ValidationError, yaml.YAMLError) as e:
+        msg = f"Configuration '{config_path}' is invalid:\n{e}"
+        raise RunError(msg) from e
+    except (OSError, UnicodeDecodeError) as e:
+        msg = f"Configuration '{config_path}' could not be read: {e}"
+        raise RunError(msg) from e
+    if not config.extensions:
+        click.echo(f"Configuration '{config_path}' declares no extensions.")
+        return
+    try:
+        duckdb_client = connect(config.extension_directory)
+        try:
+            statuses = load_extensions(
+                duckdb_client,
+                config.extensions,
+                force_install=force,
+                install_hint=SETUP_INSTALL_HINT,
+            )
+        finally:
+            duckdb_client.close()
+    except (ExtensionError, duckdb.Error) as e:
+        raise RunError(str(e)) from e
+    except RuntimeError as e:
+        # DuckDB turns SIGINT during a query into RuntimeError("Query interrupted") instead of KeyboardInterrupt
+        if str(e) == "Query interrupted":
+            _exit_interrupted()
+        raise
+    except KeyboardInterrupt:
+        _exit_interrupted()
+    for status in statuses:
+        source = f" from {status.extension.repository}" if status.extension.repository else ""
+        action = f"Installed{source}" if status.installed else "Already installed"
+        click.echo(f"{status.extension.name}: {action}, loads with DuckDB {duckdb.__version__}")
 
 
 @cli.command(name="print")

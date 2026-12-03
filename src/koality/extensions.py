@@ -1,0 +1,115 @@
+# Copyright (c) 2026 koality maintainers
+"""DuckDB extensions declared in a config's `extensions`: installed once, loaded for every run.
+
+An extension is only downloaded if it isn't installed in the extension directory yet, so a run needs no network
+access once `koality setup` installed the extensions, e.g. while building a Docker image.
+"""
+
+import re
+from collections.abc import Iterable
+from dataclasses import dataclass
+
+import duckdb
+
+from koality.exceptions import KoalityError
+from koality.models import ExtensionConfig
+
+# A repository written as a name (core, community, ...) rather than as a URL or path
+_REPOSITORY_NAME = re.compile(r"^[A-Za-z0-9_]+$")
+
+_RUN_INSTALL_HINT = (
+    "Check the extension's name and repository. To run without network access, install the extensions "
+    "beforehand with `koality setup` (into the same extension_directory)."
+)
+SETUP_INSTALL_HINT = "Check the extension's name and repository, and that the repository can be reached."
+
+
+class ExtensionError(KoalityError):
+    """A declared DuckDB extension could not be installed or loaded."""
+
+
+@dataclass(frozen=True)
+class ExtensionStatus:
+    """What `load_extensions` did with an extension: whether it had to install it first."""
+
+    extension: ExtensionConfig
+    installed: bool
+
+
+def connect(extension_directory: str | None = None) -> duckdb.DuckDBPyConnection:
+    """Return an in-memory DuckDB connection that installs and loads extensions from `extension_directory`."""
+    return duckdb.connect(
+        ":memory:",
+        config={"extension_directory": extension_directory} if extension_directory else {},
+    )
+
+
+def load_extensions(
+    duckdb_client: duckdb.DuckDBPyConnection,
+    extensions: Iterable[ExtensionConfig],
+    *,
+    force_install: bool = False,
+    install_hint: str = _RUN_INSTALL_HINT,
+) -> list[ExtensionStatus]:
+    """Install each extension that isn't installed yet (or each one, with `force_install`), then load it.
+
+    `install_hint` is appended to the error when an extension can't be installed.
+
+    Raises:
+        ExtensionError: If an extension can't be downloaded (e.g. offline) or doesn't load with this DuckDB version.
+
+    """
+    statuses = []
+    for extension in extensions:
+        install_mode = _install_mode(duckdb_client, extension.name)
+        # Extensions built into DuckDB (e.g. parquet) can't be reinstalled
+        install = install_mode is None or (force_install and install_mode != "STATICALLY_LINKED")
+        if install:
+            _install(duckdb_client, extension, force_install=force_install, install_hint=install_hint)
+        try:
+            duckdb_client.load_extension(extension.name)
+        except duckdb.Error as e:
+            msg = (
+                f"Could not load DuckDB extension '{extension.name}' with DuckDB {duckdb.__version__}: {e}\n"
+                "If it was installed for another DuckDB version or is damaged, reinstall it with "
+                "`koality setup --force`; an extension from a custom repository must also be signed."
+            )
+            raise ExtensionError(msg) from e
+        statuses.append(ExtensionStatus(extension, installed=install))
+    return statuses
+
+
+def _install_mode(duckdb_client: duckdb.DuckDBPyConnection, name: str) -> str | None:
+    """Return how `name` (or the extension it is an alias of, e.g. sqlite_scanner for sqlite) is installed, or None.
+
+    The install mode is e.g. REPOSITORY for a downloaded extension, or STATICALLY_LINKED for one built into DuckDB.
+    """
+    name = name.lower()
+    rows = duckdb_client.execute(
+        "SELECT extension_name, aliases, install_mode FROM duckdb_extensions() WHERE installed",
+    ).fetchall()
+    for extension_name, aliases, install_mode in rows:
+        if name in {extension_name.lower(), *(alias.lower() for alias in aliases)}:
+            return install_mode or ""
+    return None
+
+
+def _install(
+    duckdb_client: duckdb.DuckDBPyConnection,
+    extension: ExtensionConfig,
+    *,
+    force_install: bool,
+    install_hint: str,
+) -> None:
+    repository = extension.repository
+    source = f" from {repository}" if repository else ""
+    try:
+        if repository is None:
+            duckdb_client.install_extension(extension.name, force_install=force_install)
+        elif _REPOSITORY_NAME.fullmatch(repository):
+            duckdb_client.install_extension(extension.name, force_install=force_install, repository=repository)
+        else:
+            duckdb_client.install_extension(extension.name, force_install=force_install, repository_url=repository)
+    except duckdb.Error as e:
+        msg = f"Could not install DuckDB extension '{extension.name}'{source}: {e}\n{install_hint}"
+        raise ExtensionError(msg) from e
