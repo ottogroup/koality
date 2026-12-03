@@ -25,9 +25,10 @@ from koality.checks import (
 )
 from koality.exceptions import DatabaseError
 from koality.extensions import connect, load_extensions
-from koality.models import _CHECK_FIELDS_BY_TYPE, Config
+from koality.models import _CHECK_FIELDS_BY_TYPE, Config, DatabaseProvider
 from koality.utils import (
     identify_database_provider,
+    split_table_name,
 )
 
 # Internal constants
@@ -46,6 +47,77 @@ def _filter_key(filters: dict[str, dict[str, Any]]) -> frozenset:
         (name, frozenset((key, tuple(value) if isinstance(value, list) else value) for key, value in config.items()))
         for name, config in filters.items()
     )
+
+
+def create_checks(config: Config, database_provider: DatabaseProvider | None = None) -> list[DataQualityCheck]:
+    """Create the checks of all bundles of `config`, with their merged defaults; no database is needed.
+
+    Raises:
+        KoalityError: If a check's settings don't work together (e.g. a distinct count of `*`).
+
+    """
+    checks = []
+    for check_bundle in config.check_bundles:
+        for check_config in check_bundle.checks:
+            check_factory = CHECK_MAP[check_config.check_type]
+            check_kwargs = check_config.model_dump(exclude={"check_type"}, exclude_none=True)
+
+            if check_config.check_type == "IqrOutlierCheck":
+                check_kwargs.pop("lower_threshold", None)
+                check_kwargs.pop("upper_threshold", None)
+
+            check_kwargs["database_accessor"] = config.database_accessor
+            check_kwargs["database_provider"] = database_provider
+            check_kwargs["identifier_format"] = config.defaults.identifier_format
+            check_kwargs["identifier_placeholder"] = config.defaults.identifier_placeholder
+            checks.append(check_factory(**check_kwargs))
+    return checks
+
+
+def _filter_columns(filters: dict[str, dict[str, Any]], *, fetched: bool) -> set[str]:
+    """Return the columns of `filters`; unless the data is fetched, a naming-only identifier filter isn't read."""
+    return {
+        _filter["column"]
+        for _filter in filters.values()
+        if "column" in _filter
+        and (fetched or _filter.get("type") != "identifier" or _filter.get("value") not in (None, "*"))
+    }
+
+
+def _required_columns(check: DataQualityCheck, *, fetched: bool = True) -> dict[str, set[str]]:
+    """Return the columns `check` reads from each of its source tables (check, filter, join and date columns).
+
+    With `fetched`, the columns the executor fetches into memory (with a database_accessor); otherwise the
+    columns the check's own query reads, which skips identifier filters without a concrete value.
+    """
+    if isinstance(check, MatchRateCheck):
+        left: set[str] = set(check.join_columns_left)
+        # check_column is only read from the left table
+        if check.check_column and check.check_column != "*":
+            left.add(check.check_column)
+        left.update(_filter_columns(check.filters_left, fetched=fetched))
+        right: set[str] = set(check.join_columns_right)
+        right.update(_filter_columns(check.filters_right, fetched=fetched))
+        if check.left_table == check.right_table:
+            return {check.left_table: left | right}
+        return {check.left_table: left, check.right_table: right}
+
+    columns: set[str] = set()
+    if check.check_column and check.check_column != "*":
+        columns.add(check.check_column)
+    columns.update(_filter_columns(check.filters, fetched=fetched))
+    date_filter: dict[str, Any] | None = getattr(check, "date_filter", None)
+    if date_filter and date_filter.get("column"):
+        columns.add(date_filter["column"])
+    return {check.table: columns}
+
+
+def _top_level_column(column: str) -> str:
+    """Return the lower-cased column that `column` names, e.g. `info` for the struct field `info.shop`."""
+    try:
+        return split_table_name(column)[0].lower()
+    except ValueError:
+        return column.split(".", maxsplit=1)[0].strip('"').lower()
 
 
 class CheckExecutor:
@@ -74,21 +146,25 @@ class CheckExecutor:
         if self.verbose:
             log.setLevel(logging.DEBUG)
         self.config = config
+        # Checked before connecting, since it needs no database
+        self.result_table = self.config.defaults.result_table
+        if self.result_table is not None:
+            validate_table_name(self.result_table, "result_table")
         # A connection created here only lives as long as the executor, so in-memory results would be lost
         self._owns_connection = duckdb_client is None
-        if duckdb_client is not None:
-            self.duckdb_client = duckdb_client
-        else:
-            self.duckdb_client = connect(self.config.extension_directory)
-            try:
+        self.duckdb_client = duckdb_client if duckdb_client is not None else connect(self.config.extension_directory)
+        self.database_provider = None
+        try:
+            if self._owns_connection:
                 load_extensions(self.duckdb_client, self.config.extensions)
                 self.duckdb_client.query(self.config.database_setup)
-            except BaseException:
+            if self.config.database_accessor:
+                self.database_provider = identify_database_provider(self.duckdb_client, self.config.database_accessor)
+        except BaseException:
+            # Nobody gets the executor, so its own connection would stay open
+            if self._owns_connection:
                 self.duckdb_client.close()
-                raise
-        self.database_provider = None
-        if self.config.database_accessor:
-            self.database_provider = identify_database_provider(self.duckdb_client, self.config.database_accessor)
+            raise
         self._backend: Backend | None = None
         self._backend_key: tuple = ()
         self._backend_assigned = False
@@ -102,9 +178,6 @@ class CheckExecutor:
         self.jobs_: list = []
 
         self.result_dicts: list[dict] = []
-        self.result_table = self.config.defaults.result_table
-        if self.result_table is not None:
-            validate_table_name(self.result_table, "result_table")
         self.persist_results = self.config.defaults.persist_results
         self.log_path = self.config.defaults.log_path
 
@@ -220,7 +293,7 @@ class CheckExecutor:
         # Checks such as IqrOutlierCheck run their own data-exists query, so it must be part of the key
         return table, database_accessor, date_value, filters_key, check_instance.assemble_data_exists_query()
 
-    def get_data_requirements(self) -> defaultdict[str, defaultdict[str, set]]:  # noqa: C901, PLR0912, PLR0915
+    def get_data_requirements(self) -> defaultdict[str, defaultdict[str, set]]:  # noqa: C901
         """Aggregate data requirements from all checks.
 
         This method collects all required tables, columns, and filter configurations
@@ -233,22 +306,10 @@ class CheckExecutor:
         """
         data_requirements = defaultdict(lambda: defaultdict(set))
         for check in self.checks:
+            for table, columns in _required_columns(check).items():
+                data_requirements[table]["columns"].update(columns)
             # Skip synthetic JOIN table entries created for MatchRateCheck; handle left/right tables explicitly
             if isinstance(check, MatchRateCheck):
-                # Add columns and filter columns for left table
-                if check.check_column and check.check_column != "*":
-                    data_requirements[check.left_table]["columns"].add(check.check_column)
-                for _filter in check.filters_left.values():
-                    if "column" in _filter:
-                        data_requirements[check.left_table]["columns"].add(_filter["column"])
-                data_requirements[check.left_table]["columns"].update(check.join_columns_left)
-
-                # Add only filter and join columns for right table (check_column is only from left table)
-                for _filter in check.filters_right.values():
-                    if "column" in _filter:
-                        data_requirements[check.right_table]["columns"].add(_filter["column"])
-                data_requirements[check.right_table]["columns"].update(check.join_columns_right)
-
                 # Store unique filter configurations for both tables
                 filter_key_left = _filter_key(check.filters_left)
                 filter_key_right = _filter_key(check.filters_right)
@@ -258,19 +319,7 @@ class CheckExecutor:
 
             table_name = check.table
             check_filters = check.filters
-            # Add check-specific columns and filter columns to the requirements
-            if check.check_column and check.check_column != "*":
-                data_requirements[table_name]["columns"].add(check.check_column)
-            for _filter in check_filters.values():
-                if "column" in _filter:
-                    data_requirements[table_name]["columns"].add(_filter["column"])
-
-            # Ensure date column is included in the requirements when the check provides a date_filter
             date_filter: dict[str, Any] | None = getattr(check, "date_filter", None)
-            if date_filter:
-                date_col = date_filter.get("column")
-                if date_col:
-                    data_requirements[table_name]["columns"].add(date_col)
 
             if isinstance(check, IqrOutlierCheck):
                 check_filters = {k: v for k, v in check.filters.items() if v.get("type") != "date"}
@@ -495,22 +544,42 @@ class CheckExecutor:
 
     def _instantiate_checks(self) -> list[DataQualityCheck]:
         """Create the checks of all bundles, with their merged defaults and the executor's settings."""
-        checks = []
-        for check_bundle in self.config.check_bundles:
-            for check_config in check_bundle.checks:
-                check_factory = CHECK_MAP[check_config.check_type]
-                check_kwargs = check_config.model_dump(exclude={"check_type"}, exclude_none=True)
+        return create_checks(self.config, self.database_provider)
 
-                if check_config.check_type == "IqrOutlierCheck":
-                    check_kwargs.pop("lower_threshold", None)
-                    check_kwargs.pop("upper_threshold", None)
+    def find_missing_columns(self) -> list[str]:
+        """Return a problem for each source table or column the checks read that the database doesn't have.
 
-                check_kwargs["database_accessor"] = self.config.database_accessor
-                check_kwargs["database_provider"] = self.database_provider
-                check_kwargs["identifier_format"] = self.config.defaults.identifier_format
-                check_kwargs["identifier_placeholder"] = self.config.defaults.identifier_placeholder
-                checks.append(check_factory(**check_kwargs))
-        return checks
+        Every check's check, filter, join and date columns are looked up in its tables through the backend
+        (`Backend.columns`), and each problem names the bundle, the check (its index in the bundle) and the
+        table or column, so all of them can be reported at once. Names are compared case-insensitively; for a
+        struct field such as `info.shop`, only the column (`info`) is looked up.
+        """
+        labels = [
+            f"bundle '{bundle.name}', check {index} ({check.check_type})"
+            for bundle in self.config.check_bundles
+            for index, check in enumerate(bundle.checks)
+        ]
+        tables: dict[str, set[str] | str] = {}
+        problems = []
+        fetched = bool(self.config.database_accessor)
+        for label, check in zip(labels, self._instantiate_checks(), strict=True):
+            for table, columns in _required_columns(check, fetched=fetched).items():
+                if table not in tables:
+                    try:
+                        tables[table] = {column.lower() for column in self.backend.columns(table)}
+                    except (duckdb.Error, DatabaseError) as e:
+                        cause = f": {e.__cause__}" if isinstance(e, DatabaseError) and e.__cause__ else ""
+                        tables[table] = (f"{e}{cause}".splitlines() or [type(e).__name__])[0]
+                available = tables[table]
+                if isinstance(available, str):
+                    problems.append(f"{label}: table '{table}' can't be read: {available}")
+                    continue
+                problems.extend(
+                    f"{label}: column '{column}' not found in table '{table}'"
+                    for column in sorted(columns)
+                    if _top_level_column(column) not in available
+                )
+        return problems
 
     def execute_checks(self) -> None:
         """Instantiate and execute all checks.

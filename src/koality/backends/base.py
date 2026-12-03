@@ -83,6 +83,18 @@ class Backend(SqlDialect, abc.ABC):
     def query(self, sql: str) -> duckdb.DuckDBPyRelation:
         """Run `sql` against the source database and return the result as a DuckDB relation."""
 
+    def columns(self, table: str) -> list[str]:
+        """Return the column names of the source `table`, e.g. to check a config's columns against the database.
+
+        The default binds `SELECT * ... LIMIT 0` through `query`, which DuckDB catalogs answer from their
+        metadata without reading rows; override it for a source that would scan the table instead.
+
+        Raises:
+            duckdb.Error | koality.exceptions.DatabaseError: If the table doesn't exist or can't be read.
+
+        """
+        return self.query(f"SELECT * FROM {self.table_ref(table)} LIMIT 0").columns  # noqa: S608
+
     @abc.abstractmethod
     def write_results(self, result_table: str, rows: list[dict], identifier_column: str, now: dt.datetime) -> str:
         """Append result `rows` to `result_table`, creating it if needed, and return where they were written.

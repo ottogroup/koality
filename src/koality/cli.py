@@ -6,7 +6,7 @@ Koality data quality check configurations.
 
 Commands:
     run: Execute data quality checks from a configuration file.
-    validate: Validate a configuration file without executing checks.
+    validate: Validate a configuration file without executing checks (--connect: check tables and columns).
     setup: Install the DuckDB extensions a configuration declares, without executing checks.
     print: Print the resolved configuration in various formats.
 
@@ -29,8 +29,9 @@ import yaml
 from pydantic import ValidationError
 from yaml.nodes import ScalarNode
 
-from koality.exceptions import KoalityError
-from koality.executor import CheckExecutor
+from koality.checks import validate_table_name
+from koality.exceptions import DatabaseError, KoalityError
+from koality.executor import CheckExecutor, create_checks
 from koality.extensions import SETUP_INSTALL_HINT, ExtensionError, connect, load_extensions
 from koality.models import _CHECK_FIELDS, CHECK, Config, _GlobalDefaults
 from koality.utils import substitute_variables
@@ -49,7 +50,7 @@ _MIN_MASKED_LENGTH = 4
 
 
 class RunError(click.ClickException):
-    """A configuration, connection or execution error of `koality run` (or `koality setup`)."""
+    """A configuration, connection or execution error of `koality run` (or `koality setup` or `koality validate`)."""
 
     exit_code = EXIT_ERROR
 
@@ -598,29 +599,123 @@ def _load_config_with_overwrites(
     type=click.Path(exists=True, dir_okay=False),
     help="Path to the YAML configuration file.",
 )
-def validate(config_path: Path) -> None:
-    """Validate a koality configuration file.
+@click.option(
+    "--overwrites",
+    "-o",
+    multiple=True,
+    help="Override filter values in defaults, as for `koality run`. Format: filter_name=value. "
+    "Can be used multiple times. Example: -o partition_date=2023-01-01 -o shop_id=SHOP02",
+)
+@click.option(
+    "--database_setup_variable",
+    "-dsv",
+    multiple=True,
+    help="Set variables for database_setup substitution, as for `koality run`. Format: VAR_NAME=value. "
+    "Can be used multiple times. Also reads from DATABASE_SETUP_VARIABLES env var "
+    "(format: VAR1=value1,VAR2=value2). CLI options override env vars.",
+)
+@click.option(
+    "--connect",
+    "connect_database",
+    is_flag=True,
+    default=False,
+    help="Also run database_setup and check that every table and column the checks read exists.",
+)
+def validate(  # noqa: C901, PLR0912
+    config_path: Path,
+    overwrites: tuple[str, ...],
+    database_setup_variable: tuple[str, ...],
+    connect_database: bool,  # noqa: FBT001
+) -> None:
+    """Validate a koality configuration file without executing checks.
 
-    Parses and validates the configuration file against the Koality schema
-    without executing any checks. Useful for CI/CD pipelines and debugging.
+    The configuration is loaded as `koality run` loads it: overwrites (-o) are applied before validation, and
+    every ${VAR_NAME} in database_setup must be defined through -dsv or the DATABASE_SETUP_VARIABLES
+    environment variable.
+
+    With --connect, database_setup runs (as for `koality run`, including `extensions`), and each table the
+    checks read is looked up in the database, with each check, filter, join and date column. All missing tables
+    and columns are reported at once, naming the bundle, the check (its index in the bundle) and the column.
+    No data is read.
 
     Exit codes:
 
-        0: Configuration is valid.
+        0: Configuration is valid (and, with --connect, its tables and columns exist).
 
-        1: Configuration is invalid.
+        2: Configuration is invalid, a variable is undefined, or (with --connect) database_setup fails or a table
+        or column is missing.
+
+        130: Validation was interrupted.
 
     Examples:
         koality validate --config_path checks.yaml
 
+        koality validate --config_path checks.yaml -o partition_date=2023-01-01
+
+        koality validate --config_path checks.yaml --connect -dsv PROJECT_ID=my-gcp-project
+
     """
+    variables: dict[str, str] = {}
     try:
-        config_dict = yaml.safe_load(Path(config_path).read_text())
-        Config.model_validate(config_dict)
+        variables = _get_variables_with_env(database_setup_variable)
+        config = _load_config_with_overwrites(config_path, overwrites, variables)
+        # Settings that don't work together (or values such as an unparsable date) are only found when the
+        # checks are created, and result_table when the executor is
+        create_checks(config)
+        if config.defaults.result_table is not None:
+            validate_table_name(config.defaults.result_table, "result_table")
+    except click.UsageError:
+        raise
+    except click.ClickException as e:
+        raise RunError(_mask_variables(e.format_message(), variables)) from e
+    except (ValidationError, yaml.YAMLError) as e:
+        msg = f"Configuration '{config_path}' is invalid:\n{e}"
+        raise RunError(msg) from e
+    except (OSError, UnicodeDecodeError) as e:
+        msg = f"Configuration '{config_path}' could not be read: {e}"
+        raise RunError(msg) from e
+    except (KoalityError, ValueError) as e:
+        msg = f"Configuration '{config_path}' is invalid: {e}"
+        raise RunError(msg) from e
+    except KeyboardInterrupt:
+        _exit_interrupted()
+    except Exception as e:
+        # Keep the traceback, but exit with 2 like `koality run` instead of Click's 1
+        click.echo(_mask_variables(traceback.format_exc(), variables), err=True)
+        raise SystemExit(EXIT_ERROR) from e
+    if not connect_database:
         click.echo(f"Configuration '{config_path}' is valid.")
-    except ValidationError as e:
-        click.echo(f"Configuration '{config_path}' is invalid:\n{e}", err=True)
-        raise SystemExit(1) from None
+        return
+
+    try:
+        problems = _find_missing_columns(config)
+    except (KoalityError, duckdb.Error) as e:
+        cause = f": {e.__cause__}" if isinstance(e, DatabaseError) and e.__cause__ else ""
+        msg = f"Could not check the tables and columns of '{config_path}': {e}{cause}"
+        raise RunError(_mask_variables(msg, variables)) from e
+    except KeyboardInterrupt:
+        _exit_interrupted()
+    except Exception as e:
+        # DuckDB turns SIGINT during a query into RuntimeError("Query interrupted") instead of KeyboardInterrupt
+        if isinstance(e, RuntimeError) and str(e) == "Query interrupted":
+            _exit_interrupted()
+        # Keep the traceback, but exit with 2 like `koality run` instead of Click's 1
+        click.echo(_mask_variables(traceback.format_exc(), variables), err=True)
+        raise SystemExit(EXIT_ERROR) from e
+    if problems:
+        listed = "\n".join(f"- {problem}" for problem in problems)
+        msg = f"Configuration '{config_path}' reads tables or columns that don't exist or can't be read:\n{listed}"
+        raise RunError(_mask_variables(msg, variables))
+    click.echo(f"Configuration '{config_path}' is valid, and all its tables and columns exist.")
+
+
+def _find_missing_columns(config: Config) -> list[str]:
+    """Run the config's setup and return its missing tables and columns (see `CheckExecutor.find_missing_columns`)."""
+    executor = CheckExecutor(config=config)
+    try:
+        return executor.find_missing_columns()
+    finally:
+        executor.duckdb_client.close()
 
 
 @cli.command()

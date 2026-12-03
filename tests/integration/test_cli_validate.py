@@ -1,0 +1,241 @@
+# Copyright (c) 2026 koality maintainers
+"""Integration tests for `koality validate`: loading as `koality run` does, and checking tables and columns."""
+
+from pathlib import Path
+
+import duckdb
+import pytest
+import yaml
+from click.testing import CliRunner
+
+from koality.cli import EXIT_ERROR, EXIT_OK, cli
+
+pytestmark = pytest.mark.integration
+
+DATE_FILTER = {"d": {"column": "d", "value": "2024-01-01", "type": "date"}}
+
+
+@pytest.fixture
+def source(tmp_path: Path) -> Path:
+    """Return a DuckDB file with an `orders` table (with a struct column) and a `shops` table."""
+    path = tmp_path / "source.duckdb"
+    conn = duckdb.connect(str(path))
+    conn.execute(
+        "CREATE TABLE orders AS SELECT DATE '2024-01-01' AS d, 'A' AS shop, 1.0 AS amount, {'channel': 'web'} AS info",
+    )
+    # Default filters also apply to a MatchRateCheck's right table, so shops needs the date column too
+    conn.execute("CREATE TABLE shops AS SELECT DATE '2024-01-01' AS d, 'A' AS shop_code")
+    conn.close()
+    return path
+
+
+def _write_config(tmp_path: Path, checks: list[dict], database_setup: str) -> Path:
+    config_path = tmp_path / "checks.yaml"
+    config = {
+        "name": "validate",
+        "database_setup": database_setup,
+        "database_accessor": "src",
+        "defaults": {"filters": DATE_FILTER},
+        "check_bundles": [{"name": "orders", "defaults": {"table": "orders"}, "checks": checks}],
+    }
+    config_path.write_text(yaml.safe_dump(config))
+    return config_path
+
+
+def _attach(source: Path) -> str:
+    return f"ATTACH '{source}' AS src (READ_ONLY)"
+
+
+def _validate(config_path: Path, *args: str) -> tuple[int, str]:
+    result = CliRunner().invoke(cli, ["validate", "--config_path", str(config_path), *args])
+    return result.exit_code, result.output
+
+
+def test_connect_passes_when_tables_and_columns_exist(tmp_path: Path, source: Path) -> None:
+    """With --connect, a config whose tables and columns all exist is valid; a struct field is looked up by column."""
+    config_path = _write_config(
+        tmp_path,
+        [
+            {"check_type": "NullRatioCheck", "check_column": "amount"},
+            {"check_type": "NullRatioCheck", "check_column": "info.channel"},
+            {"check_type": "CountCheck", "check_column": "*"},
+            {
+                "check_type": "MatchRateCheck",
+                "left_table": "orders",
+                "right_table": "shops",
+                "check_column": "shop",
+                "join_columns_left": ["shop"],
+                "join_columns_right": ["shop_code"],
+                "filters_left": DATE_FILTER,
+            },
+        ],
+        _attach(source),
+    )
+
+    exit_code, output = _validate(config_path, "--connect")
+
+    assert (exit_code, output) == (
+        EXIT_OK,
+        f"Configuration '{config_path}' is valid, and all its tables and columns exist.\n",
+    )
+
+
+def test_connect_reports_every_missing_table_and_column(tmp_path: Path, source: Path) -> None:
+    """All missing tables and check, filter and join columns are reported at once, naming bundle, check and column."""
+    config_path = _write_config(
+        tmp_path,
+        [
+            {"check_type": "NullRatioCheck", "check_column": "amout"},
+            {"check_type": "CountCheck", "check_column": "*", "filters": {"x": {"column": "shop_id", "value": "A"}}},
+            {"check_type": "CountCheck", "table": "returns", "check_column": "*"},
+            {
+                "check_type": "MatchRateCheck",
+                "left_table": "orders",
+                "right_table": "shops",
+                "check_column": "shop",
+                "join_columns": ["shop"],
+                "filters_left": DATE_FILTER,
+            },
+        ],
+        _attach(source),
+    )
+
+    exit_code, output = _validate(config_path, "--connect")
+
+    assert exit_code == EXIT_ERROR
+    assert f"Configuration '{config_path}' reads tables or columns that don't exist or can't be read:" in output
+    assert "- bundle 'orders', check 0 (NullRatioCheck): column 'amout' not found in table 'orders'" in output
+    assert "- bundle 'orders', check 1 (CountCheck): column 'shop_id' not found in table 'orders'" in output
+    assert "- bundle 'orders', check 2 (CountCheck): table 'returns' can't be read: Catalog Error" in output
+    assert "- bundle 'orders', check 3 (MatchRateCheck): column 'shop' not found in table 'shops'" in output
+
+
+def test_connect_only_checks_columns_the_checks_read(tmp_path: Path) -> None:
+    """Without an accessor, a naming-only identifier filter isn't read; a quoted column may contain a dot."""
+    config_path = tmp_path / "checks.yaml"
+    config = {
+        "name": "validate",
+        "database_setup": 'CREATE TABLE orders AS SELECT 1.0 AS "my.amount"',
+        "database_accessor": "",
+        "defaults": {"filters": {"shop": {"column": "shop_code", "type": "identifier", "value": "*"}}},
+        "check_bundles": [
+            {
+                "name": "orders",
+                "defaults": {"table": "orders"},
+                "checks": [{"check_type": "NullRatioCheck", "check_column": '"my.amount"'}],
+            },
+        ],
+    }
+    config_path.write_text(yaml.safe_dump(config))
+
+    exit_code, output = _validate(config_path, "--connect")
+
+    assert (exit_code, output) == (
+        EXIT_OK,
+        f"Configuration '{config_path}' is valid, and all its tables and columns exist.\n",
+    )
+
+
+def test_without_connect_tables_are_not_checked(tmp_path: Path) -> None:
+    """Without --connect, database_setup doesn't run and tables aren't looked up."""
+    config_path = _write_config(
+        tmp_path,
+        [{"check_type": "NullRatioCheck", "check_column": "amout"}],
+        "ATTACH '/nonexistent/source.duckdb' AS src",
+    )
+
+    assert _validate(config_path) == (EXIT_OK, f"Configuration '{config_path}' is valid.\n")
+
+
+def test_overwrites_are_applied_before_checking(tmp_path: Path, source: Path) -> None:
+    """-o is applied as for `koality run`, so the validated config is the one that would run."""
+    config_path = _write_config(tmp_path, [{"check_type": "NullRatioCheck", "check_column": "amount"}], _attach(source))
+
+    exit_code, output = _validate(config_path, "--connect", "-o", "check_bundles.orders.0.check_column=amout")
+
+    assert exit_code == EXIT_ERROR
+    assert "column 'amout' not found in table 'orders'" in output
+
+
+def test_variables_are_substituted_and_required(
+    tmp_path: Path,
+    source: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """database_setup variables are substituted as for `koality run`, and an undefined one is an error."""
+    monkeypatch.delenv("DATABASE_SETUP_VARIABLES", raising=False)
+    config_path = _write_config(
+        tmp_path,
+        [{"check_type": "NullRatioCheck", "check_column": "amount"}],
+        "ATTACH '${SOURCE_PATH}' AS src (READ_ONLY)",
+    )
+
+    undefined_exit_code, undefined_output = _validate(config_path)
+    exit_code, _ = _validate(config_path, "--connect", "-dsv", f"SOURCE_PATH={source}")
+
+    assert undefined_exit_code == EXIT_ERROR
+    assert "SOURCE_PATH" in undefined_output
+    assert exit_code == EXIT_OK
+
+
+def test_failing_database_setup_is_reported_with_variables_masked(tmp_path: Path) -> None:
+    """A database_setup that fails exits with 2, and the error doesn't show the variable values."""
+    config_path = _write_config(
+        tmp_path,
+        [{"check_type": "NullRatioCheck", "check_column": "amount"}],
+        "ATTACH '${SOURCE_PATH}' AS src (READ_ONLY)",
+    )
+    secret_path = str(tmp_path / "secret-name" / "missing.duckdb")
+
+    exit_code, output = _validate(config_path, "--connect", "-dsv", f"SOURCE_PATH={secret_path}")
+
+    assert exit_code == EXIT_ERROR
+    assert f"Could not check the tables and columns of '{config_path}'" in output
+    assert secret_path not in output
+
+
+def test_invalid_config_exits_with_2(tmp_path: Path) -> None:
+    """An invalid config exits with 2, as `koality run` does."""
+    config_path = _write_config(tmp_path, [{"check_type": "NullRatioCheck", "check_column": "amount", "uper": 1}], "")
+
+    exit_code, output = _validate(config_path, "--connect")
+
+    assert exit_code == EXIT_ERROR
+    assert f"Configuration '{config_path}' is invalid" in output
+
+
+def test_check_settings_that_dont_work_together_are_invalid(tmp_path: Path) -> None:
+    """Errors raised when a check is created (e.g. a distinct count of `*`) are found without --connect."""
+    config_path = _write_config(tmp_path, [{"check_type": "CountCheck", "check_column": "*", "distinct": True}], "")
+
+    exit_code, output = _validate(config_path)
+
+    assert exit_code == EXIT_ERROR
+    assert f"Configuration '{config_path}' is invalid: Cannot COUNT(DISTINCT *)" in output
+
+
+def test_unparsable_date_filter_is_invalid(tmp_path: Path) -> None:
+    """A date filter value that can't be parsed is reported as invalid, not as a traceback."""
+    config_path = _write_config(
+        tmp_path,
+        [{"check_type": "NullRatioCheck", "check_column": "amount", "filters": {"d": {"value": "notadate"}}}],
+        "",
+    )
+
+    exit_code, output = _validate(config_path)
+
+    assert exit_code == EXIT_ERROR
+    assert f"Configuration '{config_path}' is invalid: Invalid isoformat string: 'notadate'" in output
+
+
+def test_invalid_result_table_is_invalid(tmp_path: Path) -> None:
+    """A result_table that `koality run` rejects is invalid without --connect too."""
+    config_path = _write_config(tmp_path, [{"check_type": "NullRatioCheck", "check_column": "amount"}], "")
+    config = yaml.safe_load(config_path.read_text())
+    config["defaults"]["result_table"] = "a.b.c.d"
+    config_path.write_text(yaml.safe_dump(config))
+
+    exit_code, output = _validate(config_path)
+
+    assert exit_code == EXIT_ERROR
+    assert f"Configuration '{config_path}' is invalid: Invalid result_table: 'a.b.c.d'" in output

@@ -54,6 +54,39 @@ class BigQueryBackend(Backend):
             value = value.replace("\\", "\\\\")
         return format_filter_value(value, operator, literal=bigquery_literal)
 
+    def columns(self, table: str) -> list[str]:
+        """Return the column names of `table` from its dataset's INFORMATION_SCHEMA, without reading its rows.
+
+        A `SELECT * ... LIMIT 0` would be billed by BigQuery as a scan of the whole table. For a wildcard
+        table (e.g. `events_*`), BigQuery uses the schema of the most recently created table it matches, so
+        that table's columns are returned, with the `_TABLE_SUFFIX` pseudo-column.
+        """
+        dataset, _, name = table.rpartition(".")
+        if not dataset or "`" in table:
+            msg = f"BigQuery table {table!r} must be written as dataset.table or project.dataset.table"
+            raise DatabaseError(msg)
+        wildcard = name.endswith("*")
+        if wildcard:
+            condition = (
+                f"table_name = (SELECT table_name FROM `{dataset}`.INFORMATION_SCHEMA.TABLES "  # noqa: S608
+                f"WHERE STARTS_WITH(table_name, {bigquery_literal(name[:-1])}) AND table_type = 'BASE TABLE' "
+                "ORDER BY creation_time DESC LIMIT 1)"
+            )
+        else:
+            condition = f"table_name = {bigquery_literal(name)}"
+        rows = self.query(
+            f"SELECT column_name FROM `{dataset}`.INFORMATION_SCHEMA.COLUMNS "  # noqa: S608
+            f"WHERE {condition} ORDER BY ordinal_position",
+        ).fetchall()
+        if not rows:
+            msg = f"Table {table!r} not found in BigQuery"
+            raise DatabaseError(msg)
+        columns = [column for (column,) in rows]
+        # INFORMATION_SCHEMA lists _PARTITIONTIME of an ingestion-time partitioned table, but not _PARTITIONDATE
+        if "_PARTITIONTIME" in (column.upper() for column in columns):
+            columns.append("_PARTITIONDATE")
+        return [*columns, "_TABLE_SUFFIX"] if wildcard else columns
+
     def query(self, sql: str) -> duckdb.DuckDBPyRelation:
         """Run `sql` in BigQuery: `bigquery_execute` for statements that write, `bigquery_query` otherwise."""
         # Dollar-quote the query, with a tag that cannot occur in it (e.g. inside a filter value);

@@ -172,7 +172,7 @@ def test_validate_names_unknown_key_and_check(tmp_path: Path) -> None:
 
     result = CliRunner().invoke(cli, ["validate", "--config_path", str(config_path)])
 
-    assert result.exit_code == 1
+    assert result.exit_code == 2
     assert "check_bundles.0.checks.0.CountCheck.uper_threshold" in result.output
     assert "Extra inputs are not permitted" in result.output
 

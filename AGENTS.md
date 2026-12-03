@@ -20,7 +20,7 @@ Purpose: Guide Copilot to produce accurate, minimal, and maintainable changes fo
 - src/koality/cli.py
   - Click entrypoint invoking the executor
 - src/koality/backends/
-  - A `Backend` per attached-database type (`duckdb_databases().type`) reads source tables and writes `result_table`: `table_ref`, `query`, `format_filter_value`, `write_results`
+  - A `Backend` per attached-database type (`duckdb_databases().type`) reads source tables and writes `result_table`: `table_ref`, `query`, `format_filter_value`, `write_results`, `columns`
   - `DuckDBBackend` (default, any catalog DuckDB attaches) and `BigQueryBackend`; `backend_for()` picks one, third parties add theirs via `register_backend()` or the `koality.backends` entry point group
 - src/koality/extensions.py
   - Installs (if missing) and loads the config's `extensions` before `database_setup`; `koality setup` installs them ahead of a run
@@ -57,6 +57,7 @@ Purpose: Guide Copilot to produce accurate, minimal, and maintainable changes fo
 ## CLI behavior
 - Primary command: `koality --config_path <file>`
 - `koality setup --config_path <file>` installs the config's DuckDB extensions without running checks
+- `koality validate --config_path <file> [--connect]` validates the config as `run` loads it; `--connect` also checks tables and columns via `Backend.columns`
 - Executor coordinates loading config, running checks, aggregating results, and optional persistence
 
 ## Security and privacy
