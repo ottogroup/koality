@@ -17,19 +17,34 @@ Example:
 """
 
 import os
+import traceback
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import click
+import duckdb
 import yaml
 from pydantic import ValidationError
 from yaml.nodes import ScalarNode
 
+from koality.exceptions import KoalityError
 from koality.executor import CheckExecutor
 from koality.models import Config
 from koality.utils import substitute_variables
 
 DATABASE_SETUP_VARIABLES_ENV = "DATABASE_SETUP_VARIABLES"
+
+# Exit codes of `koality run`
+EXIT_OK = 0
+EXIT_CHECKS_FAILED = 1
+EXIT_ERROR = 2
+EXIT_INTERRUPTED = 130
+
+
+class RunError(click.ClickException):
+    """A configuration, connection or execution error of `koality run`."""
+
+    exit_code = EXIT_ERROR
 
 
 @click.group()
@@ -73,11 +88,19 @@ def cli() -> None:
     default=None,
     help="Enable verbose output, printing each check's SQL query before execution.",
 )
+@click.option(
+    "--exit-zero",
+    is_flag=True,
+    default=False,
+    help="Exit with code 0 even if checks fail or error. Configuration, database setup and data loading errors "
+    "still exit with 2.",
+)
 def run(
     config_path: Path,
     overwrites: tuple[str, ...],
     database_setup_variable: tuple[str, ...],
     verbose: bool | None,  # noqa: FBT001
+    exit_zero: bool,  # noqa: FBT001
 ) -> None:
     """Run koality checks from a configuration file.
 
@@ -102,11 +125,58 @@ def run(
 
         DATABASE_SETUP_VARIABLES="PROJECT_ID=my-project,DATASET=prod" koality run --config_path checks.yaml
 
+    Exit codes:
+
+        0: All checks passed (monitor-only checks don't fail because of their thresholds).
+
+        1: At least one check failed, or its data is missing.
+
+        2: At least one check errored, the configuration or database setup is invalid, or a table is missing.
+
+        130: The run was interrupted.
+
     """
-    variables = _get_variables_with_env(database_setup_variable)
-    config = _load_config_with_overwrites(config_path, overwrites, variables)
-    check_executor = CheckExecutor(config=config, verbose=verbose)
-    _ = check_executor()
+    try:
+        variables = _get_variables_with_env(database_setup_variable)
+        config = _load_config_with_overwrites(config_path, overwrites, variables)
+        check_executor = CheckExecutor(config=config, verbose=verbose)
+        check_executor()
+    except click.UsageError:
+        raise
+    except click.ClickException as e:
+        raise RunError(e.format_message()) from e
+    except (ValidationError, yaml.YAMLError, KoalityError, duckdb.Error) as e:
+        cause = f": {e.__cause__}" if isinstance(e, KoalityError) and e.__cause__ else ""
+        msg = f"{e}{cause}"
+        raise RunError(msg) from e
+    except Exception as e:
+        # DuckDB turns SIGINT during a query into RuntimeError("Query interrupted") instead of KeyboardInterrupt
+        if isinstance(e, RuntimeError) and str(e) == "Query interrupted":
+            _exit_interrupted()
+        # Keep the traceback, but don't exit with 1, which means "checks failed"
+        click.echo(traceback.format_exc(), err=True)
+        raise SystemExit(EXIT_ERROR) from e
+    except KeyboardInterrupt:
+        _exit_interrupted()
+
+    exit_code = _exit_code(check_executor)
+    if exit_code != EXIT_OK and not exit_zero:
+        raise SystemExit(exit_code)
+
+
+def _exit_interrupted() -> NoReturn:
+    """Exit with the conventional code for SIGINT; Click's default (1) would read as "checks failed"."""
+    click.echo("Interrupted.", err=True)
+    raise SystemExit(EXIT_INTERRUPTED) from None
+
+
+def _exit_code(check_executor: CheckExecutor) -> int:
+    """Return the exit code for the executed checks: errors take precedence over failures."""
+    if check_executor.check_errored:
+        return EXIT_ERROR
+    if check_executor.check_failed:
+        return EXIT_CHECKS_FAILED
+    return EXIT_OK
 
 
 def _parse_overwrites(overwrites: tuple[str, ...]) -> list[tuple[str, str]]:
@@ -479,7 +549,10 @@ def _load_config_with_overwrites(
         Parsed and validated Config object with overwrites and variables applied.
 
     """
-    config_dict = yaml.safe_load(Path(config_path).read_text())
+    config_dict = yaml.safe_load(Path(config_path).read_text()) or {}
+    if not isinstance(config_dict, dict):
+        msg = f"Configuration '{config_path}' must be a mapping, got {type(config_dict).__name__}."
+        raise click.ClickException(msg)
 
     if overwrites:
         overwrite_dict = _parse_overwrites(overwrites)

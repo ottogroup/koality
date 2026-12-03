@@ -279,9 +279,10 @@ class DataQualityCheck(abc.ABC):
         if error:
             # Map BigQuery binder "dataset not found" errors to a table existence failure
             err_str = str(error)
-            # Any "not found" / "does not exist" error (BigQuery Binder or DuckDB) maps to table_exists
+            # "not found" / "does not exist" errors (BigQuery Binder or DuckDB) map to table_exists, except for
+            # a misspelled column, which is a query error, not missing data
             lowered = err_str.lower()
-            if "not found" in lowered or "does not exist" in lowered:
+            if ("not found" in lowered or "does not exist" in lowered) and "referenced column" not in lowered:
                 self.status = "FAIL"
                 result_dict = {
                     "DATE": date,

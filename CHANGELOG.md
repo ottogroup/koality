@@ -33,6 +33,12 @@ Types of changes:
   - With a non-BigQuery `database_accessor`, a name without a catalog is read from the accessor's database, and a
     name without a schema from its default schema, regardless of `USE` or `SET search_path` in `database_setup`.
     Write `schema.table` or `catalog.schema.table` to read elsewhere.
+- `koality run` now exits with `1` if a check fails and `2` if a check errors or the configuration or database
+  setup is invalid (previously `0`, or a traceback with `1`). Monitor-only checks never fail a run because of their
+  thresholds; missing data and errors still count, as in `CheckExecutor.check_failed`. The new
+  `CheckExecutor.check_errored` tells errors apart. Pass `--exit-zero` to keep exiting with `0` on failed or
+  errored checks. An interrupted run exits with `130`; an empty config file is reported as a validation error
+  ([#98](https://github.com/ottogroup/koality/issues/98))
 
 ### Fixed
 
@@ -44,6 +50,13 @@ Types of changes:
   (e.g. an attached DuckDB file). Previously the table was looked up in the session's default catalog, so the
   documented `ATTACH ... AS warehouse` setup failed, and `table: warehouse.orders` was quoted as one identifier
   ([#97](https://github.com/ottogroup/koality/issues/97))
+- Checks that reuse a cached missing-data result now get status `FAIL` instead of staying `NOT_EXECUTED`
+  ([#98](https://github.com/ottogroup/koality/issues/98))
+- A misspelled `check_column` now makes the check error instead of failing it as a missing table (`table_exists`)
+  ([#98](https://github.com/ottogroup/koality/issues/98))
+- The data-existence cache no longer reuses a check-specific result (e.g. `IqrOutlierCheck`'s "no non-NULL
+  values") for other checks on the same data, which marked them as failed
+  ([#98](https://github.com/ottogroup/koality/issues/98))
 
 ## [0.14.0] - 2026-11-12
 
