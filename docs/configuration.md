@@ -165,11 +165,23 @@ database_accessor: bq
 
 **Preview with print:**
 
-Use the `print` command to verify variable substitution before running checks:
+The `print` command checks that all variables are defined, but shows `database_setup` as written, with its
+`${VAR_NAME}` placeholders, so values passed as variables don't end up in terminals or CI logs. Add `--show-secrets`
+to see the substituted SQL:
 
 ```bash
-koality print --config_path checks.yaml -dsv PROJECT_ID=my-project --format yaml
+koality print --config_path checks.yaml -dsv PROJECT_ID=my-project --show-secrets
 ```
+
+`koality run` masks variable values (of four or more characters) as `***` in its error messages, since an error in
+`database_setup` may repeat the failing SQL.
+
+**Credentials:**
+
+Prefer authentication that doesn't put credentials into `database_setup`, such as Application Default Credentials for
+BigQuery, or [DuckDB secrets](https://duckdb.org/docs/stable/configuration/secrets_manager) created outside koality
+(e.g. persistent secrets). If you do pass a token as a variable, set it through the `DATABASE_SETUP_VARIABLES`
+environment variable rather than `-dsv`, which is visible in the process list and shell history.
 
 ## Global Defaults
 

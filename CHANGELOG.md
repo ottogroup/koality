@@ -96,6 +96,13 @@ Types of changes:
   `O''Brien`) now match two quotes and must be changed back to a single one
   ([#101](https://github.com/ottogroup/koality/issues/101))
 
+### Security
+
+- `koality print` no longer shows values passed as `database_setup` variables (e.g. access tokens): it prints
+  `database_setup` as written, with `${VAR_NAME}` placeholders. Use `--show-secrets` to see the substituted SQL.
+  `koality run` masks variable values as `***` in error messages, which may repeat a failing `database_setup`
+  ([#102](https://github.com/ottogroup/koality/issues/102))
+
 ## [0.14.0] - 2026-11-12
 
 ### Added
