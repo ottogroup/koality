@@ -169,10 +169,20 @@ poe check_githubactions
 
 ### Documentation
 
+The docs are built with [Zensical](https://zensical.org/) from `mkdocs.yml`; the API reference is rendered by
+mkdocstrings. Zensical needs a regular (not free-threaded) CPython build.
+
 ```bash
-# Serve docs locally
+# Serve docs locally with live reload
 poe docs_serve
+
+# Build the docs into site/, failing on warnings
+poe docs_build
 ```
+
+Releases deploy versioned docs to GitHub Pages with
+[Zensical's fork of mike](https://zensical.org/docs/compatibility/mkdocs/mike/), which is installed from GitHub
+(see `[tool.uv.sources]` in `pyproject.toml`).
 
 ## Pull Request Guidelines
 

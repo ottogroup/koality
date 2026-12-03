@@ -98,6 +98,11 @@ Types of changes:
   (`koality.utils`, which `Backend` subclasses) gains `date_column` and `date_literal`, with DuckDB's
   `CAST(... AS DATE)` and `DATE '...'` as defaults. The date-range bounds now go through the backend's literal
   escaping instead of being interpolated as-is ([#140](https://github.com/ottogroup/koality/issues/140))
+- The docs are built with [Zensical](https://zensical.org/) instead of MkDocs and Material for MkDocs, which is in
+  maintenance mode. `mkdocs.yml` is unchanged; the `docs` dependency group swaps `mkdocs` and `mkdocs-material` for
+  `zensical` and installs Zensical's fork of `mike` from GitHub for the versioned docs. `poe docs_serve` runs
+  `zensical serve`, and the new `poe docs_build` runs a strict `zensical build`
+  ([#149](https://github.com/ottogroup/koality/issues/149))
 
 ### Fixed
 
