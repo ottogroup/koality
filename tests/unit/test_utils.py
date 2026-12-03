@@ -6,8 +6,8 @@ import datetime as dt
 import pytest
 
 from koality.utils import (
+    bigquery_literal,
     format_filter_value,
-    format_threshold,
     parse_date,
     qualify_table_name,
     quote_identifier,
@@ -161,17 +161,22 @@ ATTACH 'project=my-project' AS bq (TYPE bigquery);"""
     ("value", "expected"),
     [
         (None, "NULL"),
-        (float("inf"), "CAST('+Infinity' AS {numeric_type})"),
-        (float("-inf"), "CAST('-Infinity' AS {numeric_type})"),
-        (0.0, "0.0"),
-        (42.5, "42.5"),
-        (-10.25, "-10.25"),
-        (100.0, "100.0"),
+        (float("inf"), "CAST('+Infinity' AS FLOAT64)"),
+        (float("-inf"), "CAST('-Infinity' AS FLOAT64)"),
+        (float("nan"), "CAST('NaN' AS FLOAT64)"),
+        (0.5, "0.5"),
+        (1e-07, "1e-07"),
+        (3, "3"),
+        (True, "TRUE"),
+        ("plain", "'plain'"),
+        ("O'Brien", r"'O\'Brien'"),
+        ("back\\slash", r"'back\\slash'"),
+        ("line\nbreak", r"'line\nbreak'"),
     ],
 )
-def test_format_threshold(value: float | None, expected: str) -> None:
-    """Test format_threshold with various inputs."""
-    assert format_threshold(value) == expected
+def test_bigquery_literal(value: object, expected: str) -> None:
+    """Test that values become valid BigQuery literals, with escaped strings and cast special floats."""
+    assert bigquery_literal(value) == expected
 
 
 @pytest.mark.parametrize(

@@ -57,6 +57,23 @@ Types of changes:
 - The data-existence cache no longer reuses a check-specific result (e.g. `IqrOutlierCheck`'s "no non-NULL
   values") for other checks on the same data, which marked them as failed
   ([#98](https://github.com/ottogroup/koality/issues/98))
+- `result_table` is now persisted outside BigQuery as well ([#99](https://github.com/ottogroup/koality/issues/99)):
+  without a `database_accessor`, results were silently not written; with a non-BigQuery accessor, writing failed
+  because infinite thresholds were cast to `NUMERIC`, and the table ignored the accessor. The table is now resolved
+  like a check's `table`, uses `DOUBLE` for values and thresholds (`±inf` for open thresholds), and all rows are
+  inserted in one statement with bound parameters. Tested with DuckDB databases. koality warns if the results land
+  in an in-memory database it created and would be lost at exit. Configs that set `result_table` without a
+  `database_accessor` now write results, so a run can fail if that table cannot be written; an invalid
+  `result_table` is rejected before checks run. The result dictionaries returned by `CheckExecutor()` no longer
+  get an `INSERT_TIMESTAMP` key when results are persisted.
+- Persisting `result_table` to BigQuery failed for every result with a value: the table declared `VALUE` as
+  `STRING` but numbers were inserted, and values were not escaped (e.g. `O'Brien`). `VALUE` is now `FLOAT64`,
+  values are written as escaped BigQuery literals (`bigquery_literal()` replaces `format_threshold()`), and column
+  names are quoted. A BigQuery result table created by an earlier version has `VALUE STRING`; alter or recreate it
+  ([#99](https://github.com/ottogroup/koality/issues/99))
+- With `identifier_format: filter_name` or `column_name`, an identifier named like a fixed result field (e.g. a
+  filter named `date`) is now rejected; it silently overwrote that field in the results
+  ([#99](https://github.com/ottogroup/koality/issues/99))
 
 ## [0.14.0] - 2026-11-12
 

@@ -695,6 +695,39 @@ check_bundles:
         with pytest.raises(ValueError, match="all identifier filters must have the same filter name"):
             parse_yaml_raw_as(Config, yaml_config)
 
+    @pytest.mark.parametrize(
+        ("identifier_format", "filter_name", "column"),
+        [("filter_name", "date", "shop_code"), ("column_name", "shop_id", "value")],
+    )
+    def test_identifier_must_not_be_named_like_a_result_field(
+        self,
+        identifier_format: str,
+        filter_name: str,
+        column: str,
+    ) -> None:
+        """Test that the identifier result field cannot overwrite a fixed result field such as DATE or VALUE."""
+        yaml_config = f"""
+name: test
+database_setup: ""
+database_accessor: ""
+defaults:
+  identifier_format: {identifier_format}
+check_bundles:
+  - name: bundle1
+    defaults:
+      check_type: CountCheck
+      table: t1
+      check_column: "*"
+    checks:
+      - filters:
+          {filter_name}:
+            column: {column}
+            value: SHOP1
+            type: identifier
+"""
+        with pytest.raises(ValueError, match="must not be named like one of"):
+            parse_yaml_raw_as(Config, yaml_config)
+
     def test_filter_name_format_allows_same_filter_names(self) -> None:
         """Test that filter_name format allows same filter names."""
         yaml_config = """

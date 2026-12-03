@@ -1,0 +1,241 @@
+# Copyright (c) 2026 koality maintainers
+"""Integration tests for persisting check results to `result_table`."""
+
+import logging
+import math
+from pathlib import Path
+
+import duckdb
+import pytest
+
+from koality.exceptions import DatabaseError, KoalityError
+from koality.executor import CheckExecutor
+from koality.models import Config, DatabaseProvider
+
+pytestmark = pytest.mark.integration
+
+ORDERS = "CREATE TABLE {catalog}orders AS SELECT DATE '2024-01-01' AS d, i, 'SHOP01' AS shop FROM range(5) t(i);"
+
+
+def _config(
+    database_setup: str,
+    database_accessor: str,
+    result_table: str = "dqm_results",
+    **defaults: object,
+) -> Config:
+    return Config.model_validate(
+        {
+            "name": "persist",
+            "database_setup": database_setup,
+            "database_accessor": database_accessor,
+            "defaults": {
+                "result_table": result_table,
+                "filters": {
+                    "d": {"column": "d", "value": "2024-01-01", "type": "date"},
+                    "shop": {"column": "shop", "value": "SHOP01", "type": "identifier"},
+                },
+                **defaults,
+            },
+            "check_bundles": [
+                {
+                    "name": "orders",
+                    "defaults": {"table": "orders"},
+                    "checks": [
+                        {"check_type": "CountCheck", "check_column": "*", "lower_threshold": 1},
+                        {"check_type": "NullRatioCheck", "check_column": "i", "upper_threshold": 0.5},
+                    ],
+                },
+            ],
+        },
+    )
+
+
+def test_persists_without_accessor(duckdb_client: duckdb.DuckDBPyConnection) -> None:
+    """Without an accessor, results go to the session's current database; reruns append."""
+    duckdb_client.execute(ORDERS.format(catalog=""))
+    config = _config("", "")
+
+    CheckExecutor(config, duckdb_client=duckdb_client)()
+    CheckExecutor(config, duckdb_client=duckdb_client)()
+
+    rows = duckdb_client.execute(
+        'SELECT "DATE", "METRIC_NAME", "TABLE", "IDENTIFIER", "COLUMN", "VALUE", "LOWER_THRESHOLD", '
+        '"UPPER_THRESHOLD", "RESULT", "INSERT_TIMESTAMP" FROM dqm_results ORDER BY "METRIC_NAME"',
+    ).fetchall()
+    assert len(rows) == 4
+    date, metric, table, identifier, column, value, lower, upper, result, inserted = rows[0]
+    assert (str(date), metric, table, identifier, column, value) == (
+        "2024-01-01",
+        "i_null_ratio",
+        "orders",
+        "shop=SHOP01",
+        "i",
+        0.0,
+    )
+    assert (lower, upper, result) == (-math.inf, 0.5, "SUCCESS")
+    assert inserted is not None
+
+
+def test_result_table_schema(duckdb_client: duckdb.DuckDBPyConnection) -> None:
+    """The result table has typed columns; thresholds are DOUBLE so infinite thresholds fit."""
+    duckdb_client.execute(ORDERS.format(catalog=""))
+    CheckExecutor(_config("", ""), duckdb_client=duckdb_client)()
+
+    schema = dict(duckdb_client.execute("SELECT column_name, column_type FROM (DESCRIBE dqm_results)").fetchall())
+    assert schema == {
+        "DATE": "DATE",
+        "METRIC_NAME": "VARCHAR",
+        "TABLE": "VARCHAR",
+        "IDENTIFIER": "VARCHAR",
+        "COLUMN": "VARCHAR",
+        "VALUE": "DOUBLE",
+        "LOWER_THRESHOLD": "DOUBLE",
+        "UPPER_THRESHOLD": "DOUBLE",
+        "RESULT": "VARCHAR",
+        "INSERT_TIMESTAMP": "TIMESTAMP",
+    }
+
+
+def test_persists_into_accessor_database(duckdb_client: duckdb.DuckDBPyConnection) -> None:
+    """With an accessor, result_table resolves inside the accessor's database, like a check's table."""
+    duckdb_client.execute("ATTACH ':memory:' AS warehouse")
+    duckdb_client.execute(ORDERS.format(catalog="warehouse.main."))
+
+    CheckExecutor(_config("", "warehouse"), duckdb_client=duckdb_client)()
+
+    assert duckdb_client.execute("SELECT count(*) FROM warehouse.main.dqm_results").fetchall() == [(2,)]
+    tables = duckdb_client.execute("SELECT database_name FROM duckdb_tables() WHERE table_name = 'dqm_results'")
+    assert tables.fetchall() == [("warehouse",)]
+
+
+def test_persists_to_attached_file_with_own_connection(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """The CLI case: the executor's own connection writes results that outlive it in an attached file."""
+    db_path = tmp_path / "warehouse.duckdb"
+    setup = f"ATTACH '{db_path}' AS warehouse; {ORDERS.format(catalog='warehouse.main.')}"
+
+    with caplog.at_level(logging.WARNING):
+        executor = CheckExecutor(_config(setup, "warehouse"))
+        executor()
+        executor.duckdb_client.close()
+
+    with duckdb.connect(str(db_path), read_only=True) as conn:
+        assert conn.execute("SELECT count(*) FROM dqm_results").fetchall() == [(2,)]
+    assert "in-memory database" not in caplog.text
+
+
+def test_no_warning_for_attached_catalog_without_accessor(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """Without an accessor, `catalog.table` lands in the attached file, so there is nothing to warn about."""
+    setup = f"ATTACH '{tmp_path / 'warehouse.duckdb'}' AS warehouse; {ORDERS.format(catalog='')}"
+
+    with caplog.at_level(logging.WARNING):
+        executor = CheckExecutor(_config(setup, "", result_table="warehouse.dqm_results"))
+        executor()
+
+    assert executor.duckdb_client.execute("SELECT count(*) FROM warehouse.main.dqm_results").fetchall() == [(2,)]
+    assert "in-memory database" not in caplog.text
+
+
+def test_warns_when_own_in_memory_results_would_be_lost(caplog: pytest.LogCaptureFixture) -> None:
+    """Results written to an in-memory database the executor created are lost at exit, so warn."""
+    with caplog.at_level(logging.WARNING):
+        executor = CheckExecutor(_config(ORDERS.format(catalog=""), "memory"))
+        executor()
+
+    assert "in-memory database" in caplog.text
+    assert executor.duckdb_client.execute("SELECT count(*) FROM dqm_results").fetchall() == [(2,)]
+
+
+def test_no_warning_for_callers_in_memory_connection(
+    duckdb_client: duckdb.DuckDBPyConnection,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A caller-provided connection can still read in-memory results, so there is nothing to warn about."""
+    duckdb_client.execute(ORDERS.format(catalog=""))
+    with caplog.at_level(logging.WARNING):
+        CheckExecutor(_config("", "memory"), duckdb_client=duckdb_client)()
+
+    assert "in-memory database" not in caplog.text
+
+
+def test_identifier_column_name(duckdb_client: duckdb.DuckDBPyConnection) -> None:
+    """With identifier_format column_name, the identifier column is named after the filter column."""
+    duckdb_client.execute(ORDERS.format(catalog=""))
+    CheckExecutor(_config("", "", identifier_format="column_name"), duckdb_client=duckdb_client)()
+
+    assert duckdb_client.execute('SELECT DISTINCT "SHOP" FROM dqm_results').fetchall() == [("SHOP01",)]
+
+
+def _result(**overrides: object) -> dict:
+    return {
+        "DATE": "2024-01-01",
+        "METRIC_NAME": "row_count",
+        "IDENTIFIER": "ALL",
+        "TABLE": "orders",
+        "COLUMN": "*",
+        "VALUE": 5.0,
+        "LOWER_THRESHOLD": -math.inf,
+        "UPPER_THRESHOLD": math.inf,
+        "RESULT": "SUCCESS",
+    } | overrides
+
+
+def test_values_are_bound_not_formatted(duckdb_client: duckdb.DuckDBPyConnection) -> None:
+    """Quotes and NULLs in result values are stored as-is because rows are inserted with bound parameters."""
+    executor = CheckExecutor(_config("", ""), duckdb_client=duckdb_client)
+    executor.result_dicts = [_result(IDENTIFIER="shop=O'Brien", TABLE='weird"table', COLUMN=None, VALUE=None)]
+
+    executor.load_to_database()
+
+    rows = duckdb_client.execute('SELECT "IDENTIFIER", "TABLE", "COLUMN", "VALUE" FROM dqm_results').fetchall()
+    assert rows == [("shop=O'Brien", 'weird"table', None, None)]
+
+
+def test_bigquery_sql(monkeypatch: pytest.MonkeyPatch) -> None:
+    """BigQuery results are written through BigQuery with typed columns and escaped literals."""
+    executor = CheckExecutor(_config("", "", result_table="dqm.results"))
+    executor.config.database_accessor = "bq"
+    executor.database_provider = DatabaseProvider(
+        database_name="bq",
+        database_oid=1,
+        path="",
+        comment=None,
+        tags={},
+        internal=False,
+        type="bigquery",
+        readonly=False,
+        encrypted=False,
+        cipher=None,
+    )
+    executor.result_dicts = [_result(IDENTIFIER="shop=O'Brien")]
+    queries: list[str] = []
+    monkeypatch.setattr("koality.executor.execute_query", lambda query, *_args: queries.append(query))
+
+    executor.load_to_database()
+
+    create, insert = queries
+    assert create.startswith("CREATE TABLE IF NOT EXISTS dqm.results (")
+    assert "`TABLE` STRING" in create
+    assert "`VALUE` FLOAT64" in create
+    assert "`LOWER_THRESHOLD` FLOAT64" in create
+    assert insert.startswith("INSERT INTO dqm.results (`DATE`, `METRIC_NAME`, `TABLE`, `IDENTIFIER`,")
+    assert r"'shop=O\'Brien'" in insert
+    assert "CAST('-Infinity' AS FLOAT64)" in insert
+    assert "CAST('+Infinity' AS FLOAT64)" in insert
+
+
+def test_failed_insert_persists_nothing(duckdb_client: duckdb.DuckDBPyConnection) -> None:
+    """All rows are inserted in one statement, so a row that can't be stored leaves no partial results."""
+    executor = CheckExecutor(_config("", ""), duckdb_client=duckdb_client)
+    executor.result_dicts = [_result(), _result(DATE="not-a-date")]
+
+    with pytest.raises(DatabaseError):
+        executor.load_to_database()
+
+    assert duckdb_client.execute("SELECT count(*) FROM dqm_results").fetchall() == [(0,)]
+
+
+@pytest.mark.parametrize("result_table", ['"unbalanced', "a.b.c.d"])
+def test_invalid_result_table(duckdb_client: duckdb.DuckDBPyConnection, result_table: str) -> None:
+    """A malformed result_table is rejected when the executor is created, before any check runs."""
+    with pytest.raises(KoalityError, match="Invalid result_table"):
+        CheckExecutor(_config("", "", result_table=result_table), duckdb_client=duckdb_client)
