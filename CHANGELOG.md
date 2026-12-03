@@ -26,6 +26,13 @@ Types of changes:
   command), `pydantic>=2.14.0` (first release whose `pydantic-core` has Python 3.15 wheels) and `pyyaml>=6.0.1`
   (6.0 cannot be installed on Python 3.12). CI now tests the lowest allowed runtime dependencies on Python 3.12
   and 3.15.
+- Table names follow SQL rules ([#97](https://github.com/ottogroup/koality/issues/97)). These can break configs
+  that relied on the old lookup:
+  - Dots in `table` always separate name parts, also without a `database_accessor`; double-quote a name that
+    contains a dot, e.g. `table: '"my.orders"'`. Names with more than three parts are rejected.
+  - With a non-BigQuery `database_accessor`, a name without a catalog is read from the accessor's database, and a
+    name without a schema from its default schema, regardless of `USE` or `SET search_path` in `database_setup`.
+    Write `schema.table` or `catalog.schema.table` to read elsewhere.
 
 ### Fixed
 
@@ -33,6 +40,10 @@ Types of changes:
   `koality_stage_<id>` catalog instead of the session's default catalog (e.g. after `USE <accessor>` or with
   `database_accessor: memory`). Each run uses its own staging catalog, which is detached afterwards
   ([#96](https://github.com/ottogroup/koality/issues/96))
+- Checks now read source tables from the attached `database_accessor` database for non-BigQuery providers
+  (e.g. an attached DuckDB file). Previously the table was looked up in the session's default catalog, so the
+  documented `ATTACH ... AS warehouse` setup failed, and `table: warehouse.orders` was quoted as one identifier
+  ([#97](https://github.com/ottogroup/koality/issues/97))
 
 ## [0.14.0] - 2026-11-12
 

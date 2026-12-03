@@ -30,7 +30,14 @@ from koality.checks import (
 )
 from koality.exceptions import DatabaseError
 from koality.models import CHECK_TYPE, Config
-from koality.utils import execute_query, format_threshold, identify_database_provider
+from koality.utils import (
+    execute_query,
+    format_threshold,
+    identify_database_provider,
+    qualify_table_name,
+    quote_identifier,
+    split_catalog,
+)
 
 # Internal constants
 _DATE_RANGE_TUPLE_SIZE = 2
@@ -455,30 +462,9 @@ class CheckExecutor:
             elif other_filters_sql:
                 final_where_clause = "WHERE " + " OR ".join(sorted(other_filters_sql))
 
-            # Determine appropriate table quoting depending on database provider
-            if self.database_provider and getattr(self.database_provider, "type", "").lower() == "bigquery":
-                table_ref = f"`{table}`"
-            else:
-                table_ref = f'"{table}"'
-
-            # Construct the bulk SELECT query
-            select_query = f"""
-            SELECT {columns}
-            FROM {table_ref}
-            {final_where_clause}
-            """  # noqa: S608
-
-            if self.verbose:
-                log.debug("Fetching data for table %s\nQuery:\n%s", table, select_query)
-
             try:
                 # Execute the query to get the data as a DuckDB relation
-                relation = execute_query(  # noqa: F841
-                    select_query,
-                    self.duckdb_client,
-                    self.config.database_accessor,
-                    self.database_provider,
-                )
+                relation = self._read_source_table(table, columns, final_where_clause)  # noqa: F841
                 # Create a table in the staging catalog from the relation
                 staged_table = staged_table_ref(self.staging_catalog, table)
                 self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {staged_table} AS SELECT * FROM relation")  # noqa: S608
@@ -492,6 +478,51 @@ class CheckExecutor:
 
         for check in self.checks:
             check.staging_catalog = self.staging_catalog
+
+    def _read_source_table(self, table: str, columns: str, where_clause: str) -> duckdb.DuckDBPyRelation:
+        """Run the bulk SELECT for `table` against the source database and return the relation."""
+        if self.database_provider and getattr(self.database_provider, "type", "").lower() == "bigquery":
+            table_ref = f"`{table}`"
+        else:
+            table_ref = qualify_table_name(self.config.database_accessor, table)
+            if not self._table_exists(table_ref):
+                fallback = self._temp_table_ref(table)
+                if fallback and self._table_exists(fallback):
+                    log.warning("Table %s not found as %s, using TEMP table %s", table, table_ref, fallback)
+                    table_ref = fallback
+
+        select_query = f"""
+            SELECT {columns}
+            FROM {table_ref}
+            {where_clause}
+            """  # noqa: S608
+        if self.verbose:
+            log.debug("Fetching data for table %s\nQuery:\n%s", table, select_query)
+        return execute_query(select_query, self.duckdb_client, self.config.database_accessor, self.database_provider)
+
+    def _temp_table_ref(self, table: str) -> str | None:
+        """Return the TEMP table reference for an unqualified `table`, if TEMP tables may be read for it.
+
+        TEMP tables live in DuckDB's `temp` catalog. They are only considered when the accessor is the
+        session's current database and the name has no schema, so no other catalog's table can be read.
+        """
+        accessor = self.config.database_accessor
+        # A single remaining part means no schema; split_catalog only returns the accessor as its catalog then
+        _, rest = split_catalog(accessor, table)
+        if len(rest) != 1:
+            return None
+        current = self.duckdb_client.query("SELECT current_database()").fetchall()[0][0]
+        if current.lower() != accessor.lower():
+            return None
+        return f'"temp".main.{quote_identifier(rest[0])}'
+
+    def _table_exists(self, table_ref: str) -> bool:
+        """Return whether `table_ref` binds; only the name is bound, so column or filter errors don't matter."""
+        try:
+            self.duckdb_client.query(f"SELECT * FROM {table_ref} LIMIT 0")  # noqa: S608
+        except duckdb.CatalogException:
+            return False
+        return True
 
     def _detach_staging_catalog(self) -> None:
         """Free staged data once checks have run."""

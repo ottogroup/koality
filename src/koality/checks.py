@@ -11,14 +11,23 @@ import duckdb
 
 from koality.exceptions import DatabaseError, KoalityError
 from koality.models import DatabaseProvider, FilterConfig
-from koality.utils import execute_query, format_filter_value, parse_date, to_set
+from koality.utils import (
+    execute_query,
+    format_filter_value,
+    parse_date,
+    qualify_table_name,
+    quote_identifier,
+    split_table_name,
+    to_set,
+)
 
 FLOAT_PRECISION = 4
+MAX_TABLE_NAME_PARTS = 3
 
 
 def staged_table_ref(staging_catalog: str, table: str) -> str:
     """Return the fully qualified reference of `table` in a staging catalog."""
-    return f'"{staging_catalog}".main."{table}"'
+    return f"{quote_identifier(staging_catalog)}.main.{quote_identifier(table)}"
 
 
 class DataQualityCheck(abc.ABC):
@@ -57,6 +66,7 @@ class DataQualityCheck(abc.ABC):
         self.database_accessor = database_accessor
         self.query_wrapped = database_provider.type.lower() == "bigquery" if database_provider else False
         self.table = table
+        self._validate_table_names()
         self.lower_threshold = lower_threshold
         self.upper_threshold = upper_threshold
         self.monitor_only = monitor_only
@@ -138,6 +148,21 @@ class DataQualityCheck(abc.ABC):
                 return self.check_column.replace(".", "_")
         return self.check_column
 
+    def _validate_table_names(self) -> None:
+        """Fail at construction on malformed table names instead of when a query is assembled."""
+        for name in self.source_tables():
+            try:
+                parts = split_table_name(name)
+            except ValueError as e:
+                raise KoalityError(str(e)) from e
+            if len(parts) > MAX_TABLE_NAME_PARTS:
+                msg = f"Invalid table name: {name!r} has more than {MAX_TABLE_NAME_PARTS} parts (catalog.schema.table)"
+                raise KoalityError(msg)
+
+    def source_tables(self) -> list[str]:
+        """Return the names of the tables this check reads."""
+        return [self.table]
+
     def table_ref(self, table: str) -> str:
         """Return the reference to use for `table` in in-memory queries.
 
@@ -146,7 +171,7 @@ class DataQualityCheck(abc.ABC):
         """
         if self.staging_catalog:
             return staged_table_ref(self.staging_catalog, table)
-        return f'"{table}"'
+        return qualify_table_name("", table)
 
     @property
     def query(self) -> str:
@@ -1383,6 +1408,10 @@ class MatchRateCheck(DataQualityCheck):
         # Support table-specific filters via filters_left and filters_right
         self.filters_left = self.filters | self.get_filters(filters_left or {})
         self.filters_right = self.filters | self.get_filters(filters_right or {})
+
+    def source_tables(self) -> list[str]:
+        """Return the left and right tables; `table` is only a label for the join."""
+        return [self.left_table, self.right_table]
 
     def assemble_name(self) -> str:
         """Return the check name for match rate."""
