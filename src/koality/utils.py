@@ -254,37 +254,22 @@ def substitute_variables(text: str, variables: dict[str, str]) -> str:
     return pattern.sub(replace, text)
 
 
-def format_threshold(value: float | None) -> str:
-    """Format threshold values for SQL insertion, handling infinity appropriately.
+def bigquery_literal(value: object) -> str:
+    r"""Return `value` as a BigQuery SQL literal.
 
-    Args:
-        value: The threshold value to format (can be None, finite, or infinite).
-
-    Returns:
-        String representation suitable for SQL VALUES clause:
-        - "NULL" for None
-        - "'+Infinity'" for positive infinity
-        - "'-Infinity'" for negative infinity
-        - String representation for finite numbers
-
-    Example:
-        >>> format_threshold(None)
-        'NULL'
-        >>> format_threshold(float('inf'))
-        "'+Infinity'"
-        >>> format_threshold(float('-inf'))
-        "'-Infinity'"
-        >>> format_threshold(42.5)
-        '42.5'
-
+    Strings are single-quoted with backslash escapes (BigQuery does not accept doubled quotes), and
+    infinite or NaN floats are cast from their string form, as BigQuery has no literal for them.
+    For example, `O'Brien` becomes `'O\'Brien'` and `-inf` becomes `CAST('-Infinity' AS FLOAT64)`.
     """
     if value is None:
         return "NULL"
-    if math.isinf(value):
-        if value > 0:
-            return "CAST('+Infinity' AS {numeric_type})"
-        return "CAST('-Infinity' AS {numeric_type})"
-    return str(value)
+    if isinstance(value, float) and not math.isfinite(value):
+        special = "NaN" if math.isnan(value) else ("+Infinity" if value > 0 else "-Infinity")
+        return f"CAST('{special}' AS FLOAT64)"
+    if isinstance(value, (bool, int, float)):
+        return str(value).upper() if isinstance(value, bool) else repr(value)
+    escaped = str(value).replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n").replace("\r", "\\r")
+    return f"'{escaped}'"
 
 
 def format_filter_value(

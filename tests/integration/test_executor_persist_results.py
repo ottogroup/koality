@@ -190,8 +190,8 @@ def test_values_are_bound_not_formatted(duckdb_client: duckdb.DuckDBPyConnection
     assert rows == [("shop=O'Brien", 'weird"table', None, None)]
 
 
-def test_bigquery_sql_is_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
-    """BigQuery results are still written through BigQuery with BigQuery types and literals."""
+def test_bigquery_sql(monkeypatch: pytest.MonkeyPatch) -> None:
+    """BigQuery results are written through BigQuery with typed columns and escaped literals."""
     executor = CheckExecutor(_config("", "", result_table="dqm.results"))
     executor.config.database_accessor = "bq"
     executor.database_provider = DatabaseProvider(
@@ -206,17 +206,19 @@ def test_bigquery_sql_is_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
         encrypted=False,
         cipher=None,
     )
-    executor.result_dicts = [_result()]
+    executor.result_dicts = [_result(IDENTIFIER="shop=O'Brien")]
     queries: list[str] = []
     monkeypatch.setattr("koality.executor.execute_query", lambda query, *_args: queries.append(query))
 
     executor.load_to_database()
 
     create, insert = queries
-    assert "CREATE TABLE IF NOT EXISTS dqm.results" in create
+    assert create.startswith("CREATE TABLE IF NOT EXISTS dqm.results (")
     assert "`TABLE` STRING" in create
-    assert "LOWER_THRESHOLD FLOAT64" in create
-    assert "INSERT INTO dqm.results" in insert
+    assert "`VALUE` FLOAT64" in create
+    assert "`LOWER_THRESHOLD` FLOAT64" in create
+    assert insert.startswith("INSERT INTO dqm.results (`DATE`, `METRIC_NAME`, `TABLE`, `IDENTIFIER`,")
+    assert r"'shop=O\'Brien'" in insert
     assert "CAST('-Infinity' AS FLOAT64)" in insert
     assert "CAST('+Infinity' AS FLOAT64)" in insert
 

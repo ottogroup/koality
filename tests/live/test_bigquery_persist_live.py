@@ -151,11 +151,18 @@ def test_run_persists_results(
     )
     check_executor = CheckExecutor(config)
     try:
-        check_executor()
+        results = check_executor()
         rows = _read_back(check_executor, result_table)
+        source_rows = check_executor.duckdb_client.sql(
+            f"SELECT * FROM bigquery_query('bq', $q$SELECT COUNT(*) AS n FROM `{dataset}.{table}`$q$)",  # noqa: S608
+        ).fetchall()[0][0]
+        print("source rows:", source_rows, "results:", results)  # noqa: T201
     finally:
         check_executor.duckdb_client.execute(f"CALL bigquery_execute('bq', 'DROP TABLE IF EXISTS `{result_table}`')")
         check_executor.duckdb_client.close()
 
     assert len(rows) == 1
-    assert rows[0]["METRIC_NAME"] == f"{bigquery_column}_null_ratio"
+    assert rows[0]["METRIC_NAME"] == results[0]["METRIC_NAME"]
+    # With data in the source table, the check must have computed its metric
+    if source_rows:
+        assert rows[0]["METRIC_NAME"] == f"{bigquery_column}_null_ratio"

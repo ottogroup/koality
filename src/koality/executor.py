@@ -32,8 +32,8 @@ from koality.checks import (
 from koality.exceptions import DatabaseError
 from koality.models import CHECK_TYPE, Config, DatabaseProvider
 from koality.utils import (
+    bigquery_literal,
     execute_query,
-    format_threshold,
     identify_database_provider,
     qualify_table_name,
     quote_identifier,
@@ -62,39 +62,6 @@ CHECK_MAP: dict[CHECK_TYPE, type[DataQualityCheck]] = {
     "RelCountChangeCheck": RelCountChangeCheck,
     "IqrOutlierCheck": IqrOutlierCheck,
 }
-
-# Mapping from DuckDB types to database-specific types
-# Structure: {duckdb_type: {database_type: target_type}} # noqa: ERA001
-# Uses defaultdict so unknown database types fall back to the original duckdb_type
-DATA_TYPES: dict[str, dict[str, str]] = defaultdict(
-    dict,
-    {
-        "VARCHAR": defaultdict(
-            lambda: "VARCHAR",
-            {
-                "bigquery": "STRING",
-            },
-        ),
-        "DATE": defaultdict(
-            lambda: "DATE",
-            {
-                "bigquery": "DATE",
-            },
-        ),
-        "TIMESTAMP": defaultdict(
-            lambda: "TIMESTAMP",
-            {
-                "bigquery": "TIMESTAMP",
-            },
-        ),
-        "NUMERIC": defaultdict(
-            lambda: "NUMERIC",
-            {
-                "bigquery": "FLOAT64",
-            },
-        ),
-    },
-)
 
 
 class CheckExecutor:
@@ -816,26 +783,34 @@ class CheckExecutor:
         identifier_column: str,
         now: dt.datetime,
     ) -> str:
-        """Append `rows` to `result_table` through BigQuery (`bigquery_execute`)."""
-        provider_type = provider.type
-        numeric_type = DATA_TYPES["NUMERIC"][provider_type]
-        query_create_or_replace_table = f"""
-            CREATE TABLE IF NOT EXISTS {result_table} (
-                DATE {DATA_TYPES["DATE"][provider_type]},
-                METRIC_NAME {DATA_TYPES["VARCHAR"][provider_type]},
-                `TABLE` {DATA_TYPES["VARCHAR"][provider_type]},
-                {identifier_column} {DATA_TYPES["VARCHAR"][provider_type]},
-                `COLUMN` {DATA_TYPES["VARCHAR"][provider_type]},
-                VALUE {DATA_TYPES["VARCHAR"][provider_type]},
-                LOWER_THRESHOLD {numeric_type},
-                UPPER_THRESHOLD {numeric_type},
-                RESULT {DATA_TYPES["VARCHAR"][provider_type]},
-                INSERT_TIMESTAMP {DATA_TYPES["TIMESTAMP"][provider_type]} DEFAULT CURRENT_TIMESTAMP
-            )
+        """Append `rows` to `result_table` through BigQuery (`bigquery_execute`).
+
+        Values are written as escaped BigQuery literals, since BigQuery runs the statement itself.
         """
+        columns = {
+            "DATE": "DATE",
+            "METRIC_NAME": "STRING",
+            "TABLE": "STRING",
+            identifier_column: "STRING",
+            "COLUMN": "STRING",
+            "VALUE": "FLOAT64",
+            "LOWER_THRESHOLD": "FLOAT64",
+            "UPPER_THRESHOLD": "FLOAT64",
+            "RESULT": "STRING",
+            "INSERT_TIMESTAMP": "TIMESTAMP",
+        }
+        column_definitions = ", ".join(f"`{name}` {type_}" for name, type_ in columns.items())
+        column_list = ", ".join(f"`{name}`" for name in columns)
+        value_columns = list(columns)[:-1]
+        values = ", ".join(
+            "("
+            + ", ".join([*(bigquery_literal(row.get(name)) for name in value_columns), bigquery_literal(str(now))])
+            + ")"
+            for row in rows
+        )
         try:
             execute_query(
-                query_create_or_replace_table,
+                f"CREATE TABLE IF NOT EXISTS {result_table} ({column_definitions})",
                 self.duckdb_client,
                 self.config.database_accessor,
                 provider,
@@ -843,34 +818,9 @@ class CheckExecutor:
         except duckdb.Error as e:
             msg = f"Could not create or replace table {result_table}"
             raise DatabaseError(msg) from e
-
-        values_clause = ", ".join(
-            [
-                f"""
-                (
-                    '{row["DATE"]}',
-                    '{row["METRIC_NAME"]}',
-                    '{row["TABLE"]}',
-                    '{row[identifier_column]}',
-                    {f"'{row['COLUMN']}'" if row["COLUMN"] is not None else "NULL"},
-                    {row["VALUE"] if row["VALUE"] is not None else "NULL"},
-                    {format_threshold(row["LOWER_THRESHOLD"]).format(numeric_type=numeric_type)},
-                    {format_threshold(row["UPPER_THRESHOLD"]).format(numeric_type=numeric_type)},
-                    '{row["RESULT"]}',
-                    '{now}'
-                )
-            """
-                for row in rows
-            ],
-        )
-        query_insert_values_into_result_table = f"""
-            INSERT INTO {result_table}
-            (DATE, METRIC_NAME, `TABLE`, {identifier_column}, `COLUMN`, VALUE, LOWER_THRESHOLD, UPPER_THRESHOLD, RESULT, INSERT_TIMESTAMP)
-            VALUES {values_clause}
-        """  # noqa: S608, E501
         try:
             execute_query(
-                query_insert_values_into_result_table,
+                f"INSERT INTO {result_table} ({column_list}) VALUES {values}",  # noqa: S608
                 self.duckdb_client,
                 self.config.database_accessor,
                 provider,
