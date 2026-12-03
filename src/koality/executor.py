@@ -11,26 +11,18 @@ from typing import Any
 import duckdb
 from tqdm import tqdm
 
+from koality import checks
 from koality.checks import (
-    AverageCheck,
-    CountCheck,
     DataQualityCheck,
-    DuplicateCheck,
     IqrOutlierCheck,
     MatchRateCheck,
-    MaxCheck,
-    MinCheck,
-    NullRatioCheck,
-    OccurrenceCheck,
-    RegexMatchCheck,
     RelCountChangeCheck,
     RollingValuesInSetCheck,
-    ValuesInSetCheck,
     staged_table_ref,
     validate_table_name,
 )
 from koality.exceptions import DatabaseError
-from koality.models import CHECK_TYPE, Config, DatabaseProvider
+from koality.models import _CHECK_FIELDS_BY_TYPE, Config, DatabaseProvider
 from koality.utils import (
     bigquery_literal,
     execute_query,
@@ -48,21 +40,8 @@ _CATALOG_TABLE_PARTS = 2
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger(__name__)
 
-CHECK_MAP: dict[CHECK_TYPE, type[DataQualityCheck]] = {
-    "NullRatioCheck": NullRatioCheck,
-    "RegexMatchCheck": RegexMatchCheck,
-    "ValuesInSetCheck": ValuesInSetCheck,
-    "RollingValuesInSetCheck": RollingValuesInSetCheck,
-    "DuplicateCheck": DuplicateCheck,
-    "CountCheck": CountCheck,
-    "AverageCheck": AverageCheck,
-    "MaxCheck": MaxCheck,
-    "MinCheck": MinCheck,
-    "OccurrenceCheck": OccurrenceCheck,
-    "MatchRateCheck": MatchRateCheck,
-    "RelCountChangeCheck": RelCountChangeCheck,
-    "IqrOutlierCheck": IqrOutlierCheck,
-}
+# Check classes by check_type: every config model in `models.CHECK` names a class in `koality.checks`
+CHECK_MAP: dict[str, type[DataQualityCheck]] = {name: getattr(checks, name) for name in _CHECK_FIELDS_BY_TYPE}
 
 
 class CheckExecutor:
@@ -263,7 +242,6 @@ class CheckExecutor:
 
             # For rolling-style checks we also need to ensure historic date ranges are fetched.
             # Add an explicit BETWEEN-style filter group so fetch_data_into_memory can restrict rows.
-            date_filter: dict[str, Any] | None = getattr(check, "date_filter", None)
             if date_filter:
                 date_col = date_filter.get("column")
                 date_val = date_filter.get("value")
@@ -302,13 +280,6 @@ class CheckExecutor:
                         # Construct filter_key_between in the same shape as other filter keys
                         filter_key_between = frozenset((("__date_range__", frozenset(between_config.items())),))
                         data_requirements[table_name]["filters"].add(filter_key_between)
-
-            if isinstance(check, IqrOutlierCheck):
-                check_filters = {k: v for k, v in check.filters.items() if v.get("type") != "date"}
-
-            # Store unique filter configurations for each table
-            filter_key = frozenset((name, frozenset(config.items())) for name, config in check_filters.items())
-            data_requirements[table_name]["filters"].add(filter_key)
         return data_requirements
 
     def fetch_data_into_memory(self, data_requirements: defaultdict[str, defaultdict[str, set]]) -> None:  # noqa: C901, PLR0915, PLR0912

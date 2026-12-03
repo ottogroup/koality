@@ -5,7 +5,7 @@ import abc
 import datetime as dt
 import math
 from collections.abc import Iterable
-from typing import Any, Literal
+from typing import Any, Literal, TypedDict, Unpack
 
 import duckdb
 
@@ -14,7 +14,6 @@ from koality.models import DatabaseProvider, FilterConfig
 from koality.utils import (
     execute_query,
     format_filter_value,
-    is_bigquery,
     parse_date,
     qualify_table_name,
     quote_identifier,
@@ -42,6 +41,17 @@ def validate_table_name(name: str, label: str = "table name") -> None:
     if len(parts) > MAX_TABLE_NAME_PARTS:
         msg = f"Invalid {label}: {name!r} has more than {MAX_TABLE_NAME_PARTS} parts (catalog.schema.table)"
         raise KoalityError(msg)
+
+
+class CheckOptions(TypedDict, total=False):
+    """Keyword options shared by all checks; see `DataQualityCheck` for their meaning."""
+
+    filters: dict[str, Any] | None
+    identifier_format: str
+    identifier_placeholder: str
+    date_info: str | None
+    extra_info: str | None
+    monitor_only: bool
 
 
 class DataQualityCheck(abc.ABC):
@@ -78,7 +88,6 @@ class DataQualityCheck(abc.ABC):
         """Initialize the data quality check with configuration parameters."""
         self.database_provider = database_provider
         self.database_accessor = database_accessor
-        self.query_wrapped = is_bigquery(database_provider)
         self.table = table
         self._validate_table_names()
         self.lower_threshold = lower_threshold
@@ -89,7 +98,6 @@ class DataQualityCheck(abc.ABC):
 
         self.status = "NOT_EXECUTED"
         self.message: str | None = None
-        self.bytes_billed: int = 0
         # Set by the executor once the check's data has been staged (see `table_ref`)
         self.staging_catalog: str | None = None
 
@@ -433,6 +441,12 @@ class DataQualityCheck(abc.ABC):
                 return name, config
         return None
 
+    def _require_date_filter(self, check_name: str) -> None:
+        """Raise unless the date filter has a column and a value (rolling-window checks need it)."""
+        if not self.date_filter or not self.date_filter.get("column") or self.date_filter.get("value") is None:
+            msg = f"{check_name} requires a filter with type='date'"
+            raise KoalityError(msg)
+
     @staticmethod
     def get_identifier_filter(filters: dict[str, dict[str, Any]]) -> tuple[str, dict[str, Any]] | None:
         """Find the identifier filter (type='identifier') from the filters dict.
@@ -556,36 +570,40 @@ class DataQualityCheck(abc.ABC):
 class ColumnTransformationCheck(DataQualityCheck, abc.ABC):
     """Abstract class for data quality checks performing checks on a specific column of a table.
 
+    Subclasses set `transformation_name` as a class attribute and implement `transformation_statement`.
+
     Args:
-        transformation_name: The name to refer to this check (in combination with check_column)
         table: Name of BQ table (e.g., "project.dataset.table")
         check_column: Name of column to be checked (e.g., "category")
         lower_threshold: Check will fail if check result < lower_threshold
         upper_threshold: Check will fail if check result > upper_threshold
         monitor_only: If True, no checks will be performed
         extra_info: Optional additional text that will be added to the end of the failure message
+        transformation_name: Overrides the class's `transformation_name`
 
     """
+
+    #: Name of the metric (combined with check_column); set by subclasses or passed as `transformation_name`
+    transformation_name: str
 
     def __init__(
         self,
         database_accessor: str,
         database_provider: DatabaseProvider | None,
-        transformation_name: str,
         table: str,
-        check_column: str | None = None,
+        check_column: str,
         lower_threshold: float = -math.inf,
         upper_threshold: float = math.inf,
         *,
-        filters: dict[str, Any] | None = None,
-        identifier_format: str = "identifier",
-        identifier_placeholder: str = "ALL",
-        date_info: str | None = None,
-        extra_info: str | None = None,
-        monitor_only: bool = False,
+        transformation_name: str | None = None,
+        **options: Unpack[CheckOptions],
     ) -> None:
         """Initialize the column transformation check."""
-        self.transformation_name = transformation_name
+        if transformation_name is not None:
+            self.transformation_name = transformation_name
+        if not getattr(self, "transformation_name", None):
+            msg = f"{type(self).__name__} must set 'transformation_name'"
+            raise KoalityError(msg)
 
         super().__init__(
             database_accessor=database_accessor,
@@ -594,12 +612,7 @@ class ColumnTransformationCheck(DataQualityCheck, abc.ABC):
             check_column=check_column,
             lower_threshold=lower_threshold,
             upper_threshold=upper_threshold,
-            filters=filters,
-            identifier_format=identifier_format,
-            identifier_placeholder=identifier_placeholder,
-            date_info=date_info,
-            extra_info=extra_info,
-            monitor_only=monitor_only,
+            **options,
         )
 
     def assemble_name(self) -> str:
@@ -668,38 +681,7 @@ class NullRatioCheck(ColumnTransformationCheck):
 
     """
 
-    def __init__(
-        self,
-        database_accessor: str,
-        database_provider: DatabaseProvider | None,
-        table: str,
-        check_column: str,
-        lower_threshold: float = -math.inf,
-        upper_threshold: float = math.inf,
-        *,
-        filters: dict[str, Any] | None = None,
-        identifier_format: str = "identifier",
-        identifier_placeholder: str = "ALL",
-        date_info: str | None = None,
-        extra_info: str | None = None,
-        monitor_only: bool = False,
-    ) -> None:
-        """Initialize the null ratio check."""
-        super().__init__(
-            database_accessor=database_accessor,
-            database_provider=database_provider,
-            transformation_name="null_ratio",
-            table=table,
-            check_column=check_column,
-            lower_threshold=lower_threshold,
-            upper_threshold=upper_threshold,
-            filters=filters,
-            identifier_format=identifier_format,
-            identifier_placeholder=identifier_placeholder,
-            date_info=date_info,
-            extra_info=extra_info,
-            monitor_only=monitor_only,
-        )
+    transformation_name = "null_ratio"
 
     def transformation_statement(self) -> str:
         """Return the SQL statement for calculating null ratio."""
@@ -734,6 +716,8 @@ class RegexMatchCheck(ColumnTransformationCheck):
 
     """
 
+    transformation_name = "regex_match_ratio"
+
     def __init__(
         self,
         database_accessor: str,
@@ -743,13 +727,7 @@ class RegexMatchCheck(ColumnTransformationCheck):
         regex_to_match: str,
         lower_threshold: float = -math.inf,
         upper_threshold: float = math.inf,
-        *,
-        filters: dict[str, Any] | None = None,
-        identifier_format: str = "identifier",
-        identifier_placeholder: str = "ALL",
-        date_info: str | None = None,
-        extra_info: str | None = None,
-        monitor_only: bool = False,
+        **options: Unpack[CheckOptions],
     ) -> None:
         """Initialize the regex match check."""
         self.regex_to_match = regex_to_match
@@ -757,17 +735,11 @@ class RegexMatchCheck(ColumnTransformationCheck):
         super().__init__(
             database_accessor=database_accessor,
             database_provider=database_provider,
-            transformation_name="regex_match_ratio",
             table=table,
             check_column=check_column,
             lower_threshold=lower_threshold,
             upper_threshold=upper_threshold,
-            filters=filters,
-            identifier_format=identifier_format,
-            identifier_placeholder=identifier_placeholder,
-            date_info=date_info,
-            extra_info=extra_info,
-            monitor_only=monitor_only,
+            **options,
         )
 
     def transformation_statement(self) -> str:
@@ -805,6 +777,8 @@ class ValuesInSetCheck(ColumnTransformationCheck):
 
     """
 
+    transformation_name = "values_in_set_ratio"
+
     def __init__(
         self,
         database_accessor: str,
@@ -815,13 +789,8 @@ class ValuesInSetCheck(ColumnTransformationCheck):
         lower_threshold: float = -math.inf,
         upper_threshold: float = math.inf,
         *,
-        monitor_only: bool = False,
         transformation_name: str | None = None,
-        extra_info: str | None = None,
-        filters: dict[str, Any] | None = None,
-        identifier_format: str = "identifier",
-        identifier_placeholder: str = "ALL",
-        date_info: str | None = None,
+        **options: Unpack[CheckOptions],
     ) -> None:
         """Initialize the values in set check."""
         self.value_set = to_set(value_set)
@@ -833,17 +802,12 @@ class ValuesInSetCheck(ColumnTransformationCheck):
         super().__init__(
             database_accessor=database_accessor,
             database_provider=database_provider,
-            transformation_name=transformation_name or "values_in_set_ratio",
+            transformation_name=transformation_name or None,
             table=table,
             check_column=check_column,
             lower_threshold=lower_threshold,
             upper_threshold=upper_threshold,
-            filters=filters,
-            identifier_format=identifier_format,
-            identifier_placeholder=identifier_placeholder,
-            date_info=date_info,
-            extra_info=extra_info,
-            monitor_only=monitor_only,
+            **options,
         )
 
     def transformation_statement(self) -> str:
@@ -880,6 +844,8 @@ class RollingValuesInSetCheck(ValuesInSetCheck):
 
     """
 
+    transformation_name = "rolling_values_in_set_ratio"
+
     def __init__(
         self,
         database_accessor: str,
@@ -889,44 +855,20 @@ class RollingValuesInSetCheck(ValuesInSetCheck):
         value_set: str | bytes | Iterable,
         lower_threshold: float = -math.inf,
         upper_threshold: float = math.inf,
-        *,
-        filters: dict[str, Any] | None = None,
-        identifier_format: str = "identifier",
-        identifier_placeholder: str = "ALL",
-        date_info: str | None = None,
-        extra_info: str | None = None,
-        monitor_only: bool = False,
+        **options: Unpack[CheckOptions],
     ) -> None:
         """Initialize the rolling values in set check."""
-        # Find date filter by type
-        filters = filters or {}
-        date_filter = None
-        for config in filters.values():
-            cfg = config.model_dump() if isinstance(config, FilterConfig) else config
-            if cfg.get("type") == "date":
-                date_filter = cfg
-                break
-
-        if not date_filter or not date_filter.get("column") or date_filter.get("value") is None:
-            msg = "RollingValuesInSetCheck requires a filter with type='date'"
-            raise KoalityError(msg)
-
         super().__init__(
             database_accessor=database_accessor,
             database_provider=database_provider,
-            transformation_name="rolling_values_in_set_ratio",
             table=table,
             value_set=value_set,
             check_column=check_column,
             lower_threshold=lower_threshold,
             upper_threshold=upper_threshold,
-            filters=filters,
-            identifier_format=identifier_format,
-            identifier_placeholder=identifier_placeholder,
-            date_info=date_info,
-            extra_info=extra_info,
-            monitor_only=monitor_only,
+            **options,
         )
+        self._require_date_filter("RollingValuesInSetCheck")
 
         # Remove date filter from WHERE clause (it's used in the rolling window SQL, not WHERE)
         self.filters = {name: cfg for name, cfg in self.filters.items() if cfg.get("type") != "date"}
@@ -973,38 +915,7 @@ class DuplicateCheck(ColumnTransformationCheck):
 
     """
 
-    def __init__(
-        self,
-        database_accessor: str,
-        database_provider: DatabaseProvider | None,
-        table: str,
-        check_column: str,
-        lower_threshold: float = -math.inf,
-        upper_threshold: float = math.inf,
-        *,
-        filters: dict[str, Any] | None = None,
-        identifier_format: str = "identifier",
-        identifier_placeholder: str = "ALL",
-        date_info: str | None = None,
-        extra_info: str | None = None,
-        monitor_only: bool = False,
-    ) -> None:
-        """Initialize the duplicate check."""
-        super().__init__(
-            database_accessor=database_accessor,
-            database_provider=database_provider,
-            transformation_name="duplicates",
-            table=table,
-            check_column=check_column,
-            lower_threshold=lower_threshold,
-            upper_threshold=upper_threshold,
-            filters=filters,
-            identifier_format=identifier_format,
-            identifier_placeholder=identifier_placeholder,
-            date_info=date_info,
-            extra_info=extra_info,
-            monitor_only=monitor_only,
-        )
+    transformation_name = "duplicates"
 
     def transformation_statement(self) -> str:
         """Return the SQL statement for counting duplicates."""
@@ -1050,12 +961,7 @@ class CountCheck(ColumnTransformationCheck):
         upper_threshold: float = math.inf,
         *,
         distinct: bool = False,
-        filters: dict[str, Any] | None = None,
-        identifier_format: str = "identifier",
-        identifier_placeholder: str = "ALL",
-        date_info: str | None = None,
-        extra_info: str | None = None,
-        monitor_only: bool = False,
+        **options: Unpack[CheckOptions],
     ) -> None:
         """Initialize the count check."""
         if check_column == "*" and distinct:
@@ -1072,12 +978,7 @@ class CountCheck(ColumnTransformationCheck):
             check_column=check_column,
             lower_threshold=lower_threshold,
             upper_threshold=upper_threshold,
-            filters=filters,
-            identifier_format=identifier_format,
-            identifier_placeholder=identifier_placeholder,
-            date_info=date_info,
-            extra_info=extra_info,
-            monitor_only=monitor_only,
+            **options,
         )
 
     def transformation_statement(self) -> str:
@@ -1101,38 +1002,7 @@ class AverageCheck(ColumnTransformationCheck):
     Inherits from ColumnTransformationCheck. Thresholds apply to the computed average.
     """
 
-    def __init__(
-        self,
-        database_accessor: str,
-        database_provider: DatabaseProvider | None,
-        table: str,
-        check_column: str,
-        lower_threshold: float = -math.inf,
-        upper_threshold: float = math.inf,
-        *,
-        filters: dict[str, Any] | None = None,
-        identifier_format: str = "identifier",
-        identifier_placeholder: str = "ALL",
-        date_info: str | None = None,
-        extra_info: str | None = None,
-        monitor_only: bool = False,
-    ) -> None:
-        """Initialize the average check."""
-        super().__init__(
-            database_accessor=database_accessor,
-            database_provider=database_provider,
-            transformation_name="avg",
-            table=table,
-            check_column=check_column,
-            lower_threshold=lower_threshold,
-            upper_threshold=upper_threshold,
-            filters=filters,
-            identifier_format=identifier_format,
-            identifier_placeholder=identifier_placeholder,
-            date_info=date_info,
-            extra_info=extra_info,
-            monitor_only=monitor_only,
-        )
+    transformation_name = "avg"
 
     def transformation_statement(self) -> str:
         """Return the SQL statement for computing the average."""
@@ -1145,38 +1015,7 @@ class MaxCheck(ColumnTransformationCheck):
     Inherits from ColumnTransformationCheck. Thresholds apply to the computed maximum.
     """
 
-    def __init__(
-        self,
-        database_accessor: str,
-        database_provider: DatabaseProvider | None,
-        table: str,
-        check_column: str,
-        lower_threshold: float = -math.inf,
-        upper_threshold: float = math.inf,
-        *,
-        filters: dict[str, Any] | None = None,
-        identifier_format: str = "identifier",
-        identifier_placeholder: str = "ALL",
-        date_info: str | None = None,
-        extra_info: str | None = None,
-        monitor_only: bool = False,
-    ) -> None:
-        """Initialize the max check."""
-        super().__init__(
-            database_accessor=database_accessor,
-            database_provider=database_provider,
-            transformation_name="max",
-            table=table,
-            check_column=check_column,
-            lower_threshold=lower_threshold,
-            upper_threshold=upper_threshold,
-            filters=filters,
-            identifier_format=identifier_format,
-            identifier_placeholder=identifier_placeholder,
-            date_info=date_info,
-            extra_info=extra_info,
-            monitor_only=monitor_only,
-        )
+    transformation_name = "max"
 
     def transformation_statement(self) -> str:
         """Return the SQL statement for computing the maximum."""
@@ -1189,38 +1028,7 @@ class MinCheck(ColumnTransformationCheck):
     Inherits from ColumnTransformationCheck. Thresholds apply to the computed minimum.
     """
 
-    def __init__(
-        self,
-        database_accessor: str,
-        database_provider: DatabaseProvider | None,
-        table: str,
-        check_column: str,
-        lower_threshold: float = -math.inf,
-        upper_threshold: float = math.inf,
-        *,
-        filters: dict[str, Any] | None = None,
-        identifier_format: str = "identifier",
-        identifier_placeholder: str = "ALL",
-        date_info: str | None = None,
-        extra_info: str | None = None,
-        monitor_only: bool = False,
-    ) -> None:
-        """Initialize the min check."""
-        super().__init__(
-            database_accessor=database_accessor,
-            database_provider=database_provider,
-            transformation_name="min",
-            table=table,
-            check_column=check_column,
-            lower_threshold=lower_threshold,
-            upper_threshold=upper_threshold,
-            filters=filters,
-            identifier_format=identifier_format,
-            identifier_placeholder=identifier_placeholder,
-            date_info=date_info,
-            extra_info=extra_info,
-            monitor_only=monitor_only,
-        )
+    transformation_name = "min"
 
     def transformation_statement(self) -> str:
         """Return the SQL statement for computing the minimum."""
@@ -1265,13 +1073,7 @@ class OccurrenceCheck(ColumnTransformationCheck):
         check_column: str,
         lower_threshold: float = -math.inf,
         upper_threshold: float = math.inf,
-        *,
-        filters: dict[str, Any] | None = None,
-        identifier_format: str = "identifier",
-        identifier_placeholder: str = "ALL",
-        date_info: str | None = None,
-        extra_info: str | None = None,
-        monitor_only: bool = False,
+        **options: Unpack[CheckOptions],
     ) -> None:
         """Initialize the occurrence check."""
         if max_or_min not in ("max", "min"):
@@ -1286,12 +1088,7 @@ class OccurrenceCheck(ColumnTransformationCheck):
             check_column=check_column,
             lower_threshold=lower_threshold,
             upper_threshold=upper_threshold,
-            filters=filters,
-            identifier_format=identifier_format,
-            identifier_placeholder=identifier_placeholder,
-            date_info=date_info,
-            extra_info=extra_info,
-            monitor_only=monitor_only,
+            **options,
         )
 
     def transformation_statement(self) -> str:
@@ -1370,14 +1167,9 @@ class MatchRateCheck(DataQualityCheck):
         lower_threshold: float = -math.inf,
         upper_threshold: float = math.inf,
         *,
-        monitor_only: bool = False,
-        extra_info: str | None = None,
-        filters: dict[str, Any] | None = None,
         filters_left: dict[str, Any] | None = None,
         filters_right: dict[str, Any] | None = None,
-        identifier_format: str = "identifier",
-        identifier_placeholder: str = "ALL",
-        date_info: str | None = None,
+        **options: Unpack[CheckOptions],
     ) -> None:
         """Initialize the match rate check."""
         self.left_table = left_table
@@ -1410,12 +1202,7 @@ class MatchRateCheck(DataQualityCheck):
             check_column=check_column,
             lower_threshold=lower_threshold,
             upper_threshold=upper_threshold,
-            filters=filters,
-            identifier_format=identifier_format,
-            identifier_placeholder=identifier_placeholder,
-            date_info=date_info,
-            extra_info=extra_info,
-            monitor_only=monitor_only,
+            **options,
         )
 
         # Support table-specific filters via filters_left and filters_right
@@ -1562,29 +1349,10 @@ class RelCountChangeCheck(DataQualityCheck):  # TODO: (non)distinct counts param
         rolling_days: int,
         lower_threshold: float = -math.inf,
         upper_threshold: float = math.inf,
-        *,
-        filters: dict[str, Any] | None = None,
-        identifier_format: str = "identifier",
-        identifier_placeholder: str = "ALL",
-        date_info: str | None = None,
-        extra_info: str | None = None,
-        monitor_only: bool = False,
+        **options: Unpack[CheckOptions],
     ) -> None:
         """Initialize the relative count change check."""
         self.rolling_days = rolling_days
-
-        # Find date filter by type
-        filters = filters or {}
-        date_filter = None
-        for config in filters.values():
-            cfg = config.model_dump() if isinstance(config, FilterConfig) else config
-            if cfg.get("type") == "date":
-                date_filter = cfg
-                break
-
-        if not date_filter or not date_filter.get("column") or date_filter.get("value") is None:
-            msg = "RelCountChangeCheck requires a filter with type='date'"
-            raise KoalityError(msg)
 
         super().__init__(
             database_accessor=database_accessor,
@@ -1593,13 +1361,9 @@ class RelCountChangeCheck(DataQualityCheck):  # TODO: (non)distinct counts param
             check_column=check_column,
             lower_threshold=lower_threshold,
             upper_threshold=upper_threshold,
-            filters=filters,
-            identifier_format=identifier_format,
-            identifier_placeholder=identifier_placeholder,
-            date_info=date_info,
-            extra_info=extra_info,
-            monitor_only=monitor_only,
+            **options,
         )
+        self._require_date_filter("RelCountChangeCheck")
 
         # Remove date filter from WHERE clause (it's used in the rolling window SQL, not WHERE)
         self.filters = {name: cfg for name, cfg in self.filters.items() if cfg.get("type") != "date"}
@@ -1738,28 +1502,9 @@ class IqrOutlierCheck(ColumnTransformationCheck):
         interval_days: int,
         how: Literal["both", "upper", "lower"],
         iqr_factor: float,
-        *,
-        filters: dict[str, Any] | None = None,
-        identifier_format: str = "identifier",
-        identifier_placeholder: str = "ALL",
-        date_info: str | None = None,
-        extra_info: str | None = None,
-        monitor_only: bool = False,
+        **options: Unpack[CheckOptions],
     ) -> None:
         """Initialize the IQR outlier check."""
-        # Find date filter by type
-        filters = filters or {}
-        date_filter = None
-        for config in filters.values():
-            cfg = config.model_dump() if isinstance(config, FilterConfig) else config
-            if cfg.get("type") == "date":
-                date_filter = cfg
-                break
-
-        if not date_filter or not date_filter.get("column") or date_filter.get("value") is None:
-            msg = "IqrOutlierCheck requires a filter with type='date'"
-            raise KoalityError(msg)
-
         if interval_days < 1:
             msg = "interval_days must be at least 1"
             raise KoalityError(msg)
@@ -1782,13 +1527,9 @@ class IqrOutlierCheck(ColumnTransformationCheck):
             check_column=check_column,
             lower_threshold=-math.inf,
             upper_threshold=math.inf,
-            filters=filters,
-            identifier_format=identifier_format,
-            identifier_placeholder=identifier_placeholder,
-            date_info=date_info,
-            extra_info=extra_info,
-            monitor_only=monitor_only,
+            **options,
         )
+        self._require_date_filter("IqrOutlierCheck")
 
     def transformation_statement(self) -> str:
         """Return the SQL statement for IQR-based outlier detection."""
