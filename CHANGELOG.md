@@ -79,6 +79,9 @@ Types of changes:
 
 ### Fixed
 
+- An `IN` / `NOT IN` filter with a list value no longer crashes the executor when `database_accessor` is set
+  (`TypeError: unhashable type: 'list'`), found by the new backend contract suite
+  ([#106](https://github.com/ottogroup/koality/issues/106))
 - A shorthand filter value on a check (`filters: {shop_id: SHOP01}`) no longer leaks into its sibling checks, which
   previously all ran with the last check's value when the filter came from `defaults` or bundle `defaults`
 - Running checks no longer overwrites source tables: fetched data is now staged in a dedicated in-memory

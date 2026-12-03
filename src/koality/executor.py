@@ -39,6 +39,14 @@ log = logging.getLogger(__name__)
 CHECK_MAP: dict[str, type[DataQualityCheck]] = {name: getattr(checks, name) for name in _CHECK_FIELDS_BY_TYPE}
 
 
+def _filter_key(filters: dict[str, dict[str, Any]]) -> frozenset:
+    """Return `filters` as a hashable key; list values (IN / NOT IN) become tuples."""
+    return frozenset(
+        (name, frozenset((key, tuple(value) if isinstance(value, list) else value) for key, value in config.items()))
+        for name, config in filters.items()
+    )
+
+
 class CheckExecutor:
     """Provide all the logic to actually run checks.
 
@@ -235,12 +243,8 @@ class CheckExecutor:
                 data_requirements[check.right_table]["columns"].update(check.join_columns_right)
 
                 # Store unique filter configurations for both tables
-                filter_key_left = frozenset(
-                    (name, frozenset(config.items())) for name, config in check.filters_left.items()
-                )
-                filter_key_right = frozenset(
-                    (name, frozenset(config.items())) for name, config in check.filters_right.items()
-                )
+                filter_key_left = _filter_key(check.filters_left)
+                filter_key_right = _filter_key(check.filters_right)
                 data_requirements[check.left_table]["filters"].add(filter_key_left)
                 data_requirements[check.right_table]["filters"].add(filter_key_right)
                 continue
@@ -265,7 +269,7 @@ class CheckExecutor:
                 check_filters = {k: v for k, v in check.filters.items() if v.get("type") != "date"}
 
             # Store unique filter configurations for each table
-            filter_key = frozenset((name, frozenset(config.items())) for name, config in check_filters.items())
+            filter_key = _filter_key(check_filters)
             data_requirements[table_name]["filters"].add(filter_key)
 
             # For rolling-style checks we also need to ensure historic date ranges are fetched.
@@ -305,9 +309,7 @@ class CheckExecutor:
                             "value": (start_iso, end_iso),
                             "type": "date",
                         }
-                        # Construct filter_key_between in the same shape as other filter keys
-                        filter_key_between = frozenset((("__date_range__", frozenset(between_config.items())),))
-                        data_requirements[table_name]["filters"].add(filter_key_between)
+                        data_requirements[table_name]["filters"].add(_filter_key({"__date_range__": between_config}))
         return data_requirements
 
     def fetch_data_into_memory(self, data_requirements: defaultdict[str, defaultdict[str, set]]) -> None:  # noqa: C901, PLR0915, PLR0912
@@ -385,16 +387,18 @@ class CheckExecutor:
                         # Skip unexpected shapes
                         continue
                     name, cfg_items = item
-                    cfg = dict(cfg_items)
+                    # Back to lists, the type filter values have everywhere else (e.g. in a backend's literals)
+                    cfg = {key: list(value) if isinstance(value, tuple) else value for key, value in cfg_items}
                     if name == "__date_range__":
-                        col = cfg.get("column")
+                        col = str(cfg.get("column") or "")
                         val = cfg.get("value")
-                        if col and isinstance(val, (list, tuple)) and len(val) == _DATE_RANGE_TUPLE_SIZE and val[0]:
+                        is_range = bool(col) and isinstance(val, list) and len(val) == _DATE_RANGE_TUPLE_SIZE
+                        if is_range and val[0]:
                             start_iso, end_iso = val
                             start, end = backend.date_literal(start_iso), backend.date_literal(end_iso)
                             cond = f"{backend.date_column(col)} BETWEEN {start} AND {end}"
                             date_filters_sql.add(f"({cond})")
-                        elif col and isinstance(val, (list, tuple)) and len(val) == _DATE_RANGE_TUPLE_SIZE:
+                        elif is_range:
                             cond = f"{backend.date_column(col)} <= {backend.date_literal(val[1])}"
                             date_filters_sql.add(f"({cond})")
                         # date_range handled; continue to next group
@@ -482,14 +486,9 @@ class CheckExecutor:
             # Must not mask an error raised while fetching or running checks
             log.warning("Could not detach staging catalog %s", self.staging_catalog, exc_info=True)
 
-    def execute_checks(self) -> None:
-        """Instantiate and execute all checks.
-
-        When walking through the different checks, parameters are updated using global
-        defaults, check defaults of bundles, and a check's parameters. Check results
-        are stored in a results dict for further processing.
-        """
-        # First, instantiate all the checks
+    def _instantiate_checks(self) -> list[DataQualityCheck]:
+        """Create the checks of all bundles, with their merged defaults and the executor's settings."""
+        checks = []
         for check_bundle in self.config.check_bundles:
             for check_config in check_bundle.checks:
                 check_factory = CHECK_MAP[check_config.check_type]
@@ -503,8 +502,17 @@ class CheckExecutor:
                 check_kwargs["database_provider"] = self.database_provider
                 check_kwargs["identifier_format"] = self.config.defaults.identifier_format
                 check_kwargs["identifier_placeholder"] = self.config.defaults.identifier_placeholder
-                check_instance = check_factory(**check_kwargs)
-                self.checks.append(check_instance)
+                checks.append(check_factory(**check_kwargs))
+        return checks
+
+    def execute_checks(self) -> None:
+        """Instantiate and execute all checks.
+
+        When walking through the different checks, parameters are updated using global
+        defaults, check defaults of bundles, and a check's parameters. Check results
+        are stored in a results dict for further processing.
+        """
+        self.checks.extend(self._instantiate_checks())
 
         # Now, fetch all data into memory if using a database accessor
         # this is required so that we can run all checks against the in-memory data and rely solely on
