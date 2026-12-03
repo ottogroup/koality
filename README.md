@@ -104,7 +104,7 @@ name: My Data Quality Checks
 database_setup: |
   INSTALL bigquery FROM community;
   LOAD bigquery;
-  ATTACH 'project=${PROJECT_ID}' AS bq (TYPE bigquery, READ_ONLY);
+  ATTACH 'project=${PROJECT_ID}' AS bq (TYPE bigquery);  -- not READ_ONLY: result_table is written
 
 # Prefix for table references (use attached database name)
 database_accessor: bq

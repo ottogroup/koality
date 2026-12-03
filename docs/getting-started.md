@@ -218,6 +218,10 @@ the database must support infinite doubles, as DuckDB and PostgreSQL do), `DATE`
 UTC `TIMESTAMP`, and the other fields are `VARCHAR`. The identifier column is named as in the result dictionary
 (`IDENTIFIER`, or per `identifier_format`).
 
+For BigQuery, `result_table` is passed to BigQuery as written (`dataset.table` or `project.dataset.table`) and the
+attached database must not be `READ_ONLY`. The table uses the corresponding BigQuery types (`FLOAT64`, `DATE`,
+`TIMESTAMP`, `STRING`).
+
 `koality run` uses an in-memory DuckDB session. If `result_table` resolves to an in-memory database (e.g. no
 `database_accessor` and no attached file), the results are lost when koality exits, and koality logs a warning.
 

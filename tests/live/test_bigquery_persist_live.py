@@ -89,7 +89,6 @@ def test_persist_roundtrip(executor: CheckExecutor, result_table: str) -> None:
     executor.load_to_database()
 
     rows = _read_back(executor, result_table)
-    print("schema/rows:", rows)  # noqa: T201
     assert len(rows) == 1
     row = rows[0]
     assert (str(row["DATE"]), row["METRIC_NAME"], row["IDENTIFIER"], row["TABLE"], row["COLUMN"]) == (
@@ -156,7 +155,6 @@ def test_run_persists_results(
         source_rows = check_executor.duckdb_client.sql(
             f"SELECT * FROM bigquery_query('bq', $q$SELECT COUNT(*) AS n FROM `{dataset}.{table}`$q$)",  # noqa: S608
         ).fetchall()[0][0]
-        print("source rows:", source_rows, "results:", results)  # noqa: T201
     finally:
         check_executor.duckdb_client.execute(f"CALL bigquery_execute('bq', 'DROP TABLE IF EXISTS `{result_table}`')")
         check_executor.duckdb_client.close()
