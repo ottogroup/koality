@@ -49,6 +49,16 @@ Types of changes:
   value set directly on a check (`- shop_id: SHOP01`) was always ignored and is now an error; use
   `filters: {shop_id: SHOP01}`. `extra_info` and `date_info` can now be set in YAML
   ([#100](https://github.com/ottogroup/koality/issues/100))
+- Adding a check now takes two steps: the check class in `koality.checks` and its config model in
+  `koality.models.CHECK`; `executor.CHECK_MAP` is derived from the config models' check types. Simple column checks
+  only set `transformation_name` and implement `transformation_statement`; the shared keyword options (`filters`,
+  `identifier_format`, `identifier_placeholder`, `date_info`, `extra_info`, `monitor_only`) are typed as
+  `CheckOptions`. Positional parameters of all concrete checks are unchanged. For code that subclasses checks
+  directly: `ColumnTransformationCheck` takes `transformation_name` as a keyword (or class attribute) instead of the
+  third positional argument and requires `check_column`; `models.CHECK_TYPE` and the unused
+  `query_wrapped`/`bytes_billed` attributes are removed. A bundle's `defaults.check_type` must now be a concrete
+  check type (`DataQualityCheck` and `ColumnTransformationCheck` are rejected)
+  ([#104](https://github.com/ottogroup/koality/issues/104))
 - New logo: a pixel-grid koala and wordmark as small SVGs (`docs/assets/logo/`), with a dark variant for the README
   header and the icon as docs logo and favicon. The 10 MB of PNG illustrations are removed
   ([#136](https://github.com/ottogroup/koality/issues/136))
