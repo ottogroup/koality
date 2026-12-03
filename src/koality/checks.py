@@ -4,7 +4,7 @@
 import abc
 import datetime as dt
 import math
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Any, Literal, TypedDict, Unpack
 
 import duckdb
@@ -469,7 +469,7 @@ class DataQualityCheck(abc.ABC):
         *,
         strip_dotted_columns: bool = True,
         database_accessor: str | None = None,
-        bigquery: bool = False,
+        format_value: Callable[[object, str], str] = format_filter_value,
     ) -> str:
         """Generate the where statement for the check query using the specified filters.
 
@@ -484,8 +484,8 @@ class DataQualityCheck(abc.ABC):
             database_accessor: Optional database accessor string. When provided and non-empty,
                 indicates data was loaded from external source and dotted columns should be
                 converted to underscores.
-            bigquery: Format filter values as BigQuery literals (for queries sent to BigQuery), which
-                escape quotes differently than DuckDB.
+            format_value: Formats a filter value for the target SQL (DuckDB by default; the fetch query
+                uses the source backend's, e.g. BigQuery literals).
 
                 Example filters:
                 `{
@@ -555,7 +555,7 @@ class DataQualityCheck(abc.ABC):
                     filters_statements.append(f"    {column} IS NULL")
                 continue
 
-            formatted_value = format_filter_value(value, operator, bigquery=bigquery)
+            formatted_value = format_value(value, operator)
             # Prefix DATE for date type filters
             if is_date_filter and operator not in ("BETWEEN", "IN", "NOT IN"):
                 formatted_value = f"DATE {formatted_value}"

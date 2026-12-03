@@ -40,6 +40,7 @@ nav:
     - Overview: machinery/index.md
     - Checks: machinery/checks.md
     - Executor: machinery/executor.md
+    - Backends: machinery/backends.md
     - Models: machinery/models.md
     - Utils: machinery/utils.md
     - Exceptions: machinery/exceptions.md

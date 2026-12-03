@@ -12,7 +12,10 @@ Koality uses DuckDB as its query engine. Currently supported databases:
 | Google Cloud BigQuery | ✅ Fully supported |
 
 External databases are accessed through DuckDB extensions. For BigQuery, queries are executed using the BigQuery Jobs API for read operations and `bigquery_execute` for write operations.
-Other databases may need custom handling in [`execute_query`](machinery/utils.md)!
+How koality reads source tables and writes `result_table` depends on the attached database's type: databases DuckDB
+attaches as a catalog use the default `DuckDBBackend`, BigQuery uses `BigQueryBackend`. A database that needs special
+handling can get its own backend, registered with `koality.backends.register_backend` or the `koality.backends`
+entry point group (see [Backends](machinery/backends.md)).
 
 ## Configuration Schema
 

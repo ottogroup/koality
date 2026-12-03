@@ -4,6 +4,7 @@
 import duckdb
 import pytest
 
+from koality.backends import BigQueryBackend
 from koality.executor import CheckExecutor
 from koality.models import Config, DatabaseProvider
 
@@ -44,17 +45,12 @@ def test_fetch_data_into_memory_quotes_table(monkeypatch: pytest.MonkeyPatch) ->
 
     captured = {"query": None}
 
-    def fake_execute_query(
-        query: str,
-        duckdb_client: duckdb.DuckDBPyConnection,
-        database_accessor: str,  # noqa: ARG001
-        database_provider: DatabaseProvider,  # noqa: ARG001
-    ) -> duckdb.DuckDBPyRelation:
-        captured["query"] = query
+    def fake_query(backend: BigQueryBackend, sql: str) -> duckdb.DuckDBPyRelation:
+        captured["query"] = sql
         # Return empty relation by executing a query that yields no rows
-        return duckdb_client.query("SELECT 1 WHERE FALSE")
+        return backend.duckdb_client.query("SELECT 1 WHERE FALSE")
 
-    monkeypatch.setattr("koality.executor.execute_query", fake_execute_query)
+    monkeypatch.setattr(BigQueryBackend, "query", fake_query)
 
     executor.fetch_data_into_memory(data_requirements)
 

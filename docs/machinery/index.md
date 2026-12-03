@@ -8,6 +8,7 @@ This section contains the complete API reference for Koality.
 
 - [checks](checks.md) - Data quality check classes
 - [executor](executor.md) - Check execution logic
+- [backends](backends.md) - Reading source tables and writing results per database type
 - [models](models.md) - Pydantic configuration models
 
 ### Utilities

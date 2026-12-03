@@ -56,7 +56,8 @@ For comprehensive documentation, visit the [Koality Documentation](https://ottog
 | Google Cloud BigQuery | ✅ Fully supported |
 
 Koality uses DuckDB as its query engine. External databases are accessed through DuckDB extensions (e.g., the BigQuery extension for Google Cloud).
-External databases may need custom handling in [`execute_query`](src/koality/utils.py)!
+Databases DuckDB attaches as a catalog (DuckDB files, Postgres, MySQL, SQLite, …) use the default backend; others can be
+added as a backend (see [`koality.backends`](src/koality/backends/__init__.py)).
 
 Note on missing tables/datasets
 

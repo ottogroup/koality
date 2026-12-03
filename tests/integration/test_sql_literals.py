@@ -4,6 +4,7 @@
 import duckdb
 import pytest
 
+from koality.backends import BigQueryBackend
 from koality.checks import IqrOutlierCheck
 from koality.executor import CheckExecutor
 from koality.models import Config, DatabaseProvider
@@ -129,11 +130,11 @@ def test_bigquery_fetch_uses_bigquery_escaping(monkeypatch: pytest.MonkeyPatch) 
     )
     queries: list[str] = []
 
-    def fake_execute_query(query: str, client: duckdb.DuckDBPyConnection, *_args: object) -> duckdb.DuckDBPyRelation:
-        queries.append(query)
-        return client.query("SELECT 1 WHERE FALSE")
+    def fake_query(backend: BigQueryBackend, sql: str) -> duckdb.DuckDBPyRelation:
+        queries.append(sql)
+        return backend.duckdb_client.query("SELECT 1 WHERE FALSE")
 
-    monkeypatch.setattr("koality.executor.execute_query", fake_execute_query)
+    monkeypatch.setattr(BigQueryBackend, "query", fake_query)
     executor.fetch_data_into_memory({"orders": {"columns": {"shop"}, "filters": {_shop_filter_key("O'Brien")}}})
 
     assert r"shop = 'O\'Brien'" in queries[0]
