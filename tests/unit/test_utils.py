@@ -3,16 +3,21 @@
 
 import datetime as dt
 
+import duckdb
 import pytest
 
+from koality.models import DatabaseProvider
 from koality.utils import (
     bigquery_literal,
+    execute_query,
     format_filter_value,
+    identify_database_provider,
     parse_date,
     qualify_table_name,
     quote_identifier,
     split_catalog,
     split_table_name,
+    sql_literal,
     substitute_variables,
     to_set,
 )
@@ -264,3 +269,78 @@ def test_quote_identifier_escapes_quotes() -> None:
 def test_split_catalog(table: str, expected: tuple[str | None, list[str]]) -> None:
     """Test that a catalog is recognized for three-part names and for two-part names starting with the accessor."""
     assert split_catalog("warehouse", table) == expected
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (None, "NULL"),
+        ("plain", "'plain'"),
+        ("O'Brien", "'O''Brien'"),
+        ("back\\slash", "'back\\slash'"),
+        ("Zoë ✓", "'Zoë ✓'"),
+        (3, "3"),
+        (0.5, "0.5"),
+        (True, "TRUE"),
+        (float("inf"), "CAST('+Infinity' AS DOUBLE)"),
+        (float("nan"), "CAST('NaN' AS DOUBLE)"),
+    ],
+)
+def test_sql_literal(value: object, expected: str) -> None:
+    """Test that values become DuckDB literals: quotes doubled, backslashes kept as-is."""
+    assert sql_literal(value) == expected
+
+
+@pytest.mark.parametrize(
+    ("value", "operator", "bigquery", "expected"),
+    [
+        ("O'Brien", "=", False, "'O''Brien'"),
+        ("O'Brien", "=", True, r"'O\'Brien'"),
+        (["O'Brien", "x"], "IN", False, "('O''Brien', 'x')"),
+        (["O'Brien", "x"], "IN", True, r"('O\'Brien', 'x')"),
+        ("back\\slash", "=", True, r"'back\\slash'"),
+        # BigQuery's LIKE treats backslash as an escape, DuckDB's not: keep it literal for BigQuery too
+        ("a\\_b", "LIKE", True, r"'a\\\\_b'"),
+        ("a\\_b", "LIKE", False, "'a\\_b'"),
+    ],
+)
+def test_format_filter_value_escapes_per_dialect(value: object, operator: str, bigquery: bool, expected: str) -> None:  # noqa: FBT001
+    """Test that filter values are escaped for DuckDB or BigQuery."""
+    assert format_filter_value(value, operator, bigquery=bigquery) == expected
+
+
+class _CapturingClient:
+    """Stand-in for a DuckDB connection that records the SQL it is given."""
+
+    def __init__(self) -> None:
+        self.queries: list[str] = []
+
+    def query(self, sql: str) -> None:
+        self.queries.append(sql)
+
+
+@pytest.mark.parametrize(
+    ("query", "expected_tag"),
+    [("SELECT 'plain'", "$bq$"), ("SELECT 'x$bq$y'", "$bq_$"), ("SELECT 1 AS $bq", "$bq_$")],
+)
+def test_bigquery_query_dollar_tag_does_not_occur_in_query(query: str, expected_tag: str) -> None:
+    """Test that the dollar-quote tag around a BigQuery query never occurs inside the query (e.g. in a value)."""
+    client = _CapturingClient()
+    provider = DatabaseProvider("o'x", 1, "", None, {}, False, "BigQuery", False, False, None)  # noqa: FBT003
+
+    execute_query(query, client, "o'x", provider)  # ty: ignore[invalid-argument-type]
+
+    assert client.queries == [f"SELECT * FROM bigquery_query('o''x', {expected_tag}{query}{expected_tag})"]  # noqa: S608
+
+
+def test_identify_database_provider_with_quote_in_name() -> None:
+    """Test that a database name containing a quote is looked up correctly."""
+    conn = duckdb.connect()
+    conn.execute("""ATTACH ':memory:' AS "o'x\"""")
+    assert identify_database_provider(conn, "o'x").database_name == "o'x"
+
+
+@pytest.mark.parametrize("value", ["O'Brien", "a b", "Zoë ✓", "back\\slash"])
+def test_to_set_keeps_strings_that_are_not_python_literals(value: str) -> None:
+    """Test that a single string with quotes, spaces or unicode becomes a one-element set instead of failing."""
+    assert to_set(value) == {value}

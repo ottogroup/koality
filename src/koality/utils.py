@@ -6,9 +6,9 @@ import datetime as dt
 import math
 import re
 from ast import literal_eval
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from logging import getLogger
-from typing import Any
+from typing import Any, TypeGuard
 
 import duckdb
 
@@ -36,7 +36,9 @@ def identify_database_provider(
 
     """
     # Check if the database accessor is of type bigquery
-    result = duckdb_client.query(f"SELECT * FROM duckdb_databases() WHERE database_name = '{database_accessor}'")  # noqa: S608
+    result = duckdb_client.query(
+        f"SELECT * FROM duckdb_databases() WHERE database_name = {sql_literal(database_accessor)}",  # noqa: S608
+    )
     column_names = [desc[0] for desc in result.description]
     rows = result.fetchall()
     if not rows:
@@ -141,18 +143,23 @@ def execute_query(
     (INSERT, CREATE, UPDATE, DELETE) use standard DuckDB execution with the accessor prefix.
     """
     if database_provider:
-        if database_provider.type == "bigquery":
+        if is_bigquery(database_provider):
             # Check if this is a write operation
             query_upper = query.strip().upper()
             is_write_operation = query_upper.startswith(("INSERT", "CREATE", "UPDATE", "DELETE", "DROP", "ALTER"))
 
-            # Use dollar-quoting to avoid escaping issues with single quotes in the query
+            # Dollar-quote the query, with a tag that cannot occur in it (e.g. inside a filter value);
+            # "$tag" rather than "$tag$" also excludes a query ending in "$tag", which would close early
+            tag = "bq"
+            while f"${tag}" in query:
+                tag += "_"
+            accessor = sql_literal(database_accessor)
             if is_write_operation:
                 # Use bigquery_execute for write operations
-                wrapped_query = f"CALL bigquery_execute('{database_accessor}', $bq${query}$bq$)"
+                wrapped_query = f"CALL bigquery_execute({accessor}, ${tag}${query}${tag}$)"
             else:
                 # Use bigquery_query for read operations (supports views)
-                wrapped_query = f"SELECT * FROM bigquery_query('{database_accessor}', $bq${query}$bq$)"  # noqa: S608
+                wrapped_query = f"SELECT * FROM bigquery_query({accessor}, ${tag}${query}${tag}$)"  # noqa: S608
 
             return duckdb_client.query(wrapped_query)
         log.info("Database is of type '%s'. Using standard query execution.", database_provider.type)
@@ -211,7 +218,8 @@ def to_set(value: object) -> set[Any]:
 
     """
     if isinstance(value, str):
-        with contextlib.suppress(ValueError):
+        # Not a Python literal (e.g. O'Brien): use the string itself
+        with contextlib.suppress(ValueError, SyntaxError):
             value = literal_eval(value)
     if not isinstance(value, Iterable) or isinstance(value, (str, bytes)):
         return {value}
@@ -254,6 +262,37 @@ def substitute_variables(text: str, variables: dict[str, str]) -> str:
     return pattern.sub(replace, text)
 
 
+def is_bigquery(database_provider: DatabaseProvider | None) -> TypeGuard[DatabaseProvider]:
+    """Return whether `database_provider` is an attached BigQuery database."""
+    return database_provider is not None and str(database_provider.type).lower() == "bigquery"
+
+
+def _literal(value: object, quote: Callable[[str], str], float_type: str) -> str:
+    """Return `value` as an SQL literal; `quote` turns a string into a quoted string literal."""
+    if value is None:
+        return "NULL"
+    if isinstance(value, float) and not math.isfinite(value):
+        special = "NaN" if math.isnan(value) else ("+Infinity" if value > 0 else "-Infinity")
+        return f"CAST('{special}' AS {float_type})"
+    if isinstance(value, bool):
+        return str(value).upper()
+    # Plain numbers, also for subclasses such as IntEnum or numpy.float64
+    if isinstance(value, int):
+        return str(int(value))
+    if isinstance(value, float):
+        return repr(float(value))
+    return quote(str(value))
+
+
+def _bigquery_quote(text: str) -> str:
+    escaped = text.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n").replace("\r", "\\r")
+    return f"'{escaped}'"
+
+
+def _duckdb_quote(text: str) -> str:
+    return "'" + text.replace("'", "''") + "'"
+
+
 def bigquery_literal(value: object) -> str:
     r"""Return `value` as a BigQuery SQL literal.
 
@@ -261,38 +300,42 @@ def bigquery_literal(value: object) -> str:
     infinite or NaN floats are cast from their string form, as BigQuery has no literal for them.
     For example, `O'Brien` becomes `'O\'Brien'` and `-inf` becomes `CAST('-Infinity' AS FLOAT64)`.
     """
-    if value is None:
-        return "NULL"
-    if isinstance(value, float) and not math.isfinite(value):
-        special = "NaN" if math.isnan(value) else ("+Infinity" if value > 0 else "-Infinity")
-        return f"CAST('{special}' AS FLOAT64)"
-    if isinstance(value, (bool, int, float)):
-        return str(value).upper() if isinstance(value, bool) else repr(value)
-    escaped = str(value).replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n").replace("\r", "\\r")
-    return f"'{escaped}'"
+    return _literal(value, _bigquery_quote, "FLOAT64")
+
+
+def sql_literal(value: object) -> str:
+    """Return `value` as a DuckDB SQL literal.
+
+    Strings are single-quoted with embedded quotes doubled; DuckDB takes backslashes literally, so
+    they need no escaping. Infinite or NaN floats are cast from their string form.
+    """
+    return _literal(value, _duckdb_quote, "DOUBLE")
 
 
 def format_filter_value(
-    value: str | float | list | tuple | set,
+    value: object,
     operator: str,
+    *,
+    bigquery: bool = False,
 ) -> str:
-    """Format a filter value for SQL based on the operator.
+    """Format a filter value as an SQL literal (or a parenthesized list for IN/NOT IN).
 
     Args:
         value: The filter value (can be a single value or list for IN/NOT IN).
         operator: The SQL operator being used.
+        bigquery: Format for BigQuery, which escapes quotes differently than DuckDB.
 
     Returns:
         Formatted SQL value string.
 
     """
+    literal = bigquery_literal if bigquery else sql_literal
+    if bigquery and operator in ("LIKE", "NOT LIKE") and isinstance(value, str):
+        # BigQuery's LIKE treats a backslash as an escape, DuckDB's (where checks run) does not:
+        # escape it so BigQuery matches the same rows as the checks
+        value = value.replace("\\", "\\\\")
     if operator in ("IN", "NOT IN"):
-        if isinstance(value, (list, tuple, set)):
-            formatted_values = ", ".join(str(v) if isinstance(v, (int, float)) else f"'{v}'" for v in value)
-            return f"({formatted_values})"
-        return f"('{value}')" if not isinstance(value, (int, float)) else f"({value})"
-
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return str(value)
-
-    return f"'{value}'"
+        values = value if isinstance(value, (list, tuple, set)) else [value]
+        return "(" + ", ".join(literal(v) for v in values) + ")"
+    # A single boolean has always been compared as text ('True'), unlike booleans in IN lists
+    return literal(str(value) if isinstance(value, bool) else value)

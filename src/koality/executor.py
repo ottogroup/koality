@@ -35,6 +35,7 @@ from koality.utils import (
     bigquery_literal,
     execute_query,
     identify_database_provider,
+    is_bigquery,
     qualify_table_name,
     quote_identifier,
     split_catalog,
@@ -326,6 +327,8 @@ class CheckExecutor:
         except duckdb.Error as e:
             msg = f"Could not attach staging catalog {self.staging_catalog}"
             raise DatabaseError(msg) from e
+        # Filter values in the fetch query are sent to the source database, so they use its literal syntax
+        source_is_bigquery = is_bigquery(self.database_provider)
         for table, requirements in data_requirements.items():
             # Use configured column names when building the SELECT list. For columns that
             # reference nested fields (e.g., "value.shopId") keep the configured expression
@@ -408,6 +411,7 @@ class CheckExecutor:
                     where_clause = DataQualityCheck.assemble_where_statement(
                         date_filter_dict,
                         strip_dotted_columns=False,
+                        bigquery=source_is_bigquery,
                     )
                     if where_clause.strip().startswith("WHERE"):
                         conditions = where_clause.strip()[len("WHERE") :].strip()
@@ -420,7 +424,11 @@ class CheckExecutor:
                     # (e.g., "value.shopId") in the WHERE so the source provider sees the
                     # original column reference. The assemble_where_statement default strips
                     # dotted prefixes; pass strip_dotted_columns=False here to keep them.
-                    where_clause = DataQualityCheck.assemble_where_statement(filter_dict, strip_dotted_columns=False)
+                    where_clause = DataQualityCheck.assemble_where_statement(
+                        filter_dict,
+                        strip_dotted_columns=False,
+                        bigquery=source_is_bigquery,
+                    )
                     if where_clause.strip().startswith("WHERE"):
                         conditions = where_clause.strip()[len("WHERE") :].strip()
                         if conditions:
@@ -456,7 +464,7 @@ class CheckExecutor:
 
     def _read_source_table(self, table: str, columns: str, where_clause: str) -> duckdb.DuckDBPyRelation:
         """Run the bulk SELECT for `table` against the source database and return the relation."""
-        if self.database_provider and getattr(self.database_provider, "type", "").lower() == "bigquery":
+        if is_bigquery(self.database_provider):
             table_ref = f"`{table}`"
         else:
             table_ref = qualify_table_name(self.config.database_accessor, table)
@@ -711,7 +719,7 @@ class CheckExecutor:
         now = dt.datetime.now(tz=dt.UTC)
 
         provider = self.database_provider
-        if provider and provider.type.lower() == "bigquery":
+        if is_bigquery(provider):
             target = self._load_to_bigquery(result_table, provider, rows, identifier_column, now)
         else:
             target = self._load_to_duckdb(result_table, rows, identifier_column, now)

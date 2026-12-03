@@ -14,10 +14,12 @@ from koality.models import DatabaseProvider, FilterConfig
 from koality.utils import (
     execute_query,
     format_filter_value,
+    is_bigquery,
     parse_date,
     qualify_table_name,
     quote_identifier,
     split_table_name,
+    sql_literal,
     to_set,
 )
 
@@ -76,7 +78,7 @@ class DataQualityCheck(abc.ABC):
         """Initialize the data quality check with configuration parameters."""
         self.database_provider = database_provider
         self.database_accessor = database_accessor
-        self.query_wrapped = database_provider.type.lower() == "bigquery" if database_provider else False
+        self.query_wrapped = is_bigquery(database_provider)
         self.table = table
         self._validate_table_names()
         self.lower_threshold = lower_threshold
@@ -453,6 +455,7 @@ class DataQualityCheck(abc.ABC):
         *,
         strip_dotted_columns: bool = True,
         database_accessor: str | None = None,
+        bigquery: bool = False,
     ) -> str:
         """Generate the where statement for the check query using the specified filters.
 
@@ -467,6 +470,8 @@ class DataQualityCheck(abc.ABC):
             database_accessor: Optional database accessor string. When provided and non-empty,
                 indicates data was loaded from external source and dotted columns should be
                 converted to underscores.
+            bigquery: Format filter values as BigQuery literals (for queries sent to BigQuery), which
+                escape quotes differently than DuckDB.
 
                 Example filters:
                 `{
@@ -536,7 +541,7 @@ class DataQualityCheck(abc.ABC):
                     filters_statements.append(f"    {column} IS NULL")
                 continue
 
-            formatted_value = format_filter_value(value, operator)
+            formatted_value = format_filter_value(value, operator, bigquery=bigquery)
             # Prefix DATE for date type filters
             if is_date_filter and operator not in ("BETWEEN", "IN", "NOT IN"):
                 formatted_value = f"DATE {formatted_value}"
@@ -631,7 +636,7 @@ class ColumnTransformationCheck(DataQualityCheck, abc.ABC):
         """Assemble the SQL query to check if data exists in the table."""
         data_exists_query = f"""
         SELECT
-            IF(COUNT(*) > 0, '', '{self.table}') AS empty_table
+            IF(COUNT(*) > 0, '', {sql_literal(self.table)}) AS empty_table
         FROM
             {self.table_ref(self.table)}
         """
@@ -767,7 +772,8 @@ class RegexMatchCheck(ColumnTransformationCheck):
 
     def transformation_statement(self) -> str:
         """Return the SQL statement for calculating regex match ratio."""
-        return f"""AVG(IF(regexp_matches({self.in_memory_column}, '{self.regex_to_match}'), 1, 0)) AS {self.name}"""
+        regex = sql_literal(self.regex_to_match)
+        return f"""AVG(IF(regexp_matches({self.in_memory_column}, {regex}), 1, 0)) AS {self.name}"""
 
 
 class ValuesInSetCheck(ColumnTransformationCheck):
@@ -1507,8 +1513,8 @@ class MatchRateCheck(DataQualityCheck):
         SELECT
             IF(
                 (SELECT * FROM lefty) > 0,
-                IF((SELECT * FROM righty) > 0, '', '{self.right_table}'),
-                '{self.left_table}'
+                IF((SELECT * FROM righty) > 0, '', {sql_literal(self.right_table)}),
+                {sql_literal(self.left_table)}
             ) AS empty_table
         """
 
@@ -1604,10 +1610,9 @@ class RelCountChangeCheck(DataQualityCheck):  # TODO: (non)distinct counts param
 
     def assemble_query(self) -> str:
         """Assemble the SQL query for calculating relative count change."""
-        where_statement = self.assemble_where_statement(self.filters, database_accessor=self.database_accessor).replace(
-            "WHERE",
-            "AND",
-        )
+        # The filters extend the WHERE below; only the leading keyword is replaced, not "WHERE" inside a value
+        where_statement = self.assemble_where_statement(self.filters, database_accessor=self.database_accessor)
+        where_statement = "AND\n" + where_statement.removeprefix("WHERE\n") if where_statement else ""
         if not self.date_filter:
             msg = "RelCountChangeCheck requires a filter with type='date'"
             raise KoalityError(msg)
@@ -1669,7 +1674,7 @@ class RelCountChangeCheck(DataQualityCheck):  # TODO: (non)distinct counts param
         """Assemble the SQL query to check if data exists for the check date."""
         data_exists_query = f"""
         SELECT
-            IF(COUNT(*) > 0, '', '{self.table}') AS empty_table
+            IF(COUNT(*) > 0, '', {sql_literal(self.table)}) AS empty_table
         FROM
             {self.table_ref(self.table)}
         """
@@ -1801,10 +1806,10 @@ class IqrOutlierCheck(ColumnTransformationCheck):
 
         filters = {k: v for k, v in self.filters.items() if v["type"] != "date"}
 
-        if filters:
-            filter_columns = ",\n".join([v["column"] for v in filters.values()])
-            filter_columns = ",\n" + filter_columns
-            where_statement = self.assemble_where_statement(filters, database_accessor=self.database_accessor)
+        # Naming-only identifier filters have no column and produce no condition
+        if columns := [v["column"] for v in filters.values() if "column" in v]:
+            filter_columns = ",\n" + ",\n".join(columns)
+        if where_statement := self.assemble_where_statement(filters, database_accessor=self.database_accessor):
             where_statement = "\nAND\n" + where_statement.removeprefix("WHERE\n")
         return f"""
         WITH
@@ -1872,7 +1877,7 @@ class IqrOutlierCheck(ColumnTransformationCheck):
         """Assemble the query to check if data exists for IQR outlier detection."""
         data_exists_query = f"""
         SELECT
-            IF(COUNTIF({self.in_memory_column} IS NOT NULL) > 0, '', '{self.table}') AS empty_table
+            IF(COUNTIF({self.in_memory_column} IS NOT NULL) > 0, '', {sql_literal(self.table)}) AS empty_table
         FROM
             {self.table_ref(self.table)}
         """
