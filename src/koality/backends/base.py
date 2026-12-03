@@ -8,7 +8,7 @@ from typing import ClassVar
 import duckdb
 
 from koality.models import DatabaseProvider
-from koality.utils import format_filter_value
+from koality.utils import SqlDialect
 
 
 def result_columns(identifier_column: str, type_names: dict[str, str]) -> dict[str, str]:
@@ -31,12 +31,13 @@ def result_columns(identifier_column: str, type_names: dict[str, str]) -> dict[s
     return {name: type_names[type_] for name, type_ in columns.items()}
 
 
-class Backend(abc.ABC):
+class Backend(SqlDialect, abc.ABC):
     """How koality reads source tables from, and writes results to, one kind of attached database.
 
     Koality copies the rows its checks need into DuckDB and runs every check there, so a backend only
-    covers the source side: naming a source table, formatting filter values for the source's SQL,
-    running SQL against the source, and appending results to `result_table`.
+    covers the source side: naming a source table, writing filter values, date columns and date literals
+    for the source's SQL (`SqlDialect`, DuckDB's by default), running SQL against the source, and appending
+    results to `result_table`.
 
     A backend is chosen by the attached database's type in `duckdb_databases()` (e.g. "bigquery");
     register one with `koality.backends.register_backend` or the `koality.backends` entry point group.
@@ -77,10 +78,6 @@ class Backend(abc.ABC):
     @abc.abstractmethod
     def table_ref(self, table: str) -> str:
         """Return the SQL reference to the source `table`, for use in queries passed to `query`."""
-
-    def format_filter_value(self, value: object, operator: str) -> str:
-        """Format a filter value for the source's SQL dialect (DuckDB by default)."""
-        return format_filter_value(value, operator)
 
     @abc.abstractmethod
     def query(self, sql: str) -> duckdb.DuckDBPyRelation:

@@ -68,9 +68,14 @@ Types of changes:
   third-party backends can be added with `register_backend` or the `koality.backends` entry point group.
   `utils.execute_query` delegates to the backend; `utils.format_filter_value` takes a `literal` function instead
   of a `bigquery` flag (use `BigQueryBackend.format_filter_value` for BigQuery, which also escapes backslashes in
-  `LIKE` patterns), `DataQualityCheck.assemble_where_statement` takes a `format_value` function instead of a
-  `bigquery` flag, `bigquery_literal` moved to `koality.backends`, and `utils.is_bigquery` was removed
+  `LIKE` patterns), `DataQualityCheck.assemble_where_statement` takes a `dialect` (a `utils.SqlDialect`, which
+  backends are) instead of a `bigquery` flag, `bigquery_literal` moved to `koality.backends`, and
+  `utils.is_bigquery` was removed
   ([#105](https://github.com/ottogroup/koality/issues/105))
+- Date filters in the query that fetches the source data are written by the source's backend: `SqlDialect`
+  (`koality.utils`, which `Backend` subclasses) gains `date_column` and `date_literal`, with DuckDB's
+  `CAST(... AS DATE)` and `DATE '...'` as defaults. The date-range bounds now go through the backend's literal
+  escaping instead of being interpolated as-is ([#140](https://github.com/ottogroup/koality/issues/140))
 
 ### Fixed
 

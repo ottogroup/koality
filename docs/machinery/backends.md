@@ -8,6 +8,8 @@
         - register_backend
 
 ::: koality.backends.base
+    options:
+      inherited_members: true
 
 ::: koality.backends.duckdb_catalog
 

@@ -3,7 +3,6 @@
 
 import datetime as dt
 import logging
-from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import ClassVar
 
@@ -15,7 +14,7 @@ from koality.backends import Backend, BigQueryBackend, DuckDBBackend, backend_fo
 from koality.executor import CheckExecutor
 from koality.models import Config, DatabaseProvider
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("no_installed_plugins")]
 
 
 def _provider(type_: str) -> DatabaseProvider:
@@ -31,21 +30,6 @@ def _provider(type_: str) -> DatabaseProvider:
         encrypted=False,
         cipher=None,
     )
-
-
-@pytest.fixture(autouse=True)
-def _no_installed_plugins(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep backend plugins installed in the environment out of these tests."""
-    monkeypatch.setattr(koality.backends, "_entry_points_loaded", True)
-
-
-@pytest.fixture
-def registry() -> Iterator[None]:
-    """Restore the backend registry after a test registers its own backends."""
-    saved = dict(koality.backends._BACKENDS)  # noqa: SLF001
-    yield
-    koality.backends._BACKENDS.clear()  # noqa: SLF001
-    koality.backends._BACKENDS.update(saved)  # noqa: SLF001
 
 
 @pytest.mark.parametrize(
