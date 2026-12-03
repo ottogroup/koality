@@ -188,17 +188,17 @@ class DataQualityCheck(abc.ABC):
 
         """
         try:
-            result = execute_query(
+            rows = execute_query(
                 self.assemble_data_exists_query(),
                 duckdb_client,
                 None,
                 None,
-            ).fetchone()
+            ).fetchall()
         except duckdb.Error as e:
             msg = f"Error while executing data check query on {self.table}"
             raise DatabaseError(msg) from e
         else:
-            empty_table = result[0] if result else self.table
+            empty_table = rows[0][0] if rows else self.table
             is_empty_table = bool(empty_table)
 
         if not is_empty_table:

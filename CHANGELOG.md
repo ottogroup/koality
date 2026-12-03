@@ -16,6 +16,13 @@ Types of changes:
 
 ## [Unreleased]
 
+### Changed
+
+- Require `duckdb>=2.0.1,<3` (was `>=1.4.2,<2`). DuckDB 2.0 ships stable-ABI (`abi3`) wheels, so koality installs on
+  Python 3.15 without building DuckDB from source; 2.0.1 also contains a security fix for remote path traversal.
+  Relation `fetchone()` calls, removed in DuckDB 2.0, were replaced
+  ([#103](https://github.com/ottogroup/koality/issues/103))
+
 ### Fixed
 
 - Running checks no longer overwrites source tables: fetched data is now staged in a dedicated in-memory
