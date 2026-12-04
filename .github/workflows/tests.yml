@@ -34,6 +34,11 @@ jobs:
           - os: "windows-latest"
             python-version: "3.15"
     name: Python ${{ matrix.python-version }} on OS ${{ matrix.os }}
+    env:
+      # Pull requests from forks, and Dependabot's, get no secrets: there the live BigQuery tests are skipped. A push or
+      # manual run always runs them, so a missing secret fails it (at the authentication) rather than going unnoticed
+      LIVE_CREDENTIALS: ${{ github.event_name != 'pull_request' || (secrets.BIGQUERY_WIF_PROVIDER != ''
+        && secrets.BIGQUERY_WIF_SERVICE_ACCOUNT != '') }}
     steps:
       - name: Acquire sources
         uses: actions/checkout@v7
@@ -42,7 +47,7 @@ jobs:
 
       - name: Authenticate to Google Cloud via Workload Identity Federation
         id: auth
-        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.15'
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.15' && env.LIVE_CREDENTIALS == 'true'
         uses: google-github-actions/auth@v3
         with:
           workload_identity_provider: ${{ secrets.BIGQUERY_WIF_PROVIDER }}
@@ -59,8 +64,12 @@ jobs:
       - name: Run tests
         run: uv run poe test
 
+      - name: Skip the live BigQuery tests
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.15' && env.LIVE_CREDENTIALS != 'true'
+        run: echo "::notice::No BigQuery credentials (a pull request from a fork, or Dependabot's), so the live BigQuery tests are skipped"
+
       - name: Run live BigQuery tests
-        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.15'
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.15' && env.LIVE_CREDENTIALS == 'true'
         env:
           KOALITY_BIGQUERY_LIVE: "1"
           KOALITY_BIGQUERY_PROJECT: ${{ secrets.BIGQUERY_TEST_PROJECT }}

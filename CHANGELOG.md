@@ -139,6 +139,9 @@ Types of changes:
 
 ### Fixed
 
+- The `Tests` and `Coverage` workflows skip the live BigQuery tests when the repository's secrets aren't
+  available, e.g. for a pull request from a fork or by Dependabot, instead of failing to authenticate
+  ([#167](https://github.com/ottogroup/koality/issues/167))
 - The SQL that `koality explain` and the verbose log (`koality run -v`) show is indented by clause and bracket
   depth (`koality.utils.format_sql`), instead of the uneven indentation of the fragments it's assembled from. The
   SQL that runs is unchanged ([#165](https://github.com/ottogroup/koality/issues/165))

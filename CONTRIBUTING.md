@@ -143,7 +143,12 @@ poe test_bigquery_live
 In CI, this suite runs as part of the `Tests` workflow (single `ubuntu-latest`
 + Python 3.15 leg only, to avoid running it 5x per push across the full OS/
 Python matrix) and the `Coverage` workflow, authenticating through Workload
-Identity Federation rather than a static service account key.
+Identity Federation rather than a static service account key. Pull requests from
+forks, and Dependabot's, get no repository secrets, so both workflows skip the
+live tests there (with a notice in the log); the rest of the suite still runs, and
+its coverage alone stays above the threshold. Codecov's patch check can then count
+lines only the live tests reach (e.g. in the BigQuery backend) as uncovered. A push
+or manual run always runs the live tests, so a missing secret fails it.
 
 ### Code Quality
 
