@@ -131,6 +131,9 @@ Types of changes:
 
 ### Fixed
 
+- `--help` shows each usage example, and each option's example, on one line, so a long example command is no
+  longer split (sometimes mid-word) and can be copied; exit codes and other indented items are wrapped without a
+  run of spaces inside ([#162](https://github.com/ottogroup/koality/issues/162))
 - A check without `check_column` (on the check or in the defaults) is a config error. Before, every check type
   passed validation and then crashed with a `TypeError` when the checks were created
   ([#161](https://github.com/ottogroup/koality/issues/161))
