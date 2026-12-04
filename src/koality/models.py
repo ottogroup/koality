@@ -248,8 +248,26 @@ class _Defaults(BaseModel):
         return self
 
 
+class DiagnosticsConfig(BaseModel):
+    """What a failed check reports about its data, e.g. the most frequent values that aren't in a set.
+
+    Diagnostics run one extra query, on the check's data, only when the check fails. They appear in the failure
+    message (so in the log and the `log_path` file) and as `DIAGNOSTICS` in the result, but not in `result_table`.
+    `diagnostics: false` turns them off.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: Whether a failed check runs its diagnostics query
+    enabled: bool = True
+    #: How many values (e.g. the most frequent offending ones) diagnostics list
+    sample_size: int = Field(default=10, ge=1, le=1000)
+
+
 class _CheckDefaults(_Defaults):
     monitor_only: bool = False
+    # A bool is the short form of `enabled`
+    diagnostics: bool | DiagnosticsConfig = Field(default_factory=DiagnosticsConfig)
     check_column: str | None = None
     lower_threshold: float = -math.inf
     upper_threshold: float = math.inf

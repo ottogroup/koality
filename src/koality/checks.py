@@ -8,14 +8,16 @@ from collections.abc import Iterable
 from typing import Any, Literal, TypedDict, Unpack
 
 import duckdb
+from pydantic import ValidationError
 
 from koality.exceptions import DatabaseError, KoalityError
-from koality.models import DatabaseProvider, FilterConfig
+from koality.models import DatabaseProvider, DiagnosticsConfig, FilterConfig
 from koality.utils import (
     DUCKDB_DIALECT,
     SqlDialect,
     execute_query,
     format_filter_value,
+    format_sql,
     parse_date,
     qualify_table_name,
     quote_identifier,
@@ -25,6 +27,10 @@ from koality.utils import (
 )
 
 FLOAT_PRECISION = 4
+#: How many offending values a failed check's diagnostics list by default
+DIAGNOSTICS_SAMPLE_SIZE = DiagnosticsConfig().sample_size
+# A longer value is cut in a failure message
+_MAX_DIAGNOSTIC_VALUE_LENGTH = 40
 MAX_TABLE_NAME_PARTS = 3
 
 
@@ -45,6 +51,33 @@ def validate_table_name(name: str, label: str = "table name") -> None:
         raise KoalityError(msg)
 
 
+def _diagnostics_sample_size(*, diagnostics: dict[str, Any] | bool | None) -> int | None:
+    """Return how many values diagnostics list, or None if they're off (`diagnostics` as in `CheckOptions`)."""
+    if diagnostics is None or diagnostics is True:
+        return DIAGNOSTICS_SAMPLE_SIZE
+    if diagnostics is False:
+        return None
+    try:
+        config = DiagnosticsConfig.model_validate(diagnostics)
+    except ValidationError as e:
+        msg = f"Invalid diagnostics {diagnostics!r}: {e}"
+        raise KoalityError(msg) from e
+    return config.sample_size if config.enabled else None
+
+
+def _format_diagnostic_value(value: object) -> str:
+    """Return `value` as a failure message shows it: NULL, a quoted (and shortened) text, or the value."""
+    if value is None:
+        return "NULL"
+    if isinstance(value, str):
+        if len(value) > _MAX_DIAGNOSTIC_VALUE_LENGTH:
+            value = value[: _MAX_DIAGNOSTIC_VALUE_LENGTH - 1] + "…"
+        return repr(value)
+    if isinstance(value, float):
+        return f"{value:.15g}"
+    return str(value)
+
+
 class CheckOptions(TypedDict, total=False):
     """Keyword options shared by all checks, passed as `**options`.
 
@@ -58,6 +91,8 @@ class CheckOptions(TypedDict, total=False):
         extra_info: Text appended to the failure message.
         monitor_only: If True, the result isn't compared to the thresholds, so the check doesn't fail the run
             (missing data and query errors still do).
+        diagnostics: What a failed check reports about its data: `{"enabled": bool, "sample_size": int}` (enabled,
+            with 10 values, by default), or False to turn it off. See `DataQualityCheck.diagnose`.
 
     """
 
@@ -67,6 +102,7 @@ class CheckOptions(TypedDict, total=False):
     date_info: str | None
     extra_info: str | None
     monitor_only: bool
+    diagnostics: dict[str, Any] | bool | None
 
 
 class DataQualityCheck(abc.ABC):
@@ -104,6 +140,7 @@ class DataQualityCheck(abc.ABC):
         date_info: str | None = None,
         extra_info: str | None = None,
         monitor_only: bool = False,
+        diagnostics: dict[str, Any] | bool | None = None,
     ) -> None:
         """Initialize the data quality check with configuration parameters."""
         self.database_provider = database_provider
@@ -118,6 +155,9 @@ class DataQualityCheck(abc.ABC):
 
         self.status = "NOT_EXECUTED"
         self.message: str | None = None
+        # How many offending values diagnostics list (None: no diagnostics), and what they found (see `diagnose`)
+        self.diagnostics_sample_size = _diagnostics_sample_size(diagnostics=diagnostics)
+        self.diagnostics: dict[str, Any] | None = None
         # Set by the executor once the check's data has been staged (see `table_ref`)
         self.staging_catalog: str | None = None
 
@@ -226,6 +266,51 @@ class DataQualityCheck(abc.ABC):
     def assemble_name(self) -> str:
         """Assemble and return the name for this check."""
 
+    def diagnostics_query(self) -> tuple[str, str] | None:
+        """Return a description and the query of what made the check fail, or None if the check type has none.
+
+        The query runs on the check's data (as its own query does) only if the check fails, and returns at most
+        `diagnostics_sample_size` rows, e.g. the most frequent values that don't match a pattern, with their counts.
+        """
+        return None
+
+    def diagnose(self, duckdb_client: duckdb.DuckDBPyConnection, error: str | None = None) -> dict[str, Any] | None:
+        """Return what made the failed (or, with `error`, errored) check fail, as `diagnostics`; None if off or none.
+
+        For a failed check, `{"description": ..., "rows": [...]}`: the rows of `diagnostics_query`. For an errored
+        check, `{"description": ..., "query": ..., "error": ...}`: the check's query and its error. If the diagnostics
+        query itself fails, `{"description": ..., "error": ...}`, so a failing diagnostics query never stops a run.
+        """
+        if self.diagnostics_sample_size is None:
+            return None
+        if error is not None:
+            return {"description": "The check's query failed", "query": format_sql(self.query), "error": error}
+        diagnostics = self.diagnostics_query()
+        if diagnostics is None:
+            return None
+        description, query = diagnostics
+        # The base class's: a subclass's _check may read its own query's result (e.g. IqrOutlierCheck's thresholds)
+        try:
+            rows, query_error = DataQualityCheck._check(self, duckdb_client, query)
+        except duckdb.Error as e:  # raised while fetching the rows, e.g. a conversion error
+            rows, query_error = [], str(e)
+        if query_error is not None:
+            return {"description": description, "error": query_error}
+        # Nothing found (e.g. a MaxCheck that failed its lower threshold): nothing to report
+        return {"description": description, "rows": rows} if rows else None
+
+    def _diagnostics_string(self) -> str:
+        """Return the diagnostics' rows for a failure message, e.g. " Values not in the set: 'x' (3), NULL (1)."."""
+        if not self.diagnostics or not self.diagnostics.get("rows"):
+            return ""
+        rows = self.diagnostics["rows"]
+        items = []
+        for row in rows:
+            values = [_format_diagnostic_value(value) for key, value in row.items() if key != "count"]
+            item = ", ".join(values) if len(values) > 1 else values[0]
+            items.append(f"{item} ({row['count']})" if "count" in row else item)
+        return f" {self.diagnostics['description']}: {', '.join(items)}."
+
     def __repr__(self) -> str:
         """Return string representation combining identifier and check name."""
         if not hasattr(self, "identifier"):
@@ -305,6 +390,7 @@ class DataQualityCheck(abc.ABC):
             A dict containing all information and the result of the check
 
         """
+        self.diagnostics = None
         result, error = self._check(duckdb_client, self.query)
 
         check_value = result[0][self.name] if result else None
@@ -335,6 +421,7 @@ class DataQualityCheck(abc.ABC):
                 return result_dict
             result = "ERROR"
             self.message = f"{self.identifier}: Metric {self.name} query errored with {error}"
+            self.diagnostics = self.diagnose(duckdb_client, error)
         elif self.monitor_only:
             result = "MONITOR_ONLY"
         else:
@@ -354,12 +441,15 @@ class DataQualityCheck(abc.ABC):
         }
 
         if result_dict["RESULT"] == "FAIL":
+            self.diagnostics = self.diagnose(duckdb_client)
             value_string = f"{result_dict['VALUE']:.{FLOAT_PRECISION}f}" if result_dict["VALUE"] is not None else "NULL"
             self.message = (
                 f"{self.identifier}: Metric {self.name} failed on {date}{self.date_info_string} "
                 f"for {self.table}. Value {value_string} is not between {self.lower_threshold} and "
-                f"{self.upper_threshold}.{self.extra_info_string}"
+                f"{self.upper_threshold}.{self._diagnostics_string()}{self.extra_info_string}"
             )
+        if self.diagnostics is not None:
+            result_dict["DIAGNOSTICS"] = self.diagnostics
         self.status = result_dict["RESULT"]
         self.result = result_dict
 
@@ -660,6 +750,40 @@ class ColumnTransformationCheck(DataQualityCheck, abc.ABC):
 
         return main_query
 
+    def diagnostics_where(self) -> str:
+        """Return the WHERE statement selecting the rows the check's value is computed from."""
+        return self.assemble_where_statement(self.filters, database_accessor=self.database_accessor)
+
+    def values_query(
+        self,
+        condition: str = "",
+        *,
+        column: str | None = None,
+        having: str = "",
+        order: str = "count DESC",
+    ) -> str:
+        """Return a query of the values of `column` (the check column) with their counts, on the check's rows.
+
+        Only rows meeting `condition` and groups meeting `having` (e.g. "COUNT(*) > 1") count; the
+        `diagnostics_sample_size` first are returned, in `order` (then by value, NULL first).
+        """
+        column = column or self.in_memory_column
+        where = self.diagnostics_where()
+        if condition:
+            where = f"{where}\n    AND ({condition})" if where else f"WHERE\n    {condition}"
+        return f"""
+        SELECT
+            {column} AS value,
+            COUNT(*) AS count
+        FROM
+            {self.table_ref(self.table)}
+        {where}
+        GROUP BY 1
+        {f"HAVING {having}" if having else ""}
+        ORDER BY {order}, value NULLS FIRST
+        LIMIT {self.diagnostics_sample_size}
+        """
+
     def assemble_data_exists_query(self) -> str:
         """Assemble the SQL query to check if data exists in the table."""
         data_exists_query = f"""
@@ -711,6 +835,18 @@ class NullRatioCheck(ColumnTransformationCheck):
                 ELSE ROUND(COUNTIF({self.in_memory_column} IS NULL) / COUNT(*), 3)
             END AS {self.name}
         """
+
+    def diagnostics_query(self) -> tuple[str, str] | None:
+        """Return the NULL rows per identifier, if an identifier filter names a column but no value (all of them)."""
+        identifier = self.get_identifier_filter(self.filters)
+        if identifier is None:
+            return None
+        column = identifier[1].get("column")
+        if not column or identifier[1].get("value") not in (None, "*"):
+            return None
+        if "." in column and self.database_accessor:
+            column = column.replace(".", "_")  # the executor flattens struct fields (see `in_memory_column`)
+        return f"NULL rows per {column}", self.values_query(f"{self.in_memory_column} IS NULL", column=column)
 
 
 class RegexMatchCheck(ColumnTransformationCheck):
@@ -771,6 +907,12 @@ class RegexMatchCheck(ColumnTransformationCheck):
         """Return the SQL statement for calculating regex match ratio."""
         regex = sql_literal(self.regex_to_match)
         return f"""AVG(IF(regexp_matches({self.in_memory_column}, {regex}), 1, 0)) AS {self.name}"""
+
+    def diagnostics_query(self) -> tuple[str, str]:
+        """Return the most frequent values that don't match the pattern (NULL included)."""
+        regex = sql_literal(self.regex_to_match)
+        condition = f"NOT COALESCE(regexp_matches({self.in_memory_column}, {regex}), FALSE)"
+        return "Values not matching the pattern", self.values_query(condition)
 
 
 class ValuesInSetCheck(ColumnTransformationCheck):
@@ -845,6 +987,11 @@ class ValuesInSetCheck(ColumnTransformationCheck):
         """Return the SQL statement for calculating values in set ratio."""
         return f"""AVG(IF({self.in_memory_column} IN {self.value_set_string}, 1, 0)) AS {self.name}"""
 
+    def diagnostics_query(self) -> tuple[str, str]:
+        """Return the most frequent values that aren't in the set (NULL included)."""
+        condition = f"NOT COALESCE({self.in_memory_column} IN {self.value_set_string}, FALSE)"
+        return "Values not in the set", self.values_query(condition)
+
 
 class RollingValuesInSetCheck(ValuesInSetCheck):
     """Check share of values matching a value set over a rolling time period.
@@ -907,7 +1054,10 @@ class RollingValuesInSetCheck(ValuesInSetCheck):
 
     def assemble_query(self) -> str:
         """Assemble query with rolling date range for values in set check."""
-        main_query = self.query_boilerplate(self.transformation_statement())
+        return self.query_boilerplate(self.transformation_statement()) + self.diagnostics_where()
+
+    def diagnostics_where(self) -> str:
+        """Return the WHERE statement of the window: the date filter's day and the 14 days before it."""
         if not self.date_filter:
             msg = "RollingValuesInSetCheck requires a filter with type='date'"
             raise KoalityError(msg)
@@ -915,15 +1065,15 @@ class RollingValuesInSetCheck(ValuesInSetCheck):
         date_col = self.date_filter["column"]
         date_val = self.date_filter["value"]
 
-        main_query += (
+        where = (
             "WHERE\n    "
             f"CAST({date_col} AS DATE) BETWEEN (DATE '{date_val}' - INTERVAL 14 DAY) AND DATE '{date_val}'"
         )  # TODO: maybe parameterize interval days
 
         if where_statement := self.assemble_where_statement(self.filters, database_accessor=self.database_accessor):
-            return main_query + "\nAND\n" + where_statement.removeprefix("WHERE\n")
+            return where + "\nAND\n" + where_statement.removeprefix("WHERE\n")
 
-        return main_query
+        return where
 
 
 class DuplicateCheck(ColumnTransformationCheck):
@@ -958,6 +1108,11 @@ class DuplicateCheck(ColumnTransformationCheck):
     def transformation_statement(self) -> str:
         """Return the SQL statement for counting duplicates."""
         return f"COUNT(*) - COUNT(DISTINCT {self.in_memory_column}) AS {self.name}"
+
+    def diagnostics_query(self) -> tuple[str, str]:
+        """Return the most repeated values; NULLs count as duplicates, as in the check's value."""
+        having = f"COUNT(*) > 1 OR {self.in_memory_column} IS NULL"
+        return "Repeated values", self.values_query(having=having)
 
 
 class CountCheck(ColumnTransformationCheck):
@@ -1065,6 +1220,13 @@ class MaxCheck(ColumnTransformationCheck):
         """Return the SQL statement for computing the maximum."""
         return f"MAX({self.in_memory_column}) AS {self.name}"
 
+    def diagnostics_query(self) -> tuple[str, str] | None:
+        """Return the largest values above the upper threshold."""
+        if not math.isfinite(self.upper_threshold):
+            return None
+        condition = f"{self.in_memory_column} > {self.upper_threshold}"
+        return "Values above the upper threshold", self.values_query(condition, order="value DESC")
+
 
 class MinCheck(ColumnTransformationCheck):
     """Compute the minimum (MIN) of a column for the filtered rows.
@@ -1078,6 +1240,13 @@ class MinCheck(ColumnTransformationCheck):
     def transformation_statement(self) -> str:
         """Return the SQL statement for computing the minimum."""
         return f"MIN({self.in_memory_column}) AS {self.name}"
+
+    def diagnostics_query(self) -> tuple[str, str] | None:
+        """Return the smallest values below the lower threshold."""
+        if not math.isfinite(self.lower_threshold):
+            return None
+        condition = f"{self.in_memory_column} < {self.lower_threshold}"
+        return "Values below the lower threshold", self.values_query(condition, order="value ASC")
 
 
 class OccurrenceCheck(ColumnTransformationCheck):
@@ -1157,6 +1326,18 @@ class OccurrenceCheck(ColumnTransformationCheck):
             ORDER BY {self.name} {order}
             LIMIT 1  -- only the first entry is needed
         """
+
+    def diagnostics_query(self) -> tuple[str, str] | None:
+        """Return the values beyond the mode's threshold: above `upper_threshold` (max), below `lower_threshold`."""
+        if self.max_or_min == "max":
+            if not math.isfinite(self.upper_threshold):
+                return None
+            having = f"COUNT(*) > {self.upper_threshold}"
+            return "Values occurring too often", self.values_query(having=having, order="count DESC")
+        if not math.isfinite(self.lower_threshold):
+            return None
+        having = f"COUNT(*) < {self.lower_threshold}"
+        return "Values occurring too rarely", self.values_query(having=having, order="count ASC")
 
 
 class MatchRateCheck(DataQualityCheck):
@@ -1682,6 +1863,17 @@ class IqrOutlierCheck(ColumnTransformationCheck):
             if self.how in ["both", "upper"]:
                 self.upper_threshold = result[0]["upper_threshold"]
         return result, error
+
+    def diagnostics_query(self) -> tuple[str, str] | None:
+        """Return the checked day's values outside the bounds computed from the days before."""
+        bounds = [
+            f"{self.in_memory_column} {operator} {threshold}"
+            for operator, threshold in (("<", self.lower_threshold), (">", self.upper_threshold))
+            if isinstance(threshold, int | float) and math.isfinite(threshold)
+        ]
+        if not bounds:
+            return None
+        return "The day's values outside the bounds", self.values_query(" OR ".join(bounds), order="value")
 
     def assemble_data_exists_query(self) -> str:
         """Assemble the query to check if data exists for IQR outlier detection."""
