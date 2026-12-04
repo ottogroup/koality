@@ -18,8 +18,9 @@ Types of changes:
 
 ### Added
 
-- A unit test runs the ```` ```python ```` examples in the docstrings, so an example with a renamed or removed
-  argument fails ([#154](https://github.com/ottogroup/koality/issues/154))
+- A unit test runs the ```` ```python ```` examples in the docstrings and checks them with ruff and ty, so an
+  example with a renamed, removed or wrongly typed argument fails. The examples import what they use, so they can be
+  copied as they are ([#154](https://github.com/ottogroup/koality/issues/154))
 - `koality validate --connect` runs `database_setup` and checks that every table and every check, filter, join and
   date column the checks read exists, reporting all missing ones at once with their bundle, check and column. It
   uses the new `Backend.columns(table)`, which reads no rows (BigQuery: the dataset's `INFORMATION_SCHEMA.COLUMNS`)

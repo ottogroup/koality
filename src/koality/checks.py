@@ -495,17 +495,21 @@ class DataQualityCheck(abc.ABC):
 
         Example:
             ```python
-            {
+            from koality.checks import DataQualityCheck
+
+            filters = {
                 "identifier": {"column": "shop_code", "value": "SHOP01", "operator": "=", "type": "identifier"},
                 "date": {"column": "date", "value": "2023-01-01", "operator": "=", "type": "date"},
                 "revenue": {"column": "total_revenue", "value": 1000, "operator": ">="},
                 "category": {"column": "category", "value": ["toys", "electronics"], "operator": "IN"},
             }
+            DataQualityCheck.assemble_where_statement(filters)
             ```
 
         Returns:
-            A WHERE statement to restrict the data being used for the check, e.g.
-                `WHERE shop_code = 'SHOP01' AND date = '2023-01-01' AND total_revenue >= 1000`
+            A WHERE statement to restrict the data being used for the check, e.g. for the example
+                `WHERE shop_code = 'SHOP01' AND CAST(date AS DATE) = DATE '2023-01-01' AND total_revenue >= 1000
+                AND category IN ('toys', 'electronics')`
 
         """
         if len(filters) == 0:
@@ -657,6 +661,8 @@ class NullRatioCheck(ColumnTransformationCheck):
 
     Example:
         ```python
+        from koality.checks import NullRatioCheck
+
         NullRatioCheck(
             database_accessor="project.dataset",
             database_provider=None,
@@ -696,6 +702,8 @@ class RegexMatchCheck(ColumnTransformationCheck):
 
     Example:
         ```python
+        from koality.checks import RegexMatchCheck
+
         RegexMatchCheck(
             database_accessor="project.dataset",
             database_provider=None,
@@ -757,6 +765,8 @@ class ValuesInSetCheck(ColumnTransformationCheck):
 
     Example:
         ```python
+        from koality.checks import ValuesInSetCheck
+
         ValuesInSetCheck(
             database_accessor="project.dataset",
             database_provider=None,
@@ -826,6 +836,8 @@ class RollingValuesInSetCheck(ValuesInSetCheck):
 
     Example:
         ```python
+        from koality.checks import RollingValuesInSetCheck
+
         RollingValuesInSetCheck(
             database_accessor="my-gcp-project.SHOP01",
             database_provider=None,
@@ -900,6 +912,8 @@ class DuplicateCheck(ColumnTransformationCheck):
 
     Example:
         ```python
+        from koality.checks import DuplicateCheck
+
         DuplicateCheck(
             database_accessor="my-gcp-project.SHOP01",
             database_provider=None,
@@ -938,6 +952,8 @@ class CountCheck(ColumnTransformationCheck):
 
     Example:
         ```python
+        from koality.checks import CountCheck
+
         CountCheck(
             database_accessor="my-gcp-project.SHOP01",
             database_provider=None,
@@ -1054,6 +1070,8 @@ class OccurrenceCheck(ColumnTransformationCheck):
 
     Example:
         ```python
+        from koality.checks import OccurrenceCheck
+
         OccurrenceCheck(
             database_accessor="my-gcp-project.SHOP01",
             database_provider=None,
@@ -1140,6 +1158,8 @@ class MatchRateCheck(DataQualityCheck):
 
     Example:
         ```python
+        from koality.checks import MatchRateCheck
+
         MatchRateCheck(
             database_accessor="my-gcp-project.SHOP01",
             database_provider=None,
@@ -1334,6 +1354,8 @@ class RelCountChangeCheck(DataQualityCheck):  # TODO: (non)distinct counts param
 
     Example:
         ```python
+        from koality.checks import RelCountChangeCheck
+
         RelCountChangeCheck(
             database_accessor="my-gcp-project.SHOP01",
             database_provider=None,
@@ -1489,6 +1511,8 @@ class IqrOutlierCheck(ColumnTransformationCheck):
 
     Example:
         ```python
+        from koality.checks import IqrOutlierCheck
+
         IqrOutlierCheck(
             database_accessor="my-gcp-project.SHOP01",
             database_provider=None,

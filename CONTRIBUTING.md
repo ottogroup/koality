@@ -150,7 +150,7 @@ Identity Federation rather than a static service account key.
 We use [Ruff](https://docs.astral.sh/ruff/) for linting and formatting. It also formats the Python examples in
 docstrings (`>>>` doctests and ```` ```python ```` blocks), but doesn't lint them. `poe test` runs the doctests in
 `src/`, and `tests/unit/test_docstring_examples.py` runs every ```` ```python ```` (or unlabeled)
-example in its module's namespace.
+example on its own and checks it with ruff and ty, so an example imports what it uses.
 Ruff's formatter drops the blank line after a non-Python code block (e.g. ```` ```yaml ````) that ends a
 docstring, which the linter requires (D413), so put such an example before the docstring's last section.
 
