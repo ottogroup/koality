@@ -18,6 +18,12 @@ Types of changes:
 
 ### Added
 
+- Documentation: a quickstart (`init`, `validate`, `explain` and `run` on an in-memory sample table, tested as
+  written), a page per check type (an example, its options, its value, the SQL it generates, which a test keeps
+  current, and its pitfalls), a results page (result fields, the result table, exit codes, the log file), a
+  databases overview (what's supported and tested where, credentials and secrets), and recipes for GitHub Actions
+  and Airflow. A test validates every configuration with checks in the docs, with koality and the JSON Schema
+  ([#116](https://github.com/ottogroup/koality/issues/116))
 - A JSON Schema of the configuration, published at https://ottogroup.github.io/koality/schema.json and printed by
   `koality schema`, for completion and inline validation in editors (with a
   `# yaml-language-server: $schema=…` line, which `koality init` writes). A check requires only its `check_type`
@@ -158,6 +164,8 @@ Types of changes:
 
 ### Fixed
 
+- The generated SQL of a `value_set` (and of a filter's set of values) lists the values sorted, so the query is the
+  same in every run; their order changed with Python's hash seed ([#196](https://github.com/ottogroup/koality/issues/196))
 - `--help` has no lines of only spaces (Click padded the empty line before an option's example), and Click's
   extras for an option, such as `[default: …]` or a number range, are shown before its example instead of on
   the example's line ([#171](https://github.com/ottogroup/koality/issues/171))

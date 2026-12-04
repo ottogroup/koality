@@ -18,16 +18,8 @@ uv add koality
 
 ## Supported Databases
 
-Koality uses DuckDB as its query engine. Currently supported:
-
-- **DuckDB (in-memory)** - Fully supported
-- **Google Cloud BigQuery** - Fully supported via DuckDB's BigQuery extension
-- **PostgreSQL** - Fully supported via DuckDB's `postgres` extension ([setup](databases/postgres.md))
-- **AWS: files on S3, Iceberg tables (Glue, S3 Tables, REST catalogs)** - Supported via DuckDB's `httpfs` and
-  `iceberg` extensions ([setup](databases/aws.md))
-
-Other databases that DuckDB attaches as a catalog (e.g. DuckDB files, MySQL, SQLite) use the default
-backend; databases that need special handling get their own [backend](machinery/backends.md). Contributions are welcome!
+koality runs its checks in DuckDB and reads from what DuckDB attaches: DuckDB files, PostgreSQL, BigQuery, files on
+S3 and Iceberg tables, among others. [Databases](databases/index.md) lists what's tested and how to connect.
 
 ## Basic Usage
 
@@ -131,22 +123,8 @@ else:
 koality run --config_path checks.yaml
 ```
 
-#### Exit Codes
-
-`koality run` reports the outcome through its exit code, so it can gate CI jobs and orchestrator tasks:
-
-| Code | Meaning                                                                                                   |
-|------|-----------------------------------------------------------------------------------------------------------|
-| `0`  | All checks passed.                                                                                        |
-| `1`  | At least one check failed: its value is outside its thresholds, or its data is missing.                   |
-| `2`  | At least one check errored (e.g. its query failed), the configuration or database setup is invalid, a table is missing, or data could not be loaded from the `database_accessor` database. |
-| `130`| The run was interrupted (e.g. Ctrl-C or SIGINT).                                                       |
-
-Checks with `monitor_only: true` never fail a run because of their thresholds, but missing data still fails it
-and errors still count. This matches `CheckExecutor.check_failed` and `CheckExecutor.check_errored` in Python.
-
-Use `--exit-zero` to exit with `0` even if checks fail or error. Configuration, database setup, data loading
-(e.g. a missing table) and result persistence (`result_table`) errors still exit with `2`.
+`koality run` exits with `0` if all checks passed, `1` if one failed and `2` on an error; see
+[exit codes](results.md#exit-codes).
 
 #### Override Configuration at Runtime
 
@@ -272,48 +250,12 @@ can't be planned, e.g. because of a missing column; the explanation is still pri
 
 ## Understanding Check Results
 
-Each check returns a result dictionary with the following fields:
-
-| Field             | Description                                                      |
-|-------------------|------------------------------------------------------------------|
-| `DATE`            | The date the check was run for                                   |
-| `METRIC_NAME`     | Name of the metric/check                                         |
-| `IDENTIFIER`      | Identifier value (format depends on `identifier_format` setting) |
-| `TABLE`           | Table being checked                                              |
-| `COLUMN`          | Column being checked                                             |
-| `VALUE`           | Actual value measured                                            |
-| `LOWER_THRESHOLD` | Lower threshold for passing                                      |
-| `UPPER_THRESHOLD` | Upper threshold for passing                                      |
-| `RESULT`          | `SUCCESS`, `FAIL`, `MONITOR_ONLY`, or `ERROR`                    |
-
-### Persisting Results
-
-Set `defaults.result_table` to append each run's results, plus an `INSERT_TIMESTAMP`, to a table. The table is
-created if it does not exist and is resolved like a check's `table`: inside the `database_accessor` database, or the
-session's current database if there is no accessor.
-
-```yaml
-database_setup: |
-  ATTACH 'warehouse.duckdb' AS warehouse;
-database_accessor: warehouse
-defaults:
-  result_table: dqm_results    # -> warehouse.main.dqm_results
-```
-
-Outside BigQuery, `VALUE`, `LOWER_THRESHOLD` and `UPPER_THRESHOLD` are `DOUBLE` (open thresholds are `±inf`, so
-the database must support infinite doubles, as DuckDB and PostgreSQL do), `DATE` is a `DATE`, `INSERT_TIMESTAMP` is a
-UTC `TIMESTAMP`, and the other fields are `VARCHAR`. The identifier column is named as in the result dictionary
-(`IDENTIFIER`, or per `identifier_format`).
-
-For BigQuery, `result_table` is passed to BigQuery as written (`dataset.table` or `project.dataset.table`) and the
-attached database must not be `READ_ONLY`. The table uses the corresponding BigQuery types (`FLOAT64`, `DATE`,
-`TIMESTAMP`, `STRING`).
-
-`koality run` uses an in-memory DuckDB session. If `result_table` resolves to an in-memory database (e.g. no
-`database_accessor` and no attached file), the results are lost when koality exits, and koality logs a warning.
+Each check's result has its value, thresholds and outcome (`SUCCESS`, `FAIL`, `MONITOR_ONLY` or `ERROR`). The
+[results](results.md) page describes the fields, appending them to a `result_table`, and the log file.
 
 ## Next Steps
 
 - Learn about [Configuration](configuration.md) options
-- Explore available [Checks](machinery/checks.md)
+- Explore the available [Checks](checks/index.md)
+- Run koality on a schedule: [GitHub Actions](recipes/github-actions.md), [Airflow](recipes/airflow.md)
 - See the [API Reference](machinery/index.md) for detailed documentation

@@ -1,0 +1,78 @@
+# Results
+
+A run gives each check a result: its value, its thresholds and whether it passed. The results set `koality run`'s
+exit code, can be appended to a table, and the failures can be written to a log file.
+
+## Result fields
+
+Each check returns a result dictionary with the following fields:
+
+| Field             | Description                                                      |
+|-------------------|------------------------------------------------------------------|
+| `DATE`            | The date the check was run for                                   |
+| `METRIC_NAME`     | Name of the metric/check                                         |
+| `IDENTIFIER`      | Identifier value (format depends on `identifier_format` setting) |
+| `TABLE`           | Table being checked                                              |
+| `COLUMN`          | Column being checked                                             |
+| `VALUE`           | Actual value measured                                            |
+| `LOWER_THRESHOLD` | Lower threshold for passing                                      |
+| `UPPER_THRESHOLD` | Upper threshold for passing                                      |
+| `RESULT`          | `SUCCESS`, `FAIL`, `MONITOR_ONLY`, or `ERROR`                    |
+
+## The result table
+
+Set `defaults.result_table` to append each run's results, plus an `INSERT_TIMESTAMP`, to a table. The table is
+created if it does not exist and is resolved like a check's `table`: inside the `database_accessor` database, or the
+session's current database if there is no accessor.
+
+```yaml
+database_setup: |
+  ATTACH 'warehouse.duckdb' AS warehouse;
+database_accessor: warehouse
+defaults:
+  result_table: dqm_results    # -> warehouse.main.dqm_results
+```
+
+Outside BigQuery, `VALUE`, `LOWER_THRESHOLD` and `UPPER_THRESHOLD` are `DOUBLE` (open thresholds are `±inf`, so
+the database must support infinite doubles, as DuckDB and PostgreSQL do), `DATE` is a `DATE`, `INSERT_TIMESTAMP` is a
+UTC `TIMESTAMP`, and the other fields are `VARCHAR`. The identifier column is named as in the result dictionary
+(`IDENTIFIER`, or per `identifier_format`).
+
+For BigQuery, `result_table` is passed to BigQuery as written (`dataset.table` or `project.dataset.table`) and the
+attached database must not be `READ_ONLY`. The table uses the corresponding BigQuery types (`FLOAT64`, `DATE`,
+`TIMESTAMP`, `STRING`).
+
+`koality run` uses an in-memory DuckDB session. If `result_table` resolves to an in-memory database (e.g. no
+`database_accessor` and no attached file), the results are lost when koality exits, and koality logs a warning.
+
+## Exit codes
+
+`koality run` reports the outcome through its exit code, so it can gate CI jobs and orchestrator tasks:
+
+| Code | Meaning                                                                                                   |
+|------|-----------------------------------------------------------------------------------------------------------|
+| `0`  | All checks passed.                                                                                        |
+| `1`  | At least one check failed: its value is outside its thresholds, or its data is missing.                   |
+| `2`  | At least one check errored (e.g. its query failed), the configuration or database setup is invalid, a table is missing, or data could not be loaded from the `database_accessor` database. |
+| `130`| The run was interrupted (e.g. Ctrl-C or SIGINT).                                                       |
+
+Checks with `monitor_only: true` never fail a run because of their thresholds, but missing data still fails it
+and errors still count. This matches `CheckExecutor.check_failed` and `CheckExecutor.check_errored` in Python.
+
+Use `--exit-zero` to exit with `0` even if checks fail or error. Configuration, database setup, data loading
+(e.g. a missing table) and result persistence (`result_table`) errors still exit with `2`.
+
+## Failure messages and the log file
+
+Each check that fails or errors gets a message, which koality logs, e.g.:
+
+```text
+ALL: Metric customer_id_null_ratio failed on 2024-01-09 for orders. Value 0.3300 is not between -inf and 0.0.
+```
+
+It starts with the identifier (`ALL` without an identifier filter) and ends with the check's `extra_info`, if set.
+Missing data gives `No data in <table> on <date> for: <identifiers>`, which lists every identifier without data.
+
+Set `defaults.log_path` to also write the messages, sorted, one per line, to a file after the run. The file is only
+written if a check failed or errored; otherwise an existing file is left as it is
+([an issue](https://github.com/ottogroup/koality/issues/198)).

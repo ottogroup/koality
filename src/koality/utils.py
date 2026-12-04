@@ -184,8 +184,8 @@ def parse_date(date: str) -> str:
 def to_set(value: object) -> set[Any]:
     """Convert the input value to a set.
 
-    The special case of one single string is also covered. Duplicates are also
-    removed and for deterministic behavior, the values are sorted.
+    The special case of one single string is also covered. Duplicates are
+    removed; `format_filter_value` sorts the values when it writes them as SQL.
 
     Convert input as follows:
     - 1 -> {1}
@@ -290,7 +290,13 @@ def format_filter_value(
 
     """
     if operator in ("IN", "NOT IN"):
-        values = value if isinstance(value, (list, tuple, set)) else [value]
+        values = value if isinstance(value, (list, tuple, set, frozenset)) else [value]
+        if isinstance(values, (set, frozenset)):
+            # A set's order changes between runs (hash randomization); sorted, the SQL doesn't
+            values = sorted(
+                values,
+                key=lambda v: (type(v).__name__, v if isinstance(v, (int, float)) and not math.isnan(v) else 0, str(v)),
+            )
         return "(" + ", ".join(literal(v) for v in values) + ")"
     return literal(value)
 
