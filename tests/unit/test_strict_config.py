@@ -184,8 +184,18 @@ def test_shorthand_filter_values_stay_per_check() -> None:
             bundle={
                 "defaults": {"filters": {"shop_id": {"column": "shop_code", "type": "identifier"}}},
                 "checks": [
-                    {"check_type": "CountCheck", "table": "orders", "filters": {"shop_id": "SHOP001"}},
-                    {"check_type": "CountCheck", "table": "orders", "filters": {"shop_id": "SHOP002"}},
+                    {
+                        "check_type": "CountCheck",
+                        "table": "orders",
+                        "check_column": "*",
+                        "filters": {"shop_id": "SHOP001"},
+                    },
+                    {
+                        "check_type": "CountCheck",
+                        "table": "orders",
+                        "check_column": "*",
+                        "filters": {"shop_id": "SHOP002"},
+                    },
                 ],
             },
         ),
@@ -299,3 +309,40 @@ def test_persist_results_overwrite_on_check_is_unknown_key() -> None:
     config = _config()
     _apply_overwrites_to_dict(config, [("check_bundles.orders.0.persist_results", "true")])
     assert config["check_bundles"][0]["checks"][0]["persist_results"] == "true"
+
+
+def test_a_check_without_check_column_is_a_validation_error() -> None:
+    """Every check reads a column, so a missing check_column is reported when the config is validated."""
+    with pytest.raises(ValidationError, match=r"checks\.0\.RelCountChangeCheck\.check_column"):
+        Config.model_validate(
+            _config(bundle={"checks": [{"check_type": "RelCountChangeCheck", "table": "orders", "rolling_days": 7}]}),
+        )
+
+
+def test_check_column_from_the_bundle_defaults_is_enough() -> None:
+    """check_column may come from the defaults, which are merged into each check before validation."""
+    config = Config.model_validate(
+        _config(
+            bundle={
+                "defaults": {"check_column": "*"},
+                "checks": [{"check_type": "RelCountChangeCheck", "table": "orders", "rolling_days": 7}],
+            },
+        ),
+    )
+    assert config.check_bundles[0].checks[0].check_column == "*"
+
+
+def test_an_empty_check_column_is_a_validation_error() -> None:
+    """An empty check_column names no column, like a missing one."""
+    with pytest.raises(ValidationError, match="check_column is required"):
+        Config.model_validate(
+            _config(bundle={"checks": [{"check_type": "NullRatioCheck", "table": "orders", "check_column": " "}]}),
+        )
+
+
+def test_check_column_star_is_rejected_for_a_check_reading_column_values() -> None:
+    """Only the checks that count rows accept "*"; for any other check it would build invalid SQL."""
+    with pytest.raises(ValidationError, match=r"only supported by CountCheck and RelCountChangeCheck"):
+        Config.model_validate(
+            _config(bundle={"checks": [{"check_type": "NullRatioCheck", "table": "orders", "check_column": "*"}]}),
+        )

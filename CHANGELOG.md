@@ -131,6 +131,13 @@ Types of changes:
 
 ### Fixed
 
+- A check without `check_column` (on the check or in the defaults) is a config error. Before, every check type
+  passed validation and then crashed with a `TypeError` when the checks were created
+  ([#161](https://github.com/ottogroup/koality/issues/161))
+- `RelCountChangeCheck` with `check_column: "*"`, as the configuration docs show it, compares row counts per
+  day (named `row_count_change`); it built invalid SQL before. A column still counts its distinct values.
+  `check_column: "*"` on any other check type, which built invalid SQL too, is now a config error
+  ([#161](https://github.com/ottogroup/koality/issues/161))
 - The check classes' docstring examples pass an empty `database_accessor` with plain table names, for tables in
   DuckDB itself, instead of a dataset path such as `"my-gcp-project.SHOP01"` that no run accepts as an accessor
   ([#158](https://github.com/ottogroup/koality/issues/158))
