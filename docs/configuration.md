@@ -51,6 +51,7 @@ check_bundles:                  # List of check bundles
       # ... other defaults
     checks:                     # List of checks
       - check_type: string      # Type of check (required)
+        check_column: string    # Column to check (required, here or in defaults); "*" counts rows (CountCheck, RelCountChangeCheck)
         filters: {...}          # Check-level filters (merged with defaults)
         extra_info: string      # Appended to the failure message (optional)
         date_info: string       # Shown after the date in the failure message (optional)
@@ -445,7 +446,7 @@ Detects relative count changes over a rolling window. Requires a filter with `ty
 ```yaml
 - check_type: RelCountChangeCheck
   table: my_table
-  check_column: "*"
+  check_column: "*"       # Rows per day; a column counts its distinct values per day
   rolling_days: 7
   filters:
     partition_date:

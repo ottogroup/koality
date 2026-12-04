@@ -5,7 +5,7 @@ import difflib
 import math
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Annotated, Literal, Self, get_args
+from typing import Annotated, ClassVar, Literal, Self, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator, model_validator
 
@@ -259,6 +259,24 @@ class _Check(_CheckDefaults):
 
     model_config = ConfigDict(extra="forbid")
 
+    # Every check reads a column (or "*" for rows where supported); it may come from the defaults. Validated even
+    # when missing, so that a check without one is a config error (the type stays that of the defaults model)
+    check_column: str | None = Field(default=None, validate_default=True)
+    # Whether check_column may be "*", i.e. the check counts rows
+    counts_rows: ClassVar[bool] = False
+
+    @field_validator("check_column")
+    @classmethod
+    def validate_check_column(cls, value: str | None) -> str:
+        """Require a column, and reject "*" for checks that read a column's values (which would build invalid SQL)."""
+        if value is None or not value.strip():
+            msg = "check_column is required: set it on the check or in the defaults"
+            raise ValueError(msg)
+        if value == "*" and not cls.counts_rows:
+            msg = 'check_column "*" (rows) is only supported by CountCheck and RelCountChangeCheck; name a column'
+            raise ValueError(msg)
+        return value
+
     @model_validator(mode="after")
     def validate_filters_have_columns(self) -> Self:
         """Validate that all filters with concrete values have columns specified.
@@ -334,6 +352,7 @@ class _CountCheck(_SingleTableCheck):
 
     check_type: Literal["CountCheck"]
     distinct: bool = False
+    counts_rows: ClassVar[bool] = True
 
 
 class _AverageCheck(_SingleTableCheck):
@@ -396,6 +415,7 @@ class _RelCountChangeCheck(_SingleTableCheck):
 
     check_type: Literal["RelCountChangeCheck"]
     rolling_days: int = Field(ge=1)
+    counts_rows: ClassVar[bool] = True
 
 
 class _IqrOutlierCheck(_SingleTableCheck):

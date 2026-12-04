@@ -247,3 +247,34 @@ def test_rel_count_change_check_timestamp_data_exists(
     # No data for 2023-01-05, should trigger data_exists check
     assert result["METRIC_NAME"] == "data_exists"
     assert result["DATE"] == "2023-01-05"
+
+
+@pytest.mark.parametrize(
+    ("check_column", "name", "value"),
+    [
+        # Rows per day: 4, 4, then 3 → (3 - 4) / 4
+        ("*", "row_count_change", -0.25),
+        # Distinct products per day: 3, 3, then 2 → (2 - 3) / 3
+        ("product_number", "product_number_count_change", -0.333),
+    ],
+)
+def test_rel_count_change_check_counts_rows_for_star(
+    duckdb_client_with_timestamp: duckdb.DuckDBPyConnection,
+    check_column: str,
+    name: str,
+    value: float,
+) -> None:
+    """With check_column "*", the check compares row counts; with a column, its distinct values."""
+    check = RelCountChangeCheck(
+        database_accessor="",
+        database_provider=None,
+        table="timestamp_table",
+        check_column=check_column,
+        rolling_days=2,
+        filters={"date": {"column": "event_timestamp", "value": "2023-01-03", "type": "date"}},
+    )
+
+    result = check(duckdb_client_with_timestamp)
+
+    assert check.name == name
+    assert result["VALUE"] == value

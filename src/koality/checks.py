@@ -1370,7 +1370,7 @@ class RelCountChangeCheck(DataQualityCheck):  # TODO: (non)distinct counts param
 
     Args:
         table: The table to check (e.g. "feature_category", or "dataset.feature_category" in BigQuery).
-        check_column: Name of column to be checked (e.g., "category")
+        check_column: The column whose distinct values are counted per day (e.g. "category"), or "*" to count rows.
         rolling_days: The number of historic days to be taken into account for
                       the historic average baseline for the comparison (e.g., 7).
         lower_threshold: The check fails if its result is below this.
@@ -1430,7 +1430,9 @@ class RelCountChangeCheck(DataQualityCheck):  # TODO: (non)distinct counts param
         self.filters = {name: cfg for name, cfg in self.filters.items() if cfg.get("type") != "date"}
 
     def assemble_name(self) -> str:
-        """Return the check name for count change."""
+        """Return the check name for count change, `row_count_change` for a row count ("*")."""
+        if self.check_column == "*":
+            return "row_count_change"
         return f"{self.check_column.split('.')[-1]}_count_change"
 
     def assemble_query(self) -> str:
@@ -1450,7 +1452,7 @@ class RelCountChangeCheck(DataQualityCheck):  # TODO: (non)distinct counts param
             base AS (
                 SELECT
                     CAST({date_col} AS DATE) AS date_col_cast,
-                    COUNT(DISTINCT {self.in_memory_column}) AS dist_cnt
+                    {"COUNT(*)" if self.check_column == "*" else f"COUNT(DISTINCT {self.in_memory_column})"} AS dist_cnt
                 FROM
                     {self.table_ref(self.table)}
                 WHERE
