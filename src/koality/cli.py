@@ -40,7 +40,7 @@ from koality.executor import CHECK_MAP, CheckExecutor, create_checks
 from koality.explain import check_bundle_names, failed_plans, to_json, to_text
 from koality.explain import explain as explain_config
 from koality.extensions import SETUP_INSTALL_HINT, ExtensionError, connect, load_extensions
-from koality.models import _CHECK_FIELDS, CHECK, Config, _GlobalDefaults
+from koality.models import _CHECK_FIELDS, CHECK, Config, _GlobalDefaults, _YamlLoader, load_yaml
 from koality.utils import substitute_variables
 
 DATABASE_SETUP_VARIABLES_ENV = "DATABASE_SETUP_VARIABLES"
@@ -648,7 +648,7 @@ def _load_config_with_overwrites(
         Parsed and validated Config object with overwrites and variables applied.
 
     """
-    config_dict = yaml.safe_load(Path(config_path).read_text()) or {}
+    config_dict = load_yaml(Path(config_path).read_text()) or {}
     if not isinstance(config_dict, dict):
         msg = f"Configuration '{config_path}' must be a mapping, got {type(config_dict).__name__}."
         raise click.ClickException(msg)
@@ -971,7 +971,7 @@ def setup(config_path: Path, force: bool) -> None:  # noqa: FBT001
 
     """
     try:
-        config_dict = yaml.safe_load(Path(config_path).read_text()) or {}
+        config_dict = load_yaml(Path(config_path).read_text()) or {}
         config = Config.model_validate(config_dict)
     except (ValidationError, yaml.YAMLError) as e:
         msg = f"Configuration '{config_path}' is invalid:\n{e}"
@@ -1100,7 +1100,7 @@ def print_config(
     variables = _get_variables_with_env(database_setup_variable)
     try:
         config = _load_config_with_overwrites(config_path, overwrites, variables, substitute=show_secrets)
-    except ValidationError as e:
+    except (ValidationError, yaml.YAMLError) as e:
         click.echo(f"Configuration '{config_path}' is invalid:\n{e}", err=True)
         raise SystemExit(1) from None
 
@@ -1114,6 +1114,16 @@ def print_config(
 
 class _LiteralBlockDumper(yaml.SafeDumper):
     """Custom YAML dumper that uses literal block style for multiline strings."""
+
+
+# Quotes text that YAML 1.1 or koality's YAML 1.2 reading (e.g. 1e5) would take for another type
+_LiteralBlockDumper.yaml_implicit_resolvers = {
+    first: [
+        *yaml.SafeDumper.yaml_implicit_resolvers.get(first, []),
+        *_YamlLoader.yaml_implicit_resolvers.get(first, []),
+    ]
+    for first in yaml.SafeDumper.yaml_implicit_resolvers.keys() | _YamlLoader.yaml_implicit_resolvers.keys()
+}
 
 
 def _literal_str_representer(dumper: yaml.Dumper, data: str) -> ScalarNode:

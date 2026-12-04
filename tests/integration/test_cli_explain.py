@@ -276,3 +276,25 @@ def test_plans_hide_database_setup_variable_values(tmp_path: Path, source: Path)
     assert all("***.main." in plan and "srcdb" not in plan for plan in plans)
     # Only the plans are masked: the config's own values are shown as they are
     assert explanation["database_accessor"] == "srcdb"
+
+
+def test_an_unquoted_no_stays_text_in_the_cli(tmp_path: Path) -> None:
+    """The CLI reads the config with YAML 1.2's booleans, so a filter value NO (e.g. Norway) stays "NO"."""
+    config_path = tmp_path / "checks.yaml"
+    config_path.write_text(
+        "name: x\n"
+        'database_setup: ""\n'
+        'database_accessor: ""\n'
+        "defaults:\n"
+        "  filters:\n"
+        "    country: {column: country, value: NO}\n"
+        "check_bundles:\n"
+        "  - name: b\n"
+        "    checks:\n"
+        "      - {check_type: NullRatioCheck, table: t, check_column: c}\n",
+    )
+
+    explanation = _json(config_path)
+
+    assert explanation["checks"][0]["filters"]["country"]["value"] == "NO"
+    assert "country = 'NO'" in explanation["checks"][0]["query"]

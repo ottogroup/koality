@@ -4,7 +4,6 @@
 import datetime as dt
 
 import pytest
-import yaml
 
 from koality.checks import DataQualityCheck
 from koality.models import Config, FilterConfig, _Defaults
@@ -676,7 +675,7 @@ check_bundles:
             type: identifier
 """
         # Should not raise - identifier format allows different names
-        config = Config.model_validate(yaml.safe_load(yaml_config))
+        config = Config.from_yaml(yaml_config)
         assert config.defaults.identifier_format == "identifier"
 
     def test_filter_name_format_rejects_different_filter_names(self) -> None:
@@ -712,7 +711,7 @@ check_bundles:
             type: identifier
 """
         with pytest.raises(ValueError, match="all identifier filters must have the same filter name"):
-            Config.model_validate(yaml.safe_load(yaml_config))
+            Config.from_yaml(yaml_config)
 
     @pytest.mark.parametrize(
         ("identifier_format", "filter_name", "column"),
@@ -745,7 +744,7 @@ check_bundles:
             type: identifier
 """
         with pytest.raises(ValueError, match="must not be named like one of"):
-            Config.model_validate(yaml.safe_load(yaml_config))
+            Config.from_yaml(yaml_config)
 
     def test_filter_name_format_allows_same_filter_names(self) -> None:
         """Test that filter_name format allows same filter names."""
@@ -780,7 +779,7 @@ check_bundles:
             type: identifier
 """
         # Should not raise - same filter name
-        config = Config.model_validate(yaml.safe_load(yaml_config))
+        config = Config.from_yaml(yaml_config)
         assert config.defaults.identifier_format == "filter_name"
 
     def test_column_name_format_rejects_different_column_names(self) -> None:
@@ -816,7 +815,7 @@ check_bundles:
             type: identifier
 """
         with pytest.raises(ValueError, match="all identifier filters must have the same column name"):
-            Config.model_validate(yaml.safe_load(yaml_config))
+            Config.from_yaml(yaml_config)
 
     def test_column_name_format_allows_same_column_names(self) -> None:
         """Test that column_name format allows same column names."""
@@ -851,7 +850,7 @@ check_bundles:
             type: identifier
 """
         # Should not raise - same column name
-        config = Config.model_validate(yaml.safe_load(yaml_config))
+        config = Config.from_yaml(yaml_config)
         assert config.defaults.identifier_format == "column_name"
 
 
@@ -879,7 +878,7 @@ check_bundles:
       - {}
 """
         with pytest.raises(ValueError, match="is missing a value"):
-            Config.model_validate(yaml.safe_load(yaml_config))
+            Config.from_yaml(yaml_config)
 
     def test_filter_value_in_bundle_defaults_accepted(self) -> None:
         """Test that filter value set in bundle defaults is accepted."""
@@ -904,7 +903,7 @@ check_bundles:
     checks:
       - {}
 """
-        config = Config.model_validate(yaml.safe_load(yaml_config))
+        config = Config.from_yaml(yaml_config)
         assert config.check_bundles[0].checks[0].filters["shop_id"].value == "SHOP001"
 
     def test_filter_value_in_check_accepted(self) -> None:
@@ -929,5 +928,5 @@ check_bundles:
           shop_id:
             value: SHOP001
 """
-        config = Config.model_validate(yaml.safe_load(yaml_config))
+        config = Config.from_yaml(yaml_config)
         assert config.check_bundles[0].checks[0].filters["shop_id"].value == "SHOP001"

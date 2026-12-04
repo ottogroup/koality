@@ -8,7 +8,6 @@ from textwrap import dedent
 
 import duckdb
 import pytest
-import yaml
 
 from koality.checks import CountCheck, NullRatioCheck
 from koality.executor import CheckExecutor, _filter_key
@@ -50,7 +49,7 @@ def minimal_config(tmp_path: Path) -> Config:
                   shop_id: SHOP003
         """,
     ).strip()
-    return Config.model_validate(yaml.safe_load(content))
+    return Config.from_yaml(content)
 
 
 @pytest.mark.unit
@@ -164,7 +163,7 @@ def test_yaml_parsing_infinite_thresholds(tmp_path: Path) -> None:
         """,
     ).strip()
 
-    config = Config.model_validate(yaml.safe_load(content))
+    config = Config.from_yaml(content)
 
     # Verify that the config was parsed successfully
     assert config.name == "test-infinite-thresholds"
@@ -217,7 +216,7 @@ def test_bundle_monitor_only_propagation() -> None:
         """,
     ).strip()
 
-    config = Config.model_validate(yaml.safe_load(content))
+    config = Config.from_yaml(content)
     bundle = config.check_bundles[0]
     # bundle default should be True
     assert bundle.defaults.monitor_only is True
@@ -257,7 +256,7 @@ def test_check_level_monitor_only_overrides_bundle() -> None:
         """,
     ).strip()
 
-    config = Config.model_validate(yaml.safe_load(content))
+    config = Config.from_yaml(content)
     bundle = config.check_bundles[0]
     assert bundle.defaults.monitor_only is False
     check = bundle.checks[0]
@@ -288,7 +287,7 @@ def test_verbose_mode_logs_query(caplog: pytest.LogCaptureFixture) -> None:
         """,
     ).strip()
 
-    config = Config.model_validate(yaml.safe_load(content))
+    config = Config.from_yaml(content)
     conn = duckdb.connect(":memory:")
     conn.execute("CREATE TABLE test_table (id INTEGER)")
     conn.execute("INSERT INTO test_table VALUES (1), (2), (3)")
@@ -326,7 +325,7 @@ def test_verbose_mode_off_does_not_log_query(caplog: pytest.LogCaptureFixture) -
         """,
     ).strip()
 
-    config = Config.model_validate(yaml.safe_load(content))
+    config = Config.from_yaml(content)
     conn = duckdb.connect(":memory:")
     conn.execute("CREATE TABLE test_table (id INTEGER)")
     conn.execute("INSERT INTO test_table VALUES (1)")
@@ -364,7 +363,7 @@ def test_config_verbose_mode_logs_query(caplog: pytest.LogCaptureFixture) -> Non
         """,
     ).strip()
 
-    config = Config.model_validate(yaml.safe_load(content))
+    config = Config.from_yaml(content)
     conn = duckdb.connect(":memory:")
     conn.execute("CREATE TABLE test_table (id INTEGER)")
     conn.execute("INSERT INTO test_table VALUES (1), (2), (3)")

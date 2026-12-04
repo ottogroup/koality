@@ -3,11 +3,89 @@
 
 import difflib
 import math
+import re
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Annotated, ClassVar, Literal, Self, get_args
+from typing import Annotated, Any, ClassVar, Literal, Self, get_args
 
+import yaml
 from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator, model_validator
+
+
+class _YamlLoader(yaml.SafeLoader):
+    """PyYAML's safe loader, with YAML 1.2's booleans and numbers.
+
+    PyYAML follows YAML 1.1, which reads an unquoted yes/no/on/off (any case, e.g. the country code NO) as a boolean,
+    12:30 as the base-60 number 750 and 010 as the octal number 8, so a filter value silently changes. In YAML 1.2,
+    only true/false are booleans, 12:30 stays text and 010 is 10. Dates are still read as dates.
+    """
+
+
+_YAML_12_INT = re.compile(r"^(?:[-+]?[0-9]+|0o[0-7]+|0x[0-9a-fA-F]+)$")
+
+
+def _construct_int(loader: _YamlLoader, node: yaml.ScalarNode) -> int:
+    value = loader.construct_scalar(node)
+    if not _YAML_12_INT.match(value):
+        # Only an explicit !!int gets here (e.g. !!int 0b101): read it as YAML 1.1 did
+        try:
+            return loader.construct_yaml_int(node)
+        except (ValueError, IndexError) as e:
+            msg = f"expected an integer, found {value!r}"
+            raise yaml.constructor.ConstructorError(None, None, msg, node.start_mark) from e
+    if value.startswith(("0o", "0x")):
+        return int(value[2:], 8 if value[1] == "o" else 16)
+    return int(value)
+
+
+def _construct_bool(loader: _YamlLoader, node: yaml.ScalarNode) -> bool:
+    # Only an explicit !!bool can be no boolean (e.g. !!bool maybe), which PyYAML fails with a KeyError
+    try:
+        return loader.construct_yaml_bool(node)
+    except KeyError as e:
+        msg = f"expected a boolean, found {loader.construct_scalar(node)!r}"
+        raise yaml.constructor.ConstructorError(None, None, msg, node.start_mark) from e
+
+
+_YAML_11_TAGS = frozenset({"tag:yaml.org,2002:bool", "tag:yaml.org,2002:int", "tag:yaml.org,2002:float"})
+_YamlLoader.yaml_implicit_resolvers = {
+    first: [(tag, regexp) for tag, regexp in resolvers if tag not in _YAML_11_TAGS]
+    for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
+_YamlLoader.add_implicit_resolver(
+    "tag:yaml.org,2002:bool",
+    re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$"),
+    list("tTfF"),
+)
+_YamlLoader.add_implicit_resolver(
+    "tag:yaml.org,2002:int",
+    _YAML_12_INT,
+    list("-+0123456789"),
+)
+_YamlLoader.add_implicit_resolver(
+    "tag:yaml.org,2002:float",
+    re.compile(
+        r"^(?:[-+]?(?:\.[0-9]+|[0-9]+(?:\.[0-9]*)?)(?:[eE][-+]?[0-9]+)?|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$",
+    ),
+    list("-+.0123456789"),
+)
+_YamlLoader.add_constructor("tag:yaml.org,2002:int", _construct_int)
+_YamlLoader.add_constructor("tag:yaml.org,2002:bool", _construct_bool)
+
+
+def load_yaml(text: str) -> Any:  # noqa: ANN401
+    r"""Parse YAML text as koality reads configurations: safely, with YAML 1.2's booleans and numbers.
+
+    Only true/false are booleans; an unquoted yes/no/on/off (e.g. the country code NO) stays text, as does 12:30, and
+    010 is the number 10 (see `_YamlLoader`).
+
+    Examples:
+        >>> load_yaml("country: NO\nflag: true\ntime: 12:30\ncode: 010")
+        {'country': 'NO', 'flag': True, 'time': '12:30', 'code': 10}
+
+    """
+    return yaml.load(text, Loader=_YamlLoader)  # noqa: S506 (a SafeLoader)
+
 
 # Supported SQL comparison operators
 FilterOperator = Literal["=", "!=", "<", ">", "<=", ">=", "IN", "NOT IN", "LIKE", "NOT LIKE"]
@@ -485,6 +563,16 @@ class Config(BaseModel):
     """Root configuration model for koality check execution."""
 
     model_config = ConfigDict(extra="forbid")
+
+    @classmethod
+    def from_yaml(cls, text: str) -> Self:
+        """Validate a configuration from YAML text, read as `koality run` reads it (see `load_yaml`).
+
+        Examples:
+            >>> Config.from_yaml(Path("checks.yaml").read_text())  # doctest: +SKIP
+
+        """
+        return cls.model_validate(load_yaml(text) or {})
 
     name: str
     # Installed if missing and loaded before database_setup runs, for connections koality creates
