@@ -12,23 +12,24 @@ import duckdb
 from koality.backends import Backend, backend_for
 from koality.exceptions import KoalityError
 from koality.executor import CheckExecutor
-from koality.models import Config, ExtensionConfig
+from koality.models import SCHEMA_URL, Config, ExtensionConfig
 from koality.utils import identify_database_provider
 
 #: A commented example configuration, valid as it is (`koality validate`), to adapt
-TEMPLATE = """\
+TEMPLATE = f"""\
+# yaml-language-server: $schema={SCHEMA_URL}
 # A koality configuration: https://ottogroup.github.io/koality/configuration/
 name: my-checks
 
 # Extensions to install (if missing) and load before database_setup, e.g. httpfs, postgres or
-# {name: bigquery, repository: community}
+# {{name: bigquery, repository: community}}
 extensions: []
 
-# SQL run before the checks, e.g. to create secrets and attach the database to check; ${VAR} placeholders are set
+# SQL run before the checks, e.g. to create secrets and attach the database to check; ${{VAR}} placeholders are set
 # with -dsv VAR=value (or the DATABASE_SETUP_VARIABLES environment variable)
 database_setup: ""
 #  CREATE SECRET shop_db (TYPE postgres, HOST 'db.example.com', DATABASE 'shop', USER 'koality',
-#                         PASSWORD '${PG_PASSWORD}');
+#                         PASSWORD '${{PG_PASSWORD}}');
 #  ATTACH '' AS shop (TYPE postgres, SECRET shop_db, READ_ONLY);
 
 # The attached database the tables are in ("" for tables in DuckDB itself)
