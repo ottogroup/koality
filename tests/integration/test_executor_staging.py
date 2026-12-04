@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import duckdb
 import pytest
-from pydantic_yaml import parse_yaml_raw_as
+import yaml
 
 from koality.checks import CountCheck
 from koality.executor import CheckExecutor
@@ -42,7 +42,7 @@ check_bundles:
       - check_type: CountCheck
         check_column: "*"
 """
-    return parse_yaml_raw_as(Config, content)
+    return Config.model_validate(yaml.safe_load(content))
 
 
 @pytest.mark.integration

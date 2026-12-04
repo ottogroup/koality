@@ -124,6 +124,12 @@ Types of changes:
 
 ### Removed
 
+- The `pydantic-yaml` dependency, which koality itself never used. The docs loaded configs with its
+  `parse_yaml_raw_as`; they now use `Config.model_validate(yaml.safe_load(f))`, which parses YAML the way
+  `koality run` does: as YAML 1.1, so unquoted `yes`, `no`, `on` and `off` (e.g. a filter value `NO`) become
+  booleans, where `parse_yaml_raw_as` (YAML 1.2) kept them strings; quote them to keep strings. Code that imports
+  `pydantic_yaml` needs to install it itself. CI checks for unused dependencies again
+  ([#163](https://github.com/ottogroup/koality/issues/163))
 - Versioned docs: https://ottogroup.github.io/koality/ shows the docs of the most recently published release, which
   the release workflow builds and deploys to GitHub Pages with GitHub's Pages actions instead of pushing versions to
   the `gh-pages` branch with `mike`. Links to the former versioned docs (`/latest/…`, `/v0.14.0/…`) redirect to the

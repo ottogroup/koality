@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import duckdb
 import pytest
-from pydantic_yaml import parse_yaml_raw_as
+import yaml
 
 from koality.executor import CheckExecutor
 from koality.models import Config, DatabaseProvider
@@ -221,7 +221,7 @@ def config_file_missing_data_v2(tmp_path: Path) -> Path:
 
 def test_executor_all_success(config_file_success: Path, duckdb_client: duckdb.DuckDBPyConnection) -> None:
     """Test executor passes when all checks succeed."""
-    config = parse_yaml_raw_as(Config, config_file_success.read_text())
+    config = Config.model_validate(yaml.safe_load(config_file_success.read_text()))
     executor = CheckExecutor(config=config, duckdb_client=duckdb_client)
     result_dict = executor()
     result = {item["METRIC_NAME"] for item in result_dict}
@@ -235,7 +235,7 @@ def test_executor_all_success(config_file_success: Path, duckdb_client: duckdb.D
 
 def test_executor_failure(config_file_failure_v2: Path, duckdb_client: duckdb.DuckDBPyConnection) -> None:
     """Test executor reports failure when a check fails threshold."""
-    config = parse_yaml_raw_as(Config, config_file_failure_v2.read_text())
+    config = Config.model_validate(yaml.safe_load(config_file_failure_v2.read_text()))
     executor = CheckExecutor(config=config, duckdb_client=duckdb_client)
     result_dict = executor()
     result = {item["METRIC_NAME"] for item in result_dict}
@@ -262,7 +262,7 @@ def test_executor_missing_data(config_file_missing_data_v2: Path, duckdb_client:
         )
     """)
 
-    config = parse_yaml_raw_as(Config, config_file_missing_data_v2.read_text())
+    config = Config.model_validate(yaml.safe_load(config_file_missing_data_v2.read_text()))
     executor = CheckExecutor(config=config, duckdb_client=duckdb_client)
     _ = executor()
     message_file = Path(config_file_missing_data_v2.parent, "message.txt")
@@ -316,7 +316,7 @@ def test_executor_regex_match_check(tmp_path: Path, duckdb_client: duckdb.DuckDB
     tmp_file = tmp_path / "koality_config.yaml"
     tmp_file.write_text(content)
 
-    config = parse_yaml_raw_as(Config, tmp_file.read_text())
+    config = Config.model_validate(yaml.safe_load(tmp_file.read_text()))
     executor = CheckExecutor(config=config, duckdb_client=duckdb_client)
     result_dict = executor()
     # All product numbers match pattern SHOPXXX-XXXX
@@ -369,7 +369,7 @@ def test_data_existence_cache(tmp_path: Path, duckdb_client: duckdb.DuckDBPyConn
         """,
     ).strip()
 
-    config = parse_yaml_raw_as(Config, content)
+    config = Config.model_validate(yaml.safe_load(content))
     executor = CheckExecutor(config=config, duckdb_client=duckdb_client)
 
     # Track data_check calls by patching execute_query
@@ -439,7 +439,7 @@ def test_data_existence_cache_different_datasets(tmp_path: Path, duckdb_client: 
         """,
     ).strip()
 
-    config = parse_yaml_raw_as(Config, content)
+    config = Config.model_validate(yaml.safe_load(content))
     executor = CheckExecutor(config=config, duckdb_client=duckdb_client)
 
     # Track data_check calls by patching execute_query
@@ -516,7 +516,7 @@ def test_executor_infinite_thresholds(tmp_path: Path, duckdb_client: duckdb.Duck
         """,
     ).strip()
 
-    config = parse_yaml_raw_as(Config, content)
+    config = Config.model_validate(yaml.safe_load(content))
     executor = CheckExecutor(config=config, duckdb_client=duckdb_client)
     result_dict = executor()
 
@@ -604,7 +604,7 @@ def test_executor_iqr_outlier_check_from_config(tmp_path: Path, duckdb_client: d
     tmp_file = tmp_path / "koality_config.yaml"
     tmp_file.write_text(content)
 
-    config = parse_yaml_raw_as(Config, tmp_file.read_text())
+    config = Config.model_validate(yaml.safe_load(tmp_file.read_text()))
     executor = CheckExecutor(config=config, duckdb_client=duckdb_client)
     result_dict = executor()
 
@@ -687,10 +687,10 @@ def test_data_exists_cache_distinguishes_check_specific_queries(duckdb_client: d
 @pytest.mark.integration
 def test_extra_info_from_yaml_appears_in_failure_message(duckdb_client: duckdb.DuckDBPyConnection) -> None:
     """extra_info and date_info set in YAML are part of the failure message."""
-    config = parse_yaml_raw_as(
-        Config,
-        dedent(
-            """
+    config = Config.model_validate(
+        yaml.safe_load(
+            dedent(
+                """
             name: extra-info
             database_setup: ""
             database_accessor: ""
@@ -705,6 +705,7 @@ def test_extra_info_from_yaml_appears_in_failure_message(duckdb_client: duckdb.D
                     extra_info: "Ask the data team."
                     date_info: "daily load"
             """,
+            ),
         ),
     )
     executor = CheckExecutor(config=config, duckdb_client=duckdb_client)

@@ -3,7 +3,7 @@
 
 import duckdb
 import pytest
-from pydantic_yaml import parse_yaml_raw_as
+import yaml
 
 from koality.exceptions import DatabaseError, KoalityError
 from koality.executor import CheckExecutor
@@ -44,7 +44,7 @@ check_bundles:
       - check_type: CountCheck
         check_column: "*"
 """
-    config = parse_yaml_raw_as(Config, content)
+    config = Config.model_validate(yaml.safe_load(content))
     config.database_setup = database_setup
     return config
 
