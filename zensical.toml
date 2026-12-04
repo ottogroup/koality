@@ -73,8 +73,9 @@ features = [
   "navigation.tracking",
   "search.highlight",
 ]
-# Custom icons in overrides/.icons/koality (the one.O marks of the footer's social links) and a 404 page that
-# redirects links to the former versioned docs
+# Custom icons in overrides/.icons/koality (the one.O marks of the footer's social links), a 404 page that redirects
+# links to the former versioned docs, and main.html's banner for docs not built from a release (the release workflow
+# writes the version and ref into [project.extra.build])
 custom_dir = "overrides"
 
 [project.theme.icon]

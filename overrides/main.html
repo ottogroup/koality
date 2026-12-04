@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{#- The release workflow writes the version and git ref the docs are built from into zensical.toml
+    ([project.extra.build]); docs not built from a release say so in a banner -#}
+{% block announce %}
+  {%- set build = config.extra.build | d({}) -%}
+  {%- if not build.released -%}
+    These docs describe
+    {% if build.ref %}the development version of koality ({{ build.ref | e }}){% else %}a local build of koality{% endif %},
+    which may differ from the <a href="https://pypi.org/project/koality/">latest release</a>.
+  {%- endif -%}
+{% endblock %}

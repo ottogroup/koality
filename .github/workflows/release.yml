@@ -84,6 +84,34 @@ jobs:
 
       - uses: actions/configure-pages@v6
 
+      # A release's docs show its version in the header; docs built from another ref (e.g. a manual run from main)
+      # say in a banner that they describe the development version (see overrides/main.html)
+      - name: Write the version the docs are built from into zensical.toml
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          SHA: ${{ github.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          uv run --no-project python - <<'EOF'
+          import json, os, pathlib, re, tomllib
+
+          version = tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]["version"]
+          ref_name, ref_type, sha = os.environ["REF_NAME"], os.environ["REF_TYPE"], os.environ["SHA"]
+          released = ref_type == "tag" and ref_name == f"v{version}"
+          ref = ref_name if released else f"{ref_name} @ {sha[:7]}"
+          path = pathlib.Path("zensical.toml")
+          config = path.read_text()
+          if released:
+              config, count = re.subn(r'^site_name = "(.*)"$', rf'site_name = "\g<1> {version}"', config, flags=re.M)
+              assert count == 1, "site_name not found in zensical.toml"
+          elif os.environ["EVENT_NAME"] == "release":
+              print(f"::warning::The release's tag {ref_name} isn't v{version} (pyproject.toml), so its docs say they describe the development version")
+          config += f"\n[project.extra.build]\nversion = {json.dumps(version)}\nref = {json.dumps(ref)}\nreleased = {json.dumps(released)}\n"
+          path.write_text(config)
+          print(f"Docs of koality {version}, built from {ref} ({'release' if released else 'development version'})")
+          EOF
+
       - name: Build documentation
         run: uv run --only-group docs zensical build --strict --clean
 
