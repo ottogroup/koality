@@ -77,16 +77,40 @@ def test_examples_directly_under_their_heading_are_kept() -> None:
     assert "\b\n    koality run --config_path checks.yaml -dsv A=b" in help_text
 
 
-def test_option_examples_are_prepared_once_and_not_where_click_appends_extras() -> None:
-    """Building a command again doesn't add another marker, and a required option's help stays as it is."""
-    example = click.Option(["-o"], help="Override values. Example: -o a=b")
-    required = click.Option(["-r"], required=True, help="Required. Example: -r x")
+@pytest.mark.parametrize(
+    ("option", "settings", "extra"),
+    [
+        (click.Option(["-r"], required=True, help="Required. Example: -r a=b"), {}, "[required]"),
+        (click.Option(["-d"], default="x", show_default=True, help="Default. Example: -d a=b"), {}, "[default: x]"),
+        # Defaults shown for the whole command, and the range Click shows for a number range
+        (click.Option(["-d"], default="x", help="Default. Example: -d a=b"), {"show_default": True}, "[default: x]"),
+        (click.Option(["-n"], type=click.IntRange(1, 9), help="Number. Example: -n 3"), {}, "1<=x<=9"),
+        # Brackets in a default, and an example ending in brackets, which isn't one of Click's extras
+        (click.Option(["-d"], default="[x]", show_default=True, help="Default. Example: -d a=b"), {}, "[default: [x]]"),
+        (click.Option(["-l"], help="List. Example: -l [a]"), {}, "List."),
+    ],
+)
+def test_clicks_extras_dont_join_an_option_example(option: click.Option, settings: dict, extra: str) -> None:
+    """Click's extras (e.g. [default: x]) go before the example, which stays on a line of its own.
 
-    _Command(name="first", params=[example, required])
-    _Command(name="again", params=[example, required])
+    The option's own help isn't changed.
+    """
+    help_before = option.help
+    command = _Command(name="c", params=[option], context_settings=settings)
 
-    assert example.help == "Override values.\n\n\b\nExample: -o a=b"
-    assert required.help == "Required. Example: -r x"
+    output = CliRunner().invoke(command, ["--help"], terminal_width=60).output
+    lines = [line.strip() for line in output.splitlines()]
+
+    example = (help_before or "").partition("Example: ")[2]
+    assert f"Example: {example}" in lines
+    assert extra in output.split("Example: ")[0]
+    assert option.help == help_before
+
+
+@pytest.mark.parametrize("command", COMMANDS)
+def test_help_has_no_lines_of_only_spaces(command: str) -> None:
+    """Click pads an empty line in the options list (e.g. before an option's example) with spaces, which go."""
+    assert not [line for line in _help(command).splitlines() if line and not line.strip()]
 
 
 def test_text_after_a_form_feed_stays_hidden() -> None:

@@ -139,6 +139,9 @@ Types of changes:
 
 ### Fixed
 
+- `--help` has no lines of only spaces (Click padded the empty line before an option's example), and Click's
+  extras for an option, such as `[default: …]` or a number range, are shown before its example instead of on
+  the example's line ([#171](https://github.com/ottogroup/koality/issues/171))
 - The `Tests` and `Coverage` workflows skip the live BigQuery tests when the repository's secrets aren't
   available, e.g. for a pull request from a fork or by Dependabot, instead of failing to authenticate
   ([#167](https://github.com/ottogroup/koality/issues/167))
