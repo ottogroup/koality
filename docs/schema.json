@@ -2,6 +2,26 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://ottogroup.github.io/koality/schema.json",
   "$defs": {
+    "DiagnosticsConfig": {
+      "additionalProperties": false,
+      "description": "What a failed check reports about its data, e.g. the most frequent values that aren't in a set.\n\nDiagnostics run one extra query, on the check's data, only when the check fails. They appear in the failure\nmessage (so in the log and the `log_path` file) and as `DIAGNOSTICS` in the result, but not in `result_table`.\n`diagnostics: false` turns them off.",
+      "properties": {
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "sample_size": {
+          "default": 10,
+          "maximum": 1000,
+          "minimum": 1,
+          "title": "Sample Size",
+          "type": "integer"
+        }
+      },
+      "title": "DiagnosticsConfig",
+      "type": "object"
+    },
     "ExtensionConfig": {
       "additionalProperties": false,
       "description": "A DuckDB extension to install (if missing) and load before `database_setup` runs.\n\nIn a config, an extension is written as its name (`httpfs`) or as a mapping with the repository to install it\nfrom (`{name: bigquery, repository: community}`): a repository name such as `core` or `community`, or a URL or\npath of a custom repository (a relative path needs a slash, e.g. `./repository`, or it is read as a name).\nWithout a repository, DuckDB's default (`core`) is used.",
@@ -203,6 +223,17 @@
           "default": false,
           "title": "Monitor Only",
           "type": "boolean"
+        },
+        "diagnostics": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/DiagnosticsConfig"
+            }
+          ],
+          "title": "Diagnostics"
         },
         "check_column": {
           "anyOf": [
@@ -420,6 +451,17 @@
           "title": "Monitor Only",
           "type": "boolean"
         },
+        "diagnostics": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/DiagnosticsConfig"
+            }
+          ],
+          "title": "Diagnostics"
+        },
         "check_column": {
           "anyOf": [
             {
@@ -557,6 +599,17 @@
           "default": false,
           "title": "Monitor Only",
           "type": "boolean"
+        },
+        "diagnostics": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/DiagnosticsConfig"
+            }
+          ],
+          "title": "Diagnostics"
         },
         "check_column": {
           "anyOf": [
@@ -717,6 +770,17 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "diagnostics": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/DiagnosticsConfig"
+            }
+          ],
+          "title": "Diagnostics"
         },
         "distinct": {
           "default": false,
@@ -963,6 +1027,17 @@
           "title": "Monitor Only",
           "type": "boolean"
         },
+        "diagnostics": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/DiagnosticsConfig"
+            }
+          ],
+          "title": "Diagnostics"
+        },
         "check_column": {
           "anyOf": [
             {
@@ -1056,6 +1131,17 @@
           "default": false,
           "title": "Monitor Only",
           "type": "boolean"
+        },
+        "diagnostics": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/DiagnosticsConfig"
+            }
+          ],
+          "title": "Diagnostics"
         },
         "check_column": {
           "anyOf": [
@@ -1363,6 +1449,17 @@
           "title": "Monitor Only",
           "type": "boolean"
         },
+        "diagnostics": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/DiagnosticsConfig"
+            }
+          ],
+          "title": "Diagnostics"
+        },
         "check_column": {
           "anyOf": [
             {
@@ -1575,6 +1672,17 @@
           "title": "Monitor Only",
           "type": "boolean"
         },
+        "diagnostics": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/DiagnosticsConfig"
+            }
+          ],
+          "title": "Diagnostics"
+        },
         "check_column": {
           "anyOf": [
             {
@@ -1707,6 +1815,17 @@
           "default": false,
           "title": "Monitor Only",
           "type": "boolean"
+        },
+        "diagnostics": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/DiagnosticsConfig"
+            }
+          ],
+          "title": "Diagnostics"
         },
         "check_column": {
           "anyOf": [
@@ -1841,6 +1960,17 @@
           "title": "Monitor Only",
           "type": "boolean"
         },
+        "diagnostics": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/DiagnosticsConfig"
+            }
+          ],
+          "title": "Diagnostics"
+        },
         "check_column": {
           "anyOf": [
             {
@@ -1973,6 +2103,17 @@
           "default": false,
           "title": "Monitor Only",
           "type": "boolean"
+        },
+        "diagnostics": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/DiagnosticsConfig"
+            }
+          ],
+          "title": "Diagnostics"
         },
         "check_column": {
           "anyOf": [
@@ -2115,6 +2256,17 @@
           "title": "Monitor Only",
           "type": "boolean"
         },
+        "diagnostics": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/DiagnosticsConfig"
+            }
+          ],
+          "title": "Diagnostics"
+        },
         "check_column": {
           "anyOf": [
             {
@@ -2251,6 +2403,17 @@
           "default": false,
           "title": "Monitor Only",
           "type": "boolean"
+        },
+        "diagnostics": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/DiagnosticsConfig"
+            }
+          ],
+          "title": "Diagnostics"
         },
         "check_column": {
           "anyOf": [
@@ -2389,6 +2552,17 @@
           "default": false,
           "title": "Monitor Only",
           "type": "boolean"
+        },
+        "diagnostics": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/DiagnosticsConfig"
+            }
+          ],
+          "title": "Diagnostics"
         },
         "check_column": {
           "anyOf": [
@@ -2539,6 +2713,17 @@
           "default": false,
           "title": "Monitor Only",
           "type": "boolean"
+        },
+        "diagnostics": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/DiagnosticsConfig"
+            }
+          ],
+          "title": "Diagnostics"
         },
         "check_column": {
           "anyOf": [

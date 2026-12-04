@@ -447,3 +447,49 @@ check_bundles:
 
     assert value is (text == "true")
     assert f"active = {literal}" in check.query
+
+
+def _diagnostics_config(**levels: object) -> dict:
+    """Return a config with one NullRatioCheck, with `diagnostics` set at the given levels (global, bundle, check)."""
+    check = {"check_type": "NullRatioCheck", "check_column": "c"}
+    bundle_defaults: dict = {"table": "t"}
+    defaults: dict = {}
+    if "global_" in levels:
+        defaults["diagnostics"] = levels["global_"]
+    if "bundle" in levels:
+        bundle_defaults["diagnostics"] = levels["bundle"]
+    if "check" in levels:
+        check["diagnostics"] = levels["check"]
+    return {
+        "name": "x",
+        "database_setup": "",
+        "database_accessor": "",
+        "defaults": defaults,
+        "check_bundles": [{"name": "b", "defaults": bundle_defaults, "checks": [check]}],
+    }
+
+
+@pytest.mark.parametrize(
+    ("levels", "sample_size"),
+    [
+        ({}, 10),
+        ({"global_": False}, None),
+        ({"global_": {"sample_size": 3}}, 3),
+        ({"global_": {"sample_size": 3}, "bundle": {"enabled": False}}, None),
+        ({"global_": False, "check": True}, 10),
+        ({"check": {"enabled": False, "sample_size": 5}}, None),
+    ],
+    ids=["default", "global-off", "global-size", "bundle-overrides", "check-shorthand", "check-off"],
+)
+def test_diagnostics_are_configured_like_other_check_options(levels: dict, sample_size: int | None) -> None:
+    """`diagnostics` propagates from the global and bundle defaults; a bool is the short form of `enabled`."""
+    check = create_checks(Config.model_validate(_diagnostics_config(**levels)))[0]
+
+    assert check.diagnostics_sample_size == sample_size
+
+
+@pytest.mark.parametrize("diagnostics", [{"sample_sise": 3}, {"sample_size": 0}, "yes please"])
+def test_invalid_diagnostics_are_rejected(diagnostics: object) -> None:
+    """A typo, a sample size below 1 or a value of the wrong type is a config error."""
+    with pytest.raises(ValidationError):
+        Config.model_validate(_diagnostics_config(check=diagnostics))

@@ -43,6 +43,9 @@ check_bundles:                  # List of check bundles
         filters: {...}          # Check-level filters (merged with defaults)
         extra_info: string      # Appended to the failure message (optional)
         date_info: string       # Shown after the date in the failure message (optional)
+        diagnostics:            # What a failed check reports about its data (optional; or false to turn off)
+          enabled: bool         # Default: true
+          sample_size: int      # How many values to list (default: 10)
         # ... check-specific arguments
 ```
 

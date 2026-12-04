@@ -28,6 +28,8 @@ generates for the example and the pitfalls to know.
 3. **The value:** otherwise its query computes the value (`koality explain` shows the query).
 4. **The result:** the check passes (`SUCCESS`) if `lower_threshold <= value <= upper_threshold`, and fails (`FAIL`)
    otherwise, also if the value is NULL. A query that errors gives `ERROR`.
+5. **Diagnostics:** a failed check of most types runs one more query to show what made it fail, e.g. the values
+   that aren't in the set, which its failure message lists ([diagnostics](../results.md#diagnostics)).
 
 A check with `monitor_only: true` records its value as `MONITOR_ONLY` without comparing it. Missing data still fails
 it. The [results](../results.md) page describes the results and how they set `koality run`'s exit code.
@@ -45,6 +47,7 @@ it. The [results](../results.md) page describes the results and how they set `ko
 | `monitor_only` | `false` | record the value without failing the run |
 | `extra_info` | | text appended to the failure message |
 | `date_info` | | text shown after the date in the failure message |
+| `diagnostics` | enabled, 10 values | what a failed check reports; `false` turns it off ([diagnostics](../results.md#diagnostics)) |
 
 Every option can also be set in the global `defaults` or a bundle's `defaults`, and the check inherits it from there
 (see [Check Bundles](../configuration.md#check-bundles)).

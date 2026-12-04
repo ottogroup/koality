@@ -18,6 +18,12 @@ Types of changes:
 
 ### Added
 
+- Diagnostics for failed checks: one more query on the check's data shows what made it fail, e.g. the values not
+  in a set or not matching a pattern, the repeated values, the NULL rows per identifier, the values beyond a
+  `MaxCheck`'s or `MinCheck`'s threshold, the day's IQR outliers, with their counts. They're appended to the
+  failure message (so the log and `log_path`) and are in the result as `DIAGNOSTICS` (for an error: the query and
+  the error), not in `result_table`. Configured per check or in the defaults: `diagnostics: {enabled, sample_size}`
+  (on, 10 values, by default) or `diagnostics: false` ([#117](https://github.com/ottogroup/koality/issues/117))
 - Documentation: a quickstart (`init`, `validate`, `explain` and `run` on an in-memory sample table, tested as
   written), a page per check type (an example, its options, its value, the SQL it generates, which a test keeps
   current, and its pitfalls), a results page (result fields, the result table, exit codes, the log file), a

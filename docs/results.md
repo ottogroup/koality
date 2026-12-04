@@ -70,9 +70,60 @@ Each check that fails or errors gets a message, which koality logs, e.g.:
 ALL: Metric customer_id_null_ratio failed on 2024-01-09 for orders. Value 0.3300 is not between -inf and 0.0.
 ```
 
-It starts with the identifier (`ALL` without an identifier filter) and ends with the check's `extra_info`, if set.
-Missing data gives `No data in <table> on <date> for: <identifiers>`, which lists every identifier without data.
+It starts with the identifier (`ALL` without an identifier filter) and ends with the check's
+[diagnostics](#diagnostics) and `extra_info`, if any. Missing data gives `No data in <table> on <date> for:
+<identifiers>`, which lists every identifier without data.
 
 Set `defaults.log_path` to also write the messages, sorted, one per line, to a file after the run. The file is only
 written if a check failed or errored; otherwise an existing file is left as it is
 ([an issue](https://github.com/ottogroup/koality/issues/198)).
+
+## Diagnostics
+
+When a check fails, koality runs one more query on the check's data (the rows it read; with a `database_accessor`,
+those already fetched from the source) to show what made it fail, e.g. the values that aren't in the set:
+
+```text
+ALL: Metric status_values_in_set_ratio failed on 2024-01-10 for orders. Value 0.8600 is not between 1.0 and inf.
+Values not in the set: 'lost' (8), NULL (6).
+```
+
+(one line in the log). Each value is followed by its number of rows; the most frequent come first (for `MaxCheck` and
+`MinCheck` the most extreme values, for `OccurrenceCheck`'s `min` the rarest; `IqrOutlierCheck` lists them by value).
+
+| Check | Diagnostics |
+|---|---|
+| `ValuesInSetCheck`, `RollingValuesInSetCheck` | the values not in the set (NULL included), over the check's rows |
+| `RegexMatchCheck` | the values not matching the pattern (NULL included) |
+| `DuplicateCheck` | the repeated values (NULL included: NULLs count as duplicates) |
+| `NullRatioCheck` | the NULL rows per identifier, with an identifier filter covering all identifiers (`value: "*"`) |
+| `OccurrenceCheck` | `max`: the values occurring more often than `upper_threshold`; `min`: less often than `lower_threshold` |
+| `MaxCheck`, `MinCheck` | the values above `upper_threshold`, below `lower_threshold` |
+| `IqrOutlierCheck` | the checked day's values outside the computed bounds |
+| every check, on an error | the check's query and the error (in the result, not in the message) |
+
+The other checks (e.g. `CountCheck`, `MatchRateCheck`) have none: their value says it all. A passing check runs no
+extra query, and if the diagnostics query fails, the check's result stays as it is.
+
+In Python, a failed (or errored) check's result has them under `DIAGNOSTICS`, e.g.
+`{"description": "Values not in the set", "rows": [{"value": "lost", "count": 8}, {"value": None, "count": 6}]}`
+(`{"description": ..., "query": ..., "error": ...}` for an error). They aren't written to `result_table`, whose
+columns stay the same.
+
+Configure them like any check option, in the `defaults`, a bundle's `defaults` or a check (a check's `diagnostics`
+replaces the defaults' as a whole):
+
+```yaml
+defaults:
+  diagnostics:
+    enabled: true     # default
+    sample_size: 10   # how many values to list (default)
+check_bundles:
+  - name: orders
+    checks:
+      - check_type: NullRatioCheck
+        table: orders
+        check_column: customer_id
+        diagnostics: false   # short for enabled: false
+```
+
