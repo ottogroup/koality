@@ -106,6 +106,8 @@ paths = ["src"]
 # the __init__ docstrings' "Initialize the … check." summaries; griffe-pydantic adds the fields, validators and
 # config of the pydantic models
 [project.plugins.mkdocstrings.handlers.python.options]
+# A page's module has no visible heading (the page title names it), so neither does it get a TOC entry
+show_root_toc_entry = false
 docstring_options = { ignore_init_summary = true }
 extensions = ["griffe_pydantic"]
 merge_init_into_class = true
