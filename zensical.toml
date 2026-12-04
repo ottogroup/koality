@@ -12,6 +12,9 @@ nav = [
   { "Identifier filters" = "identifier_filters.md" },
   { "Identifier placeholder" = "identifier_placeholder.md" },
   { "MatchRateCheck columns" = "checks/matchrate.md" },
+  { "Databases" = [
+    { "PostgreSQL" = "databases/postgres.md" },
+  ] },
   { "Reference" = [
     { "Overview" = "machinery/index.md" },
     { "Checks" = "machinery/checks.md" },

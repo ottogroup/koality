@@ -18,6 +18,10 @@ Types of changes:
 
 ### Added
 
+- PostgreSQL is officially supported, through DuckDB's `postgres` extension: a docs page (Databases → PostgreSQL)
+  shows the configuration with a secret, the types of a `result_table` written to Postgres, and what Postgres runs
+  (DuckDB pushes the columns and filters down). The contract suite tests writing results to Postgres, in its
+  default and in a named schema ([#112](https://github.com/ottogroup/koality/issues/112))
 - The docs show the version they were built from: a release's docs show it in the header (e.g. "Koality 0.15.0"),
   and docs built from another ref, e.g. by a manual run of the release workflow from `main`, say in a banner
   that they describe the development version (e.g. `main @ 8fa1db6`), which may differ from the latest release
