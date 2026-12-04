@@ -72,12 +72,15 @@ class CheckOptions(TypedDict, total=False):
 class DataQualityCheck(abc.ABC):
     """Abstract class for all data quality checks.
 
-    Provides generic methods relevant to all data quality check classes.
+    Provides generic methods relevant to all data quality check classes. `koality run` creates the checks from the
+    YAML configuration (see [`create_checks`][koality.executor.create_checks]); the checks' examples create one
+    directly, for a table in DuckDB itself (an empty `database_accessor`).
 
     Args:
         database_accessor: The attached database the check reads from (e.g. "bq"); empty for tables in DuckDB itself.
         database_provider: The attached database, which picks the backend (None for DuckDB itself).
-        table: The table to check (e.g. "project.dataset.table").
+        table: The table to check, in the database_accessor's catalog (e.g. "orders"); in BigQuery, as BigQuery names
+            it (e.g. "dataset.table").
         check_column: The column to check (e.g. "category").
         lower_threshold: The check fails if its result is below this.
         upper_threshold: The check fails if its result is above this.
@@ -584,7 +587,8 @@ class ColumnTransformationCheck(DataQualityCheck, abc.ABC):
     Args:
         database_accessor: The attached database the check reads from (e.g. "bq"); empty for tables in DuckDB itself.
         database_provider: The attached database, which picks the backend (None for DuckDB itself).
-        table: The table to check (e.g. "project.dataset.table").
+        table: The table to check, in the database_accessor's catalog (e.g. "orders"); in BigQuery, as BigQuery names
+            it (e.g. "dataset.table").
         check_column: The column to check (e.g. "category").
         lower_threshold: The check fails if its result is below this.
         upper_threshold: The check fails if its result is above this.
@@ -682,10 +686,10 @@ class NullRatioCheck(ColumnTransformationCheck):
         from koality.checks import NullRatioCheck
 
         NullRatioCheck(
-            database_accessor="project.dataset",
+            database_accessor="",
             database_provider=None,
-            table="project.dataset.table",
-            check_column="orders",
+            table="orders",
+            check_column="order_id",
             filters={
                 "identifier": {"column": "shop_code", "value": "SHOP01", "type": "identifier"},
                 "date": {"column": "date", "value": "2023-01-01", "type": "date"},
@@ -724,10 +728,10 @@ class RegexMatchCheck(ColumnTransformationCheck):
         from koality.checks import RegexMatchCheck
 
         RegexMatchCheck(
-            database_accessor="project.dataset",
+            database_accessor="",
             database_provider=None,
-            table="project.dataset.table",
-            check_column="orders",
+            table="orders",
+            check_column="order_id",
             regex_to_match="^SHOP[0-9]{2}-.*",
             filters={"date": {"column": "date", "value": "2023-01-01", "type": "date"}},
             lower_threshold=0.9,
@@ -788,9 +792,9 @@ class ValuesInSetCheck(ColumnTransformationCheck):
         from koality.checks import ValuesInSetCheck
 
         ValuesInSetCheck(
-            database_accessor="project.dataset",
+            database_accessor="",
             database_provider=None,
-            table="project.dataset.table",
+            table="orders",
             check_column="category",
             value_set='("toys", "shoes")',
             filters={
@@ -856,9 +860,9 @@ class RollingValuesInSetCheck(ValuesInSetCheck):
         from koality.checks import RollingValuesInSetCheck
 
         RollingValuesInSetCheck(
-            database_accessor="my-gcp-project.SHOP01",
+            database_accessor="",
             database_provider=None,
-            table="my-gcp-project.SHOP01.orders",
+            table="orders",
             check_column="category",
             value_set='("toys", "shoes")',
             filters={
@@ -934,9 +938,9 @@ class DuplicateCheck(ColumnTransformationCheck):
         from koality.checks import DuplicateCheck
 
         DuplicateCheck(
-            database_accessor="my-gcp-project.SHOP01",
+            database_accessor="",
             database_provider=None,
-            table="my-gcp-project.SHOP01.skufeed_latest",
+            table="skufeed_latest",
             check_column="sku_id",
             filters={
                 "identifier": {"column": "shop_code", "value": "SHOP01", "type": "identifier"},
@@ -973,9 +977,9 @@ class CountCheck(ColumnTransformationCheck):
         from koality.checks import CountCheck
 
         CountCheck(
-            database_accessor="my-gcp-project.SHOP01",
+            database_accessor="",
             database_provider=None,
-            table="my-gcp-project.SHOP01.skufeed_latest",
+            table="skufeed_latest",
             check_column="sku_id",
             distinct=True,
             filters={
@@ -1094,10 +1098,10 @@ class OccurrenceCheck(ColumnTransformationCheck):
         from koality.checks import OccurrenceCheck
 
         OccurrenceCheck(
-            database_accessor="my-gcp-project.SHOP01",
+            database_accessor="",
             database_provider=None,
             max_or_min="max",
-            table="my-gcp-project.SHOP01.skufeed_latest",
+            table="skufeed_latest",
             check_column="sku_id",
             filters={
                 "identifier": {"column": "shop_code", "value": "SHOP01", "type": "identifier"},
@@ -1162,10 +1166,9 @@ class MatchRateCheck(DataQualityCheck):
     used for joining the data. If not, join_columns will be used as fallback.
 
     Args:
-        left_table: Name of table for left part of join
-                    (e.g., "my-gcp-project.SHOP01.identifier_base")
-        right_table: Name of table for right part of join
-                     (e.g., "my-gcp-project.SHOP01.feature_baseline")
+        left_table: The table whose rows are matched, the left side of the join (e.g. "pdp_views", or
+            "dataset.pdp_views" in BigQuery).
+        right_table: The table they are matched against, the right side of the join (e.g. "skufeed_latest").
         check_column: Name of column to be checked (e.g., "product_number")
         join_columns: List of columns to join data on (e.g., ["PREDICTION_DATE", "product_number"])
         join_columns_left: List of columns of left table to join data on
@@ -1185,10 +1188,10 @@ class MatchRateCheck(DataQualityCheck):
         from koality.checks import MatchRateCheck
 
         MatchRateCheck(
-            database_accessor="my-gcp-project.SHOP01",
+            database_accessor="",
             database_provider=None,
-            left_table="my-gcp-project.SHOP01.pdp_views",
-            right_table="my-gcp-project.SHOP01.skufeed_latest",
+            left_table="pdp_views",
+            right_table="skufeed_latest",
             join_columns_left=["DATE", "product_number_v2"],
             join_columns_right=["DATE", "product_number"],
             check_column="product_number",
@@ -1366,7 +1369,7 @@ class RelCountChangeCheck(DataQualityCheck):  # TODO: (non)distinct counts param
     the check date.
 
     Args:
-        table: Name of table (e.g., "my-gcp-project.SHOP01.feature_category")
+        table: The table to check (e.g. "feature_category", or "dataset.feature_category" in BigQuery).
         check_column: Name of column to be checked (e.g., "category")
         rolling_days: The number of historic days to be taken into account for
                       the historic average baseline for the comparison (e.g., 7).
@@ -1382,9 +1385,9 @@ class RelCountChangeCheck(DataQualityCheck):  # TODO: (non)distinct counts param
         from koality.checks import RelCountChangeCheck
 
         RelCountChangeCheck(
-            database_accessor="my-gcp-project.SHOP01",
+            database_accessor="",
             database_provider=None,
-            table="my-gcp-project.SHOP01.skufeed_latest",
+            table="skufeed_latest",
             check_column="sku_id",
             rolling_days=7,
             filters={
@@ -1539,10 +1542,10 @@ class IqrOutlierCheck(ColumnTransformationCheck):
         from koality.checks import IqrOutlierCheck
 
         IqrOutlierCheck(
-            database_accessor="my-gcp-project.SHOP01",
+            database_accessor="",
             database_provider=None,
             check_column="num_orders",
-            table="my-gcp-project.SHOP01.orders",
+            table="orders",
             interval_days=14,
             how="both",
             iqr_factor=1.5,

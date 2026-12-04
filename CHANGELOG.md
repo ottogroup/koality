@@ -131,6 +131,9 @@ Types of changes:
 
 ### Fixed
 
+- The check classes' docstring examples pass an empty `database_accessor` with plain table names, for tables in
+  DuckDB itself, instead of a dataset path such as `"my-gcp-project.SHOP01"` that no run accepts as an accessor
+  ([#158](https://github.com/ottogroup/koality/issues/158))
 - The API reference's Backends page has a heading per module (`koality.backends`, `base`, `duckdb_catalog`,
   `bigquery`), and no reference page lists its module in the table of contents without a visible heading
 - The examples in the API reference (the check classes, `FilterConfig`, `get_filters`, `assemble_where_statement`,
