@@ -123,6 +123,8 @@ Types of changes:
 
 ### Fixed
 
+- The API reference's Backends page has a heading per module (`koality.backends`, `base`, `duckdb_catalog`,
+  `bigquery`), and no reference page lists its module in the table of contents without a visible heading
 - The examples in the API reference (the check classes, `FilterConfig`, `get_filters`, `assemble_where_statement`,
   the `utils` doctests and the CLI module and commands) render as code blocks instead of running together into one
   paragraph. Ruff now formats the Python examples in docstrings (`docstring-code-format`), and `poe test` runs the
