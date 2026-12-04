@@ -10,6 +10,7 @@ from click.testing import CliRunner
 from pydantic import ValidationError
 
 from koality.cli import _apply_overwrites_to_dict, cli
+from koality.executor import create_checks
 from koality.models import Config, _LocalDefaults, load_yaml
 
 pytestmark = pytest.mark.unit
@@ -422,3 +423,27 @@ def test_print_quotes_text_that_would_be_read_back_as_another_type(tmp_path: Pat
 
     assert result.exit_code == 0, result.output
     assert load_yaml(result.output)["defaults"]["filters"]["code"]["value"] == "1E5"
+
+
+@pytest.mark.parametrize(("text", "literal"), [("true", "TRUE"), ("false", "FALSE")])
+def test_a_boolean_filter_value_stays_a_boolean(text: str, literal: str) -> None:
+    """A filter value true/false stays a boolean (not 1/0) and is written TRUE/FALSE, which BigQuery compares too."""
+    config = Config.from_yaml(
+        f"""
+name: x
+database_setup: ""
+database_accessor: ""
+defaults:
+  filters:
+    active: {{column: active, value: {text}}}
+check_bundles:
+  - name: b
+    checks:
+      - {{check_type: CountCheck, table: t, check_column: "*"}}
+""",
+    )
+    value = config.check_bundles[0].checks[0].filters["active"].value
+    [check] = create_checks(config)
+
+    assert value is (text == "true")
+    assert f"active = {literal}" in check.query

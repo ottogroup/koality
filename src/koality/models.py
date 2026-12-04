@@ -93,8 +93,9 @@ FilterOperator = Literal["=", "!=", "<", ">", "<=", ">=", "IN", "NOT IN", "LIKE"
 # Filter types
 FilterType = Literal["date", "identifier", "other"]
 
-# Filter value types - single values or lists for IN/NOT IN operators, None for IS NULL
-FilterValue = str | int | float | datetime | list[str | int | float | datetime] | None
+# Filter value types - single values or lists for IN/NOT IN operators, None for IS NULL. bool is listed so that
+# true/false stay booleans (written TRUE/FALSE) rather than becoming 1/0, which BigQuery can't compare with a BOOL
+FilterValue = str | bool | int | float | datetime | list[str | bool | int | float | datetime] | None
 
 # Identifier column naming options for result output
 # - "identifier": outputs "column=value" format (e.g., "shop_code=EC0601")

@@ -54,6 +54,10 @@ INSERT INTO {p}daily_metrics VALUES
     (DATE '2024-01-05', 99), (DATE '2024-01-06', 100), (DATE '2024-01-07', 103), (DATE '2024-01-08', 97),
     (DATE '2024-01-09', 100), (DATE '2024-01-10', 150);
 CREATE TABLE {p}empty_orders (d DATE, shop VARCHAR);
+CREATE TABLE {p}flags (d DATE, shop VARCHAR, active BOOLEAN);
+INSERT INTO {p}flags VALUES
+    (DATE '2024-01-10', 'A', TRUE), (DATE '2024-01-10', 'B', TRUE), (DATE '2024-01-10', 'C', FALSE),
+    (DATE '2024-01-10', 'D', NULL), (DATE '2024-01-09', 'A', TRUE);
 """
 
 STRUCT_SQL = """
@@ -316,7 +320,7 @@ def iceberg_service(s3_service: S3) -> Iterator[Service]:
 def _bigquery_type(type_: DuckDBPyType) -> str:
     if type_.id == "struct":
         return "STRUCT<" + ", ".join(f"{name} {_bigquery_type(child)}" for name, child in type_.children) + ">"
-    return {"date": "DATE", "varchar": "STRING", "double": "FLOAT64"}[type_.id]
+    return {"date": "DATE", "varchar": "STRING", "double": "FLOAT64", "boolean": "BOOL"}[type_.id]
 
 
 def _bigquery_value(value: object, type_: DuckDBPyType) -> str:
@@ -393,6 +397,17 @@ class Case:
 
 CASES = [
     Case("count", {"check_type": "CountCheck", "table": "ShopOrders", "check_column": "*", "lower_threshold": 1}, 4),
+    # A boolean filter value is written TRUE, which every source (BigQuery too) compares with a boolean column
+    Case(
+        "count_boolean_filter",
+        {
+            "check_type": "CountCheck",
+            "table": "flags",
+            "check_column": "*",
+            "filters": {"active": {"column": "active", "value": True}},
+        },
+        2,
+    ),
     Case(
         "count_distinct",
         {

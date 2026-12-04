@@ -43,6 +43,21 @@ def test_rolling_checks_show_their_date_filter() -> None:
     assert "Date window: the date filter's day and the 3 days before it" in to_text(explanation)
 
 
+def test_a_boolean_filter_value_is_shown_as_in_sql() -> None:
+    """A boolean filter value is shown TRUE, as the query writes it, not as Python's True."""
+    explanation = explain(
+        _config(
+            {
+                "check_type": "CountCheck",
+                "check_column": "*",
+                "filters": {"active": {"column": "active", "value": True}},
+            },
+        ),
+    )
+
+    assert "active: active = TRUE" in to_text(explanation)
+
+
 def test_unbounded_thresholds_are_null_and_iqr_thresholds_come_from_the_data() -> None:
     """An infinite threshold is None; an IqrOutlierCheck's thresholds aren't configured but computed."""
     explanation = explain(
