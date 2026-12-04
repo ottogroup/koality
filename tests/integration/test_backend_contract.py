@@ -689,3 +689,72 @@ def test_generated_sql_matches_snapshot(case: Case) -> None:
 def test_every_snapshot_belongs_to_a_case() -> None:
     """A renamed or removed case leaves no stale snapshot behind."""
     assert {path.stem for path in SNAPSHOTS.glob("*.sql")} == {case.id for case in CASES}
+
+
+@pytest.mark.services
+@pytest.mark.parametrize("result_table", ["dqm_results", "dqm.results"])
+def test_results_persist_to_postgres(
+    postgres_service: Service,
+    result_table: str,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """Results are written to a Postgres table, in the default or a named schema, with Postgres types, and appended."""
+    setup = postgres_service.database_setup
+    conn = _connect(setup)
+    try:
+        if "." in result_table:
+            conn.execute("CALL postgres_execute('src', 'CREATE SCHEMA IF NOT EXISTS dqm')")
+        conn.execute(f"CALL postgres_execute('src', 'DROP TABLE IF EXISTS {result_table}')")
+    finally:
+        conn.close()
+    config = Config.model_validate(
+        {
+            "name": "postgres-results",
+            "database_setup": setup,
+            "database_accessor": "src",
+            "defaults": {"result_table": result_table, "filters": DATE_FILTER},
+            "check_bundles": [
+                {
+                    "name": "bundle",
+                    "checks": [
+                        {"check_type": "CountCheck", "table": "ShopOrders", "check_column": "*", "lower_threshold": 1},
+                    ],
+                },
+            ],
+        },
+    )
+
+    for _ in range(2):
+        executor = make_executor(config)
+        executor()
+        assert not executor.check_errored, executor.result_dicts
+
+    schema, _, table = result_table.rpartition(".")
+    conn = _connect(setup)
+    try:
+        rows = conn.execute(
+            f'SELECT "METRIC_NAME", "VALUE", "LOWER_THRESHOLD", "UPPER_THRESHOLD", "RESULT" FROM src.{result_table}',  # noqa: S608
+        ).fetchall()
+        types = dict(
+            conn.execute(
+                "SELECT * FROM postgres_query('src', 'SELECT column_name, data_type FROM information_schema.columns "  # noqa: S608
+                f"WHERE table_schema = ''{schema or 'public'}'' AND table_name = ''{table}''')",
+            ).fetchall(),
+        )
+    finally:
+        conn.close()
+
+    # Two runs append; the upper threshold, unbounded, is stored as Postgres' Infinity
+    assert rows == [("row_count", 4.0, 1.0, float("inf"), "SUCCESS")] * 2
+    assert types == {
+        "DATE": "date",
+        "METRIC_NAME": "character varying",
+        "TABLE": "character varying",
+        "IDENTIFIER": "character varying",
+        "COLUMN": "character varying",
+        "VALUE": "double precision",
+        "LOWER_THRESHOLD": "double precision",
+        "UPPER_THRESHOLD": "double precision",
+        "RESULT": "character varying",
+        "INSERT_TIMESTAMP": "timestamp without time zone",
+    }

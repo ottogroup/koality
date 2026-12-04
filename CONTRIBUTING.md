@@ -87,7 +87,7 @@ starts and removes for the test session:
 
 | Backend | Emulation |
 |---|---|
-| Postgres | `postgres` image, attached with DuckDB's `postgres` extension |
+| Postgres | `postgres` image, attached with DuckDB's `postgres` extension; results are also written to it |
 | Parquet and CSV files on S3 | [moto](https://docs.getmoto.org/) server, read with `httpfs` |
 | Iceberg | `apache/iceberg-rest-fixture` with its warehouse on moto, attached with the `iceberg` extension |
 | BigQuery | [`goccy/bigquery-emulator`](https://github.com/goccy/bigquery-emulator), attached with the `bigquery` extension |
