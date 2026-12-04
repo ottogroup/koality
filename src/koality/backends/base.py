@@ -83,6 +83,18 @@ class Backend(SqlDialect, abc.ABC):
     def query(self, sql: str) -> duckdb.DuckDBPyRelation:
         """Run `sql` against the source database and return the result as a DuckDB relation."""
 
+    def plan(self, sql: str) -> str | None:  # noqa: ARG002
+        """Return the source's plan of `sql` without running it (for `koality explain --connect`), or None.
+
+        The default is None: a backend that sends its queries to the source (e.g. BigQuery's) can't have them
+        planned without sending them.
+
+        Raises:
+            duckdb.Error | koality.exceptions.DatabaseError: If `sql` can't be planned (e.g. a missing column).
+
+        """
+        return None
+
     def columns(self, table: str) -> list[str]:
         """Return the column names of the source `table`, e.g. to check a config's columns against the database.
 
