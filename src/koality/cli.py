@@ -22,6 +22,7 @@ Commands:
 
 """
 
+import inspect
 import os
 import traceback
 from pathlib import Path
@@ -61,7 +62,73 @@ class RunError(click.ClickException):
     exit_code = EXIT_ERROR
 
 
-@click.group()
+def _indented(line: str) -> bool:
+    return line.startswith((" ", "\t"))
+
+
+def _format_help(text: str) -> str:
+    r"""Prepare a command's help so that Click shows its indented paragraphs properly.
+
+    Click re-wraps help paragraphs to the terminal width. That splits a long example command (mid-word, so a copied
+    command breaks), so the paragraphs under a heading ending in "example(s):" get Click's marker that keeps them as
+    written (a line holding only "\b"). Other indented paragraphs (e.g. exit codes) are joined into one line first,
+    as Click would keep a continuation line's indentation inside the text. The docstrings, which the API reference
+    also renders, stay as they are.
+    """
+    # Click hides the text after a form feed from --help; it's kept as written
+    text, form_feed, hidden = inspect.cleandoc(text).partition("\f")
+    paragraphs, verbatim = [], False
+    for paragraph in filter(None, (part.strip("\n") for part in text.split("\n\n"))):
+        lines = paragraph.split("\n")
+        if lines[0].strip() == "\b":  # Already marked to be kept as written
+            paragraphs.append(paragraph)
+            continue
+        # A heading may be followed by its indented lines without a blank line in between
+        split = next((index for index, line in enumerate(lines) if _indented(line)), len(lines))
+        if not all(_indented(line) for line in lines[split:]):
+            split = len(lines)  # Prose with an indented line inside: not a heading and its block
+        heading, block = lines[:split], lines[split:]
+        if heading:
+            # A heading such as "Usage examples:" decides how its indented paragraphs are shown
+            verbatim = heading[-1].rstrip().lower().endswith(("example:", "examples:"))
+            paragraphs.append("\n".join(heading))
+        if block and verbatim:
+            paragraphs.append("\b\n" + "\n".join(block))
+        elif block:
+            indent = block[0][: len(block[0]) - len(block[0].lstrip())]
+            paragraphs.append(indent + " ".join(line.strip() for line in block))
+    return "\n\n".join(paragraphs) + (f"\n\n{form_feed}{hidden}" if form_feed else "")
+
+
+class _Command(click.Command):
+    """A koality command, whose --help shows example commands as written (see `_format_help`)."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:  # noqa: ANN401
+        """Create the command, preparing its help for Click's wrapping."""
+        super().__init__(*args, **kwargs)
+        if self.help:
+            self.help = _format_help(self.help)
+        for param in self.params:
+            # An option's example gets a paragraph of its own that Click keeps as written, like the usage examples:
+            # only once, and not where Click appends e.g. "[required]" to the help, which would join the example
+            if (
+                isinstance(param, click.Option)
+                and param.help
+                and "Example: " in param.help
+                and "\b" not in param.help
+                and not (param.required or param.show_default or param.show_envvar)
+            ):
+                text, _, example = param.help.partition("Example: ")
+                param.help = f"{text.rstrip()}\n\n\b\nExample: {example}"
+
+
+class _Group(click.Group):
+    """The koality command group, whose commands are `_Command`s."""
+
+    command_class = _Command
+
+
+@click.group(cls=_Group)
 def cli() -> None:
     """Koality - Data quality monitoring CLI.
 
