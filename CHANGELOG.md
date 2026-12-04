@@ -139,6 +139,9 @@ Types of changes:
 
 ### Fixed
 
+- The SQL that `koality explain` and the verbose log (`koality run -v`) show is indented by clause and bracket
+  depth (`koality.utils.format_sql`), instead of the uneven indentation of the fragments it's assembled from. The
+  SQL that runs is unchanged ([#165](https://github.com/ottogroup/koality/issues/165))
 - `koality print` reports a configuration that is invalid, isn't valid YAML, can't be read or decoded, or uses an
   undefined variable as an error message, like the other commands, and exits with `2` (was `1`, or a traceback);
   an unexpected error also exits with `2`. A date that doesn't exist (e.g. `2023-02-30`) is reported as an invalid

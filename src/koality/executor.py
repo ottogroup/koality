@@ -28,6 +28,7 @@ from koality.exceptions import DatabaseError
 from koality.extensions import connect, load_extensions
 from koality.models import _CHECK_FIELDS_BY_TYPE, Config, DatabaseProvider
 from koality.utils import (
+    format_sql,
     identify_database_provider,
     split_table_name,
 )
@@ -524,7 +525,7 @@ class CheckExecutor:
             try:
                 select_query = fetch_query(table, requirements, backend)
                 if self.verbose:
-                    log.debug("Fetching data for table %s\nQuery:\n%s", table, select_query)
+                    log.debug("Fetching data for table %s\nQuery:\n%s", table, format_sql(select_query))
                 # Execute the query to get the data as a DuckDB relation
                 relation = backend.query(select_query)  # noqa: F841
                 # Create a table in the staging catalog from the relation
@@ -636,7 +637,7 @@ class CheckExecutor:
                 results.append(data_check_result)
             else:
                 if self.verbose:
-                    log.debug("Check: %s\nQuery:\n%s", check_instance, check_instance.query)
+                    log.debug("Check: %s\nQuery:\n%s", check_instance, format_sql(check_instance.query))
                 results.append(check_instance.check(self.duckdb_client))
         return results
 
