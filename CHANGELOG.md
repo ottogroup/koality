@@ -139,6 +139,11 @@ Types of changes:
 
 ### Fixed
 
+- `koality print` reports a configuration that is invalid, isn't valid YAML, can't be read or decoded, or uses an
+  undefined variable as an error message, like the other commands, and exits with `2` (was `1`, or a traceback);
+  an unexpected error also exits with `2`. A date that doesn't exist (e.g. `2023-02-30`) is reported as an invalid
+  configuration by `print` and `setup` too, instead of a traceback
+  ([#178](https://github.com/ottogroup/koality/issues/178))
 - **BREAKING**: A boolean filter value (`true`/`false`, also in `IN` lists) stays a boolean and is written
   `TRUE`/`FALSE`, as `value_set` already was. Before, a config's `true` became `1`, which BigQuery can't compare
   with a `BOOL` column ("No matching signature for operator ="), and a boolean passed to a check directly was

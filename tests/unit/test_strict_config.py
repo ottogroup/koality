@@ -9,7 +9,7 @@ import yaml
 from click.testing import CliRunner
 from pydantic import ValidationError
 
-from koality.cli import _apply_overwrites_to_dict, cli
+from koality.cli import EXIT_ERROR, _apply_overwrites_to_dict, cli
 from koality.executor import create_checks
 from koality.models import Config, _LocalDefaults, load_yaml
 
@@ -407,7 +407,7 @@ def test_print_reports_a_yaml_error_as_an_invalid_configuration(tmp_path: Path) 
 
     result = CliRunner().invoke(cli, ["print", "--config_path", str(config_path)])
 
-    assert result.exit_code == 1
+    assert result.exit_code == EXIT_ERROR
     assert "is invalid" in result.output
     assert "expected an integer" in result.output
 

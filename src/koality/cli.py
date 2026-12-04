@@ -57,7 +57,7 @@ _MIN_MASKED_LENGTH = 4
 
 
 class RunError(click.ClickException):
-    """A configuration, connection or execution error of `koality run` (or `koality setup` or `koality validate`)."""
+    """A configuration, connection or execution error of a koality command; exits with 2."""
 
     exit_code = EXIT_ERROR
 
@@ -979,6 +979,10 @@ def setup(config_path: Path, force: bool) -> None:  # noqa: FBT001
     except (OSError, UnicodeDecodeError) as e:
         msg = f"Configuration '{config_path}' could not be read: {e}"
         raise RunError(msg) from e
+    except ValueError as e:
+        # e.g. a date that doesn't exist (2023-02-30), which the YAML reader raises as it builds the value
+        msg = f"Configuration '{config_path}' is invalid: {e}"
+        raise RunError(msg) from e
     if not config.extensions:
         click.echo(f"Configuration '{config_path}' declares no extensions.")
         return
@@ -1082,6 +1086,12 @@ def print_config(
 
         json: JSON formatted output.
 
+    Exit codes:
+
+        0: The configuration was printed.
+
+        2: The configuration is invalid or can't be read, or a variable is undefined.
+
     Usage examples:
 
         koality print --config_path checks.yaml
@@ -1097,12 +1107,29 @@ def print_config(
         DATABASE_SETUP_VARIABLES="PROJECT_ID=my-project" koality print --config_path checks.yaml
 
     """
-    variables = _get_variables_with_env(database_setup_variable)
+    variables: dict[str, str] = {}
+    # Reported as the other commands report them: a message, no traceback, and exit code 2
     try:
+        variables = _get_variables_with_env(database_setup_variable)
         config = _load_config_with_overwrites(config_path, overwrites, variables, substitute=show_secrets)
+    except click.UsageError:
+        raise
+    except click.ClickException as e:
+        raise RunError(_mask_variables(e.format_message(), variables)) from e
     except (ValidationError, yaml.YAMLError) as e:
-        click.echo(f"Configuration '{config_path}' is invalid:\n{e}", err=True)
-        raise SystemExit(1) from None
+        msg = f"Configuration '{config_path}' is invalid:\n{e}"
+        raise RunError(msg) from e
+    except (OSError, UnicodeDecodeError) as e:
+        msg = f"Configuration '{config_path}' could not be read: {e}"
+        raise RunError(msg) from e
+    except ValueError as e:
+        # e.g. a YAML date that doesn't exist (2023-02-30)
+        msg = f"Configuration '{config_path}' is invalid: {e}"
+        raise RunError(msg) from e
+    except Exception as e:
+        # Keep the traceback, but exit with 2 like the other commands instead of Click's 1
+        click.echo(_mask_variables(traceback.format_exc(), variables), err=True)
+        raise SystemExit(EXIT_ERROR) from e
 
     if output_format == "model":
         click.echo(config)
