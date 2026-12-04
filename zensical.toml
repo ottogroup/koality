@@ -7,14 +7,36 @@ repo_name = "ottogroup/koality"
 copyright = "Copyright &copy; 2025 Otto Group data.works GmbH"
 nav = [
   { "Introduction" = "index.md" },
+  { "Quickstart" = "quickstart.md" },
   { "Getting Started" = "getting-started.md" },
   { "Configuration" = "configuration.md" },
   { "Identifier filters" = "identifier_filters.md" },
   { "Identifier placeholder" = "identifier_placeholder.md" },
-  { "MatchRateCheck columns" = "checks/matchrate.md" },
+  { "Checks" = [
+    { "Overview" = "checks/index.md" },
+    { "CountCheck" = "checks/count.md" },
+    { "NullRatioCheck" = "checks/null_ratio.md" },
+    { "RegexMatchCheck" = "checks/regex_match.md" },
+    { "ValuesInSetCheck" = "checks/values_in_set.md" },
+    { "RollingValuesInSetCheck" = "checks/rolling_values_in_set.md" },
+    { "DuplicateCheck" = "checks/duplicate.md" },
+    { "AverageCheck" = "checks/average.md" },
+    { "MaxCheck" = "checks/max.md" },
+    { "MinCheck" = "checks/min.md" },
+    { "OccurrenceCheck" = "checks/occurrence.md" },
+    { "MatchRateCheck" = "checks/matchrate.md" },
+    { "RelCountChangeCheck" = "checks/rel_count_change.md" },
+    { "IqrOutlierCheck" = "checks/iqr_outlier.md" },
+  ] },
+  { "Results" = "results.md" },
   { "Databases" = [
+    { "Overview" = "databases/index.md" },
     { "PostgreSQL" = "databases/postgres.md" },
     { "AWS (S3, Iceberg)" = "databases/aws.md" },
+  ] },
+  { "Recipes" = [
+    { "GitHub Actions" = "recipes/github-actions.md" },
+    { "Airflow" = "recipes/airflow.md" },
   ] },
   { "Reference" = [
     { "Overview" = "machinery/index.md" },

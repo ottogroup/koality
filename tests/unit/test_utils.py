@@ -367,3 +367,12 @@ def test_identify_database_provider_with_quote_in_name() -> None:
 def test_to_set_keeps_strings_that_are_not_python_literals(value: str) -> None:
     """Test that a single string with quotes, spaces or unicode becomes a one-element set instead of failing."""
     assert to_set(value) == {value}
+
+
+def test_format_filter_value_writes_a_set_sorted() -> None:
+    """A set's IN list is sorted (by type, then value), so the SQL is the same in every run (despite hash seeds)."""
+    assert format_filter_value({"paypal", "card", "invoice"}, "IN") == "('card', 'invoice', 'paypal')"
+    assert format_filter_value({"b", 2, True, "a"}, "NOT IN") == "(TRUE, 2, 'a', 'b')"
+    assert format_filter_value({10, 9, 100}, "IN") == "(9, 10, 100)"
+    assert format_filter_value({10.5, 9.5}, "IN") == "(9.5, 10.5)"
+    assert format_filter_value(frozenset({"b", "a"}), "IN") == "('a', 'b')"

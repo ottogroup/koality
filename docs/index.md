@@ -45,23 +45,19 @@ uv add koality
 
 ## Available Checks
 
-| Check                                                                                    | Description                                    |
-|------------------------------------------------------------------------------------------|------------------------------------------------|
-| [`NullRatioCheck`](machinery/checks.md#koality.checks.NullRatioCheck)                    | Validates the ratio of null values in a column |
-| [`RegexMatchCheck`](machinery/checks.md#koality.checks.RegexMatchCheck)                  | Checks if values match a regex pattern         |
-| [`ValuesInSetCheck`](machinery/checks.md#koality.checks.ValuesInSetCheck)                | Validates values are within an allowed set     |
-| [`RollingValuesInSetCheck`](machinery/checks.md#koality.checks.RollingValuesInSetCheck)  | Rolling window version of ValuesInSetCheck     |
-| [`DuplicateCheck`](machinery/checks.md#koality.checks.DuplicateCheck)                    | Detects duplicate values in a column           |
-| [`CountCheck`](machinery/checks.md#koality.checks.CountCheck)                            | Validates row counts or distinct counts        |
-| [`OccurrenceCheck`](machinery/checks.md#koality.checks.OccurrenceCheck)                  | Checks min/max occurrence of values            |
-| [`MatchRateCheck`](machinery/checks.md#koality.checks.MatchRateCheck)                    | Validates join match rates between tables      |
-| [`RelCountChangeCheck`](machinery/checks.md#koality.checks.RelCountChangeCheck)          | Detects relative count changes over time       |
-| [`IqrOutlierCheck`](machinery/checks.md#koality.checks.IqrOutlierCheck)                  | Detects outliers using interquartile range     |
+Counts, NULL ratios, regular expressions, allowed values, duplicates, averages, minimums and maximums, value
+frequencies, match rates between tables, count changes from the days before and IQR outliers: see [Checks](checks/index.md),
+with a page per check.
 
 ## Documentation
 
+- [Quickstart](quickstart.md) - From a table to running checks in ten minutes
 - [Getting Started](getting-started.md) - Installation and first steps
 - [Configuration](configuration.md) - YAML configuration reference
+- [Checks](checks/index.md) - Every check type, with its SQL and pitfalls
+- [Results](results.md) - Result fields, the result table, exit codes and the log file
+- [Databases](databases/index.md) - What's supported and tested, credentials and secrets
+- Recipes - Running koality in [GitHub Actions](recipes/github-actions.md) and [Airflow](recipes/airflow.md)
 - [API Reference](machinery/index.md) - Full API documentation
 
 ## About

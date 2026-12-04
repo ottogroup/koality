@@ -2,24 +2,12 @@
 
 Koality uses YAML configuration files to define data quality checks. This page describes the configuration schema and available options.
 
-## Supported Databases
-
-Koality uses DuckDB as its query engine. Currently supported databases:
-
-| Database              | Status            |
-|-----------------------|-------------------|
-| DuckDB (in-memory)    | ✅ Fully supported |
-| Google Cloud BigQuery | ✅ Fully supported |
-
-External databases are accessed through DuckDB extensions. For BigQuery, queries are executed using the BigQuery Jobs API for read operations and `bigquery_execute` for write operations.
-How koality reads source tables and writes `result_table` depends on the attached database's type: databases DuckDB
-attaches as a catalog use the default `DuckDBBackend`, BigQuery uses `BigQueryBackend`. A database that needs special
-handling can get its own backend, registered with `koality.backends.register_backend` or the `koality.backends`
-entry point group (see [Backends](machinery/backends.md)).
+Which databases koality reads from, and how it reaches them, is described under [Databases](databases/index.md).
 
 ## Configuration Schema
 
 ```yaml
+# An overview of the keys and their types, not a working configuration
 name: string                    # Name of the configuration
 extensions:                     # DuckDB extensions to install (if missing) and load (optional)
   - string                      # An extension's name, e.g. httpfs
@@ -303,7 +291,7 @@ Global defaults are applied to all checks unless overridden at the bundle or che
 | Field               | Type   | Description                                                   |
 |---------------------|--------|---------------------------------------------------------------|
 | `monitor_only`      | bool   | If `true`, check failures don't fail the overall run          |
-| `result_table`      | string | Table to append check results to, resolved like a check's `table` ([details](getting-started.md#persisting-results)) |
+| `result_table`      | string | Table to append check results to, resolved like a check's `table` ([details](results.md#the-result-table)) |
 | `log_path`          | string | File path to write failed checks log                          |
 | `identifier_format` | string | How to format identifier in output (see below)                |
 | `filters`           | object | Default filters applied to all checks (see Filtering section) |
@@ -354,151 +342,7 @@ check_bundles:
 
 ## Check Types
 
-### NullRatioCheck
-
-Validates the ratio of null values in a column.
-
-```yaml
-- check_type: NullRatioCheck
-  table: my_table
-  check_column: my_column
-  lower_threshold: 0.0    # Minimum allowed null ratio
-  upper_threshold: 0.05   # Maximum allowed null ratio
-```
-
-### RegexMatchCheck
-
-Checks if column values match a regex pattern.
-
-```yaml
-- check_type: RegexMatchCheck
-  table: my_table
-  check_column: email
-  regex_to_match: "^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\\.[a-zA-Z0-9-.]+$"
-  lower_threshold: 0.95
-  upper_threshold: 1.0
-```
-
-### ValuesInSetCheck
-
-Validates that column values are within an allowed set.
-
-```yaml
-- check_type: ValuesInSetCheck
-  table: my_table
-  check_column: status
-  value_set: ["pending", "active", "completed"]
-  lower_threshold: 1.0
-  upper_threshold: 1.0
-```
-
-### RollingValuesInSetCheck
-
-Rolling window version of ValuesInSetCheck (14-day window). Requires a filter with `type: date`.
-
-```yaml
-- check_type: RollingValuesInSetCheck
-  table: my_table
-  check_column: category
-  value_set: ["A", "B", "C"]
-  filters:
-    partition_date:
-      column: created_at
-      value: yesterday
-      type: date
-  lower_threshold: 0.95
-```
-
-### DuplicateCheck
-
-Detects duplicate values in a column.
-
-```yaml
-- check_type: DuplicateCheck
-  table: my_table
-  check_column: unique_id
-  lower_threshold: 0.0
-  upper_threshold: 0.0    # 0 means no duplicates allowed
-```
-
-### CountCheck
-
-Validates row counts or distinct counts.
-
-```yaml
-- check_type: CountCheck
-  table: my_table
-  check_column: "*"       # Use "*" for row count
-  distinct: false         # Set to true for distinct count
-  lower_threshold: 1000
-  upper_threshold: 100000
-```
-
-### OccurrenceCheck
-
-Checks minimum or maximum occurrence of any value.
-
-```yaml
-- check_type: OccurrenceCheck
-  table: my_table
-  check_column: product_id
-  max_or_min: "max"       # "max" or "min"
-  upper_threshold: 100    # No value should occur more than 100 times
-```
-
-### MatchRateCheck
-
-Validates join match rates between two tables.
-
-```yaml
-- check_type: MatchRateCheck
-  left_table: orders
-  right_table: products
-  check_column: product_id
-  join_columns: ["product_id"]
-  # Or use different column names:
-  # join_columns_left: ["prod_id"]
-  # join_columns_right: ["product_id"]
-  lower_threshold: 0.95
-```
-
-### RelCountChangeCheck
-
-Detects relative count changes over a rolling window. Requires a filter with `type: date`.
-
-```yaml
-- check_type: RelCountChangeCheck
-  table: my_table
-  check_column: "*"       # Rows per day; a column counts its distinct values per day
-  rolling_days: 7
-  filters:
-    partition_date:
-      column: date
-      value: yesterday
-      type: date
-  lower_threshold: -0.2   # At least 80% of average
-  upper_threshold: 0.2    # At most 120% of average
-```
-
-### IqrOutlierCheck
-
-Detects outliers using interquartile range. Requires a filter with `type: date`.
-
-Note: IqrOutlierCheck is a transformation-based check and does not accept `lower_threshold`/`upper_threshold` in its constructor; the executor will ignore those fields when instantiating the check. To run IqrOutlierCheck via configuration, specify its parameters (interval_days, how, iqr_factor) and provide a date filter in the `filters` section.
-
-```yaml
-- check_type: IqrOutlierCheck
-  table: my_table
-  check_column: amount
-  filters:
-    partition_date:
-      column: date
-      value: yesterday
-      type: date
-  interval_days: 30
-  how: "both"             # "both", "upper", or "lower"
-  iqr_factor: 1.5
-```
+Each check type has [its own page](checks/index.md), with an example, its options, its value and the SQL it runs.
 
 ## Filtering
 

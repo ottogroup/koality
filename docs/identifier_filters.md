@@ -40,11 +40,15 @@ check_bundles:
     defaults:
       table: analytics.sales
     checks:
-      - filters:
+      - check_type: CountCheck
+        check_column: "*"
+        filters:
           shop_id:
             column: shop_code
             value: EC0601
-      - filters:
+      - check_type: CountCheck
+        check_column: "*"
+        filters:
           shop_id:
             column: shop_code
             value: EC0602
