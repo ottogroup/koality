@@ -1,0 +1,255 @@
+# Copyright (c) 2026 koality maintainers
+"""Render a run's results as a report: JSON for tools, JUnit XML for CI systems, Markdown for people.
+
+`koality run --format json|junit|markdown [--output PATH]` writes one; in Python, render an executor that has run:
+
+```python
+from koality.executor import CheckExecutor
+from koality.models import Config
+from koality.report import render
+
+config = Config.model_validate(
+    {
+        "name": "example",
+        "database_setup": "CREATE TABLE orders AS SELECT 1 AS id",
+        "database_accessor": "",
+        "defaults": {},
+        "check_bundles": [
+            {
+                "name": "orders",
+                "checks": [{"check_type": "CountCheck", "table": "orders", "check_column": "*", "lower_threshold": 1}],
+            },
+        ],
+    },
+)
+executor = CheckExecutor(config)
+executor()
+markdown = render(executor, "markdown")
+```
+"""
+
+import datetime as dt
+import decimal
+import html
+import json
+import math
+import re
+import xml.etree.ElementTree as ET
+from typing import Any, Literal
+
+from koality.executor import CheckExecutor
+
+ReportFormat = Literal["json", "junit", "markdown"]
+#: The formats `render` writes
+REPORT_FORMATS: tuple[ReportFormat, ...] = ("json", "junit", "markdown")
+
+# What XML 1.0 can't contain, not even escaped, e.g. a control character in a value of a check's message
+_XML_ILLEGAL = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
+
+_MARKDOWN_ICONS = {"SUCCESS": "✅", "FAIL": "❌", "ERROR": "💥", "MONITOR_ONLY": "👀"}
+
+
+def check_records(executor: CheckExecutor) -> list[dict[str, Any]]:
+    """Return a record per check of the run: where it is, what it checked, its result and why it failed.
+
+    Each record has `bundle`, `index` (in the bundle), `check_type`, `metric`, `table`, `column`, `identifier`,
+    `date`, `result` (SUCCESS, FAIL, ERROR or MONITOR_ONLY), `value`, `lower_threshold`, `upper_threshold`,
+    `message` (for a failed or errored check) and `diagnostics` (see `DataQualityCheck.diagnose`), None where they
+    don't apply, e.g. a check without data has no value. Open thresholds are None, not infinite.
+    """
+    positions = [
+        (bundle.name, index) for bundle in executor.config.check_bundles for index in range(len(bundle.checks))
+    ]
+    if not len(positions) == len(executor.checks) == len(executor.result_dicts):
+        msg = "The executor hasn't run its checks exactly once: render the report of an executor after one call"
+        raise ValueError(msg)
+    records = []
+    for (bundle, index), check, result in zip(positions, executor.checks, executor.result_dicts, strict=True):
+        missing_data = result.get("METRIC_NAME") in ("data_exists", "table_exists")
+        status = "FAIL" if missing_data else result.get("RESULT", check.status)
+        message = check.message
+        if result.get("METRIC_NAME") == "table_exists" and message is None:
+            message = f"Table {result['TABLE']} not found for: {check.identifier}"
+        elif missing_data and message is None:
+            # A check whose missing data the executor found for an earlier check with the same data
+            message = f"No data in {result['TABLE']} on {result['DATE']} for: {check.identifier}"
+        records.append(
+            {
+                "bundle": bundle,
+                "index": index,
+                "check_type": type(check).__name__,
+                "metric": result.get("METRIC_NAME", check.name),
+                "table": check.table,
+                "column": check.check_column,
+                "identifier": check.identifier,
+                "date": result.get("DATE"),
+                "result": status,
+                "value": result.get("VALUE"),
+                # A check without data (or table) has no result thresholds: its configured ones
+                "lower_threshold": _finite(check.lower_threshold if missing_data else result.get("LOWER_THRESHOLD")),
+                "upper_threshold": _finite(check.upper_threshold if missing_data else result.get("UPPER_THRESHOLD")),
+                "message": message if status in ("FAIL", "ERROR") else None,
+                "diagnostics": check.diagnostics,
+            },
+        )
+    return records
+
+
+def summary(records: list[dict[str, Any]]) -> dict[str, int]:
+    """Return how many checks ran, passed, failed, errored and only monitored."""
+    results = [record["result"] for record in records]
+    return {
+        "checks": len(results),
+        "passed": results.count("SUCCESS"),
+        "failed": results.count("FAIL"),
+        "errored": results.count("ERROR"),
+        "monitor_only": results.count("MONITOR_ONLY"),
+    }
+
+
+def render(executor: CheckExecutor, report_format: ReportFormat) -> str:
+    """Return the report of `executor`'s run (after it has run) in `report_format`: json, junit or markdown."""
+    records = check_records(executor)
+    name = executor.config.name
+    if report_format == "json":
+        return _json(name, records)
+    if report_format == "junit":
+        return _junit(name, records)
+    if report_format == "markdown":
+        return _markdown(name, records)
+    msg = f"Unknown report format {report_format!r}; expected one of {', '.join(REPORT_FORMATS)}"
+    raise ValueError(msg)
+
+
+def _finite(value: object) -> object:
+    """Return `value`, or None for an infinite (open) threshold, which JSON and people read better as none."""
+    return None if isinstance(value, float) and math.isinf(value) else value
+
+
+def _plain(value: object) -> object:
+    """Return `value` (a report, or a part of it) with what JSON can't write converted: strict JSON has no NaN."""
+    if isinstance(value, dict):
+        # JSON keys are strings, e.g. a MAP's date keys in diagnostics' rows
+        return {key if isinstance(key, str) else str(_plain(key)): _plain(item) for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return [_plain(item) for item in value]
+    if isinstance(value, decimal.Decimal):
+        # A whole DECIMAL (e.g. a DECIMAL(20, 0) id in diagnostics' rows) as an int: a float would round it
+        value = int(value) if value.is_finite() and value == value.to_integral_value() else float(value)
+    if isinstance(value, dt.date | dt.datetime | dt.time):
+        return value.isoformat()
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    return value if value is None or isinstance(value, str | int) else str(value)
+
+
+def _json(name: str, records: list[dict[str, Any]]) -> str:
+    report = {"name": name, "summary": summary(records), "checks": records}
+    return json.dumps(_plain(report), indent=2, allow_nan=False) + "\n"
+
+
+def _value(value: object) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, float):
+        return f"{value:.15g}"
+    return str(value)
+
+
+def _details(record: dict[str, Any]) -> str:
+    """Return a failed or errored check's message and diagnostics as text, e.g. for a JUnit failure's body."""
+    lines = [record["message"] or ""]
+    diagnostics = record["diagnostics"] or {}
+    if "query" in diagnostics:
+        lines += ["", "Query:", diagnostics["query"]]
+    return "\n".join(lines).strip() + "\n"
+
+
+def _junit(name: str, records: list[dict[str, Any]]) -> str:
+    totals = summary(records)
+    suites = ET.Element(
+        "testsuites",
+        name=name,
+        tests=str(totals["checks"]),
+        failures=str(totals["failed"]),
+        errors=str(totals["errored"]),
+    )
+    for bundle in dict.fromkeys(record["bundle"] for record in records):
+        bundle_records = [record for record in records if record["bundle"] == bundle]
+        bundle_totals = summary(bundle_records)
+        suite = ET.SubElement(
+            suites,
+            "testsuite",
+            name=bundle,
+            tests=str(bundle_totals["checks"]),
+            failures=str(bundle_totals["failed"]),
+            errors=str(bundle_totals["errored"]),
+            skipped="0",
+        )
+        for record in bundle_records:
+            case = ET.SubElement(
+                suite,
+                "testcase",
+                name=f"{record['index']}: {record['check_type']} {record['metric']} ({record['identifier']})",
+                classname=f"{name}.{bundle}",
+            )
+            if record["result"] in ("FAIL", "ERROR"):
+                element = ET.SubElement(
+                    case,
+                    "failure" if record["result"] == "FAIL" else "error",
+                    message=record["message"] or record["result"],
+                    type=record["result"],
+                )
+                element.text = _details(record)
+            elif record["result"] == "MONITOR_ONLY":
+                ET.SubElement(case, "system-out").text = f"Monitor only: value {_value(record['value'])}\n"
+    ET.indent(suites)
+    return _XML_ILLEGAL.sub("\ufffd", ET.tostring(suites, encoding="unicode", xml_declaration=True)) + "\n"
+
+
+def _cell(value: object) -> str:
+    """Return `value` for a Markdown table cell: HTML and pipes escaped, on one line, e.g. a value `'<NA>'` shows."""
+    return html.escape(_value(value), quote=False).replace("|", "\\|").replace("\n", " ")
+
+
+def _thresholds(record: dict[str, Any]) -> str:
+    lower, upper = record["lower_threshold"], record["upper_threshold"]
+    if lower is None and upper is None:
+        return ""
+    if lower is None:
+        return f"≤ {_value(upper)}"
+    if upper is None:
+        return f"≥ {_value(lower)}"
+    return f"{_value(lower)} to {_value(upper)}"
+
+
+def _markdown(name: str, records: list[dict[str, Any]]) -> str:
+    totals = summary(records)
+    counts = [f"{totals['passed']} passed", f"{totals['failed']} failed", f"{totals['errored']} errored"]
+    if totals["monitor_only"]:
+        counts.append(f"{totals['monitor_only']} monitor only")
+    icon = "❌" if totals["failed"] or totals["errored"] else "✅"
+    lines = [
+        f"## {icon} koality: {_cell(name)}",
+        "",
+        f"{totals['checks']} checks: {', '.join(counts)}.",
+        "",
+        "| | Bundle | Check | Metric | Table | Identifier | Date | Value | Thresholds |",
+        "|---|---|---|---|---|---|---|---|---|",
+    ]
+    lines += [
+        f"| {_MARKDOWN_ICONS.get(record['result'], '')} | {_cell(record['bundle'])} | {record['index']}: "
+        f"{record['check_type']} | {_cell(record['metric'])} | {_cell(record['table'])} | "
+        f"{_cell(record['identifier'])} | {_cell(record['date'])} | {_cell(record['value'])} | "
+        f"{_cell(_thresholds(record))} |"
+        for record in records
+    ]
+    failures = [record for record in records if record["result"] in ("FAIL", "ERROR")]
+    if failures:
+        lines += ["", "### Failures", ""]
+        for record in failures:
+            lines.append(f"- **{_cell(record['bundle'])}, check {record['index']}:** {_cell(record['message'])}")
+            query = (record["diagnostics"] or {}).get("query")
+            if query:
+                lines += ["", "  ```sql", *(f"  {line}" for line in query.splitlines()), "  ```", ""]
+    return "\n".join(lines) + "\n"

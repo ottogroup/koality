@@ -1,0 +1,86 @@
+# Copyright (c) 2026 koality maintainers
+"""Unit tests for rendering a run's report (`koality.report`)."""
+
+import datetime as dt
+import decimal
+import json
+import xml.etree.ElementTree as ET
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from koality import report
+
+pytestmark = pytest.mark.unit
+
+
+def _record(**overrides: object) -> dict[str, Any]:
+    record: dict[str, Any] = {
+        "bundle": "orders",
+        "index": 0,
+        "check_type": "ValuesInSetCheck",
+        "metric": "status_values_in_set_ratio",
+        "table": "orders",
+        "column": "status",
+        "identifier": "ALL",
+        "date": "2024-01-10",
+        "result": "FAIL",
+        "value": 0.5,
+        "lower_threshold": 1.0,
+        "upper_threshold": None,
+        "message": "ALL: Values not in the set: '<NA>' (1)",
+        "diagnostics": None,
+    }
+    record.update(overrides)
+    return record
+
+
+def test_markdown_escapes_html_so_values_show() -> None:
+    """A value such as '<NA>' isn't read as an HTML tag, which GitHub would drop."""
+    out = report._markdown("checks", [_record()])  # noqa: SLF001
+
+    assert "'&lt;NA&gt;' (1)" in out
+    assert "<NA>" not in out
+
+
+def test_json_writes_non_string_keys_as_strings() -> None:
+    """A MAP's keys in diagnostics' rows, e.g. dates, become JSON object keys."""
+    rows = [{"value": {dt.date(2024, 1, 1): 1}, "count": 2}]
+
+    out = report._json("checks", [_record(diagnostics={"description": "Repeated values", "rows": rows})])  # noqa: SLF001
+
+    assert json.loads(out)["checks"][0]["diagnostics"]["rows"] == [{"value": {"2024-01-01": 1}, "count": 2}]
+
+
+def test_json_keeps_whole_decimals_exact() -> None:
+    """A DECIMAL id in diagnostics' rows isn't rounded to a float's 15 to 17 digits."""
+    rows = [{"value": decimal.Decimal(12345678901234567891), "count": 2}, {"value": decimal.Decimal("0.5"), "count": 1}]
+
+    out = report._json("checks", [_record(diagnostics={"description": "Repeated values", "rows": rows})])  # noqa: SLF001
+
+    assert json.loads(out)["checks"][0]["diagnostics"]["rows"] == [
+        {"value": 12345678901234567891, "count": 2},
+        {"value": 0.5, "count": 1},
+    ]
+
+
+def test_render_needs_an_executor_that_ran_once() -> None:
+    """An executor that hasn't run has no results to report: a clear error, not a mismatch in `zip`."""
+    executor = SimpleNamespace(
+        config=SimpleNamespace(name="checks", check_bundles=[SimpleNamespace(name="orders", checks=[object()])]),
+        checks=[],
+        result_dicts=[],
+    )
+
+    with pytest.raises(ValueError, match="run its checks exactly once"):
+        report.render(executor, "json")  # ty: ignore[invalid-argument-type]
+
+
+def test_junit_replaces_characters_xml_cant_contain() -> None:
+    """A control character, e.g. in a database error's value, doesn't make the XML unreadable."""
+    out = report._junit("checks", [_record(message="Could not convert 'a\x01b'", result="ERROR")])  # noqa: SLF001
+
+    error = ET.fromstring(out.encode()).find("testsuite/testcase/error")  # noqa: S314 (koality's own output)
+    assert error is not None
+    assert error.get("message") == "Could not convert 'a\ufffdb'"

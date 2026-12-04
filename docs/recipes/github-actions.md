@@ -48,7 +48,8 @@ jobs:
           # partition_date: the name of the configuration's date filter
           uvx "$KOALITY" run --config_path checks.yaml \
             -o defaults.filters.partition_date="${DATE:-yesterday}" \
-            -o defaults.log_path=failed_checks.log
+            -o defaults.log_path=failed_checks.log \
+            --format markdown --output "$GITHUB_STEP_SUMMARY"
 
       - name: Keep the failure messages
         if: failure()
@@ -67,6 +68,9 @@ jobs:
   [workload identity federation](https://github.com/google-github-actions/auth) (`google-github-actions/auth`) over a
   key; for AWS, `aws-actions/configure-aws-credentials` with a role, read by a `credential_chain` secret. Both need
   `id-token: write` in the workflow's `permissions`.
+- **Job summary:** the [Markdown report](../results.md#reports) becomes the job's summary page: a table of every
+  check's result and the failures with their [diagnostics](../results.md#diagnostics). For a CI system that shows
+  tests, write `--format junit --output koality.xml` instead.
 - **Inputs:** the date goes through an environment variable rather than `${{ inputs.date }}` in the script, so an
   input can't inject shell code.
 - **Extensions:** `koality setup` installs the configuration's [extensions](../configuration.md#duckdb-extensions),

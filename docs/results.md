@@ -45,6 +45,28 @@ attached database must not be `READ_ONLY`. The table uses the corresponding BigQ
 `koality run` uses an in-memory DuckDB session. If `result_table` resolves to an in-memory database (e.g. no
 `database_accessor` and no attached file), the results are lost when koality exits, and koality logs a warning.
 
+## Reports
+
+`koality run --format` writes a report of the run, to standard output or, with `--output`, to a file (replacing it):
+
+```bash
+koality run --config_path checks.yaml --format json --output koality.json      # for tools
+koality run --config_path checks.yaml --format junit --output koality.xml      # for CI systems
+koality run --config_path checks.yaml --format markdown >> "$GITHUB_STEP_SUMMARY"  # for people
+```
+
+| Format | What it is |
+|---|---|
+| `json` | `{"name", "summary": {"checks", "passed", "failed", "errored", "monitor_only"}, "checks": [...]}`, a record per check with its `bundle`, `index`, `check_type`, `metric`, `table`, `column`, `identifier`, `date`, `result`, `value`, `lower_threshold`, `upper_threshold`, `message` and `diagnostics`; open thresholds are `null` |
+| `junit` | JUnit XML: a test suite per bundle and a test case per check, a failed check as a `<failure>` and an errored one as an `<error>`, with its message (and the failed query); CI systems such as GitLab, Jenkins or Azure DevOps show them as tests |
+| `markdown` | the counts, a table with a row per check, and the failures with their messages, e.g. for a GitHub Actions job summary or a pull request comment |
+
+The report is written after the checks ran, whether they passed or not, and the exit code stays the same, unless the
+report can't be written (exit code 2, e.g. a missing directory of `--output`). A run that
+stops before (exit code 2, e.g. an invalid configuration or a database that can't be attached) writes none, and
+leaves an existing `--output` file as it is: in a CI workspace kept between runs, remove it before the run. In
+Python, `koality.report.render(executor, "json")` returns the report of an executor that has run.
+
 ## Exit codes
 
 `koality run` reports the outcome through its exit code, so it can gate CI jobs and orchestrator tasks:
