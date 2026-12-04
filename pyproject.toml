@@ -91,6 +91,10 @@ services = [
 include = ["pyproject.toml", "src/**/*.py", "tests/**/*.py"]
 line-length = 120
 
+[tool.ruff.format]
+# Also formats the Python examples in docstrings (doctests and ```python blocks)
+docstring-code-format = true
+
 [tool.ruff.lint]
 select = ["ALL"]
 ignore = [
@@ -116,7 +120,9 @@ markers = [
     "bigquery_live: live BigQuery tests requiring real GCP credentials (opt-in, excluded by default)",
     "services: contract tests against emulated services started with testcontainers (opt-in, excluded by default)",
 ]
-testpaths = ["tests"]
+# Also runs the docstring examples (`>>>`) in src/ as doctests
+addopts = "--doctest-modules"
+testpaths = ["tests", "src"]
 
 [tool.coverage.run]
 branch = true

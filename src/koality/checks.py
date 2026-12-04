@@ -362,7 +362,8 @@ class DataQualityCheck(abc.ABC):
         Args:
             filters_config: Dictionary containing filter configurations.
 
-        Example YAML:
+        Example:
+            ```yaml
             filters:
               partition_date:
                 column: BQ_PARTITIONTIME
@@ -380,10 +381,11 @@ class DataQualityCheck(abc.ABC):
                 column: category
                 value: ["toys", "electronics"]
                 operator: "IN"
+            ```
 
         Returns:
-            A dict of the format:
-                {"partition_date": {"column": "DATE", "value": "2020-01-01", "operator": "=", "type": "date"}, ...}
+            A dict of the format
+                `{"partition_date": {"column": "DATE", "value": "2020-01-01", "operator": "=", "type": "date"}, ...}`
 
         """
         filters: dict[str, dict[str, Any]] = {}
@@ -476,11 +478,13 @@ class DataQualityCheck(abc.ABC):
         """Generate the where statement for the check query using the specified filters.
 
         Args:
-            filters: A dict containing filter specifications, e.g.,
+            filters: A dict containing filter specifications (see the example below).
             strip_dotted_columns: When True (default), dotted column names (e.g. "a.b") are
                 transformed based on the data source:
+
                 - With database_accessor: converted to underscores ("a_b") for flattened data
                 - Without database_accessor: kept as dots ("a.b") for native DuckDB structs
+
                 If False, the full dotted expression is preserved regardless (used when
                 querying source databases that expect the original dotted column syntax).
             database_accessor: Optional database accessor string. When provided and non-empty,
@@ -489,35 +493,19 @@ class DataQualityCheck(abc.ABC):
             dialect: How values, date columns and date literals are written (DuckDB by default; the fetch
                 query uses the source's backend, e.g. BigQuery literals).
 
-                Example filters:
-                `{
-                    'identifier': {
-                        'column': 'shop_code',
-                        'value': 'SHOP01',
-                        'operator': '=',
-                        'type': 'identifier'
-                    },
-                    'date': {
-                        'column': 'date',
-                        'value': '2023-01-01',
-                        'operator': '=',
-                        'type': 'date'
-                    },
-                    'revenue': {
-                        'column': 'total_revenue',
-                        'value': 1000,
-                        'operator': '>='
-                    },
-                    'category': {
-                        'column': 'category',
-                        'value': ['toys', 'electronics'],
-                        'operator': 'IN'
-                    }
-                }`
+        Example:
+            ```python
+            {
+                "identifier": {"column": "shop_code", "value": "SHOP01", "operator": "=", "type": "identifier"},
+                "date": {"column": "date", "value": "2023-01-01", "operator": "=", "type": "date"},
+                "revenue": {"column": "total_revenue", "value": 1000, "operator": ">="},
+                "category": {"column": "category", "value": ["toys", "electronics"], "operator": "IN"},
+            }
+            ```
 
         Returns:
-            A WHERE statement to restrict the data being used for the check, e.g.,
-            'WHERE shop_code = 'SHOP01' AND date = '2023-01-01' AND total_revenue >= 1000'
+            A WHERE statement to restrict the data being used for the check, e.g.
+                `WHERE shop_code = 'SHOP01' AND date = '2023-01-01' AND total_revenue >= 1000`
 
         """
         if len(filters) == 0:
@@ -668,18 +656,20 @@ class NullRatioCheck(ColumnTransformationCheck):
     Inherits from ColumnTransformationCheck; see its documentation for argument descriptions.
 
     Example:
-    NullRatioCheck(
-        database_accessor="project.dataset",
-        database_provider=None,
-        table="project.dataset.table",
-        check_column="orders",
-        filters={
-            "identifier": {"column": "shop_code", "value": "SHOP01", "type": "identifier"},
-            "date": {"column": "date", "value": "2023-01-01", "type": "date"},
-        },
-        lower_threshold=0.9,
-        upper_threshold=1.0,
-    )
+        ```python
+        NullRatioCheck(
+            database_accessor="project.dataset",
+            database_provider=None,
+            table="project.dataset.table",
+            check_column="orders",
+            filters={
+                "identifier": {"column": "shop_code", "value": "SHOP01", "type": "identifier"},
+                "date": {"column": "date", "value": "2023-01-01", "type": "date"},
+            },
+            lower_threshold=0.9,
+            upper_threshold=1.0,
+        )
+        ```
 
     """
 
@@ -705,16 +695,18 @@ class RegexMatchCheck(ColumnTransformationCheck):
                         "SHOP[0-9]{2}-.*" to check for a shop code prefix like "SHOP01-")
 
     Example:
-    RegexMatchCheck(
-        database_accessor="project.dataset",
-        database_provider=None,
-        table="project.dataset.table",
-        check_column="orders",
-        regex_to_match="^SHOP[0-9]{2}-.*",
-        filters={"date": {"column": "date", "value": "2023-01-01", "type": "date"}},
-        lower_threshold=0.9,
-        upper_threshold=1.0,
-    )
+        ```python
+        RegexMatchCheck(
+            database_accessor="project.dataset",
+            database_provider=None,
+            table="project.dataset.table",
+            check_column="orders",
+            regex_to_match="^SHOP[0-9]{2}-.*",
+            filters={"date": {"column": "date", "value": "2023-01-01", "type": "date"}},
+            lower_threshold=0.9,
+            upper_threshold=1.0,
+        )
+        ```
 
     """
 
@@ -757,25 +749,28 @@ class ValuesInSetCheck(ColumnTransformationCheck):
 
     Args:
         value_set: A list of values (or a string representation of such a list) to be checked.
-                   Single values are also allowed. Examples for valid inputs:
-                   - ["shoes", "clothing"]
-                   - "clothing"
-                   - '("shoes", "toys")'
+            Single values are also allowed. Examples for valid inputs:
+
+            - ["shoes", "clothing"]
+            - "clothing"
+            - '("shoes", "toys")'
 
     Example:
-    ValuesInSetCheck(
-        database_accessor="project.dataset",
-        database_provider=None,
-        table="project.dataset.table",
-        check_column="category",
-        value_set='("toys", "shoes")',
-        filters={
-            "identifier": {"column": "shop_code", "value": "SHOP01", "type": "identifier"},
-            "date": {"column": "date", "value": "2023-01-01", "type": "date"},
-        },
-        lower_threshold=0.9,
-        upper_threshold=1.0,
-    )
+        ```python
+        ValuesInSetCheck(
+            database_accessor="project.dataset",
+            database_provider=None,
+            table="project.dataset.table",
+            check_column="category",
+            value_set='("toys", "shoes")',
+            filters={
+                "identifier": {"column": "shop_code", "value": "SHOP01", "type": "identifier"},
+                "date": {"column": "date", "value": "2023-01-01", "type": "date"},
+            },
+            lower_threshold=0.9,
+            upper_threshold=1.0,
+        )
+        ```
 
     """
 
@@ -830,19 +825,21 @@ class RollingValuesInSetCheck(ValuesInSetCheck):
         filters: Filter configuration dict. Must include a 'date' filter with column and value.
 
     Example:
-    RollingValuesInSetCheck(
-        database_accessor="my-gcp-project.SHOP01",
-        database_provider=None,
-        table="my-gcp-project.SHOP01.orders",
-        check_column="category",
-        value_set='("toys", "shoes")',
-        filters={
-            "partition_date": {"column": "DATE", "value": "2023-01-01", "type": "date"},
-            "identifier": {"column": "shop_code", "value": "SHOP01", "type": "identifier"},
-        },
-        lower_threshold=0.9,
-        upper_threshold=1.0,
-    )
+        ```python
+        RollingValuesInSetCheck(
+            database_accessor="my-gcp-project.SHOP01",
+            database_provider=None,
+            table="my-gcp-project.SHOP01.orders",
+            check_column="category",
+            value_set='("toys", "shoes")',
+            filters={
+                "partition_date": {"column": "DATE", "value": "2023-01-01", "type": "date"},
+                "identifier": {"column": "shop_code", "value": "SHOP01", "type": "identifier"},
+            },
+            lower_threshold=0.9,
+            upper_threshold=1.0,
+        )
+        ```
 
     """
 
@@ -902,18 +899,20 @@ class DuplicateCheck(ColumnTransformationCheck):
     Counts all rows minus distinct counts. Inherits from ColumnTransformationCheck.
 
     Example:
-    DuplicateCheck(
-        database_accessor="my-gcp-project.SHOP01",
-        database_provider=None,
-        table="my-gcp-project.SHOP01.skufeed_latest",
-        check_column="sku_id",
-        filters={
-            "identifier": {"column": "shop_code", "value": "SHOP01", "type": "identifier"},
-            "date": {"column": "DATE", "value": "2023-01-01", "type": "date"},
-        },
-        lower_threshold=0.0,
-        upper_threshold=0.0,
-    )
+        ```python
+        DuplicateCheck(
+            database_accessor="my-gcp-project.SHOP01",
+            database_provider=None,
+            table="my-gcp-project.SHOP01.skufeed_latest",
+            check_column="sku_id",
+            filters={
+                "identifier": {"column": "shop_code", "value": "SHOP01", "type": "identifier"},
+                "date": {"column": "DATE", "value": "2023-01-01", "type": "date"},
+            },
+            lower_threshold=0.0,
+            upper_threshold=0.0,
+        )
+        ```
 
     """
 
@@ -933,23 +932,26 @@ class CountCheck(ColumnTransformationCheck):
 
     Args:
         distinct: Indicates if the count should count all rows or only distinct values
-                  of a specific column.
-                  Note: distinct=True cannot be used with check_column="*".
+            of a specific column.
+
+            Note: distinct=True cannot be used with check_column="*".
 
     Example:
-    CountCheck(
-        database_accessor="my-gcp-project.SHOP01",
-        database_provider=None,
-        table="my-gcp-project.SHOP01.skufeed_latest",
-        check_column="sku_id",
-        distinct=True,
-        filters={
-            "identifier": {"column": "shop_code", "value": "SHOP01", "type": "identifier"},
-            "date": {"column": "DATE", "value": "2023-01-01", "type": "date"},
-        },
-        lower_threshold=10000.0,
-        upper_threshold=99999.0,
-    )
+        ```python
+        CountCheck(
+            database_accessor="my-gcp-project.SHOP01",
+            database_provider=None,
+            table="my-gcp-project.SHOP01.skufeed_latest",
+            check_column="sku_id",
+            distinct=True,
+            filters={
+                "identifier": {"column": "shop_code", "value": "SHOP01", "type": "identifier"},
+                "date": {"column": "DATE", "value": "2023-01-01", "type": "date"},
+            },
+            lower_threshold=10000.0,
+            upper_threshold=99999.0,
+        )
+        ```
 
     """
 
@@ -1046,23 +1048,26 @@ class OccurrenceCheck(ColumnTransformationCheck):
 
     Args:
         max_or_min: Check either the maximum or minimum occurrence of any value.
-                    If you want to check if any value occurs more than x times, use 'max' and upper_threshold=x
-                    If you want to check if any value occurs less than y times, use 'min' and lower_threshold=y
+
+            - If you want to check if any value occurs more than x times, use 'max' and upper_threshold=x
+            - If you want to check if any value occurs less than y times, use 'min' and lower_threshold=y
 
     Example:
-    OccurrenceCheck(
-        database_accessor="my-gcp-project.SHOP01",
-        database_provider=None,
-        max_or_min="max",
-        table="my-gcp-project.SHOP01.skufeed_latest",
-        check_column="sku_id",
-        filters={
-            "identifier": {"column": "shop_code", "value": "SHOP01", "type": "identifier"},
-            "date": {"column": "DATE", "value": "2023-01-01", "type": "date"},
-        },
-        lower_threshold=0,
-        upper_threshold=500,
-    )
+        ```python
+        OccurrenceCheck(
+            database_accessor="my-gcp-project.SHOP01",
+            database_provider=None,
+            max_or_min="max",
+            table="my-gcp-project.SHOP01.skufeed_latest",
+            check_column="sku_id",
+            filters={
+                "identifier": {"column": "shop_code", "value": "SHOP01", "type": "identifier"},
+                "date": {"column": "DATE", "value": "2023-01-01", "type": "date"},
+            },
+            lower_threshold=0,
+            upper_threshold=500,
+        )
+        ```
 
     """
 
@@ -1134,25 +1139,27 @@ class MatchRateCheck(DataQualityCheck):
         extra_info: Optional additional text that will be added to the end of the failure message
 
     Example:
-    MatchRateCheck(
-        database_accessor="my-gcp-project.SHOP01",
-        database_provider=None,
-        left_table="my-gcp-project.SHOP01.pdp_views",
-        right_table="my-gcp-project.SHOP01.skufeed_latest",
-        join_columns_left=["DATE", "product_number_v2"],
-        join_columns_right=["DATE", "product_number"],
-        check_column="product_number",
-        filters={
-            "identifier": {"column": "shop_code", "value": "SHOP01", "type": "identifier"},
-            "date": {"column": "DATE", "value": "2023-01-01", "type": "date"},
-        },
-        filters_left={
-            "status": {"column": "order_status", "value": "completed"},
-        },
-        filters_right={
-            "active": {"column": "is_active", "value": True},
-        },
-    )
+        ```python
+        MatchRateCheck(
+            database_accessor="my-gcp-project.SHOP01",
+            database_provider=None,
+            left_table="my-gcp-project.SHOP01.pdp_views",
+            right_table="my-gcp-project.SHOP01.skufeed_latest",
+            join_columns_left=["DATE", "product_number_v2"],
+            join_columns_right=["DATE", "product_number"],
+            check_column="product_number",
+            filters={
+                "identifier": {"column": "shop_code", "value": "SHOP01", "type": "identifier"},
+                "date": {"column": "DATE", "value": "2023-01-01", "type": "date"},
+            },
+            filters_left={
+                "status": {"column": "order_status", "value": "completed"},
+            },
+            filters_right={
+                "active": {"column": "is_active", "value": True},
+            },
+        )
+        ```
 
     """
 
@@ -1326,19 +1333,21 @@ class RelCountChangeCheck(DataQualityCheck):  # TODO: (non)distinct counts param
         filters: Filter configuration dict. Must include a 'date' filter with column and value.
 
     Example:
-    RelCountChangeCheck(
-        database_accessor="my-gcp-project.SHOP01",
-        database_provider=None,
-        table="my-gcp-project.SHOP01.skufeed_latest",
-        check_column="sku_id",
-        rolling_days=7,
-        filters={
-            "partition_date": {"column": "DATE", "value": "2023-01-01", "type": "date"},
-            "identifier": {"column": "shop_code", "value": "SHOP01", "type": "identifier"},
-        },
-        lower_threshold=-0.15,
-        upper_threshold=0.15,
-    )
+        ```python
+        RelCountChangeCheck(
+            database_accessor="my-gcp-project.SHOP01",
+            database_provider=None,
+            table="my-gcp-project.SHOP01.skufeed_latest",
+            check_column="sku_id",
+            rolling_days=7,
+            filters={
+                "partition_date": {"column": "DATE", "value": "2023-01-01", "type": "date"},
+                "identifier": {"column": "shop_code", "value": "SHOP01", "type": "identifier"},
+            },
+            lower_threshold=-0.15,
+            upper_threshold=0.15,
+        )
+        ```
 
     """
 
@@ -1465,8 +1474,10 @@ class IqrOutlierCheck(ColumnTransformationCheck):
 
     The IQR method is based on the 25th and 75th percentiles of the data. The
     thresholds are calculated as follows:
-        - lower_threshold = q25 - iqr_factor * (q75 - q25)
-        - upper_threshold = q75 + iqr_factor * (q75 - q25)
+
+    - lower_threshold = q25 - iqr_factor * (q75 - q25)
+    - upper_threshold = q75 + iqr_factor * (q75 - q25)
+
     Note: `lower_threshold` and `upper_threshold` are calculated internally and should
     not be provided directly in the configuration for IqrOutlierCheck.
 
@@ -1477,19 +1488,21 @@ class IqrOutlierCheck(ColumnTransformationCheck):
         iqr_factor: Multiplier for IQR range (minimum 1.5).
 
     Example:
-    IqrOutlierCheck(
-        database_accessor="my-gcp-project.SHOP01",
-        database_provider=None,
-        check_column="num_orders",
-        table="my-gcp-project.SHOP01.orders",
-        interval_days=14,
-        how="both",
-        iqr_factor=1.5,
-        filters={
-            "partition_date": {"column": "DATE", "value": "2023-01-01", "type": "date"},
-            "identifier": {"column": "shop_code", "value": "SHOP01", "type": "identifier"},
-        },
-    )
+        ```python
+        IqrOutlierCheck(
+            database_accessor="my-gcp-project.SHOP01",
+            database_provider=None,
+            check_column="num_orders",
+            table="my-gcp-project.SHOP01.orders",
+            interval_days=14,
+            how="both",
+            iqr_factor=1.5,
+            filters={
+                "partition_date": {"column": "DATE", "value": "2023-01-01", "type": "date"},
+                "identifier": {"column": "shop_code", "value": "SHOP01", "type": "identifier"},
+            },
+        )
+        ```
 
     """
 
