@@ -25,6 +25,7 @@ Commands:
 import inspect
 import os
 import traceback
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, NoReturn, get_args
 
@@ -100,26 +101,59 @@ def _format_help(text: str) -> str:
     return "\n\n".join(paragraphs) + (f"\n\n{form_feed}{hidden}" if form_feed else "")
 
 
+def _keep_example(help_text: str, own_help: str) -> str:
+    r"""Put an option's "Example: ..." into a paragraph of its own that Click keeps as written (marked with "\b").
+
+    Click appends its extras (e.g. "[default: x]") to the option's own help, so they move before the example, which
+    stays a command that can be copied.
+    """
+    extras = help_text[len(own_help) :] if own_help and help_text.startswith(own_help) else ""
+    text, found, example = own_help.partition("Example: ") if extras else help_text.partition("Example: ")
+    if not found or "\b" in help_text:
+        return help_text
+    return f"{text.rstrip()}{extras}\n\n\b\nExample: {example.strip()}"
+
+
+class _HelpFormatter(click.HelpFormatter):
+    """Click's help formatter, without the trailing spaces it writes when indenting an empty line of a list."""
+
+    def write_dl(self, rows: Iterable[tuple[str, str]], col_max: int = 30, col_spacing: int = 2) -> None:
+        """Write the definition list (e.g. the options), then strip trailing spaces from its lines."""
+        start = len(self.buffer)
+        super().write_dl(rows, col_max, col_spacing)
+        written = "".join(self.buffer[start:])
+        self.buffer[start:] = ["\n".join(line.rstrip() for line in written.split("\n"))]
+
+
+class _Context(click.Context):
+    formatter_class = _HelpFormatter
+
+
 class _Command(click.Command):
-    """A koality command, whose --help shows example commands as written (see `_format_help`)."""
+    """A koality command, whose --help shows example commands as written (see `_format_help`, `_keep_example`)."""
+
+    context_class = _Context
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:  # noqa: ANN401
         """Create the command, preparing its help for Click's wrapping."""
         super().__init__(*args, **kwargs)
         if self.help:
             self.help = _format_help(self.help)
-        for param in self.params:
-            # An option's example gets a paragraph of its own that Click keeps as written, like the usage examples:
-            # only once, and not where Click appends e.g. "[required]" to the help, which would join the example
-            if (
-                isinstance(param, click.Option)
-                and param.help
-                and "Example: " in param.help
-                and "\b" not in param.help
-                and not (param.required or param.show_default or param.show_envvar)
-            ):
-                text, _, example = param.help.partition("Example: ")
-                param.help = f"{text.rstrip()}\n\n\b\nExample: {example}"
+
+    def format_options(self, ctx: click.Context, formatter: click.HelpFormatter) -> None:
+        """Write the options as Click does, with each option's example kept whole (see `_keep_example`).
+
+        Done here rather than on the options' help, so it sees the extras Click adds for this context (e.g. defaults
+        shown through `context_settings`) and doesn't change the options themselves.
+        """
+        rows = []
+        for param in self.get_params(ctx):
+            record = param.get_help_record(ctx)
+            if record is not None and not isinstance(param, click.Argument):
+                rows.append((record[0], _keep_example(record[1], getattr(param, "help", None) or "")))
+        if rows:
+            with formatter.section("Options"):
+                formatter.write_dl(rows)
 
 
 class _Group(click.Group):
