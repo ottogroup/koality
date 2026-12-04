@@ -79,6 +79,7 @@ dev = [
 ]
 
 docs = [
+    "griffe-pydantic>=1.1,<2",
     # Zensical's mkdocstrings support needs mkdocstrings >= 1 (mkdocstrings-python 2)
     "mkdocstrings-python>=2.0,<3",
     "zensical>=0.1.5,<1",
