@@ -147,7 +147,10 @@ Identity Federation rather than a static service account key.
 
 ### Code Quality
 
-We use [Ruff](https://docs.astral.sh/ruff/) for linting and formatting:
+We use [Ruff](https://docs.astral.sh/ruff/) for linting and formatting. It also formats the Python examples in
+docstrings (`>>>` doctests and ```` ```python ```` blocks), and `poe test` runs the doctests in `src/`.
+Ruff's formatter drops the blank line after a non-Python code block (e.g. ```` ```yaml ````) that ends a
+docstring, which the linter requires (D413), so put such an example before the docstring's last section.
 
 ```bash
 # Format code

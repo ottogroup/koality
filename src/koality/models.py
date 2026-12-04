@@ -43,22 +43,8 @@ RESULT_FIELDS = frozenset(
 class FilterConfig(BaseModel):
     """Configuration for a single filter.
 
-    Attributes:
-        column: The database column name to filter on.
-        value: The filter value (can be any type, will be converted to string in SQL).
-            For IN/NOT IN operators, use a list of values.
-            For date filters, supports relative dates like "today", "yesterday",
-            and offsets like "yesterday-2" or "today+1".
-        operator: SQL comparison operator. Defaults to "=" (equality).
-        type: Filter type - "date" for date filters (used for rolling checks),
-            "identifier" for identifier filters (e.g., shop_id),
-            "other" for regular filters. Only one "date" and one "identifier" type
-            filter is allowed per configuration.
-            When type="date", the value is automatically parsed as a date.
-        parse_as_date: If True, the value will be parsed as a date even for type="other".
-            Useful for filters that need date parsing but aren't the primary date filter.
-
     Example:
+        ```yaml
         filters:
           partition_date:
             column: BQ_PARTITIONTIME
@@ -76,6 +62,22 @@ class FilterConfig(BaseModel):
             column: total_revenue
             value: 1000
             operator: ">="
+        ```
+
+    Attributes:
+        column: The database column name to filter on.
+        value: The filter value (can be any type, will be converted to string in SQL).
+            For IN/NOT IN operators, use a list of values.
+            For date filters, supports relative dates like "today", "yesterday",
+            and offsets like "yesterday-2" or "today+1".
+        operator: SQL comparison operator. Defaults to "=" (equality).
+        type: Filter type - "date" for date filters (used for rolling checks),
+            "identifier" for identifier filters (e.g., shop_id),
+            "other" for regular filters. Only one "date" and one "identifier" type
+            filter is allowed per configuration.
+            When type="date", the value is automatically parsed as a date.
+        parse_as_date: If True, the value will be parsed as a date even for type="other".
+            Useful for filters that need date parsing but aren't the primary date filter.
 
     """
 

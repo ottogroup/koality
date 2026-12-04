@@ -61,7 +61,7 @@ def quote_identifier(name: str) -> str:
 def split_table_name(table: str) -> list[str]:
     """Split a dotted table name into its parts; double-quoted parts may contain dots.
 
-    Example:
+    Examples:
         >>> split_table_name('sales."my.orders"')
         ['sales', 'my.orders']
 
@@ -91,13 +91,15 @@ def qualify_table_name(database_accessor: str, table: str) -> str:
 
     Each dot-separated part is quoted separately; quote a part that contains a dot, e.g. '"my.orders"'.
     Accepted forms:
-        - "orders" -> "accessor"."orders" (catalog's default schema)
-        - "sales.orders" -> "accessor"."sales"."orders"
-        - "accessor.orders" -> "accessor"."orders"
-        - "catalog.schema.orders" -> used as given
+
+    - "orders" -> "accessor"."orders" (catalog's default schema)
+    - "sales.orders" -> "accessor"."sales"."orders"
+    - "accessor.orders" -> "accessor"."orders"
+    - "catalog.schema.orders" -> used as given
+
     Without an accessor, the parts are only quoted.
 
-    Example:
+    Examples:
         >>> qualify_table_name("warehouse", "sales.orders")
         '"warehouse"."sales"."orders"'
 
@@ -113,7 +115,7 @@ def split_catalog(database_accessor: str, table: str) -> tuple[str | None, list[
     A two-part name counts as `catalog.table` only if its first part is the accessor; otherwise it is
     `schema.table`. Three or more parts always start with the catalog.
 
-    Example:
+    Examples:
         >>> split_catalog("warehouse", "warehouse.orders")
         ('warehouse', ['orders'])
         >>> split_catalog("warehouse", "sales.orders")
@@ -219,7 +221,7 @@ def substitute_variables(text: str, variables: dict[str, str]) -> str:
     Raises:
         ValueError: If a variable is referenced but not defined.
 
-    Example:
+    Examples:
         >>> substitute_variables("project=${PROJECT_ID}", {"PROJECT_ID": "my-project"})
         'project=my-project'
 

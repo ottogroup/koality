@@ -115,6 +115,10 @@ Types of changes:
 
 ### Fixed
 
+- The examples in the API reference (the check classes, `FilterConfig`, `get_filters`, `assemble_where_statement`,
+  the `utils` doctests and the CLI module and commands) render as code blocks instead of running together into one
+  paragraph. Ruff now formats the Python examples in docstrings (`docstring-code-format`), and `poe test` runs the
+  `>>>` examples as doctests ([#152](https://github.com/ottogroup/koality/issues/152))
 - An `IN` / `NOT IN` filter with a list value no longer crashes the executor when `database_accessor` is set
   (`TypeError: unhashable type: 'list'`), found by the new backend contract suite
   ([#106](https://github.com/ottogroup/koality/issues/106))

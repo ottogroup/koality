@@ -4,17 +4,19 @@
 This module provides the CLI for running, validating, and inspecting
 Koality data quality check configurations.
 
-Commands:
-    run: Execute data quality checks from a configuration file.
-    validate: Validate a configuration file without executing checks (--connect: check tables and columns).
-    setup: Install the DuckDB extensions a configuration declares, without executing checks.
-    print: Print the resolved configuration in various formats.
-
 Example:
+    ```console
     $ koality run --config_path checks.yaml
     $ koality validate --config_path checks.yaml
     $ koality setup --config_path checks.yaml
     $ koality print --config_path checks.yaml --format json
+    ```
+
+Commands:
+    - run: Execute data quality checks from a configuration file.
+    - validate: Validate a configuration file without executing checks (--connect: check tables and columns).
+    - setup: Install the DuckDB extensions a configuration declares, without executing checks.
+    - print: Print the resolved configuration in various formats.
 
 """
 
@@ -122,7 +124,8 @@ def run(
     can also be set via the DATABASE_SETUP_VARIABLES environment variable using
     comma-separated VAR=value pairs.
 
-    Examples:
+    Usage examples:
+
         koality run --config_path checks.yaml
 
         koality run --config_path checks.yaml -o partition_date=2023-01-01
@@ -647,7 +650,8 @@ def validate(  # noqa: C901, PLR0912
 
         130: Validation was interrupted.
 
-    Examples:
+    Usage examples:
+
         koality validate --config_path checks.yaml
 
         koality validate --config_path checks.yaml -o partition_date=2023-01-01
@@ -744,7 +748,8 @@ def setup(config_path: Path, force: bool) -> None:  # noqa: FBT001
 
         2: The configuration is invalid, or an extension could not be installed or loaded.
 
-    Examples:
+    Usage examples:
+
         koality setup --config_path checks.yaml
 
         koality setup --config_path checks.yaml --force
@@ -862,7 +867,8 @@ def print_config(
 
         json: JSON formatted output.
 
-    Examples:
+    Usage examples:
+
         koality print --config_path checks.yaml
 
         koality print --config_path checks.yaml --format json
