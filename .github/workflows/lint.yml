@@ -1,7 +1,6 @@
 name: Lint
 
 permissions:
-    id-token: write
     contents: read
 
 on:
@@ -40,3 +39,19 @@ jobs:
 
       - name: Run lint
         run: uv run poe lint
+
+  # The release builds the docs the same way, so a broken link fails here rather than the docs deploy
+  docs:
+    runs-on: "ubuntu-latest"
+    steps:
+      - name: Acquire sources
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@v10.3.3
+        with:
+          python-version: ${{ env.PYTHON }}
+
+      - name: Build documentation
+        run: uv run --only-group docs zensical build --strict --clean

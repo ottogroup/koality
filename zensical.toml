@@ -1,6 +1,7 @@
 # Documentation site, built with Zensical (https://zensical.org/docs/setup/basics/)
 [project]
 site_name = "Koality"
+site_url = "https://ottogroup.github.io/koality/"
 repo_url = "https://github.com/ottogroup/koality"
 repo_name = "ottogroup/koality"
 copyright = "Copyright &copy; 2025 Otto Group data.works GmbH"
@@ -53,7 +54,8 @@ pymdownx.tasklist.custom_checkbox = true
 language = "en"
 logo = "assets/logo/icon.svg"
 favicon = "assets/logo/icon.svg"
-# Custom icons in overrides/.icons/koality (the one.O marks of the footer's social links)
+# Custom icons in overrides/.icons/koality (the one.O marks of the footer's social links) and a 404 page that
+# redirects links to the former versioned docs
 custom_dir = "overrides"
 
 [project.theme.icon]
@@ -66,10 +68,6 @@ paths = ["src"]
 [project.extra]
 # The footer shows the copyright and the social links only
 generator = false
-
-# Version selector for the versions mike deploys (https://zensical.org/docs/compatibility/mkdocs/mike/)
-[project.extra.version]
-provider = "mike"
 
 [[project.extra.social]]
 icon = "fontawesome/brands/linkedin"

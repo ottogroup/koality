@@ -2,40 +2,63 @@ name: Release
 
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: "Also build and publish the package to PyPI (otherwise only the docs are deployed)"
+        type: boolean
+        default: false
   release:
     types:
       - published
+      # Also fires when a pre-release is promoted to a release, which `published` doesn't
+      - released
 
 env:
   OS: "ubuntu-latest"
   PYTHON: "3.15"
 
 jobs:
-  deploy:
+  # Needs Pages source "GitHub Actions" and a `github-pages` environment that allows tags `v*` (see CONTRIBUTING.md)
+  docs:
+    # The docs aren't versioned, so a pre-release mustn't replace the latest release's docs: `released` skips them
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.action == 'released' }}
     runs-on: "ubuntu-latest"
+    concurrency:
+      group: pages
+      cancel-in-progress: false
     permissions:
-      contents: write
+      contents: read
       pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: Acquire sources
-        uses: actions/checkout@v7 # zizmor: ignore[artipacked]
-
-      - run: git fetch origin gh-pages:gh-pages
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: astral-sh/setup-uv@v10.3.3
         with:
           python-version: ${{ env.PYTHON }}
 
-      - name: Configure Git user
-        run: |
-          git config --local user.email "github-actions[bot]@users.noreply.github.com"
-          git config --local user.name "github-actions[bot]"
+      - uses: actions/configure-pages@v6
 
-      - run: uv sync --only-group docs
+      - name: Build documentation
+        run: uv run --only-group docs zensical build --strict --clean
 
-      - run: uv run mike deploy v$(uvx --from=toml-cli toml get --toml-path=pyproject.toml project.version) latest --update-aliases --push
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5
 
   release:
+    # A full release fires both `published` and `released`; publish to PyPI once. A manual run publishes only from a tag
+    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.publish && startsWith(github.ref, 'refs/tags/v')) || github.event.action == 'published' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read

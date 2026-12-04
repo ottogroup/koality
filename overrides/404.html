@@ -1,0 +1,13 @@
+{% extends "main.html" %}
+{% block extrahead %}
+  <script>
+    // The docs used to be versioned (/latest/…, /v0.14.0/…): send those links to the same page of the current docs
+    {
+      const path = location.pathname.replace(/^(\/[^/]+)?\/(?:latest|v\d+\.\d+\.\d+)(?=\/|$)/, "$1");
+      if (path !== location.pathname) location.replace(path + location.search + location.hash);
+    }
+  </script>
+{% endblock %}
+{% block content %}
+  <h1>404 - Not found</h1>
+{% endblock %}

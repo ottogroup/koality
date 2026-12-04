@@ -174,7 +174,8 @@ poe check_githubactions
 
 The docs are built with [Zensical](https://zensical.org/), configured in `zensical.toml`; the API reference is
 rendered by mkdocstrings from the source in `src/`. Custom icons (e.g. the footer's one.O marks) live in
-`overrides/.icons/koality/`. Zensical needs a regular (not free-threaded) CPython build.
+`overrides/.icons/koality/`; `overrides/404.html` redirects links to the former versioned docs. Zensical needs a
+regular (not free-threaded) CPython build.
 
 ```bash
 # Serve docs locally with live reload
@@ -184,9 +185,14 @@ poe docs_serve
 poe docs_build
 ```
 
-Releases deploy versioned docs to GitHub Pages with
-[Zensical's fork of mike](https://zensical.org/docs/compatibility/mkdocs/mike/), which is installed from GitHub
-(see the `docs` dependency group in `pyproject.toml`).
+CI runs the same strict build on every pull request (the `Lint` workflow's `docs` job).
+
+The docs are not versioned: publishing a release (not a pre-release) builds them and deploys them to GitHub Pages
+(`.github/workflows/release.yml`), so https://ottogroup.github.io/koality/ shows the most recently published release.
+This needs the repository's Pages source set to "GitHub Actions" (Settings → Pages) and the `github-pages`
+environment's deployment rules to allow release tags (`v*`), since the workflow deploys from the release's tag; both
+are set. To redeploy the docs, run the workflow manually from the latest release's tag. A manual run publishes to
+PyPI only when its `publish` input is checked and it runs from a release tag.
 
 ## Pull Request Guidelines
 
