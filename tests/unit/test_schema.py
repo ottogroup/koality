@@ -5,7 +5,6 @@ import copy
 import json
 from pathlib import Path
 
-import jsonschema
 import pytest
 import yaml
 from click.testing import CliRunner
@@ -15,6 +14,9 @@ from koality.init import TEMPLATE
 from koality.models import SCHEMA_URL, Config, config_json_schema
 
 pytestmark = pytest.mark.unit
+
+# A dev dependency: the job testing the lowest runtime dependencies doesn't install it
+jsonschema = pytest.importorskip("jsonschema")
 
 PUBLISHED = Path(__file__).parents[2] / "docs" / "schema.json"
 VALIDATOR = jsonschema.Draft202012Validator(config_json_schema())
