@@ -10,7 +10,7 @@ from click.testing import CliRunner
 from pydantic import ValidationError
 
 from koality.cli import _apply_overwrites_to_dict, cli
-from koality.models import Config, _LocalDefaults
+from koality.models import Config, _LocalDefaults, load_yaml
 
 pytestmark = pytest.mark.unit
 
@@ -346,3 +346,79 @@ def test_check_column_star_is_rejected_for_a_check_reading_column_values() -> No
         Config.model_validate(
             _config(bundle={"checks": [{"check_type": "NullRatioCheck", "table": "orders", "check_column": "*"}]}),
         )
+
+
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [
+        ("NO", "NO"),
+        ("off", "off"),
+        ("Yes", "Yes"),
+        ("12:30", "12:30"),
+        ("010", 10),
+        ("0x1F", 31),
+        ("true", True),
+        ("False", False),
+        ("1.5", 1.5),
+        ("1e3", 1000.0),
+        ("~", None),
+        ("!!int 0b101", 5),
+    ],
+)
+def test_yaml_is_read_with_yaml_1_2_booleans_and_numbers(text: str, value: object) -> None:
+    """Unquoted yes/no/on/off and 12:30 stay text, 010 is decimal; only true/false are booleans (YAML 1.2)."""
+    assert load_yaml(f"value: {text}") == {"value": value}
+
+
+def test_config_from_yaml_keeps_a_filter_value_like_no_as_text() -> None:
+    """A filter value NO (e.g. Norway) is the text "NO", not False (0), as PyYAML's YAML 1.1 would read it."""
+    text = """
+name: x
+database_setup: ""
+database_accessor: ""
+defaults:
+  filters:
+    country: {column: country, value: NO}
+check_bundles:
+  - name: b
+    checks:
+      - {check_type: NullRatioCheck, table: t, check_column: c}
+"""
+    assert Config.from_yaml(text).check_bundles[0].checks[0].filters["country"].value == "NO"
+
+
+def test_an_explicit_int_that_is_no_integer_is_a_yaml_error() -> None:
+    """A YAMLError is reported as an invalid configuration, not with a traceback."""
+    with pytest.raises(yaml.YAMLError, match="expected an integer"):
+        load_yaml('value: !!int ""')
+
+
+def test_an_explicit_bool_that_is_no_boolean_is_a_yaml_error() -> None:
+    """PyYAML fails an explicit !!bool that is no boolean with a KeyError; koality reports it as a YAMLError."""
+    with pytest.raises(yaml.YAMLError, match="expected a boolean"):
+        load_yaml("value: !!bool maybe")
+
+
+def test_print_reports_a_yaml_error_as_an_invalid_configuration(tmp_path: Path) -> None:
+    """`koality print` reports a YAML error as an invalid configuration, not with a traceback."""
+    config_path = tmp_path / "checks.yaml"
+    config_path.write_text('value: !!int ""')
+
+    result = CliRunner().invoke(cli, ["print", "--config_path", str(config_path)])
+
+    assert result.exit_code == 1
+    assert "is invalid" in result.output
+    assert "expected an integer" in result.output
+
+
+def test_print_quotes_text_that_would_be_read_back_as_another_type(tmp_path: Path) -> None:
+    """`koality print` output reads back as the same config, e.g. a filter value '1E5' stays text."""
+    config_path = tmp_path / "checks.yaml"
+    # PyYAML's YAML 1.1 dumper doesn't quote 1E5
+    text = yaml.safe_dump(_config(defaults={"filters": {"code": {"column": "code", "value": "1E5"}}}))
+    config_path.write_text(text.replace("value: 1E5", "value: '1E5'"))
+
+    result = CliRunner().invoke(cli, ["print", "--config_path", str(config_path), "--format", "yaml"])
+
+    assert result.exit_code == 0, result.output
+    assert load_yaml(result.output)["defaults"]["filters"]["code"]["value"] == "1E5"

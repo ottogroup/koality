@@ -3,7 +3,6 @@
 
 import duckdb
 import pytest
-import yaml
 
 from koality.exceptions import DatabaseError, KoalityError
 from koality.executor import CheckExecutor
@@ -44,7 +43,7 @@ check_bundles:
       - check_type: CountCheck
         check_column: "*"
 """
-    config = Config.model_validate(yaml.safe_load(content))
+    config = Config.from_yaml(content)
     config.database_setup = database_setup
     return config
 

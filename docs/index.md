@@ -14,14 +14,13 @@ Koality is a Python library for data quality checks and monitoring based on Duck
 ## Quick Start
 
 ```python
-import yaml
+from pathlib import Path
 
 from koality import CheckExecutor
 from koality.models import Config
 
-# Load configuration from YAML
-with open("checks.yaml") as f:
-    config = Config.model_validate(yaml.safe_load(f))
+# Load configuration from YAML (as `koality run` reads it, e.g. an unquoted NO stays text)
+config = Config.from_yaml(Path("checks.yaml").read_text())
 
 # Execute checks
 executor = CheckExecutor(config)

@@ -6,7 +6,6 @@ from unittest.mock import patch
 
 import duckdb
 import pytest
-import yaml
 
 from koality.checks import CountCheck
 from koality.executor import CheckExecutor
@@ -42,7 +41,7 @@ check_bundles:
       - check_type: CountCheck
         check_column: "*"
 """
-    return Config.model_validate(yaml.safe_load(content))
+    return Config.from_yaml(content)
 
 
 @pytest.mark.integration

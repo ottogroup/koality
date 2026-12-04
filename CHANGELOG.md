@@ -129,9 +129,7 @@ Types of changes:
 ### Removed
 
 - The `pydantic-yaml` dependency, which koality itself never used. The docs loaded configs with its
-  `parse_yaml_raw_as`; they now use `Config.model_validate(yaml.safe_load(f))`, which parses YAML the way
-  `koality run` does: as YAML 1.1, so unquoted `yes`, `no`, `on` and `off` (e.g. a filter value `NO`) become
-  booleans, where `parse_yaml_raw_as` (YAML 1.2) kept them strings; quote them to keep strings. Code that imports
+  `parse_yaml_raw_as`; they now use `Config.from_yaml`, which reads YAML as `koality run` does. Code that imports
   `pydantic_yaml` needs to install it itself. CI checks for unused dependencies again
   ([#163](https://github.com/ottogroup/koality/issues/163))
 - Versioned docs: https://ottogroup.github.io/koality/ shows the docs of the most recently published release, which
@@ -141,6 +139,16 @@ Types of changes:
 
 ### Fixed
 
+- **BREAKING**: Configurations are read with YAML 1.2's booleans and numbers: an unquoted `yes`, `no`, `on` or
+  `off` (any case, e.g. the country code `NO`) stays text instead of becoming a boolean, `12:30` stays text instead
+  of the base-60 number 750, and `010` is 10 instead of the octal 8. Only `true` and `false` are booleans: write
+  them for a boolean setting such as `monitor_only` or `distinct`, and for a boolean filter value or `value_set`
+  (DuckDB can't compare a boolean column with the text `on` or `off`; such a value is written as `1`/`0` for now,
+  which BigQuery rejects, see [#179](https://github.com/ottogroup/koality/issues/179)).
+  Numbers also change: `1e5` is the number 100000.0 instead of text (quote a code such as `'1E5'`), `0o17` is 15,
+  and `1_000`, `1_000.5`, `0b101` and `-0x1F` are text instead of numbers. `Config.from_yaml` and
+  `koality.models.load_yaml` read YAML this way, and `koality print` quotes text these would read as another type
+  ([#173](https://github.com/ottogroup/koality/issues/173))
 - The release workflow deploys a release's docs only once its version is on PyPI (waiting up to 10 minutes),
   and not for a release older than the newest one, e.g. a backport, which would replace the newer docs
   ([#164](https://github.com/ottogroup/koality/issues/164))
