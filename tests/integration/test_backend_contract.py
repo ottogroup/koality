@@ -23,7 +23,7 @@ import duckdb
 import pytest
 from duckdb.sqltypes import DuckDBPyType
 
-from koality.backends import BigQueryBackend, bigquery_literal, register_backend
+from koality.backends import BigQueryBackend, DuckDBBackend, bigquery_literal, register_backend
 from koality.executor import CHECK_MAP, CheckExecutor
 from koality.models import Config
 
@@ -758,3 +758,97 @@ def test_results_persist_to_postgres(
         "RESULT": "character varying",
         "INSERT_TIMESTAMP": "timestamp without time zone",
     }
+
+
+@pytest.mark.services
+def test_s3_views_are_read_once_through_the_memory_accessor(
+    s3_parquet_service: Service,
+    make_executor: Callable[[Config], CheckExecutor],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With database_accessor `memory` (DuckDB's in-memory database), views over S3 files are fetched like tables.
+
+    The checks then read the staged rows, so each file is read from S3 once per run, not once per check.
+    """
+    config = Config.model_validate(
+        {
+            "name": "s3-memory",
+            "database_setup": s3_parquet_service.database_setup,
+            "database_accessor": "memory",
+            "defaults": {"filters": DATE_FILTER},
+            "check_bundles": [
+                {
+                    "name": "bundle",
+                    "defaults": {"table": "ShopOrders"},
+                    "checks": [
+                        {"check_type": "CountCheck", "check_column": "*", "lower_threshold": 1},
+                        {"check_type": "NullRatioCheck", "check_column": "amount", "upper_threshold": 0.5},
+                    ],
+                },
+            ],
+        },
+    )
+    executor = make_executor(config)
+    # Every read of the source goes through the backend's `query`; the checks run on the staged rows
+    queries: list[str] = []
+    query = DuckDBBackend.query
+    monkeypatch.setattr(DuckDBBackend, "query", lambda self, sql: queries.append(sql) or query(self, sql))
+
+    results = executor()
+
+    assert not executor.check_errored, executor.result_dicts
+    assert [(result["METRIC_NAME"], result["VALUE"]) for result in results] == [
+        ("row_count", 4),
+        ("amount_null_ratio", 0.25),
+    ]
+    assert len(queries) == 1
+    assert '"memory"."ShopOrders"' in queries[0]
+
+
+@pytest.mark.services
+def test_results_persist_to_iceberg(
+    iceberg_service: Service,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """Results are written to an Iceberg table in the attached REST catalog, and a second run appends."""
+    # The REST fixture's catalog writes no metadata-log, which DuckDB expects for a table written in the same session
+    setup = f"{iceberg_service.database_setup}; SET iceberg_use_metadata_log = false"
+    conn = _connect(setup)
+    try:
+        conn.execute("CREATE SCHEMA IF NOT EXISTS src.dqm")
+        conn.execute("DROP TABLE IF EXISTS src.dqm.results")
+    finally:
+        conn.close()
+    config = Config.model_validate(
+        {
+            "name": "iceberg-results",
+            "database_setup": setup,
+            "database_accessor": "src",
+            "defaults": {"result_table": "dqm.results", "filters": DATE_FILTER},
+            "check_bundles": [
+                {
+                    "name": "bundle",
+                    "checks": [
+                        {
+                            "check_type": "CountCheck",
+                            "table": "contract.ShopOrders",
+                            "check_column": "*",
+                            "lower_threshold": 1,
+                        },
+                    ],
+                },
+            ],
+        },
+    )
+
+    for _ in range(2):
+        executor = make_executor(config)
+        executor()
+        assert not executor.check_errored
+
+    conn = _connect(setup)
+    try:
+        rows = conn.execute('SELECT "METRIC_NAME", "VALUE", "RESULT" FROM src.dqm.results').fetchall()
+    finally:
+        conn.close()
+    assert rows == [("row_count", 4.0, "SUCCESS")] * 2

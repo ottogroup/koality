@@ -23,6 +23,8 @@ Koality uses DuckDB as its query engine. Currently supported:
 - **DuckDB (in-memory)** - Fully supported
 - **Google Cloud BigQuery** - Fully supported via DuckDB's BigQuery extension
 - **PostgreSQL** - Fully supported via DuckDB's `postgres` extension ([setup](databases/postgres.md))
+- **AWS: files on S3, Iceberg tables (Glue, S3 Tables, REST catalogs)** - Supported via DuckDB's `httpfs` and
+  `iceberg` extensions ([setup](databases/aws.md))
 
 Other databases that DuckDB attaches as a catalog (e.g. DuckDB files, MySQL, SQLite) use the default
 backend; databases that need special handling get their own [backend](machinery/backends.md). Contributions are welcome!
