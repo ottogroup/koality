@@ -18,6 +18,12 @@ Types of changes:
 
 ### Added
 
+- `koality init` writes a starter configuration: `--template` a commented example, `--table` checks proposed
+  from a table's data (a `CountCheck`, a `RelCountChangeCheck` on its date column, a `NullRatioCheck` per column,
+  a `ValuesInSetCheck` per text column with few values, a `DuplicateCheck` per unique key-like column), profiled
+  on the rows of its latest date, with thresholds set around their results there, so the configuration passes
+  on the data it was generated from. `--extension name[:repository]` installs and loads an extension first (e.g.
+  `bigquery:community`) and declares it in the configuration ([#114](https://github.com/ottogroup/koality/issues/114))
 - A docs page for AWS data (Databases → AWS): Parquet/CSV files on S3 through views and `database_accessor: memory`
   (each file read once per run), and Iceberg tables in the AWS Glue Data Catalog, Amazon S3 Tables or a REST
   catalog, with credentials through `credential_chain`. The contract suite tests reading S3 views once through
