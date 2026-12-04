@@ -85,13 +85,14 @@ When using BigQuery, Koality automatically uses the BigQuery Jobs API for reads 
 ### 2. Run Checks Programmatically
 
 ```python
+import yaml
+
 from koality import CheckExecutor
 from koality.models import Config
-from pydantic_yaml import parse_yaml_raw_as
 
 # Load configuration
 with open("checks.yaml") as f:
-    config = parse_yaml_raw_as(Config, f.read())
+    config = Config.model_validate(yaml.safe_load(f))
 
 # Create executor and run checks
 executor = CheckExecutor(config)
