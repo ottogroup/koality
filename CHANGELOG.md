@@ -18,6 +18,10 @@ Types of changes:
 
 ### Added
 
+- The docs show the version they were built from: a release's docs show it in the header (e.g. "Koality 0.15.0"),
+  and docs built from another ref, e.g. by a manual run of the release workflow from `main`, say in a banner
+  that they describe the development version (e.g. `main @ 8fa1db6`), which may differ from the latest release
+  ([#176](https://github.com/ottogroup/koality/issues/176))
 - `koality explain` shows what `koality run` would do without reading data: per check its bundle, type, tables,
   thresholds, filters after defaults and overwrites, and its SQL, plus the query that fetches each source table.
   `--bundle` and `--check-type` select checks, `--format json` writes JSON, and `--connect` runs
