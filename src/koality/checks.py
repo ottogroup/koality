@@ -46,7 +46,20 @@ def validate_table_name(name: str, label: str = "table name") -> None:
 
 
 class CheckOptions(TypedDict, total=False):
-    """Keyword options shared by all checks; see `DataQualityCheck` for their meaning."""
+    """Keyword options shared by all checks, passed as `**options`.
+
+    Attributes:
+        filters: The check's filters by name, each with `column`, `value` and optionally `operator` and `type`
+            (see [`FilterConfig`][koality.models.FilterConfig]).
+        identifier_format: How the identifier filter appears in results: "identifier" (`column=value`), "filter_name"
+            or "column_name".
+        identifier_placeholder: The identifier shown when the identifier filter has no value (default "ALL").
+        date_info: Text shown after the date in the failure message.
+        extra_info: Text appended to the failure message.
+        monitor_only: If True, the result isn't compared to the thresholds, so the check doesn't fail the run
+            (missing data and query errors still do).
+
+    """
 
     filters: dict[str, Any] | None
     identifier_format: str
@@ -62,12 +75,14 @@ class DataQualityCheck(abc.ABC):
     Provides generic methods relevant to all data quality check classes.
 
     Args:
-        table: Name of BQ table (e.g., "project.dataset.table")
-        check_column: Name of column to be checked (e.g., "category")
-        lower_threshold: Check will fail if check result < lower_threshold
-        upper_threshold: Check will fail if check result > upper_threshold
-        monitor_only: If True, no checks will be performed
-        extra_info: Optional additional text that will be added to the end of the failure message
+        database_accessor: The attached database the check reads from (e.g. "bq"); empty for tables in DuckDB itself.
+        database_provider: The attached database, which picks the backend (None for DuckDB itself).
+        table: The table to check (e.g. "project.dataset.table").
+        check_column: The column to check (e.g. "category").
+        lower_threshold: The check fails if its result is below this.
+        upper_threshold: The check fails if its result is above this.
+
+    The keyword-only arguments are the options in [`CheckOptions`][koality.checks.CheckOptions].
 
     """
 
@@ -567,13 +582,15 @@ class ColumnTransformationCheck(DataQualityCheck, abc.ABC):
     Subclasses set `transformation_name` as a class attribute and implement `transformation_statement`.
 
     Args:
-        table: Name of BQ table (e.g., "project.dataset.table")
-        check_column: Name of column to be checked (e.g., "category")
-        lower_threshold: Check will fail if check result < lower_threshold
-        upper_threshold: Check will fail if check result > upper_threshold
-        monitor_only: If True, no checks will be performed
-        extra_info: Optional additional text that will be added to the end of the failure message
-        transformation_name: Overrides the class's `transformation_name`
+        database_accessor: The attached database the check reads from (e.g. "bq"); empty for tables in DuckDB itself.
+        database_provider: The attached database, which picks the backend (None for DuckDB itself).
+        table: The table to check (e.g. "project.dataset.table").
+        check_column: The column to check (e.g. "category").
+        lower_threshold: The check fails if its result is below this.
+        upper_threshold: The check fails if its result is above this.
+        transformation_name: Overrides the class's `transformation_name`.
+
+    Further keyword options: see [`CheckOptions`][koality.checks.CheckOptions].
 
     """
 
@@ -657,7 +674,8 @@ class ColumnTransformationCheck(DataQualityCheck, abc.ABC):
 class NullRatioCheck(ColumnTransformationCheck):
     """Check the share of NULL values in a specific column of a table.
 
-    Inherits from ColumnTransformationCheck; see its documentation for argument descriptions.
+    Takes the arguments of [`ColumnTransformationCheck`][koality.checks.ColumnTransformationCheck] and the options in
+    [`CheckOptions`][koality.checks.CheckOptions].
 
     Example:
         ```python
@@ -694,7 +712,8 @@ class NullRatioCheck(ColumnTransformationCheck):
 class RegexMatchCheck(ColumnTransformationCheck):
     """Check the share of values matching a regex in a specific column of a table.
 
-    Inherits from ColumnTransformationCheck; see its documentation for argument descriptions.
+    Takes the arguments of [`ColumnTransformationCheck`][koality.checks.ColumnTransformationCheck] (except
+    `transformation_name`) and the options in [`CheckOptions`][koality.checks.CheckOptions].
 
     Args:
         regex_to_match: The regular expression to be checked on check_column (e.g.,
@@ -753,7 +772,8 @@ class RegexMatchCheck(ColumnTransformationCheck):
 class ValuesInSetCheck(ColumnTransformationCheck):
     """Check the share of values that match any value of a value set in a column.
 
-    Inherits from ColumnTransformationCheck; see its documentation for argument descriptions.
+    Takes the arguments of [`ColumnTransformationCheck`][koality.checks.ColumnTransformationCheck] and the options in
+    [`CheckOptions`][koality.checks.CheckOptions].
 
     Args:
         value_set: A list of values (or a string representation of such a list) to be checked.
@@ -827,12 +847,9 @@ class RollingValuesInSetCheck(ValuesInSetCheck):
 
     Similar to `ValuesInSetCheck`, but the share is computed for a longer time period
     (currently also including data of the 14 days before the actual check date).
-    It inherits from `koality.checks.ValuesInSetCheck`, and thus, also from
-    `koality.checks.ColumnTransformationCheck`, so we refer to argument descriptions
-    in its super class.
-
-    Args:
-        filters: Filter configuration dict. Must include a 'date' filter with column and value.
+    Takes the arguments of [`ValuesInSetCheck`][koality.checks.ValuesInSetCheck] (except `transformation_name`) and
+    the options in [`CheckOptions`][koality.checks.CheckOptions]; `filters` must include a filter with `type: date`,
+    with column and value.
 
     Example:
         ```python
@@ -908,7 +925,9 @@ class RollingValuesInSetCheck(ValuesInSetCheck):
 class DuplicateCheck(ColumnTransformationCheck):
     """Check the number of duplicates for a specific column.
 
-    Counts all rows minus distinct counts. Inherits from ColumnTransformationCheck.
+    Counts all rows minus distinct counts. Takes the arguments of
+    [`ColumnTransformationCheck`][koality.checks.ColumnTransformationCheck] and the options in
+    [`CheckOptions`][koality.checks.CheckOptions].
 
     Example:
         ```python
@@ -940,9 +959,8 @@ class DuplicateCheck(ColumnTransformationCheck):
 class CountCheck(ColumnTransformationCheck):
     """Check the number of rows or distinct values of a specific column.
 
-    Inherits from `koality.checks.ColumnTransformationCheck`, and thus, we refer to
-    argument descriptions in its super class, except for the `distinct` argument which
-    is added in this subclass.
+    Takes the arguments of [`ColumnTransformationCheck`][koality.checks.ColumnTransformationCheck] (except
+    `transformation_name`) and the options in [`CheckOptions`][koality.checks.CheckOptions].
 
     Args:
         distinct: Indicates if the count should count all rows or only distinct values
@@ -1019,7 +1037,8 @@ class CountCheck(ColumnTransformationCheck):
 class AverageCheck(ColumnTransformationCheck):
     """Compute the average (AVG) of a numeric column for the filtered rows.
 
-    Inherits from ColumnTransformationCheck. Thresholds apply to the computed average.
+    Takes the arguments of [`ColumnTransformationCheck`][koality.checks.ColumnTransformationCheck] and the options in
+    [`CheckOptions`][koality.checks.CheckOptions]. Thresholds apply to the computed average.
     """
 
     transformation_name = "avg"
@@ -1032,7 +1051,8 @@ class AverageCheck(ColumnTransformationCheck):
 class MaxCheck(ColumnTransformationCheck):
     """Compute the maximum (MAX) of a column for the filtered rows.
 
-    Inherits from ColumnTransformationCheck. Thresholds apply to the computed maximum.
+    Takes the arguments of [`ColumnTransformationCheck`][koality.checks.ColumnTransformationCheck] and the options in
+    [`CheckOptions`][koality.checks.CheckOptions]. Thresholds apply to the computed maximum.
     """
 
     transformation_name = "max"
@@ -1045,7 +1065,8 @@ class MaxCheck(ColumnTransformationCheck):
 class MinCheck(ColumnTransformationCheck):
     """Compute the minimum (MIN) of a column for the filtered rows.
 
-    Inherits from ColumnTransformationCheck. Thresholds apply to the computed minimum.
+    Takes the arguments of [`ColumnTransformationCheck`][koality.checks.ColumnTransformationCheck] and the options in
+    [`CheckOptions`][koality.checks.CheckOptions]. Thresholds apply to the computed minimum.
     """
 
     transformation_name = "min"
@@ -1058,9 +1079,9 @@ class MinCheck(ColumnTransformationCheck):
 class OccurrenceCheck(ColumnTransformationCheck):
     """Check how often any value in a column occurs.
 
-    Inherits from `koality.checks.ColumnTransformationCheck`, and thus, we refer to argument
-    descriptions in its super class.
-    Useful e.g. to check for a single product occurring unusually often (likely an error).
+    Useful e.g. to check for a single product occurring unusually often (likely an error). Takes the arguments of
+    [`ColumnTransformationCheck`][koality.checks.ColumnTransformationCheck] (except `transformation_name`) and the
+    options in [`CheckOptions`][koality.checks.CheckOptions].
 
     Args:
         max_or_min: Check either the maximum or minimum occurrence of any value.
@@ -1151,10 +1172,13 @@ class MatchRateCheck(DataQualityCheck):
                            (e.g., ["BQ_PARTITIONTIME", "productId"])
         join_columns_right: List of columns of right table to join data on
                             (e.g., ["PREDICTION_DATE", "product_number"])
-        lower_threshold: Check will fail if check result < lower_threshold
-        upper_threshold: Check will fail if check result > upper_threshold
-        monitor_only: If True, no checks will be performed
-        extra_info: Optional additional text that will be added to the end of the failure message
+        lower_threshold: The check fails if its result is below this.
+        upper_threshold: The check fails if its result is above this.
+        filters_left: Filters for the left table only, applied on top of `filters`.
+        filters_right: Filters for the right table only, applied on top of `filters`.
+
+    `database_accessor` and `database_provider` are as in [`DataQualityCheck`][koality.checks.DataQualityCheck].
+    Further keyword options (e.g. `filters`, applied to both tables): see [`CheckOptions`][koality.checks.CheckOptions].
 
     Example:
         ```python
@@ -1346,11 +1370,12 @@ class RelCountChangeCheck(DataQualityCheck):  # TODO: (non)distinct counts param
         check_column: Name of column to be checked (e.g., "category")
         rolling_days: The number of historic days to be taken into account for
                       the historic average baseline for the comparison (e.g., 7).
-        lower_threshold: Check will fail if check result < lower_threshold
-        upper_threshold: Check will fail if check result > upper_threshold
-        monitor_only: If True, no checks will be performed
-        extra_info: Optional additional text that will be added to the end of the failure message
-        filters: Filter configuration dict. Must include a 'date' filter with column and value.
+        lower_threshold: The check fails if its result is below this.
+        upper_threshold: The check fails if its result is above this.
+
+    `database_accessor` and `database_provider` are as in [`DataQualityCheck`][koality.checks.DataQualityCheck].
+    Further keyword options: see [`CheckOptions`][koality.checks.CheckOptions]; `filters` must include a filter with
+    `type: date`, with column and value.
 
     Example:
         ```python
@@ -1491,8 +1516,9 @@ class RelCountChangeCheck(DataQualityCheck):  # TODO: (non)distinct counts param
 class IqrOutlierCheck(ColumnTransformationCheck):
     """Check if a column value is an outlier based on the interquartile range (IQR) method.
 
-    Inherits from `koality.checks.ColumnTransformationCheck`, and thus, we refer to
-    argument descriptions in its super class.
+    Takes the arguments of [`ColumnTransformationCheck`][koality.checks.ColumnTransformationCheck] (except
+    `lower_threshold`, `upper_threshold` and `transformation_name`) and the options in
+    [`CheckOptions`][koality.checks.CheckOptions]. Its `filters` must include a filter with `type: date`.
 
     The IQR method is based on the 25th and 75th percentiles of the data. The
     thresholds are calculated as follows:
@@ -1504,7 +1530,6 @@ class IqrOutlierCheck(ColumnTransformationCheck):
     not be provided directly in the configuration for IqrOutlierCheck.
 
     Args:
-        filters: Filter configuration dict. Must include a filter with type='date'.
         interval_days: Number of historic days to use for IQR calculation.
         how: Check mode - 'both', 'upper', or 'lower' outliers.
         iqr_factor: Multiplier for IQR range (minimum 1.5).

@@ -39,6 +39,11 @@ Types of changes:
 
 ### Changed
 
+- The API reference shows every check's full signature, inherited parameters included, and each check documents
+  only its own parameters, linking to `ColumnTransformationCheck` and `CheckOptions` (which now documents the
+  shared options) for the rest. The docs enable Zensical's default features (e.g. copy buttons on code blocks,
+  instant navigation, back-to-top), a light/dark mode toggle, and `griffe-pydantic` for the config models' fields
+  ([#156](https://github.com/ottogroup/koality/issues/156))
 - `koality validate` loads the configuration as `koality run` does: it accepts `-o` overwrites and `-dsv` variables
   (or `DATABASE_SETUP_VARIABLES`), and reports an undefined `${VAR_NAME}` in `database_setup`. It now exits with `2`
   (was `1`) for an invalid configuration, matching `koality run`

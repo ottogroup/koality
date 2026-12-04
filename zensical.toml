@@ -54,6 +54,25 @@ pymdownx.tasklist.custom_checkbox = true
 language = "en"
 logo = "assets/logo/icon.svg"
 favicon = "assets/logo/icon.svg"
+# The features of Zensical's starter config (`zensical new`): copy buttons and annotations on code
+# blocks, instant navigation, breadcrumbs, back-to-top and previous/next links, highlighting of search terms
+features = [
+  "content.code.annotate",
+  "content.code.copy",
+  "content.code.select",
+  "content.footnote.tooltips",
+  "content.tabs.link",
+  "content.tooltips",
+  "navigation.footer",
+  "navigation.indexes",
+  "navigation.instant",
+  "navigation.instant.prefetch",
+  "navigation.path",
+  "navigation.sections",
+  "navigation.top",
+  "navigation.tracking",
+  "search.highlight",
+]
 # Custom icons in overrides/.icons/koality (the one.O marks of the footer's social links) and a 404 page that
 # redirects links to the former versioned docs
 custom_dir = "overrides"
@@ -61,9 +80,39 @@ custom_dir = "overrides"
 [project.theme.icon]
 repo = "fontawesome/brands/github"
 
+# Light and dark mode: follows the system setting, with a toggle in the header
+[[project.theme.palette]]
+media = "(prefers-color-scheme)"
+toggle.icon = "lucide/sun-moon"
+toggle.name = "Switch to light mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: light)"
+scheme = "default"
+toggle.icon = "lucide/sun"
+toggle.name = "Switch to dark mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: dark)"
+scheme = "slate"
+toggle.icon = "lucide/moon"
+toggle.name = "Switch to system preference"
+
 # API reference pages (`::: koality.…`), read from the source files, so the package needn't be installed
 [project.plugins.mkdocstrings.handlers.python]
 paths = ["src"]
+
+# Each class shows its full signature (with the inherited __init__), so every check's parameters appear, without
+# the __init__ docstrings' "Initialize the … check." summaries; griffe-pydantic adds the fields, validators and
+# config of the pydantic models
+[project.plugins.mkdocstrings.handlers.python.options]
+docstring_options = { ignore_init_summary = true }
+extensions = ["griffe_pydantic"]
+merge_init_into_class = true
+separate_signature = true
+show_signature_annotations = true
+signature_crossrefs = true
+unwrap_annotated = true
 
 [project.extra]
 # The footer shows the copyright and the social links only

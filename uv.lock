@@ -354,6 +354,18 @@ wheels = [
 ]
 
 [[package]]
+name = "griffe-pydantic"
+version = "1.3.2"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "griffelib" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/b8/18/5420f9df75e45717075c82c0b7c4dd1a23ce6987051ffd48107df2266d13/griffe_pydantic-1.3.2.tar.gz", hash = "sha256:4d7cddda2d30ef7814cd3d78af854d6fcc14f3f170bd07360babbec62673d4ca", size = 40000, upload-time = "2026-10-06T09:08:06.746Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/6e/57/157c6d57909082eb674fe080da72aff1ae7a87b7af2939ae9aceceb76783/griffe_pydantic-1.3.2-py3-none-any.whl", hash = "sha256:5bb5c61abb55556427dddcb43f187d734d96da34d3d35e218674e40ae1747a2a", size = 20765, upload-time = "2026-10-06T09:08:05.556Z" },
+]
+
+[[package]]
 name = "griffelib"
 version = "2.4.1"
 source = { registry = "https://pypi.org/simple" }
@@ -418,6 +430,7 @@ dev = [
     { name = "zizmor" },
 ]
 docs = [
+    { name = "griffe-pydantic" },
     { name = "mkdocstrings-python" },
     { name = "zensical" },
 ]
@@ -448,6 +461,7 @@ dev = [
     { name = "zizmor", specifier = ">=1.2.2,<2" },
 ]
 docs = [
+    { name = "griffe-pydantic", specifier = ">=1.1,<2" },
     { name = "mkdocstrings-python", specifier = ">=2.0,<3" },
     { name = "zensical", specifier = ">=0.1.5,<1" },
 ]
