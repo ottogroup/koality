@@ -12,6 +12,7 @@ from click.testing import CliRunner
 
 from koality.cli import (
     DATABASE_SETUP_VARIABLES_ENV,
+    EXIT_ERROR,
     _apply_overwrites_to_dict,
     _get_variables_with_env,
     _parse_env_variables,
@@ -149,8 +150,55 @@ class TestPrintCommand:
     def test_print_invalid_config(self, runner: CliRunner, invalid_config_file: Path) -> None:
         """Test print command with invalid configuration."""
         result = runner.invoke(cli, ["print", "--config_path", str(invalid_config_file)])
-        assert result.exit_code == 1
+        assert result.exit_code == EXIT_ERROR
         assert "is invalid" in result.output
+
+    @pytest.mark.parametrize(
+        ("content", "message"),
+        [
+            (b"name: x\n  bad: [unclosed\n", "is invalid"),
+            (b"name: \xff\xfe\n", "could not be read"),
+            (b"name: x\ndefaults:\n  filters:\n    d: {column: d, value: 2023-02-30}\n", "is invalid"),
+        ],
+    )
+    def test_print_reports_unreadable_or_malformed_files(
+        self,
+        runner: CliRunner,
+        tmp_path: Path,
+        content: bytes,
+        message: str,
+    ) -> None:
+        """Malformed YAML, a file that isn't UTF-8 or an impossible date is an error with exit code 2, no traceback."""
+        config_path = tmp_path / "checks.yaml"
+        config_path.write_bytes(content)
+
+        result = runner.invoke(cli, ["print", "--config_path", str(config_path)])
+
+        assert result.exit_code == EXIT_ERROR
+        assert message in result.output
+        assert "Traceback" not in result.output
+
+    def test_print_reports_an_undefined_variable(self, runner: CliRunner, tmp_path: Path) -> None:
+        """An undefined ${VAR} is reported, naming the variable, with exit code 2."""
+        config_path = tmp_path / "checks.yaml"
+        config_path.write_text(
+            'name: x\ndatabase_setup: "ATTACH \'${TOKEN}\' ${MISSING}"\ndatabase_accessor: ""\ndefaults: {}\n'
+            "check_bundles:\n  - name: b\n    checks:\n      - {check_type: CountCheck, table: t, check_column: '*'}\n",
+        )
+
+        result = runner.invoke(cli, ["print", "--config_path", str(config_path), "-dsv", "TOKEN=value"])
+
+        assert result.exit_code == EXIT_ERROR
+        assert "MISSING" in result.output
+
+    def test_print_exits_with_error_code_on_unexpected_error(self, runner: CliRunner, tmp_path: Path) -> None:
+        """An unexpected error (here an overwrite on a config whose check_bundles is empty) exits with 2, not 1."""
+        config_path = tmp_path / "checks.yaml"
+        config_path.write_text("name: x\ncheck_bundles:\n")
+
+        result = runner.invoke(cli, ["print", "--config_path", str(config_path), "-o", "partition_date=2023-01-01"])
+
+        assert result.exit_code == EXIT_ERROR
 
     def test_print_missing_file(self, runner: CliRunner) -> None:
         """Test print command with non-existent file."""
@@ -1361,3 +1409,15 @@ class TestDatabaseSetupVariables:
         # CLI should override env
         assert "project=cli-project" in parsed["database_setup"]
         assert "env-project" not in parsed["database_setup"]
+
+
+def test_setup_reports_an_impossible_date_as_an_invalid_configuration(tmp_path: Path) -> None:
+    """A date that doesn't exist is a config error (exit 2) in `koality setup`, as in the other commands."""
+    config_path = tmp_path / "checks.yaml"
+    config_path.write_text("name: x\nextensions: [httpfs]\ndefaults: {filters: {d: {column: d, value: 2023-02-30}}}\n")
+
+    result = CliRunner().invoke(cli, ["setup", "--config_path", str(config_path)])
+
+    assert result.exit_code == EXIT_ERROR
+    assert "is invalid" in result.output
+    assert "Traceback" not in result.output
