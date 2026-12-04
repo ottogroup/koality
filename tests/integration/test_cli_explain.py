@@ -1,0 +1,278 @@
+# Copyright (c) 2026 koality maintainers
+"""Integration tests for `koality explain`: the resolved checks, their SQL and the fetch queries, without data."""
+
+import json
+from pathlib import Path
+
+import duckdb
+import pytest
+import yaml
+from click.testing import CliRunner
+
+from koality.backends import BigQueryBackend, DuckDBBackend
+from koality.cli import EXIT_ERROR, EXIT_OK, cli
+
+pytestmark = pytest.mark.integration
+
+DATE_FILTER = {"partition_date": {"column": "d", "value": "2024-01-01", "type": "date"}}
+CHECKS = [
+    {
+        "name": "orders",
+        "defaults": {"table": "orders"},
+        "checks": [{"check_type": "NullRatioCheck", "check_column": "amount", "upper_threshold": 0.1}],
+    },
+    {
+        "name": "joins",
+        "checks": [
+            {
+                "check_type": "MatchRateCheck",
+                "left_table": "orders",
+                "right_table": "shops",
+                "check_column": "shop",
+                "join_columns_left": ["shop"],
+                "join_columns_right": ["shop_code"],
+                "lower_threshold": 0.9,
+            },
+        ],
+    },
+]
+
+
+@pytest.fixture
+def source(tmp_path: Path) -> Path:
+    """Return a DuckDB file with an `orders` and a `shops` table."""
+    path = tmp_path / "source.duckdb"
+    conn = duckdb.connect(str(path))
+    conn.execute("CREATE TABLE orders AS SELECT DATE '2024-01-01' AS d, 'A' AS shop, 1.0 AS amount")
+    conn.execute("CREATE TABLE shops AS SELECT DATE '2024-01-01' AS d, 'A' AS shop_code")
+    conn.close()
+    return path
+
+
+def _write_config(tmp_path: Path, database_setup: str, *, database_accessor: str = "src") -> Path:
+    config_path = tmp_path / "checks.yaml"
+    config = {
+        "name": "explain",
+        "database_setup": database_setup,
+        "database_accessor": database_accessor,
+        "defaults": {"filters": DATE_FILTER},
+        "check_bundles": CHECKS,
+    }
+    config_path.write_text(yaml.safe_dump(config))
+    return config_path
+
+
+def _attach(source: Path) -> str:
+    return f"ATTACH '{source}' AS src (READ_ONLY)"
+
+
+def _explain(config_path: Path, *args: str) -> tuple[int, str]:
+    result = CliRunner().invoke(cli, ["explain", "--config_path", str(config_path), *args])
+    return result.exit_code, result.output
+
+
+def _json(config_path: Path, *args: str) -> dict:
+    exit_code, output = _explain(config_path, "--format", "json", *args)
+    assert exit_code == EXIT_OK, output
+    return json.loads(output)
+
+
+def test_text_shows_each_check_and_the_fetch_queries(tmp_path: Path, source: Path) -> None:
+    """The text output has a section per check, with thresholds, filters and SQL, then a fetch query per table."""
+    exit_code, output = _explain(_write_config(tmp_path, _attach(source)))
+
+    assert exit_code == EXIT_OK, output
+    assert "Backend: duckdb (not connected" in output
+    assert "Bundle 'orders', check 0: NullRatioCheck (amount_null_ratio)" in output
+    assert "Passes if the result is <= 0.1" in output
+    assert "partition_date: d = '2024-01-01' (type date)" in output
+    assert "Bundle 'joins', check 0: MatchRateCheck (shop_matchrate)" in output
+    assert "left partition_date: d = '2024-01-01' (type date)" in output
+    # The checks read the staged rows; the fetch queries read the source
+    assert '"koality_stage".main."orders"' in output
+    assert 'FROM "src"."orders"' in output
+    assert 'FROM "src"."shops"' in output
+
+
+def test_json_has_the_resolved_filters_and_unbounded_thresholds_as_null(tmp_path: Path, source: Path) -> None:
+    """The JSON output applies -o overwrites to the filters and writes an infinite threshold as null."""
+    explanation = _json(_write_config(tmp_path, _attach(source)), "-o", "partition_date=2024-02-01")
+
+    assert explanation["connected"] is False
+    assert explanation["staging_catalog"] == "koality_stage"
+    null_ratio, match_rate = explanation["checks"]
+    assert null_ratio["filters"]["partition_date"]["value"] == "2024-02-01"
+    assert (null_ratio["lower_threshold"], null_ratio["upper_threshold"]) == (None, 0.1)
+    assert set(match_rate["filters"]) == {"left", "right"}
+    assert match_rate["tables"] == ["orders", "shops"]
+    assert "DATE '2024-02-01'" in null_ratio["query"]
+    assert [fetch["table"] for fetch in explanation["fetch_queries"]] == ["orders", "shops"]
+
+
+def test_filters_select_checks_but_fetch_queries_cover_the_whole_run(tmp_path: Path, source: Path) -> None:
+    """--bundle and --check-type select checks; a table's fetch query still reads what every check of the run needs."""
+    config_path = _write_config(tmp_path, _attach(source))
+
+    by_bundle = _json(config_path, "--bundle", "orders")
+    by_type = _json(config_path, "--check-type", "MatchRateCheck")
+
+    assert [check["check_type"] for check in by_bundle["checks"]] == ["NullRatioCheck"]
+    # Only the selected checks' tables, but `shop` (read by the MatchRateCheck) is fetched from orders in a run
+    [orders_fetch] = by_bundle["fetch_queries"]
+    assert orders_fetch["table"] == "orders"
+    assert "shop" in orders_fetch["query"]
+    assert [check["check_type"] for check in by_type["checks"]] == ["MatchRateCheck"]
+
+
+def test_unknown_bundle_exits_with_2(tmp_path: Path, source: Path) -> None:
+    """An unknown --bundle is an error that lists the bundles."""
+    exit_code, output = _explain(_write_config(tmp_path, _attach(source)), "--bundle", "nope")
+
+    assert exit_code == EXIT_ERROR
+    assert "No bundle named 'nope'; the bundles are 'orders', 'joins'" in output
+
+
+def test_variable_values_in_the_config_are_shown_and_the_json_stays_valid(tmp_path: Path, source: Path) -> None:
+    """Variable values are only masked in plans and their errors, not in the config's own text or the JSON."""
+    config_path = _write_config(tmp_path, _attach(source))
+
+    explanation = _json(config_path, "-dsv", "UNUSED=false", "-dsv", "OTHER=orders")
+
+    assert explanation["checks"][0]["monitor_only"] is False
+    assert explanation["checks"][0]["bundle"] == "orders"
+
+
+def test_without_connect_no_database_is_contacted(tmp_path: Path) -> None:
+    """database_setup only runs with --connect, so explaining needs no database."""
+    config_path = _write_config(tmp_path, f"ATTACH '{tmp_path / 'missing.duckdb'}' AS src (READ_ONLY)")
+
+    exit_code, output = _explain(config_path)
+    connect_exit_code, connect_output = _explain(config_path, "--connect")
+
+    assert exit_code == EXIT_OK, output
+    assert connect_exit_code == EXIT_ERROR
+    assert "Could not explain" in connect_output
+
+
+def test_connect_adds_the_plan_of_each_fetch_query(tmp_path: Path, source: Path) -> None:
+    """With --connect, each fetch query gets DuckDB's plan, which names the source table."""
+    explanation = _json(_write_config(tmp_path, _attach(source)), "--connect")
+
+    assert explanation["connected"] is True
+    plans = {fetch["table"]: fetch["plan"] for fetch in explanation["fetch_queries"]}
+    assert "src.main.orders" in plans["orders"]
+    assert "src.main.shops" in plans["shops"]
+
+
+def test_without_accessor_the_checks_read_their_tables_and_get_plans(tmp_path: Path, source: Path) -> None:
+    """Without a database_accessor nothing is fetched: the check queries read the tables, and --connect plans them."""
+    config_path = _write_config(
+        tmp_path,
+        f"{_attach(source)}; USE src;",
+        database_accessor="",
+    )
+
+    explanation = _json(config_path, "--connect")
+
+    assert explanation["staging_catalog"] is None
+    assert explanation["fetch_queries"] == []
+    null_ratio = explanation["checks"][0]
+    assert "koality_stage" not in null_ratio["query"]
+    assert "orders" in null_ratio["plan"]
+
+
+def test_no_plan_where_duckdb_does_not_read_the_source() -> None:
+    """Backend.plan is None for a backend that sends its queries elsewhere: BigQuery's, or one overriding query."""
+
+    class ApiBackend(DuckDBBackend):
+        def query(self, sql: str) -> duckdb.DuckDBPyRelation:
+            raise AssertionError(sql)
+
+    client = duckdb.connect()
+    try:
+        assert BigQueryBackend(client, "bq", None).plan("SELECT 1") is None
+        assert ApiBackend(client, "", None).plan("SELECT 1") is None
+        assert "Projection" in DuckDBBackend(client, "", None).plan("SELECT 1 AS x")
+    finally:
+        client.close()
+
+
+def test_a_query_that_cannot_be_planned_is_reported_and_the_rest_still_explained(tmp_path: Path, source: Path) -> None:
+    """With --connect, a query that can't be planned gets its error, the others their plans, and the exit code is 2."""
+    config_path = tmp_path / "checks.yaml"
+    config = {
+        "name": "explain",
+        "database_setup": _attach(source),
+        "database_accessor": "src",
+        "defaults": {"filters": DATE_FILTER},
+        "check_bundles": [
+            {
+                "name": "orders",
+                "defaults": {"table": "orders"},
+                "checks": [
+                    {"check_type": "NullRatioCheck", "check_column": "amount"},
+                    {"check_type": "NullRatioCheck", "table": "shops", "check_column": "missing_column"},
+                ],
+            },
+        ],
+    }
+    config_path.write_text(yaml.safe_dump(config))
+
+    exit_code, output = _explain(config_path, "--connect")
+
+    assert exit_code == EXIT_ERROR
+    assert "Plan failed:" in output
+    assert "missing_column" in output
+    assert "Bundle 'orders', check 0: NullRatioCheck (amount_null_ratio)" in output
+    assert "1 query of" in output
+    assert "could not be planned" in output
+
+
+def test_a_table_that_cannot_be_looked_up_is_reported_and_the_rest_still_explained(tmp_path: Path) -> None:
+    """With --connect, a source view that doesn't bind (e.g. a dropped column) is reported at its fetch query."""
+    path = tmp_path / "source.duckdb"
+    conn = duckdb.connect(str(path))
+    conn.execute("CREATE TABLE orders AS SELECT DATE '2024-01-01' AS d, 'A' AS shop, 1.0 AS amount")
+    conn.execute("CREATE TABLE base AS SELECT DATE '2024-01-01' AS d, 'A' AS shop_code")
+    conn.execute("CREATE VIEW shops AS SELECT d, shop_code FROM base")
+    conn.execute("ALTER TABLE base DROP COLUMN shop_code")
+    conn.close()
+
+    exit_code, output = _explain(_write_config(tmp_path, _attach(path)), "--connect")
+
+    assert exit_code == EXIT_ERROR, output
+    assert "Bundle 'orders', check 0: NullRatioCheck (amount_null_ratio)" in output
+    assert "Plan failed:" in output
+    assert "shop_code" in output
+    assert "1 query of" in output
+
+
+def test_a_selection_without_checks_says_so(tmp_path: Path, source: Path) -> None:
+    """--bundle and --check-type that select no check together say so, rather than printing only the header."""
+    exit_code, output = _explain(
+        _write_config(tmp_path, _attach(source)),
+        "--bundle",
+        "orders",
+        "--check-type",
+        "MatchRateCheck",
+    )
+
+    assert exit_code == EXIT_OK, output
+    assert "No checks match the selected bundles and check types." in output
+
+
+def test_plans_hide_database_setup_variable_values(tmp_path: Path, source: Path) -> None:
+    """A plan can repeat what database_setup attached (here a catalog named by a -dsv value), which is masked."""
+    config_path = _write_config(
+        tmp_path,
+        f"ATTACH '{source}' AS ${{CATALOG}} (READ_ONLY)",
+        database_accessor="srcdb",
+    )
+
+    explanation = _json(config_path, "--connect", "-dsv", "CATALOG=srcdb")
+
+    plans = [fetch["plan"] for fetch in explanation["fetch_queries"]]
+    assert plans
+    assert all("***.main." in plan and "srcdb" not in plan for plan in plans)
+    # Only the plans are masked: the config's own values are shown as they are
+    assert explanation["database_accessor"] == "srcdb"

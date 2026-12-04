@@ -8,6 +8,7 @@ Example:
     ```console
     $ koality run --config_path checks.yaml
     $ koality validate --config_path checks.yaml
+    $ koality explain --config_path checks.yaml
     $ koality setup --config_path checks.yaml
     $ koality print --config_path checks.yaml --format json
     ```
@@ -15,6 +16,7 @@ Example:
 Commands:
     - run: Execute data quality checks from a configuration file.
     - validate: Validate a configuration file without executing checks (--connect: check tables and columns).
+    - explain: Show the resolved checks, their filters and thresholds, and the SQL a run executes.
     - setup: Install the DuckDB extensions a configuration declares, without executing checks.
     - print: Print the resolved configuration in various formats.
 
@@ -33,7 +35,9 @@ from yaml.nodes import ScalarNode
 
 from koality.checks import validate_table_name
 from koality.exceptions import DatabaseError, KoalityError
-from koality.executor import CheckExecutor, create_checks
+from koality.executor import CHECK_MAP, CheckExecutor, create_checks
+from koality.explain import check_bundle_names, failed_plans, to_json, to_text
+from koality.explain import explain as explain_config
 from koality.extensions import SETUP_INSTALL_HINT, ExtensionError, connect, load_extensions
 from koality.models import _CHECK_FIELDS, CHECK, Config, _GlobalDefaults
 from koality.utils import substitute_variables
@@ -720,6 +724,150 @@ def _find_missing_columns(config: Config) -> list[str]:
         return executor.find_missing_columns()
     finally:
         executor.duckdb_client.close()
+
+
+@cli.command()
+@click.option(
+    "--config_path",
+    required=True,
+    type=click.Path(exists=True, dir_okay=False),
+    help="Path to the YAML configuration file.",
+)
+@click.option(
+    "--overwrites",
+    "-o",
+    multiple=True,
+    help="Override filter values in defaults, as for `koality run`. Format: filter_name=value. "
+    "Can be used multiple times. Example: -o partition_date=2023-01-01 -o shop_id=SHOP02",
+)
+@click.option(
+    "--database_setup_variable",
+    "-dsv",
+    multiple=True,
+    help="Set variables for database_setup substitution, as for `koality run`. Format: VAR_NAME=value. "
+    "Can be used multiple times. Also reads from DATABASE_SETUP_VARIABLES env var "
+    "(format: VAR1=value1,VAR2=value2). CLI options override env vars.",
+)
+@click.option(
+    "--bundle",
+    "bundles",
+    multiple=True,
+    help="Only explain the checks of this bundle. Can be used multiple times.",
+)
+@click.option(
+    "--check-type",
+    "check_types",
+    multiple=True,
+    type=click.Choice(sorted(CHECK_MAP)),
+    help="Only explain checks of this type. Can be used multiple times.",
+)
+@click.option(
+    "--format",
+    "output_format",
+    type=click.Choice(["text", "json"]),
+    default="text",
+    help="Output format: 'text' (default) or 'json'.",
+)
+@click.option(
+    "--connect",
+    "connect_database",
+    is_flag=True,
+    default=False,
+    help="Also run database_setup, write the SQL for the attached database's backend, and add DuckDB's plan "
+    "(EXPLAIN, which doesn't run the query) of each fetch query (or, without a database_accessor, each check's query).",
+)
+def explain(  # noqa: C901, PLR0912
+    config_path: Path,
+    overwrites: tuple[str, ...],
+    database_setup_variable: tuple[str, ...],
+    bundles: tuple[str, ...],
+    check_types: tuple[str, ...],
+    output_format: str,
+    connect_database: bool,  # noqa: FBT001
+) -> None:
+    """Show what `koality run` would do, without reading data.
+
+    For each check: its bundle, type and name, the tables it reads, its thresholds, its filters after defaults
+    and overwrites (-o), the query that checks its data exists, and the query that computes its result. With a
+    database_accessor, a run first fetches each source table's rows into an in-memory staging catalog, once for
+    all checks, and the checks read them there; those fetch queries follow the checks.
+
+    Without --connect, no database is contacted, and the SQL is written for DuckDB; a source with its own
+    backend (e.g. BigQuery) gets its own SQL in a run. With --connect, database_setup runs (as for `koality run`),
+    the SQL is written by the attached database's backend, and each fetch query (or, without a database_accessor,
+    each check's query) gets DuckDB's plan where DuckDB reads the source itself (not for e.g. BigQuery, which would
+    receive the query).
+
+    Exit codes:
+
+        0: The configuration was explained.
+
+        2: The configuration is invalid, a variable is undefined, a bundle doesn't exist, or (with --connect)
+        database_setup fails or a query can't be planned (the explanation is still printed, with the error).
+
+        130: Interrupted.
+
+    Usage examples:
+
+        koality explain --config_path checks.yaml
+
+        koality explain --config_path checks.yaml --bundle orders --check-type NullRatioCheck
+
+        koality explain --config_path checks.yaml -o partition_date=2023-01-01 --format json
+
+        koality explain --config_path checks.yaml --connect -dsv PROJECT_ID=my-gcp-project
+
+    """
+    variables: dict[str, str] = {}
+    executor = None
+    try:
+        variables = _get_variables_with_env(database_setup_variable)
+        config = _load_config_with_overwrites(config_path, overwrites, variables)
+        # Before database_setup runs, so a mistyped --bundle doesn't wait for (or change) the database
+        check_bundle_names(config, bundles)
+        if connect_database:
+            executor = CheckExecutor(config=config)
+        explanation = explain_config(config, executor, bundles=bundles, check_types=check_types)
+    except click.UsageError:
+        raise
+    except click.ClickException as e:
+        raise RunError(_mask_variables(e.format_message(), variables)) from e
+    except (ValidationError, yaml.YAMLError) as e:
+        msg = f"Configuration '{config_path}' is invalid:\n{e}"
+        raise RunError(msg) from e
+    except (OSError, UnicodeDecodeError) as e:
+        msg = f"Configuration '{config_path}' could not be read: {e}"
+        raise RunError(msg) from e
+    except duckdb.InterruptException:
+        _exit_interrupted()
+    except (KoalityError, ValueError, duckdb.Error) as e:
+        cause = f": {e.__cause__}" if isinstance(e, DatabaseError) and e.__cause__ else ""
+        msg = f"Could not explain '{config_path}': {e}{cause}"
+        raise RunError(_mask_variables(msg, variables)) from e
+    except KeyboardInterrupt:
+        _exit_interrupted()
+    except Exception as e:
+        # DuckDB turns SIGINT during a query into RuntimeError("Query interrupted") instead of KeyboardInterrupt
+        if isinstance(e, RuntimeError) and str(e) == "Query interrupted":
+            _exit_interrupted()
+        # Keep the traceback, but exit with 2 like `koality run` instead of Click's 1
+        click.echo(_mask_variables(traceback.format_exc(), variables), err=True)
+        raise SystemExit(EXIT_ERROR) from e
+    finally:
+        if executor is not None:
+            executor.duckdb_client.close()
+    # Plans and plan errors may repeat what database_setup attached, so variable values are masked in them as in
+    # error messages; masking the whole output would also hide the config's own text and could break the JSON
+    for entry in [*explanation["checks"], *explanation["fetch_queries"]]:
+        for key in ("plan", "plan_error"):
+            if entry.get(key):
+                entry[key] = _mask_variables(entry[key], variables)
+    click.echo(to_json(explanation) if output_format == "json" else to_text(explanation))
+    if failed := failed_plans(explanation):
+        msg = (
+            f"{failed} quer{'y' if failed == 1 else 'ies'} of '{config_path}' could not be planned (see 'Plan failed')"
+        )
+        raise RunError(_mask_variables(msg, variables))
 
 
 @cli.command()

@@ -205,6 +205,51 @@ koality print --config_path checks.yaml -o partition_date=2023-06-15
 
 Using `print` with overwrites is useful for verifying your overrides are applied correctly before running checks.
 
+### 6. Explain Checks and Their SQL
+
+See what `koality run` would do, without reading any data: for each check its bundle, type, tables, thresholds,
+filters (after defaults and `-o` overwrites), the query that checks its data exists, and the query that computes
+its result. With a `database_accessor`, a run first fetches each source table's rows into an in-memory staging
+catalog, once for all checks; those fetch queries follow the checks.
+
+```bash
+koality explain --config_path checks.yaml
+
+# Only some checks, as JSON (e.g. for tooling)
+koality explain --config_path checks.yaml --bundle orders --check-type NullRatioCheck --format json
+
+# With the overwrites and variables of a run
+koality explain --config_path checks.yaml -o partition_date=2024-01-01 -dsv PROJECT_ID=my-gcp-project
+```
+
+```text
+Backend: duckdb (not connected; --connect uses the attached database's)
+Data: fetched from 'src' into the staging catalog koality_stage (a run adds a unique suffix), where the checks read it
+
+Bundle 'orders', check 0: NullRatioCheck (amount_null_ratio)
+  Tables: orders
+  Column: amount
+  Passes if the result is <= 0.1
+  Filters:
+    partition_date: d = '2024-01-01' (type date)
+  ...
+
+Fetch queries (one per source table, for all checks of the run):
+
+  orders:
+    SELECT amount, d
+    FROM "src"."orders"
+    WHERE (CAST(d AS DATE) = DATE '2024-01-01')
+```
+
+Without `--connect`, no database is contacted and the SQL is written for DuckDB. With `--connect`, `database_setup`
+runs as for `koality run`, the SQL is written for the attached database (e.g. BigQuery's own SQL and literals),
+and each fetch query (or, without a `database_accessor`, each check's query) gets DuckDB's plan (`EXPLAIN`, which
+doesn't run the query). There is no
+plan for a source such as BigQuery, which would receive the query. `koality explain` exits with `0`, or `2` for an
+invalid configuration, an unknown `--bundle`, or (with `--connect`) a failing `database_setup` or a query that
+can't be planned, e.g. because of a missing column; the explanation is still printed, with the error at that query.
+
 ## Understanding Check Results
 
 Each check returns a result dictionary with the following fields:

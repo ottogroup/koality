@@ -18,6 +18,14 @@ Types of changes:
 
 ### Added
 
+- `koality explain` shows what `koality run` would do without reading data: per check its bundle, type, tables,
+  thresholds, filters after defaults and overwrites, and its SQL, plus the query that fetches each source table.
+  `--bundle` and `--check-type` select checks, `--format json` writes JSON, and `--connect` runs
+  `database_setup` to write the SQL for the attached database and add DuckDB's plan of each fetch query (or, without
+  a `database_accessor`, each check's query) (`Backend.plan`, None by default, so e.g. BigQuery's queries aren't sent anywhere); a query that can't be
+  planned is reported with the rest of the explanation. The executor's fetch query is built by `executor.fetch_query`
+  from `executor.data_requirements`
+  ([#111](https://github.com/ottogroup/koality/issues/111))
 - A unit test runs the ```` ```python ```` examples in the docstrings and checks them with ruff and ty, so an
   example with a renamed, removed or wrongly typed argument fails. The examples import what they use, so they can be
   copied as they are ([#154](https://github.com/ottogroup/koality/issues/154))

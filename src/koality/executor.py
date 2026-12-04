@@ -6,6 +6,7 @@ import datetime as dt
 import logging
 import uuid
 from collections import defaultdict
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -118,6 +119,211 @@ def _top_level_column(column: str) -> str:
         return split_table_name(column)[0].lower()
     except ValueError:
         return column.split(".", maxsplit=1)[0].strip('"').lower()
+
+
+def _date_window_days(check: DataQualityCheck) -> int:
+    """Return how many days before its date a check also reads (its rolling window), 0 for a single day."""
+    if isinstance(check, RelCountChangeCheck):
+        return int(check.rolling_days)
+    if isinstance(check, IqrOutlierCheck):
+        return int(check.interval_days)
+    if isinstance(check, RollingValuesInSetCheck):
+        # RollingValuesInSetCheck currently uses a 14-day window
+        return 14
+    return 0
+
+
+def data_requirements(checks: Iterable[DataQualityCheck]) -> defaultdict[str, defaultdict[str, set]]:
+    """Aggregate the tables, columns and filter groups that `checks` read, which a run fetches into memory.
+
+    Returns:
+        A mapping of each table to its required "columns" and its unique "filters" groups (see `fetch_query`).
+
+    """
+    data_requirements = defaultdict(lambda: defaultdict(set))
+    for check in checks:
+        for table, columns in _required_columns(check).items():
+            data_requirements[table]["columns"].update(columns)
+        # Skip synthetic JOIN table entries created for MatchRateCheck; handle left/right tables explicitly
+        if isinstance(check, MatchRateCheck):
+            # Store unique filter configurations for both tables
+            filter_key_left = _filter_key(check.filters_left)
+            filter_key_right = _filter_key(check.filters_right)
+            data_requirements[check.left_table]["filters"].add(filter_key_left)
+            data_requirements[check.right_table]["filters"].add(filter_key_right)
+            continue
+
+        table_name = check.table
+        check_filters = check.filters
+        date_filter: dict[str, Any] | None = getattr(check, "date_filter", None)
+
+        if isinstance(check, IqrOutlierCheck):
+            check_filters = {k: v for k, v in check.filters.items() if v.get("type") != "date"}
+
+        # Store unique filter configurations for each table
+        filter_key = _filter_key(check_filters)
+        data_requirements[table_name]["filters"].add(filter_key)
+
+        # For rolling-style checks we also need to ensure historic date ranges are fetched.
+        # Add an explicit BETWEEN-style filter group so fetch_data_into_memory can restrict rows.
+        if date_filter:
+            date_col = date_filter.get("column")
+            date_val = date_filter.get("value")
+            if date_col and date_val is not None:
+                window_days = _date_window_days(check)
+
+                if window_days > 0:
+                    # For hashability store the concrete date strings as tuple (start_iso, end_iso)
+                    # compute actual ISO dates by naive arithmetic here (date_val is already ISO string)
+                    try:
+                        end_iso = str(date_val)
+                        start_iso = (
+                            (dt.datetime.fromisoformat(str(date_val)) - dt.timedelta(days=window_days))
+                            .date()
+                            .isoformat()
+                        )
+                    except (ValueError, TypeError):
+                        start_iso = None
+                        end_iso = str(date_val)
+
+                    between_config = {
+                        "column": date_col,
+                        "operator": "BETWEEN",
+                        "value": (start_iso, end_iso),
+                        "type": "date",
+                    }
+                    data_requirements[table_name]["filters"].add(_filter_key({"__date_range__": between_config}))
+    return data_requirements
+
+
+def fetch_query(table: str, requirements: Mapping[str, set], backend: Backend) -> str:  # noqa: C901, PLR0912, PLR0915
+    """Return the SELECT that fetches `table`'s required columns and rows from the source, in `backend`'s SQL.
+
+    `requirements` is the table's entry of `data_requirements`: its filter groups are combined into one WHERE
+    clause, which ORs the date conditions and ANDs them with the other filters.
+    """
+    # Use configured column names when building the SELECT list. For columns that
+    # reference nested fields (e.g., "value.shopId") keep the configured expression
+    # in the SELECT but alias it to the flattened in-memory column name ("shopId").
+    # This preserves the configured prefix in the SELECT while ensuring checks can
+    # reference the flattened column name when querying the in-memory table.
+    raw_cols = sorted(set(requirements["columns"]))
+    if not raw_cols:
+        columns = "*"
+    else:
+        seen_flats: dict[str, str] = {}
+        select_parts: list[str] = []
+        for col in raw_cols:
+            if col == "*":
+                select_parts.append("*")
+                continue
+            if isinstance(col, str) and "." in col:
+                # Replace dots with underscores for deterministic aliasing
+                # e.g., "value.shopId" becomes "value_shopId"
+                flat = col.replace(".", "_")
+                # Make flattened name unique if duplicate arises
+                base = flat
+                idx = 1
+                while flat in seen_flats:
+                    flat = f"{base}_{idx}"
+                    idx += 1
+                seen_flats[flat] = col
+                select_parts.append(f"{col} AS {flat}")
+            # Non-nested column, ensure uniqueness
+            elif col in seen_flats:
+                base = col
+                idx = 1
+                new_col = col
+                while new_col in seen_flats:
+                    new_col = f"{base}_{idx}"
+                    idx += 1
+                seen_flats[new_col] = col
+                select_parts.append(f"{col} AS {new_col}")
+            else:
+                seen_flats[col] = col
+                select_parts.append(col)
+        columns = ", ".join(select_parts)
+
+    # Combine all unique filter groups. Separate date filters from other filters.
+    # All date-related conditions (BETWEEN ranges and date equality) should be ORed.
+    # Non-date filters should be ANDed with the date conditions.
+    date_filters_sql = set()
+    other_filters_sql = set()
+
+    for filter_group in requirements["filters"]:
+        filter_dict = {}
+        date_filter_dict = {}
+        for item in filter_group:
+            # Expect each item to be a (name, frozenset(cfg_items)) tuple
+            if not (isinstance(item, tuple) and len(item) == _DATE_RANGE_TUPLE_SIZE):
+                # Skip unexpected shapes
+                continue
+            name, cfg_items = item
+            # Back to lists, the type filter values have everywhere else (e.g. in a backend's literals)
+            cfg = {key: list(value) if isinstance(value, tuple) else value for key, value in cfg_items}
+            if name == "__date_range__":
+                col = str(cfg.get("column") or "")
+                val = cfg.get("value")
+                is_range = bool(col) and isinstance(val, list) and len(val) == _DATE_RANGE_TUPLE_SIZE
+                if is_range and val[0]:
+                    start_iso, end_iso = val
+                    start, end = backend.date_literal(start_iso), backend.date_literal(end_iso)
+                    cond = f"{backend.date_column(col)} BETWEEN {start} AND {end}"
+                    date_filters_sql.add(f"({cond})")
+                elif is_range:
+                    cond = f"{backend.date_column(col)} <= {backend.date_literal(val[1])}"
+                    date_filters_sql.add(f"({cond})")
+                # date_range handled; continue to next group
+                continue
+            # Separate date-type filters from other filters
+            if cfg.get("type") == "date":
+                date_filter_dict[name] = dict(cfg)
+            else:
+                filter_dict[name] = dict(cfg)
+
+        # Process date filters separately and add to date_filters_sql
+        if date_filter_dict:
+            where_clause = DataQualityCheck.assemble_where_statement(
+                date_filter_dict,
+                strip_dotted_columns=False,
+                dialect=backend,
+            )
+            if where_clause.strip().startswith("WHERE"):
+                conditions = where_clause.strip()[len("WHERE") :].strip()
+                if conditions:
+                    date_filters_sql.add(f"({conditions})")
+
+        # Process non-date filters
+        if filter_dict:
+            # When fetching from the source DB, preserve dotted column expressions
+            # (e.g., "value.shopId") in the WHERE so the source provider sees the
+            # original column reference. The assemble_where_statement default strips
+            # dotted prefixes; pass strip_dotted_columns=False here to keep them.
+            where_clause = DataQualityCheck.assemble_where_statement(
+                filter_dict,
+                strip_dotted_columns=False,
+                dialect=backend,
+            )
+            if where_clause.strip().startswith("WHERE"):
+                conditions = where_clause.strip()[len("WHERE") :].strip()
+                if conditions:
+                    other_filters_sql.add(f"({conditions})")
+
+    # Build final WHERE clause: OR all date filters together, AND with other filters.
+    final_where_clause = ""
+    if date_filters_sql and other_filters_sql:
+        date_part = " OR ".join(sorted(date_filters_sql))
+        other_part = " OR ".join(sorted(other_filters_sql))
+        final_where_clause = f"WHERE ({date_part}) AND ({other_part})"
+    elif date_filters_sql:
+        final_where_clause = "WHERE " + " OR ".join(sorted(date_filters_sql))
+    elif other_filters_sql:
+        final_where_clause = "WHERE " + " OR ".join(sorted(other_filters_sql))
+    return f"""
+            SELECT {columns}
+            FROM {backend.table_ref(table)}
+            {final_where_clause}
+            """  # noqa: S608
 
 
 class CheckExecutor:
@@ -293,82 +499,11 @@ class CheckExecutor:
         # Checks such as IqrOutlierCheck run their own data-exists query, so it must be part of the key
         return table, database_accessor, date_value, filters_key, check_instance.assemble_data_exists_query()
 
-    def get_data_requirements(self) -> defaultdict[str, defaultdict[str, set]]:  # noqa: C901
-        """Aggregate data requirements from all checks.
+    def get_data_requirements(self) -> defaultdict[str, defaultdict[str, set]]:
+        """Aggregate the data requirements of all checks (see `data_requirements`)."""
+        return data_requirements(self.checks)
 
-        This method collects all required tables, columns, and filter configurations
-        from the checks. The requirements are loaded into the in-memory DuckDB database
-        from which the checks will read their data.
-
-        Returns:
-            A nested dictionary mapping table names to required columns and filter configurations.
-
-        """
-        data_requirements = defaultdict(lambda: defaultdict(set))
-        for check in self.checks:
-            for table, columns in _required_columns(check).items():
-                data_requirements[table]["columns"].update(columns)
-            # Skip synthetic JOIN table entries created for MatchRateCheck; handle left/right tables explicitly
-            if isinstance(check, MatchRateCheck):
-                # Store unique filter configurations for both tables
-                filter_key_left = _filter_key(check.filters_left)
-                filter_key_right = _filter_key(check.filters_right)
-                data_requirements[check.left_table]["filters"].add(filter_key_left)
-                data_requirements[check.right_table]["filters"].add(filter_key_right)
-                continue
-
-            table_name = check.table
-            check_filters = check.filters
-            date_filter: dict[str, Any] | None = getattr(check, "date_filter", None)
-
-            if isinstance(check, IqrOutlierCheck):
-                check_filters = {k: v for k, v in check.filters.items() if v.get("type") != "date"}
-
-            # Store unique filter configurations for each table
-            filter_key = _filter_key(check_filters)
-            data_requirements[table_name]["filters"].add(filter_key)
-
-            # For rolling-style checks we also need to ensure historic date ranges are fetched.
-            # Add an explicit BETWEEN-style filter group so fetch_data_into_memory can restrict rows.
-            if date_filter:
-                date_col = date_filter.get("column")
-                date_val = date_filter.get("value")
-                if date_col and date_val is not None:
-                    # Default window size for rolling checks
-                    if isinstance(check, RelCountChangeCheck):
-                        window_days = int(check.rolling_days)
-                    elif isinstance(check, IqrOutlierCheck):
-                        window_days = int(check.interval_days)
-                    elif isinstance(check, RollingValuesInSetCheck):
-                        # RollingValuesInSetCheck currently uses a 14-day window
-                        window_days = 14
-                    else:
-                        window_days = 0
-
-                    if window_days > 0:
-                        # For hashability store the concrete date strings as tuple (start_iso, end_iso)
-                        # compute actual ISO dates by naive arithmetic here (date_val is already ISO string)
-                        try:
-                            end_iso = str(date_val)
-                            start_iso = (
-                                (dt.datetime.fromisoformat(str(date_val)) - dt.timedelta(days=window_days))
-                                .date()
-                                .isoformat()
-                            )
-                        except (ValueError, TypeError):
-                            start_iso = None
-                            end_iso = str(date_val)
-
-                        between_config = {
-                            "column": date_col,
-                            "operator": "BETWEEN",
-                            "value": (start_iso, end_iso),
-                            "type": "date",
-                        }
-                        data_requirements[table_name]["filters"].add(_filter_key({"__date_range__": between_config}))
-        return data_requirements
-
-    def fetch_data_into_memory(self, data_requirements: defaultdict[str, defaultdict[str, set]]) -> None:  # noqa: C901, PLR0915, PLR0912
+    def fetch_data_into_memory(self, data_requirements: defaultdict[str, defaultdict[str, set]]) -> None:
         """Fetch all required data into DuckDB memory before executing checks.
 
         This method aggregates all data requirements (tables, columns, filters) from the checks,
@@ -386,127 +521,12 @@ class CheckExecutor:
             raise DatabaseError(msg) from e
         backend = self.backend
         for table, requirements in data_requirements.items():
-            # Use configured column names when building the SELECT list. For columns that
-            # reference nested fields (e.g., "value.shopId") keep the configured expression
-            # in the SELECT but alias it to the flattened in-memory column name ("shopId").
-            # This preserves the configured prefix in the SELECT while ensuring checks can
-            # reference the flattened column name when querying the in-memory table.
-            raw_cols = sorted(set(requirements["columns"]))
-            if not raw_cols:
-                columns = "*"
-            else:
-                seen_flats: dict[str, str] = {}
-                select_parts: list[str] = []
-                for col in raw_cols:
-                    if col == "*":
-                        select_parts.append("*")
-                        continue
-                    if isinstance(col, str) and "." in col:
-                        # Replace dots with underscores for deterministic aliasing
-                        # e.g., "value.shopId" becomes "value_shopId"
-                        flat = col.replace(".", "_")
-                        # Make flattened name unique if duplicate arises
-                        base = flat
-                        idx = 1
-                        while flat in seen_flats:
-                            flat = f"{base}_{idx}"
-                            idx += 1
-                        seen_flats[flat] = col
-                        select_parts.append(f"{col} AS {flat}")
-                    # Non-nested column, ensure uniqueness
-                    elif col in seen_flats:
-                        base = col
-                        idx = 1
-                        new_col = col
-                        while new_col in seen_flats:
-                            new_col = f"{base}_{idx}"
-                            idx += 1
-                        seen_flats[new_col] = col
-                        select_parts.append(f"{col} AS {new_col}")
-                    else:
-                        seen_flats[col] = col
-                        select_parts.append(col)
-                columns = ", ".join(select_parts)
-
-            # Combine all unique filter groups. Separate date filters from other filters.
-            # All date-related conditions (BETWEEN ranges and date equality) should be ORed.
-            # Non-date filters should be ANDed with the date conditions.
-            date_filters_sql = set()
-            other_filters_sql = set()
-
-            for filter_group in requirements["filters"]:
-                filter_dict = {}
-                date_filter_dict = {}
-                for item in filter_group:
-                    # Expect each item to be a (name, frozenset(cfg_items)) tuple
-                    if not (isinstance(item, tuple) and len(item) == _DATE_RANGE_TUPLE_SIZE):
-                        # Skip unexpected shapes
-                        continue
-                    name, cfg_items = item
-                    # Back to lists, the type filter values have everywhere else (e.g. in a backend's literals)
-                    cfg = {key: list(value) if isinstance(value, tuple) else value for key, value in cfg_items}
-                    if name == "__date_range__":
-                        col = str(cfg.get("column") or "")
-                        val = cfg.get("value")
-                        is_range = bool(col) and isinstance(val, list) and len(val) == _DATE_RANGE_TUPLE_SIZE
-                        if is_range and val[0]:
-                            start_iso, end_iso = val
-                            start, end = backend.date_literal(start_iso), backend.date_literal(end_iso)
-                            cond = f"{backend.date_column(col)} BETWEEN {start} AND {end}"
-                            date_filters_sql.add(f"({cond})")
-                        elif is_range:
-                            cond = f"{backend.date_column(col)} <= {backend.date_literal(val[1])}"
-                            date_filters_sql.add(f"({cond})")
-                        # date_range handled; continue to next group
-                        continue
-                    # Separate date-type filters from other filters
-                    if cfg.get("type") == "date":
-                        date_filter_dict[name] = dict(cfg)
-                    else:
-                        filter_dict[name] = dict(cfg)
-
-                # Process date filters separately and add to date_filters_sql
-                if date_filter_dict:
-                    where_clause = DataQualityCheck.assemble_where_statement(
-                        date_filter_dict,
-                        strip_dotted_columns=False,
-                        dialect=backend,
-                    )
-                    if where_clause.strip().startswith("WHERE"):
-                        conditions = where_clause.strip()[len("WHERE") :].strip()
-                        if conditions:
-                            date_filters_sql.add(f"({conditions})")
-
-                # Process non-date filters
-                if filter_dict:
-                    # When fetching from the source DB, preserve dotted column expressions
-                    # (e.g., "value.shopId") in the WHERE so the source provider sees the
-                    # original column reference. The assemble_where_statement default strips
-                    # dotted prefixes; pass strip_dotted_columns=False here to keep them.
-                    where_clause = DataQualityCheck.assemble_where_statement(
-                        filter_dict,
-                        strip_dotted_columns=False,
-                        dialect=backend,
-                    )
-                    if where_clause.strip().startswith("WHERE"):
-                        conditions = where_clause.strip()[len("WHERE") :].strip()
-                        if conditions:
-                            other_filters_sql.add(f"({conditions})")
-
-            # Build final WHERE clause: OR all date filters together, AND with other filters.
-            final_where_clause = ""
-            if date_filters_sql and other_filters_sql:
-                date_part = " OR ".join(sorted(date_filters_sql))
-                other_part = " OR ".join(sorted(other_filters_sql))
-                final_where_clause = f"WHERE ({date_part}) AND ({other_part})"
-            elif date_filters_sql:
-                final_where_clause = "WHERE " + " OR ".join(sorted(date_filters_sql))
-            elif other_filters_sql:
-                final_where_clause = "WHERE " + " OR ".join(sorted(other_filters_sql))
-
             try:
+                select_query = fetch_query(table, requirements, backend)
+                if self.verbose:
+                    log.debug("Fetching data for table %s\nQuery:\n%s", table, select_query)
                 # Execute the query to get the data as a DuckDB relation
-                relation = self._read_source_table(table, columns, final_where_clause)  # noqa: F841
+                relation = backend.query(select_query)  # noqa: F841
                 # Create a table in the staging catalog from the relation
                 staged_table = staged_table_ref(self.staging_catalog, table)
                 self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {staged_table} AS SELECT * FROM relation")  # noqa: S608
@@ -520,17 +540,6 @@ class CheckExecutor:
 
         for check in self.checks:
             check.staging_catalog = self.staging_catalog
-
-    def _read_source_table(self, table: str, columns: str, where_clause: str) -> duckdb.DuckDBPyRelation:
-        """Run the bulk SELECT for `table` against the source database and return the relation."""
-        select_query = f"""
-            SELECT {columns}
-            FROM {self.backend.table_ref(table)}
-            {where_clause}
-            """  # noqa: S608
-        if self.verbose:
-            log.debug("Fetching data for table %s\nQuery:\n%s", table, select_query)
-        return self.backend.query(select_query)
 
     def _detach_staging_catalog(self) -> None:
         """Free staged data once checks have run."""

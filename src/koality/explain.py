@@ -1,0 +1,301 @@
+# Copyright (c) 2026 koality maintainers
+"""Explain a configuration without running it: its checks, their filters and thresholds, and the SQL a run executes."""
+
+import json
+import math
+import textwrap
+from collections.abc import Collection
+from typing import Any
+
+import duckdb
+
+from koality.backends import Backend, backend_for
+from koality.checks import DataQualityCheck, MatchRateCheck
+from koality.exceptions import DatabaseError, KoalityError
+from koality.executor import (
+    CHECK_MAP,
+    CheckExecutor,
+    _date_window_days,
+    _required_columns,
+    create_checks,
+    data_requirements,
+    fetch_query,
+)
+from koality.models import Config
+
+#: The staging catalog named in the checks' queries; a run's catalog adds a unique suffix
+STAGING_CATALOG = "koality_stage"
+
+
+def _sql(query: str) -> str:
+    """Return `query` for display, without blank lines or trailing spaces (also inside string literals).
+
+    Its fragments keep their uneven indentation, as the check SQL is assembled
+    (https://github.com/ottogroup/koality/issues/165).
+    """
+    return "\n".join(line.rstrip() for line in textwrap.dedent(query).splitlines() if line.strip())
+
+
+def _threshold(value: float) -> float | None:
+    """Return `value`, or None for an unbounded (infinite) threshold."""
+    return None if math.isinf(value) else value
+
+
+def _filters(check: DataQualityCheck, configured: Collection[str]) -> dict[str, Any]:
+    """Return the check's filters by name; `configured` are the names of its config's date filters."""
+    if isinstance(check, MatchRateCheck):
+        return {"left": check.filters_left, "right": check.filters_right}
+    # Rolling checks (e.g. RelCountChangeCheck) move their date filter out of `filters` into their date window:
+    # show it under its configured name (e.g. partition_date), which -o overwrites use
+    if check.date_filter and check.date_filter not in check.filters.values():
+        name = next((name for name in configured if name not in check.filters), "date_filter")
+        return {**check.filters, name: check.date_filter}
+    return check.filters
+
+
+def _plan(backend: Backend, query: str) -> dict[str, str | None]:
+    """Return the backend's plan of `query` (see `Backend.plan`), or why it can't be planned, e.g. a missing column."""
+    try:
+        return {"plan": backend.plan(query)}
+    except duckdb.InterruptException:
+        raise
+    except (duckdb.Error, DatabaseError) as e:
+        return {"plan": None, "plan_error": str(e)}
+
+
+def failed_plans(explanation: dict[str, Any]) -> int:
+    """Return how many of `explanation`'s queries couldn't be planned."""
+    return sum("plan_error" in entry for entry in [*explanation["checks"], *explanation["fetch_queries"]])
+
+
+def check_bundle_names(config: Config, bundles: Collection[str]) -> None:
+    """Raise KoalityError if a bundle in `bundles` doesn't exist in `config`."""
+    unknown = set(bundles) - {bundle.name for bundle in config.check_bundles}
+    if unknown:
+        names = ", ".join(repr(bundle.name) for bundle in config.check_bundles)
+        msg = f"No bundle named {', '.join(map(repr, sorted(unknown)))}; the bundles are {names}"
+        raise KoalityError(msg)
+
+
+def explain(
+    config: Config,
+    executor: CheckExecutor | None = None,
+    *,
+    bundles: Collection[str] = (),
+    check_types: Collection[str] = (),
+) -> dict[str, Any]:
+    """Return what a run of `config` does, per check and per source table, without reading data.
+
+    Without `executor`, the SQL is written by the default (DuckDB) backend and no database is contacted. With
+    a connected `executor` (whose `database_setup` ran), it is written by the attached database's backend, and
+    the queries that read the source (the fetch queries, or without a database_accessor the checks' queries) get
+    DuckDB's plan (`EXPLAIN`, which doesn't run them) where DuckDB reads the source itself.
+
+    Args:
+        config: The configuration, with overwrites applied.
+        executor: An executor built from `config`, whose connection ran its setup, to write and plan the SQL for
+            its database.
+        bundles: Only explain the checks of these bundles (all if empty).
+        check_types: Only explain checks of these types (all if empty).
+
+    Raises:
+        KoalityError: If a bundle in `bundles` or a type in `check_types` doesn't exist, or a check's settings
+            don't work together.
+        ValueError: If `executor` was built from another configuration than `config`.
+
+    """
+    if executor is not None and executor.config is not config:
+        msg = "executor must be built from config, or its SQL and plans would describe another configuration"
+        raise ValueError(msg)
+    check_bundle_names(config, bundles)
+    if unknown_types := set(check_types) - set(CHECK_MAP):
+        msg = (
+            f"No check type {', '.join(map(repr, sorted(unknown_types)))}; the types are {', '.join(sorted(CHECK_MAP))}"
+        )
+        raise KoalityError(msg)
+    if executor is not None:
+        checks = create_checks(config, executor.database_provider)
+        return _explain(config, checks, executor.backend, connected=True, bundles=bundles, types=check_types)
+    # Only to write SQL in DuckDB's dialect: the in-memory database has no tables and nothing is read
+    client = duckdb.connect()
+    try:
+        backend = backend_for(client, config.database_accessor, None)
+        checks = create_checks(config)
+        return _explain(config, checks, backend, connected=False, bundles=bundles, types=check_types)
+    finally:
+        client.close()
+
+
+def _explain(
+    config: Config,
+    checks: list[DataQualityCheck],
+    backend: Backend,
+    *,
+    connected: bool,
+    bundles: Collection[str],
+    types: Collection[str],
+) -> dict[str, Any]:
+    # With a database_accessor, a run fetches the source rows into a staging catalog and the checks read them there
+    fetched = bool(config.database_accessor)
+    requirements = data_requirements(checks) if fetched else {}
+    labels = [
+        (bundle.name, index, check.check_type, [name for name, spec in check.filters.items() if spec.type == "date"])
+        for bundle in config.check_bundles
+        for index, check in enumerate(bundle.checks)
+    ]
+    explained = []
+    tables: dict[str, None] = {}
+    for (bundle, index, check_type, date_filters), check in zip(labels, checks, strict=True):
+        if (bundles and bundle not in bundles) or (types and check_type not in types):
+            continue
+        if fetched:
+            check.staging_catalog = STAGING_CATALOG
+        check_tables = list(_required_columns(check, fetched=fetched))
+        tables.update(dict.fromkeys(check_tables))
+        entry: dict[str, Any] = {
+            "bundle": bundle,
+            "index": index,
+            "check_type": check_type,
+            "name": check.name,
+            "tables": check_tables,
+            "check_column": check.check_column,
+            "lower_threshold": _threshold(check.lower_threshold),
+            "upper_threshold": _threshold(check.upper_threshold),
+            "monitor_only": check.monitor_only,
+            "filters": _filters(check, date_filters),
+            # Rolling checks also read the days before their date filter's day
+            "date_window_days": _date_window_days(check) if check.date_filter else 0,
+            "data_exists_query": _sql(check.assemble_data_exists_query()),
+            "query": _sql(check.query),
+        }
+        if connected and not fetched:
+            # Without a database_accessor, the check's query reads the source tables itself
+            entry.update(_plan(backend, check.query))
+        explained.append(entry)
+
+    fetch_queries = []
+    for table in tables if fetched else ():
+        try:
+            # A connected DuckDB backend looks the table up (`table_ref`), which can fail, e.g. on a broken view
+            query = fetch_query(table, requirements[table], backend)
+        except duckdb.InterruptException:
+            raise
+        except (duckdb.Error, DatabaseError) as e:
+            if not connected:
+                raise
+            fetch_queries.append({"table": table, "query": None, "plan": None, "plan_error": str(e)})
+            continue
+        fetch: dict[str, Any] = {"table": table, "query": _sql(query)}
+        if connected:
+            fetch.update(_plan(backend, query))
+        fetch_queries.append(fetch)
+    return {
+        "backend": backend.type,
+        "connected": connected,
+        "database_accessor": config.database_accessor,
+        "staging_catalog": STAGING_CATALOG if fetched else None,
+        "checks": explained,
+        "fetch_queries": fetch_queries,
+    }
+
+
+def to_json(explanation: dict[str, Any], *, indent: int = 2) -> str:
+    """Return `explanation` as JSON; values JSON lacks (e.g. dates in filters) are written as strings."""
+    return json.dumps(explanation, indent=indent, default=str)
+
+
+def _block(title: str, text: str) -> list[str]:
+    return [f"  {title}:", textwrap.indent(text, "    ")]
+
+
+def _value_text(value: Any) -> str:  # noqa: ANN401
+    if isinstance(value, list):
+        return "[" + ", ".join(_value_text(item) for item in value) + "]"
+    # Dates and timestamps (e.g. unquoted in YAML) as their text, not their Python repr
+    return repr(value) if isinstance(value, str | int | float) else repr(str(value))
+
+
+def _filter_lines(filters: dict[str, Any], prefix: str = "") -> list[str]:
+    lines = []
+    for name, spec in filters.items():
+        value, operator = spec.get("value"), spec.get("operator", "=")
+        # As in `assemble_where_statement`, an identifier without a column or a concrete value only names results
+        if spec.get("type") == "identifier" and ("column" not in spec or value is None or value == "*"):
+            lines.append(f"    {prefix}{name}: {value!r} (identifier, names the results only; not applied)")
+            continue
+        if spec.get("column") is None:
+            lines.append(f"    {prefix}{name}: {_value_text(value)} (no column; not applied)")
+            continue
+        if value is None:
+            condition = f"{spec.get('column')} IS {'NOT ' if operator == '!=' else ''}NULL"
+        else:
+            condition = f"{spec.get('column')} {operator} {_value_text(value)}"
+        details = f" (type {spec['type']})" if spec.get("type") not in (None, "other") else ""
+        lines.append(f"    {prefix}{name}: {condition}{details}")
+    return lines
+
+
+def _threshold_line(check: dict[str, Any]) -> str:
+    if check["check_type"] == "IqrOutlierCheck":
+        return "  Thresholds: computed from the data's interquartile range when the check runs"
+    lower, upper = check["lower_threshold"], check["upper_threshold"]
+    bounds = [f">= {lower}"] if lower is not None else []
+    bounds += [f"<= {upper}"] if upper is not None else []
+    return f"  Passes if the result is {' and '.join(bounds)}" if bounds else "  Thresholds: none"
+
+
+def _plan_lines(entry: dict[str, Any], backend: str, *, connected: bool) -> list[str]:
+    if "plan_error" in entry:
+        return _block("Plan failed", entry["plan_error"].rstrip())
+    if entry.get("plan"):
+        return _block("Plan", entry["plan"].rstrip())
+    if connected and "plan" in entry:
+        return [f"  Plan: not available for the {backend} backend"]
+    return []
+
+
+def to_text(explanation: dict[str, Any]) -> str:
+    """Return `explanation` as text: a section per check, then the queries that fetch each source table."""
+    backend = explanation["backend"]
+    accessor = explanation["database_accessor"]
+    lines = [
+        f"Backend: {backend}"
+        + ("" if explanation["connected"] else " (not connected; --connect uses the attached database's)"),
+    ]
+    if explanation["staging_catalog"]:
+        lines.append(
+            f"Data: fetched from '{accessor}' into the staging catalog {explanation['staging_catalog']} "
+            "(a run adds a unique suffix), where the checks read it",
+        )
+    else:
+        lines.append("Data: the checks read their tables directly (no database_accessor)")
+
+    if not explanation["checks"]:
+        lines += ["", "No checks match the selected bundles and check types."]
+    for check in explanation["checks"]:
+        lines += ["", f"Bundle '{check['bundle']}', check {check['index']}: {check['check_type']} ({check['name']})"]
+        lines.append(f"  Tables: {', '.join(check['tables'])}")
+        lines.append(f"  Column: {check['check_column']}")
+        lines.append(_threshold_line(check))
+        if check["monitor_only"]:
+            lines.append("  Monitor only: the result isn't compared to the thresholds")
+        filters = check["filters"]
+        if check["check_type"] == "MatchRateCheck":
+            filter_lines = _filter_lines(filters["left"], "left ") + _filter_lines(filters["right"], "right ")
+        else:
+            filter_lines = _filter_lines(filters)
+        lines += ["  Filters:", *filter_lines] if filter_lines else ["  Filters: none"]
+        if check["date_window_days"]:
+            lines.append(f"  Date window: the date filter's day and the {check['date_window_days']} days before it")
+        lines += _block("Data check query", check["data_exists_query"])
+        lines += _block("Query", check["query"])
+        lines += _plan_lines(check, backend, connected=explanation["connected"])
+
+    if explanation["fetch_queries"]:
+        lines += ["", "Fetch queries (one per source table, for all checks of the run):"]
+        for fetch in explanation["fetch_queries"]:
+            lines += ["", f"  {fetch['table']}:"]
+            if fetch["query"] is not None:
+                lines.append(textwrap.indent(fetch["query"], "    "))
+            lines += _plan_lines(fetch, backend, connected=explanation["connected"])
+    return "\n".join(lines)

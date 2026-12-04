@@ -39,6 +39,14 @@ class DuckDBBackend(Backend):
         """Run `sql` on the DuckDB connection."""
         return self.duckdb_client.query(sql)
 
+    def plan(self, sql: str) -> str | None:
+        """Return DuckDB's plan of `sql` (as `EXPLAIN` shows it), which binds the query without running it."""
+        # A subclass that reads another way (e.g. through an API) overrides `query`: DuckDB's plan wouldn't describe it
+        if type(self).query is not DuckDBBackend.query:
+            return None
+        # An EXPLAIN statement, since `query` would run a statement that isn't a SELECT
+        return "\n".join(plan for _, plan in self.duckdb_client.sql(f"EXPLAIN {sql}").fetchall())
+
     def write_results(self, result_table: str, rows: list[dict], identifier_column: str, now: dt.datetime) -> str:
         """Append `rows` to `result_table` in one INSERT with bound parameters."""
         target = qualify_table_name(self.database_accessor, result_table)
