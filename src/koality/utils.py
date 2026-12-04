@@ -317,3 +317,114 @@ class SqlDialect:
 
 
 DUCKDB_DIALECT = SqlDialect()
+
+
+# Words that start a clause: lines starting with them sit at their block's level, other lines are indented below
+_SQL_CLAUSE = re.compile(
+    r"(?:SELECT|FROM|WHERE|AND|OR|GROUP\s+BY|ORDER\s+BY|HAVING|QUALIFY|LIMIT|OFFSET|WITH|UNION|INTERSECT|EXCEPT"
+    r"|(?:LEFT|RIGHT|INNER|FULL|CROSS)?\s*(?:OUTER\s+)?JOIN|ON)\b",
+    re.IGNORECASE,
+)
+_SQL_CASE_BRANCH = re.compile(r"(?:WHEN|ELSE)\b", re.IGNORECASE)
+_SQL_AND = re.compile(r"AND\b", re.IGNORECASE)
+# A BETWEEN whose AND is on a later line, which continues the condition rather than starting one
+_SQL_OPEN_BETWEEN = re.compile(r"\bBETWEEN\b(?!.*\bAND\b)", re.IGNORECASE)
+_SQL_QUOTES = {"'": "'", '"': '"', "`": "`"}
+
+
+def _scan_sql_line(
+    line: str,
+    quote: str | None,
+    stack: list[list[int]],
+    indent: int,
+    *,
+    backslash_escapes: bool,
+) -> str | None:
+    """Advance the quote state and bracket `stack` ([opener's line indent, clause seen]) over `line`.
+
+    Returns the quote still open at the end of `line`.
+    """
+    i = 0
+    while i < len(line):
+        char = line[i]
+        if quote:
+            if backslash_escapes and char == "\\":
+                i += 1  # The next character is escaped
+            elif char == quote:
+                # A doubled quote is an escaped one, inside the literal
+                if i + 1 < len(line) and line[i + 1] == quote:
+                    i += 1
+                else:
+                    quote = None
+        elif char == "-" and line.startswith("--", i):
+            break  # A comment runs to the end of the line
+        elif char in _SQL_QUOTES:
+            quote = _SQL_QUOTES[char]
+        elif char == "(":
+            stack.append([indent, 0])
+        elif char == ")" and stack:
+            stack.pop()
+        i += 1
+    return quote
+
+
+def _indent_sql(sql: str, *, backslash_escapes: bool, margin: str) -> tuple[str, bool]:
+    """Return `sql` re-indented (see `format_sql`), and whether a quote is still open at its end."""
+    lines: list[str] = []
+    quote: str | None = None
+    stack: list[list[int]] = []
+    open_between = False
+    for raw in sql.split("\n"):
+        if quote:
+            # The line continues a literal: keep its leading whitespace, which is part of the value
+            text, stripped_start = raw, False
+        else:
+            text, stripped_start = raw.lstrip(), True
+            if not text.strip():
+                continue
+        indent = 0
+        if stripped_start:
+            if text.startswith(")") and stack:
+                indent = stack[-1][0]
+            else:
+                # In a bracket, only the lines below a clause keyword are indented further than it
+                base, below_clause = (stack[-1][0] + 4, stack[-1][1]) if stack else (0, 1)
+                if _SQL_CLAUSE.match(text) and not (open_between and _SQL_AND.match(text)):
+                    indent = base
+                    if stack:
+                        stack[-1][1] = 1
+                else:
+                    indent = base + 4 * below_clause + (4 if _SQL_CASE_BRANCH.match(text) else 0)
+            open_between = bool(_SQL_OPEN_BETWEEN.search(text))
+        quote = _scan_sql_line(text, quote, stack, indent, backslash_escapes=backslash_escapes)
+        # Trailing whitespace inside a literal that continues on the next line is part of the value too
+        text = text if quote else text.rstrip()
+        lines.append(margin + " " * indent + text if stripped_start else text)
+    return "\n".join(lines), quote is not None
+
+
+def format_sql(sql: str, margin: str = "") -> str:
+    r"""Return `sql` re-indented for reading (e.g. in `koality explain` and verbose logs); it is not run.
+
+    koality assembles each check's SQL from fragments that are indented differently. Here every line is indented by
+    its clause and bracket depth: a clause keyword (`SELECT`, `FROM`, `WHERE`, `AND`, `JOIN`, ...) at its block's
+    level, other lines 4 spaces deeper (the `AND` of a `BETWEEN` too), the lines inside a bracket that ends a line 4
+    further than its opening line, and a closing bracket's line at its opening line's indent. Blank lines are
+    dropped. Whitespace inside a string literal or quoted identifier, also one spanning lines, is kept as it is, so
+    the values shown are those the query compares. Quotes are escaped by doubling them, or, if that leaves a literal
+    open (e.g. BigQuery's `'O\'Brien'`), by a backslash. `margin` prefixes every line except those continuing a
+    literal (e.g. to indent the SQL in a block of text, which `textwrap.indent` would do inside the literal too).
+
+    Examples:
+        >>> print(format_sql("        SELECT\n            COUNT(*) AS n\n        FROM t\nWHERE\n    x = 'a  b'"))
+        SELECT
+            COUNT(*) AS n
+        FROM t
+        WHERE
+            x = 'a  b'
+
+    """
+    formatted, quote_open = _indent_sql(sql, backslash_escapes=False, margin=margin)
+    if quote_open:
+        formatted, _ = _indent_sql(sql, backslash_escapes=True, margin=margin)
+    return formatted

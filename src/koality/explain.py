@@ -22,18 +22,15 @@ from koality.executor import (
     fetch_query,
 )
 from koality.models import Config
+from koality.utils import format_sql
 
 #: The staging catalog named in the checks' queries; a run's catalog adds a unique suffix
 STAGING_CATALOG = "koality_stage"
 
 
 def _sql(query: str) -> str:
-    """Return `query` for display, without blank lines or trailing spaces (also inside string literals).
-
-    Its fragments keep their uneven indentation, as the check SQL is assembled
-    (https://github.com/ottogroup/koality/issues/165).
-    """
-    return "\n".join(line.rstrip() for line in textwrap.dedent(query).splitlines() if line.strip())
+    """Return `query` for display, re-indented by clause and bracket depth (see `koality.utils.format_sql`)."""
+    return format_sql(query)
 
 
 def _threshold(value: float) -> float | None:
@@ -289,8 +286,8 @@ def to_text(explanation: dict[str, Any]) -> str:
         lines += ["  Filters:", *filter_lines] if filter_lines else ["  Filters: none"]
         if check["date_window_days"]:
             lines.append(f"  Date window: the date filter's day and the {check['date_window_days']} days before it")
-        lines += _block("Data check query", check["data_exists_query"])
-        lines += _block("Query", check["query"])
+        lines += ["  Data check query:", format_sql(check["data_exists_query"], margin="    ")]
+        lines += ["  Query:", format_sql(check["query"], margin="    ")]
         lines += _plan_lines(check, backend, connected=explanation["connected"])
 
     if explanation["fetch_queries"]:
@@ -298,6 +295,6 @@ def to_text(explanation: dict[str, Any]) -> str:
         for fetch in explanation["fetch_queries"]:
             lines += ["", f"  {fetch['table']}:"]
             if fetch["query"] is not None:
-                lines.append(textwrap.indent(fetch["query"], "    "))
+                lines.append(format_sql(fetch["query"], margin="    "))
             lines += _plan_lines(fetch, backend, connected=explanation["connected"])
     return "\n".join(lines)
