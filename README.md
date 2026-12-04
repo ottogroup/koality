@@ -35,6 +35,7 @@ Breaking changes should be expected until a 1.0 release, so version pinning is r
 
 ## Documentation
 
+<!-- /latest until the first release deploys the unversioned docs to the site root; it then redirects there -->
 For comprehensive documentation, visit the [Koality Documentation](https://ottogroup.github.io/koality/latest).
 
 ## Core Features

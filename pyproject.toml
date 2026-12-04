@@ -61,7 +61,7 @@ dependencies = [
 
 [project.urls]
 Repository = "https://github.com/ottogroup/koality/"
-Documentation = "https://ottogroup.github.io/koality/latest/"
+Documentation = "https://ottogroup.github.io/koality/"
 Issues = "https://github.com/ottogroup/koality/issues"
 Releases = "https://github.com/ottogroup/koality/releases"
 
@@ -79,10 +79,9 @@ dev = [
 ]
 
 docs = [
-    "mike>=2.1.3,<3",
-    "mkdocs>=1.4.3,<2",
-    "mkdocs-material>=9.1.15,<10",
-    "mkdocstrings-python>=1.1.2,<3",
+    # Zensical's mkdocstrings support needs mkdocstrings >= 1 (mkdocstrings-python 2)
+    "mkdocstrings-python>=2.0,<3",
+    "zensical>=0.1.5,<1",
 ]
 services = [
     "testcontainers>=4.15.0,<5",
@@ -148,7 +147,8 @@ test = "pytest -m \"not bigquery_live and not services\"" # runs unit + integrat
 test_bigquery_live = "pytest -m bigquery_live"
 test_services = { cmd = "pytest -m services", env = { KOALITY_SERVICES = "1" } }
 # Docs
-docs_serve = "mkdocs serve"
+docs_serve = "zensical serve"
+docs_build = "zensical build --strict --clean"
 
 [project.scripts]
 koality = "koality.cli:cli"

@@ -98,6 +98,20 @@ Types of changes:
   (`koality.utils`, which `Backend` subclasses) gains `date_column` and `date_literal`, with DuckDB's
   `CAST(... AS DATE)` and `DATE '...'` as defaults. The date-range bounds now go through the backend's literal
   escaping instead of being interpolated as-is ([#140](https://github.com/ottogroup/koality/issues/140))
+- The docs are built with [Zensical](https://zensical.org/) instead of MkDocs and Material for MkDocs, which is in
+  maintenance mode, and use Zensical's modern look. `zensical.toml` replaces `mkdocs.yml`; the `docs` dependency
+  group swaps `mkdocs`, `mkdocs-material` and `mike` for `zensical`. The API reference is read from `src/`, so
+  building the docs no longer needs koality installed. `poe docs_serve` runs `zensical serve`, and the new
+  `poe docs_build` runs a strict `zensical build`. The footer tells the two LinkedIn links apart (one.O's carries its
+  logo) and links Otto Group one.O's website, which the introduction page now names too
+  ([#149](https://github.com/ottogroup/koality/issues/149))
+
+### Removed
+
+- Versioned docs: https://ottogroup.github.io/koality/ shows the docs of the most recently published release, which
+  the release workflow builds and deploys to GitHub Pages with GitHub's Pages actions instead of pushing versions to
+  the `gh-pages` branch with `mike`. Links to the former versioned docs (`/latest/…`, `/v0.14.0/…`) redirect to the
+  same page of the current docs ([#149](https://github.com/ottogroup/koality/issues/149))
 
 ### Fixed
 
