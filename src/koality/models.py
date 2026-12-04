@@ -585,7 +585,11 @@ class Config(BaseModel):
     defaults: _GlobalDefaults
     check_bundles: list[_CheckBundle]
 
-    @field_validator("extensions", mode="before")
+    @field_validator(
+        "extensions",
+        mode="before",
+        json_schema_input_type=list[ExtensionConfig | Annotated[str, Field(pattern=r"^[A-Za-z0-9_]+$")]] | None,
+    )
     @classmethod
     def extension_names_to_mappings(cls, value: object) -> object:
         """Accept an extension written as its name, e.g. `httpfs` for `{name: httpfs}`, and an empty `extensions:`."""
@@ -825,3 +829,48 @@ class Config(BaseModel):
                         )
                         raise ValueError(msg)
         return self
+
+
+#: Where the docs publish the configuration's JSON Schema (`koality schema` writes it)
+SCHEMA_URL = "https://ottogroup.github.io/koality/schema.json"
+
+
+def config_json_schema() -> dict[str, Any]:
+    """Return the JSON Schema of a koality configuration, e.g. for editors' completion and validation.
+
+    It's `Config`'s pydantic schema, changed to accept what koality accepts before validation: a check requires only
+    its `check_type`, as its other fields (e.g. `table`) may come from the bundle's or the global defaults, which are
+    merged in before validation; a check's filter may be just its value; the defaults take any check's fields (and
+    no other keys). A `check_type` set in the (global or a bundle's) defaults isn't understood by the schema, though
+    koality accepts it. The infinite threshold defaults are left out, as JSON has no infinity.
+    """
+    schema = Config.model_json_schema()
+    defs = schema["$defs"]
+    filter_value = {
+        key: value
+        for key, value in defs["FilterConfig"]["properties"]["value"].items()
+        if key not in {"default", "title"}
+    }
+    check_properties: dict[str, Any] = {"check_type": {"enum": sorted(_CHECK_FIELDS_BY_TYPE)}}
+    for name, definition in defs.items():
+        if name.startswith("_") and name.endswith("Check"):
+            definition["required"] = ["check_type"]
+            properties = definition["properties"]
+            properties["filters"]["additionalProperties"] = {"anyOf": [{"$ref": "#/$defs/FilterConfig"}, filter_value]}
+            # An empty `filters:` is null, which the defaults' filters replace
+            properties["filters"] = {"anyOf": [properties["filters"], {"type": "null"}]}
+            # A list with repeated values is read as the set of its values
+            properties.get("value_set", {}).pop("uniqueItems", None)
+            for key, value in properties.items():
+                check_properties.setdefault(key, value)
+    for name, extra in (("_GlobalDefaults", {"persist_results": {"type": "boolean"}}), ("_LocalDefaults", {})):
+        properties = defs[name]["properties"]
+        for key, value in {**{key: check_properties[key] for key in sorted(_CHECK_FIELDS)}, **extra}.items():
+            properties.setdefault(key, value)
+        defs[name]["additionalProperties"] = False
+    defs["_LocalDefaults"]["properties"]["check_type"] = {"anyOf": [check_properties["check_type"], {"type": "null"}]}
+    for definition in defs.values():
+        for value in definition.get("properties", {}).values():
+            if isinstance(value.get("default"), float) and not math.isfinite(value["default"]):
+                del value["default"]
+    return {"$schema": "https://json-schema.org/draft/2020-12/schema", "$id": SCHEMA_URL, **schema}

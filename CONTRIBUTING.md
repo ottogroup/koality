@@ -195,6 +195,9 @@ poe docs_serve
 poe docs_build
 ```
 
+The docs publish the configuration's JSON Schema from `docs/schema.json`. After changing a config model, regenerate
+it with `uv run koality schema > docs/schema.json`; `tests/unit/test_schema.py` fails while it is out of date.
+
 CI runs the same strict build on every pull request (the `Lint` workflow's `docs` job).
 
 The docs are not versioned: publishing a release (not a pre-release) builds them and deploys them to GitHub Pages

@@ -67,6 +67,7 @@ Releases = "https://github.com/ottogroup/koality/releases"
 [dependency-groups]
 dev = [
     "deptry>=0.24.0,<1",
+    "jsonschema>=4.23.0,<5",
     "poethepoet>=0.37.0,<1",
     "pytest>=7.2.0,<10",
     "pytest-cov>=4.0.0,<8",

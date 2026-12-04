@@ -18,6 +18,10 @@ Types of changes:
 
 ### Added
 
+- A JSON Schema of the configuration, published at https://ottogroup.github.io/koality/schema.json and printed by
+  `koality schema`, for completion and inline validation in editors (with a
+  `# yaml-language-server: $schema=…` line, which `koality init` writes). A check requires only its `check_type`
+  in the schema, as its other fields may come from the defaults ([#115](https://github.com/ottogroup/koality/issues/115))
 - `koality init` writes a starter configuration: `--template` a commented example, `--table` checks proposed
   from a table's data (a `CountCheck`, a `RelCountChangeCheck` on its date column, a `NullRatioCheck` per column,
   a `ValuesInSetCheck` per text column with few values, a `DuplicateCheck` per unique key-like column), profiled

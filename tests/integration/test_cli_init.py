@@ -126,7 +126,9 @@ def test_the_template_is_a_valid_configuration(tmp_path: Path) -> None:
 
     assert exit_code == EXIT_OK, out
     assert validate_code == EXIT_OK, validate_out
-    assert config_path.read_text().startswith("# A koality configuration")
+    assert config_path.read_text().startswith(
+        "# yaml-language-server: $schema=https://ottogroup.github.io/koality/schema.json",
+    )
 
 
 @pytest.mark.parametrize("args", [[], ["--template", "--table", "orders"]])

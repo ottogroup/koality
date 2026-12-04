@@ -63,6 +63,29 @@ Unknown keys are rejected, so a typo such as `uper_threshold` fails validation i
 has that argument (e.g. `table` is not applied to `MatchRateCheck`), and must apply to at least one of them.
 Run-level settings such as `result_table`, `log_path` and `verbose` are only allowed in the top-level `defaults`.
 
+### Editor support
+
+koality publishes the configuration's [JSON Schema](schema.json) (`koality schema` prints it for the installed
+version), which gives completion, hover information and inline errors (an unknown key, a misspelled check type, a
+threshold that isn't a number) while editing. With this first line, editors using the YAML language server pick it up
+(VS Code with Red Hat's YAML extension, JetBrains IDEs, Neovim, Helix, …); `koality init` writes it:
+
+```yaml
+# yaml-language-server: $schema=https://ottogroup.github.io/koality/schema.json
+name: my-checks
+```
+
+Without the comment, map your configuration files to the schema in the editor's settings, e.g. in VS Code:
+
+```json
+"yaml.schemas": {"https://ottogroup.github.io/koality/schema.json": ["checks*.yaml", "dqm/*.yaml"]}
+```
+
+In JetBrains IDEs, add the URL under Settings → Languages & Frameworks → Schemas and DTDs → JSON Schema Mappings.
+The schema follows koality's merging of defaults: a check's fields may come from its bundle's or the global defaults,
+so only `check_type` is required on every check (and a `check_type` set in the global or a bundle's defaults isn't
+understood by the schema, though koality accepts it).
+
 ## Database Connection
 
 The `database_setup` and `database_accessor` fields work together to configure how Koality connects to your data:
