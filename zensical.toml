@@ -14,6 +14,7 @@ nav = [
   { "MatchRateCheck columns" = "checks/matchrate.md" },
   { "Databases" = [
     { "PostgreSQL" = "databases/postgres.md" },
+    { "AWS (S3, Iceberg)" = "databases/aws.md" },
   ] },
   { "Reference" = [
     { "Overview" = "machinery/index.md" },

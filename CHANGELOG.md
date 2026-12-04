@@ -18,6 +18,11 @@ Types of changes:
 
 ### Added
 
+- A docs page for AWS data (Databases → AWS): Parquet/CSV files on S3 through views and `database_accessor: memory`
+  (each file read once per run), and Iceberg tables in the AWS Glue Data Catalog, Amazon S3 Tables or a REST
+  catalog, with credentials through `credential_chain`. The contract suite tests reading S3 views once through
+  the `memory` accessor and writing results to an Iceberg table. Athena is tracked separately
+  ([#113](https://github.com/ottogroup/koality/issues/113), [#189](https://github.com/ottogroup/koality/issues/189))
 - PostgreSQL is officially supported, through DuckDB's `postgres` extension: a docs page (Databases → PostgreSQL)
   shows the configuration with a secret, the types of a `result_table` written to Postgres, and what Postgres runs
   (DuckDB pushes the columns and filters down). The contract suite tests writing results to Postgres, in its
