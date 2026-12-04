@@ -1,0 +1,254 @@
+# Copyright (c) 2026 koality maintainers
+"""Generate a starter configuration: a commented template, or checks proposed from a table's data."""
+
+import datetime as dt
+import functools
+import math
+import re
+from typing import Any
+
+import duckdb
+
+from koality.backends import Backend, backend_for
+from koality.exceptions import KoalityError
+from koality.executor import CheckExecutor
+from koality.models import Config, ExtensionConfig
+from koality.utils import identify_database_provider
+
+#: A commented example configuration, valid as it is (`koality validate`), to adapt
+TEMPLATE = """\
+# A koality configuration: https://ottogroup.github.io/koality/configuration/
+name: my-checks
+
+# Extensions to install (if missing) and load before database_setup, e.g. httpfs, postgres or
+# {name: bigquery, repository: community}
+extensions: []
+
+# SQL run before the checks, e.g. to create secrets and attach the database to check; ${VAR} placeholders are set
+# with -dsv VAR=value (or the DATABASE_SETUP_VARIABLES environment variable)
+database_setup: ""
+#  CREATE SECRET shop_db (TYPE postgres, HOST 'db.example.com', DATABASE 'shop', USER 'koality',
+#                         PASSWORD '${PG_PASSWORD}');
+#  ATTACH '' AS shop (TYPE postgres, SECRET shop_db, READ_ONLY);
+
+# The attached database the tables are in ("" for tables in DuckDB itself)
+database_accessor: ""
+
+# Apply to every check, unless a bundle or a check overrides them
+defaults:
+  # result_table: dqm.results   # append the results to this table
+  filters:
+    partition_date:
+      column: order_date        # the date column; checks read the rows of one day
+      value: yesterday          # or a date such as 2024-01-31; override per run with -o partition_date=...
+      type: date
+
+check_bundles:
+  - name: orders
+    defaults:
+      table: sales.orders
+    checks:
+      - check_type: CountCheck  # at least 1 row on the day
+        check_column: "*"
+        lower_threshold: 1
+      - check_type: NullRatioCheck
+        check_column: customer_id
+        upper_threshold: 0.01   # at most 1% NULLs
+      - check_type: DuplicateCheck
+        check_column: order_id
+        upper_threshold: 0      # no duplicate order IDs
+      - check_type: ValuesInSetCheck
+        check_column: status
+        value_set: [open, shipped, cancelled]
+        lower_threshold: 1.0    # every status is one of these
+      - check_type: RelCountChangeCheck
+        check_column: "*"       # the day's rows compared with the average of the 7 days before
+        rolling_days: 7
+        lower_threshold: -0.5
+        upper_threshold: 0.5
+"""
+
+# A column koality can name in a check as it is (no quoting, no dots for struct fields)
+_PLAIN_COLUMN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+# A text column with at most this many distinct values gets a ValuesInSetCheck
+_MAX_SET_VALUES = 10
+_KEY_TYPES = ("VARCHAR", "BIGINT", "INTEGER", "HUGEINT", "SMALLINT", "UBIGINT", "UINTEGER", "UUID")
+_PROFILE_TABLE = "koality_init_profile"
+
+
+@functools.cache
+def _reserved_keywords() -> frozenset[str]:
+    with duckdb.connect() as conn:
+        rows = conn.execute("SELECT keyword_name FROM duckdb_keywords() WHERE keyword_category = 'reserved'")
+        return frozenset(keyword.lower() for (keyword,) in rows.fetchall())
+
+
+def _plain_column(name: str) -> bool:
+    """Return whether koality can name `name` in SQL as it is (checks and filters write their columns unquoted)."""
+    return bool(_PLAIN_COLUMN.match(name)) and name.lower() not in _reserved_keywords()
+
+
+def _date_column(columns: dict[str, str], date_column: str | None) -> str | None:
+    """Return `date_column`, or the table's first DATE or TIMESTAMP column, or None."""
+    if date_column is not None:
+        # DuckDB matches column names case-insensitively
+        match = next((name for name in columns if name.lower() == date_column.lower()), None)
+        if match is None:
+            msg = f"Column {date_column!r} not found; the columns are {', '.join(columns)}"
+            raise KoalityError(msg)
+        if not _plain_column(match):
+            msg = f"Column {match!r} can't be a date filter's column, which koality writes into the SQL unquoted"
+            raise KoalityError(msg)
+        return match
+    # Only a column a filter can name unquoted, as a filter's column is written into the SQL as it is
+    return next(
+        (
+            name
+            for name, type_ in columns.items()
+            if (type_ == "DATE" or type_.startswith("TIMESTAMP")) and _plain_column(name)
+        ),
+        None,
+    )
+
+
+def _profile(
+    duckdb_client: duckdb.DuckDBPyConnection,
+    backend: Backend,
+    table: str,
+    where: str,
+) -> list[dict[str, Any]]:
+    """Copy the rows to profile into a TEMP table and return its `SUMMARIZE`, a mapping per column."""
+    rows = backend.query(f"SELECT * FROM {backend.table_ref(table)} {where}")  # noqa: S608
+    # A TEMP view rather than a replacement scan of a local variable, which a catalog table of that name would shadow;
+    # register() creates it in the temp catalog, where create_view() would write it into the current database (USE)
+    duckdb_client.register(f"{_PROFILE_TABLE}_rows", rows)
+    duckdb_client.execute(f"CREATE OR REPLACE TEMP TABLE {_PROFILE_TABLE} AS SELECT * FROM {_PROFILE_TABLE}_rows")  # noqa: S608
+    summary = duckdb_client.sql(f"SUMMARIZE {_PROFILE_TABLE}")
+    return [dict(zip(summary.columns, row, strict=True)) for row in summary.fetchall()]
+
+
+def _candidates(duckdb_client: duckdb.DuckDBPyConnection, stats: list[dict[str, Any]], date: str | None) -> list[dict]:
+    """Return the checks to propose for the profiled columns, without thresholds."""
+    checks: list[dict[str, Any]] = [{"check_type": "CountCheck", "check_column": "*"}]
+    if date is not None:
+        checks.append({"check_type": "RelCountChangeCheck", "check_column": "*", "rolling_days": 7})
+    for column in stats:
+        name, type_ = column["column_name"], column["column_type"]
+        if name == date or not _plain_column(name):
+            continue
+        checks.append({"check_type": "NullRatioCheck", "check_column": name})
+        count, distinct = column["count"], column["approx_unique"] or 0
+        if type_ == "VARCHAR" and 1 <= distinct <= _MAX_SET_VALUES:
+            values = duckdb_client.execute(
+                f'SELECT DISTINCT "{name}" FROM {_PROFILE_TABLE} WHERE "{name}" IS NOT NULL ORDER BY 1',  # noqa: S608
+            ).fetchall()
+            if len(values) <= _MAX_SET_VALUES:
+                checks.append(
+                    {
+                        "check_type": "ValuesInSetCheck",
+                        "check_column": name,
+                        "value_set": [value for (value,) in values],
+                    },
+                )
+        # A key-like column (about one distinct value per row), if it really is unique
+        if type_ in _KEY_TYPES and float(column["null_percentage"] or 0) == 0 and distinct >= 0.9 * count:
+            [(unique,)] = duckdb_client.execute(
+                f'SELECT COUNT(DISTINCT "{name}") = COUNT(*) FROM {_PROFILE_TABLE}',  # noqa: S608
+            ).fetchall()
+            if unique:
+                checks.append({"check_type": "DuplicateCheck", "check_column": name})
+    return checks
+
+
+def _round_up(value: float) -> float:
+    return math.ceil(value * 100) / 100
+
+
+def _round_down(value: float) -> float:
+    return math.floor(value * 100) / 100
+
+
+def _thresholds(check_type: str, value: float) -> dict[str, float]:
+    """Return thresholds around `value`, the check's result on the profiled rows, so the check passes on them."""
+    if check_type == "NullRatioCheck":
+        return {"upper_threshold": min(1.0, _round_up(value + 0.05)) if value > 0 else 0.0}
+    if check_type == "ValuesInSetCheck":
+        return {"lower_threshold": max(0.0, _round_down(value - 0.05)) if value < 1 else 1.0}
+    if check_type == "DuplicateCheck":
+        return {"upper_threshold": value}
+    if check_type == "CountCheck":
+        return {"lower_threshold": max(1, math.floor(value / 2))}
+    # RelCountChangeCheck: a change of up to ±50%, widened to include the profiled day's change
+    return {"lower_threshold": min(-0.5, _round_down(value - 0.1)), "upper_threshold": max(0.5, _round_up(value + 0.1))}
+
+
+def propose_config(
+    duckdb_client: duckdb.DuckDBPyConnection,
+    *,
+    table: str,
+    database_setup: str = "",
+    database_accessor: str = "",
+    date_column: str | None = None,
+    name: str | None = None,
+    extensions: list[ExtensionConfig] | None = None,
+) -> tuple[dict[str, Any], str | None]:
+    """Return a configuration with checks proposed from `table`'s data, and the date its rows were profiled on.
+
+    `duckdb_client` must have loaded `extensions` and run `database_setup` already (both are only written into the
+    configuration). With a
+    date column (`date_column`, or else the table's first DATE or TIMESTAMP column), the rows of its latest date are
+    profiled, and the configuration's date filter selects that date; without one, the whole table. The proposed checks
+    (a `CountCheck`, a `RelCountChangeCheck` with a date column, a `NullRatioCheck` per column, a `ValuesInSetCheck`
+    per text column with few values, a `DuplicateCheck` per unique key-like column) are run with koality on those
+    rows, and each gets thresholds around its result, so the configuration passes on the data it was generated from.
+
+    Raises:
+        KoalityError: If the table can't be read or has no rows, or `date_column` doesn't exist.
+        duckdb.Error: If a query fails.
+
+    """
+    provider = identify_database_provider(duckdb_client, database_accessor) if database_accessor else None
+    backend = backend_for(duckdb_client, database_accessor, provider)
+    # Only the column types are needed: no rows
+    relation = backend.query(f"SELECT * FROM {backend.table_ref(table)} LIMIT 0")  # noqa: S608
+    date = _date_column(dict(zip(relation.columns, map(str, relation.types), strict=True)), date_column)
+    day: str | None = None
+    where = ""
+    if date is not None:
+        [(latest,)] = backend.query(
+            f"SELECT MAX({backend.date_column(date)}) FROM {backend.table_ref(table)}",  # noqa: S608
+        ).fetchall()
+        if latest is None:
+            msg = f"Table {table!r} has no rows with a date in {date!r}"
+            raise KoalityError(msg)
+        day = latest.isoformat() if isinstance(latest, dt.date) else str(latest)
+        where = f"WHERE {backend.date_column(date)} = {backend.date_literal(day)}"
+    stats = _profile(duckdb_client, backend, table, where)
+    if not stats or not stats[0]["count"]:
+        msg = f"Table {table!r} has no rows to profile"
+        raise KoalityError(msg)
+    candidates = _candidates(duckdb_client, stats, date)
+
+    defaults: dict[str, Any] = {}
+    if date is not None:
+        defaults["filters"] = {"partition_date": {"column": date, "value": day, "type": "date"}}
+    bundle = table.rsplit(".", 1)[-1]
+    config = {
+        "name": name or f"{bundle}-checks",
+        "extensions": [
+            extension.name if extension.repository is None else extension.model_dump() for extension in extensions or []
+        ],
+        "database_setup": database_setup,
+        "database_accessor": database_accessor,
+        "defaults": defaults,
+        "check_bundles": [{"name": bundle, "defaults": {"table": table}, "checks": candidates}],
+    }
+    executor = CheckExecutor(Config.model_validate(config), duckdb_client=duckdb_client)
+    executor()
+    checks = []
+    for check, result in zip(candidates, executor.result_dicts, strict=True):
+        if result.get("RESULT") == "ERROR" or result.get("VALUE") is None:
+            continue  # e.g. a column type the check can't handle: not proposed
+        checks.append({**check, **_thresholds(check["check_type"], float(result["VALUE"]))})
+    config["check_bundles"][0]["checks"] = checks
+    return config, day

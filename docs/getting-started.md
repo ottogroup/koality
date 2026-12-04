@@ -33,6 +33,23 @@ backend; databases that need special handling get their own [backend](machinery/
 
 ### 1. Create a Configuration File
 
+`koality init` writes a starting point: `koality init --template` a commented example, and `koality init --table`
+a configuration proposed from a table's data. It profiles the table (with a date column, the rows of its latest
+date), proposes a `CountCheck`, a `RelCountChangeCheck`, a `NullRatioCheck` per column, a `ValuesInSetCheck` per text
+column with few values and a `DuplicateCheck` per unique key-like column, runs them on that data and sets each
+threshold around its result, so the configuration passes `koality validate --connect` and `koality run` on it. Review
+the checks and thresholds, and set the date filter's value to e.g. `yesterday` for daily runs:
+
+```bash
+koality init --table orders --database_setup "ATTACH 'shop.duckdb' AS shop (READ_ONLY)" \
+    --database_accessor shop --output checks.yaml
+```
+
+For a source behind an extension, pass it with `--extension` (e.g. `--extension bigquery:community`); it's installed
+and loaded first, and the generated configuration declares it.
+
+Or write one by hand:
+
 Create a YAML configuration file (`checks.yaml`) that defines your data quality checks:
 
 ```yaml

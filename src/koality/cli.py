@@ -16,6 +16,7 @@ Example:
 Commands:
     - run: Execute data quality checks from a configuration file.
     - validate: Validate a configuration file without executing checks (--connect: check tables and columns).
+    - init: Generate a starter configuration, from a table's data or as a commented template.
     - explain: Show the resolved checks, their filters and thresholds, and the SQL a run executes.
     - setup: Install the DuckDB extensions a configuration declares, without executing checks.
     - print: Print the resolved configuration in various formats.
@@ -41,7 +42,8 @@ from koality.executor import CHECK_MAP, CheckExecutor, create_checks
 from koality.explain import check_bundle_names, failed_plans, to_json, to_text
 from koality.explain import explain as explain_config
 from koality.extensions import SETUP_INSTALL_HINT, ExtensionError, connect, load_extensions
-from koality.models import _CHECK_FIELDS, CHECK, Config, _GlobalDefaults, _YamlLoader, load_yaml
+from koality.init import TEMPLATE, propose_config
+from koality.models import _CHECK_FIELDS, CHECK, Config, ExtensionConfig, _GlobalDefaults, _YamlLoader, load_yaml
 from koality.utils import substitute_variables
 
 DATABASE_SETUP_VARIABLES_ENV = "DATABASE_SETUP_VARIABLES"
@@ -969,6 +971,149 @@ def explain(  # noqa: C901, PLR0912
             f"{failed} quer{'y' if failed == 1 else 'ies'} of '{config_path}' could not be planned (see 'Plan failed')"
         )
         raise RunError(_mask_variables(msg, variables))
+
+
+@cli.command()
+@click.option("--template", is_flag=True, default=False, help="Write a commented example configuration.")
+@click.option("--table", help="Propose checks from this table's data (see the description).")
+@click.option(
+    "--database_setup",
+    default="",
+    help="SQL to run first, e.g. to attach the database the table is in; written into the configuration as it is.",
+)
+@click.option("--database_accessor", default="", help="The attached database the table is in (default: DuckDB's).")
+@click.option(
+    "--extension",
+    "extension_specs",
+    multiple=True,
+    help="A DuckDB extension to install (if missing) and load first, as `name` or `name:repository` "
+    "(e.g. bigquery:community); written into the configuration's extensions. Can be used multiple times.",
+)
+@click.option("--date_column", help="The table's date column; by default its first DATE or TIMESTAMP column, if any.")
+@click.option(
+    "--database_setup_variable",
+    "-dsv",
+    multiple=True,
+    help="Set variables for database_setup substitution, as for `koality run`. Format: VAR_NAME=value. "
+    "Can be used multiple times. Also reads from DATABASE_SETUP_VARIABLES env var.",
+)
+@click.option(
+    "--output",
+    type=click.Path(dir_okay=False, path_type=Path),
+    help="Write the configuration to this file (which must not exist yet) instead of printing it.",
+)
+def init(  # noqa: C901, PLR0912, PLR0915
+    template: bool,  # noqa: FBT001
+    table: str | None,
+    database_setup: str,
+    database_accessor: str,
+    extension_specs: tuple[str, ...],
+    date_column: str | None,
+    database_setup_variable: tuple[str, ...],
+    output: Path | None,
+) -> None:
+    """Generate a starter configuration: from a table's data, or as a commented template.
+
+    With --table, database_setup runs (with -dsv variables) and the table's data is profiled: with a date column, the
+    rows of its latest date, which the configuration's date filter then selects; otherwise all rows. koality proposes
+    a CountCheck, a RelCountChangeCheck (with a date column), a NullRatioCheck per column, a ValuesInSetCheck per text
+    column with few values and a DuplicateCheck per unique key-like column, runs them on those rows and sets each
+    threshold around its result, so the configuration validates and passes on the data it was generated from. Review
+    the checks and thresholds, and set the date filter's value to e.g. `yesterday` for daily runs.
+
+    With --template, a commented example configuration is written, without connecting to a database.
+
+    Exit codes:
+
+        0: The configuration was written.
+
+        2: Neither or both of --template and --table were given (or --template with --table's options), an
+        --extension is invalid, --output exists, or (with --table) database_setup
+        fails or the table can't be read or has no rows.
+
+    Usage examples:
+
+        koality init --template --output checks.yaml
+
+        koality init --table orders --database_setup "ATTACH 'shop.duckdb' AS shop" --database_accessor shop
+
+        koality init --table ds.orders --extension bigquery:community --database_setup "$SETUP" --database_accessor bq
+
+        koality init --table users --database_setup "ATTACH 'postgres:${DSN}' AS pg" --database_accessor pg -dsv DSN=...
+
+    """
+    if template == (table is not None):
+        msg = "Give either --template or --table"
+        raise click.UsageError(msg)
+    if template and (database_setup or database_accessor or extension_specs or date_column or database_setup_variable):
+        msg = "--template writes a fixed example; the other options need --table"
+        raise click.UsageError(msg)
+    if output is not None and output.exists():
+        msg = f"'{output}' exists; koality init doesn't overwrite files"
+        raise RunError(msg)
+    if table is None:
+        text = TEMPLATE
+    else:
+        try:
+            extensions = [
+                ExtensionConfig(name=name, repository=repository or None)
+                for name, _, repository in (spec.partition(":") for spec in extension_specs)
+            ]
+        except ValidationError as e:
+            msg = f"Expected `name` or `name:repository`: {e}"
+            raise click.BadParameter(msg, param_hint="--extension") from e
+        variables: dict[str, str] = {}
+        duckdb_client = None
+        try:
+            variables = _get_variables_with_env(database_setup_variable)
+            duckdb_client = connect(None)
+            load_extensions(duckdb_client, extensions)
+            duckdb_client.execute(substitute_variables(database_setup, variables))
+            config, day = propose_config(
+                duckdb_client,
+                table=table,
+                database_setup=database_setup,
+                database_accessor=database_accessor,
+                date_column=date_column,
+                extensions=extensions,
+            )
+        except click.UsageError:
+            raise
+        except click.ClickException as e:
+            raise RunError(_mask_variables(e.format_message(), variables)) from e
+        except (KoalityError, ValueError, duckdb.Error) as e:
+            cause = f": {e.__cause__}" if isinstance(e, DatabaseError) and e.__cause__ else ""
+            msg = f"Could not generate a configuration from {table!r}: {e}{cause}"
+            raise RunError(_mask_variables(msg, variables)) from e
+        except RuntimeError as e:
+            # DuckDB turns SIGINT during a query into RuntimeError("Query interrupted") instead of KeyboardInterrupt
+            if str(e) == "Query interrupted":
+                _exit_interrupted()
+            raise
+        except KeyboardInterrupt:
+            _exit_interrupted()
+        finally:
+            if duckdb_client is not None:
+                duckdb_client.close()
+        rows = f"the rows of {day}" if day else "all rows"
+        text = (
+            f"# Generated by `koality init --table {table}` from {rows}, with thresholds around their results.\n"
+            "# Review the checks and thresholds"
+            + (", and set the date filter's value to e.g. `yesterday` for daily runs." if day else ".")
+            + "\n"
+            + _dump_yaml(config)
+        )
+    if output is None:
+        click.echo(text, nl=False)
+    else:
+        try:
+            # "x" so a file created since the check above isn't overwritten either
+            with output.open("x", encoding="utf-8") as file:
+                file.write(text)
+        except OSError as e:
+            msg = f"Could not write '{output}': {e}"
+            raise RunError(msg) from e
+        click.echo(f"Wrote '{output}'.")
 
 
 @cli.command()

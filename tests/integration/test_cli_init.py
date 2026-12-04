@@ -1,0 +1,187 @@
+# Copyright (c) 2026 koality maintainers
+"""Integration tests for `koality init`: a generated configuration validates and passes on its data."""
+
+from pathlib import Path
+
+import duckdb
+import pytest
+from click.testing import CliRunner
+
+from koality.cli import EXIT_ERROR, EXIT_OK, cli
+from koality.models import Config
+
+pytestmark = pytest.mark.integration
+
+
+@pytest.fixture
+def shop(tmp_path: Path) -> Path:
+    """Return a DuckDB file with `orders` (10 days of 20 rows) and `events` (no date column)."""
+    path = tmp_path / "shop.duckdb"
+    conn = duckdb.connect(str(path))
+    conn.execute(
+        """
+        CREATE TABLE orders AS SELECT
+            DATE '2024-01-01' + CAST(i % 10 AS INTEGER) AS order_date,
+            i AS order_id,
+            CASE i % 3 WHEN 0 THEN 'open' WHEN 1 THEN 'shipped' ELSE 'cancelled' END AS status,
+            NULLIF(i % 7, 0) AS customer_id,
+            'NO' AS country,
+            i * 1.5 AS amount
+        FROM range(200) t(i)
+        """,
+    )
+    conn.execute("CREATE TABLE events AS SELECT i AS event_id, 'click' AS kind FROM range(5) t(i)")
+    conn.close()
+    return path
+
+
+def _invoke(*args: str) -> tuple[int, str]:
+    result = CliRunner().invoke(cli, list(args))
+    return result.exit_code, result.output
+
+
+def _init(shop: Path, output: Path, table: str) -> str:
+    exit_code, out = _invoke(
+        "init",
+        "--table",
+        table,
+        "--database_setup",
+        f"ATTACH '{shop}' AS shop (READ_ONLY)",
+        "--database_accessor",
+        "shop",
+        "--output",
+        str(output),
+    )
+    assert exit_code == EXIT_OK, out
+    return output.read_text()
+
+
+def test_a_generated_config_validates_and_passes_on_its_data(tmp_path: Path, shop: Path) -> None:
+    """The acceptance criterion: `koality validate --connect` accepts it, and `koality run` passes (exit 0)."""
+    config_path = tmp_path / "checks.yaml"
+    text = _init(shop, config_path, "orders")
+
+    validate_code, validate_out = _invoke("validate", "--config_path", str(config_path), "--connect")
+    run_code, run_out = _invoke("run", "--config_path", str(config_path))
+
+    assert validate_code == EXIT_OK, validate_out
+    assert run_code == EXIT_OK, run_out
+    assert "the rows of 2024-01-10" in text
+    checks = Config.from_yaml(text).check_bundles[0].checks
+    proposed = {(check.check_type, check.check_column) for check in checks}
+    assert {
+        ("CountCheck", "*"),
+        ("RelCountChangeCheck", "*"),
+        ("NullRatioCheck", "customer_id"),
+        ("DuplicateCheck", "order_id"),
+        ("ValuesInSetCheck", "status"),
+        ("ValuesInSetCheck", "country"),
+    } <= proposed
+    # The date column is the filter, not a checked column; "NO" stays text in the value set
+    assert ("NullRatioCheck", "order_date") not in proposed
+    assert "- 'NO'" in text
+
+
+def test_a_table_without_a_date_column_is_profiled_whole(tmp_path: Path, shop: Path) -> None:
+    """Without a date column there's no date filter and no RelCountChangeCheck, and the config still passes."""
+    config_path = tmp_path / "checks.yaml"
+    text = _init(shop, config_path, "events")
+
+    run_code, run_out = _invoke("run", "--config_path", str(config_path))
+
+    assert run_code == EXIT_OK, run_out
+    assert "from all rows" in text
+    config = Config.from_yaml(text)
+    assert not config.defaults.filters
+    assert "RelCountChangeCheck" not in {check.check_type for check in config.check_bundles[0].checks}
+
+
+def test_reserved_keyword_columns_are_skipped_and_nothing_is_written(tmp_path: Path) -> None:
+    """A column named like a keyword isn't checked, and profiling writes nothing into the database used with USE."""
+    path = tmp_path / "shop.duckdb"
+    with duckdb.connect(str(path)) as conn:
+        conn.execute("CREATE TABLE t AS SELECT DATE '2024-01-01' AS day, i AS \"order\", i AS id FROM range(5) t(i)")
+    exit_code, out = _invoke(
+        "init",
+        "--table",
+        "t",
+        "--database_setup",
+        f"ATTACH '{path}' AS shop; USE shop",
+        "--database_accessor",
+        "shop",
+    )
+
+    assert exit_code == EXIT_OK, out
+    assert "check_column: order" not in out
+    with duckdb.connect(str(path)) as conn:
+        assert conn.execute("SELECT view_name FROM duckdb_views() WHERE NOT internal").fetchall() == []
+
+
+def test_the_template_is_a_valid_configuration(tmp_path: Path) -> None:
+    """`koality init --template` writes a commented configuration that `koality validate` accepts."""
+    config_path = tmp_path / "checks.yaml"
+
+    exit_code, out = _invoke("init", "--template", "--output", str(config_path))
+    validate_code, validate_out = _invoke("validate", "--config_path", str(config_path))
+
+    assert exit_code == EXIT_OK, out
+    assert validate_code == EXIT_OK, validate_out
+    assert config_path.read_text().startswith("# A koality configuration")
+
+
+@pytest.mark.parametrize("args", [[], ["--template", "--table", "orders"]])
+def test_template_or_table_is_required(args: list[str]) -> None:
+    """Exactly one of --template and --table is needed."""
+    exit_code, out = _invoke("init", *args)
+
+    assert exit_code == EXIT_ERROR
+    assert "either --template or --table" in out
+
+
+def test_an_existing_output_isnt_overwritten(tmp_path: Path) -> None:
+    """--output refuses an existing file."""
+    config_path = tmp_path / "checks.yaml"
+    config_path.write_text("keep me")
+
+    exit_code, out = _invoke("init", "--template", "--output", str(config_path))
+
+    assert exit_code == EXIT_ERROR
+    assert "doesn't overwrite" in out
+    assert config_path.read_text() == "keep me"
+
+
+def test_a_missing_table_is_an_error(shop: Path) -> None:
+    """A table that can't be read is reported with exit code 2."""
+    exit_code, out = _invoke(
+        "init",
+        "--table",
+        "missing",
+        "--database_setup",
+        f"ATTACH '{shop}' AS shop (READ_ONLY)",
+        "--database_accessor",
+        "shop",
+    )
+
+    assert exit_code == EXIT_ERROR
+    assert "Could not generate a configuration from 'missing'" in out
+
+
+def test_extensions_are_loaded_and_written_into_the_config(tmp_path: Path, shop: Path) -> None:
+    """--extension installs and loads the extension first, and the generated config declares it."""
+    config_path = tmp_path / "checks.yaml"
+    exit_code, out = _invoke(
+        "init",
+        "--table",
+        "events",
+        "--extension",
+        "json",
+        "--database_setup",
+        f"ATTACH '{shop}' AS shop (READ_ONLY)",
+        "--database_accessor",
+        "shop",
+        "--output",
+        str(config_path),
+    )
+
+    assert exit_code == EXIT_OK, out
+    assert [extension.name for extension in Config.from_yaml(config_path.read_text()).extensions] == ["json"]
