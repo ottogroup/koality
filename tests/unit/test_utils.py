@@ -189,8 +189,8 @@ def test_bigquery_literal(value: object, expected: str) -> None:
 @pytest.mark.parametrize(
     ("value", "operator", "expected"),
     [
-        (True, "foo", "'True'"),
-        (False, "bar", "'False'"),
+        (True, "foo", "TRUE"),
+        (False, "bar", "FALSE"),
         (1, "IN", "(1)"),
         (1.0, "NOT IN", "(1.0)"),
         ((1, 2, 3), "IN", "(1, 2, 3)"),

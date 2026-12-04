@@ -292,8 +292,7 @@ def format_filter_value(
     if operator in ("IN", "NOT IN"):
         values = value if isinstance(value, (list, tuple, set)) else [value]
         return "(" + ", ".join(literal(v) for v in values) + ")"
-    # A single boolean has always been compared as text ('True'), unlike booleans in IN lists
-    return literal(str(value) if isinstance(value, bool) else value)
+    return literal(value)
 
 
 class SqlDialect:

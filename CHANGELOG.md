@@ -139,12 +139,17 @@ Types of changes:
 
 ### Fixed
 
+- **BREAKING**: A boolean filter value (`true`/`false`, also in `IN` lists) stays a boolean and is written
+  `TRUE`/`FALSE`, as `value_set` already was. Before, a config's `true` became `1`, which BigQuery can't compare
+  with a `BOOL` column ("No matching signature for operator ="), and a boolean passed to a check directly was
+  compared as the text `'True'`. BigQuery can't compare `TRUE` with an `INT64` or `STRING` column either: for a
+  column of `1`/`0`, write `1`/`0`. An identifier filter's `true` names results `column=True` instead of
+  `column=1` ([#179](https://github.com/ottogroup/koality/issues/179))
 - **BREAKING**: Configurations are read with YAML 1.2's booleans and numbers: an unquoted `yes`, `no`, `on` or
   `off` (any case, e.g. the country code `NO`) stays text instead of becoming a boolean, `12:30` stays text instead
   of the base-60 number 750, and `010` is 10 instead of the octal 8. Only `true` and `false` are booleans: write
   them for a boolean setting such as `monitor_only` or `distinct`, and for a boolean filter value or `value_set`
-  (DuckDB can't compare a boolean column with the text `on` or `off`; such a value is written as `1`/`0` for now,
-  which BigQuery rejects, see [#179](https://github.com/ottogroup/koality/issues/179)).
+  (DuckDB can't compare a boolean column with the text `on` or `off`).
   Numbers also change: `1e5` is the number 100000.0 instead of text (quote a code such as `'1E5'`), `0o17` is 15,
   and `1_000`, `1_000.5`, `0b101` and `-0x1F` are text instead of numbers. `Config.from_yaml` and
   `koality.models.load_yaml` read YAML this way, and `koality print` quotes text these would read as another type

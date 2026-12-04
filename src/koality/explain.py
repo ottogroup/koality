@@ -211,6 +211,8 @@ def _block(title: str, text: str) -> list[str]:
 def _value_text(value: Any) -> str:  # noqa: ANN401
     if isinstance(value, list):
         return "[" + ", ".join(_value_text(item) for item in value) + "]"
+    if isinstance(value, bool):
+        return str(value).upper()
     # Dates and timestamps (e.g. unquoted in YAML) as their text, not their Python repr
     return repr(value) if isinstance(value, str | int | float) else repr(str(value))
 
