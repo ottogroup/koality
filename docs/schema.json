@@ -423,9 +423,14 @@
                 "MinCheck": "#/$defs/_MinCheck",
                 "NullRatioCheck": "#/$defs/_NullRatioCheck",
                 "OccurrenceCheck": "#/$defs/_OccurrenceCheck",
+                "QuantileCheck": "#/$defs/_QuantileCheck",
+                "RangeRatioCheck": "#/$defs/_RangeRatioCheck",
                 "RegexMatchCheck": "#/$defs/_RegexMatchCheck",
                 "RelCountChangeCheck": "#/$defs/_RelCountChangeCheck",
                 "RollingValuesInSetCheck": "#/$defs/_RollingValuesInSetCheck",
+                "StddevCheck": "#/$defs/_StddevCheck",
+                "StringLengthCheck": "#/$defs/_StringLengthCheck",
+                "SumCheck": "#/$defs/_SumCheck",
                 "ValuesInSetCheck": "#/$defs/_ValuesInSetCheck"
               },
               "propertyName": "check_type"
@@ -457,6 +462,21 @@
               },
               {
                 "$ref": "#/$defs/_MinCheck"
+              },
+              {
+                "$ref": "#/$defs/_SumCheck"
+              },
+              {
+                "$ref": "#/$defs/_StddevCheck"
+              },
+              {
+                "$ref": "#/$defs/_QuantileCheck"
+              },
+              {
+                "$ref": "#/$defs/_StringLengthCheck"
+              },
+              {
+                "$ref": "#/$defs/_RangeRatioCheck"
               },
               {
                 "$ref": "#/$defs/_OccurrenceCheck"
@@ -1161,6 +1181,22 @@
           "const": "DuplicateCheck",
           "title": "Check Type",
           "type": "string"
+        },
+        "check_columns": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "minItems": 2,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Check Columns"
         }
       },
       "required": [
@@ -1419,6 +1455,15 @@
           ],
           "default": null
         },
+        "aggregate": {
+          "enum": [
+            "min",
+            "max",
+            "avg"
+          ],
+          "title": "Aggregate",
+          "type": "string"
+        },
         "bins": {
           "anyOf": [
             {
@@ -1444,6 +1489,22 @@
           "default": null,
           "title": "Check Column"
         },
+        "check_columns": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "minItems": 2,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Check Columns"
+        },
         "check_type": {
           "enum": [
             "AverageCheck",
@@ -1458,9 +1519,14 @@
             "MinCheck",
             "NullRatioCheck",
             "OccurrenceCheck",
+            "QuantileCheck",
+            "RangeRatioCheck",
             "RegexMatchCheck",
             "RelCountChangeCheck",
             "RollingValuesInSetCheck",
+            "StddevCheck",
+            "StringLengthCheck",
+            "SumCheck",
             "ValuesInSetCheck"
           ]
         },
@@ -1630,6 +1696,32 @@
           "title": "Max Or Min",
           "type": "string"
         },
+        "max_value": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Value"
+        },
         "method": {
           "enum": [
             "psi",
@@ -1637,6 +1729,38 @@
           ],
           "title": "Method",
           "type": "string"
+        },
+        "min_value": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Min Value"
+        },
+        "quantile": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Quantile",
+          "type": "number"
         },
         "reference": {
           "default": "date",
@@ -1969,9 +2093,14 @@
                 "MinCheck",
                 "NullRatioCheck",
                 "OccurrenceCheck",
+                "QuantileCheck",
+                "RangeRatioCheck",
                 "RegexMatchCheck",
                 "RelCountChangeCheck",
                 "RollingValuesInSetCheck",
+                "StddevCheck",
+                "StringLengthCheck",
+                "SumCheck",
                 "ValuesInSetCheck"
               ]
             },
@@ -2019,6 +2148,15 @@
           "default": null,
           "title": "Alerts"
         },
+        "aggregate": {
+          "enum": [
+            "min",
+            "max",
+            "avg"
+          ],
+          "title": "Aggregate",
+          "type": "string"
+        },
         "bins": {
           "anyOf": [
             {
@@ -2031,6 +2169,22 @@
           ],
           "default": null,
           "title": "Bins"
+        },
+        "check_columns": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "minItems": 2,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Check Columns"
         },
         "columns": {
           "anyOf": [
@@ -2155,6 +2309,32 @@
           "title": "Max Or Min",
           "type": "string"
         },
+        "max_value": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Value"
+        },
         "method": {
           "enum": [
             "psi",
@@ -2162,6 +2342,38 @@
           ],
           "title": "Method",
           "type": "string"
+        },
+        "min_value": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Min Value"
+        },
+        "quantile": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Quantile",
+          "type": "number"
         },
         "reference": {
           "default": "date",
@@ -3082,6 +3294,374 @@
       "title": "_OccurrenceCheck",
       "type": "object"
     },
+    "_QuantileCheck": {
+      "additionalProperties": false,
+      "description": "Config model for QuantileCheck.",
+      "properties": {
+        "filters": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/FilterConfig"
+                  },
+                  {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "format": "date-time",
+                        "type": "string"
+                      },
+                      {
+                        "items": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "boolean"
+                            },
+                            {
+                              "type": "integer"
+                            },
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "format": "date-time",
+                              "type": "string"
+                            }
+                          ]
+                        },
+                        "type": "array"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                ]
+              },
+              "title": "Filters",
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "monitor_only": {
+          "default": false,
+          "title": "Monitor Only",
+          "type": "boolean"
+        },
+        "adaptive_thresholds": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AdaptiveThresholdsConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "diagnostics": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/DiagnosticsConfig"
+            }
+          ],
+          "title": "Diagnostics"
+        },
+        "check_column": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Check Column"
+        },
+        "lower_threshold": {
+          "title": "Lower Threshold",
+          "type": "number"
+        },
+        "upper_threshold": {
+          "title": "Upper Threshold",
+          "type": "number"
+        },
+        "extra_info": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Extra Info"
+        },
+        "date_info": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Date Info"
+        },
+        "table": {
+          "title": "Table",
+          "type": "string"
+        },
+        "check_type": {
+          "const": "QuantileCheck",
+          "title": "Check Type",
+          "type": "string"
+        },
+        "quantile": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Quantile",
+          "type": "number"
+        }
+      },
+      "required": [
+        "check_type"
+      ],
+      "title": "_QuantileCheck",
+      "type": "object"
+    },
+    "_RangeRatioCheck": {
+      "additionalProperties": false,
+      "description": "Config model for RangeRatioCheck.",
+      "properties": {
+        "filters": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/FilterConfig"
+                  },
+                  {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "format": "date-time",
+                        "type": "string"
+                      },
+                      {
+                        "items": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "boolean"
+                            },
+                            {
+                              "type": "integer"
+                            },
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "format": "date-time",
+                              "type": "string"
+                            }
+                          ]
+                        },
+                        "type": "array"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                ]
+              },
+              "title": "Filters",
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "monitor_only": {
+          "default": false,
+          "title": "Monitor Only",
+          "type": "boolean"
+        },
+        "adaptive_thresholds": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AdaptiveThresholdsConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "diagnostics": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/DiagnosticsConfig"
+            }
+          ],
+          "title": "Diagnostics"
+        },
+        "check_column": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Check Column"
+        },
+        "lower_threshold": {
+          "title": "Lower Threshold",
+          "type": "number"
+        },
+        "upper_threshold": {
+          "title": "Upper Threshold",
+          "type": "number"
+        },
+        "extra_info": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Extra Info"
+        },
+        "date_info": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Date Info"
+        },
+        "table": {
+          "title": "Table",
+          "type": "string"
+        },
+        "check_type": {
+          "const": "RangeRatioCheck",
+          "title": "Check Type",
+          "type": "string"
+        },
+        "min_value": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Min Value"
+        },
+        "max_value": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Value"
+        }
+      },
+      "required": [
+        "check_type"
+      ],
+      "title": "_RangeRatioCheck",
+      "type": "object"
+    },
     "_RegexMatchCheck": {
       "additionalProperties": false,
       "description": "Config model for RegexMatchCheck.",
@@ -3571,6 +4151,480 @@
         "check_type"
       ],
       "title": "_RollingValuesInSetCheck",
+      "type": "object"
+    },
+    "_StddevCheck": {
+      "additionalProperties": false,
+      "description": "Config model for StddevCheck.",
+      "properties": {
+        "filters": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/FilterConfig"
+                  },
+                  {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "format": "date-time",
+                        "type": "string"
+                      },
+                      {
+                        "items": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "boolean"
+                            },
+                            {
+                              "type": "integer"
+                            },
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "format": "date-time",
+                              "type": "string"
+                            }
+                          ]
+                        },
+                        "type": "array"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                ]
+              },
+              "title": "Filters",
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "monitor_only": {
+          "default": false,
+          "title": "Monitor Only",
+          "type": "boolean"
+        },
+        "adaptive_thresholds": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AdaptiveThresholdsConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "diagnostics": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/DiagnosticsConfig"
+            }
+          ],
+          "title": "Diagnostics"
+        },
+        "check_column": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Check Column"
+        },
+        "lower_threshold": {
+          "title": "Lower Threshold",
+          "type": "number"
+        },
+        "upper_threshold": {
+          "title": "Upper Threshold",
+          "type": "number"
+        },
+        "extra_info": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Extra Info"
+        },
+        "date_info": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Date Info"
+        },
+        "table": {
+          "title": "Table",
+          "type": "string"
+        },
+        "check_type": {
+          "const": "StddevCheck",
+          "title": "Check Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "check_type"
+      ],
+      "title": "_StddevCheck",
+      "type": "object"
+    },
+    "_StringLengthCheck": {
+      "additionalProperties": false,
+      "description": "Config model for StringLengthCheck.",
+      "properties": {
+        "filters": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/FilterConfig"
+                  },
+                  {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "format": "date-time",
+                        "type": "string"
+                      },
+                      {
+                        "items": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "boolean"
+                            },
+                            {
+                              "type": "integer"
+                            },
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "format": "date-time",
+                              "type": "string"
+                            }
+                          ]
+                        },
+                        "type": "array"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                ]
+              },
+              "title": "Filters",
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "monitor_only": {
+          "default": false,
+          "title": "Monitor Only",
+          "type": "boolean"
+        },
+        "adaptive_thresholds": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AdaptiveThresholdsConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "diagnostics": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/DiagnosticsConfig"
+            }
+          ],
+          "title": "Diagnostics"
+        },
+        "check_column": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Check Column"
+        },
+        "lower_threshold": {
+          "title": "Lower Threshold",
+          "type": "number"
+        },
+        "upper_threshold": {
+          "title": "Upper Threshold",
+          "type": "number"
+        },
+        "extra_info": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Extra Info"
+        },
+        "date_info": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Date Info"
+        },
+        "table": {
+          "title": "Table",
+          "type": "string"
+        },
+        "check_type": {
+          "const": "StringLengthCheck",
+          "title": "Check Type",
+          "type": "string"
+        },
+        "aggregate": {
+          "enum": [
+            "min",
+            "max",
+            "avg"
+          ],
+          "title": "Aggregate",
+          "type": "string"
+        }
+      },
+      "required": [
+        "check_type"
+      ],
+      "title": "_StringLengthCheck",
+      "type": "object"
+    },
+    "_SumCheck": {
+      "additionalProperties": false,
+      "description": "Config model for SumCheck.",
+      "properties": {
+        "filters": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/FilterConfig"
+                  },
+                  {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "format": "date-time",
+                        "type": "string"
+                      },
+                      {
+                        "items": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "boolean"
+                            },
+                            {
+                              "type": "integer"
+                            },
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "format": "date-time",
+                              "type": "string"
+                            }
+                          ]
+                        },
+                        "type": "array"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                ]
+              },
+              "title": "Filters",
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "monitor_only": {
+          "default": false,
+          "title": "Monitor Only",
+          "type": "boolean"
+        },
+        "adaptive_thresholds": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AdaptiveThresholdsConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "diagnostics": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/DiagnosticsConfig"
+            }
+          ],
+          "title": "Diagnostics"
+        },
+        "check_column": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Check Column"
+        },
+        "lower_threshold": {
+          "title": "Lower Threshold",
+          "type": "number"
+        },
+        "upper_threshold": {
+          "title": "Upper Threshold",
+          "type": "number"
+        },
+        "extra_info": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Extra Info"
+        },
+        "date_info": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Date Info"
+        },
+        "table": {
+          "title": "Table",
+          "type": "string"
+        },
+        "check_type": {
+          "const": "SumCheck",
+          "title": "Check Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "check_type"
+      ],
+      "title": "_SumCheck",
       "type": "object"
     },
     "_ValuesInSetCheck": {

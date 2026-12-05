@@ -21,6 +21,11 @@ THRESHOLDS = ["lower_threshold", "upper_threshold"]
 POSITIONAL_PARAMETERS = {
     "NullRatioCheck": [*COMMON, "table", "check_column", *THRESHOLDS],
     "DuplicateCheck": [*COMMON, "table", "check_column", *THRESHOLDS],
+    "SumCheck": [*COMMON, "table", "check_column", *THRESHOLDS],
+    "StddevCheck": [*COMMON, "table", "check_column", *THRESHOLDS],
+    "QuantileCheck": [*COMMON, "table", "check_column", *THRESHOLDS],
+    "StringLengthCheck": [*COMMON, "table", "check_column", *THRESHOLDS],
+    "RangeRatioCheck": [*COMMON, "table", "check_column", *THRESHOLDS],
     "CountCheck": [*COMMON, "table", "check_column", *THRESHOLDS],
     "AverageCheck": [*COMMON, "table", "check_column", *THRESHOLDS],
     "MaxCheck": [*COMMON, "table", "check_column", *THRESHOLDS],
@@ -79,11 +84,17 @@ def test_check_options_match_base_keyword_options() -> None:
     assert set(CheckOptions.__annotations__) == {p.name for p in parameters if p.kind == p.KEYWORD_ONLY}
 
 
-@pytest.mark.parametrize("name", ["NullRatioCheck", "DuplicateCheck", "AverageCheck", "MaxCheck", "MinCheck"])
+@pytest.mark.parametrize("name", ["NullRatioCheck", "AverageCheck", "MaxCheck", "MinCheck", "SumCheck", "StddevCheck"])
 def test_simple_checks_require_check_column(name: str) -> None:
     """Test that simple column checks still require check_column instead of silently using '*'."""
     with pytest.raises(TypeError, match="check_column"):
         CHECK_MAP[name]("", None, "orders")
+
+
+def test_duplicate_check_requires_check_column_or_check_columns() -> None:
+    """DuplicateCheck's check_column may be left out only for a composite key (check_columns)."""
+    with pytest.raises(KoalityError, match="check_column"):
+        CHECK_MAP["DuplicateCheck"]("", None, "orders")
 
 
 def test_column_check_without_transformation_name_is_rejected() -> None:

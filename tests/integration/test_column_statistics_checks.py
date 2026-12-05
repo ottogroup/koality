@@ -1,0 +1,194 @@
+# Copyright (c) 2026 koality maintainers
+"""SumCheck, StddevCheck, QuantileCheck, StringLengthCheck, RangeRatioCheck and DuplicateCheck's composite keys."""
+
+import datetime as dt
+import statistics
+from typing import Any
+
+import duckdb
+import pytest
+
+from koality.checks import DuplicateCheck, StringLengthCheck
+from koality.executor import CheckExecutor
+from koality.models import Config
+
+pytestmark = pytest.mark.integration
+
+# The checked day (2024-01-10) has x 10, 20, 30 and a NULL; the day before isn't checked
+ORDERS = """
+CREATE TABLE {p}orders (
+    d DATE, x DOUBLE, s VARCHAR, delivered DATE, a INTEGER, b VARCHAR, info STRUCT(shop VARCHAR, line INTEGER)
+);
+INSERT INTO {p}orders VALUES
+    (DATE '2024-01-10', 10, 'ab', DATE '2024-01-11', 1, 'x', {{'shop': 'A', 'line': 1}}),
+    (DATE '2024-01-10', 20, 'äöü', DATE '2024-01-12', 1, 'x', {{'shop': 'A', 'line': 1}}),
+    (DATE '2024-01-10', 30, 'abcdefgh', DATE '2024-01-20', 1, NULL, {{'shop': 'A', 'line': 2}}),
+    (DATE '2024-01-10', NULL, NULL, NULL, 1, NULL, {{'shop': 'B', 'line': 1}}),
+    (DATE '2024-01-09', 1000, 'zzzzzzzzzzzzzzzzzzzz', DATE '2024-01-09', 2, 'y', {{'shop': 'C', 'line': 1}});
+"""
+
+
+def _config(accessor: str, *checks: dict[str, Any], defaults: dict[str, Any] | None = None) -> Config:
+    return Config.model_validate(
+        {
+            "name": "statistics",
+            "database_setup": "",
+            "database_accessor": accessor,
+            "defaults": {
+                "table": "orders",
+                "filters": {"day": {"column": "d", "value": "2024-01-10", "type": "date"}},
+                **(defaults or {}),
+            },
+            "check_bundles": [{"name": "b", "checks": list(checks)}],
+        },
+    )
+
+
+@pytest.fixture(params=["", "src"], ids=["direct", "fetched"])
+def accessor(request: pytest.FixtureRequest) -> str:
+    """Run without a database_accessor (the checks read DuckDB), and with one (koality fetches the rows)."""
+    return request.param
+
+
+def _run(accessor: str, *checks: dict[str, Any], defaults: dict[str, Any] | None = None) -> list[dict]:
+    conn = duckdb.connect()
+    if accessor:
+        conn.execute(f"ATTACH ':memory:' AS {accessor}")
+    conn.execute(ORDERS.format(p=f"{accessor}." if accessor else ""))
+    config = _config(accessor, *checks, defaults=defaults)
+    return CheckExecutor(config, duckdb_client=conn, send_alerts=False).run()
+
+
+@pytest.mark.parametrize(
+    ("check", "name", "value"),
+    [
+        ({"check_type": "SumCheck", "check_column": "x"}, "x_sum", 60),
+        ({"check_type": "StddevCheck", "check_column": "x"}, "x_stddev", statistics.stdev([10, 20, 30])),
+        ({"check_type": "QuantileCheck", "check_column": "x", "quantile": 0.5}, "x_quantile_0_5", 20),
+        # Interpolated between 20 and 30
+        ({"check_type": "QuantileCheck", "check_column": "x", "quantile": 0.75}, "x_quantile_0_75", 25),
+        ({"check_type": "QuantileCheck", "check_column": "x", "quantile": 1}, "x_quantile_1", 30),
+        # In characters, not bytes
+        ({"check_type": "StringLengthCheck", "check_column": "s", "aggregate": "min"}, "s_min_length", 2),
+        ({"check_type": "StringLengthCheck", "check_column": "s", "aggregate": "max"}, "s_max_length", 8),
+        ({"check_type": "StringLengthCheck", "check_column": "s", "aggregate": "avg"}, "s_avg_length", 13 / 3),
+        # 10 and 20 of 10, 20, 30 and NULL
+        (
+            {"check_type": "RangeRatioCheck", "check_column": "x", "min_value": 10, "max_value": 20},
+            "x_range_ratio",
+            0.5,
+        ),
+        ({"check_type": "RangeRatioCheck", "check_column": "x", "min_value": 15}, "x_range_ratio", 0.5),
+        ({"check_type": "RangeRatioCheck", "check_column": "x", "max_value": 30}, "x_range_ratio", 0.75),
+        # Dates, as a YAML date or a text
+        (
+            {"check_type": "RangeRatioCheck", "check_column": "delivered", "max_value": dt.date(2024, 1, 12)},
+            "delivered_range_ratio",
+            0.5,
+        ),
+        (
+            {"check_type": "RangeRatioCheck", "check_column": "delivered", "min_value": "2024-01-12"},
+            "delivered_range_ratio",
+            0.5,
+        ),
+        # (1, 'x') twice; (1, NULL) twice, whose NULLs compare as equal
+        ({"check_type": "DuplicateCheck", "check_columns": ["a", "b"]}, "a_b_duplicates", 2),
+        # Struct fields, which the executor fetches flattened
+        ({"check_type": "DuplicateCheck", "check_columns": ["info.shop", "info.line"]}, "shop_line_duplicates", 1),
+    ],
+)
+def test_values(accessor: str, check: dict[str, Any], name: str, value: float) -> None:
+    """Each check's value on the checked day's rows, without its NULLs (except a range's share and keys)."""
+    (result,) = _run(accessor, check)
+
+    assert (result["METRIC_NAME"], result["VALUE"]) == (name, pytest.approx(value))
+
+
+def test_a_stddev_of_one_value_is_null() -> None:
+    """With fewer than two values, the standard deviation is NULL, which fails."""
+    (result,) = _run(
+        "",
+        {"check_type": "StddevCheck", "check_column": "x", "filters": {"x": {"column": "x", "value": 10}}},
+    )
+
+    assert (result["VALUE"], result["RESULT"]) == (None, "FAIL")
+
+
+@pytest.mark.parametrize(
+    ("check", "description", "rows"),
+    [
+        (
+            {"check_type": "StringLengthCheck", "check_column": "s", "aggregate": "max", "upper_threshold": 2},
+            "Values longer than the upper threshold",
+            [{"value": "abcdefgh", "count": 1}, {"value": "äöü", "count": 1}],
+        ),
+        (
+            {"check_type": "StringLengthCheck", "check_column": "s", "aggregate": "min", "lower_threshold": 3},
+            "Values shorter than the lower threshold",
+            [{"value": "ab", "count": 1}],
+        ),
+        (
+            {
+                "check_type": "RangeRatioCheck",
+                "check_column": "x",
+                "min_value": 10,
+                "max_value": 20,
+                "lower_threshold": 1,
+            },
+            "Values outside the range",
+            [{"value": None, "count": 1}, {"value": 30, "count": 1}],
+        ),
+        (
+            {"check_type": "DuplicateCheck", "check_columns": ["a", "b"], "upper_threshold": 0},
+            "Repeated combinations",
+            [{"a": 1, "b": None, "count": 2}, {"a": 1, "b": "x", "count": 2}],
+        ),
+    ],
+)
+def test_diagnostics(accessor: str, check: dict[str, Any], description: str, rows: list[dict]) -> None:
+    """A failed check lists what made it fail."""
+    (result,) = _run(accessor, check)
+
+    assert result["RESULT"] == "FAIL"
+    assert result["DIAGNOSTICS"] == {"description": description, "rows": rows}
+
+
+def test_a_composite_key_replaces_a_default_check_column() -> None:
+    """With check_columns, the results' COLUMN lists them, also when the defaults set a check_column."""
+    (result,) = _run("", {"check_type": "DuplicateCheck", "check_columns": ["a", "b"]}, defaults={"check_column": "x"})
+
+    assert (result["METRIC_NAME"], result["COLUMN"]) == ("a_b_duplicates", "a, b")
+
+
+def test_validate_looks_up_the_key_columns() -> None:
+    """`koality validate --connect` reports a missing column of a composite key."""
+    conn = duckdb.connect()
+    conn.execute(ORDERS.format(p=""))
+    config = _config("", {"check_type": "DuplicateCheck", "check_columns": ["a", "nope"]})
+
+    problems = CheckExecutor(config, duckdb_client=conn, send_alerts=False).find_missing_columns()
+
+    assert len(problems) == 1
+    assert "column 'nope' not found" in problems[0]
+
+
+def test_diagnostics_beside_a_value_column() -> None:
+    """A table's own `value` or same-named struct fields don't break or merge the diagnostics' rows."""
+    conn = duckdb.connect()
+    conn.execute(
+        "CREATE TABLE t AS SELECT * FROM (VALUES ('abcdef', 1, {'id': 1}, {'id': 2}),"
+        " ('abcdef', 2, {'id': 1}, {'id': 2})) AS t(s, value, l, r)",
+    )
+    length = StringLengthCheck("", None, "t", "s", aggregate="max", upper_threshold=2, diagnostics=True)
+    key = DuplicateCheck("", None, "t", check_columns=["l.id", "r.id"], upper_threshold=0, diagnostics=True)
+
+    assert length(conn)["DIAGNOSTICS"]["rows"] == [{"value": "abcdef", "count": 2}]
+    assert key(conn)["DIAGNOSTICS"]["rows"] == [{"l.id": 1, "r.id": 2, "count": 2}]
+
+
+def test_a_value_that_is_no_number_errors() -> None:
+    """The quantile of a date column is a date, which errors the check instead of stopping the run."""
+    (result,) = _run("", {"check_type": "QuantileCheck", "check_column": "delivered", "quantile": 0.5})
+
+    assert (result["RESULT"], result["VALUE"]) == ("ERROR", None)
+    assert "is not a number" in result["DIAGNOSTICS"]["error"]
