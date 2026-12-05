@@ -228,6 +228,7 @@ type CHECK = (
     | _MatchRateCheck
     | _RelCountChangeCheck
     | _IqrOutlierCheck
+    | _FreshnessCheck
 )
 
 
@@ -605,6 +606,14 @@ class _RelCountChangeCheck(_SingleTableCheck):
     check_type: Literal["RelCountChangeCheck"]
     rolling_days: int = Field(ge=1)
     counts_rows: ClassVar[bool] = True
+
+
+class _FreshnessCheck(_SingleTableCheck):
+    """Config model for FreshnessCheck."""
+
+    check_type: Literal["FreshnessCheck"]
+    unit: Literal["minutes", "hours", "days"] = "hours"
+    reference: Literal["date", "now"] = "date"
 
 
 class _IqrOutlierCheck(_SingleTableCheck):

@@ -5,7 +5,7 @@ import abc
 import datetime as dt
 import math
 from collections.abc import Iterable
-from typing import Any, Literal, TypedDict, Unpack
+from typing import Any, ClassVar, Literal, TypedDict, Unpack
 
 import duckdb
 from pydantic import ValidationError
@@ -1903,3 +1903,173 @@ class IqrOutlierCheck(ColumnTransformationCheck):
             else:
                 where_statement = f"WHERE CAST({date_col} AS DATE) = DATE '{date_val}'"
         return f"{data_exists_query}\n{where_statement}"
+
+
+class FreshnessCheck(DataQualityCheck):
+    """Check how long ago a table's latest data arrived: the time since the newest value of a timestamp column.
+
+    The value is the time, in `unit`, from the latest value of `check_column` to the reference time: the end of the
+    date filter's day (rows after that day don't count), or, with `reference="now"` or without a date filter, now
+    (UTC). The date filter doesn't select the rows, so a table whose latest data is older than the checked day gives
+    its age instead of missing data; the other filters (e.g. an identifier filter) do. A table without any value
+    fails as missing data. Timestamps without a time zone are read as UTC; a DATE counts from the start of its day.
+
+    Args:
+        table: The table to check (e.g. "orders", or "dataset.orders" in BigQuery).
+        check_column: The timestamp or date column whose latest value is checked (e.g. "updated_at").
+        unit: The unit of the value: "minutes", "hours" (default) or "days".
+        reference: "date" (the end of the date filter's day, if there is one) or "now".
+        lower_threshold: The check fails if its result is below this.
+        upper_threshold: The check fails if its result is above this, e.g. 24 for at most a day old.
+
+    `database_accessor` and `database_provider` are as in [`DataQualityCheck`][koality.checks.DataQualityCheck].
+    Further keyword options: see [`CheckOptions`][koality.checks.CheckOptions]. With a `database_accessor`, the
+    executor fetches only the latest value (`source_query`), not the table's rows.
+
+    Example:
+        ```python
+        from koality.checks import FreshnessCheck
+
+        FreshnessCheck(
+            database_accessor="",
+            database_provider=None,
+            table="orders",
+            check_column="updated_at",
+            upper_threshold=24,
+            filters={"partition_date": {"column": "order_date", "value": "2023-01-01", "type": "date"}},
+        )
+        ```
+
+    """
+
+    #: Seconds per unit
+    UNITS: ClassVar[dict[str, int]] = {"minutes": 60, "hours": 3600, "days": 86400}
+
+    def __init__(
+        self,
+        database_accessor: str,
+        database_provider: DatabaseProvider | None,
+        table: str,
+        check_column: str,
+        lower_threshold: float = -math.inf,
+        upper_threshold: float = math.inf,
+        *,
+        unit: Literal["minutes", "hours", "days"] = "hours",
+        reference: Literal["date", "now"] = "date",
+        **options: Unpack[CheckOptions],
+    ) -> None:
+        """Initialize the freshness check."""
+        if unit not in self.UNITS:
+            msg = f"unit must be one of {', '.join(self.UNITS)}, not {unit!r}"
+            raise KoalityError(msg)
+        if reference not in ("date", "now"):
+            msg = f"reference must be 'date' or 'now', not {reference!r}"
+            raise KoalityError(msg)
+        if check_column == "*":
+            msg = "FreshnessCheck needs a timestamp or date column, not '*'"
+            raise KoalityError(msg)
+        self.unit = unit
+        self.reference = reference
+        #: Set by the executor to the staged table holding the latest value, fetched by `source_query`
+        self.staged_table: str | None = None
+        self._latest_is_text = False
+        super().__init__(
+            database_accessor=database_accessor,
+            database_provider=database_provider,
+            table=table,
+            check_column=check_column,
+            lower_threshold=lower_threshold,
+            upper_threshold=upper_threshold,
+            **options,
+        )
+        # The last day whose rows count, and the time the age is measured to (naive UTC)
+        self.last_day: dt.date | None = None
+        now = dt.datetime.now(tz=dt.UTC).replace(tzinfo=None, microsecond=0)
+        self.reference_time = now
+        if reference == "date" and self.date_filter and self.date_filter.get("value") is not None:
+            self.last_day = dt.date.fromisoformat(parse_date(str(self.date_filter["value"])))
+            # The end of the day, or now while the day lasts (e.g. a date filter of today)
+            self.reference_time = min(dt.datetime.combine(self.last_day + dt.timedelta(days=1), dt.time()), now)
+
+    @property
+    def date_column(self) -> str | None:
+        """Return the date filter's column, which bounds the rows with `reference="date"`."""
+        return self.date_filter.get("column") if self.date_filter and self.last_day is not None else None
+
+    def assemble_name(self) -> str:
+        """Return the check name, e.g. `updated_at_freshness_hours`."""
+        return f"{self.check_column.split('.')[-1]}_freshness_{self.unit}"
+
+    def source_query(self, dialect: SqlDialect = DUCKDB_DIALECT, table_ref: str | None = None) -> str:
+        """Return the query of the latest value (`latest`) in the source table, in `dialect`'s SQL.
+
+        It applies the check's filters except the date filter, and only rows up to the date filter's day count (by the
+        check column and the date filter's column).
+        `table_ref` is how the source names the table (by default as in DuckDB itself).
+        """
+        filters = {name: cfg for name, cfg in self.filters.items() if cfg.get("type") != "date"}
+        where = self.assemble_where_statement(filters, strip_dotted_columns=False, dialect=dialect)
+        if self.last_day is not None:
+            day = dialect.date_literal(self.last_day.isoformat())
+            columns = [self.check_column]
+            if self.date_column not in (None, self.check_column):
+                # Also on the date filter's column: rows of later days don't count, and a partitioned source (e.g.
+                # BigQuery with require_partition_filter) gets a filter on its partition column
+                columns.append(self.date_column)
+            for column in columns:
+                condition = f"{dialect.date_column(column)} <= {day}"
+                where = f"{where}\n    AND {condition}" if where else f"WHERE\n    {condition}"
+        return f"""
+        SELECT
+            MAX({self.check_column}) AS latest
+        FROM
+            {table_ref or qualify_table_name("", self.table)}
+        {where}
+        """
+
+    def _latest(self) -> str:
+        """Return the relation with the latest value: the staged one, or the source query in DuckDB itself."""
+        if self.staging_catalog and self.staged_table:
+            return staged_table_ref(self.staging_catalog, self.staged_table)
+        return f"({self.source_query()}) AS latest_value"
+
+    def assemble_query(self) -> str:
+        """Assemble the query of the time from the latest value to the reference time, in `unit`."""
+        reference = f"TIMESTAMP '{self.reference_time.isoformat(sep=' ')}'"
+        # A date or timestamp as it is (a TIMESTAMPTZ keeps its instant); text, e.g. from SQLite, read as a timestamp
+        latest = "CAST(latest AS TIMESTAMP)" if self._latest_is_text else "latest"
+        return f"""
+        SELECT
+            ROUND((epoch({reference}) - epoch({latest})) / {self.UNITS[self.unit]}, 3) AS {self.name}
+        FROM
+            {self._latest()}
+        """
+
+    def check(self, duckdb_client: duckdb.DuckDBPyConnection) -> dict:
+        """Look up the latest value's type (a source without date types, e.g. SQLite, gives text), then check it."""
+        try:
+            rows = duckdb_client.sql(f"SELECT typeof(latest) FROM {self._latest()} LIMIT 1").fetchall()
+        except duckdb.Error:
+            # The check's own query reports it
+            rows = []
+        self._latest_is_text = bool(rows) and rows[0][0] == "VARCHAR"
+        return super().check(duckdb_client)
+
+    def data_check(self, duckdb_client: duckdb.DuckDBPyConnection) -> dict:
+        """Check that the column has a value; a misspelled column is the check's own error, as for other checks."""
+        try:
+            return super().data_check(duckdb_client)
+        except DatabaseError as e:
+            # Unlike other checks' data-exists queries, this one reads the check column
+            if "referenced column" in str(e.__cause__).lower():
+                return {}
+            raise
+
+    def assemble_data_exists_query(self) -> str:
+        """Assemble the query that finds a table without any value of the column (up to the date filter's day)."""
+        return f"""
+        SELECT
+            IF(MAX(latest) IS NULL, {sql_literal(self.table)}, '') AS empty_table
+        FROM
+            {self._latest()}
+        """

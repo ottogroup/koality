@@ -414,6 +414,7 @@
                 "AverageCheck": "#/$defs/_AverageCheck",
                 "CountCheck": "#/$defs/_CountCheck",
                 "DuplicateCheck": "#/$defs/_DuplicateCheck",
+                "FreshnessCheck": "#/$defs/_FreshnessCheck",
                 "IqrOutlierCheck": "#/$defs/_IqrOutlierCheck",
                 "MatchRateCheck": "#/$defs/_MatchRateCheck",
                 "MaxCheck": "#/$defs/_MaxCheck",
@@ -466,6 +467,9 @@
               },
               {
                 "$ref": "#/$defs/_IqrOutlierCheck"
+              },
+              {
+                "$ref": "#/$defs/_FreshnessCheck"
               }
             ]
           },
@@ -795,6 +799,180 @@
       "title": "_DuplicateCheck",
       "type": "object"
     },
+    "_FreshnessCheck": {
+      "additionalProperties": false,
+      "description": "Config model for FreshnessCheck.",
+      "properties": {
+        "filters": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/FilterConfig"
+                  },
+                  {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "format": "date-time",
+                        "type": "string"
+                      },
+                      {
+                        "items": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "boolean"
+                            },
+                            {
+                              "type": "integer"
+                            },
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "format": "date-time",
+                              "type": "string"
+                            }
+                          ]
+                        },
+                        "type": "array"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                ]
+              },
+              "title": "Filters",
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "monitor_only": {
+          "default": false,
+          "title": "Monitor Only",
+          "type": "boolean"
+        },
+        "adaptive_thresholds": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AdaptiveThresholdsConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "diagnostics": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/DiagnosticsConfig"
+            }
+          ],
+          "title": "Diagnostics"
+        },
+        "check_column": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Check Column"
+        },
+        "lower_threshold": {
+          "title": "Lower Threshold",
+          "type": "number"
+        },
+        "upper_threshold": {
+          "title": "Upper Threshold",
+          "type": "number"
+        },
+        "extra_info": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Extra Info"
+        },
+        "date_info": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Date Info"
+        },
+        "table": {
+          "title": "Table",
+          "type": "string"
+        },
+        "check_type": {
+          "const": "FreshnessCheck",
+          "title": "Check Type",
+          "type": "string"
+        },
+        "unit": {
+          "default": "hours",
+          "enum": [
+            "minutes",
+            "hours",
+            "days"
+          ],
+          "title": "Unit",
+          "type": "string"
+        },
+        "reference": {
+          "default": "date",
+          "enum": [
+            "date",
+            "now"
+          ],
+          "title": "Reference",
+          "type": "string"
+        }
+      },
+      "required": [
+        "check_type"
+      ],
+      "title": "_FreshnessCheck",
+      "type": "object"
+    },
     "_GlobalDefaults": {
       "additionalProperties": false,
       "properties": {
@@ -889,6 +1067,7 @@
             "AverageCheck",
             "CountCheck",
             "DuplicateCheck",
+            "FreshnessCheck",
             "IqrOutlierCheck",
             "MatchRateCheck",
             "MaxCheck",
@@ -1051,6 +1230,15 @@
           "title": "Max Or Min",
           "type": "string"
         },
+        "reference": {
+          "default": "date",
+          "enum": [
+            "date",
+            "now"
+          ],
+          "title": "Reference",
+          "type": "string"
+        },
         "regex_to_match": {
           "title": "Regex To Match",
           "type": "string"
@@ -1066,6 +1254,16 @@
         },
         "table": {
           "title": "Table",
+          "type": "string"
+        },
+        "unit": {
+          "default": "hours",
+          "enum": [
+            "minutes",
+            "hours",
+            "days"
+          ],
+          "title": "Unit",
           "type": "string"
         },
         "upper_threshold": {
@@ -1350,6 +1548,7 @@
                 "AverageCheck",
                 "CountCheck",
                 "DuplicateCheck",
+                "FreshnessCheck",
                 "IqrOutlierCheck",
                 "MatchRateCheck",
                 "MaxCheck",
@@ -1513,6 +1712,15 @@
           "title": "Max Or Min",
           "type": "string"
         },
+        "reference": {
+          "default": "date",
+          "enum": [
+            "date",
+            "now"
+          ],
+          "title": "Reference",
+          "type": "string"
+        },
         "regex_to_match": {
           "title": "Regex To Match",
           "type": "string"
@@ -1524,6 +1732,16 @@
         },
         "table": {
           "title": "Table",
+          "type": "string"
+        },
+        "unit": {
+          "default": "hours",
+          "enum": [
+            "minutes",
+            "hours",
+            "days"
+          ],
+          "title": "Unit",
           "type": "string"
         },
         "value_set": {

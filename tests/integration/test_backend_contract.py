@@ -396,6 +396,12 @@ class Case:
 
 
 CASES = [
+    # The latest day up to the date filter's (2024-01-10) is that day: 24 hours to its end
+    Case(
+        "freshness",
+        {"check_type": "FreshnessCheck", "table": "ShopOrders", "check_column": "d", "upper_threshold": 24},
+        24,
+    ),
     Case("count", {"check_type": "CountCheck", "table": "ShopOrders", "check_column": "*", "lower_threshold": 1}, 4),
     # A boolean filter value is written TRUE, which every source (BigQuery too) compares with a boolean column
     Case(

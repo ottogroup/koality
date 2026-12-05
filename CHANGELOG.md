@@ -18,6 +18,9 @@ Types of changes:
 
 ### Added
 
+- `FreshnessCheck`: the time (`unit: minutes | hours | days`) since the latest value of a timestamp or date column,
+  to the end of the date filter's day or `reference: now`; it works when the checked day has no rows, and with a
+  `database_accessor` fetches only the latest value ([#121](https://github.com/ottogroup/koality/issues/121))
 - Adaptive thresholds: a check's `adaptive_thresholds` (`method: iqr | zscore | pct_change`, `window_days`,
   `factor`, `how`, `min_history`) set its thresholds from its own earlier values in `result_table`, within its
   configured thresholds; until `min_history` values exist, only those apply. The applied thresholds are persisted
