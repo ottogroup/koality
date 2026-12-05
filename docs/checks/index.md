@@ -11,9 +11,14 @@ generates for the example and the pitfalls to know.
 | [`RegexMatchCheck`](regex_match.md) | the share of values matching a regular expression |
 | [`ValuesInSetCheck`](values_in_set.md) | the share of values in a set of allowed values |
 | [`RollingValuesInSetCheck`](rolling_values_in_set.md) | the same, over the checked day and the 14 days before it |
-| [`DuplicateCheck`](duplicate.md) | the number of repeated values |
+| [`DuplicateCheck`](duplicate.md) | the number of repeated values, or of repeated combinations (a composite key) |
 | [`AverageCheck`](average.md) | the average of a column |
 | [`MaxCheck`](max.md), [`MinCheck`](min.md) | the largest, the smallest value of a column |
+| [`SumCheck`](sum.md) | the sum of a column |
+| [`StddevCheck`](stddev.md) | the standard deviation of a column |
+| [`QuantileCheck`](quantile.md) | a quantile of a column, e.g. the median |
+| [`StringLengthCheck`](string_length.md) | the shortest, longest or average length of a text column's values |
+| [`RangeRatioCheck`](range_ratio.md) | the share of values within a range |
 | [`OccurrenceCheck`](occurrence.md) | how often the most (or least) frequent value occurs |
 | [`MatchRateCheck`](matchrate.md) | the share of a table's rows with a match in another table |
 | [`RelCountChangeCheck`](rel_count_change.md) | the change of the day's count from the average of the days before |

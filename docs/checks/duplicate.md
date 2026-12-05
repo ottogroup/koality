@@ -1,6 +1,7 @@
 # DuplicateCheck
 
-The number of rows whose value in a column repeats another row's.
+The number of rows whose value in a column, or whose combination of values in several columns (a composite key),
+repeats another row's.
 
 ```yaml
 defaults:
@@ -22,13 +23,16 @@ check_bundles:
 
 | Option | Required | Meaning |
 |---|---|---|
-| `check_column` | yes | the column whose values must be unique |
+| `check_column` | yes, or `check_columns` | the column whose values must be unique |
+| `check_columns` | no | instead of `check_column`, the columns (at least two) whose combinations must be unique, e.g. `[order_id, line]` |
 
 Plus the [options every check has](index.md#options-of-every-check).
 
 ## Value
 
-`COUNT(*) - COUNT(DISTINCT column)` over the day's rows: 0 if every value is unique. Named `<column>_duplicates`. The check passes if `lower_threshold <= value <= upper_threshold`.
+`COUNT(*) - COUNT(DISTINCT column)` over the day's rows: 0 if every value is unique. Named `<column>_duplicates`.
+With `check_columns`, `COUNT(*) - COUNT(DISTINCT (column1, column2, …))`, named e.g. `order_id_line_duplicates`; the
+results' `COLUMN` lists the columns (`order_id, line`), and a `check_column` from the defaults doesn't apply. The check passes if `lower_threshold <= value <= upper_threshold`.
 
 ## Generated SQL
 
@@ -45,5 +49,6 @@ WHERE
 
 ## Pitfalls
 
-- NULLs count as duplicates: `COUNT(DISTINCT …)` leaves them out, so every NULL row adds 1.
+- NULLs count as duplicates: `COUNT(DISTINCT …)` leaves them out, so every NULL row adds 1. With `check_columns`,
+  a combination with NULLs counts like any other: two rows `(1, NULL)` are one duplicate, one isn't.
 - The value is a count, not a share: scale its threshold with the table's size.
