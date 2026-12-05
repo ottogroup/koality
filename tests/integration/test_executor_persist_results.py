@@ -56,8 +56,8 @@ def test_persists_without_accessor(duckdb_client: duckdb.DuckDBPyConnection) -> 
     duckdb_client.execute(ORDERS.format(catalog=""))
     config = _config("", "")
 
-    CheckExecutor(config, duckdb_client=duckdb_client)()
-    CheckExecutor(config, duckdb_client=duckdb_client)()
+    CheckExecutor(config, duckdb_client=duckdb_client).run()
+    CheckExecutor(config, duckdb_client=duckdb_client).run()
 
     rows = duckdb_client.execute(
         'SELECT "DATE", "METRIC_NAME", "TABLE", "IDENTIFIER", "COLUMN", "VALUE", "LOWER_THRESHOLD", '
@@ -80,7 +80,7 @@ def test_persists_without_accessor(duckdb_client: duckdb.DuckDBPyConnection) -> 
 def test_result_table_schema(duckdb_client: duckdb.DuckDBPyConnection) -> None:
     """The result table has typed columns; thresholds are DOUBLE so infinite thresholds fit."""
     duckdb_client.execute(ORDERS.format(catalog=""))
-    CheckExecutor(_config("", ""), duckdb_client=duckdb_client)()
+    CheckExecutor(_config("", ""), duckdb_client=duckdb_client).run()
 
     schema = dict(duckdb_client.execute("SELECT column_name, column_type FROM (DESCRIBE dqm_results)").fetchall())
     assert schema == {
@@ -102,7 +102,7 @@ def test_persists_into_accessor_database(duckdb_client: duckdb.DuckDBPyConnectio
     duckdb_client.execute("ATTACH ':memory:' AS warehouse")
     duckdb_client.execute(ORDERS.format(catalog="warehouse.main."))
 
-    CheckExecutor(_config("", "warehouse"), duckdb_client=duckdb_client)()
+    CheckExecutor(_config("", "warehouse"), duckdb_client=duckdb_client).run()
 
     assert duckdb_client.execute("SELECT count(*) FROM warehouse.main.dqm_results").fetchall() == [(2,)]
     tables = duckdb_client.execute("SELECT database_name FROM duckdb_tables() WHERE table_name = 'dqm_results'")
@@ -116,7 +116,7 @@ def test_persists_to_attached_file_with_own_connection(tmp_path: Path, caplog: p
 
     with caplog.at_level(logging.WARNING):
         executor = CheckExecutor(_config(setup, "warehouse"))
-        executor()
+        executor.run()
         executor.duckdb_client.close()
 
     with duckdb.connect(str(db_path), read_only=True) as conn:
@@ -130,7 +130,7 @@ def test_no_warning_for_attached_catalog_without_accessor(tmp_path: Path, caplog
 
     with caplog.at_level(logging.WARNING):
         executor = CheckExecutor(_config(setup, "", result_table="warehouse.dqm_results"))
-        executor()
+        executor.run()
 
     assert executor.duckdb_client.execute("SELECT count(*) FROM warehouse.main.dqm_results").fetchall() == [(2,)]
     assert "in-memory database" not in caplog.text
@@ -140,7 +140,7 @@ def test_warns_when_own_in_memory_results_would_be_lost(caplog: pytest.LogCaptur
     """Results written to an in-memory database the executor created are lost at exit, so warn."""
     with caplog.at_level(logging.WARNING):
         executor = CheckExecutor(_config(ORDERS.format(catalog=""), "memory"))
-        executor()
+        executor.run()
 
     assert "in-memory database" in caplog.text
     assert executor.duckdb_client.execute("SELECT count(*) FROM dqm_results").fetchall() == [(2,)]
@@ -153,7 +153,7 @@ def test_no_warning_for_callers_in_memory_connection(
     """A caller-provided connection can still read in-memory results, so there is nothing to warn about."""
     duckdb_client.execute(ORDERS.format(catalog=""))
     with caplog.at_level(logging.WARNING):
-        CheckExecutor(_config("", "memory"), duckdb_client=duckdb_client)()
+        CheckExecutor(_config("", "memory"), duckdb_client=duckdb_client).run()
 
     assert "in-memory database" not in caplog.text
 
@@ -161,7 +161,7 @@ def test_no_warning_for_callers_in_memory_connection(
 def test_identifier_column_name(duckdb_client: duckdb.DuckDBPyConnection) -> None:
     """With identifier_format column_name, the identifier column is named after the filter column."""
     duckdb_client.execute(ORDERS.format(catalog=""))
-    CheckExecutor(_config("", "", identifier_format="column_name"), duckdb_client=duckdb_client)()
+    CheckExecutor(_config("", "", identifier_format="column_name"), duckdb_client=duckdb_client).run()
 
     assert duckdb_client.execute('SELECT DISTINCT "SHOP" FROM dqm_results').fetchall() == [("SHOP01",)]
 
@@ -196,7 +196,7 @@ def test_missing_data_is_persisted_as_one_row_per_table_and_date(duckdb_client: 
         },
     )
 
-    CheckExecutor(config, duckdb_client=duckdb_client)()
+    CheckExecutor(config, duckdb_client=duckdb_client).run()
 
     rows = duckdb_client.execute(
         'SELECT "METRIC_NAME", "TABLE", "IDENTIFIER", "COLUMN", "VALUE", "RESULT" FROM dqm_results ORDER BY ALL',

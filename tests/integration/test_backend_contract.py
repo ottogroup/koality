@@ -609,7 +609,7 @@ def test_check_gives_the_same_result_on_every_backend(
         pytest.skip(f"{backend.name} has no STRUCT type")
     executor = make_executor(_config(backend, database_setup, case.check))
 
-    results = executor()
+    results = executor.run()
 
     assert not executor.check_errored, executor.result_dicts
     assert len(results) == 1
@@ -627,7 +627,7 @@ def test_empty_table_reports_missing_data(
     check = {"check_type": "CountCheck", "table": "empty_orders", "check_column": "*"}
     executor = make_executor(_config(backend, database_setup, check))
 
-    results = executor()
+    results = executor.run()
 
     assert results == [
         {
@@ -726,7 +726,7 @@ def test_results_persist_to_postgres(
 
     for _ in range(2):
         executor = make_executor(config)
-        executor()
+        executor.run()
         assert not executor.check_errored, executor.result_dicts
 
     schema, _, table = result_table.rpartition(".")
@@ -794,7 +794,7 @@ def test_s3_views_are_read_once_through_the_memory_accessor(
     query = DuckDBBackend.query
     monkeypatch.setattr(DuckDBBackend, "query", lambda self, sql: queries.append(sql) or query(self, sql))
 
-    results = executor()
+    results = executor.run()
 
     assert not executor.check_errored, executor.result_dicts
     assert [(result["METRIC_NAME"], result["VALUE"]) for result in results] == [
@@ -843,7 +843,7 @@ def test_results_persist_to_iceberg(
 
     for _ in range(2):
         executor = make_executor(config)
-        executor()
+        executor.run()
         assert not executor.check_errored
 
     conn = _connect(setup)

@@ -80,7 +80,7 @@ def test_tricky_filter_values_for_every_check_type(shop: str, accessor: str) -> 
     conn.execute(_setup(accessor))
 
     executor = CheckExecutor(_config(shop, accessor), duckdb_client=conn)
-    results = {result["METRIC_NAME"]: result for result in executor()}
+    results = {result["METRIC_NAME"]: result for result in executor.run()}
 
     assert not executor.check_errored, [check.message for check in executor.checks if check.status == "ERROR"]
     assert results["row_count"]["VALUE"] == ROWS_PER_SHOP_AND_DAY
@@ -107,7 +107,7 @@ def test_table_name_with_quote(duckdb_client: duckdb.DuckDBPyConnection) -> None
         },
     )
 
-    results = CheckExecutor(config, duckdb_client=duckdb_client)()
+    results = CheckExecutor(config, duckdb_client=duckdb_client).run()
 
     assert results[0]["VALUE"] == 1
 

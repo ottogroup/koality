@@ -121,7 +121,7 @@ def test_backend_writes_date_filters_in_the_fetch_query(registry: None) -> None:
         ],
     )
 
-    results = executor()
+    results = executor.run()
     executor.fetch_data_into_memory(
         _requirements(
             _filter_key("__date_range__", column="d", value=("2024-01-01", "2024-01-08"), operator="BETWEEN"),

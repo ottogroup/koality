@@ -273,7 +273,7 @@ def test_a_run_that_fails_before_the_checks_have_results_sends_the_error(
     monkeypatch.setattr(executor, "_run_checks", fail)
 
     with pytest.raises(DatabaseError):
-        executor()
+        executor.run()
 
     (error,) = webhook.bodies("/errors")
     # Only the error's type: its text may repeat database_setup's secrets
@@ -296,6 +296,6 @@ def test_an_interrupted_run_sends_nothing(tmp_path: Path, webhook: Webhook, monk
     monkeypatch.setattr(executor, "_run_checks", interrupted)
 
     with pytest.raises(DatabaseError):
-        executor()
+        executor.run()
 
     assert webhook.requests == []

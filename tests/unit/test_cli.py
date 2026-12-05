@@ -335,7 +335,7 @@ class TestRunCommand:
                 captured["config_verbose"] = config.defaults.verbose
                 captured["verbose"] = verbose
 
-            def __call__(self) -> list[object]:
+            def run(self) -> list[object]:
                 return []
 
         monkeypatch.setattr("koality.cli.CheckExecutor", DummyExecutor)

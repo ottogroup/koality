@@ -53,7 +53,7 @@ def test_attached_source_table_is_not_overwritten_with_use(tmp_path: Path) -> No
 
     config = _config(f"ATTACH '{db_path}' AS warehouse; USE warehouse;", "warehouse")
     executor = CheckExecutor(config)
-    results = executor()
+    results = executor.run()
     executor.duckdb_client.close()
 
     assert results[0]["VALUE"] == ROWS_PER_DATE
@@ -67,7 +67,7 @@ def test_default_catalog_source_table_is_not_overwritten(duckdb_client: duckdb.D
     _create_orders(duckdb_client)
 
     executor = CheckExecutor(_config("", "memory"), duckdb_client=duckdb_client)
-    results = executor()
+    results = executor.run()
 
     assert results[0]["VALUE"] == ROWS_PER_DATE
     assert duckdb_client.execute("SELECT COUNT(*) FROM memory.main.orders").fetchall() == [(SOURCE_ROWS,)]
@@ -79,8 +79,8 @@ def test_repeated_runs_on_same_connection(duckdb_client: duckdb.DuckDBPyConnecti
     _create_orders(duckdb_client)
     config = _config("", "memory")
 
-    first = CheckExecutor(config, duckdb_client=duckdb_client)()
-    second = CheckExecutor(config, duckdb_client=duckdb_client)()
+    first = CheckExecutor(config, duckdb_client=duckdb_client).run()
+    second = CheckExecutor(config, duckdb_client=duckdb_client).run()
 
     assert first[0]["VALUE"] == second[0]["VALUE"] == ROWS_PER_DATE
 
@@ -94,7 +94,7 @@ def test_read_only_connection_can_stage(tmp_path: Path) -> None:
 
     with duckdb.connect(str(db_path), read_only=True) as conn:
         catalog = conn.execute("SELECT current_database()").fetchall()[0][0]
-        results = CheckExecutor(_config("", catalog), duckdb_client=conn)()
+        results = CheckExecutor(_config("", catalog), duckdb_client=conn).run()
 
     assert results[0]["VALUE"] == ROWS_PER_DATE
 
@@ -106,7 +106,7 @@ def test_user_catalog_named_like_staging_is_untouched(duckdb_client: duckdb.Duck
     duckdb_client.execute("ATTACH ':memory:' AS koality_stage")
     duckdb_client.execute("CREATE TABLE koality_stage.main.orders AS SELECT * FROM memory.main.orders")
 
-    results = CheckExecutor(_config("", "memory"), duckdb_client=duckdb_client)()
+    results = CheckExecutor(_config("", "memory"), duckdb_client=duckdb_client).run()
 
     assert results[0]["VALUE"] == ROWS_PER_DATE
     assert duckdb_client.execute("SELECT COUNT(*) FROM koality_stage.main.orders").fetchall() == [(SOURCE_ROWS,)]
@@ -117,7 +117,7 @@ def test_staging_catalog_is_detached_after_run(duckdb_client: duckdb.DuckDBPyCon
     """Staged data is released once checks have run, also when a check errors."""
     _create_orders(duckdb_client)
     executor = CheckExecutor(_config("", "memory"), duckdb_client=duckdb_client)
-    executor()
+    executor.run()
 
     failing = CheckExecutor(_config("", "memory"), duckdb_client=duckdb_client)
     with patch.object(CheckExecutor, "_run_checks", side_effect=RuntimeError("boom")), pytest.raises(RuntimeError):

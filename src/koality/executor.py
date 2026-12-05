@@ -786,7 +786,16 @@ class CheckExecutor:
         log.info("%d entries were persisted to %s", len(rows), target)
 
     def __call__(self) -> list[dict]:
-        """Execute all checks, send the config's alerts, persist the results and write the log; return the results."""
+        """Run the checks: the same as `run()`, which reads better; kept so that existing code keeps working."""
+        return self.run()
+
+    def run(self) -> list[dict]:
+        """Execute all checks, send the config's alerts, persist the results and write the log; return the results.
+
+        Examples:
+            >>> results = CheckExecutor(config).run()  # doctest: +SKIP
+
+        """
         # Imported here: koality.alerts uses koality.report, which imports this module
         from koality.alerts import send_alerts, send_run_error_alerts  # noqa: PLC0415
 
@@ -825,7 +834,7 @@ class CheckExecutor:
                 log.info("No failed checks, so no log file was written.")
             else:
                 with Path(self.log_path).open("w", encoding="utf-8") as file:
-                    file.write(self.get_failed_checks_msg())
-            log.info("DQM outputs were written to %s", self.log_path)
+                    file.write(failed_checks_msg)
+                log.info("DQM outputs were written to %s", self.log_path)
 
         return self.result_dicts

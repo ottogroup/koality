@@ -294,7 +294,7 @@ def test_verbose_mode_logs_query(caplog: pytest.LogCaptureFixture) -> None:
 
     with caplog.at_level(logging.DEBUG, logger="koality.executor"):
         executor = CheckExecutor(config=config, duckdb_client=conn, verbose=True)
-        executor()
+        executor.run()
 
     query_logs = [r.message for r in caplog.records if "Query" in r.message]
     assert query_logs, "Expected at least one DEBUG log containing the SQL query"
@@ -332,7 +332,7 @@ def test_verbose_mode_off_does_not_log_query(caplog: pytest.LogCaptureFixture) -
 
     with caplog.at_level(logging.DEBUG, logger="koality.executor"):
         executor = CheckExecutor(config=config, duckdb_client=conn)
-        executor()
+        executor.run()
 
     query_logs = [r.message for r in caplog.records if "Query" in r.message]
     assert not query_logs, "Expected no DEBUG query logs when verbose=False"
@@ -370,7 +370,7 @@ def test_config_verbose_mode_logs_query(caplog: pytest.LogCaptureFixture) -> Non
 
     with caplog.at_level(logging.DEBUG, logger="koality.executor"):
         executor = CheckExecutor(config=config, duckdb_client=conn)
-        executor()
+        executor.run()
 
     query_logs = [r.message for r in caplog.records if "Query" in r.message]
     assert query_logs, "Expected DEBUG query logs when defaults.verbose=True"

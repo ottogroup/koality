@@ -278,7 +278,7 @@ def test_custom_backend_runs_checks_end_to_end(registry: None) -> None:  # noqa:
     )
 
     executor = CheckExecutor(config)
-    results = executor()
+    results = executor.run()
 
     assert type(executor.backend) is _ApiBackend
     assert results[0]["VALUE"] == 2

@@ -107,7 +107,7 @@ config = Config.from_yaml(Path("checks.yaml").read_text())
 
 # Create executor and run checks
 executor = CheckExecutor(config)
-results = executor()
+results = executor.run()
 
 # Handle results
 if executor.check_failed:

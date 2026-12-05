@@ -222,7 +222,7 @@ def test_executor_all_success(config_file_success: Path, duckdb_client: duckdb.D
     """Test executor passes when all checks succeed."""
     config = Config.from_yaml(config_file_success.read_text())
     executor = CheckExecutor(config=config, duckdb_client=duckdb_client)
-    result_dict = executor()
+    result_dict = executor.run()
     result = {item["METRIC_NAME"] for item in result_dict}
     # CountCheck with check_column="*" produces "row_count" metric name
     expected = {"row_count"}
@@ -232,11 +232,25 @@ def test_executor_all_success(config_file_success: Path, duckdb_client: duckdb.D
     assert not executor.check_failed
 
 
+def test_calling_the_executor_is_the_same_as_run(
+    config_file_success: Path,
+    duckdb_client: duckdb.DuckDBPyConnection,
+) -> None:
+    """`executor()`, from before `run()`, still runs the checks and returns their results."""
+    config = Config.from_yaml(config_file_success.read_text())
+    executor = CheckExecutor(config=config, duckdb_client=duckdb_client)
+
+    results = executor()
+
+    assert {item["METRIC_NAME"] for item in results} == {"row_count"}
+    assert results is executor.result_dicts
+
+
 def test_executor_failure(config_file_failure_v2: Path, duckdb_client: duckdb.DuckDBPyConnection) -> None:
     """Test executor reports failure when a check fails threshold."""
     config = Config.from_yaml(config_file_failure_v2.read_text())
     executor = CheckExecutor(config=config, duckdb_client=duckdb_client)
-    result_dict = executor()
+    result_dict = executor.run()
     result = {item["METRIC_NAME"] for item in result_dict}
     expected = {"row_count"}
     assert result == expected
@@ -263,7 +277,7 @@ def test_executor_missing_data(config_file_missing_data_v2: Path, duckdb_client:
 
     config = Config.from_yaml(config_file_missing_data_v2.read_text())
     executor = CheckExecutor(config=config, duckdb_client=duckdb_client)
-    _ = executor()
+    _ = executor.run()
     message_file = Path(config_file_missing_data_v2.parent, "message.txt")
     assert message_file.exists()
     check_message = message_file.read_text()
@@ -317,7 +331,7 @@ def test_executor_regex_match_check(tmp_path: Path, duckdb_client: duckdb.DuckDB
 
     config = Config.from_yaml(tmp_file.read_text())
     executor = CheckExecutor(config=config, duckdb_client=duckdb_client)
-    result_dict = executor()
+    result_dict = executor.run()
     # All product numbers match pattern SHOPXXX-XXXX
     assert len(result_dict) == 2
     assert all(item["METRIC_NAME"] == "product_number_regex_match_ratio" for item in result_dict)
@@ -384,7 +398,7 @@ def test_data_existence_cache(tmp_path: Path, duckdb_client: duckdb.DuckDBPyConn
             data_check_query_calls,
         ),
     ):
-        result_dict = executor()
+        result_dict = executor.run()
 
     # All 3 checks are on the same dataset (table, date, filters)
     # So data_check query should only be executed once (cached for subsequent checks)
@@ -454,7 +468,7 @@ def test_data_existence_cache_different_datasets(tmp_path: Path, duckdb_client: 
             data_check_query_calls,
         ),
     ):
-        result_dict = executor()
+        result_dict = executor.run()
 
     # Two checks with different shop filters = different datasets
     # So data_check query should be executed twice (once per unique dataset)
@@ -517,7 +531,7 @@ def test_executor_infinite_thresholds(tmp_path: Path, duckdb_client: duckdb.Duck
 
     config = Config.from_yaml(content)
     executor = CheckExecutor(config=config, duckdb_client=duckdb_client)
-    result_dict = executor()
+    result_dict = executor.run()
 
     # All checks should pass with infinite thresholds
     assert len(result_dict) == 3
@@ -605,7 +619,7 @@ def test_executor_iqr_outlier_check_from_config(tmp_path: Path, duckdb_client: d
 
     config = Config.from_yaml(tmp_file.read_text())
     executor = CheckExecutor(config=config, duckdb_client=duckdb_client)
-    result_dict = executor()
+    result_dict = executor.run()
 
     # Metric name should match VALUE_outlier_iqr_both_1_5
     metric_name = "VALUE_outlier_iqr_both_1_5"
@@ -642,7 +656,7 @@ def test_cached_missing_data_marks_every_check_failed(duckdb_client: duckdb.Duck
         },
     )
     executor = CheckExecutor(config=config, duckdb_client=duckdb_client)
-    executor()
+    executor.run()
 
     assert [check.status for check in executor.checks] == ["FAIL", "FAIL"]
 
@@ -678,7 +692,7 @@ def test_data_exists_cache_distinguishes_check_specific_queries(duckdb_client: d
         },
     )
     executor = CheckExecutor(config=config, duckdb_client=duckdb_client)
-    executor()
+    executor.run()
 
     assert [check.status for check in executor.checks] == ["FAIL", "SUCCESS"]
 
@@ -706,7 +720,7 @@ def test_extra_info_from_yaml_appears_in_failure_message(duckdb_client: duckdb.D
         ),
     )
     executor = CheckExecutor(config=config, duckdb_client=duckdb_client)
-    executor()
+    executor.run()
 
     message = executor.get_failed_checks_msg()
     assert "(daily load)" in message
