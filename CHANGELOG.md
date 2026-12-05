@@ -18,6 +18,9 @@ Types of changes:
 
 ### Added
 
+- `SchemaCheck`: the number of `expected` columns (each with its type, as the database names it) that a table lacks
+  or has with another type; with a `database_accessor`, only the column types are fetched, through the new
+  `Backend.column_types` ([#124](https://github.com/ottogroup/koality/issues/124))
 - New checks: `SumCheck`, `StddevCheck`, `QuantileCheck` (`quantile`), `StringLengthCheck` (the `min`, `max` or `avg`
   length, as the required `aggregate`) and `RangeRatioCheck` (the share of values from `min_value` to `max_value`);
   `DuplicateCheck` takes `check_columns` for a composite key ([#124](https://github.com/ottogroup/koality/issues/124))

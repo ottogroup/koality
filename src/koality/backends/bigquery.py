@@ -62,6 +62,14 @@ class BigQueryBackend(Backend):
         table (e.g. `events_*`), BigQuery uses the schema of the most recently created table it matches, so
         that table's columns are returned, with the `_TABLE_SUFFIX` pseudo-column.
         """
+        return list(self.column_types(table))
+
+    def column_types(self, table: str) -> dict[str, str]:
+        """Return the columns of `table` with BigQuery's names of their types (e.g. `STRING`), as `columns` finds them.
+
+        The types are INFORMATION_SCHEMA.COLUMNS' `data_type`, e.g. `INT64`, `NUMERIC(18, 3)` or
+        `STRUCT<shop STRING>`.
+        """
         dataset, _, name = table.rpartition(".")
         if not dataset or "`" in table:
             msg = f"BigQuery table {table!r} must be written as dataset.table or project.dataset.table"
@@ -76,17 +84,19 @@ class BigQueryBackend(Backend):
         else:
             condition = f"table_name = {bigquery_literal(name)}"
         rows = self.query(
-            f"SELECT column_name FROM `{dataset}`.INFORMATION_SCHEMA.COLUMNS "  # noqa: S608
+            f"SELECT column_name, data_type FROM `{dataset}`.INFORMATION_SCHEMA.COLUMNS "  # noqa: S608
             f"WHERE {condition} ORDER BY ordinal_position",
         ).fetchall()
         if not rows:
             msg = f"Table {table!r} not found in BigQuery"
             raise DatabaseError(msg)
-        columns = [column for (column,) in rows]
+        types = dict(rows)
         # INFORMATION_SCHEMA lists _PARTITIONTIME of an ingestion-time partitioned table, but not _PARTITIONDATE
-        if "_PARTITIONTIME" in (column.upper() for column in columns):
-            columns.append("_PARTITIONDATE")
-        return [*columns, "_TABLE_SUFFIX"] if wildcard else columns
+        if "_PARTITIONTIME" in (column.upper() for column in types):
+            types["_PARTITIONDATE"] = "DATE"
+        if wildcard:
+            types["_TABLE_SUFFIX"] = "STRING"
+        return types
 
     def query(self, sql: str) -> duckdb.DuckDBPyRelation:
         """Run `sql` in BigQuery: `bigquery_execute` for statements that write, `bigquery_query` otherwise."""

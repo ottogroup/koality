@@ -26,6 +26,7 @@ from koality.checks import (
     MatchRateCheck,
     RelCountChangeCheck,
     RollingValuesInSetCheck,
+    SchemaCheck,
     staged_table_ref,
     validate_table_name,
 )
@@ -110,14 +111,8 @@ def _required_columns(check: DataQualityCheck, *, fetched: bool = True) -> dict[
             return {check.left_table: left | right}
         return {check.left_table: left, check.right_table: right}
 
-    if isinstance(check, FreshnessCheck):
-        # Its own query (`source_query`) reads no naming-only identifier filters, and the date filter's column only
-        # to bound the rows to its day
-        filters = {name: spec for name, spec in check.filters.items() if spec.get("type") != "date"}
-        columns = {check.check_column, *_filter_columns(filters, fetched=False)}
-        if check.date_column:
-            columns.add(check.date_column)
-        return {check.table: columns}
+    if isinstance(check, (FreshnessCheck, SchemaCheck)):
+        return {check.table: _staged_check_columns(check)}
 
     columns: set[str] = set()
     if isinstance(check, CustomSqlCheck):
@@ -133,6 +128,20 @@ def _required_columns(check: DataQualityCheck, *, fetched: bool = True) -> dict[
     if date_filter and date_filter.get("column"):
         columns.add(date_filter["column"])
     return {check.table: columns}
+
+
+def _staged_check_columns(check: FreshnessCheck | SchemaCheck) -> set[str]:
+    """Return the columns a check whose source query is staged on its own reads (see `freshness_staging`)."""
+    if isinstance(check, SchemaCheck):
+        # Reads the table's column types (see `schema_staging`), no column; its filters only name the result
+        return set()
+    # Its own query (`source_query`) reads no naming-only identifier filters, and the date filter's column only
+    # to bound the rows to its day
+    filters = {name: spec for name, spec in check.filters.items() if spec.get("type") != "date"}
+    columns = {check.check_column, *_filter_columns(filters, fetched=False)}
+    if check.date_column:
+        columns.add(check.date_column)
+    return columns
 
 
 def _top_level_column(column: str) -> str:
@@ -166,8 +175,9 @@ def data_requirements(checks: Iterable[DataQualityCheck]) -> defaultdict[str, de
     """
     data_requirements = defaultdict(lambda: defaultdict(set))
     for check in checks:
-        if isinstance(check, FreshnessCheck):
-            # Fetches only its latest value (see `freshness_staging`), not the rows of its table
+        if isinstance(check, (FreshnessCheck, SchemaCheck)):
+            # Fetches only its latest value (see `freshness_staging`) or its column types (`schema_staging`), not the
+            # rows of its table
             continue
         for table, columns in _required_columns(check).items():
             data_requirements[table]["columns"].update(columns)
@@ -234,6 +244,22 @@ def freshness_staging(checks: Iterable[DataQualityCheck]) -> dict[str, Freshness
     for check in checks:
         if isinstance(check, FreshnessCheck):
             name = names.setdefault(check.source_query(), f"koality_freshness_{len(names)}")
+            staging.setdefault(name, check)
+            check.staged_table = name
+    return staging
+
+
+def schema_staging(checks: Iterable[DataQualityCheck]) -> dict[str, SchemaCheck]:
+    """Return a staged table name per table whose column types the SchemaChecks read, with a check that reads it.
+
+    Each check's `staged_table` is set to its name; checks of the same table share one. The executor stages the
+    table's `Backend.column_types` as rows of (column_name, column_type).
+    """
+    staging: dict[str, SchemaCheck] = {}
+    names: dict[str, str] = {}
+    for check in checks:
+        if isinstance(check, SchemaCheck):
+            name = names.setdefault(check.table, f"koality_schema_{len(names)}")
             staging.setdefault(name, check)
             check.staged_table = name
     return staging
@@ -610,8 +636,27 @@ class CheckExecutor:
                 log.exception(msg)
                 raise DatabaseError(msg) from e
 
+        self._stage_column_types(backend)
+
         for check in self.checks:
             check.staging_catalog = self.staging_catalog
+
+    def _stage_column_types(self, backend: Backend) -> None:
+        """Stage the column types of each table the SchemaChecks read (see `schema_staging`)."""
+        for staged, check in schema_staging(self.checks).items():
+            staged_table = staged_table_ref(self.staging_catalog, staged)
+            try:
+                types = backend.column_types(check.table)
+                self.duckdb_client.execute(
+                    f"CREATE OR REPLACE TABLE {staged_table} (column_name VARCHAR, column_type VARCHAR)",
+                )
+                # executemany rejects an empty list, e.g. a backend's column_types of a table without columns
+                if types:
+                    self.duckdb_client.executemany(f"INSERT INTO {staged_table} VALUES (?, ?)", list(types.items()))  # noqa: S608
+            except (duckdb.Error, DatabaseError) as e:
+                msg = f"Failed to load the column types of {check.table}"
+                log.exception(msg)
+                raise DatabaseError(msg) from e
 
     def _detach_staging_catalog(self) -> None:
         """Free staged data once checks have run."""

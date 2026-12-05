@@ -113,6 +113,20 @@ class Backend(SqlDialect, abc.ABC):
         """
         return self.query(f"SELECT * FROM {self.table_ref(table)} LIMIT 0").columns  # noqa: S608
 
+    def column_types(self, table: str) -> dict[str, str]:
+        """Return the columns of the source `table` with their types as the source names them (for a SchemaCheck).
+
+        The default binds `SELECT * ... LIMIT 0` through `query`, as `columns` does, so the types are DuckDB's names
+        of them (e.g. `VARCHAR`, `DECIMAL(18,3)` or `STRUCT(shop VARCHAR)`); override it for a source that would scan
+        the table instead.
+
+        Raises:
+            duckdb.Error | koality.exceptions.DatabaseError: If the table doesn't exist or can't be read.
+
+        """
+        relation = self.query(f"SELECT * FROM {self.table_ref(table)} LIMIT 0")  # noqa: S608
+        return {column: str(type_) for column, type_ in zip(relation.columns, relation.types, strict=True)}
+
     def read_results(
         self,
         result_table: str,  # noqa: ARG002

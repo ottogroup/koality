@@ -1,0 +1,129 @@
+# Copyright (c) 2026 koality maintainers
+"""SchemaCheck on a table in DuckDB itself and on a fetched one."""
+
+from typing import Any
+
+import duckdb
+import pytest
+
+from koality.executor import CheckExecutor
+from koality.explain import explain
+from koality.models import Config
+
+pytestmark = pytest.mark.integration
+
+ORDERS = """
+CREATE TABLE {p}orders (
+    d DATE, order_id BIGINT, "Shop" VARCHAR, amount DECIMAL(18, 2), info STRUCT(shop VARCHAR, line INTEGER)
+);
+"""
+
+
+def _config(accessor: str, *checks: dict[str, Any]) -> Config:
+    return Config.model_validate(
+        {
+            "name": "schema",
+            "database_setup": "",
+            "database_accessor": accessor,
+            "defaults": {"table": "orders", "filters": {"day": {"column": "d", "value": "2024-01-10", "type": "date"}}},
+            "check_bundles": [{"name": "b", "checks": list(checks)}],
+        },
+    )
+
+
+@pytest.fixture(params=["", "src"], ids=["direct", "fetched"])
+def accessor(request: pytest.FixtureRequest) -> str:
+    """Run without a database_accessor (the check reads DuckDB), and with one (koality fetches the column types)."""
+    return request.param
+
+
+def _connect(accessor: str) -> duckdb.DuckDBPyConnection:
+    conn = duckdb.connect()
+    if accessor:
+        conn.execute(f"ATTACH ':memory:' AS {accessor}")
+    conn.execute(ORDERS.format(p=f"{accessor}." if accessor else ""))
+    return conn
+
+
+def _run(accessor: str, *checks: dict[str, Any]) -> list[dict]:
+    return CheckExecutor(_config(accessor, *checks), duckdb_client=_connect(accessor), send_alerts=False).run()
+
+
+@pytest.mark.parametrize(
+    ("expected", "value"),
+    [
+        # Names ignore case, types case and spaces
+        (
+            {
+                "ORDER_ID": "bigint",
+                "shop": "VARCHAR",
+                "amount": "DECIMAL(18, 2)",
+                "info": "struct(shop varchar, line integer)",
+            },
+            0,
+        ),
+        # Another type, another decimal scale, a missing column; the table's other columns don't count
+        ({"order_id": "INTEGER", "amount": "DECIMAL(18,3)", "nope": "VARCHAR"}, 3),
+    ],
+)
+def test_values(accessor: str, expected: dict[str, str], value: int) -> None:
+    """The value counts the expected columns missing or of another type; a day without rows isn't missing data."""
+    (result,) = _run(accessor, {"check_type": "SchemaCheck", "expected": expected, "upper_threshold": 0})
+
+    assert (result["METRIC_NAME"], result["VALUE"], result["DATE"]) == ("schema_mismatches", value, "2024-01-10")
+    assert result["RESULT"] == ("SUCCESS" if value == 0 else "FAIL")
+
+
+def test_diagnostics(accessor: str) -> None:
+    """A failed check lists the columns missing (without an actual type) or of another type, in expected's order."""
+    (result,) = _run(
+        accessor,
+        {
+            "check_type": "SchemaCheck",
+            "expected": {"nope": "VARCHAR", "order_id": "BIGINT", "shop": "INTEGER"},
+            "upper_threshold": 0,
+            "diagnostics": True,
+        },
+    )
+
+    assert result["DIAGNOSTICS"] == {
+        "description": "Columns missing or of another type (expected type, actual type)",
+        "rows": [
+            {"column": "nope", "expected_type": "VARCHAR", "actual_type": None},
+            {"column": "shop", "expected_type": "INTEGER", "actual_type": "VARCHAR"},
+        ],
+    }
+
+
+def test_checks_of_a_table_share_its_column_types() -> None:
+    """With a database_accessor, the column types of a table are fetched once for all of its schema checks."""
+    checks = [
+        {"check_type": "SchemaCheck", "expected": {"order_id": "BIGINT"}, "upper_threshold": 0},
+        {"check_type": "SchemaCheck", "expected": {"nope": "BIGINT"}, "upper_threshold": 0, "monitor_only": True},
+    ]
+    executor = CheckExecutor(_config("src", *checks), duckdb_client=_connect("src"), send_alerts=False)
+
+    results = executor.run()
+
+    assert [result["VALUE"] for result in results] == [0, 1]
+    assert {check.staged_table for check in executor.checks} == {"koality_schema_0"}
+
+
+def test_a_missing_table() -> None:
+    """In DuckDB itself, a missing table fails as table_exists; fetched, it fails the run, as for other checks."""
+    check = {"check_type": "SchemaCheck", "table": "returns", "expected": {"a": "INTEGER"}}
+
+    (result,) = _run("", check)
+    assert (result["METRIC_NAME"], result["RESULT"]) == ("table_exists", "FAIL")
+
+    executor = CheckExecutor(_config("src", check), duckdb_client=_connect("src"), send_alerts=False)
+    with pytest.raises(Exception, match="column types of returns"):
+        executor.run()
+
+
+def test_explain_fetches_no_rows() -> None:
+    """With a database_accessor, explain lists no fetch query for the table, and the check reads the staged types."""
+    explanation = explain(_config("src", {"check_type": "SchemaCheck", "expected": {"a": "INTEGER"}}))
+
+    assert explanation["fetch_queries"] == []
+    assert "koality_schema_0" in explanation["checks"][0]["query"]

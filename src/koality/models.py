@@ -236,6 +236,7 @@ type CHECK = (
     | _FreshnessCheck
     | _CustomSqlCheck
     | _DriftCheck
+    | _SchemaCheck
 )
 
 
@@ -751,6 +752,30 @@ class _CustomSqlCheck(_SingleTableCheck):
         """Reject the metric names of missing data, which the executor and reports treat as such."""
         if value in ("data_exists", "table_exists"):
             msg = f"name can't be {value!r}, the metric name of missing data"
+            raise ValueError(msg)
+        return value
+
+
+class _SchemaCheck(_SingleTableCheck):
+    """Config model for SchemaCheck."""
+
+    check_type: Literal["SchemaCheck"]
+    # Each check's own: a default would repeat in every check, and the check doesn't read check_column
+    not_from_defaults: ClassVar[frozenset[str]] = frozenset({"expected", "check_column"})
+    # Each expected column with its type, as the source names it
+    expected: dict[str, str] = Field(min_length=1)
+    # Only shown in the results
+    reads_check_column: ClassVar[bool] = False
+
+    @field_validator("expected")
+    @classmethod
+    def validate_expected(cls, value: dict[str, str]) -> dict[str, str]:
+        """Reject blank columns or types, and a column named twice (names are compared ignoring case)."""
+        if any(not column.strip() or not type_.strip() for column, type_ in value.items()):
+            msg = "expected columns and types can't be blank"
+            raise ValueError(msg)
+        if len({column.lower() for column in value}) < len(value):
+            msg = "expected names a column twice (column names are compared ignoring case)"
             raise ValueError(msg)
         return value
 

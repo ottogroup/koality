@@ -180,6 +180,7 @@ Values not in the set: 'lost' (8), NULL (6).
 | `RangeRatioCheck` | the values outside the range (NULL included) |
 | `IqrOutlierCheck` | the checked day's values outside the computed bounds |
 | `DriftCheck` | `psi` without `bins`: the values whose share changed the most, with their share and reference share |
+| `SchemaCheck` | the expected columns missing or of another type, with their expected and actual type |
 | every check, on an error | the check's query and the error (in the result, not in the message) |
 
 The other checks (e.g. `CountCheck`, `MatchRateCheck`) have none: their value says it all. A passing check runs no

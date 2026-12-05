@@ -410,6 +410,17 @@ CASES = [
         },
         24,
     ),
+    # shop is VARCHAR (STRING in BigQuery), not BOOLEAN, and there is no column nope; the names ignore case
+    Case(
+        "schema",
+        {
+            "check_type": "SchemaCheck",
+            "table": "ShopOrders",
+            "expected": {"SHOP": "BOOLEAN", "nope": "VARCHAR"},
+            "upper_threshold": 2,
+        },
+        2,
+    ),
     # O'Brien's two rows on 2024-01-10, one with an amount of 30; all columns fetched
     Case(
         "custom_sql",
