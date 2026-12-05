@@ -1,0 +1,202 @@
+# Copyright (c) 2026 koality maintainers
+"""FreshnessCheck: the time since a table's latest data, also when the checked day has none."""
+
+import datetime as dt
+from typing import Any
+
+import duckdb
+import pytest
+from pydantic import ValidationError
+
+from koality.executor import CheckExecutor
+from koality.explain import explain, to_text
+from koality.models import Config
+
+pytestmark = pytest.mark.integration
+
+EVENTS = """
+CREATE TABLE {p}events (d DATE, ts TIMESTAMP, tz TIMESTAMPTZ, shop VARCHAR);
+INSERT INTO {p}events VALUES
+    (DATE '2024-01-08', TIMESTAMP '2024-01-08 18:00:00', TIMESTAMPTZ '2024-01-08 18:00:00+00', 'A'),
+    (DATE '2024-01-09', TIMESTAMP '2024-01-09 06:30:00', TIMESTAMPTZ '2024-01-09 06:30:00+00', 'B'),
+    -- After the checked day (2024-01-10): doesn't count
+    (DATE '2024-01-12', TIMESTAMP '2024-01-12 10:00:00', TIMESTAMPTZ '2024-01-12 10:00:00+00', 'A');
+CREATE TABLE {p}empty_events (d DATE, ts TIMESTAMP);
+"""
+
+
+def _config(accessor: str, *checks: dict[str, Any], day: str = "2024-01-10") -> Config:
+    return Config.model_validate(
+        {
+            "name": "freshness",
+            "database_setup": "",
+            "database_accessor": accessor,
+            "defaults": {
+                "table": "events",
+                "filters": {"day": {"column": "d", "value": day, "type": "date"}},
+            },
+            "check_bundles": [{"name": "b", "checks": list(checks)}],
+        },
+    )
+
+
+@pytest.fixture(params=["", "src"], ids=["direct", "fetched"])
+def accessor(request: pytest.FixtureRequest) -> str:
+    """Run without a database_accessor (the check reads DuckDB), and with one (koality fetches the latest value)."""
+    return request.param
+
+
+def _run(accessor: str, *checks: dict[str, Any], timezone: str = "UTC") -> list[dict]:
+    conn = duckdb.connect()
+    conn.execute(f"SET TimeZone = '{timezone}'")
+    if accessor:
+        conn.execute(f"ATTACH ':memory:' AS {accessor}")
+    conn.execute(EVENTS.format(p=f"{accessor}." if accessor else ""))
+    return CheckExecutor(_config(accessor, *checks), duckdb_client=conn, send_alerts=False).run()
+
+
+def test_age_of_the_latest_row_up_to_the_checked_day(accessor: str) -> None:
+    """2024-01-09 06:30 is 41.5 hours before the end of 2024-01-10, a day without rows (a CountCheck finds none)."""
+    freshness, count = _run(
+        accessor,
+        {"check_type": "FreshnessCheck", "check_column": "ts", "upper_threshold": 24},
+        {"check_type": "CountCheck", "check_column": "*"},
+    )
+
+    assert (freshness["METRIC_NAME"], freshness["VALUE"], freshness["RESULT"]) == ("ts_freshness_hours", 41.5, "FAIL")
+    assert count["METRIC_NAME"] == "data_exists"
+
+
+@pytest.mark.parametrize(
+    ("check", "value"),
+    [
+        ({"check_column": "ts", "unit": "minutes"}, 2490.0),
+        ({"check_column": "ts", "unit": "days"}, 1.729),
+        # A DATE counts from the start of its day
+        ({"check_column": "d"}, 48.0),
+        # Only shop A's rows
+        ({"check_column": "ts", "filters": {"shop": {"column": "shop", "value": "A"}}}, 54.0),
+    ],
+)
+def test_units_date_columns_and_filters(accessor: str, check: dict[str, Any], value: float) -> None:
+    """The value in minutes or days, from a DATE column, and with the other filters applied."""
+    (result,) = _run(accessor, {"check_type": "FreshnessCheck", **check})
+
+    assert result["VALUE"] == value
+
+
+def test_a_timestamp_with_time_zone_keeps_its_instant(accessor: str) -> None:
+    """A TIMESTAMPTZ is compared as the instant it is, whatever the session's time zone."""
+    (result,) = _run(accessor, {"check_type": "FreshnessCheck", "check_column": "tz"}, timezone="America/New_York")
+
+    assert result["VALUE"] == 41.5
+
+
+def test_reference_now_counts_to_the_current_time(accessor: str) -> None:
+    """`reference: now` measures to the time of the run, and the rows after the date filter's day count too."""
+    (result,) = _run(accessor, {"check_type": "FreshnessCheck", "check_column": "ts", "reference": "now"})
+
+    now = dt.datetime.now(tz=dt.UTC).replace(tzinfo=None)
+    expected = (now - dt.datetime(2024, 1, 12, 10)).total_seconds() / 3600  # noqa: DTZ001
+    assert result["VALUE"] == pytest.approx(expected, abs=0.1)
+
+
+def test_a_table_without_rows_is_missing_data(accessor: str) -> None:
+    """Without any value up to the checked day, the check fails as missing data."""
+    (result,) = _run(accessor, {"check_type": "FreshnessCheck", "table": "empty_events", "check_column": "ts"})
+
+    assert (result["METRIC_NAME"], result["TABLE"]) == ("data_exists", "empty_events")
+
+
+def test_a_misspelled_column_errors_only_its_check() -> None:
+    """As for other checks, a column the table lacks is the check's error, and the other checks still run."""
+    results = _run(
+        "",
+        {"check_type": "FreshnessCheck", "check_column": "nope"},
+        {"check_type": "FreshnessCheck", "check_column": "ts"},
+    )
+
+    assert [result["RESULT"] for result in results] == ["ERROR", "SUCCESS"]
+
+
+def test_fetches_only_the_latest_value_once_per_query() -> None:
+    """With an accessor, a run stages one row per distinct latest value, which explain shows as a fetch query."""
+    checks = (
+        {"check_type": "FreshnessCheck", "check_column": "ts", "upper_threshold": 48},
+        {"check_type": "FreshnessCheck", "check_column": "ts", "unit": "days"},
+        {"check_type": "FreshnessCheck", "check_column": "d"},
+    )
+    explanation = explain(_config("src", *checks))
+
+    fetches = [fetch["table"] for fetch in explanation["fetch_queries"]]
+    assert fetches == ["events (latest ts, as koality_freshness_0)", "events (latest d, as koality_freshness_1)"]
+    assert "MAX(ts) AS latest" in explanation["fetch_queries"][0]["query"]
+    assert "koality_freshness_0" in explanation["checks"][1]["query"]
+    assert "a FreshnessCheck's latest value" in to_text(explanation)
+
+
+def test_explain_lists_only_the_selected_checks_latest_values() -> None:
+    """`--check-type` and `--bundle` leave out the latest value of a FreshnessCheck that isn't selected."""
+    config = _config(
+        "src",
+        {"check_type": "CountCheck", "check_column": "*"},
+        {"check_type": "FreshnessCheck", "check_column": "ts"},
+    )
+
+    fetches = [fetch["table"] for fetch in explain(config, check_types=["CountCheck"])["fetch_queries"]]
+
+    assert fetches == ["events"]
+
+
+def test_validate_requires_the_date_filter_column_only_for_reference_date() -> None:
+    """`reference: date` bounds the rows by the date filter's column too; `reference: now` doesn't read it."""
+    conn = duckdb.connect()
+    conn.execute("CREATE TABLE loads (ts TIMESTAMP)")
+    by_date = _config("", {"check_type": "FreshnessCheck", "table": "loads", "check_column": "ts"})
+    by_now = _config("", {"check_type": "FreshnessCheck", "table": "loads", "check_column": "ts", "reference": "now"})
+
+    assert CheckExecutor(by_date, duckdb_client=conn, send_alerts=False).find_missing_columns() != []
+    assert CheckExecutor(by_now, duckdb_client=conn, send_alerts=False).find_missing_columns() == []
+
+
+def test_rows_are_bounded_by_the_date_filter_column_too() -> None:
+    """A row loaded on the checked day but for a later partition doesn't count (and a partitioned source is pruned)."""
+    conn = duckdb.connect()
+    conn.execute(
+        "CREATE TABLE loads AS SELECT * FROM (VALUES "
+        "(DATE '2024-01-10', TIMESTAMP '2024-01-10 08:00:00'), (DATE '2024-01-11', TIMESTAMP '2024-01-10 20:00:00')"
+        ") v(d, ts)",
+    )
+    config = _config("", {"check_type": "FreshnessCheck", "table": "loads", "check_column": "ts"})
+
+    (result,) = CheckExecutor(config, duckdb_client=conn, send_alerts=False).run()
+
+    assert result["VALUE"] == 16.0
+
+
+def test_a_date_filter_of_today_measures_to_now() -> None:
+    """While the checked day lasts, the age is measured to now, not to its end."""
+    today = dt.datetime.now(tz=dt.UTC).date().isoformat()
+    conn = duckdb.connect()
+    conn.execute("CREATE TABLE loads (d DATE, ts TIMESTAMP)")
+    latest = dt.datetime.now(tz=dt.UTC).replace(tzinfo=None) - dt.timedelta(minutes=30)
+    conn.execute("INSERT INTO loads VALUES (?, ?)", [latest.date(), latest])
+    config = _config("", {"check_type": "FreshnessCheck", "table": "loads", "check_column": "ts"}, day=today)
+
+    (result,) = CheckExecutor(config, duckdb_client=conn, send_alerts=False).run()
+
+    assert result["VALUE"] == pytest.approx(0.5, abs=0.05)
+
+
+@pytest.mark.parametrize(
+    ("check", "message"),
+    [
+        ({"check_column": "*"}, "only supported by CountCheck"),
+        ({"check_column": "ts", "unit": "weeks"}, "unit"),
+        ({"check_column": "ts", "reference": "yesterday"}, "reference"),
+    ],
+)
+def test_invalid_configuration(check: dict[str, Any], message: str) -> None:
+    """A row count, an unknown unit or reference is a configuration error."""
+    with pytest.raises(ValidationError, match=message):
+        _config("", {"check_type": "FreshnessCheck", **check})

@@ -1,16 +1,17 @@
 # Copyright (c) 2026 koality maintainers
 """Explain a configuration without running it: its checks, their filters and thresholds, and the SQL a run executes."""
 
+import functools
 import json
 import math
 import textwrap
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from typing import Any
 
 import duckdb
 
 from koality.backends import Backend, backend_for
-from koality.checks import DataQualityCheck, MatchRateCheck
+from koality.checks import DataQualityCheck, FreshnessCheck, MatchRateCheck
 from koality.exceptions import DatabaseError, KoalityError
 from koality.executor import (
     CHECK_MAP,
@@ -20,6 +21,7 @@ from koality.executor import (
     create_checks,
     data_requirements,
     fetch_query,
+    freshness_staging,
 )
 from koality.models import Config
 from koality.utils import format_sql
@@ -140,15 +142,22 @@ def _explain(
         for bundle in config.check_bundles
         for index, check in enumerate(bundle.checks)
     ]
+    # A FreshnessCheck fetches only its latest value, into a staged table of its own
+    freshness = freshness_staging(checks) if fetched else {}
     explained = []
     tables: dict[str, None] = {}
+    # The staged latest values the selected checks read
+    staged: set[str | None] = set()
     for (bundle, index, check_type, date_filters), check in zip(labels, checks, strict=True):
         if (bundles and bundle not in bundles) or (types and check_type not in types):
             continue
         if fetched:
             check.staging_catalog = STAGING_CATALOG
         check_tables = list(_required_columns(check, fetched=fetched))
-        tables.update(dict.fromkeys(check_tables))
+        if isinstance(check, FreshnessCheck):
+            staged.add(check.staged_table)
+        else:
+            tables.update(dict.fromkeys(check_tables))
         entry: dict[str, Any] = {
             "bundle": bundle,
             "index": index,
@@ -174,22 +183,20 @@ def _explain(
             entry.update(_plan(backend, check.query))
         explained.append(entry)
 
-    fetch_queries = []
-    for table in tables if fetched else ():
-        try:
-            # A connected DuckDB backend looks the table up (`table_ref`), which can fail, e.g. on a broken view
-            query = fetch_query(table, requirements[table], backend)
-        except duckdb.InterruptException:
-            raise
-        except (duckdb.Error, DatabaseError) as e:
-            if not connected:
-                raise
-            fetch_queries.append({"table": table, "query": None, "plan": None, "plan_error": str(e)})
-            continue
-        fetch: dict[str, Any] = {"table": table, "query": _sql(query)}
-        if connected:
-            fetch.update(_plan(backend, query))
-        fetch_queries.append(fetch)
+    # The rows of each table, and the latest value of each FreshnessCheck
+    sources: list[tuple[str, Callable[[], str]]] = [
+        (table, functools.partial(fetch_query, table, requirements[table], backend)) for table in tables if fetched
+    ] + [
+        (
+            f"{check.table} (latest {check.check_column}, as {name})",
+            functools.partial(_freshness_query, check, backend),
+        )
+        for name, check in freshness.items()
+        if name in staged
+    ]
+    fetch_queries = (
+        [_fetch_entry(table, query, backend, connected=connected) for table, query in sources] if fetched else []
+    )
     return {
         "backend": backend.type,
         "connected": connected,
@@ -198,6 +205,27 @@ def _explain(
         "checks": explained,
         "fetch_queries": fetch_queries,
     }
+
+
+def _freshness_query(check: FreshnessCheck, backend: Backend) -> str:
+    return check.source_query(backend, backend.table_ref(check.table))
+
+
+def _fetch_entry(table: str, query: Callable[[], str], backend: Backend, *, connected: bool) -> dict[str, Any]:
+    """Return a fetch query's entry, with its plan if `connected`; a connected lookup's error is its plan_error."""
+    try:
+        # A connected DuckDB backend looks the table up (`table_ref`), which can fail, e.g. on a broken view
+        sql = query()
+    except duckdb.InterruptException:
+        raise
+    except (duckdb.Error, DatabaseError) as e:
+        if not connected:
+            raise
+        return {"table": table, "query": None, "plan": None, "plan_error": str(e)}
+    fetch: dict[str, Any] = {"table": table, "query": _sql(sql)}
+    if connected:
+        fetch.update(_plan(backend, sql))
+    return fetch
 
 
 def to_json(explanation: dict[str, Any], *, indent: int = 2) -> str:
@@ -306,7 +334,10 @@ def to_text(explanation: dict[str, Any]) -> str:
         lines += _plan_lines(check, backend, connected=explanation["connected"])
 
     if explanation["fetch_queries"]:
-        lines += ["", "Fetch queries (one per source table, for all checks of the run):"]
+        lines += [
+            "",
+            "Fetch queries (one per source table, for all checks of the run; a FreshnessCheck's latest value):",
+        ]
         for fetch in explanation["fetch_queries"]:
             lines += ["", f"  {fetch['table']}:"]
             if fetch["query"] is not None:

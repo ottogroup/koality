@@ -11,7 +11,7 @@ Purpose: Guide Copilot to produce accurate, minimal, and maintainable changes fo
 ## Architecture (what matters for Copilot)
 - src/koality/checks.py
   - Base classes: DataQualityCheck → ColumnTransformationCheck
-  - Concrete checks: NullRatioCheck, RegexMatchCheck, ValuesInSetCheck (+ RollingValuesInSetCheck), DuplicateCheck, CountCheck, OccurrenceCheck, IqrOutlierCheck, MatchRateCheck, RelCountChangeCheck
+  - Concrete checks: NullRatioCheck, RegexMatchCheck, ValuesInSetCheck (+ RollingValuesInSetCheck), DuplicateCheck, CountCheck, OccurrenceCheck, IqrOutlierCheck, MatchRateCheck, RelCountChangeCheck, FreshnessCheck (fetches only `MAX(column)` per distinct query: `executor.freshness_staging`)
   - Each check assembles SQL, runs via DuckDB, then compares against thresholds
 - src/koality/executor.py
   - CheckExecutor loads YAML config, instantiates checks from CHECK_MAP, runs them, aggregates results, can persist results

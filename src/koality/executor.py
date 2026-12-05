@@ -18,6 +18,7 @@ from koality.adaptive import apply_adaptive_thresholds
 from koality.backends import Backend, backend_for
 from koality.checks import (
     DataQualityCheck,
+    FreshnessCheck,
     IqrOutlierCheck,
     MatchRateCheck,
     RelCountChangeCheck,
@@ -105,6 +106,15 @@ def _required_columns(check: DataQualityCheck, *, fetched: bool = True) -> dict[
             return {check.left_table: left | right}
         return {check.left_table: left, check.right_table: right}
 
+    if isinstance(check, FreshnessCheck):
+        # Its own query (`source_query`) reads no naming-only identifier filters, and the date filter's column only
+        # to bound the rows to its day
+        filters = {name: spec for name, spec in check.filters.items() if spec.get("type") != "date"}
+        columns = {check.check_column, *_filter_columns(filters, fetched=False)}
+        if check.date_column:
+            columns.add(check.date_column)
+        return {check.table: columns}
+
     columns: set[str] = set()
     if check.check_column and check.check_column != "*":
         columns.add(check.check_column)
@@ -144,6 +154,9 @@ def data_requirements(checks: Iterable[DataQualityCheck]) -> defaultdict[str, de
     """
     data_requirements = defaultdict(lambda: defaultdict(set))
     for check in checks:
+        if isinstance(check, FreshnessCheck):
+            # Fetches only its latest value (see `freshness_staging`), not the rows of its table
+            continue
         for table, columns in _required_columns(check).items():
             data_requirements[table]["columns"].update(columns)
         # Skip synthetic JOIN table entries created for MatchRateCheck; handle left/right tables explicitly
@@ -196,6 +209,22 @@ def data_requirements(checks: Iterable[DataQualityCheck]) -> defaultdict[str, de
                     }
                     data_requirements[table_name]["filters"].add(_filter_key({"__date_range__": between_config}))
     return data_requirements
+
+
+def freshness_staging(checks: Iterable[DataQualityCheck]) -> dict[str, FreshnessCheck]:
+    """Return a staged table name per distinct latest value the FreshnessChecks read, with a check that reads it.
+
+    Each check's `staged_table` is set to its name; checks with the same query (table, column, filters and day) share
+    one. The executor stages `check.source_query` of each, in the backend's SQL.
+    """
+    staging: dict[str, FreshnessCheck] = {}
+    names: dict[str, str] = {}
+    for check in checks:
+        if isinstance(check, FreshnessCheck):
+            name = names.setdefault(check.source_query(), f"koality_freshness_{len(names)}")
+            staging.setdefault(name, check)
+            check.staged_table = name
+    return staging
 
 
 def fetch_query(table: str, requirements: Mapping[str, set], backend: Backend) -> str:  # noqa: C901, PLR0912, PLR0915
@@ -533,7 +562,7 @@ class CheckExecutor:
                 if self.verbose:
                     log.debug("Fetching data for table %s\nQuery:\n%s", table, format_sql(select_query))
                 # Execute the query to get the data as a DuckDB relation
-                relation = backend.query(select_query)  # noqa: F841
+                relation = backend.query(select_query)
                 # Create a table in the staging catalog from the relation
                 staged_table = staged_table_ref(self.staging_catalog, table)
                 self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {staged_table} AS SELECT * FROM relation")  # noqa: S608
@@ -543,6 +572,19 @@ class CheckExecutor:
                 msg = f"Failed to load data for table {table}"
                 log.exception(msg)
                 # Decide if we should raise the error or continue
+                raise DatabaseError(msg) from e
+
+        for staged, check in freshness_staging(self.checks).items():
+            try:
+                select_query = check.source_query(backend, backend.table_ref(check.table))
+                if self.verbose:
+                    log.debug("Fetching the latest value for %s\nQuery:\n%s", staged, format_sql(select_query))
+                relation = backend.query(select_query)  # noqa: F841
+                staged_table = staged_table_ref(self.staging_catalog, staged)
+                self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {staged_table} AS SELECT * FROM relation")  # noqa: S608
+            except duckdb.Error as e:
+                msg = f"Failed to load the latest value for {staged}"
+                log.exception(msg)
                 raise DatabaseError(msg) from e
 
         for check in self.checks:

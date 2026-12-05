@@ -1,0 +1,80 @@
+# FreshnessCheck
+
+How long ago a table's latest data arrived: the time since the newest value of a timestamp (or date) column. It
+fails when a load stops, also when the checked day has no rows at all, where other checks only report missing data.
+
+```yaml
+defaults:
+  filters:
+    partition_date:
+      column: order_date
+      value: "2024-01-31"   # e.g. yesterday in a daily run
+      type: date
+check_bundles:
+  - name: orders
+    checks:
+      - check_type: FreshnessCheck
+        table: orders
+        check_column: updated_at
+        upper_threshold: 24   # the latest row at most a day before the end of 2024-01-31
+```
+
+## Options
+
+| Option | Required | Meaning |
+|---|---|---|
+| `check_column` | yes | a timestamp or date column, e.g. the time a row was loaded |
+| `unit` | no | the value's unit: `minutes`, `hours` (default) or `days` |
+| `reference` | no | what the age is measured to: `date` (default), the end of the date filter's day, or `now`, the time of the run |
+
+Plus the [options every check has](index.md#options-of-every-check).
+
+## Value
+
+The time from `MAX(column)` to the reference: with `reference: date` and a date filter, the end of the date filter's
+day (or now, while that day lasts, e.g. for `value: today`), and only rows up to that day count, by the column and
+by the date filter's column, so a run for an earlier day (e.g. a backfill) gives that day's age; with
+`reference: now` or without a date filter, the time of the run (UTC). Named `<column>_freshness_<unit>`. The check
+passes if `lower_threshold <= value <= upper_threshold`.
+
+The date filter doesn't select the day's rows (the latest one may be older than the checked day), it only bounds them;
+the other filters, e.g. an identifier filter, select them. With a `database_accessor`, koality fetches only the latest
+value from the source, not the table's rows; `koality explain` shows that query.
+
+## Generated SQL
+
+The query koality runs for the example above, without a `database_accessor` (with one, it reads the fetched latest
+value instead of the subquery):
+
+```sql
+SELECT
+    ROUND((epoch(TIMESTAMP '2024-02-01 00:00:00') - epoch(latest)) / 3600, 3) AS updated_at_freshness_hours
+FROM
+    (
+        SELECT
+            MAX(updated_at) AS latest
+        FROM
+            "orders"
+        WHERE
+            CAST(updated_at AS DATE) <= DATE '2024-01-31'
+            AND CAST(order_date AS DATE) <= DATE '2024-01-31'
+    ) AS latest_value
+```
+
+## Pitfalls
+
+- **Time zones:** a timestamp without a time zone is read as UTC, so a column in local time is off by its offset;
+  a `TIMESTAMPTZ` is compared as the instant it is. Read through DuckDB (not BigQuery), which day a `TIMESTAMPTZ`
+  falls on follows the DuckDB session's time zone, by default the machine's: add `SET TimeZone = 'UTC';` to
+  `database_setup` so the checked day ends at midnight UTC, as the value assumes.
+- **Partitioned sources:** the rows are bounded by the date filter's column, which a partitioned table (e.g. BigQuery
+  with `require_partition_filter`) needs; all earlier partitions are still read. `reference: now` has no such bound.
+- **Dates:** a `DATE` counts from the start of its day, so data of the checked day is 24 hours old at its end; use
+  `unit: days` and e.g. `upper_threshold: 1`.
+- **No data at all:** a table without any value up to the checked day fails as missing data (`data_exists`), not with
+  a value.
+- **`reference: now`:** the value changes with the time of the run, so a re-run gives a different result. "Now" is
+  when the run starts, before the data is fetched.
+- **Text timestamps:** a source without date types (e.g. SQLite) gives text; the latest is the text that sorts last,
+  so timestamps stored as text must be ISO formatted (`2024-01-09 08:00:00`). Epoch numbers aren't supported.
+- **The date filter's operator** is ignored: the rows up to its day count, whatever the operator.

@@ -27,6 +27,7 @@ nav = [
     { "MatchRateCheck" = "checks/matchrate.md" },
     { "RelCountChangeCheck" = "checks/rel_count_change.md" },
     { "IqrOutlierCheck" = "checks/iqr_outlier.md" },
+    { "FreshnessCheck" = "checks/freshness.md" },
   ] },
   { "Results" = "results.md" },
   { "Databases" = [

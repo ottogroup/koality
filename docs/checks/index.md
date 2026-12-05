@@ -18,6 +18,7 @@ generates for the example and the pitfalls to know.
 | [`MatchRateCheck`](matchrate.md) | the share of a table's rows with a match in another table |
 | [`RelCountChangeCheck`](rel_count_change.md) | the change of the day's count from the average of the days before |
 | [`IqrOutlierCheck`](iqr_outlier.md) | the day's value, with thresholds from the interquartile range of the days before |
+| [`FreshnessCheck`](freshness.md) | the time since the latest value of a timestamp column, e.g. hours since the last load |
 
 ## How a check runs
 
