@@ -10,7 +10,7 @@ generates for the example and the pitfalls to know.
 | [`NullRatioCheck`](null_ratio.md) | the share of NULL values |
 | [`RegexMatchCheck`](regex_match.md) | the share of values matching a regular expression |
 | [`ValuesInSetCheck`](values_in_set.md) | the share of values in a set of allowed values |
-| [`RollingValuesInSetCheck`](rolling_values_in_set.md) | the same, over the checked day and the 14 days before it |
+| [`RollingValuesInSetCheck`](rolling_values_in_set.md) | the same, over the checked day and the days before it (14 by default) |
 | [`DuplicateCheck`](duplicate.md) | the number of repeated values, or of repeated combinations (a composite key) |
 | [`AverageCheck`](average.md) | the average of a column |
 | [`MaxCheck`](max.md), [`MinCheck`](min.md) | the largest, the smallest value of a column |

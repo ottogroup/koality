@@ -1017,8 +1017,8 @@ class ValuesInSetCheck(ColumnTransformationCheck):
 class RollingValuesInSetCheck(ValuesInSetCheck):
     """Check share of values matching a value set over a rolling time period.
 
-    Similar to `ValuesInSetCheck`, but the share is computed for a longer time period
-    (currently also including data of the 14 days before the actual check date).
+    Similar to `ValuesInSetCheck`, but the share is computed for a longer time period: the date filter's day and the
+    `rolling_days` days before it (14 by default).
     Takes the arguments of [`ValuesInSetCheck`][koality.checks.ValuesInSetCheck] (except `transformation_name`) and
     the options in [`CheckOptions`][koality.checks.CheckOptions]; `filters` must include a filter with `type: date`,
     with column and value.
@@ -1033,6 +1033,7 @@ class RollingValuesInSetCheck(ValuesInSetCheck):
             table="orders",
             check_column="category",
             value_set='("toys", "shoes")',
+            rolling_days=7,
             filters={
                 "partition_date": {"column": "DATE", "value": "2023-01-01", "type": "date"},
                 "identifier": {"column": "shop_code", "value": "SHOP01", "type": "identifier"},
@@ -1055,9 +1056,15 @@ class RollingValuesInSetCheck(ValuesInSetCheck):
         value_set: str | bytes | Iterable,
         lower_threshold: float = -math.inf,
         upper_threshold: float = math.inf,
+        *,
+        rolling_days: int = 14,
         **options: Unpack[CheckOptions],
     ) -> None:
         """Initialize the rolling values in set check."""
+        if isinstance(rolling_days, bool) or not isinstance(rolling_days, int) or rolling_days < 1:
+            msg = f"rolling_days must be a whole number of at least 1, not {rolling_days!r}"
+            raise KoalityError(msg)
+        self.rolling_days = rolling_days
         super().__init__(
             database_accessor=database_accessor,
             database_provider=database_provider,
@@ -1078,7 +1085,7 @@ class RollingValuesInSetCheck(ValuesInSetCheck):
         return self.query_boilerplate(self.transformation_statement()) + self.diagnostics_where()
 
     def diagnostics_where(self) -> str:
-        """Return the WHERE statement of the window: the date filter's day and the 14 days before it."""
+        """Return the WHERE statement of the window: the date filter's day and the `rolling_days` days before it."""
         if not self.date_filter:
             msg = "RollingValuesInSetCheck requires a filter with type='date'"
             raise KoalityError(msg)
@@ -1088,8 +1095,9 @@ class RollingValuesInSetCheck(ValuesInSetCheck):
 
         where = (
             "WHERE\n    "
-            f"CAST({date_col} AS DATE) BETWEEN (DATE '{date_val}' - INTERVAL 14 DAY) AND DATE '{date_val}'"
-        )  # TODO: maybe parameterize interval days
+            f"CAST({date_col} AS DATE) BETWEEN (DATE '{date_val}' - INTERVAL {self.rolling_days} DAY) "
+            f"AND DATE '{date_val}'"
+        )
 
         if where_statement := self.assemble_where_statement(self.filters, database_accessor=self.database_accessor):
             return where + "\nAND\n" + where_statement.removeprefix("WHERE\n")
@@ -1890,7 +1898,7 @@ class MatchRateCheck(DataQualityCheck):
         """
 
 
-class RelCountChangeCheck(DataQualityCheck):  # TODO: (non)distinct counts parameter?
+class RelCountChangeCheck(DataQualityCheck):
     """Check the relative change of a count compared to historic average.
 
     Compares the count to the average counts of a number of historic days before
@@ -1903,6 +1911,8 @@ class RelCountChangeCheck(DataQualityCheck):  # TODO: (non)distinct counts param
                       the historic average baseline for the comparison (e.g., 7).
         lower_threshold: The check fails if its result is below this.
         upper_threshold: The check fails if its result is above this.
+        distinct: Whether the column's distinct values are counted (the default), or all its non-NULL values (`False`,
+            named `<column>_value_count_change`); rows (`"*"`) are counted either way.
 
     `database_accessor` and `database_provider` are as in [`DataQualityCheck`][koality.checks.DataQualityCheck].
     Further keyword options: see [`CheckOptions`][koality.checks.CheckOptions]; `filters` must include a filter with
@@ -1938,10 +1948,13 @@ class RelCountChangeCheck(DataQualityCheck):  # TODO: (non)distinct counts param
         rolling_days: int,
         lower_threshold: float = -math.inf,
         upper_threshold: float = math.inf,
+        *,
+        distinct: bool = True,
         **options: Unpack[CheckOptions],
     ) -> None:
         """Initialize the relative count change check."""
         self.rolling_days = rolling_days
+        self.distinct = distinct
 
         super().__init__(
             database_accessor=database_accessor,
@@ -1958,10 +1971,18 @@ class RelCountChangeCheck(DataQualityCheck):  # TODO: (non)distinct counts param
         self.filters = {name: cfg for name, cfg in self.filters.items() if cfg.get("type") != "date"}
 
     def assemble_name(self) -> str:
-        """Return the check name for count change, `row_count_change` for a row count ("*")."""
+        """Return the check name: `row_count_change` for rows ("*"), `<column>_value_count_change` without distinct."""
         if self.check_column == "*":
             return "row_count_change"
-        return f"{self.check_column.split('.')[-1]}_count_change"
+        return f"{self.check_column.split('.')[-1]}_{'' if self.distinct else 'value_'}count_change"
+
+    def count_statement(self) -> str:
+        """Return the count per day: of rows, of the column's distinct values, or of its non-NULL values."""
+        if self.check_column == "*":
+            return "COUNT(*)"
+        if self.distinct:
+            return f"COUNT(DISTINCT {self.in_memory_column})"
+        return f"COUNT({self.in_memory_column})"
 
     def assemble_query(self) -> str:
         """Assemble the SQL query for calculating relative count change."""
@@ -1980,7 +2001,7 @@ class RelCountChangeCheck(DataQualityCheck):  # TODO: (non)distinct counts param
             base AS (
                 SELECT
                     CAST({date_col} AS DATE) AS date_col_cast,
-                    {"COUNT(*)" if self.check_column == "*" else f"COUNT(DISTINCT {self.in_memory_column})"} AS dist_cnt
+                    {self.count_statement()} AS dist_cnt
                 FROM
                     {self.table_ref(self.table)}
                 WHERE

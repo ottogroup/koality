@@ -14,7 +14,7 @@ check_bundles:
     checks:
       - check_type: RelCountChangeCheck
         table: orders
-        check_column: "*"     # rows; a column counts its distinct values
+        check_column: "*"     # rows; a column counts its distinct values (or, with distinct: false, all of them)
         rolling_days: 7
         lower_threshold: -0.3   # at most 30% fewer than the 7-day average
         upper_threshold: 0.3
@@ -24,15 +24,16 @@ check_bundles:
 
 | Option | Required | Meaning |
 |---|---|---|
-| `check_column` | yes | `"*"` counts rows; a column counts its distinct values per day |
+| `check_column` | yes | `"*"` counts rows; a column counts its values per day (see `distinct`) |
 | `rolling_days` | yes | how many days before the checked day the average covers |
+| `distinct` | no | `true` (default): a column's distinct values are counted; `false`: all its non-NULL values; rows are counted either way |
 | a filter with `type: date` | yes | the checked day |
 
 Plus the [options every check has](index.md#options-of-every-check).
 
 ## Value
 
-(the day's count − the average count of the `rolling_days` days before) ÷ that average, rounded to 3 decimals: 0 means no change, −0.5 half as many. Named `row_count_change` or `<column>_count_change`. The check passes if `lower_threshold <= value <= upper_threshold`.
+(the day's count − the average count of the `rolling_days` days before) ÷ that average, rounded to 3 decimals: 0 means no change, −0.5 half as many. Named `row_count_change`, `<column>_count_change` or, with `distinct: false`, `<column>_value_count_change`. The check passes if `lower_threshold <= value <= upper_threshold`.
 
 ## Generated SQL
 
@@ -87,5 +88,7 @@ ON TRUE
 
 ## Pitfalls
 
+- `distinct` isn't taken from the defaults, where it is a `CountCheck`'s option (with another default): set it on
+  the check.
 - Days without rows are left out of the average, not counted as 0: the average is that of the days with rows.
 - Without rows in the days before (e.g. a new table), the value is NULL, and the check fails until there is history.

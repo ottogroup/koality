@@ -250,27 +250,33 @@ def test_rel_count_change_check_timestamp_data_exists(
 
 
 @pytest.mark.parametrize(
-    ("check_column", "name", "value"),
+    ("check_column", "distinct", "name", "value"),
     [
         # Rows per day: 4, 4, then 3 → (3 - 4) / 4
-        ("*", "row_count_change", -0.25),
+        ("*", True, "row_count_change", -0.25),
+        ("*", False, "row_count_change", -0.25),
         # Distinct products per day: 3, 3, then 2 → (2 - 3) / 3
-        ("product_number", "product_number_count_change", -0.333),
+        ("product_number", True, "product_number_count_change", -0.333),
+        # Products (none NULL) per day: 4, 4, then 3
+        ("product_number", False, "product_number_value_count_change", -0.25),
     ],
 )
 def test_rel_count_change_check_counts_rows_for_star(
     duckdb_client_with_timestamp: duckdb.DuckDBPyConnection,
     check_column: str,
+    *,
+    distinct: bool,
     name: str,
     value: float,
 ) -> None:
-    """With check_column "*", the check compares row counts; with a column, its distinct values."""
+    """With check_column "*", the check compares row counts; with a column, its distinct (or all) values."""
     check = RelCountChangeCheck(
         database_accessor="",
         database_provider=None,
         table="timestamp_table",
         check_column=check_column,
         rolling_days=2,
+        distinct=distinct,
         filters={"date": {"column": "event_timestamp", "value": "2023-01-03", "type": "date"}},
     )
 
@@ -278,3 +284,25 @@ def test_rel_count_change_check_counts_rows_for_star(
 
     assert check.name == name
     assert result["VALUE"] == value
+
+
+def test_rel_count_change_check_without_distinct_skips_nulls() -> None:
+    """Without distinct, the column's non-NULL values are counted, repeated ones included."""
+    conn = duckdb.connect()
+    conn.execute(
+        "CREATE TABLE t AS SELECT * FROM (VALUES (DATE '2023-01-01', 'a'), (DATE '2023-01-01', 'a'),"
+        " (DATE '2023-01-02', 'a'), (DATE '2023-01-02', 'a'), (DATE '2023-01-02', 'a'), (DATE '2023-01-02', NULL))"
+        " AS t(d, x)",
+    )
+    check = RelCountChangeCheck(
+        "",
+        None,
+        "t",
+        "x",
+        1,
+        distinct=False,
+        filters={"date": {"column": "d", "value": "2023-01-02", "type": "date"}},
+    )
+
+    # 3 values against 2 the day before
+    assert check(conn)["VALUE"] == 0.5
