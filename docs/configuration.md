@@ -297,6 +297,7 @@ Global defaults are applied to all checks unless overridden at the bundle or che
 | `result_table`      | string | Table to append check results to, resolved like a check's `table` ([details](results.md#the-result-table)) |
 | `log_path`          | string | File path to write failed checks log                          |
 | `identifier_format` | string | How to format identifier in output (see below)                |
+| `alerts`            | list   | Slack, Teams or webhook messages when checks fail or error ([details](results.md#alerts)); a bundle's `defaults.alerts` replaces them |
 | `filters`           | object | Default filters applied to all checks (see Filtering section) |
 
 ### Identifier Format

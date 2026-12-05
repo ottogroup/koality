@@ -67,6 +67,61 @@ stops before (exit code 2, e.g. an invalid configuration or a database that can'
 leaves an existing `--output` file as it is: in a CI workspace kept between runs, remove it before the run. In
 Python, `koality.report.render(executor, "json")` returns the report of an executor that has run.
 
+## Alerts
+
+`defaults.alerts` sends a message to a Slack or Microsoft Teams channel, or to any webhook, when checks fail or
+error:
+
+```yaml
+name: orders-checks
+database_setup: CREATE TABLE orders AS SELECT 1 AS id
+database_accessor: ""
+defaults:
+  alerts:
+    - type: slack                 # slack | teams | webhook
+      url: ${SLACK_WEBHOOK_URL}   # the environment variable's value, when the alert is sent
+      on: [fail, error]           # the default; [error]: only for errored checks
+check_bundles:
+  - name: orders
+    defaults:
+      table: orders
+    checks:
+      - check_type: CountCheck
+        check_column: "*"
+        lower_threshold: 1
+```
+
+After the checks ran, each alert sends one message if a check has a result in its `on` (`fail`, which includes
+missing data, also of monitor-only checks, which otherwise don't fail, and `error`): the counts and a line per such
+check with its message, e.g.
+
+```text
+❌ koality: orders-checks
+3 checks: 1 passed, 1 failed, 1 errored.
+• orders, check 1 (ValuesInSetCheck): ALL: Metric status_values_in_set_ratio failed on 2024-01-10 for orders. …
+• orders, check 2 (AverageCheck): ALL: Metric amount_average query errored with Binder Error: …
+```
+
+| Type | `url` | Sends |
+|---|---|---|
+| `slack` | a Slack [incoming webhook](https://api.slack.com/messaging/webhooks) | `{"text": ...}` |
+| `teams` | a Teams channel's Workflows webhook ("Post to a channel when a webhook request is received") | an Adaptive Card |
+| `webhook` | any http(s) URL (`user:password@` in it: basic authentication) | the [JSON report](#reports) of the alert's checks, its `text`, and `error` for a run error |
+
+- **The URL is a secret:** write `${VAR}`, which koality replaces with the environment variable `VAR` when it sends
+  the alert, e.g. from a CI secret, and keep the URL out of the configuration. koality never logs it.
+- **Per bundle:** a bundle's `defaults.alerts` replaces `defaults.alerts` for its checks, e.g. to alert the team
+  that owns its table; `alerts: []` sends none. Bundles with the same alert (type, URL and `on`) share its message.
+- **Run errors:** a run that fails before its checks have results, e.g. because their data can't be loaded, sends
+  the error's type to the alerts with `error` in their `on`; its message, which may repeat secrets of
+  `database_setup`, is only in the run's log. A run that stops earlier (a configuration that can't be loaded, a
+  failing `database_setup`) sends none ([an issue](https://github.com/ottogroup/koality/issues/216)), and neither does
+  one whose checks ran but whose `result_table` or `log_path` can't be written
+  ([an issue](https://github.com/ottogroup/koality/issues/217)).
+- **Failures to send:** a webhook that fails or times out (10 seconds to connect, and for each read) is logged as an
+  error; the run's result, exit code and report stay as they are.
+- **Trial runs:** `koality run --no-alerts` (`CheckExecutor(config, send_alerts=False)`) sends none.
+
 ## Exit codes
 
 `koality run` reports the outcome through its exit code, so it can gate CI jobs and orchestrator tasks:

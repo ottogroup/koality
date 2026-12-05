@@ -2,6 +2,43 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://ottogroup.github.io/koality/schema.json",
   "$defs": {
+    "AlertConfig": {
+      "additionalProperties": false,
+      "description": "Where to send an alert when checks of a run fail or error: a Slack or Microsoft Teams channel, or a webhook.\n\nAn alert is one message per run and destination, sent after the checks ran (see `koality.alerts`), with the\ncounts and the failed checks' messages. In a config, `defaults.alerts` applies to every bundle, a bundle's\n`defaults.alerts` replaces it for that bundle (`[]`: none). A failure to send is logged, the run's result stays.",
+      "properties": {
+        "type": {
+          "enum": [
+            "slack",
+            "teams",
+            "webhook"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "url": {
+          "title": "Url",
+          "type": "string"
+        },
+        "on": {
+          "items": {
+            "enum": [
+              "fail",
+              "error"
+            ],
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "On",
+          "type": "array"
+        }
+      },
+      "required": [
+        "type",
+        "url"
+      ],
+      "title": "AlertConfig",
+      "type": "object"
+    },
     "DiagnosticsConfig": {
       "additionalProperties": false,
       "description": "What a failed check reports about its data, e.g. the most frequent values that aren't in a set.\n\nDiagnostics run one extra query, on the check's data, only when the check fails. They appear in the failure\nmessage (so in the log and the `log_path` file) and as `DIAGNOSTICS` in the result, but not in `result_table`.\n`diagnostics: false` turns them off.",
@@ -730,6 +767,13 @@
           "default": null,
           "title": "Log Path"
         },
+        "alerts": {
+          "items": {
+            "$ref": "#/$defs/AlertConfig"
+          },
+          "title": "Alerts",
+          "type": "array"
+        },
         "check_column": {
           "anyOf": [
             {
@@ -1234,6 +1278,21 @@
           ],
           "default": null,
           "title": "Left Table"
+        },
+        "alerts": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/AlertConfig"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Alerts"
         },
         "distinct": {
           "default": false,

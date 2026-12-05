@@ -35,7 +35,7 @@ import json
 import math
 import re
 import xml.etree.ElementTree as ET
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from koality.executor import CheckExecutor
 
@@ -143,9 +143,13 @@ def _plain(value: object) -> object:
     return value if value is None or isinstance(value, str | int) else str(value)
 
 
+def json_report(name: str, records: list[dict[str, Any]]) -> dict[str, Any]:
+    """Return the JSON report of `records` as plain data: `name`, `summary` and `checks`, which JSON can write."""
+    return cast("dict[str, Any]", _plain({"name": name, "summary": summary(records), "checks": records}))
+
+
 def _json(name: str, records: list[dict[str, Any]]) -> str:
-    report = {"name": name, "summary": summary(records), "checks": records}
-    return json.dumps(_plain(report), indent=2, allow_nan=False) + "\n"
+    return json.dumps(json_report(name, records), indent=2, allow_nan=False) + "\n"
 
 
 def _value(value: object) -> str:
@@ -223,16 +227,21 @@ def _thresholds(record: dict[str, Any]) -> str:
     return f"{_value(lower)} to {_value(upper)}"
 
 
-def _markdown(name: str, records: list[dict[str, Any]]) -> str:
-    totals = summary(records)
+def counts_line(totals: dict[str, int]) -> str:
+    """Return the counts of a `summary` as a sentence, e.g. `4 checks: 1 passed, 2 failed, 1 errored.`."""
     counts = [f"{totals['passed']} passed", f"{totals['failed']} failed", f"{totals['errored']} errored"]
     if totals["monitor_only"]:
         counts.append(f"{totals['monitor_only']} monitor only")
+    return f"{totals['checks']} checks: {', '.join(counts)}."
+
+
+def _markdown(name: str, records: list[dict[str, Any]]) -> str:
+    totals = summary(records)
     icon = "❌" if totals["failed"] or totals["errored"] else "✅"
     lines = [
         f"## {icon} koality: {_cell(name)}",
         "",
-        f"{totals['checks']} checks: {', '.join(counts)}.",
+        counts_line(totals),
         "",
         "| | Bundle | Check | Metric | Table | Identifier | Date | Value | Thresholds |",
         "|---|---|---|---|---|---|---|---|---|",

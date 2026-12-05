@@ -1,0 +1,176 @@
+# Copyright (c) 2026 koality maintainers
+"""Unit tests for alerts (`koality.alerts`, `koality.models.AlertConfig`): config, messages and sending."""
+
+import logging
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+
+from koality import alerts
+from koality.models import AlertConfig, Config
+
+pytestmark = pytest.mark.unit
+
+
+def _record(index: int, result: str = "FAIL", message: str | None = "ALL: Metric failed") -> dict[str, Any]:
+    return {
+        "bundle": "orders",
+        "index": index,
+        "check_type": "CountCheck",
+        "result": result,
+        "message": message,
+        "diagnostics": None,
+    }
+
+
+def _config(alerts_: list[dict], bundles: list[dict]) -> Config:
+    check = {"check_type": "CountCheck", "table": "t", "check_column": "*"}
+    return Config.model_validate(
+        {
+            "name": "c",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {"alerts": alerts_},
+            "check_bundles": [{"checks": [check], **bundle} for bundle in bundles],
+        },
+    )
+
+
+@pytest.mark.parametrize("url", ["hooks.slack.com/services/x", "file:///etc/passwd", "ftp://host/x", ""])
+def test_url_must_be_http_or_a_variable(url: str) -> None:
+    """A URL without ${VAR} must be http(s): urllib would also open e.g. a file."""
+    with pytest.raises(ValidationError, match="expected an http"):
+        AlertConfig(type="slack", url=url)
+
+
+def test_on_defaults_to_fail_and_error_and_rejects_others() -> None:
+    """`on` is fail and error by default, a subset of them otherwise, never empty."""
+    assert AlertConfig(type="webhook", url="${URL}").on == ["fail", "error"]
+    with pytest.raises(ValidationError):
+        AlertConfig.model_validate({"type": "webhook", "url": "https://x", "on": ["success"]})
+    with pytest.raises(ValidationError):
+        AlertConfig.model_validate({"type": "webhook", "url": "https://x", "on": []})
+
+
+def test_alerts_are_not_merged_into_checks_and_bundles_override_them() -> None:
+    """`alerts` is a run-level setting: bundle defaults replace the global ones, checks don't get them."""
+    config = _config(
+        [{"type": "slack", "url": "https://a"}],
+        [{"name": "inherits"}, {"name": "same", "defaults": {"alerts": [{"type": "slack", "url": "https://a"}]}}],
+    )
+    # The same alert (type, URL and `on`) of two bundles is one destination
+    ((alert, bundles),) = alerts.destinations(config)
+    assert (alert.url, bundles) == ("https://a", {0, 1})
+    assert "alerts" not in type(config.check_bundles[0].checks[0]).model_fields
+
+
+def test_alerts_on_a_check_is_an_unknown_key() -> None:
+    """Alerts are set in defaults (global or a bundle's), not on a check."""
+    with pytest.raises(ValidationError, match="alerts"):
+        Config.model_validate(
+            {
+                "name": "c",
+                "database_setup": "",
+                "database_accessor": "",
+                "defaults": {},
+                "check_bundles": [
+                    {
+                        "name": "b",
+                        "checks": [{"check_type": "CountCheck", "table": "t", "check_column": "*", "alerts": []}],
+                    },
+                ],
+            },
+        )
+
+
+def test_message_lists_the_checks_in_on_on_one_line_each_and_cuts_long_ones() -> None:
+    """Only checks with a result in `on` are listed, each on one line, a long message cut."""
+    records = [_record(0, "SUCCESS", None), _record(1, message="x\n" * 600), _record(2, "ERROR", None)]
+
+    title, (counts, *items) = alerts.message("shop", records, ["fail"])
+
+    assert (title, counts) == ("❌ koality: shop", "3 checks: 1 passed, 1 failed, 1 errored.")
+    (item,) = items
+    assert item.startswith("orders, check 1 (CountCheck): x x x")
+    assert "\n" not in item
+    assert item.endswith("…")
+    assert len(item) < 600
+
+
+def test_message_lists_at_most_twenty_checks() -> None:
+    """A message lists 20 checks, then how many more there are."""
+    _, (_, *items) = alerts.message("shop", [_record(index) for index in range(25)], ["fail"])
+
+    assert len(items) == 21
+    assert items[-1] == "… and 5 more"
+
+
+def test_slack_text_escapes_its_markup() -> None:
+    """Slack reads &, < and > as markup, so they're escaped."""
+    alert = AlertConfig(type="slack", url="https://x")
+
+    text = alerts.payload(alert, "a<b>&c", [_record(0, message="value <NA> & more")])["text"]
+
+    assert text.startswith("*❌ koality: a&lt;b&gt;&amp;c*\n")
+    assert "value &lt;NA&gt; &amp; more" in text
+
+
+def test_resolve_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    """${VAR} is the environment variable VAR; an unset one is an error naming it."""
+    monkeypatch.setenv("KOALITY_TEST_HOST", "hooks.example.com")
+    assert alerts.resolve_url("https://${KOALITY_TEST_HOST}/x") == "https://hooks.example.com/x"
+    monkeypatch.delenv("KOALITY_TEST_HOST")
+    with pytest.raises(ValueError, match="KOALITY_TEST_HOST"):
+        alerts.resolve_url("https://${KOALITY_TEST_HOST}/x")
+
+
+def test_a_variable_resolving_to_another_scheme_is_not_opened(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Urllib would also open e.g. file:// URLs: only http(s) is sent to, and the URL isn't logged."""
+    monkeypatch.setenv("KOALITY_TEST_URL", "file:///secret/path")
+    opened = []
+    monkeypatch.setattr(alerts.urllib.request.OpenerDirector, "open", lambda *args, **_: opened.append(args))
+
+    with caplog.at_level(logging.ERROR, logger="koality.alerts"):
+        alerts._send(AlertConfig(type="webhook", url="${KOALITY_TEST_URL}"), {"text": ""})  # noqa: SLF001
+
+    assert opened == []
+    assert "isn't an http(s) URL" in caplog.text
+    assert "secret" not in caplog.text
+
+
+def test_a_url_that_cant_be_sent_is_not_logged(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """http.client repeats an invalid URL's path, e.g. with a space, which holds a webhook's secret."""
+    monkeypatch.setenv("KOALITY_TEST_URL", "http://127.0.0.1:9/services/SECRET TOKEN")
+
+    with caplog.at_level(logging.ERROR, logger="koality.alerts"):
+        alerts._send(AlertConfig(type="slack", url="${KOALITY_TEST_URL}"), {"text": ""})  # noqa: SLF001
+
+    assert "Could not send" in caplog.text
+    assert "SECRET" not in caplog.text
+
+
+def test_alerts_with_the_same_on_in_another_order_share_a_message() -> None:
+    """`on` is a set: the same destination with [fail, error] and [error, fail] gets one message."""
+    config = _config(
+        [{"type": "slack", "url": "https://a", "on": ["fail", "error"]}],
+        [
+            {"name": "a"},
+            {"name": "b", "defaults": {"alerts": [{"type": "slack", "url": "https://a", "on": ["error", "fail"]}]}},
+        ],
+    )
+    ((_, bundles),) = alerts.destinations(config)
+    assert bundles == {0, 1}
+
+
+def test_an_invalid_url_is_not_repeated_in_the_error() -> None:
+    """The URL is a secret, also when it's invalid (e.g. without its scheme)."""
+    with pytest.raises(ValidationError) as error:
+        AlertConfig(type="slack", url="hooks.slack.com/services/T0/B0/SECRET")
+    assert "SECRET" not in str(error.value)

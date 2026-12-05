@@ -264,6 +264,43 @@ class DiagnosticsConfig(BaseModel):
     sample_size: int = Field(default=10, ge=1, le=1000)
 
 
+AlertResult = Literal["fail", "error"]
+
+
+def _all_alert_results() -> list[AlertResult]:
+    return ["fail", "error"]
+
+
+class AlertConfig(BaseModel):
+    """Where to send an alert when checks of a run fail or error: a Slack or Microsoft Teams channel, or a webhook.
+
+    An alert is one message per run and destination, sent after the checks ran (see `koality.alerts`), with the
+    counts and the failed checks' messages. In a config, `defaults.alerts` applies to every bundle, a bundle's
+    `defaults.alerts` replaces it for that bundle (`[]`: none). A failure to send is logged, the run's result stays.
+    """
+
+    # The URL is a secret: validation errors don't repeat it
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    #: `slack` (an incoming webhook), `teams` (a Workflows or incoming webhook, sent an Adaptive Card) or `webhook`
+    #: (any URL, sent the JSON report of the alert's checks and a `text`)
+    type: Literal["slack", "teams", "webhook"]
+    #: The webhook's http(s) URL; `${VAR}` is replaced with the environment variable `VAR` when the alert is sent,
+    #: so the URL, a secret, stays out of the config
+    url: str
+    #: The check results that send the alert: `fail` (incl. missing data) and `error`
+    on: list[AlertResult] = Field(default_factory=_all_alert_results, min_length=1)
+
+    @field_validator("url")
+    @classmethod
+    def validate_url(cls, value: str) -> str:
+        """Accept an http(s) URL, or one with ${VAR} placeholders, which is checked when the alert is sent."""
+        if "${" not in value and not re.match(r"^https?://[^/\s]+", value, re.IGNORECASE):
+            msg = "expected an http(s) URL or ${VAR} (an environment variable)"
+            raise ValueError(msg)
+        return value
+
+
 class _CheckDefaults(_Defaults):
     monitor_only: bool = False
     # A bool is the short form of `enabled`
@@ -307,12 +344,14 @@ class _LocalDefaults(_CheckDefaults):
 
     right_table: str | None = None
     left_table: str | None = None
+    # The bundle's alerts, instead of the global defaults' (None: those); not merged into checks
+    alerts: list[AlertConfig] | None = None
 
     @model_validator(mode="before")
     @classmethod
     def reject_unknown_keys(cls, data: object) -> object:
-        """Allow any key of any check type, since bundle defaults are merged into its checks."""
-        _reject_unknown_keys(data, _CHECK_FIELDS)
+        """Allow any key of any check type, since bundle defaults are merged into its checks, and `alerts`."""
+        _reject_unknown_keys(data, _CHECK_FIELDS | {"alerts"})
         return data
 
 
@@ -326,6 +365,8 @@ class _GlobalDefaults(_Defaults):
     # Placeholder used when an identifier filter has no concrete value (e.g., naming-only filters)
     identifier_placeholder: str = "ALL"
     log_path: str | None = None
+    # Where to send an alert when checks fail or error; a bundle's defaults.alerts replaces them for its checks
+    alerts: list[AlertConfig] = Field(default_factory=list)
 
     @computed_field
     @property

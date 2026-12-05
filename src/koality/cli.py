@@ -238,6 +238,12 @@ def cli() -> None:
     type=click.Path(dir_okay=False, path_type=Path),
     help="Write the --format report to this file (replaced if it exists) instead of standard output.",
 )
+@click.option(
+    "--no-alerts",
+    is_flag=True,
+    default=False,
+    help="Don't send the configuration's alerts, e.g. for a trial run.",
+)
 def run(
     config_path: Path,
     overwrites: tuple[str, ...],
@@ -246,6 +252,7 @@ def run(
     exit_zero: bool,  # noqa: FBT001
     report_format: ReportFormat | None,
     output: Path | None,
+    no_alerts: bool,  # noqa: FBT001
 ) -> None:
     """Run koality checks from a configuration file.
 
@@ -275,6 +282,10 @@ def run(
 
         koality run --config_path checks.yaml --format markdown >> "$GITHUB_STEP_SUMMARY"
 
+        koality run --config_path checks.yaml --no-alerts
+
+    The configuration's alerts (defaults.alerts) are sent after the checks ran, unless --no-alerts is given.
+
     A report (--format) has every check's result, value, thresholds and, for a failed check, its message and
     diagnostics. It's written after the checks ran, also when they failed; not if the run stopped with an error
     before (exit code 2 from the configuration, database setup or data loading).
@@ -298,7 +309,7 @@ def run(
     try:
         variables = _get_variables_with_env(database_setup_variable)
         config = _load_config_with_overwrites(config_path, overwrites, variables)
-        check_executor = CheckExecutor(config=config, verbose=verbose)
+        check_executor = CheckExecutor(config=config, verbose=verbose, send_alerts=not no_alerts)
         _run_and_report(check_executor, report_format, output)
     except click.UsageError:
         raise

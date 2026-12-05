@@ -338,6 +338,8 @@ class CheckExecutor:
         duckdb_client: DuckDB client for interacting with DuckDB (optional).
             If not provided, an in-memory connection will be created, with the config's `extensions` loaded
             and its `database_setup` run; a provided client is used as it is.
+        verbose: Whether to log each check's query (default: the config's `defaults.verbose`).
+        send_alerts: Whether a run sends the config's `alerts` (see `koality.alerts`), e.g. False for a trial run.
 
     """
 
@@ -346,9 +348,12 @@ class CheckExecutor:
         config: Config,
         duckdb_client: duckdb.DuckDBPyConnection | None = None,
         verbose: bool | None = None,  # noqa: FBT001
+        *,
+        send_alerts: bool = True,
         **kwargs: object,
     ) -> None:
         """Initialize the check executor with configuration and optional DuckDB client."""
+        self.send_alerts = send_alerts
         self.verbose = config.defaults.verbose if verbose is None else verbose
         if self.verbose:
             log.setLevel(logging.DEBUG)
@@ -781,9 +786,32 @@ class CheckExecutor:
         log.info("%d entries were persisted to %s", len(rows), target)
 
     def __call__(self) -> list[dict]:
-        """Execute all checks and return results."""
-        self.execute_checks()
+        """Execute all checks, send the config's alerts, persist the results and write the log; return the results."""
+        # Imported here: koality.alerts uses koality.report, which imports this module
+        from koality.alerts import send_alerts, send_run_error_alerts  # noqa: PLC0415
+
+        try:
+            self.execute_checks()
+        except Exception as e:
+            # DuckDB's interruption (Ctrl+C, or connection.interrupt(), which loading data wraps) isn't an error to
+            # alert about
+            interrupted = (isinstance(e, RuntimeError) and str(e) == "Query interrupted") or any(
+                isinstance(error, duckdb.InterruptException) for error in (e, e.__cause__)
+            )
+            if self.send_alerts and not interrupted:
+                try:
+                    send_run_error_alerts(self.config, e)
+                except Exception:
+                    log.exception("Could not send the alerts")
+            raise
         log.info("Ran %d checks", len(self.checks))
+        # Before persisting the results, so that an alert goes out even if that fails
+        if self.send_alerts:
+            try:
+                send_alerts(self)
+            except Exception:
+                # An alert never changes the run's result
+                log.exception("Could not send the alerts")
 
         if self.check_failed:
             log.info(self.get_failed_checks_msg())

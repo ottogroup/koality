@@ -11,6 +11,7 @@ This section contains the complete API reference for Koality.
 - [backends](backends.md) - Reading source tables and writing results per database type
 - [models](models.md) - Pydantic configuration models
 - [report](report.md) - Reports of a run's results (JSON, JUnit XML, Markdown)
+- [alerts](alerts.md) - Alerts about failed checks (Slack, Microsoft Teams, webhooks)
 
 ### Utilities
 

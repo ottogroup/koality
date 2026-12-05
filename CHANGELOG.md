@@ -18,6 +18,10 @@ Types of changes:
 
 ### Added
 
+- Alerts: `defaults.alerts` posts a message to Slack, Microsoft Teams (an Adaptive Card) or any webhook (the JSON
+  report) when checks fail or error, with the counts and the failed checks' messages; a bundle's `defaults.alerts`
+  replaces them, `${VAR}` in the URL reads an environment variable, and a failure to send is only logged.
+  `koality run --no-alerts` sends none ([#119](https://github.com/ottogroup/koality/issues/119))
 - Reports: `koality run --format json|junit|markdown [--output PATH]` writes the run's results, with each check's
   value, thresholds, message and diagnostics: JSON for tools, JUnit XML for CI systems (a test case per check),
   Markdown for people (e.g. `$GITHUB_STEP_SUMMARY`). In Python, `koality.report.render`

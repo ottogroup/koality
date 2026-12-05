@@ -43,6 +43,7 @@ jobs:
       - name: Run the checks
         env:
           DATABASE_SETUP_VARIABLES: PG_PASSWORD=${{ secrets.PG_PASSWORD }}
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}   # for alerts' url: ${SLACK_WEBHOOK_URL}
           DATE: ${{ inputs.date }}
         run: |
           # partition_date: the name of the configuration's date filter
@@ -68,6 +69,8 @@ jobs:
   [workload identity federation](https://github.com/google-github-actions/auth) (`google-github-actions/auth`) over a
   key; for AWS, `aws-actions/configure-aws-credentials` with a role, read by a `credential_chain` secret. Both need
   `id-token: write` in the workflow's `permissions`.
+- **Alerts:** with [`alerts`](../results.md#alerts) in the configuration, a failing run also posts to Slack or
+  Teams, e.g. `url: ${SLACK_WEBHOOK_URL}`, set from the repository's secrets as above.
 - **Job summary:** the [Markdown report](../results.md#reports) becomes the job's summary page: a table of every
   check's result and the failures with their [diagnostics](../results.md#diagnostics). For a CI system that shows
   tests, write `--format junit --output koality.xml` instead.
