@@ -341,7 +341,7 @@ def run(
 def _run_and_report(check_executor: CheckExecutor, report_format: ReportFormat | None, output: Path | None) -> None:
     """Run the checks, then write the report if `report_format` is given."""
     try:
-        check_executor()
+        check_executor.run()
     except Exception:
         # The checks ran, but persisting their results or writing log_path failed: still report them
         if report_format is not None and check_executor.result_dicts:

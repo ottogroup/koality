@@ -183,7 +183,7 @@ def test_config_reads_over_httpfs_without_install_in_database_setup(
     )
     executor = CheckExecutor(config)
 
-    results = executor()
+    results = executor.run()
 
     assert _loaded(executor.duckdb_client, "httpfs")
     assert [result["VALUE"] for result in results] == [3]

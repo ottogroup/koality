@@ -51,7 +51,7 @@ check_bundles:
 def _run(config: Config) -> list[dict]:
     executor = CheckExecutor(config)
     try:
-        return executor()
+        return executor.run()
     finally:
         executor.duckdb_client.close()
 
@@ -132,7 +132,7 @@ def test_schema_qualified_table_without_accessor(duckdb_client: duckdb.DuckDBPyC
     duckdb_client.execute(
         "CREATE TABLE sales.orders AS SELECT DATE '2024-01-01' + CAST(i % 3 AS INTEGER) AS d, i FROM range(15) t(i)",
     )
-    results = CheckExecutor(_config("sales.orders", "", ""), duckdb_client=duckdb_client)()
+    results = CheckExecutor(_config("sales.orders", "", ""), duckdb_client=duckdb_client).run()
 
     assert results[0]["VALUE"] == SALES_ROWS_PER_DATE
 

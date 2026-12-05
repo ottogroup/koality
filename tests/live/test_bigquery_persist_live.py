@@ -150,7 +150,7 @@ def test_run_persists_results(
     )
     check_executor = CheckExecutor(config)
     try:
-        results = check_executor()
+        results = check_executor.run()
         rows = _read_back(check_executor, result_table)
         source_rows = check_executor.duckdb_client.sql(
             f"SELECT * FROM bigquery_query('bq', $q$SELECT COUNT(*) AS n FROM `{dataset}.{table}`$q$)",  # noqa: S608

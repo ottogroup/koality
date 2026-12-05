@@ -18,6 +18,9 @@ Types of changes:
 
 ### Added
 
+- `CheckExecutor.run()` runs the checks; calling the executor (`executor()`) still works, as an alias. `koality run`
+  and `koality init` call `run()`, so a subclass or test that overrides or patches `__call__` must override or patch
+  `run` instead ([#215](https://github.com/ottogroup/koality/issues/215))
 - Alerts: `defaults.alerts` posts a message to Slack, Microsoft Teams (an Adaptive Card) or any webhook (the JSON
   report) when checks fail or error, with the counts and the failed checks' messages; a bundle's `defaults.alerts`
   replaces them, `${VAR}` in the URL reads an environment variable, and a failure to send is only logged.

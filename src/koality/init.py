@@ -245,7 +245,7 @@ def propose_config(
         "check_bundles": [{"name": bundle, "defaults": {"table": table}, "checks": candidates}],
     }
     executor = CheckExecutor(Config.model_validate(config), duckdb_client=duckdb_client)
-    executor()
+    executor.run()
     checks = []
     for check, result in zip(candidates, executor.result_dicts, strict=True):
         if result.get("RESULT") == "ERROR" or result.get("VALUE") is None:

@@ -294,7 +294,7 @@ def test_diagnostics_run_on_the_staged_data_and_stay_out_of_the_result_table(tmp
     )
     executor = CheckExecutor(config)
 
-    results = executor()
+    results = executor.run()
 
     assert results[0]["DIAGNOSTICS"]["rows"] == [{"value": "S1", "count": 2}, {"value": "S2", "count": 1}]
     assert results[1]["RESULT"] == "SUCCESS"

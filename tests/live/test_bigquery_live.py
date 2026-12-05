@@ -65,7 +65,7 @@ def test_null_ratio_check_runs_against_real_table(
         },
     )
 
-    results = CheckExecutor(config)()
+    results = CheckExecutor(config).run()
 
     assert len(results) == 1
 

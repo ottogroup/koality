@@ -24,7 +24,7 @@ config = Config.from_yaml(Path("checks.yaml").read_text())
 
 # Execute checks
 executor = CheckExecutor(config)
-results = executor()
+results = executor.run()
 
 # Check for failures
 if executor.check_failed:

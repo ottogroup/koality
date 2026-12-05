@@ -171,7 +171,7 @@ class TestRunExitCodes:
         def raise_exception(_self: object) -> None:
             raise exception
 
-        monkeypatch.setattr("koality.cli.CheckExecutor.__call__", raise_exception)
+        monkeypatch.setattr("koality.cli.CheckExecutor.run", raise_exception)
         result = runner.invoke(cli, ["run", "--config_path", str(_run_config(tmp_path, PASSING))])
         assert result.exit_code == expected, result.output
 
