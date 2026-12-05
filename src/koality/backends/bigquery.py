@@ -41,6 +41,7 @@ class BigQueryBackend(Backend):
 
     type: ClassVar[str] = "bigquery"
     query_options: ClassVar[Mapping[str, object]] = MappingProxyType({})
+    pseudo_columns: ClassVar[frozenset[str]] = frozenset({"_PARTITIONTIME", "_PARTITIONDATE", "_TABLE_SUFFIX"})
 
     def table_ref(self, table: str) -> str:
         """Return `table` in backticks, as BigQuery resolves it."""

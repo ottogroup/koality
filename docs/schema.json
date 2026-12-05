@@ -413,6 +413,7 @@
               "mapping": {
                 "AverageCheck": "#/$defs/_AverageCheck",
                 "CountCheck": "#/$defs/_CountCheck",
+                "CustomSqlCheck": "#/$defs/_CustomSqlCheck",
                 "DuplicateCheck": "#/$defs/_DuplicateCheck",
                 "FreshnessCheck": "#/$defs/_FreshnessCheck",
                 "IqrOutlierCheck": "#/$defs/_IqrOutlierCheck",
@@ -470,6 +471,9 @@
               },
               {
                 "$ref": "#/$defs/_FreshnessCheck"
+              },
+              {
+                "$ref": "#/$defs/_CustomSqlCheck"
               }
             ]
           },
@@ -642,6 +646,187 @@
         "check_type"
       ],
       "title": "_CountCheck",
+      "type": "object"
+    },
+    "_CustomSqlCheck": {
+      "additionalProperties": false,
+      "description": "Config model for CustomSqlCheck.",
+      "properties": {
+        "filters": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/FilterConfig"
+                  },
+                  {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "format": "date-time",
+                        "type": "string"
+                      },
+                      {
+                        "items": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "boolean"
+                            },
+                            {
+                              "type": "integer"
+                            },
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "format": "date-time",
+                              "type": "string"
+                            }
+                          ]
+                        },
+                        "type": "array"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                ]
+              },
+              "title": "Filters",
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "monitor_only": {
+          "default": false,
+          "title": "Monitor Only",
+          "type": "boolean"
+        },
+        "adaptive_thresholds": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AdaptiveThresholdsConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "diagnostics": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/DiagnosticsConfig"
+            }
+          ],
+          "title": "Diagnostics"
+        },
+        "check_column": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Check Column"
+        },
+        "lower_threshold": {
+          "title": "Lower Threshold",
+          "type": "number"
+        },
+        "upper_threshold": {
+          "title": "Upper Threshold",
+          "type": "number"
+        },
+        "extra_info": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Extra Info"
+        },
+        "date_info": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Date Info"
+        },
+        "table": {
+          "title": "Table",
+          "type": "string"
+        },
+        "check_type": {
+          "const": "CustomSqlCheck",
+          "title": "Check Type",
+          "type": "string"
+        },
+        "name": {
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+          "title": "Name",
+          "type": "string"
+        },
+        "sql": {
+          "pattern": "\\{table\\}",
+          "title": "Sql",
+          "type": "string"
+        },
+        "columns": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Columns"
+        }
+      },
+      "required": [
+        "check_type"
+      ],
+      "title": "_CustomSqlCheck",
       "type": "object"
     },
     "_DuplicateCheck": {
@@ -1066,6 +1251,7 @@
           "enum": [
             "AverageCheck",
             "CountCheck",
+            "CustomSqlCheck",
             "DuplicateCheck",
             "FreshnessCheck",
             "IqrOutlierCheck",
@@ -1079,6 +1265,22 @@
             "RollingValuesInSetCheck",
             "ValuesInSetCheck"
           ]
+        },
+        "columns": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Columns"
         },
         "date_info": {
           "anyOf": [
@@ -1547,6 +1749,7 @@
               "enum": [
                 "AverageCheck",
                 "CountCheck",
+                "CustomSqlCheck",
                 "DuplicateCheck",
                 "FreshnessCheck",
                 "IqrOutlierCheck",
@@ -1604,6 +1807,22 @@
           ],
           "default": null,
           "title": "Alerts"
+        },
+        "columns": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Columns"
         },
         "distinct": {
           "default": false,

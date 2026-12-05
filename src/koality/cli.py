@@ -685,7 +685,13 @@ def _set_single_field(target: dict[str, Any], field_name: str, value: str, *, is
             filter_config["value"] = value
         else:
             filters[field_name] = value
-    elif is_check_level and field_name not in _KNOWN_CHECK_FIELDS:
+    elif (
+        is_check_level
+        and field_name not in _KNOWN_CHECK_FIELDS
+        # The check's own key, e.g. `sql` of a CustomSqlCheck whose check_type comes from the defaults
+        and field_name not in target
+        and field_name not in _FIELDS_BY_CHECK_TYPE.get(target.get("check_type"), frozenset())
+    ):
         # At check level, assume unknown fields are filter names
         # (the filter is likely inherited from defaults)
         _set_filter_field(target, field_name, "value", value)
@@ -702,6 +708,11 @@ def _set_single_field(target: dict[str, Any], field_name: str, value: str, *, is
 _KNOWN_CHECK_FIELDS = (
     _CHECK_FIELDS | frozenset(_GlobalDefaults.model_fields) | frozenset(_GlobalDefaults.model_computed_fields)
 )
+# Each check type's own fields, also those it doesn't take from the defaults (e.g. a CustomSqlCheck's `sql`)
+_FIELDS_BY_CHECK_TYPE = {
+    get_args(model.model_fields["check_type"].annotation)[0]: frozenset(model.model_fields)
+    for model in get_args(CHECK.__value__)
+}
 
 # Fields typed as strings, which are not converted to numbers (e.g. date_info=2024 or identifier_placeholder=0)
 _STRING_FIELDS = frozenset(

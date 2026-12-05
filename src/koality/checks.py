@@ -4,6 +4,7 @@
 import abc
 import datetime as dt
 import math
+import re
 from collections.abc import Iterable
 from typing import Any, ClassVar, Literal, TypedDict, Unpack
 
@@ -128,6 +129,10 @@ class DataQualityCheck(abc.ABC):
     The keyword-only arguments are the options in [`CheckOptions`][koality.checks.CheckOptions].
 
     """
+
+    #: Whether a "not found" / "does not exist" error of the check's query is reported as a missing table
+    #: (`table_exists`); not for a CustomSqlCheck, whose own SQL names the missing function or table
+    query_error_may_be_missing_table: ClassVar[bool] = True
 
     def __init__(
         self,
@@ -299,10 +304,7 @@ class DataQualityCheck(abc.ABC):
             return None
         description, query = diagnostics
         # The base class's: a subclass's _check may read its own query's result (e.g. IqrOutlierCheck's thresholds)
-        try:
-            rows, query_error = DataQualityCheck._check(self, duckdb_client, query)
-        except duckdb.Error as e:  # raised while fetching the rows, e.g. a conversion error
-            rows, query_error = [], str(e)
+        rows, query_error = DataQualityCheck._check(self, duckdb_client, query)
         if query_error is not None:
             return {"description": description, "error": query_error}
         # Nothing found (e.g. a MaxCheck that failed its lower threshold): nothing to report
@@ -379,10 +381,10 @@ class DataQualityCheck(abc.ABC):
                 None,
                 None,
             )
+            # Some errors (e.g. a failed cast) are raised only while the rows are fetched
+            data = [dict(zip(result.columns, row, strict=False)) for row in result.fetchall()]
         except duckdb.Error as e:
             error = str(e)
-        else:
-            data = [dict(zip(result.columns, row, strict=False)) for row in result.fetchall()]
         return data, error
 
     def check(self, duckdb_client: duckdb.DuckDBPyConnection) -> dict:
@@ -413,7 +415,8 @@ class DataQualityCheck(abc.ABC):
             # "not found" / "does not exist" errors (BigQuery Binder or DuckDB) map to table_exists, except for
             # a misspelled column, which is a query error, not missing data
             lowered = err_str.lower()
-            if ("not found" in lowered or "does not exist" in lowered) and "referenced column" not in lowered:
+            missing = ("not found" in lowered or "does not exist" in lowered) and "referenced column" not in lowered
+            if missing and self.query_error_may_be_missing_table:
                 self.status = "FAIL"
                 result_dict = {
                     "DATE": date,
@@ -2072,4 +2075,119 @@ class FreshnessCheck(DataQualityCheck):
             IF(MAX(latest) IS NULL, {sql_literal(self.table)}, '') AS empty_table
         FROM
             {self._latest()}
+        """
+
+
+class CustomSqlCheck(DataQualityCheck):
+    """Check the single numeric value of your own SQL query, e.g. the share of orders with a negative revenue.
+
+    In `sql`, `{table}` stands for the table (its fetched data with a `database_accessor`) and `{where}` for the
+    WHERE clause of the check's filters (empty without filters). The query must return one row with one numeric
+    column (an empty result is NULL, which fails); the value is checked against the thresholds under the metric
+    name `name`. As for other checks, a table without rows for the filters fails as missing data first.
+
+    Args:
+        table: The table `{table}` stands for (e.g. "orders", or "dataset.orders" in BigQuery).
+        name: The metric's name in the results, a SQL identifier (e.g. "negative_revenue_share").
+        sql: The query, e.g. `SELECT AVG(IF(revenue < 0, 1, 0)) FROM {table} {where}`.
+        lower_threshold: The check fails if its result is below this.
+        upper_threshold: The check fails if its result is above this.
+        columns: With a `database_accessor`, the columns `sql` reads, which the executor fetches (with the filters'
+            columns); all columns by default.
+        check_column: The column the results show (optional; the query doesn't use it).
+
+    `database_accessor` and `database_provider` are as in [`DataQualityCheck`][koality.checks.DataQualityCheck].
+    Further keyword options: see [`CheckOptions`][koality.checks.CheckOptions].
+
+    Example:
+        ```python
+        from koality.checks import CustomSqlCheck
+
+        CustomSqlCheck(
+            database_accessor="",
+            database_provider=None,
+            table="orders",
+            name="negative_revenue_share",
+            sql="SELECT AVG(IF(revenue < 0, 1, 0)) FROM {table} {where}",
+            upper_threshold=0.01,
+            columns=["revenue"],
+            filters={"partition_date": {"column": "order_date", "value": "2023-01-01", "type": "date"}},
+        )
+        ```
+
+    """
+
+    #: What `name` must look like: it is the query's column alias and the result's METRIC_NAME
+    NAME_PATTERN: ClassVar[re.Pattern[str]] = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+    #: Metric names of a missing table or missing data, which the executor and reports treat as such
+    RESERVED_NAMES: ClassVar[frozenset[str]] = frozenset({"data_exists", "table_exists"})
+    # Its data_check has read its table: a missing name is in its own SQL, a query error
+    query_error_may_be_missing_table: ClassVar[bool] = False
+
+    def __init__(
+        self,
+        database_accessor: str,
+        database_provider: DatabaseProvider | None,
+        table: str,
+        name: str,
+        sql: str,
+        lower_threshold: float = -math.inf,
+        upper_threshold: float = math.inf,
+        *,
+        columns: list[str] | None = None,
+        check_column: str | None = None,
+        **options: Unpack[CheckOptions],
+    ) -> None:
+        """Initialize the custom SQL check."""
+        if not self.NAME_PATTERN.fullmatch(name):
+            msg = f"name must be a SQL identifier (letters, digits and underscores), not {name!r}"
+            raise KoalityError(msg)
+        if name in self.RESERVED_NAMES:
+            msg = f"name can't be {name!r}, the metric name of missing data"
+            raise KoalityError(msg)
+        if "{table}" not in sql:
+            msg = "sql must read the table as {table}, which stands for its data (fetched with a database_accessor)"
+            raise KoalityError(msg)
+        self.metric_name = name
+        # A trailing semicolon (also before a final comment) would end the query it is embedded in
+        self.sql = re.sub(r";(?:[;\s]|--[^\n]*+|/\*(?:[^*]|\*(?!/))*+\*/)*+$", "", sql.strip()).rstrip()
+        self.columns = list(columns) if columns else None
+        super().__init__(
+            database_accessor=database_accessor,
+            database_provider=database_provider,
+            table=table,
+            check_column=check_column,
+            lower_threshold=lower_threshold,
+            upper_threshold=upper_threshold,
+            **options,
+        )
+
+    def assemble_name(self) -> str:
+        """Return the configured metric name."""
+        return self.metric_name
+
+    def where_statement(self) -> str:
+        """Return the WHERE clause of the check's filters, which `{where}` stands for ("" without filters)."""
+        return self.assemble_where_statement(self.filters, database_accessor=self.database_accessor)
+
+    def assemble_query(self) -> str:
+        """Return `sql` with its placeholders replaced, as one value cast to DOUBLE (non-numeric text errors)."""
+        # str.replace, not str.format: the SQL may contain other braces, e.g. a struct literal
+        sql = self.sql.replace("{table}", self.table_ref(self.table)).replace("{where}", self.where_statement())
+        # As a scalar subquery: DuckDB rejects more than one row or column
+        return f"""
+        SELECT
+            CAST((
+                {sql}
+            ) AS DOUBLE) AS {self.name}
+        """
+
+    def assemble_data_exists_query(self) -> str:
+        """Assemble the query that finds a table without rows for the check's filters."""
+        return f"""
+        SELECT
+            IF(COUNT(*) > 0, '', {sql_literal(self.table)}) AS empty_table
+        FROM
+            {self.table_ref(self.table)}
+        {self.where_statement()}
         """

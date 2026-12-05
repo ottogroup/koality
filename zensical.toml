@@ -28,6 +28,7 @@ nav = [
     { "RelCountChangeCheck" = "checks/rel_count_change.md" },
     { "IqrOutlierCheck" = "checks/iqr_outlier.md" },
     { "FreshnessCheck" = "checks/freshness.md" },
+    { "CustomSqlCheck" = "checks/custom_sql.md" },
   ] },
   { "Results" = "results.md" },
   { "Databases" = [
