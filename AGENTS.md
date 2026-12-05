@@ -60,6 +60,7 @@ Purpose: Guide Copilot to produce accurate, minimal, and maintainable changes fo
 - `koality validate --config_path <file> [--connect]` validates the config as `run` loads it; `--connect` also checks tables and columns via `Backend.columns`
 - `koality init --template | --table <t> [--database_setup] [--database_accessor] [--extension] [--date_column] [-dsv] [--output]` writes a starter config; with `--table` it profiles the table (`SUMMARIZE` of its latest date's rows), proposes checks and sets thresholds around their results on that data (`src/koality/init.py`)
 - `koality schema` prints the config's JSON Schema (`models.config_json_schema`); `docs/schema.json` publishes it and must be regenerated (`uv run koality schema > docs/schema.json`) after a config model change, which `tests/unit/test_schema.py` checks
+- `koality run --config_path <file> [--format json|junit|markdown] [--output <file>]` writes a report of the results after the checks ran (`src/koality/report.py`: `check_records` per check, `render` per format)
 - `koality explain --config_path <file> [--bundle] [--check-type] [--format text|json] [--connect]` shows each check's resolved filters, thresholds and SQL plus the per-table fetch queries, without reading data (`src/koality/explain.py`; the fetch SQL comes from `executor.data_requirements` and `executor.fetch_query`)
 - Executor coordinates loading config, running checks, aggregating results, and optional persistence
 

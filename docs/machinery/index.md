@@ -10,6 +10,7 @@ This section contains the complete API reference for Koality.
 - [executor](executor.md) - Check execution logic
 - [backends](backends.md) - Reading source tables and writing results per database type
 - [models](models.md) - Pydantic configuration models
+- [report](report.md) - Reports of a run's results (JSON, JUnit XML, Markdown)
 
 ### Utilities
 

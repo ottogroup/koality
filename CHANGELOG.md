@@ -18,6 +18,10 @@ Types of changes:
 
 ### Added
 
+- Reports: `koality run --format json|junit|markdown [--output PATH]` writes the run's results, with each check's
+  value, thresholds, message and diagnostics: JSON for tools, JUnit XML for CI systems (a test case per check),
+  Markdown for people (e.g. `$GITHUB_STEP_SUMMARY`). In Python, `koality.report.render`
+  ([#118](https://github.com/ottogroup/koality/issues/118))
 - Diagnostics for failed checks: one more query on the check's data shows what made it fail, e.g. the values not
   in a set or not matching a pattern, the repeated values, the NULL rows per identifier, the values beyond a
   `MaxCheck`'s or `MinCheck`'s threshold, the day's IQR outliers, with their counts. They're appended to the

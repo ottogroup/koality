@@ -24,6 +24,7 @@ Commands:
 
 """
 
+import contextlib
 import inspect
 import json
 import os
@@ -56,6 +57,7 @@ from koality.models import (
     config_json_schema,
     load_yaml,
 )
+from koality.report import REPORT_FORMATS, ReportFormat, render
 from koality.utils import substitute_variables
 
 DATABASE_SETUP_VARIABLES_ENV = "DATABASE_SETUP_VARIABLES"
@@ -224,12 +226,26 @@ def cli() -> None:
     help="Exit with code 0 even if checks fail or error. Configuration, database setup and data loading errors "
     "still exit with 2.",
 )
+@click.option(
+    "--format",
+    "report_format",
+    type=click.Choice(REPORT_FORMATS),
+    help="Write a report of the results: json (for tools), junit (JUnit XML, for CI systems) or markdown (for "
+    "people, e.g. $GITHUB_STEP_SUMMARY). To standard output, unless --output is given.",
+)
+@click.option(
+    "--output",
+    type=click.Path(dir_okay=False, path_type=Path),
+    help="Write the --format report to this file (replaced if it exists) instead of standard output.",
+)
 def run(
     config_path: Path,
     overwrites: tuple[str, ...],
     database_setup_variable: tuple[str, ...],
     verbose: bool | None,  # noqa: FBT001
     exit_zero: bool,  # noqa: FBT001
+    report_format: ReportFormat | None,
+    output: Path | None,
 ) -> None:
     """Run koality checks from a configuration file.
 
@@ -255,6 +271,14 @@ def run(
 
         DATABASE_SETUP_VARIABLES="PROJECT_ID=my-project,DATASET=prod" koality run --config_path checks.yaml
 
+        koality run --config_path checks.yaml --format junit --output koality.xml
+
+        koality run --config_path checks.yaml --format markdown >> "$GITHUB_STEP_SUMMARY"
+
+    A report (--format) has every check's result, value, thresholds and, for a failed check, its message and
+    diagnostics. It's written after the checks ran, also when they failed; not if the run stopped with an error
+    before (exit code 2 from the configuration, database setup or data loading).
+
     Exit codes:
 
         0: All checks passed (monitor-only checks don't fail because of their thresholds).
@@ -266,13 +290,16 @@ def run(
         130: The run was interrupted.
 
     """
+    if output is not None and report_format is None:
+        msg = "--output needs --format: the report's format (json, junit or markdown)"
+        raise click.UsageError(msg)
     # Error messages may repeat database_setup (e.g. a DuckDB syntax error), so variable values are masked
     variables: dict[str, str] = {}
     try:
         variables = _get_variables_with_env(database_setup_variable)
         config = _load_config_with_overwrites(config_path, overwrites, variables)
         check_executor = CheckExecutor(config=config, verbose=verbose)
-        check_executor()
+        _run_and_report(check_executor, report_format, output)
     except click.UsageError:
         raise
     except click.ClickException as e:
@@ -298,6 +325,34 @@ def run(
     exit_code = _exit_code(check_executor)
     if exit_code != EXIT_OK and not exit_zero:
         raise SystemExit(exit_code)
+
+
+def _run_and_report(check_executor: CheckExecutor, report_format: ReportFormat | None, output: Path | None) -> None:
+    """Run the checks, then write the report if `report_format` is given."""
+    try:
+        check_executor()
+    except Exception:
+        # The checks ran, but persisting their results or writing log_path failed: still report them
+        if report_format is not None and check_executor.result_dicts:
+            with contextlib.suppress(Exception):
+                _write_report(check_executor, report_format, output)
+        raise
+    if report_format is not None:
+        _write_report(check_executor, report_format, output)
+
+
+def _write_report(check_executor: CheckExecutor, report_format: ReportFormat, output: Path | None) -> None:
+    """Write the run's report to `output`, or to standard output."""
+    text = render(check_executor, report_format)
+    if output is None:
+        # As UTF-8 bytes: a redirected standard output may be e.g. cp1252 (Windows), which has no ✅
+        click.echo(text.encode("utf-8"), nl=False)
+        return
+    try:
+        output.write_text(text, encoding="utf-8")
+    except OSError as e:
+        msg = f"Could not write the report to '{output}': {e}"
+        raise RunError(msg) from e
 
 
 def _mask_variables(text: str, variables: dict[str, str]) -> str:
