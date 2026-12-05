@@ -2216,7 +2216,7 @@ class DriftCheck(DataQualityCheck):
         reference_days: How many days before the checked day are the reference (e.g. 28).
         lower_threshold: The check fails if its result is below this.
         upper_threshold: The check fails if its result is above this, e.g. 0.2.
-        method: "psi" (default) or "ks".
+        method: "psi" or "ks" (required: the thresholds mean something else for each).
         bins: With `method="psi"`, the number of quantile bins of a numeric column (at least 2); without, each
             value is a category.
 
@@ -2234,6 +2234,7 @@ class DriftCheck(DataQualityCheck):
             table="orders",
             check_column="payment_method",
             reference_days=28,
+            method="psi",
             upper_threshold=0.2,
             filters={"partition_date": {"column": "order_date", "value": "2023-01-01", "type": "date"}},
         )
@@ -2255,7 +2256,7 @@ class DriftCheck(DataQualityCheck):
         lower_threshold: float = -math.inf,
         upper_threshold: float = math.inf,
         *,
-        method: Literal["psi", "ks"] = "psi",
+        method: Literal["psi", "ks"],
         bins: int | None = None,
         **options: Unpack[CheckOptions],
     ) -> None:

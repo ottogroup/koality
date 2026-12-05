@@ -987,7 +987,6 @@
           "type": "integer"
         },
         "method": {
-          "default": "psi",
           "enum": [
             "psi",
             "ks"
@@ -1633,7 +1632,6 @@
           "type": "string"
         },
         "method": {
-          "default": "psi",
           "enum": [
             "psi",
             "ks"
@@ -2160,7 +2158,6 @@
           "type": "string"
         },
         "method": {
-          "default": "psi",
           "enum": [
             "psi",
             "ks"

@@ -30,16 +30,17 @@ def _config(check: dict[str, Any]) -> Config:
 @pytest.mark.parametrize(
     ("check", "message"),
     [
-        ({"check_column": "x"}, "reference_days"),
-        ({"check_column": "x", "reference_days": 0}, "reference_days"),
+        ({"check_column": "x", "method": "psi"}, "reference_days"),
+        ({"check_column": "x", "reference_days": 0, "method": "psi"}, "reference_days"),
+        ({"check_column": "x", "reference_days": 7}, "method"),
         ({"check_column": "x", "reference_days": 7, "method": "chi2"}, "method"),
-        ({"check_column": "x", "reference_days": 7, "bins": 1}, "bins"),
+        ({"check_column": "x", "reference_days": 7, "method": "psi", "bins": 1}, "bins"),
         ({"check_column": "x", "reference_days": 7, "method": "ks", "bins": 10}, "bins only apply"),
-        ({"check_column": "*", "reference_days": 7}, "only supported by"),
+        ({"check_column": "*", "reference_days": 7, "method": "psi"}, "only supported by"),
     ],
 )
 def test_invalid_configuration(check: dict[str, Any], message: str) -> None:
-    """A missing or non-positive window, an unknown method, bins with KS or below 2, and rows are rejected."""
+    """A missing or non-positive window, a missing or unknown method, bins with KS or below 2, and rows are rejected."""
     with pytest.raises(ValidationError, match=message):
         _config(check)
 
@@ -57,7 +58,7 @@ def test_invalid_configuration(check: dict[str, Any], message: str) -> None:
 )
 def test_the_check_class_validates_too(options: dict[str, Any], message: str) -> None:
     """Created in code, the check rejects the same settings, and needs a date filter."""
-    arguments = {"check_column": "x", "reference_days": 7, "filters": DATE_FILTER, **options}
+    arguments = {"check_column": "x", "reference_days": 7, "method": "psi", "filters": DATE_FILTER, **options}
     with pytest.raises(KoalityError, match=message):
         DriftCheck("", None, "events", **arguments)
 
@@ -67,14 +68,14 @@ def test_name_and_window() -> None:
     check = DriftCheck("", None, "events", "x", 7, method="ks", filters=DATE_FILTER)
 
     assert check.name == "x_ks"
-    assert DriftCheck("", None, "events", "x", 7, bins=10, filters=DATE_FILTER).name == "x_psi_10_bins"
+    assert DriftCheck("", None, "events", "x", 7, method="psi", bins=10, filters=DATE_FILTER).name == "x_psi_10_bins"
     assert check.filters == {}
     assert "BETWEEN DATE '2024-01-10' - INTERVAL 7 DAY AND DATE '2024-01-10'" in check.query
 
 
 def test_failure_message_keeps_each_values_shares_together() -> None:
     """The message shows each value with its share and reference share, not one flat list."""
-    check = DriftCheck("", None, "events", "x", 7, filters=DATE_FILTER)
+    check = DriftCheck("", None, "events", "x", 7, method="psi", filters=DATE_FILTER)
     check.diagnostics = {
         "description": "Values whose share changed the most (share, reference share)",
         "rows": [

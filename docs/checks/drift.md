@@ -17,6 +17,7 @@ check_bundles:
         table: orders
         check_column: payment_method
         reference_days: 28
+        method: psi
         upper_threshold: 0.2   # PSI: below 0.1 is commonly read as stable, above 0.25 as a significant shift
 ```
 
@@ -26,7 +27,7 @@ check_bundles:
 |---|---|---|
 | `check_column` | yes | the column whose distribution is compared |
 | `reference_days` | yes | how many days before the checked day are the reference |
-| `method` | no | `psi` (default), the Population Stability Index, or `ks`, the Kolmogorov-Smirnov statistic |
+| `method` | yes | `psi`, the Population Stability Index, or `ks`, the Kolmogorov-Smirnov statistic |
 | `bins` | no | with `psi`, the number of quantile bins of a numeric column (at least 2); without, each value is a category |
 | a filter with `type: date` | yes | the checked day |
 

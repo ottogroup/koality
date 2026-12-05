@@ -629,7 +629,8 @@ class _DriftCheck(_SingleTableCheck):
 
     check_type: Literal["DriftCheck"]
     reference_days: int = Field(ge=1)
-    method: Literal["psi", "ks"] = "psi"
+    # Required: a threshold means something else for each
+    method: Literal["psi", "ks"]
     # Quantile bins of a numeric column for method psi; None: each value is a category
     bins: int | None = Field(default=None, ge=2)
 

@@ -419,7 +419,13 @@ CASES = [
     # The checked day's shops A, O'Brien (twice) and B against A and B on each of the 3 days before
     Case(
         "drift_psi",
-        {"check_type": "DriftCheck", "table": "ShopOrders", "check_column": "shop", "reference_days": 3},
+        {
+            "check_type": "DriftCheck",
+            "table": "ShopOrders",
+            "check_column": "shop",
+            "reference_days": 3,
+            "method": "psi",
+        },
         round(2 * (0.25 - 0.5) * math.log(0.25 / 0.5) + (0.5 - 0.0001) * math.log(0.5 / 0.0001), 4),
     ),
     # Amounts 10, 30 and 40 (and a NULL) against 10 and 20: up to 20, 1/3 against all
