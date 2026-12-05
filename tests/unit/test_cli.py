@@ -331,7 +331,7 @@ class TestRunCommand:
             check_failed = False
             check_errored = False
 
-            def __init__(self, config: object, verbose: bool | None = None) -> None:  # noqa: FBT001
+            def __init__(self, config: object, verbose: bool | None = None, **_: object) -> None:  # noqa: FBT001
                 captured["config_verbose"] = config.defaults.verbose
                 captured["verbose"] = verbose
 

@@ -45,6 +45,7 @@ nav = [
     { "Backends" = "machinery/backends.md" },
     { "Extensions" = "machinery/extensions.md" },
     { "Report" = "machinery/report.md" },
+    { "Alerts" = "machinery/alerts.md" },
     { "Models" = "machinery/models.md" },
     { "Utils" = "machinery/utils.md" },
     { "Exceptions" = "machinery/exceptions.md" },

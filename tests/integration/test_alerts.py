@@ -1,0 +1,301 @@
+# Copyright (c) 2026 koality maintainers
+"""Alerts: a run's failed checks POSTed to Slack, Microsoft Teams or a webhook (here: a local HTTP server)."""
+
+import json
+import logging
+import threading
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import duckdb
+import pytest
+import yaml
+from click.testing import CliRunner
+
+from koality.cli import EXIT_CHECKS_FAILED, EXIT_ERROR, EXIT_OK, cli
+from koality.exceptions import DatabaseError
+from koality.executor import CheckExecutor
+from koality.models import Config
+
+pytestmark = pytest.mark.integration
+
+SETUP = """
+CREATE TABLE orders AS SELECT * FROM (VALUES
+    (DATE '2024-01-10', 'open'),
+    (DATE '2024-01-10', 'lost')
+) v(d, status);
+"""
+
+PASSING = {"check_type": "CountCheck", "check_column": "*", "lower_threshold": 1}
+FAILING = {"check_type": "ValuesInSetCheck", "check_column": "status", "value_set": ["open"], "lower_threshold": 1}
+ERRORING = {"check_type": "AverageCheck", "check_column": "missing_column"}
+
+
+class Webhook:
+    """A local HTTP server that records the JSON bodies POSTed to it, by path, and answers with `status`."""
+
+    def __init__(self) -> None:
+        """Create the server on a free port; `webhook` serves it."""
+        self.requests: list[tuple[str, dict[str, Any], dict[str, str]]] = []
+        self.status = 200
+        # Answer an error with the requested path, as e.g. Express does ("Cannot POST /path")
+        self.echo_path = False
+        webhook = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                webhook.requests.append((self.path, json.loads(body), dict(self.headers)))
+                self.send_response(webhook.status)
+                self.end_headers()
+                error = f"Cannot POST {self.path}".encode() if webhook.echo_path else b"invalid_payload"
+                self.wfile.write(error if webhook.status >= 400 else b"ok")
+
+            def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def bodies(self, path: str) -> list[dict[str, Any]]:
+        """Return the bodies POSTed to `path`."""
+        return [body for request_path, body, _ in self.requests if request_path == path]
+
+
+@pytest.fixture
+def webhook() -> Iterator[Webhook]:
+    """Serve a `Webhook` while the test runs."""
+    server = Webhook()
+    thread = threading.Thread(target=server.server.serve_forever, daemon=True)
+    thread.start()
+    yield server
+    server.server.shutdown()
+    server.server.server_close()
+
+
+def _config(tmp_path: Path, alerts: list[dict], bundles: list[dict]) -> Path:
+    path = tmp_path / "checks.yaml"
+    path.write_text(
+        yaml.safe_dump(
+            {
+                "name": "shop-checks",
+                "database_setup": SETUP,
+                "database_accessor": "",
+                "defaults": {
+                    "alerts": alerts,
+                    "table": "orders",
+                    "filters": {"day": {"column": "d", "value": "2024-01-10", "type": "date"}},
+                },
+                "check_bundles": bundles,
+            },
+        ),
+    )
+    return path
+
+
+def _run(config: Path, *args: str) -> int:
+    return CliRunner().invoke(cli, ["run", "--config_path", str(config), *args]).exit_code
+
+
+def test_each_type_gets_one_message_in_its_format(tmp_path: Path, webhook: Webhook) -> None:
+    """Slack gets text, Teams an Adaptive Card, a webhook the JSON report and the text; the exit code stays."""
+    alerts = [
+        {"type": "slack", "url": f"{webhook.url}/slack"},
+        {"type": "teams", "url": f"{webhook.url}/teams"},
+        {"type": "webhook", "url": f"{webhook.url}/hook"},
+    ]
+    config = _config(tmp_path, alerts, [{"name": "orders", "checks": [PASSING, FAILING, ERRORING]}])
+
+    assert _run(config) == EXIT_ERROR
+
+    (slack,) = webhook.bodies("/slack")
+    assert slack["text"].startswith("*❌ koality: shop-checks*\n3 checks: 1 passed, 1 failed, 1 errored.\n")
+    assert "• orders, check 1 (ValuesInSetCheck): ALL: Metric status_values_in_set_ratio failed" in slack["text"]
+    assert "• orders, check 2 (AverageCheck):" in slack["text"]
+    (teams,) = webhook.bodies("/teams")
+    (attachment,) = teams["attachments"]
+    assert attachment["contentType"] == "application/vnd.microsoft.card.adaptive"
+    title, counts, items = attachment["content"]["body"]
+    assert (title["text"], counts["text"]) == ("❌ koality: shop-checks", "3 checks: 1 passed, 1 failed, 1 errored.")
+    assert items["text"].startswith("- orders, check 1 (ValuesInSetCheck):")
+    (hook,) = webhook.bodies("/hook")
+    assert hook["summary"] == {"checks": 3, "passed": 1, "failed": 1, "errored": 1, "monitor_only": 0}
+    assert [check["result"] for check in hook["checks"]] == ["SUCCESS", "FAIL", "ERROR"]
+    assert hook["checks"][1]["diagnostics"]["rows"] == [{"value": "lost", "count": 1}]
+    assert hook["text"].startswith("❌ koality: shop-checks\n")
+    assert all(headers["Content-Type"] == "application/json" for _, _, headers in webhook.requests)
+
+
+def test_nothing_is_sent_when_no_check_has_a_result_in_on(tmp_path: Path, webhook: Webhook) -> None:
+    """`on: [error]` ignores failed checks, and passing checks send nothing."""
+    alerts = [{"type": "webhook", "url": f"{webhook.url}/errors", "on": ["error"]}]
+    config = _config(tmp_path, alerts, [{"name": "orders", "checks": [PASSING, FAILING]}])
+
+    assert _run(config) == EXIT_CHECKS_FAILED
+    assert webhook.requests == []
+
+
+def test_bundles_override_and_share_alerts(tmp_path: Path, webhook: Webhook) -> None:
+    """A bundle's alerts replace the global ones (`[]`: none); bundles with the same alert share one message."""
+    team = {"type": "webhook", "url": f"{webhook.url}/team"}
+    bundles = [
+        {"name": "first", "checks": [FAILING]},
+        {"name": "second", "checks": [FAILING]},
+        {"name": "silenced", "defaults": {"alerts": []}, "checks": [FAILING]},
+        {
+            "name": "own",
+            "defaults": {"alerts": [{"type": "webhook", "url": f"{webhook.url}/own"}]},
+            "checks": [FAILING],
+        },
+    ]
+    config = _config(tmp_path, [team], bundles)
+
+    assert _run(config) == EXIT_CHECKS_FAILED
+
+    (shared,) = webhook.bodies("/team")
+    assert [check["bundle"] for check in shared["checks"]] == ["first", "second"]
+    (own,) = webhook.bodies("/own")
+    assert [check["bundle"] for check in own["checks"]] == ["own"]
+    assert len(webhook.requests) == 2
+
+
+def test_url_from_an_environment_variable(tmp_path: Path, webhook: Webhook, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`${VAR}` in the URL is the environment variable's value, so the secret stays out of the config."""
+    monkeypatch.setenv("KOALITY_TEST_WEBHOOK", f"{webhook.url}/from-env")
+    config = _config(
+        tmp_path,
+        [{"type": "slack", "url": "${KOALITY_TEST_WEBHOOK}"}],
+        [{"name": "o", "checks": [FAILING]}],
+    )
+
+    assert _run(config) == EXIT_CHECKS_FAILED
+    assert len(webhook.bodies("/from-env")) == 1
+
+
+@pytest.mark.parametrize(
+    ("url", "reason"),
+    [
+        ("/broken", "HTTP 500 Internal Server Error: invalid_payload"),
+        ("${KOALITY_TEST_UNSET}", "the environment variable KOALITY_TEST_UNSET of its URL isn't set"),
+    ],
+)
+def test_a_failure_to_send_is_logged_and_keeps_the_result(
+    tmp_path: Path,
+    webhook: Webhook,
+    caplog: pytest.LogCaptureFixture,
+    url: str,
+    reason: str,
+) -> None:
+    """A webhook that fails, or a URL that can't be resolved, is logged (without the URL); the exit code stays."""
+    webhook.status = 500
+    full_url = f"{webhook.url}{url}" if url.startswith("/") else url
+    config = _config(tmp_path, [{"type": "slack", "url": full_url}], [{"name": "o", "checks": [PASSING, FAILING]}])
+
+    with caplog.at_level(logging.ERROR, logger="koality.alerts"):
+        assert _run(config) == EXIT_CHECKS_FAILED
+
+    (record,) = [record for record in caplog.records if record.name == "koality.alerts"]
+    assert reason in record.getMessage()
+    assert "/broken" not in record.getMessage()
+
+
+def test_an_error_answer_that_repeats_the_url_is_not_logged_with_it(
+    tmp_path: Path,
+    webhook: Webhook,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A server's error answer may repeat the URL's path, which holds a webhook's secret."""
+    webhook.status = 404
+    webhook.echo_path = True
+    config = _config(
+        tmp_path,
+        [{"type": "slack", "url": f"{webhook.url}/hooks/SECRET"}],
+        [{"name": "o", "checks": [FAILING]}],
+    )
+
+    with caplog.at_level(logging.ERROR, logger="koality.alerts"):
+        assert _run(config) == EXIT_CHECKS_FAILED
+
+    (record,) = [record for record in caplog.records if record.name == "koality.alerts"]
+    assert "HTTP 404" in record.getMessage()
+    assert "SECRET" not in record.getMessage()
+
+
+def test_a_url_with_a_user_and_password_sends_them_as_basic_authentication(tmp_path: Path, webhook: Webhook) -> None:
+    """Urllib would read user:password@host as the host; they're sent in the Authorization header instead."""
+    url = webhook.url.replace("http://", "http://user:p%40ss@") + "/auth"
+    config = _config(tmp_path, [{"type": "webhook", "url": url}], [{"name": "o", "checks": [FAILING]}])
+
+    assert _run(config) == EXIT_CHECKS_FAILED
+
+    ((path, _, headers),) = webhook.requests
+    assert path == "/auth"
+    assert headers["Authorization"] == "Basic dXNlcjpwQHNz"  # user:p@ss
+
+
+def test_no_alerts_sends_nothing(tmp_path: Path, webhook: Webhook) -> None:
+    """`koality run --no-alerts` runs the checks without sending the alerts, e.g. for a trial run."""
+    config = _config(tmp_path, [{"type": "slack", "url": webhook.url}], [{"name": "o", "checks": [FAILING]}])
+
+    assert _run(config, "--no-alerts") == EXIT_CHECKS_FAILED
+    assert webhook.requests == []
+
+
+def test_passing_run_sends_nothing(tmp_path: Path, webhook: Webhook) -> None:
+    """Without failed or errored checks, no alert is sent."""
+    config = _config(tmp_path, [{"type": "slack", "url": webhook.url}], [{"name": "o", "checks": [PASSING]}])
+
+    assert _run(config) == EXIT_OK
+    assert webhook.requests == []
+
+
+def test_a_run_that_fails_before_the_checks_have_results_sends_the_error(
+    tmp_path: Path,
+    webhook: Webhook,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """E.g. loading the checks' data fails: alerts with `error` in their `on` get its type; the error is raised."""
+    alerts = [
+        {"type": "webhook", "url": f"{webhook.url}/errors"},
+        {"type": "webhook", "url": f"{webhook.url}/failures", "on": ["fail"]},
+    ]
+    config = Config.model_validate(
+        yaml.safe_load(_config(tmp_path, alerts, [{"name": "o", "checks": [PASSING]}]).read_text()),
+    )
+    executor = CheckExecutor(config)
+
+    def fail() -> list[dict]:
+        msg = "Could not load the data of orders"
+        raise DatabaseError(msg)
+
+    monkeypatch.setattr(executor, "_run_checks", fail)
+
+    with pytest.raises(DatabaseError):
+        executor()
+
+    (error,) = webhook.bodies("/errors")
+    # Only the error's type: its text may repeat database_setup's secrets
+    assert error["error"] == "DatabaseError (see the run's log)"
+    assert error["text"] == (
+        "💥 koality: shop-checks\nThe run failed before its checks had results: DatabaseError (see the run's log)"
+    )
+    assert webhook.bodies("/failures") == []
+
+
+def test_an_interrupted_run_sends_nothing(tmp_path: Path, webhook: Webhook, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An interruption while loading the data (wrapped in a DatabaseError) is no error to alert about."""
+    path = _config(tmp_path, [{"type": "webhook", "url": webhook.url}], [{"name": "o", "checks": [PASSING]}])
+    executor = CheckExecutor(Config.model_validate(yaml.safe_load(path.read_text())))
+
+    def interrupted() -> list[dict]:
+        msg = "Failed to load data for table orders"
+        raise DatabaseError(msg) from duckdb.InterruptException("INTERRUPT Error: Interrupted!")
+
+    monkeypatch.setattr(executor, "_run_checks", interrupted)
+
+    with pytest.raises(DatabaseError):
+        executor()
+
+    assert webhook.requests == []
