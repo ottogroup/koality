@@ -2788,3 +2788,145 @@ class DriftCheck(DataQualityCheck):
             {date_column} = {self._day()}
             {where}
         """
+
+
+class SchemaCheck(DataQualityCheck):
+    """Check that a table has the expected columns with the expected types: the number of those it lacks or mistypes.
+
+    The value counts the columns of `expected` that the table doesn't have, or has with another type; its other
+    columns don't count, so an `upper_threshold` of 0 requires all of them. Column names are compared ignoring case,
+    types ignoring case and spaces, as the source names them: DuckDB's names for DuckDB and the databases it
+    attaches (as `DESCRIBE` shows them, e.g. `VARCHAR`, `DECIMAL(18,3)` or `STRUCT(shop VARCHAR)`), BigQuery's for
+    BigQuery (e.g. `STRING`, `INT64`; see `Backend.column_types`). The check reads no rows, so the filters only name
+    the result (its date and identifier), and a day without rows isn't missing data.
+
+    Args:
+        table: The table to check (e.g. "orders", or "dataset.orders" in BigQuery).
+        expected: Each expected column with its type, e.g. `{"order_id": "BIGINT", "shop": "VARCHAR"}`.
+        lower_threshold: The check fails if its result is below this.
+        upper_threshold: The check fails if its result is above this, e.g. 0 for no missing or mistyped column.
+        check_column: The column the results show (optional; the check doesn't use it).
+
+    `database_accessor` and `database_provider` are as in [`DataQualityCheck`][koality.checks.DataQualityCheck].
+    Further keyword options: see [`CheckOptions`][koality.checks.CheckOptions]. With a `database_accessor`, the
+    executor fetches only the table's column types, not its rows.
+
+    Example:
+        ```python
+        from koality.checks import SchemaCheck
+
+        SchemaCheck(
+            database_accessor="",
+            database_provider=None,
+            table="orders",
+            expected={"order_id": "BIGINT", "shop": "VARCHAR", "revenue": "DECIMAL(18,2)"},
+            upper_threshold=0,
+        )
+        ```
+
+    """
+
+    def __init__(
+        self,
+        database_accessor: str,
+        database_provider: DatabaseProvider | None,
+        table: str,
+        expected: dict[str, str],
+        lower_threshold: float = -math.inf,
+        upper_threshold: float = math.inf,
+        *,
+        check_column: str | None = None,
+        **options: Unpack[CheckOptions],
+    ) -> None:
+        """Initialize the schema check."""
+        if not expected:
+            msg = "expected needs at least one column with its type"
+            raise KoalityError(msg)
+        if any(not column.strip() or not type_.strip() for column, type_ in expected.items()):
+            msg = "expected columns and types can't be blank"
+            raise KoalityError(msg)
+        if len({column.lower() for column in expected}) < len(expected):
+            msg = "expected names a column twice (column names are compared ignoring case)"
+            raise KoalityError(msg)
+        self.expected = dict(expected)
+        #: Set by the executor to the staged table holding the column types, fetched by `Backend.column_types`
+        self.staged_table: str | None = None
+        super().__init__(
+            database_accessor=database_accessor,
+            database_provider=database_provider,
+            table=table,
+            check_column=check_column,
+            lower_threshold=lower_threshold,
+            upper_threshold=upper_threshold,
+            **options,
+        )
+
+    def assemble_name(self) -> str:
+        """Return the check name, `schema_mismatches`."""
+        return "schema_mismatches"
+
+    def _columns(self) -> str:
+        """Return the relation of the table's columns (column_name, column_type): the staged one, or DESCRIBE's."""
+        if self.staging_catalog and self.staged_table:
+            return staged_table_ref(self.staging_catalog, self.staged_table)
+        return f"(DESCRIBE {qualify_table_name('', self.table)})"
+
+    def _mismatches(self) -> str:
+        """Return the CTEs whose `mismatches` are the expected columns missing (without a type) or of another type."""
+        expected = ",\n                ".join(
+            f"({ordinal}, {sql_literal(column)}, {sql_literal(type_)})"
+            for ordinal, (column, type_) in enumerate(self.expected.items())
+        )
+        return f"""
+        WITH
+            expected (ordinal, column_name, column_type) AS (
+                VALUES
+                {expected}
+            ),
+            mismatches AS (
+                SELECT
+                    expected.ordinal,
+                    expected.column_name,
+                    expected.column_type AS expected_type,
+                    actual.column_type AS actual_type
+                FROM
+                    expected
+                    LEFT JOIN {self._columns()} AS actual ON LOWER(actual.column_name) = LOWER(expected.column_name)
+                WHERE
+                    actual.column_type IS NULL
+                    OR UPPER(REPLACE(actual.column_type, ' ', '')) <> UPPER(REPLACE(expected.column_type, ' ', ''))
+            )
+        """
+
+    def assemble_query(self) -> str:
+        """Assemble the query that counts the expected columns missing or of another type."""
+        return f"""
+        {self._mismatches()}
+        SELECT
+            COUNT(*) AS {self.name}
+        FROM
+            mismatches
+        """
+
+    def diagnostics_query(self) -> tuple[str, str]:
+        """Return the expected columns missing or of another type, in the order of `expected`."""
+        query = f"""
+        {self._mismatches()}
+        SELECT
+            column_name AS "column",
+            expected_type,
+            actual_type
+        FROM
+            mismatches
+        ORDER BY
+            ordinal
+        LIMIT {self.diagnostics_sample_size}
+        """
+        return "Columns missing or of another type (expected type, actual type)", query
+
+    def assemble_data_exists_query(self) -> str:
+        """Return a query that finds no missing data: the check reads the table's columns, not its rows."""
+        return """
+        SELECT
+            '' AS empty_table
+        """

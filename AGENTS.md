@@ -11,7 +11,7 @@ Purpose: Guide Copilot to produce accurate, minimal, and maintainable changes fo
 ## Architecture (what matters for Copilot)
 - src/koality/checks.py
   - Base classes: DataQualityCheck → ColumnTransformationCheck
-  - Concrete checks: NullRatioCheck, RegexMatchCheck, ValuesInSetCheck (+ RollingValuesInSetCheck), DuplicateCheck (+ composite keys: `check_columns`), CountCheck, SumCheck, StddevCheck, QuantileCheck, StringLengthCheck, RangeRatioCheck, OccurrenceCheck, IqrOutlierCheck, MatchRateCheck, RelCountChangeCheck, FreshnessCheck (fetches only `MAX(column)` per distinct query: `executor.freshness_staging`), DriftCheck (PSI/KS of the day against `reference_days`), CustomSqlCheck (the user's `sql` with `{table}`/`{where}`; fetches its `columns` or `*`)
+  - Concrete checks: NullRatioCheck, RegexMatchCheck, ValuesInSetCheck (+ RollingValuesInSetCheck), DuplicateCheck (+ composite keys: `check_columns`), CountCheck, SumCheck, StddevCheck, QuantileCheck, StringLengthCheck, RangeRatioCheck, OccurrenceCheck, IqrOutlierCheck, MatchRateCheck, RelCountChangeCheck, FreshnessCheck (fetches only `MAX(column)` per distinct query: `executor.freshness_staging`), DriftCheck (PSI/KS of the day against `reference_days`), CustomSqlCheck (the user's `sql` with `{table}`/`{where}`; fetches its `columns` or `*`), SchemaCheck (missing or mistyped `expected` columns; fetches only `Backend.column_types` per table: `executor.schema_staging`)
   - Each check assembles SQL, runs via DuckDB, then compares against thresholds
 - src/koality/executor.py
   - CheckExecutor loads YAML config, instantiates checks from CHECK_MAP, runs them, aggregates results, can persist results
@@ -20,7 +20,7 @@ Purpose: Guide Copilot to produce accurate, minimal, and maintainable changes fo
 - src/koality/cli.py
   - Click entrypoint invoking the executor
 - src/koality/backends/
-  - A `Backend` per attached-database type (`duckdb_databases().type`) reads source tables and writes `result_table`: `table_ref`, `query`, `format_filter_value`, `write_results`, `columns`, and optionally `plan` (for `koality explain --connect`)
+  - A `Backend` per attached-database type (`duckdb_databases().type`) reads source tables and writes `result_table`: `table_ref`, `query`, `format_filter_value`, `write_results`, `columns`, `column_types`, and optionally `plan` (for `koality explain --connect`)
   - `DuckDBBackend` (default, any catalog DuckDB attaches) and `BigQueryBackend`; `backend_for()` picks one, third parties add theirs via `register_backend()` or the `koality.backends` entry point group
 - src/koality/adaptive.py
   - A check's `adaptive_thresholds` are set from its earlier results in `result_table` before it runs (`apply_adaptive_thresholds`, called by the executor); `Backend.read_results` reads that history

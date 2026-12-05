@@ -428,6 +428,7 @@
                 "RegexMatchCheck": "#/$defs/_RegexMatchCheck",
                 "RelCountChangeCheck": "#/$defs/_RelCountChangeCheck",
                 "RollingValuesInSetCheck": "#/$defs/_RollingValuesInSetCheck",
+                "SchemaCheck": "#/$defs/_SchemaCheck",
                 "StddevCheck": "#/$defs/_StddevCheck",
                 "StringLengthCheck": "#/$defs/_StringLengthCheck",
                 "SumCheck": "#/$defs/_SumCheck",
@@ -498,6 +499,9 @@
               },
               {
                 "$ref": "#/$defs/_DriftCheck"
+              },
+              {
+                "$ref": "#/$defs/_SchemaCheck"
               }
             ]
           },
@@ -1524,6 +1528,7 @@
             "RegexMatchCheck",
             "RelCountChangeCheck",
             "RollingValuesInSetCheck",
+            "SchemaCheck",
             "StddevCheck",
             "StringLengthCheck",
             "SumCheck",
@@ -2098,6 +2103,7 @@
                 "RegexMatchCheck",
                 "RelCountChangeCheck",
                 "RollingValuesInSetCheck",
+                "SchemaCheck",
                 "StddevCheck",
                 "StringLengthCheck",
                 "SumCheck",
@@ -4151,6 +4157,169 @@
         "check_type"
       ],
       "title": "_RollingValuesInSetCheck",
+      "type": "object"
+    },
+    "_SchemaCheck": {
+      "additionalProperties": false,
+      "description": "Config model for SchemaCheck.",
+      "properties": {
+        "filters": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/FilterConfig"
+                  },
+                  {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "format": "date-time",
+                        "type": "string"
+                      },
+                      {
+                        "items": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "boolean"
+                            },
+                            {
+                              "type": "integer"
+                            },
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "format": "date-time",
+                              "type": "string"
+                            }
+                          ]
+                        },
+                        "type": "array"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                ]
+              },
+              "title": "Filters",
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "monitor_only": {
+          "default": false,
+          "title": "Monitor Only",
+          "type": "boolean"
+        },
+        "adaptive_thresholds": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AdaptiveThresholdsConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "diagnostics": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/DiagnosticsConfig"
+            }
+          ],
+          "title": "Diagnostics"
+        },
+        "check_column": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Check Column"
+        },
+        "lower_threshold": {
+          "title": "Lower Threshold",
+          "type": "number"
+        },
+        "upper_threshold": {
+          "title": "Upper Threshold",
+          "type": "number"
+        },
+        "extra_info": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Extra Info"
+        },
+        "date_info": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Date Info"
+        },
+        "table": {
+          "title": "Table",
+          "type": "string"
+        },
+        "check_type": {
+          "const": "SchemaCheck",
+          "title": "Check Type",
+          "type": "string"
+        },
+        "expected": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "minProperties": 1,
+          "title": "Expected",
+          "type": "object"
+        }
+      },
+      "required": [
+        "check_type"
+      ],
+      "title": "_SchemaCheck",
       "type": "object"
     },
     "_StddevCheck": {

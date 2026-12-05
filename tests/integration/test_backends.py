@@ -336,6 +336,7 @@ def test_columns_of_a_duckdb_table(duckdb_client: duckdb.DuckDBPyConnection) -> 
     backend = DuckDBBackend(duckdb_client, "src", _provider("duckdb"))
 
     assert backend.columns("Orders") == ["d", "skuCode", "info"]
+    assert backend.column_types("Orders") == {"d": "DATE", "skuCode": "VARCHAR", "info": "STRUCT(shop VARCHAR)"}
     with pytest.raises(duckdb.CatalogException):
         backend.columns("returns")
 
@@ -348,7 +349,10 @@ def test_bigquery_columns_reads_information_schema(monkeypatch: pytest.MonkeyPat
     def fake_query(_: BigQueryBackend, sql: str) -> duckdb.DuckDBPyRelation:
         queries.append(sql)
         found = "orders" in sql
-        return duckdb_client.query("SELECT * FROM (VALUES ('d'), ('shop')) t(column_name) WHERE ?", params=[found])
+        return duckdb_client.query(
+            "SELECT * FROM (VALUES ('d', 'DATE'), ('shop', 'STRING')) t(column_name, data_type) WHERE ?",
+            params=[found],
+        )
 
     monkeypatch.setattr(BigQueryBackend, "query", fake_query)
     backend = BigQueryBackend(duckdb_client, "bq", _provider("bigquery"))
@@ -356,10 +360,11 @@ def test_bigquery_columns_reads_information_schema(monkeypatch: pytest.MonkeyPat
     assert backend.columns("my-project.sales.orders") == ["d", "shop"]
     assert queries == [
         (
-            "SELECT column_name FROM `my-project.sales`.INFORMATION_SCHEMA.COLUMNS "
+            "SELECT column_name, data_type FROM `my-project.sales`.INFORMATION_SCHEMA.COLUMNS "
             "WHERE table_name = 'orders' ORDER BY ordinal_position"
         ),
     ]
+    assert backend.column_types("my-project.sales.orders") == {"d": "DATE", "shop": "STRING"}
     with pytest.raises(koality.exceptions.DatabaseError, match=r"'sales\.returns' not found in BigQuery"):
         backend.columns("sales.returns")
 
@@ -371,7 +376,9 @@ def test_bigquery_columns_of_a_wildcard_table(monkeypatch: pytest.MonkeyPatch) -
 
     def fake_query(_: BigQueryBackend, sql: str) -> duckdb.DuckDBPyRelation:
         queries.append(sql)
-        return duckdb_client.query("SELECT * FROM (VALUES ('d'), ('shop')) t(column_name)")
+        return duckdb_client.query(
+            "SELECT * FROM (VALUES ('d', 'DATE'), ('shop', 'STRING')) t(column_name, data_type)",
+        )
 
     monkeypatch.setattr(BigQueryBackend, "query", fake_query)
     backend = BigQueryBackend(duckdb_client, "bq", _provider("bigquery"))
@@ -379,12 +386,13 @@ def test_bigquery_columns_of_a_wildcard_table(monkeypatch: pytest.MonkeyPatch) -
     assert backend.columns("analytics.events_*") == ["d", "shop", "_TABLE_SUFFIX"]
     assert queries == [
         (
-            "SELECT column_name FROM `analytics`.INFORMATION_SCHEMA.COLUMNS "
+            "SELECT column_name, data_type FROM `analytics`.INFORMATION_SCHEMA.COLUMNS "
             "WHERE table_name = (SELECT table_name FROM `analytics`.INFORMATION_SCHEMA.TABLES "
             "WHERE STARTS_WITH(table_name, 'events_') AND table_type = 'BASE TABLE' "
             "ORDER BY creation_time DESC LIMIT 1) ORDER BY ordinal_position"
         ),
     ]
+    assert backend.column_types("analytics.events_*")["_TABLE_SUFFIX"] == "STRING"
 
 
 def test_bigquery_columns_of_an_ingestion_time_partitioned_table(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -392,12 +400,19 @@ def test_bigquery_columns_of_an_ingestion_time_partitioned_table(monkeypatch: py
     duckdb_client = duckdb.connect()
 
     def fake_query(_: BigQueryBackend, __: str) -> duckdb.DuckDBPyRelation:
-        return duckdb_client.query("SELECT * FROM (VALUES ('d'), ('_PARTITIONTIME')) t(column_name)")
+        return duckdb_client.query(
+            "SELECT * FROM (VALUES ('d', 'DATE'), ('_PARTITIONTIME', 'TIMESTAMP')) t(column_name, data_type)",
+        )
 
     monkeypatch.setattr(BigQueryBackend, "query", fake_query)
     backend = BigQueryBackend(duckdb_client, "bq", _provider("bigquery"))
 
     assert backend.columns("sales.orders") == ["d", "_PARTITIONTIME", "_PARTITIONDATE"]
+    assert backend.column_types("sales.orders") == {
+        "d": "DATE",
+        "_PARTITIONTIME": "TIMESTAMP",
+        "_PARTITIONDATE": "DATE",
+    }
 
 
 @pytest.mark.parametrize("table", ["orders", "sales.`orders`"])

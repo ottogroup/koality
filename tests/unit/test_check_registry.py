@@ -49,6 +49,7 @@ POSITIONAL_PARAMETERS = {
     "FreshnessCheck": [*COMMON, "table", "check_column", *THRESHOLDS],
     "CustomSqlCheck": [*COMMON, "table", "name", "sql", *THRESHOLDS],
     "DriftCheck": [*COMMON, "table", "check_column", "reference_days", *THRESHOLDS],
+    "SchemaCheck": [*COMMON, "table", "expected", *THRESHOLDS],
 }
 
 

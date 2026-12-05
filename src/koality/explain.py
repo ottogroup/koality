@@ -11,7 +11,7 @@ from typing import Any
 import duckdb
 
 from koality.backends import Backend, backend_for
-from koality.checks import DataQualityCheck, FreshnessCheck, MatchRateCheck
+from koality.checks import DataQualityCheck, FreshnessCheck, MatchRateCheck, SchemaCheck
 from koality.exceptions import DatabaseError, KoalityError
 from koality.executor import (
     CHECK_MAP,
@@ -22,6 +22,7 @@ from koality.executor import (
     data_requirements,
     fetch_query,
     freshness_staging,
+    schema_staging,
 )
 from koality.models import Config
 from koality.utils import format_sql
@@ -144,6 +145,9 @@ def _explain(
     ]
     # A FreshnessCheck fetches only its latest value, into a staged table of its own
     freshness = freshness_staging(checks) if fetched else {}
+    # A SchemaCheck fetches its table's column types (`Backend.column_types`), which no fetch query lists
+    if fetched:
+        schema_staging(checks)
     explained = []
     tables: dict[str, None] = {}
     # The staged latest values the selected checks read
@@ -156,7 +160,7 @@ def _explain(
         check_tables = list(_required_columns(check, fetched=fetched))
         if isinstance(check, FreshnessCheck):
             staged.add(check.staged_table)
-        else:
+        elif not isinstance(check, SchemaCheck):
             tables.update(dict.fromkeys(check_tables))
         entry: dict[str, Any] = {
             "bundle": bundle,

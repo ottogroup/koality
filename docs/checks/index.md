@@ -26,6 +26,7 @@ generates for the example and the pitfalls to know.
 | [`FreshnessCheck`](freshness.md) | the time since the latest value of a timestamp column, e.g. hours since the last load |
 | [`CustomSqlCheck`](custom_sql.md) | the value of your own SQL query |
 | [`DriftCheck`](drift.md) | how much the day's distribution of a column differs from the days before (PSI or KS) |
+| [`SchemaCheck`](schema.md) | the number of expected columns a table lacks or has with another type |
 
 ## How a check runs
 
