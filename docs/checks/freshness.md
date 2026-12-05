@@ -16,6 +16,7 @@ check_bundles:
       - check_type: FreshnessCheck
         table: orders
         check_column: updated_at
+        unit: hours
         upper_threshold: 24   # the latest row at most a day before the end of 2024-01-31
 ```
 
@@ -24,7 +25,7 @@ check_bundles:
 | Option | Required | Meaning |
 |---|---|---|
 | `check_column` | yes | a timestamp or date column, e.g. the time a row was loaded |
-| `unit` | no | the value's unit: `minutes`, `hours` (default) or `days` |
+| `unit` | yes | the unit of the value and the thresholds: `minutes`, `hours` or `days` |
 | `reference` | no | what the age is measured to: `date` (default), the end of the date filter's day, or `now`, the time of the run |
 
 Plus the [options every check has](index.md#options-of-every-check).

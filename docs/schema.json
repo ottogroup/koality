@@ -1318,7 +1318,6 @@
           "type": "string"
         },
         "unit": {
-          "default": "hours",
           "enum": [
             "minutes",
             "hours",
@@ -1671,7 +1670,6 @@
           "type": "string"
         },
         "unit": {
-          "default": "hours",
           "enum": [
             "minutes",
             "hours",
@@ -2193,7 +2191,6 @@
           "type": "string"
         },
         "unit": {
-          "default": "hours",
           "enum": [
             "minutes",
             "hours",

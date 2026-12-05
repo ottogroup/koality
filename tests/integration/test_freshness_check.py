@@ -59,7 +59,7 @@ def test_age_of_the_latest_row_up_to_the_checked_day(accessor: str) -> None:
     """2024-01-09 06:30 is 41.5 hours before the end of 2024-01-10, a day without rows (a CountCheck finds none)."""
     freshness, count = _run(
         accessor,
-        {"check_type": "FreshnessCheck", "check_column": "ts", "upper_threshold": 24},
+        {"check_type": "FreshnessCheck", "unit": "hours", "check_column": "ts", "upper_threshold": 24},
         {"check_type": "CountCheck", "check_column": "*"},
     )
 
@@ -80,21 +80,28 @@ def test_age_of_the_latest_row_up_to_the_checked_day(accessor: str) -> None:
 )
 def test_units_date_columns_and_filters(accessor: str, check: dict[str, Any], value: float) -> None:
     """The value in minutes or days, from a DATE column, and with the other filters applied."""
-    (result,) = _run(accessor, {"check_type": "FreshnessCheck", **check})
+    (result,) = _run(accessor, {"check_type": "FreshnessCheck", "unit": "hours", **check})
 
     assert result["VALUE"] == value
 
 
 def test_a_timestamp_with_time_zone_keeps_its_instant(accessor: str) -> None:
     """A TIMESTAMPTZ is compared as the instant it is, whatever the session's time zone."""
-    (result,) = _run(accessor, {"check_type": "FreshnessCheck", "check_column": "tz"}, timezone="America/New_York")
+    (result,) = _run(
+        accessor,
+        {"check_type": "FreshnessCheck", "unit": "hours", "check_column": "tz"},
+        timezone="America/New_York",
+    )
 
     assert result["VALUE"] == 41.5
 
 
 def test_reference_now_counts_to_the_current_time(accessor: str) -> None:
     """`reference: now` measures to the time of the run, and the rows after the date filter's day count too."""
-    (result,) = _run(accessor, {"check_type": "FreshnessCheck", "check_column": "ts", "reference": "now"})
+    (result,) = _run(
+        accessor,
+        {"check_type": "FreshnessCheck", "unit": "hours", "check_column": "ts", "reference": "now"},
+    )
 
     now = dt.datetime.now(tz=dt.UTC).replace(tzinfo=None)
     expected = (now - dt.datetime(2024, 1, 12, 10)).total_seconds() / 3600  # noqa: DTZ001
@@ -103,7 +110,10 @@ def test_reference_now_counts_to_the_current_time(accessor: str) -> None:
 
 def test_a_table_without_rows_is_missing_data(accessor: str) -> None:
     """Without any value up to the checked day, the check fails as missing data."""
-    (result,) = _run(accessor, {"check_type": "FreshnessCheck", "table": "empty_events", "check_column": "ts"})
+    (result,) = _run(
+        accessor,
+        {"check_type": "FreshnessCheck", "unit": "hours", "table": "empty_events", "check_column": "ts"},
+    )
 
     assert (result["METRIC_NAME"], result["TABLE"]) == ("data_exists", "empty_events")
 
@@ -112,8 +122,8 @@ def test_a_misspelled_column_errors_only_its_check() -> None:
     """As for other checks, a column the table lacks is the check's error, and the other checks still run."""
     results = _run(
         "",
-        {"check_type": "FreshnessCheck", "check_column": "nope"},
-        {"check_type": "FreshnessCheck", "check_column": "ts"},
+        {"check_type": "FreshnessCheck", "unit": "hours", "check_column": "nope"},
+        {"check_type": "FreshnessCheck", "unit": "hours", "check_column": "ts"},
     )
 
     assert [result["RESULT"] for result in results] == ["ERROR", "SUCCESS"]
@@ -122,9 +132,9 @@ def test_a_misspelled_column_errors_only_its_check() -> None:
 def test_fetches_only_the_latest_value_once_per_query() -> None:
     """With an accessor, a run stages one row per distinct latest value, which explain shows as a fetch query."""
     checks = (
-        {"check_type": "FreshnessCheck", "check_column": "ts", "upper_threshold": 48},
+        {"check_type": "FreshnessCheck", "unit": "hours", "check_column": "ts", "upper_threshold": 48},
         {"check_type": "FreshnessCheck", "check_column": "ts", "unit": "days"},
-        {"check_type": "FreshnessCheck", "check_column": "d"},
+        {"check_type": "FreshnessCheck", "unit": "hours", "check_column": "d"},
     )
     explanation = explain(_config("src", *checks))
 
@@ -140,7 +150,7 @@ def test_explain_lists_only_the_selected_checks_latest_values() -> None:
     config = _config(
         "src",
         {"check_type": "CountCheck", "check_column": "*"},
-        {"check_type": "FreshnessCheck", "check_column": "ts"},
+        {"check_type": "FreshnessCheck", "unit": "hours", "check_column": "ts"},
     )
 
     fetches = [fetch["table"] for fetch in explain(config, check_types=["CountCheck"])["fetch_queries"]]
@@ -152,8 +162,11 @@ def test_validate_requires_the_date_filter_column_only_for_reference_date() -> N
     """`reference: date` bounds the rows by the date filter's column too; `reference: now` doesn't read it."""
     conn = duckdb.connect()
     conn.execute("CREATE TABLE loads (ts TIMESTAMP)")
-    by_date = _config("", {"check_type": "FreshnessCheck", "table": "loads", "check_column": "ts"})
-    by_now = _config("", {"check_type": "FreshnessCheck", "table": "loads", "check_column": "ts", "reference": "now"})
+    by_date = _config("", {"check_type": "FreshnessCheck", "unit": "hours", "table": "loads", "check_column": "ts"})
+    by_now = _config(
+        "",
+        {"check_type": "FreshnessCheck", "unit": "hours", "table": "loads", "check_column": "ts", "reference": "now"},
+    )
 
     assert CheckExecutor(by_date, duckdb_client=conn, send_alerts=False).find_missing_columns() != []
     assert CheckExecutor(by_now, duckdb_client=conn, send_alerts=False).find_missing_columns() == []
@@ -167,7 +180,7 @@ def test_rows_are_bounded_by_the_date_filter_column_too() -> None:
         "(DATE '2024-01-10', TIMESTAMP '2024-01-10 08:00:00'), (DATE '2024-01-11', TIMESTAMP '2024-01-10 20:00:00')"
         ") v(d, ts)",
     )
-    config = _config("", {"check_type": "FreshnessCheck", "table": "loads", "check_column": "ts"})
+    config = _config("", {"check_type": "FreshnessCheck", "unit": "hours", "table": "loads", "check_column": "ts"})
 
     (result,) = CheckExecutor(config, duckdb_client=conn, send_alerts=False).run()
 
@@ -181,7 +194,11 @@ def test_a_date_filter_of_today_measures_to_now() -> None:
     conn.execute("CREATE TABLE loads (d DATE, ts TIMESTAMP)")
     latest = dt.datetime.now(tz=dt.UTC).replace(tzinfo=None) - dt.timedelta(minutes=30)
     conn.execute("INSERT INTO loads VALUES (?, ?)", [latest.date(), latest])
-    config = _config("", {"check_type": "FreshnessCheck", "table": "loads", "check_column": "ts"}, day=today)
+    config = _config(
+        "",
+        {"check_type": "FreshnessCheck", "unit": "hours", "table": "loads", "check_column": "ts"},
+        day=today,
+    )
 
     (result,) = CheckExecutor(config, duckdb_client=conn, send_alerts=False).run()
 
@@ -193,10 +210,27 @@ def test_a_date_filter_of_today_measures_to_now() -> None:
     [
         ({"check_column": "*"}, "only supported by CountCheck"),
         ({"check_column": "ts", "unit": "weeks"}, "unit"),
+        # Required: a threshold of 24 means something else in each unit
+        ({"check_column": "ts"}, r"unit\n\s+Field required"),
         ({"check_column": "ts", "reference": "yesterday"}, "reference"),
     ],
 )
 def test_invalid_configuration(check: dict[str, Any], message: str) -> None:
-    """A row count, an unknown unit or reference is a configuration error."""
+    """A row count, a missing or unknown unit, or an unknown reference is a configuration error."""
     with pytest.raises(ValidationError, match=message):
         _config("", {"check_type": "FreshnessCheck", **check})
+
+
+def test_the_unit_may_come_from_the_defaults() -> None:
+    """Like other check options, the required unit may be set in the (global or a bundle's) defaults."""
+    config = Config.model_validate(
+        {
+            "name": "freshness",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {"table": "events", "unit": "days"},
+            "check_bundles": [{"name": "b", "checks": [{"check_type": "FreshnessCheck", "check_column": "ts"}]}],
+        },
+    )
+
+    assert config.check_bundles[0].checks[0].unit == "days"

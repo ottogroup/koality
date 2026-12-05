@@ -620,7 +620,8 @@ class _FreshnessCheck(_SingleTableCheck):
     """Config model for FreshnessCheck."""
 
     check_type: Literal["FreshnessCheck"]
-    unit: Literal["minutes", "hours", "days"] = "hours"
+    # Required: the thresholds are in this unit
+    unit: Literal["minutes", "hours", "days"]
     reference: Literal["date", "now"] = "date"
 
 
