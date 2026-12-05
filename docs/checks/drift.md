@@ -1,0 +1,105 @@
+# DriftCheck
+
+How much a column's distribution on the checked day differs from the days before it, e.g. a shift in payment
+methods or in order values that other checks miss, because the count, the NULLs and the range still look normal.
+
+```yaml
+defaults:
+  filters:
+    partition_date:
+      column: order_date
+      value: "2024-01-31"   # e.g. yesterday in a daily run
+      type: date
+check_bundles:
+  - name: orders
+    checks:
+      - check_type: DriftCheck
+        table: orders
+        check_column: payment_method
+        reference_days: 28
+        method: psi
+        upper_threshold: 0.2   # PSI: below 0.1 is commonly read as stable, above 0.25 as a significant shift
+```
+
+## Options
+
+| Option | Required | Meaning |
+|---|---|---|
+| `check_column` | yes | the column whose distribution is compared |
+| `reference_days` | yes | how many days before the checked day are the reference |
+| `method` | yes | `psi`, the Population Stability Index, or `ks`, the Kolmogorov-Smirnov statistic |
+| `bins` | no | with `psi`, the number of quantile bins of a numeric column (at least 2); without, each value is a category |
+| a filter with `type: date` | yes | the checked day |
+
+Plus the [options every check has](index.md#options-of-every-check).
+
+## Value
+
+The checked day's values are compared with those of the `reference_days` days before it; NULLs don't count, and the
+other filters (e.g. an identifier filter) apply to both. Named `<column>_psi`, `<column>_psi_<bins>_bins` or
+`<column>_ks`. The check passes if `lower_threshold <= value <= upper_threshold`.
+
+- **`psi`:** `SUM((actual - expected) * LN(actual / expected))` over the categories, where `actual` is a category's
+  share of the checked day's values and `expected` its share of the reference days'. A share below 0.0001 (e.g. 0)
+  counts as 0.0001, so a value new on the checked day (or gone from it) adds a large term. With `bins`, the categories
+  are bins between the reference days' quantiles (e.g. with `bins: 10`, deciles), for a numeric column. 0 means the
+  same shares.
+- **`ks`:** the largest difference between the two cumulative distributions, from 0 (the same) to 1 (no overlap), for
+  a column whose values are ordered (numbers, dates). It measures how far apart the distributions are, not how
+  significant the difference is.
+
+A failed `psi` check without `bins` lists the values whose share changed the most, with their share and reference
+share ([diagnostics](../results.md#diagnostics)).
+
+## Generated SQL
+
+The query koality runs for the example above:
+
+```sql
+WITH
+    days AS (
+        SELECT
+            CAST(order_date AS DATE) = DATE '2024-01-31' AS is_current,
+            payment_method AS value
+        FROM
+            "orders"
+        WHERE
+            CAST(order_date AS DATE) BETWEEN DATE '2024-01-31' - INTERVAL 28 DAY AND DATE '2024-01-31'
+        AND payment_method IS NOT NULL
+    ),
+    counts AS (
+        SELECT
+            NULLIF(COUNT(*) FILTER (WHERE is_current), 0) AS current_rows,
+            NULLIF(COUNT(*) FILTER (WHERE NOT is_current), 0) AS reference_rows
+        FROM
+            days
+    ),
+    shares AS (
+        SELECT
+            value,
+            IF(ANY_VALUE(current_rows) IS NULL, NULL, GREATEST(COUNT(*) FILTER (WHERE is_current) / ANY_VALUE(current_rows), 0.0001)) AS actual,
+            IF(ANY_VALUE(reference_rows) IS NULL, NULL, GREATEST(COUNT(*) FILTER (WHERE NOT is_current) / ANY_VALUE(reference_rows), 0.0001)) AS expected
+        FROM
+            days, counts
+        GROUP BY
+            value
+    )
+SELECT
+    ROUND(SUM((actual - expected) * LN(actual / expected)), 4) AS payment_method_psi
+FROM
+    shares
+```
+
+## Pitfalls
+
+- **No reference data:** without values on the reference days (e.g. a new table), the value is NULL and the check
+  fails; use `monitor_only: true` for the first days.
+- **Weekly patterns:** a day compared with the days before it differs by the day of the week; a `reference_days` of a
+  multiple of 7 averages that out, but a weekend still differs from the weekdays.
+- **Many categories:** with an ID-like column, most values are new each day, so the PSI is always large; check such
+  columns with `bins` (numbers) or not at all.
+- **Small days:** with few rows on the checked day, the shares vary a lot by chance; the thresholds have to allow for
+  that.
+- **Bins with frequent values:** quantiles that are equal (e.g. a column that is mostly 0) make one bin, so there can
+  be fewer than `bins` bins.
+- **Fetching:** with a `database_accessor`, the rows of the reference days are fetched too.

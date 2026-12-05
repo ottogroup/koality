@@ -19,6 +19,7 @@ from koality.backends import Backend, backend_for
 from koality.checks import (
     CustomSqlCheck,
     DataQualityCheck,
+    DriftCheck,
     FreshnessCheck,
     IqrOutlierCheck,
     MatchRateCheck,
@@ -144,6 +145,8 @@ def _date_window_days(check: DataQualityCheck) -> int:
         return int(check.rolling_days)
     if isinstance(check, IqrOutlierCheck):
         return int(check.interval_days)
+    if isinstance(check, DriftCheck):
+        return check.reference_days
     if isinstance(check, RollingValuesInSetCheck):
         # RollingValuesInSetCheck currently uses a 14-day window
         return 14

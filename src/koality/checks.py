@@ -318,8 +318,11 @@ class DataQualityCheck(abc.ABC):
         items = []
         for row in rows:
             values = [_format_diagnostic_value(value) for key, value in row.items() if key != "count"]
-            item = ", ".join(values) if len(values) > 1 else values[0]
-            items.append(f"{item} ({row['count']})" if "count" in row else item)
+            if "count" in row:
+                items.append(f"{', '.join(values)} ({row['count']})")
+            else:
+                # e.g. a DriftCheck's value (share, reference share), so that the rows stay apart
+                items.append(f"{values[0]} ({', '.join(values[1:])})" if len(values) > 1 else values[0])
         return f" {self.diagnostics['description']}: {', '.join(items)}."
 
     def __repr__(self) -> str:
@@ -2190,4 +2193,264 @@ class CustomSqlCheck(DataQualityCheck):
         FROM
             {self.table_ref(self.table)}
         {self.where_statement()}
+        """
+
+
+class DriftCheck(DataQualityCheck):
+    """Check how much a column's distribution on the checked day differs from the days before.
+
+    The checked day's values are compared with those of the `reference_days` days before it (NULLs don't count):
+
+    - `method="psi"`: the Population Stability Index, `SUM((actual - expected) * LN(actual / expected))` over the
+      shares of each value (a category), or with `bins`, of each of `bins` quantile bins of the reference days'
+      values (for a numeric column). A share below `PSI_EPSILON` (e.g. 0) counts as `PSI_EPSILON`. Below 0.1 is
+      commonly read as stable, above 0.25 as a significant shift.
+    - `method="ks"`: the Kolmogorov-Smirnov statistic, the largest difference of the two cumulative distributions
+      (between 0 and 1), for a column whose values are ordered (e.g. numbers or dates).
+
+    Without values on the reference days, the value is NULL and the check fails.
+
+    Args:
+        table: The table to check (e.g. "orders", or "dataset.orders" in BigQuery).
+        check_column: The column whose distribution is compared (e.g. "category" or "revenue").
+        reference_days: How many days before the checked day are the reference (e.g. 28).
+        lower_threshold: The check fails if its result is below this.
+        upper_threshold: The check fails if its result is above this, e.g. 0.2.
+        method: "psi" or "ks" (required: the thresholds mean something else for each).
+        bins: With `method="psi"`, the number of quantile bins of a numeric column (at least 2); without, each
+            value is a category.
+
+    `database_accessor` and `database_provider` are as in [`DataQualityCheck`][koality.checks.DataQualityCheck].
+    Further keyword options: see [`CheckOptions`][koality.checks.CheckOptions]; `filters` must include a filter with
+    `type: date`, with column and value.
+
+    Example:
+        ```python
+        from koality.checks import DriftCheck
+
+        DriftCheck(
+            database_accessor="",
+            database_provider=None,
+            table="orders",
+            check_column="payment_method",
+            reference_days=28,
+            method="psi",
+            upper_threshold=0.2,
+            filters={"partition_date": {"column": "order_date", "value": "2023-01-01", "type": "date"}},
+        )
+        ```
+
+    """
+
+    #: The share a value without rows (or with fewer) on one side counts as, so that its PSI term is finite
+    PSI_EPSILON: ClassVar[float] = 0.0001
+    MIN_BINS: ClassVar[int] = 2
+
+    def __init__(
+        self,
+        database_accessor: str,
+        database_provider: DatabaseProvider | None,
+        table: str,
+        check_column: str,
+        reference_days: int,
+        lower_threshold: float = -math.inf,
+        upper_threshold: float = math.inf,
+        *,
+        method: Literal["psi", "ks"],
+        bins: int | None = None,
+        **options: Unpack[CheckOptions],
+    ) -> None:
+        """Initialize the drift check."""
+        if reference_days < 1:
+            msg = "reference_days must be at least 1"
+            raise KoalityError(msg)
+        if method not in ("psi", "ks"):
+            msg = f"method must be 'psi' or 'ks', not {method!r}"
+            raise KoalityError(msg)
+        if bins is not None and method != "psi":
+            msg = "bins only apply to method 'psi'"
+            raise KoalityError(msg)
+        if bins is not None and bins < self.MIN_BINS:
+            msg = f"bins must be at least {self.MIN_BINS}"
+            raise KoalityError(msg)
+        if check_column == "*":
+            msg = "DriftCheck needs a column, not '*'"
+            raise KoalityError(msg)
+        self.reference_days = int(reference_days)
+        self.method = method
+        self.bins = bins
+        super().__init__(
+            database_accessor=database_accessor,
+            database_provider=database_provider,
+            table=table,
+            check_column=check_column,
+            lower_threshold=lower_threshold,
+            upper_threshold=upper_threshold,
+            **options,
+        )
+        self._require_date_filter("DriftCheck")
+        # The date filter selects the checked day and the reference days below, not the rows of one day
+        self.filters = {name: cfg for name, cfg in self.filters.items() if cfg.get("type") != "date"}
+
+    def assemble_name(self) -> str:
+        """Return the check name, e.g. `category_psi`, `revenue_psi_10_bins` or `revenue_ks`."""
+        # The bins in the name: a binned PSI's values (and their history in result_table) aren't a categorical one's
+        bins = f"_{self.bins}_bins" if self.bins else ""
+        return f"{self.check_column.split('.')[-1]}_{self.method}{bins}"
+
+    def _day(self) -> str:
+        """Return the checked day as a DuckDB date literal."""
+        return f"DATE '{parse_date(str(self.date_filter['value']))}'" if self.date_filter else ""
+
+    def _date_column(self) -> str:
+        """Return the date filter's column cast to a date, flattened as fetched (see `in_memory_column`)."""
+        column = str(self.date_filter["column"]) if self.date_filter else ""
+        if "." in column and self.database_accessor:
+            column = column.replace(".", "_")
+        return f"CAST({column} AS DATE)"
+
+    def _rows(self) -> str:
+        """Return the CTEs `days` (the rows: `is_current` and `value`) and `counts` (each side's number of rows)."""
+        date_column = self._date_column()
+        day = self._day()
+        where = self.assemble_where_statement(self.filters, database_accessor=self.database_accessor)
+        where = "AND " + where.removeprefix("WHERE\n") if where else ""
+        return f"""
+        days AS (
+            SELECT
+                {date_column} = {day} AS is_current,
+                {self.in_memory_column} AS value
+            FROM
+                {self.table_ref(self.table)}
+            WHERE
+                {date_column} BETWEEN {day} - INTERVAL {self.reference_days} DAY AND {day}
+                AND {self.in_memory_column} IS NOT NULL
+                {where}
+        ),
+        counts AS (
+            SELECT
+                NULLIF(COUNT(*) FILTER (WHERE is_current), 0) AS current_rows,
+                NULLIF(COUNT(*) FILTER (WHERE NOT is_current), 0) AS reference_rows
+            FROM
+                days
+        )"""
+
+    def _psi_shares(self, *, unclamped: bool = False) -> str:
+        """Return the CTEs up to `shares`: each value's (or bin's) share on the checked day and the reference days.
+
+        With `unclamped`, also `share` and `reference_share`: the shares before a share below `PSI_EPSILON` counts
+        as `PSI_EPSILON`.
+        """
+        groups = "days"
+        if self.bins:
+            quantiles = ", ".join(str(round(i / self.bins, 6)) for i in range(1, self.bins))
+            # A bin is the number of edges below a value; equal edges (a frequent value) are one
+            groups = "binned"
+            binning = f"""
+        edges AS (
+            SELECT DISTINCT
+                UNNEST(QUANTILE_CONT(value, [{quantiles}])) AS edge
+            FROM
+                days
+            WHERE
+                NOT is_current
+        ),
+        binned AS (
+            SELECT
+                is_current,
+                (SELECT COUNT(*) FROM edges WHERE edge < value) AS value
+            FROM
+                days
+        ),"""
+        else:
+            binning = ""
+        # NULL without rows on a side (GREATEST would skip the NULL)
+        actual, expected = (
+            f"IF(ANY_VALUE({rows}) IS NULL, NULL, GREATEST(COUNT(*) FILTER (WHERE {side}) / ANY_VALUE({rows}), "
+            f"{self.PSI_EPSILON}))"
+            for side, rows in (("is_current", "current_rows"), ("NOT is_current", "reference_rows"))
+        )
+        raw = (
+            """
+                COUNT(*) FILTER (WHERE is_current) / ANY_VALUE(current_rows) AS share,
+                COUNT(*) FILTER (WHERE NOT is_current) / ANY_VALUE(reference_rows) AS reference_share,"""
+            if unclamped
+            else ""
+        )
+        return f"""
+        WITH
+        {self._rows()},{binning}
+        shares AS (
+            SELECT
+                value,{raw}
+                {actual} AS actual,
+                {expected} AS expected
+            FROM
+                {groups}, counts
+            GROUP BY
+                value
+        )"""
+
+    def assemble_query(self) -> str:
+        """Assemble the query of the PSI or KS statistic of the checked day against the reference days."""
+        if self.method == "psi":
+            return f"""
+            {self._psi_shares()}
+            SELECT
+                ROUND(SUM((actual - expected) * LN(actual / expected)), 4) AS {self.name}
+            FROM
+                shares
+            """
+        return f"""
+        WITH
+        {self._rows()},
+        distributions AS (
+            SELECT
+                SUM(COUNT(*) FILTER (WHERE is_current)) OVER (ORDER BY value) / ANY_VALUE(current_rows) AS actual,
+                SUM(COUNT(*) FILTER (WHERE NOT is_current)) OVER (ORDER BY value) / ANY_VALUE(reference_rows)
+                    AS expected
+            FROM
+                days, counts
+            GROUP BY
+                value
+        )
+        SELECT
+            ROUND(MAX(ABS(actual - expected)), 4) AS {self.name}
+        FROM
+            distributions
+        """
+
+    def diagnostics_query(self) -> tuple[str, str] | None:
+        """Return the categories whose share changed the most (PSI without bins)."""
+        if self.method != "psi" or self.bins:
+            return None
+        query = f"""
+        {self._psi_shares(unclamped=True)}
+        SELECT
+            value,
+            ROUND(share, 4) AS share,
+            ROUND(reference_share, 4) AS reference_share
+        FROM
+            shares
+        WHERE
+            actual <> expected
+        ORDER BY
+            (actual - expected) * LN(actual / expected) DESC, value
+        LIMIT {self.diagnostics_sample_size}
+        """
+        return "Values whose share changed the most (share, reference share)", query
+
+    def assemble_data_exists_query(self) -> str:
+        """Assemble the query that finds a table without values of the column on the checked day."""
+        date_column = self._date_column()
+        where = self.assemble_where_statement(self.filters, database_accessor=self.database_accessor)
+        where = "AND " + where.removeprefix("WHERE\n") if where else ""
+        return f"""
+        SELECT
+            IF(COUNT({self.in_memory_column}) > 0, '', {sql_literal(self.table)}) AS empty_table
+        FROM
+            {self.table_ref(self.table)}
+        WHERE
+            {date_column} = {self._day()}
+            {where}
         """

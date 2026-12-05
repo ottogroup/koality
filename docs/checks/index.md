@@ -20,6 +20,7 @@ generates for the example and the pitfalls to know.
 | [`IqrOutlierCheck`](iqr_outlier.md) | the day's value, with thresholds from the interquartile range of the days before |
 | [`FreshnessCheck`](freshness.md) | the time since the latest value of a timestamp column, e.g. hours since the last load |
 | [`CustomSqlCheck`](custom_sql.md) | the value of your own SQL query |
+| [`DriftCheck`](drift.md) | how much the day's distribution of a column differs from the days before (PSI or KS) |
 
 ## How a check runs
 
