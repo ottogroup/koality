@@ -14,6 +14,7 @@ import duckdb
 from tqdm import tqdm
 
 from koality import checks
+from koality.adaptive import apply_adaptive_thresholds
 from koality.backends import Backend, backend_for
 from koality.checks import (
     DataQualityCheck,
@@ -604,6 +605,8 @@ class CheckExecutor:
         are stored in a results dict for further processing.
         """
         self.checks.extend(self._instantiate_checks())
+        if self.result_table is not None:
+            apply_adaptive_thresholds(self.checks, self.backend, self.result_table)
 
         # Now, fetch all data into memory if using a database accessor
         # this is required so that we can run all checks against the in-memory data and rely solely on

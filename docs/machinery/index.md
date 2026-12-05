@@ -12,6 +12,7 @@ This section contains the complete API reference for Koality.
 - [models](models.md) - Pydantic configuration models
 - [report](report.md) - Reports of a run's results (JSON, JUnit XML, Markdown)
 - [alerts](alerts.md) - Alerts about failed checks (Slack, Microsoft Teams, webhooks)
+- [adaptive](adaptive.md) - Adaptive thresholds from the checks' history in `result_table`
 
 ### Utilities
 

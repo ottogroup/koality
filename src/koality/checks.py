@@ -11,7 +11,7 @@ import duckdb
 from pydantic import ValidationError
 
 from koality.exceptions import DatabaseError, KoalityError
-from koality.models import DatabaseProvider, DiagnosticsConfig, FilterConfig
+from koality.models import AdaptiveThresholdsConfig, DatabaseProvider, DiagnosticsConfig, FilterConfig
 from koality.utils import (
     DUCKDB_DIALECT,
     SqlDialect,
@@ -93,6 +93,9 @@ class CheckOptions(TypedDict, total=False):
             (missing data and query errors still do).
         diagnostics: What a failed check reports about its data: `{"enabled": bool, "sample_size": int}` (enabled,
             with 10 values, by default), or False to turn it off. See `DataQualityCheck.diagnose`.
+        adaptive_thresholds: Thresholds from the check's history in `result_table`, which `CheckExecutor` sets
+            before the check runs (see [`AdaptiveThresholdsConfig`][koality.models.AdaptiveThresholdsConfig] and
+            `koality.adaptive`), e.g. `{"method": "iqr", "window_days": 28}`.
 
     """
 
@@ -103,6 +106,7 @@ class CheckOptions(TypedDict, total=False):
     extra_info: str | None
     monitor_only: bool
     diagnostics: dict[str, Any] | bool | None
+    adaptive_thresholds: dict[str, Any] | AdaptiveThresholdsConfig | None
 
 
 class DataQualityCheck(abc.ABC):
@@ -141,6 +145,7 @@ class DataQualityCheck(abc.ABC):
         extra_info: str | None = None,
         monitor_only: bool = False,
         diagnostics: dict[str, Any] | bool | None = None,
+        adaptive_thresholds: dict[str, Any] | AdaptiveThresholdsConfig | None = None,
     ) -> None:
         """Initialize the data quality check with configuration parameters."""
         self.database_provider = database_provider
@@ -158,6 +163,10 @@ class DataQualityCheck(abc.ABC):
         # How many offending values diagnostics list (None: no diagnostics), and what they found (see `diagnose`)
         self.diagnostics_sample_size = _diagnostics_sample_size(diagnostics=diagnostics)
         self.diagnostics: dict[str, Any] | None = None
+        # Set into lower_threshold and upper_threshold by the executor (see `koality.adaptive`)
+        self.adaptive_thresholds = (
+            AdaptiveThresholdsConfig.model_validate(adaptive_thresholds) if adaptive_thresholds is not None else None
+        )
         # Set by the executor once the check's data has been staged (see `table_ref`)
         self.staging_catalog: str | None = None
 

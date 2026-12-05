@@ -8,7 +8,7 @@ from typing import ClassVar
 
 import duckdb
 
-from koality.backends.base import Backend, result_columns
+from koality.backends.base import HISTORY_COLUMNS, Backend, result_columns
 from koality.exceptions import DatabaseError
 from koality.utils import format_filter_value, literal_with, sql_literal
 
@@ -99,6 +99,34 @@ class BigQueryBackend(Backend):
             return self.duckdb_client.query(f"CALL bigquery_execute({accessor}, ${tag}${sql}${tag}$)")
         options = "".join(f", {name} := {sql_literal(value)}" for name, value in self.query_options.items())
         return self.duckdb_client.query(f"SELECT * FROM bigquery_query({accessor}, ${tag}${sql}${tag}${options})")  # noqa: S608
+
+    def read_results(
+        self,
+        result_table: str,
+        identifier_column: str,
+        metric_names: list[str],
+        dates: tuple[dt.date, dt.date],
+    ) -> list[dict]:
+        """Read `result_table` through BigQuery, as `write_results` writes it; see `Backend.read_results`."""
+        selected = ", ".join(
+            f"`{identifier_column}` AS IDENTIFIER" if name == "IDENTIFIER" else f"`{name}`" for name in HISTORY_COLUMNS
+        )
+        metrics = ", ".join(bigquery_literal(name) for name in metric_names)
+        sql = (
+            f"SELECT {selected} FROM {result_table} "  # noqa: S608
+            f"WHERE `DATE` >= DATE {bigquery_literal(dates[0].isoformat())} "
+            f"AND `DATE` < DATE {bigquery_literal(dates[1].isoformat())} "
+            f"AND `METRIC_NAME` IN ({metrics}) AND `RESULT` <> 'ERROR' AND `VALUE` IS NOT NULL"
+        )
+        try:
+            rows = self.query(sql).fetchall()
+        except duckdb.Error as e:
+            if "not found: table" in str(e).lower():
+                # No run has written results yet
+                return []
+            msg = f"Could not read the history of adaptive thresholds from {result_table}"
+            raise DatabaseError(msg) from e
+        return [dict(zip(HISTORY_COLUMNS, row, strict=True)) for row in rows]
 
     def write_results(self, result_table: str, rows: list[dict], identifier_column: str, now: dt.datetime) -> str:
         """Append `rows` to `result_table` through BigQuery, with values as escaped BigQuery literals."""

@@ -7,8 +7,12 @@ from typing import ClassVar
 
 import duckdb
 
+from koality.exceptions import DatabaseError
 from koality.models import DatabaseProvider
 from koality.utils import SqlDialect
+
+# The result_table columns adaptive thresholds read (see `Backend.read_results`), the identifier's as IDENTIFIER
+HISTORY_COLUMNS = ("DATE", "METRIC_NAME", "TABLE", "COLUMN", "IDENTIFIER", "VALUE", "INSERT_TIMESTAMP")
 
 
 def result_columns(identifier_column: str, type_names: dict[str, str]) -> dict[str, str]:
@@ -106,6 +110,23 @@ class Backend(SqlDialect, abc.ABC):
 
         """
         return self.query(f"SELECT * FROM {self.table_ref(table)} LIMIT 0").columns  # noqa: S608
+
+    def read_results(
+        self,
+        result_table: str,  # noqa: ARG002
+        identifier_column: str,  # noqa: ARG002
+        metric_names: list[str],  # noqa: ARG002
+        dates: tuple[dt.date, dt.date],  # noqa: ARG002
+    ) -> list[dict]:
+        """Return the rows of `result_table` that adaptive thresholds learn from (see `koality.adaptive`).
+
+        The rows with a METRIC_NAME in `metric_names` and a DATE from `dates[0]` up to, not including, `dates[1]`,
+        except errored ones (RESULT `ERROR`) and those without a VALUE, as dicts with the keys DATE (a date),
+        METRIC_NAME, TABLE, COLUMN, IDENTIFIER (the value of `identifier_column`), VALUE and INSERT_TIMESTAMP. No rows
+        if `result_table` doesn't exist yet. A backend that doesn't override this can't use adaptive thresholds.
+        """
+        msg = f"{type(self).__name__} can't read result_table, which adaptive_thresholds need"
+        raise DatabaseError(msg)
 
     @abc.abstractmethod
     def write_results(self, result_table: str, rows: list[dict], identifier_column: str, now: dt.datetime) -> str:

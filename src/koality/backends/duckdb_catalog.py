@@ -7,7 +7,7 @@ from typing import ClassVar
 
 import duckdb
 
-from koality.backends.base import Backend, result_columns
+from koality.backends.base import HISTORY_COLUMNS, Backend, result_columns
 from koality.exceptions import DatabaseError
 from koality.utils import qualify_table_name, quote_identifier, split_catalog
 
@@ -46,6 +46,38 @@ class DuckDBBackend(Backend):
             return None
         # An EXPLAIN statement, since `query` would run a statement that isn't a SELECT
         return "\n".join(plan for _, plan in self.duckdb_client.sql(f"EXPLAIN {sql}").fetchall())
+
+    def read_results(
+        self,
+        result_table: str,
+        identifier_column: str,
+        metric_names: list[str],
+        dates: tuple[dt.date, dt.date],
+    ) -> list[dict]:
+        """Read `result_table` (as `write_results` writes it) with bound parameters; see `Backend.read_results`."""
+        target = qualify_table_name(self.database_accessor, result_table)
+        selected = ", ".join(
+            f"{quote_identifier(identifier_column)} AS IDENTIFIER" if name == "IDENTIFIER" else quote_identifier(name)
+            for name in HISTORY_COLUMNS
+        )
+        metric_placeholders = ", ".join("?" for _ in metric_names)
+        sql = (
+            f"SELECT {selected} FROM {target} "  # noqa: S608
+            f'WHERE "DATE" >= ? AND "DATE" < ? AND "METRIC_NAME" IN ({metric_placeholders}) '
+            """AND "RESULT" <> 'ERROR' AND "VALUE" IS NOT NULL"""
+        )
+        try:
+            rows = self.duckdb_client.execute(sql, [*dates, *metric_names]).fetchall()
+        except duckdb.CatalogException as e:
+            if not self._table_exists(target):
+                # No run has written results yet
+                return []
+            msg = f"Could not read the history of adaptive thresholds from {target}"
+            raise DatabaseError(msg) from e
+        except duckdb.Error as e:
+            msg = f"Could not read the history of adaptive thresholds from {target}"
+            raise DatabaseError(msg) from e
+        return [dict(zip(HISTORY_COLUMNS, row, strict=True)) for row in rows]
 
     def write_results(self, result_table: str, rows: list[dict], identifier_column: str, now: dt.datetime) -> str:
         """Append `rows` to `result_table` in one INSERT with bound parameters."""

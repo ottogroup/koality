@@ -18,6 +18,10 @@ Types of changes:
 
 ### Added
 
+- Adaptive thresholds: a check's `adaptive_thresholds` (`method: iqr | zscore | pct_change`, `window_days`,
+  `factor`, `how`, `min_history`) set its thresholds from its own earlier values in `result_table`, within its
+  configured thresholds; until `min_history` values exist, only those apply. The applied thresholds are persisted
+  ([#120](https://github.com/ottogroup/koality/issues/120))
 - `CheckExecutor.run()` runs the checks; calling the executor (`executor()`) still works, as an alias. `koality run`
   and `koality init` call `run()`, so a subclass or test that overrides or patches `__call__` must override or patch
   `run` instead ([#215](https://github.com/ottogroup/koality/issues/215))
