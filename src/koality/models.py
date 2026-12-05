@@ -301,8 +301,59 @@ class AlertConfig(BaseModel):
         return value
 
 
+AdaptiveMethod = Literal["iqr", "zscore", "pct_change"]
+_DEFAULT_ADAPTIVE_FACTORS: dict[str, float] = {"iqr": 1.5, "zscore": 3.0, "pct_change": 0.5}
+
+
+class AdaptiveThresholdsConfig(BaseModel):
+    """Thresholds from the check's own history in `result_table`, instead of (or within) fixed ones.
+
+    Before the checks run, each check with `adaptive_thresholds` reads its values of the `window_days` days before its
+    date from `result_table` (its earlier runs: same metric, table, column and identifier; the last run per day,
+    errors left out) and sets its thresholds from them with `method`, within its `lower_threshold` and
+    `upper_threshold`. With fewer than `min_history` values (e.g. the first runs), only those fixed thresholds apply.
+    The applied thresholds are in the result and `result_table`. See `koality.adaptive`.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: `iqr`: the quartiles ± `factor` times the interquartile range; `zscore`: the mean ± `factor` times the
+    #: standard deviation; `pct_change`: the mean ± `factor` times its absolute value (e.g. 0.5: ±50%)
+    method: AdaptiveMethod = "iqr"
+    #: How many days before the check's date make up its history
+    window_days: int = Field(default=28, ge=2, le=3660)
+    #: The method's multiplier; by default 1.5 (iqr), 3 (zscore) or 0.5 (pct_change)
+    factor: float | None = Field(default=None, gt=0)
+    #: Which thresholds come from the history: `both`, `upper` or `lower`; the other stays the configured one
+    how: Literal["both", "upper", "lower"] = "both"
+    #: How many values of the history the thresholds need; until then (a warm-up), only the fixed thresholds apply.
+    #: By default 7, or window_days if that's fewer
+    min_history: int = Field(default=7, ge=2)
+
+    @model_validator(mode="after")
+    def validate_min_history(self) -> Self:
+        """Reject a min_history above window_days: a window has one value per day at most.
+
+        A min_history that isn't set defaults to window_days when that's below 7, so `window_days: 5` alone is valid.
+        """
+        if "min_history" not in self.model_fields_set:
+            # Left unset, so that defaults merged key by key don't pass it on to another window_days
+            self.__dict__["min_history"] = min(self.min_history, self.window_days)
+        if self.min_history > self.window_days:
+            msg = f"min_history ({self.min_history}) can't be more than window_days ({self.window_days})"
+            raise ValueError(msg)
+        return self
+
+    @property
+    def multiplier(self) -> float:
+        """Return `factor`, or the method's default."""
+        return self.factor if self.factor is not None else _DEFAULT_ADAPTIVE_FACTORS[self.method]
+
+
 class _CheckDefaults(_Defaults):
     monitor_only: bool = False
+    # Thresholds from the check's history in result_table (see AdaptiveThresholdsConfig)
+    adaptive_thresholds: AdaptiveThresholdsConfig | None = None
     # A bool is the short form of `enabled`
     diagnostics: bool | DiagnosticsConfig = Field(default_factory=DiagnosticsConfig)
     check_column: str | None = None
@@ -564,10 +615,21 @@ class _IqrOutlierCheck(_SingleTableCheck):
     how: Literal["both", "upper", "lower"]
     iqr_factor: float = Field(gt=0)
 
+    @field_validator("adaptive_thresholds")
+    @classmethod
+    def reject_adaptive_thresholds(cls, value: AdaptiveThresholdsConfig | None) -> AdaptiveThresholdsConfig | None:
+        """IqrOutlierCheck computes its thresholds from its data's history itself."""
+        if value is not None:
+            msg = "IqrOutlierCheck computes its thresholds itself, so it takes no adaptive_thresholds"
+            raise ValueError(msg)
+        return value
+
 
 # The keys each check type accepts, and every key some check type accepts (defaults may set any of them)
 _CHECK_FIELDS_BY_TYPE = {
     get_args(model.model_fields["check_type"].annotation)[0]: frozenset(model.model_fields)
+    # A default adaptive_thresholds doesn't apply to IqrOutlierCheck, which rejects it
+    - ({"adaptive_thresholds"} if model is _IqrOutlierCheck else set())
     for model in get_args(CHECK.__value__)
 }
 _CHECK_FIELDS = frozenset().union(*_CHECK_FIELDS_BY_TYPE.values())
@@ -713,6 +775,13 @@ class Config(BaseModel):
 
                     # Deep merge for 'filters' dict
                     merged["filters"] = cls._merge_filters(global_filters, bundle_filters, check.get("filters", {}))
+                    # Key by key too, so that a check's `how: upper` keeps a default's `method`
+                    if "adaptive_thresholds" in merged:
+                        defaults_sources = (global_check_defaults, _check_defaults(bundle_defaults))
+                        merged["adaptive_thresholds"] = cls._merge_adaptive_thresholds(
+                            *(defaults_sources if "adaptive_thresholds" in accepted else ()),
+                            check,
+                        )
 
                     merged_checks.append(merged)
                 else:
@@ -723,6 +792,19 @@ class Config(BaseModel):
 
         data["check_bundles"] = updated_bundles
         return data
+
+    @staticmethod
+    def _merge_adaptive_thresholds(*sources: dict) -> object:
+        """Merge the `adaptive_thresholds` of `sources` key by key, later ones overriding; None turns them off."""
+        result: object = None
+        for source in sources:
+            if "adaptive_thresholds" not in source:
+                continue
+            value = source["adaptive_thresholds"]
+            if isinstance(value, BaseModel):
+                value = value.model_dump(exclude_unset=True)
+            result = {**result, **value} if isinstance(result, dict) and isinstance(value, dict) else value
+        return result
 
     @staticmethod
     def _merge_filters(*filter_dicts: dict) -> dict:
@@ -826,6 +908,16 @@ class Config(BaseModel):
         return self
 
     @model_validator(mode="after")
+    def validate_adaptive_thresholds_have_a_history(self) -> Self:
+        """Adaptive thresholds read the checks' history from result_table, so they need one."""
+        if self.defaults.result_table is None and any(
+            check.adaptive_thresholds is not None for bundle in self.check_bundles for check in bundle.checks
+        ):
+            msg = "adaptive_thresholds read the checks' earlier results from result_table: set defaults.result_table"
+            raise ValueError(msg)
+        return self
+
+    @model_validator(mode="after")
     def validate_identifier_is_not_a_result_field(self) -> Self:
         """Validate that a named identifier field doesn't overwrite a fixed result field such as DATE or VALUE."""
         identifier_format = self.defaults.identifier_format
@@ -922,6 +1014,8 @@ def config_json_schema() -> dict[str, Any]:
             properties.get("value_set", {}).pop("uniqueItems", None)
             for key, value in properties.items():
                 check_properties.setdefault(key, value)
+    # IqrOutlierCheck computes its thresholds itself and rejects adaptive_thresholds
+    defs["_IqrOutlierCheck"]["properties"]["adaptive_thresholds"] = {"type": "null"}
     for name, extra in (("_GlobalDefaults", {"persist_results": {"type": "boolean"}}), ("_LocalDefaults", {})):
         properties = defs[name]["properties"]
         for key, value in {**{key: check_properties[key] for key in sorted(_CHECK_FIELDS)}, **extra}.items():

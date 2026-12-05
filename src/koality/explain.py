@@ -159,6 +159,10 @@ def _explain(
             "lower_threshold": _threshold(check.lower_threshold),
             "upper_threshold": _threshold(check.upper_threshold),
             "monitor_only": check.monitor_only,
+            # Set from the check's history in result_table when it runs (see koality.adaptive)
+            "adaptive_thresholds": (
+                check.adaptive_thresholds.model_dump() if check.adaptive_thresholds is not None else None
+            ),
             "filters": _filters(check, date_filters),
             # Rolling checks also read the days before their date filter's day
             "date_window_days": _date_window_days(check) if check.date_filter else 0,
@@ -240,7 +244,18 @@ def _threshold_line(check: dict[str, Any]) -> str:
     lower, upper = check["lower_threshold"], check["upper_threshold"]
     bounds = [f">= {lower}"] if lower is not None else []
     bounds += [f"<= {upper}"] if upper is not None else []
-    return f"  Passes if the result is {' and '.join(bounds)}" if bounds else "  Thresholds: none"
+    line = f"  Passes if the result is {' and '.join(bounds)}" if bounds else "  Thresholds: none"
+    return line + (f"\n{_adaptive_line(check['adaptive_thresholds'])}" if check["adaptive_thresholds"] else "")
+
+
+def _adaptive_line(adaptive: dict[str, Any]) -> str:
+    sides = {"both": "thresholds", "upper": "upper threshold", "lower": "lower threshold"}[adaptive["how"]]
+    factor = f", factor {adaptive['factor']}" if adaptive["factor"] is not None else ""
+    return (
+        f"  Adaptive: the {sides} from its results of the {adaptive['window_days']} days before in result_table "
+        f"({adaptive['method']}{factor}), within the above; with fewer than {adaptive['min_history']} results, "
+        "the above"
+    )
 
 
 def _plan_lines(entry: dict[str, Any], backend: str, *, connected: bool) -> list[str]:

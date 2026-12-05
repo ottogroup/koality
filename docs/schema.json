@@ -2,6 +2,60 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://ottogroup.github.io/koality/schema.json",
   "$defs": {
+    "AdaptiveThresholdsConfig": {
+      "additionalProperties": false,
+      "description": "Thresholds from the check's own history in `result_table`, instead of (or within) fixed ones.\n\nBefore the checks run, each check with `adaptive_thresholds` reads its values of the `window_days` days before its\ndate from `result_table` (its earlier runs: same metric, table, column and identifier; the last run per day,\nerrors left out) and sets its thresholds from them with `method`, within its `lower_threshold` and\n`upper_threshold`. With fewer than `min_history` values (e.g. the first runs), only those fixed thresholds apply.\nThe applied thresholds are in the result and `result_table`. See `koality.adaptive`.",
+      "properties": {
+        "method": {
+          "default": "iqr",
+          "enum": [
+            "iqr",
+            "zscore",
+            "pct_change"
+          ],
+          "title": "Method",
+          "type": "string"
+        },
+        "window_days": {
+          "default": 28,
+          "maximum": 3660,
+          "minimum": 2,
+          "title": "Window Days",
+          "type": "integer"
+        },
+        "factor": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Factor"
+        },
+        "how": {
+          "default": "both",
+          "enum": [
+            "both",
+            "upper",
+            "lower"
+          ],
+          "title": "How",
+          "type": "string"
+        },
+        "min_history": {
+          "default": 7,
+          "minimum": 2,
+          "title": "Min History",
+          "type": "integer"
+        }
+      },
+      "title": "AdaptiveThresholdsConfig",
+      "type": "object"
+    },
     "AlertConfig": {
       "additionalProperties": false,
       "description": "Where to send an alert when checks of a run fail or error: a Slack or Microsoft Teams channel, or a webhook.\n\nAn alert is one message per run and destination, sent after the checks ran (see `koality.alerts`), with the\ncounts and the failed checks' messages. In a config, `defaults.alerts` applies to every bundle, a bundle's\n`defaults.alerts` replaces it for that bundle (`[]`: none). A failure to send is logged, the run's result stays.",
@@ -261,6 +315,17 @@
           "title": "Monitor Only",
           "type": "boolean"
         },
+        "adaptive_thresholds": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AdaptiveThresholdsConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "diagnostics": {
           "anyOf": [
             {
@@ -488,6 +553,17 @@
           "title": "Monitor Only",
           "type": "boolean"
         },
+        "adaptive_thresholds": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AdaptiveThresholdsConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "diagnostics": {
           "anyOf": [
             {
@@ -637,6 +713,17 @@
           "title": "Monitor Only",
           "type": "boolean"
         },
+        "adaptive_thresholds": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AdaptiveThresholdsConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "diagnostics": {
           "anyOf": [
             {
@@ -773,6 +860,17 @@
           },
           "title": "Alerts",
           "type": "array"
+        },
+        "adaptive_thresholds": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AdaptiveThresholdsConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "check_column": {
           "anyOf": [
@@ -1071,6 +1169,9 @@
           "title": "Monitor Only",
           "type": "boolean"
         },
+        "adaptive_thresholds": {
+          "type": "null"
+        },
         "diagnostics": {
           "anyOf": [
             {
@@ -1175,6 +1276,17 @@
           "default": false,
           "title": "Monitor Only",
           "type": "boolean"
+        },
+        "adaptive_thresholds": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AdaptiveThresholdsConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "diagnostics": {
           "anyOf": [
@@ -1508,6 +1620,17 @@
           "title": "Monitor Only",
           "type": "boolean"
         },
+        "adaptive_thresholds": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AdaptiveThresholdsConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "diagnostics": {
           "anyOf": [
             {
@@ -1731,6 +1854,17 @@
           "title": "Monitor Only",
           "type": "boolean"
         },
+        "adaptive_thresholds": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AdaptiveThresholdsConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "diagnostics": {
           "anyOf": [
             {
@@ -1874,6 +2008,17 @@
           "default": false,
           "title": "Monitor Only",
           "type": "boolean"
+        },
+        "adaptive_thresholds": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AdaptiveThresholdsConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "diagnostics": {
           "anyOf": [
@@ -2019,6 +2164,17 @@
           "title": "Monitor Only",
           "type": "boolean"
         },
+        "adaptive_thresholds": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AdaptiveThresholdsConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "diagnostics": {
           "anyOf": [
             {
@@ -2162,6 +2318,17 @@
           "default": false,
           "title": "Monitor Only",
           "type": "boolean"
+        },
+        "adaptive_thresholds": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AdaptiveThresholdsConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "diagnostics": {
           "anyOf": [
@@ -2315,6 +2482,17 @@
           "title": "Monitor Only",
           "type": "boolean"
         },
+        "adaptive_thresholds": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AdaptiveThresholdsConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "diagnostics": {
           "anyOf": [
             {
@@ -2462,6 +2640,17 @@
           "default": false,
           "title": "Monitor Only",
           "type": "boolean"
+        },
+        "adaptive_thresholds": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AdaptiveThresholdsConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "diagnostics": {
           "anyOf": [
@@ -2611,6 +2800,17 @@
           "default": false,
           "title": "Monitor Only",
           "type": "boolean"
+        },
+        "adaptive_thresholds": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AdaptiveThresholdsConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "diagnostics": {
           "anyOf": [
@@ -2772,6 +2972,17 @@
           "default": false,
           "title": "Monitor Only",
           "type": "boolean"
+        },
+        "adaptive_thresholds": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AdaptiveThresholdsConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "diagnostics": {
           "anyOf": [

@@ -98,3 +98,39 @@ def test_an_executor_from_another_config_is_rejected() -> None:
             explain(config, executor)
     finally:
         executor.duckdb_client.close()
+
+
+def test_adaptive_thresholds_are_explained() -> None:
+    """A check with adaptive_thresholds says where its thresholds come from when it runs."""
+    config = Config.model_validate(
+        {
+            "name": "explain",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {"filters": DATE_FILTER, "result_table": "dqm_results"},
+            "check_bundles": [
+                {
+                    "name": "b",
+                    "defaults": {"table": "orders"},
+                    "checks": [
+                        {
+                            "check_type": "NullRatioCheck",
+                            "check_column": "x",
+                            "upper_threshold": 0.5,
+                            "adaptive_thresholds": {"how": "upper", "method": "zscore", "factor": 2},
+                        },
+                    ],
+                },
+            ],
+        },
+    )
+
+    explanation = explain(config)
+
+    (check,) = explanation["checks"]
+    assert check["adaptive_thresholds"]["method"] == "zscore"
+    assert (
+        "  Passes if the result is <= 0.5\n"
+        "  Adaptive: the upper threshold from its results of the 28 days before in result_table (zscore, factor 2.0), "
+        "within the above; with fewer than 7 results, the above"
+    ) in to_text(explanation)

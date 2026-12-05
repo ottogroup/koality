@@ -27,7 +27,8 @@ generates for the example and the pitfalls to know.
    doesn't exist stops the run with an error (exit code 2).
 3. **The value:** otherwise its query computes the value (`koality explain` shows the query).
 4. **The result:** the check passes (`SUCCESS`) if `lower_threshold <= value <= upper_threshold`, and fails (`FAIL`)
-   otherwise, also if the value is NULL. A query that errors gives `ERROR`.
+   otherwise, also if the value is NULL. A query that errors gives `ERROR`. With
+   [`adaptive_thresholds`](#adaptive-thresholds), the thresholds come from the check's earlier values.
 5. **Diagnostics:** a failed check of most types runs one more query to show what made it fail, e.g. the values
    that aren't in the set, which its failure message lists ([diagnostics](../results.md#diagnostics)).
 
@@ -48,6 +49,72 @@ it. The [results](../results.md) page describes the results and how they set `ko
 | `extra_info` | | text appended to the failure message |
 | `date_info` | | text shown after the date in the failure message |
 | `diagnostics` | enabled, 10 values | what a failed check reports; `false` turns it off ([diagnostics](../results.md#diagnostics)) |
+| `adaptive_thresholds` | | thresholds from the check's history in `result_table` ([below](#adaptive-thresholds)) |
 
 Every option can also be set in the global `defaults` or a bundle's `defaults`, and the check inherits it from there
 (see [Check Bundles](../configuration.md#check-bundles)).
+
+## Adaptive thresholds
+
+Instead of fixed thresholds, a check can learn them from its own earlier values, which every run appends to the
+[`result_table`](../results.md#the-result-table): a count of rows that is usually about 100 fails at 300, and the
+thresholds follow the data as it grows, without rescanning the source's history (as
+[`IqrOutlierCheck`](iqr_outlier.md) does).
+
+```yaml
+defaults:
+  result_table: dqm_results       # the history; adaptive thresholds need it
+  filters:
+    partition_date:
+      column: order_date
+      value: yesterday
+      type: date
+check_bundles:
+  - name: orders
+    defaults:
+      table: orders
+    checks:
+      - check_type: CountCheck
+        check_column: "*"
+        lower_threshold: 1        # a hard limit, which always applies
+        adaptive_thresholds:
+          method: iqr             # iqr | zscore | pct_change
+          window_days: 28         # the history: the 28 days before the check's date
+          min_history: 7          # warm-up: until 7 of them have a value, only the fixed thresholds apply
+      - check_type: NullRatioCheck
+        check_column: customer_id
+        adaptive_thresholds:
+          how: upper              # only an upper threshold: fewer NULLs are fine
+```
+
+Before the checks run, koality reads each such check's history from `result_table`: the values of its earlier
+results (the same metric, table, column and identifier) on the `window_days` days before its date, the last run's
+per day, without errors. From them, `method` sets the thresholds:
+
+| `method` | Thresholds | `factor` by default |
+|---|---|---|
+| `iqr` | the quartiles Q1 − `factor` × IQR and Q3 + `factor` × IQR (IQR = Q3 − Q1); robust to earlier outliers | 1.5 |
+| `zscore` | the mean ± `factor` × the standard deviation | 3 |
+| `pct_change` | the mean ± `factor` × the mean (e.g. 0.5: ±50%); for values that barely vary | 0.5 |
+
+- **Hard limits:** the thresholds from history lie within the configured `lower_threshold` and `upper_threshold`,
+  which always apply. `how: upper` or `how: lower` takes only one threshold from history; the other stays as
+  configured.
+- **Warm-up:** with fewer than `min_history` values (e.g. the first runs, or after a new identifier), only the
+  configured thresholds apply.
+- **Results:** the applied thresholds are the result's `LOWER_THRESHOLD` and `UPPER_THRESHOLD`, in the failure
+  message, the [reports](../results.md#reports) and `result_table`. Rounded outwards to six significant digits.
+  If those from history lie entirely outside the configured ones, the configured ones apply.
+- **Values that never change:** for `iqr` and `zscore`, a history of identical values (e.g. a NULL ratio that is
+  always 0) gives that value as both thresholds, so any change fails; use `pct_change` (for a value other than 0,
+  whose `pct_change` thresholds are 0 too) or a fixed threshold.
+- **Checks with the same history:** two checks of a run with the same metric, table, column and identifier (e.g.
+  two `RegexMatchCheck`s of a column with different patterns) can't be told apart in `result_table`, so they keep
+  their configured thresholds, with a warning. Within one run only: give each configuration its own `result_table`,
+  or keep a check's metric, table, column and identifier when its definition (e.g. a pattern) changes in mind, as
+  its history then still holds the old definition's values.
+- **Reading the history:** if `result_table` can't be read (other than not existing yet), the run stops with an
+  error (exit code 2) rather than run the checks without their thresholds.
+- **Defaults:** set in `defaults` or a bundle's `defaults`, `adaptive_thresholds` merge key by key, so a check's
+  `how: upper` keeps their `method`.
+- `koality explain` shows a check's adaptive thresholds; `IqrOutlierCheck` takes none (a default doesn't apply to it).

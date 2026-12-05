@@ -22,6 +22,8 @@ Purpose: Guide Copilot to produce accurate, minimal, and maintainable changes fo
 - src/koality/backends/
   - A `Backend` per attached-database type (`duckdb_databases().type`) reads source tables and writes `result_table`: `table_ref`, `query`, `format_filter_value`, `write_results`, `columns`, and optionally `plan` (for `koality explain --connect`)
   - `DuckDBBackend` (default, any catalog DuckDB attaches) and `BigQueryBackend`; `backend_for()` picks one, third parties add theirs via `register_backend()` or the `koality.backends` entry point group
+- src/koality/adaptive.py
+  - A check's `adaptive_thresholds` are set from its earlier results in `result_table` before it runs (`apply_adaptive_thresholds`, called by the executor); `Backend.read_results` reads that history
 - src/koality/extensions.py
   - Installs (if missing) and loads the config's `extensions` before `database_setup`; `koality setup` installs them ahead of a run
 - src/koality/utils.py
