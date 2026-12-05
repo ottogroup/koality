@@ -55,6 +55,8 @@ class Backend(SqlDialect, abc.ABC):
 
     #: The `duckdb_databases().type` of the attached databases this backend handles
     type: ClassVar[str]
+    #: Upper-cased columns that a `SELECT *` leaves out (e.g. BigQuery's `_PARTITIONTIME`), fetched by name
+    pseudo_columns: ClassVar[frozenset[str]] = frozenset()
 
     def __init__(
         self,

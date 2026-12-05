@@ -229,6 +229,7 @@ type CHECK = (
     | _RelCountChangeCheck
     | _IqrOutlierCheck
     | _FreshnessCheck
+    | _CustomSqlCheck
 )
 
 
@@ -454,11 +455,17 @@ class _Check(_CheckDefaults):
     check_column: str | None = Field(default=None, validate_default=True)
     # Whether check_column may be "*", i.e. the check counts rows
     counts_rows: ClassVar[bool] = False
+    # Whether the check reads check_column (CustomSqlCheck only shows it)
+    reads_check_column: ClassVar[bool] = True
+    # Fields the check doesn't take from the defaults (see `_CHECK_FIELDS_BY_TYPE`)
+    not_from_defaults: ClassVar[frozenset[str]] = frozenset()
 
     @field_validator("check_column")
     @classmethod
-    def validate_check_column(cls, value: str | None) -> str:
+    def validate_check_column(cls, value: str | None) -> str | None:
         """Require a column, and reject "*" for checks that read a column's values (which would build invalid SQL)."""
+        if not cls.reads_check_column:
+            return value
         if value is None or not value.strip():
             msg = "check_column is required: set it on the check or in the defaults"
             raise ValueError(msg)
@@ -620,6 +627,8 @@ class _IqrOutlierCheck(_SingleTableCheck):
     """Config model for IqrOutlierCheck."""
 
     check_type: Literal["IqrOutlierCheck"]
+    # A default adaptive_thresholds doesn't apply to IqrOutlierCheck, which rejects it
+    not_from_defaults: ClassVar[frozenset[str]] = frozenset({"adaptive_thresholds"})
     interval_days: int = Field(ge=1)
     how: Literal["both", "upper", "lower"]
     iqr_factor: float = Field(gt=0)
@@ -634,11 +643,32 @@ class _IqrOutlierCheck(_SingleTableCheck):
         return value
 
 
+class _CustomSqlCheck(_SingleTableCheck):
+    """Config model for CustomSqlCheck."""
+
+    check_type: Literal["CustomSqlCheck"]
+    # Each check's own: a default name or sql would repeat in every check, and the query doesn't read check_column
+    not_from_defaults: ClassVar[frozenset[str]] = frozenset({"name", "sql", "check_column"})
+    name: str = Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
+    sql: str = Field(pattern=r"\{table\}")
+    # With a database_accessor, the columns sql reads, which are fetched (None: all of them)
+    columns: list[str] | None = Field(default=None, min_length=1)
+    # Only shown in the results
+    reads_check_column: ClassVar[bool] = False
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        """Reject the metric names of missing data, which the executor and reports treat as such."""
+        if value in ("data_exists", "table_exists"):
+            msg = f"name can't be {value!r}, the metric name of missing data"
+            raise ValueError(msg)
+        return value
+
+
 # The keys each check type accepts, and every key some check type accepts (defaults may set any of them)
 _CHECK_FIELDS_BY_TYPE = {
-    get_args(model.model_fields["check_type"].annotation)[0]: frozenset(model.model_fields)
-    # A default adaptive_thresholds doesn't apply to IqrOutlierCheck, which rejects it
-    - ({"adaptive_thresholds"} if model is _IqrOutlierCheck else set())
+    get_args(model.model_fields["check_type"].annotation)[0]: frozenset(model.model_fields) - model.not_from_defaults
     for model in get_args(CHECK.__value__)
 }
 _CHECK_FIELDS = frozenset().union(*_CHECK_FIELDS_BY_TYPE.values())

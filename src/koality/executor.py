@@ -17,6 +17,7 @@ from koality import checks
 from koality.adaptive import apply_adaptive_thresholds
 from koality.backends import Backend, backend_for
 from koality.checks import (
+    CustomSqlCheck,
     DataQualityCheck,
     FreshnessCheck,
     IqrOutlierCheck,
@@ -92,7 +93,8 @@ def _required_columns(check: DataQualityCheck, *, fetched: bool = True) -> dict[
     """Return the columns `check` reads from each of its source tables (check, filter, join and date columns).
 
     With `fetched`, the columns the executor fetches into memory (with a database_accessor); otherwise the
-    columns the check's own query reads, which skips identifier filters without a concrete value.
+    columns the check's own query reads, which skips identifier filters without a concrete value. Fetched, `*`
+    stands for all columns (a CustomSqlCheck without `columns`).
     """
     if isinstance(check, MatchRateCheck):
         left: set[str] = set(check.join_columns_left)
@@ -116,7 +118,10 @@ def _required_columns(check: DataQualityCheck, *, fetched: bool = True) -> dict[
         return {check.table: columns}
 
     columns: set[str] = set()
-    if check.check_column and check.check_column != "*":
+    if isinstance(check, CustomSqlCheck):
+        # Its check_column is only shown in the results; without `columns`, its SQL may read any column
+        columns.update(check.columns or (["*"] if fetched else []))
+    elif check.check_column and check.check_column != "*":
         columns.add(check.check_column)
     columns.update(_filter_columns(check.filters, fetched=fetched))
     date_filter: dict[str, Any] | None = getattr(check, "date_filter", None)
@@ -239,6 +244,17 @@ def fetch_query(table: str, requirements: Mapping[str, set], backend: Backend) -
     # This preserves the configured prefix in the SELECT while ensuring checks can
     # reference the flattened column name when querying the in-memory table.
     raw_cols = sorted(set(requirements["columns"]))
+    # All columns (e.g. for a CustomSqlCheck): a column named as well would be fetched twice, except a struct
+    # field (fetched flattened) and a pseudo-column, which `*` leaves out (e.g. BigQuery's _PARTITIONTIME)
+    if "*" in raw_cols:
+        raw_cols = [
+            "*",
+            *(
+                col
+                for col in raw_cols
+                if isinstance(col, str) and ("." in col or col.upper() in backend.pseudo_columns)
+            ),
+        ]
     if not raw_cols:
         columns = "*"
     else:
@@ -635,7 +651,7 @@ class CheckExecutor:
                 problems.extend(
                     f"{label}: column '{column}' not found in table '{table}'"
                     for column in sorted(columns)
-                    if _top_level_column(column) not in available
+                    if column != "*" and _top_level_column(column) not in available
                 )
         return problems
 

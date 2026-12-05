@@ -402,6 +402,19 @@ CASES = [
         {"check_type": "FreshnessCheck", "table": "ShopOrders", "check_column": "d", "upper_threshold": 24},
         24,
     ),
+    # O'Brien's two rows on 2024-01-10, one with an amount of 30; all columns fetched
+    Case(
+        "custom_sql",
+        {
+            "check_type": "CustomSqlCheck",
+            "table": "ShopOrders",
+            "name": "rows_plus_amount",
+            "sql": "SELECT COUNT(*) + SUM(amount) FROM {table} {where}",
+            "filters": {"shop": {"column": "shop", "value": "O'Brien"}},
+            "upper_threshold": 32,
+        },
+        32,
+    ),
     Case("count", {"check_type": "CountCheck", "table": "ShopOrders", "check_column": "*", "lower_threshold": 1}, 4),
     # A boolean filter value is written TRUE, which every source (BigQuery too) compares with a boolean column
     Case(

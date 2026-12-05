@@ -1,0 +1,106 @@
+# Copyright (c) 2026 koality maintainers
+"""CustomSqlCheck's validation and SQL assembly, without running a query."""
+
+from typing import Any
+
+import duckdb
+import pytest
+from pydantic import ValidationError
+
+from koality.backends.bigquery import BigQueryBackend
+from koality.checks import CustomSqlCheck
+from koality.cli import _apply_overwrites_to_dict
+from koality.exceptions import KoalityError
+from koality.executor import fetch_query
+from koality.models import Config
+
+pytestmark = pytest.mark.unit
+
+
+def _config(check: dict[str, Any], defaults: dict[str, Any] | None = None) -> dict[str, Any]:
+    return {
+        "name": "custom",
+        "database_setup": "",
+        "database_accessor": "",
+        "defaults": {"table": "orders", **(defaults or {})},
+        "check_bundles": [{"name": "b", "checks": [check]}],
+    }
+
+
+def _custom(**options: Any) -> dict[str, Any]:  # noqa: ANN401
+    return {"check_type": "CustomSqlCheck", "name": "negative_share", "sql": "SELECT 1 FROM {table}", **options}
+
+
+@pytest.mark.parametrize(
+    ("check", "defaults", "message"),
+    [
+        (_custom(name="negative share"), None, "name"),
+        (_custom(name="data_exists"), None, "missing data"),
+        (_custom(sql="SELECT 1"), None, "sql"),
+        (_custom(columns=[]), None, "columns"),
+        (_custom(), {"name": "everywhere"}, "name"),
+        (_custom(), {"sql": "SELECT 1 FROM {table}"}, "sql"),
+    ],
+)
+def test_invalid_configuration(check: dict[str, Any], defaults: dict[str, Any] | None, message: str) -> None:
+    """A bad name (not an identifier, or a missing-data metric), sql without `{table}`, a default name or sql."""
+    with pytest.raises(ValidationError, match=message):
+        Config.model_validate(_config(check, defaults))
+
+
+@pytest.mark.parametrize(
+    ("name", "sql", "message"),
+    [
+        ("1st", "SELECT 1 FROM {table}", "SQL identifier"),
+        ("table_exists", "SELECT 1 FROM {table}", "missing data"),
+        ("ok", "SELECT 1", "{table}"),
+    ],
+)
+def test_the_check_class_validates_too(name: str, sql: str, message: str) -> None:
+    """Created in code, the check rejects the same name and query."""
+    with pytest.raises(KoalityError, match=message):
+        CustomSqlCheck("", None, "orders", name, sql)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT COUNT(*) FROM {table} {where};",
+        "SELECT COUNT(*) FROM {table} {where} ;; ",
+        "SELECT COUNT(*) FROM {table} {where}; -- the day's orders",
+        "SELECT COUNT(*) FROM {table} {where}; /* the day's orders */",
+    ],
+)
+def test_a_trailing_semicolon_is_removed(sql: str) -> None:
+    """A semicolon at the end, also before a comment, would end the query the SQL is embedded in."""
+    check = CustomSqlCheck("", None, "orders", "n", sql)
+
+    assert ";" not in check.query
+    assert 'SELECT COUNT(*) FROM "orders"' in check.query
+
+
+def test_overwriting_the_sql_of_a_check() -> None:
+    """`--overwrites` sets a check's `sql`, which defaults don't set, rather than a filter named `sql`."""
+    config = _config(_custom())
+
+    _apply_overwrites_to_dict(config, [("check_bundles.b.0.sql", "SELECT 2 FROM {table}")])
+
+    assert Config.model_validate(config).check_bundles[0].checks[0].sql == "SELECT 2 FROM {table}"
+
+
+def test_overwriting_the_sql_of_a_check_whose_check_type_is_a_default() -> None:
+    """With the check_type in the bundle's defaults, the check's own `sql` is still set, not a filter."""
+    config = _config({key: value for key, value in _custom().items() if key != "check_type"})
+    config["check_bundles"][0]["defaults"] = {"check_type": "CustomSqlCheck"}
+
+    _apply_overwrites_to_dict(config, [("check_bundles.b.0.sql", "SELECT 2 FROM {table}")])
+
+    assert Config.model_validate(config).check_bundles[0].checks[0].sql == "SELECT 2 FROM {table}"
+
+
+def test_all_columns_keep_bigquerys_pseudo_columns() -> None:
+    """`*` leaves out BigQuery's _PARTITIONTIME, so a filter on it still fetches it by name."""
+    backend = BigQueryBackend(duckdb.connect(), "bq", None)
+    requirements = {"columns": {"*", "revenue", "_PARTITIONTIME"}, "filters": set()}
+
+    assert "SELECT *, _PARTITIONTIME\n" in fetch_query("dataset.orders", requirements, backend)

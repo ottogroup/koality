@@ -18,6 +18,9 @@ Types of changes:
 
 ### Added
 
+- `CustomSqlCheck`: the value of your own SQL query (`sql`, with `{table}` and `{where}` for the check's table and
+  filters) under the metric name `name`; with a `database_accessor`, its `columns` (or all) are fetched
+  ([#122](https://github.com/ottogroup/koality/issues/122))
 - `FreshnessCheck`: the time (`unit: minutes | hours | days`) since the latest value of a timestamp or date column,
   to the end of the date filter's day or `reference: now`; it works when the checked day has no rows, and with a
   `database_accessor` fetches only the latest value ([#121](https://github.com/ottogroup/koality/issues/121))
@@ -188,6 +191,9 @@ Types of changes:
 
 ### Fixed
 
+- A check whose query fails only while its rows are read (e.g. a failed cast, or a scalar subquery with more than
+  one row) is that check's `ERROR`; the run stopped with the exception
+  ([#122](https://github.com/ottogroup/koality/issues/122))
 - The generated SQL of a `value_set` (and of a filter's set of values) lists the values sorted, so the query is the
   same in every run; their order changed with Python's hash seed ([#196](https://github.com/ottogroup/koality/issues/196))
 - `--help` has no lines of only spaces (Click padded the empty line before an option's example), and Click's
