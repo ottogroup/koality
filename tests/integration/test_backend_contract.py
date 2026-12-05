@@ -400,7 +400,13 @@ CASES = [
     # The latest day up to the date filter's (2024-01-10) is that day: 24 hours to its end
     Case(
         "freshness",
-        {"check_type": "FreshnessCheck", "table": "ShopOrders", "check_column": "d", "upper_threshold": 24},
+        {
+            "check_type": "FreshnessCheck",
+            "unit": "hours",
+            "table": "ShopOrders",
+            "check_column": "d",
+            "upper_threshold": 24,
+        },
         24,
     ),
     # O'Brien's two rows on 2024-01-10, one with an amount of 30; all columns fetched

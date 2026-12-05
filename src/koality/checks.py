@@ -1923,7 +1923,8 @@ class FreshnessCheck(DataQualityCheck):
     Args:
         table: The table to check (e.g. "orders", or "dataset.orders" in BigQuery).
         check_column: The timestamp or date column whose latest value is checked (e.g. "updated_at").
-        unit: The unit of the value: "minutes", "hours" (default) or "days".
+        unit: The unit of the value and the thresholds: "minutes", "hours" or "days" (required, so that e.g. 24 is
+            never read in the wrong one).
         reference: "date" (the end of the date filter's day, if there is one) or "now".
         lower_threshold: The check fails if its result is below this.
         upper_threshold: The check fails if its result is above this, e.g. 24 for at most a day old.
@@ -1941,6 +1942,7 @@ class FreshnessCheck(DataQualityCheck):
             database_provider=None,
             table="orders",
             check_column="updated_at",
+            unit="hours",
             upper_threshold=24,
             filters={"partition_date": {"column": "order_date", "value": "2023-01-01", "type": "date"}},
         )
@@ -1960,7 +1962,7 @@ class FreshnessCheck(DataQualityCheck):
         lower_threshold: float = -math.inf,
         upper_threshold: float = math.inf,
         *,
-        unit: Literal["minutes", "hours", "days"] = "hours",
+        unit: Literal["minutes", "hours", "days"],
         reference: Literal["date", "now"] = "date",
         **options: Unpack[CheckOptions],
     ) -> None:
