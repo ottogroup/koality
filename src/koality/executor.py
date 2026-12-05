@@ -39,9 +39,6 @@ from koality.utils import (
     split_table_name,
 )
 
-# Internal constants
-_DATE_RANGE_TUPLE_SIZE = 2
-
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger(__name__)
 
@@ -165,6 +162,26 @@ def _date_window_days(check: DataQualityCheck) -> int:
     return 0
 
 
+def _date_window(check: DataQualityCheck) -> dict[str, Any] | None:
+    """Return the date range a rolling check reads (its day and the days before it) as a filter, None for one day."""
+    date_filter: dict[str, Any] | None = getattr(check, "date_filter", None)
+    window_days = _date_window_days(check)
+    if not date_filter or window_days <= 0:
+        return None
+    date_col = date_filter.get("column")
+    date_val = date_filter.get("value")
+    if not date_col or date_val is None:
+        return None
+    end_iso = str(date_val)
+    try:
+        start_iso = (dt.datetime.fromisoformat(end_iso) - dt.timedelta(days=window_days)).date().isoformat()
+    except (ValueError, TypeError):
+        # All days up to the date
+        start_iso = None
+    # A tuple of ISO dates, which is hashable
+    return {"column": date_col, "operator": "BETWEEN", "value": (start_iso, end_iso), "type": "date"}
+
+
 def data_requirements(checks: Iterable[DataQualityCheck]) -> defaultdict[str, defaultdict[str, set]]:
     """Aggregate the tables, columns and filter groups that `checks` read, which a run fetches into memory.
 
@@ -189,46 +206,13 @@ def data_requirements(checks: Iterable[DataQualityCheck]) -> defaultdict[str, de
             data_requirements[check.right_table]["filters"].add(filter_key_right)
             continue
 
-        table_name = check.table
-        check_filters = check.filters
-        date_filter: dict[str, Any] | None = getattr(check, "date_filter", None)
-
-        if isinstance(check, IqrOutlierCheck):
-            check_filters = {k: v for k, v in check.filters.items() if v.get("type") != "date"}
-
-        # Store unique filter configurations for each table
-        filter_key = _filter_key(check_filters)
-        data_requirements[table_name]["filters"].add(filter_key)
-
-        # For rolling-style checks we also need to ensure historic date ranges are fetched.
-        # Add an explicit BETWEEN-style filter group so fetch_data_into_memory can restrict rows.
-        if date_filter:
-            date_col = date_filter.get("column")
-            date_val = date_filter.get("value")
-            if date_col and date_val is not None:
-                window_days = _date_window_days(check)
-
-                if window_days > 0:
-                    # For hashability store the concrete date strings as tuple (start_iso, end_iso)
-                    # compute actual ISO dates by naive arithmetic here (date_val is already ISO string)
-                    try:
-                        end_iso = str(date_val)
-                        start_iso = (
-                            (dt.datetime.fromisoformat(str(date_val)) - dt.timedelta(days=window_days))
-                            .date()
-                            .isoformat()
-                        )
-                    except (ValueError, TypeError):
-                        start_iso = None
-                        end_iso = str(date_val)
-
-                    between_config = {
-                        "column": date_col,
-                        "operator": "BETWEEN",
-                        "value": (start_iso, end_iso),
-                        "type": "date",
-                    }
-                    data_requirements[table_name]["filters"].add(_filter_key({"__date_range__": between_config}))
+        # The check's own rows: all of its filters, with a rolling window's days instead of its date filter's day.
+        # fetch_query ORs the groups, so each check gets exactly its rows (and the others' too)
+        group = dict(check.filters)
+        if (window := _date_window(check)) is not None:
+            group = {name: spec for name, spec in group.items() if spec.get("type") != "date"}
+            group["__date_range__"] = window
+        data_requirements[check.table]["filters"].add(_filter_key(group))
     return data_requirements
 
 
@@ -264,11 +248,69 @@ def schema_staging(checks: Iterable[DataQualityCheck]) -> dict[str, SchemaCheck]
     return staging
 
 
-def fetch_query(table: str, requirements: Mapping[str, set], backend: Backend) -> str:  # noqa: C901, PLR0912, PLR0915
+def _group_condition(filter_group: frozenset, backend: Backend) -> tuple[str, str]:
+    """Return the condition of one check's filter group (its filters ANDed) and that of its date filters alone.
+
+    Either is "" without conditions; a group without any selects all rows.
+    """
+    filters: dict[str, dict[str, Any]] = {}
+    ranges = []
+    # By name, so that the query doesn't depend on the set's order
+    for name, cfg_items in sorted(filter_group, key=lambda item: item[0]):
+        # Back to lists, the type filter values have everywhere else (e.g. in a backend's literals)
+        cfg = {key: list(value) if isinstance(value, tuple) else value for key, value in cfg_items}
+        if name != "__date_range__":
+            filters[name] = cfg
+            continue
+        column = backend.date_column(str(cfg["column"]))
+        start, end = cfg["value"]
+        if start:
+            ranges.append(f"{column} BETWEEN {backend.date_literal(start)} AND {backend.date_literal(end)}")
+        else:
+            ranges.append(f"{column} <= {backend.date_literal(end)}")
+
+    def where(selected: dict[str, dict[str, Any]]) -> list[str]:
+        # Dotted columns (e.g. "value.shopId") stay as they are, as the source names them
+        statement = DataQualityCheck.assemble_where_statement(selected, strip_dotted_columns=False, dialect=backend)
+        return [condition] if (condition := statement.strip().removeprefix("WHERE").strip()) else []
+
+    dates = where({name: cfg for name, cfg in filters.items() if cfg.get("type") == "date"})
+    condition = " AND ".join(f"({condition})" for condition in [*ranges, *where(filters)])
+    return condition, " AND ".join(f"({condition})" for condition in [*ranges, *dates])
+
+
+def _fetch_where(filter_groups: Iterable[frozenset], backend: Backend) -> str:
+    """Return the WHERE clause of the rows any of the checks' filter groups selects ("" for all rows).
+
+    Each group is one check's rows (its filters, with a rolling window's date range instead of its day), so the
+    groups are ORed; a group without conditions (a check without filters) needs all rows. If every group has a date
+    condition, their days are ANDed on their own too: a source prunes partitions (or skips row groups) by a date
+    condition at the top, but can't by one only inside the ORed groups.
+    """
+    groups: set[tuple[str, str]] = set()
+    for filter_group in filter_groups:
+        condition, date_condition = _group_condition(filter_group, backend)
+        if not condition:
+            return ""
+        groups.add((condition, date_condition))
+    conditions = sorted({condition for condition, _ in groups})
+    if not conditions:
+        return ""
+    if len(conditions) == 1:
+        return f"WHERE {conditions[0]}"
+    where = " OR ".join(f"({condition})" for condition in conditions)
+    date_conditions = sorted({date_condition for _, date_condition in groups})
+    if "" in date_conditions:
+        return f"WHERE {where}"
+    days = " OR ".join(f"({date_condition})" for date_condition in date_conditions)
+    return f"WHERE ({days}) AND ({where})"
+
+
+def fetch_query(table: str, requirements: Mapping[str, set], backend: Backend) -> str:
     """Return the SELECT that fetches `table`'s required columns and rows from the source, in `backend`'s SQL.
 
-    `requirements` is the table's entry of `data_requirements`: its filter groups are combined into one WHERE
-    clause, which ORs the date conditions and ANDs them with the other filters.
+    `requirements` is the table's entry of `data_requirements`: its filter groups (see `_fetch_where`) are combined
+    into one WHERE clause.
     """
     # Use configured column names when building the SELECT list. For columns that
     # reference nested fields (e.g., "value.shopId") keep the configured expression
@@ -323,85 +365,11 @@ def fetch_query(table: str, requirements: Mapping[str, set], backend: Backend) -
                 select_parts.append(col)
         columns = ", ".join(select_parts)
 
-    # Combine all unique filter groups. Separate date filters from other filters.
-    # All date-related conditions (BETWEEN ranges and date equality) should be ORed.
-    # Non-date filters should be ANDed with the date conditions.
-    date_filters_sql = set()
-    other_filters_sql = set()
-
-    for filter_group in requirements["filters"]:
-        filter_dict = {}
-        date_filter_dict = {}
-        for item in filter_group:
-            # Expect each item to be a (name, frozenset(cfg_items)) tuple
-            if not (isinstance(item, tuple) and len(item) == _DATE_RANGE_TUPLE_SIZE):
-                # Skip unexpected shapes
-                continue
-            name, cfg_items = item
-            # Back to lists, the type filter values have everywhere else (e.g. in a backend's literals)
-            cfg = {key: list(value) if isinstance(value, tuple) else value for key, value in cfg_items}
-            if name == "__date_range__":
-                col = str(cfg.get("column") or "")
-                val = cfg.get("value")
-                is_range = bool(col) and isinstance(val, list) and len(val) == _DATE_RANGE_TUPLE_SIZE
-                if is_range and val[0]:
-                    start_iso, end_iso = val
-                    start, end = backend.date_literal(start_iso), backend.date_literal(end_iso)
-                    cond = f"{backend.date_column(col)} BETWEEN {start} AND {end}"
-                    date_filters_sql.add(f"({cond})")
-                elif is_range:
-                    cond = f"{backend.date_column(col)} <= {backend.date_literal(val[1])}"
-                    date_filters_sql.add(f"({cond})")
-                # date_range handled; continue to next group
-                continue
-            # Separate date-type filters from other filters
-            if cfg.get("type") == "date":
-                date_filter_dict[name] = dict(cfg)
-            else:
-                filter_dict[name] = dict(cfg)
-
-        # Process date filters separately and add to date_filters_sql
-        if date_filter_dict:
-            where_clause = DataQualityCheck.assemble_where_statement(
-                date_filter_dict,
-                strip_dotted_columns=False,
-                dialect=backend,
-            )
-            if where_clause.strip().startswith("WHERE"):
-                conditions = where_clause.strip()[len("WHERE") :].strip()
-                if conditions:
-                    date_filters_sql.add(f"({conditions})")
-
-        # Process non-date filters
-        if filter_dict:
-            # When fetching from the source DB, preserve dotted column expressions
-            # (e.g., "value.shopId") in the WHERE so the source provider sees the
-            # original column reference. The assemble_where_statement default strips
-            # dotted prefixes; pass strip_dotted_columns=False here to keep them.
-            where_clause = DataQualityCheck.assemble_where_statement(
-                filter_dict,
-                strip_dotted_columns=False,
-                dialect=backend,
-            )
-            if where_clause.strip().startswith("WHERE"):
-                conditions = where_clause.strip()[len("WHERE") :].strip()
-                if conditions:
-                    other_filters_sql.add(f"({conditions})")
-
-    # Build final WHERE clause: OR all date filters together, AND with other filters.
-    final_where_clause = ""
-    if date_filters_sql and other_filters_sql:
-        date_part = " OR ".join(sorted(date_filters_sql))
-        other_part = " OR ".join(sorted(other_filters_sql))
-        final_where_clause = f"WHERE ({date_part}) AND ({other_part})"
-    elif date_filters_sql:
-        final_where_clause = "WHERE " + " OR ".join(sorted(date_filters_sql))
-    elif other_filters_sql:
-        final_where_clause = "WHERE " + " OR ".join(sorted(other_filters_sql))
+    where = _fetch_where(requirements["filters"], backend)
     return f"""
             SELECT {columns}
             FROM {backend.table_ref(table)}
-            {final_where_clause}
+            {where}
             """  # noqa: S608
 
 

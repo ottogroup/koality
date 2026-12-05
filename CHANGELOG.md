@@ -205,6 +205,10 @@ Types of changes:
 
 ### Fixed
 
+- With a `database_accessor`, each check gets its own rows: the fetch ORs each check's filters (ANDed, with a rolling
+  window's days instead of its day) instead of ANDing all date conditions with all other filters, which dropped the
+  rows of a check without another check's filter (e.g. a count of all shops next to one of shop A) or without its
+  date filter ([#228](https://github.com/ottogroup/koality/issues/228))
 - A check whose value isn't a number (e.g. a `MaxCheck`, `MinCheck` or `QuantileCheck` on a date column) is that
   check's `ERROR`; the run stopped with a `TypeError` ([#200](https://github.com/ottogroup/koality/issues/200))
 - A check whose query fails only while its rows are read (e.g. a failed cast, or a scalar subquery with more than
