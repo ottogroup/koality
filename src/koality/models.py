@@ -543,6 +543,10 @@ class _RollingValuesInSetCheck(_BaseValuesInSetCheck):
     """Config model for RollingValuesInSetCheck."""
 
     check_type: Literal["RollingValuesInSetCheck"]
+    # The days before the date filter's day in the window
+    rolling_days: int = Field(default=14, ge=1)
+    # Not from the defaults, where rolling_days (a RelCountChangeCheck's) didn't apply to this check before
+    not_from_defaults: ClassVar[frozenset[str]] = frozenset({"rolling_days"})
 
 
 class _DuplicateCheck(_SingleTableCheck):
@@ -682,7 +686,11 @@ class _RelCountChangeCheck(_SingleTableCheck):
 
     check_type: Literal["RelCountChangeCheck"]
     rolling_days: int = Field(ge=1)
+    # Count the column's distinct values, or (False) all its non-NULL values; rows ("*") either way
+    distinct: bool = True
     counts_rows: ClassVar[bool] = True
+    # Not from the defaults, where distinct (a CountCheck's) didn't apply to this check before
+    not_from_defaults: ClassVar[frozenset[str]] = frozenset({"distinct"})
 
 
 class _FreshnessCheck(_SingleTableCheck):
@@ -1067,7 +1075,10 @@ class Config(BaseModel):
         if names := unused(self.defaults, [check for bundle in self.check_bundles for check in bundle.checks]):
             problems.append(f"defaults {names}")
         if problems:
-            msg = f"Not an argument of any check they apply to: {'; '.join(problems)}"
+            msg = (
+                "Not an argument that any check they apply to takes from the defaults (some, e.g. a "
+                f"RollingValuesInSetCheck's rolling_days, must be set on the check): {'; '.join(problems)}"
+            )
             raise ValueError(msg)
         return self
 

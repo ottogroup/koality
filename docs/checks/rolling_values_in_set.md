@@ -1,6 +1,6 @@
 # RollingValuesInSetCheck
 
-Like the [`ValuesInSetCheck`](values_in_set.md), over the checked day and the 14 days before it.
+Like the [`ValuesInSetCheck`](values_in_set.md), over the checked day and the `rolling_days` days before it (14 by default).
 
 ```yaml
 defaults:
@@ -16,6 +16,7 @@ check_bundles:
         table: orders
         check_column: payment_method
         value_set: [card, invoice, paypal]
+        rolling_days: 7   # the day and the 7 days before it
         lower_threshold: 0.99
 ```
 
@@ -25,7 +26,8 @@ check_bundles:
 |---|---|---|
 | `check_column` | yes | the column whose values are compared |
 | `value_set` | yes | the allowed values |
-| a filter with `type: date` | yes | the checked day; the window is the 14 days before it and the day |
+| `rolling_days` | no | how many days before the checked day the window covers (default 14, at least 1) |
+| a filter with `type: date` | yes | the checked day; the window is the `rolling_days` days before it and the day |
 
 Plus the [options every check has](index.md#options-of-every-check).
 
@@ -43,10 +45,13 @@ SELECT
 FROM
     "orders"
 WHERE
-    CAST(order_date AS DATE) BETWEEN (DATE '2024-01-31' - INTERVAL 14 DAY) AND DATE '2024-01-31'
+    CAST(order_date AS DATE) BETWEEN (DATE '2024-01-31' - INTERVAL 7 DAY) AND DATE '2024-01-31'
 ```
 
 ## Pitfalls
 
 - Without a date filter, the check is a configuration error.
-- The window is fixed at 14 days; the fetched data covers it, so the run reads 15 days of rows.
+- The fetched data covers the window, so the run reads `rolling_days` + 1 days of rows.
+- `rolling_days` isn't taken from the defaults, where it is a `RelCountChangeCheck`'s option: set it on the check.
+- The value's name doesn't include `rolling_days`: after changing it, a check's earlier results (e.g. the history
+  of its `adaptive_thresholds`) are those of the other window.

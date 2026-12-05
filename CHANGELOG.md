@@ -18,6 +18,10 @@ Types of changes:
 
 ### Added
 
+- `RollingValuesInSetCheck` takes `rolling_days`, the days before the checked day in its window (14 by default), and
+  `RelCountChangeCheck` takes `distinct` (`true` by default; `false` counts all of a column's non-NULL values, as
+  `<column>_value_count_change`). Neither is taken from the defaults, so existing configs keep their results
+  ([#125](https://github.com/ottogroup/koality/issues/125))
 - `SchemaCheck`: the number of `expected` columns (each with its type, as the database names it) that a table lacks
   or has with another type; with a `database_accessor`, only the column types are fetched, through the new
   `Backend.column_types` ([#124](https://github.com/ottogroup/koality/issues/124))

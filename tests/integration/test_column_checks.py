@@ -406,6 +406,29 @@ def test_rolling_values_in_set_check_value_given_2_days(duckdb_client: duckdb.Du
     assert result["VALUE"] == 0.75
 
 
+@pytest.mark.parametrize(("rolling_days", "value"), [(14, 0.75), (13, 1.0)])
+def test_rolling_values_in_set_check_rolling_days(
+    duckdb_client: duckdb.DuckDBPyConnection,
+    rolling_days: int,
+    value: float,
+) -> None:
+    """The window is the checked day and the rolling_days before it: 13 days before 2023-01-15 leave 2023-01-01 out."""
+    check = RollingValuesInSetCheck(
+        database_accessor="",
+        database_provider=None,
+        table="dummy_table",
+        check_column="assortment",
+        filters={
+            "date": {"column": "DATE", "value": "2023-01-15", "type": "date"},
+            "shop_id": {"column": "shop_code", "value": "SHOP001", "type": "identifier"},
+        },
+        value_set='("toys")',
+        rolling_days=rolling_days,
+    )
+
+    assert check(duckdb_client)["VALUE"] == value
+
+
 def test_duplicate_check_duplicates(duckdb_client: duckdb.DuckDBPyConnection) -> None:
     """Test duplicate check finds 1 duplicate in assortment column with 3 distinct values."""
     check = DuplicateCheck(

@@ -3979,6 +3979,11 @@
           "minimum": 1,
           "title": "Rolling Days",
           "type": "integer"
+        },
+        "distinct": {
+          "default": true,
+          "title": "Distinct",
+          "type": "boolean"
         }
       },
       "required": [
@@ -4151,6 +4156,12 @@
           "const": "RollingValuesInSetCheck",
           "title": "Check Type",
           "type": "string"
+        },
+        "rolling_days": {
+          "default": 14,
+          "minimum": 1,
+          "title": "Rolling Days",
+          "type": "integer"
         }
       },
       "required": [

@@ -161,8 +161,7 @@ def _date_window_days(check: DataQualityCheck) -> int:
     if isinstance(check, DriftCheck):
         return check.reference_days
     if isinstance(check, RollingValuesInSetCheck):
-        # RollingValuesInSetCheck currently uses a 14-day window
-        return 14
+        return check.rolling_days
     return 0
 
 
