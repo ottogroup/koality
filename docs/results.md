@@ -172,10 +172,12 @@ Values not in the set: 'lost' (8), NULL (6).
 |---|---|
 | `ValuesInSetCheck`, `RollingValuesInSetCheck` | the values not in the set (NULL included), over the check's rows |
 | `RegexMatchCheck` | the values not matching the pattern (NULL included) |
-| `DuplicateCheck` | the repeated values (NULL included: NULLs count as duplicates) |
+| `DuplicateCheck` | the repeated values (NULL included: NULLs count as duplicates), or with `check_columns` the repeated combinations |
 | `NullRatioCheck` | the NULL rows per identifier, with an identifier filter covering all identifiers (`value: "*"`) |
 | `OccurrenceCheck` | `max`: the values occurring more often than `upper_threshold`; `min`: less often than `lower_threshold` |
 | `MaxCheck`, `MinCheck` | the values above `upper_threshold`, below `lower_threshold` |
+| `StringLengthCheck` | `max`: the values longer than `upper_threshold`; `min`: shorter than `lower_threshold` |
+| `RangeRatioCheck` | the values outside the range (NULL included) |
 | `IqrOutlierCheck` | the checked day's values outside the computed bounds |
 | `DriftCheck` | `psi` without `bins`: the values whose share changed the most, with their share and reference share |
 | every check, on an error | the check's query and the error (in the result, not in the message) |

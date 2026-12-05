@@ -5,7 +5,7 @@ import difflib
 import math
 import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from typing import Annotated, Any, ClassVar, Literal, Self, get_args
 
 import yaml
@@ -224,6 +224,11 @@ type CHECK = (
     | _AverageCheck
     | _MaxCheck
     | _MinCheck
+    | _SumCheck
+    | _StddevCheck
+    | _QuantileCheck
+    | _StringLengthCheck
+    | _RangeRatioCheck
     | _OccurrenceCheck
     | _MatchRateCheck
     | _RelCountChangeCheck
@@ -543,6 +548,16 @@ class _DuplicateCheck(_SingleTableCheck):
     """Config model for DuplicateCheck."""
 
     check_type: Literal["DuplicateCheck"]
+    # A composite key, instead of check_column
+    check_columns: list[str] | None = Field(default=None, min_length=2)
+
+    @model_validator(mode="before")
+    @classmethod
+    def name_the_key_columns(cls, data: object) -> object:
+        """With `check_columns`, check_column (also one from the defaults) is the columns, as the results show them."""
+        if isinstance(data, dict) and isinstance(data.get("check_columns"), list) and data["check_columns"]:
+            data = {**data, "check_column": ", ".join(str(column) for column in data["check_columns"])}
+        return data
 
 
 class _CountCheck(_SingleTableCheck):
@@ -569,6 +584,59 @@ class _MinCheck(_SingleTableCheck):
     """Config model for MinCheck."""
 
     check_type: Literal["MinCheck"]
+
+
+class _SumCheck(_SingleTableCheck):
+    """Config model for SumCheck."""
+
+    check_type: Literal["SumCheck"]
+
+
+class _StddevCheck(_SingleTableCheck):
+    """Config model for StddevCheck."""
+
+    check_type: Literal["StddevCheck"]
+
+
+class _QuantileCheck(_SingleTableCheck):
+    """Config model for QuantileCheck."""
+
+    check_type: Literal["QuantileCheck"]
+    quantile: float = Field(ge=0, le=1)
+
+
+class _StringLengthCheck(_SingleTableCheck):
+    """Config model for StringLengthCheck."""
+
+    check_type: Literal["StringLengthCheck"]
+    # Required: a threshold means something else for each
+    aggregate: Literal["min", "max", "avg"]
+
+
+class _RangeRatioCheck(_SingleTableCheck):
+    """Config model for RangeRatioCheck."""
+
+    check_type: Literal["RangeRatioCheck"]
+    # Bounds included; a number, or e.g. a date, timestamp or text compared with the column's values
+    min_value: int | float | datetime | date | str | None = None
+    max_value: int | float | datetime | date | str | None = None
+
+    @model_validator(mode="after")
+    def validate_a_bound(self) -> Self:
+        """Require at least one bound: without, every value would be in the range."""
+        if self.min_value is None and self.max_value is None:
+            msg = "RangeRatioCheck needs min_value, max_value or both"
+            raise ValueError(msg)
+        try:
+            bounds = (self.min_value, self.max_value)
+            inverted = not any(isinstance(bound, str | None) for bound in bounds) and bounds[0] > bounds[1]  # ty: ignore[unsupported-operator]
+        except TypeError:
+            # Bounds of different types (e.g. a number and a date) are compared by the database, as is text
+            inverted = False
+        if inverted:
+            msg = f"RangeRatioCheck's min_value ({self.min_value!r}) is above its max_value ({self.max_value!r})"
+            raise ValueError(msg)
+        return self
 
 
 class _OccurrenceCheck(_SingleTableCheck):
@@ -702,6 +770,15 @@ def _defaults_dict(values: object) -> dict:
     return values if isinstance(values, dict) else {}
 
 
+def _overrides_composite_key(*levels: dict) -> bool:
+    """Return whether the most specific of `levels` naming a column names a check_column, not check_columns.
+
+    Its check_column then overrides a composite key (check_columns) from less specific defaults.
+    """
+    level = next((level for level in levels if "check_column" in level or "check_columns" in level), {})
+    return "check_column" in level and "check_columns" not in level
+
+
 def _check_defaults(values: dict) -> dict:
     """Return the defaults that are check fields; run-level settings stay global, unknown keys are reported."""
     return {key: value for key, value in values.items() if key in _CHECK_FIELDS}
@@ -832,6 +909,8 @@ class Config(BaseModel):
                     )
                     # Merge order: defaults -> check_bundle.defaults -> check
                     merged = {**{key: value for key, value in inherited.items() if key in accepted}, **check}
+                    if _overrides_composite_key(check, bundle_defaults):
+                        merged.pop("check_columns", None)
 
                     # Deep merge for 'filters' dict
                     merged["filters"] = cls._merge_filters(global_filters, bundle_filters, check.get("filters", {}))

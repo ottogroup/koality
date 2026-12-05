@@ -13,6 +13,7 @@ import difflib
 import functools
 import math
 import os
+import statistics
 import time
 import urllib.request
 from collections.abc import Callable, Iterator, Mapping
@@ -523,6 +524,41 @@ CASES = [
         20 / 22,
     ),
     Case("duplicates", {"check_type": "DuplicateCheck", "table": "ShopOrders", "check_column": "skuCode"}, 1),
+    # A-1 twice on the day
+    Case(
+        "duplicates_composite",
+        {"check_type": "DuplicateCheck", "table": "ShopOrders", "check_columns": ["d", "skuCode"]},
+        1,
+    ),
+    Case("sum", {"check_type": "SumCheck", "table": "ShopOrders", "check_column": "amount"}, 80),
+    Case(
+        "stddev",
+        {"check_type": "StddevCheck", "table": "ShopOrders", "check_column": "amount"},
+        statistics.stdev([10, 30, 40]),
+    ),
+    Case(
+        "quantile",
+        {"check_type": "QuantileCheck", "table": "ShopOrders", "check_column": "amount", "quantile": 0.5},
+        30,
+    ),
+    # O'Brien
+    Case(
+        "string_length",
+        {"check_type": "StringLengthCheck", "table": "ShopOrders", "check_column": "shop", "aggregate": "max"},
+        7,
+    ),
+    # 10 and 30 of 10, NULL, 30 and 40
+    Case(
+        "range_ratio",
+        {
+            "check_type": "RangeRatioCheck",
+            "table": "ShopOrders",
+            "check_column": "amount",
+            "min_value": 0,
+            "max_value": 30,
+        },
+        0.5,
+    ),
     Case("average", {"check_type": "AverageCheck", "table": "ShopOrders", "check_column": "amount"}, 80 / 3),
     Case("max", {"check_type": "MaxCheck", "table": "ShopOrders", "check_column": "amount"}, 40),
     Case("min", {"check_type": "MinCheck", "table": "ShopOrders", "check_column": "amount"}, 10),

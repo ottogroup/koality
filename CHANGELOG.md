@@ -18,6 +18,9 @@ Types of changes:
 
 ### Added
 
+- New checks: `SumCheck`, `StddevCheck`, `QuantileCheck` (`quantile`), `StringLengthCheck` (the `min`, `max` or `avg`
+  length, as the required `aggregate`) and `RangeRatioCheck` (the share of values from `min_value` to `max_value`);
+  `DuplicateCheck` takes `check_columns` for a composite key ([#124](https://github.com/ottogroup/koality/issues/124))
 - `DriftCheck`: how much a column's distribution on the checked day differs from the `reference_days` days before,
   as the Population Stability Index (`method: psi`, per value or, with `bins`, per quantile bin) or the
   Kolmogorov-Smirnov statistic (`method: ks`); a failed PSI without `bins` lists the values whose share changed the
@@ -195,6 +198,8 @@ Types of changes:
 
 ### Fixed
 
+- A check whose value isn't a number (e.g. a `MaxCheck`, `MinCheck` or `QuantileCheck` on a date column) is that
+  check's `ERROR`; the run stopped with a `TypeError` ([#200](https://github.com/ottogroup/koality/issues/200))
 - A check whose query fails only while its rows are read (e.g. a failed cast, or a scalar subquery with more than
   one row) is that check's `ERROR`; the run stopped with the exception
   ([#122](https://github.com/ottogroup/koality/issues/122))

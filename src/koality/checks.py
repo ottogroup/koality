@@ -6,6 +6,7 @@ import datetime as dt
 import math
 import re
 from collections.abc import Iterable
+from decimal import Decimal
 from typing import Any, ClassVar, Literal, TypedDict, Unpack
 
 import duckdb
@@ -408,7 +409,12 @@ class DataQualityCheck(abc.ABC):
         result, error = self._check(duckdb_client, self.query)
 
         check_value = result[0][self.name] if result else None
-        check_value = float(check_value) if check_value is not None else None
+        try:
+            check_value = float(check_value) if check_value is not None else None
+        except (TypeError, ValueError):
+            # e.g. the quantile or maximum of a date column: an errored check, not a failed run
+            error = f"the value {check_value!r} is not a number"
+            check_value = None
 
         date = self.date_filter["value"] if self.date_filter else dt.datetime.now(tz=dt.UTC).date().isoformat()
 
@@ -1092,11 +1098,16 @@ class RollingValuesInSetCheck(ValuesInSetCheck):
 
 
 class DuplicateCheck(ColumnTransformationCheck):
-    """Check the number of duplicates for a specific column.
+    """Check the number of duplicates of a column, or of a combination of columns (a composite key).
 
-    Counts all rows minus distinct counts. Takes the arguments of
+    Counts all rows minus the distinct values (or combinations). Takes the arguments of
     [`ColumnTransformationCheck`][koality.checks.ColumnTransformationCheck] and the options in
     [`CheckOptions`][koality.checks.CheckOptions].
+
+    Args:
+        check_column: The column whose values must be unique; with `check_columns`, None.
+        check_columns: The columns whose combinations must be unique (at least two), e.g. `["order_id", "line"]`;
+            replaces `check_column`.
 
     Example:
         ```python
@@ -1119,15 +1130,87 @@ class DuplicateCheck(ColumnTransformationCheck):
     """
 
     transformation_name = "duplicates"
+    MIN_KEY_COLUMNS: ClassVar[int] = 2
+
+    def __init__(
+        self,
+        database_accessor: str,
+        database_provider: DatabaseProvider | None,
+        table: str,
+        check_column: str | None = None,
+        lower_threshold: float = -math.inf,
+        upper_threshold: float = math.inf,
+        *,
+        check_columns: list[str] | None = None,
+        **options: Unpack[CheckOptions],
+    ) -> None:
+        """Initialize the duplicate check."""
+        if check_columns is not None:
+            if len(check_columns) < self.MIN_KEY_COLUMNS:
+                msg = f"check_columns needs at least {self.MIN_KEY_COLUMNS} columns; name one as check_column"
+                raise KoalityError(msg)
+            # The results show the columns as check_column
+            check_column = ", ".join(check_columns)
+        elif check_column is None:
+            msg = "DuplicateCheck needs check_column (or check_columns for a composite key)"
+            raise KoalityError(msg)
+        self.check_columns = list(check_columns) if check_columns is not None else None
+        super().__init__(
+            database_accessor=database_accessor,
+            database_provider=database_provider,
+            table=table,
+            check_column=check_column,
+            lower_threshold=lower_threshold,
+            upper_threshold=upper_threshold,
+            **options,
+        )
+
+    @property
+    def key_columns(self) -> list[str]:
+        """Return the in-memory names of the key's columns (one without `check_columns`)."""
+        if self.check_columns is None:
+            return [self.in_memory_column]
+        # The executor flattens struct fields when it fetches them (see `in_memory_column`)
+        return [column.replace(".", "_") if self.database_accessor else column for column in self.check_columns]
+
+    def assemble_name(self) -> str:
+        """Return the check name, e.g. `sku_id_duplicates`, or `order_id_line_duplicates` for a composite key."""
+        if self.check_columns is None:
+            return super().assemble_name()
+        return "_".join(column.split(".")[-1] for column in self.check_columns) + f"_{self.transformation_name}"
 
     def transformation_statement(self) -> str:
         """Return the SQL statement for counting duplicates."""
-        return f"COUNT(*) - COUNT(DISTINCT {self.in_memory_column}) AS {self.name}"
+        if self.check_columns is None:
+            return f"COUNT(*) - COUNT(DISTINCT {self.in_memory_column}) AS {self.name}"
+        # A row of the key's values: NULLs in it compare as equal, as in GROUP BY
+        return f"COUNT(*) - COUNT(DISTINCT ({', '.join(self.key_columns)})) AS {self.name}"
 
     def diagnostics_query(self) -> tuple[str, str]:
-        """Return the most repeated values; NULLs count as duplicates, as in the check's value."""
-        having = f"COUNT(*) > 1 OR {self.in_memory_column} IS NULL"
-        return "Repeated values", self.values_query(having=having)
+        """Return the most repeated values (or combinations); a single column's NULLs count as duplicates."""
+        if self.check_columns is None:
+            having = f"COUNT(*) > 1 OR {self.in_memory_column} IS NULL"
+            return "Repeated values", self.values_query(having=having)
+        # Named as configured, so that struct fields with the same name (`a.id`, `b.id`) stay apart in the rows
+        columns = ", ".join(
+            f"{column} AS {quote_identifier(name)}"
+            for column, name in zip(self.key_columns, self.check_columns, strict=True)
+        )
+        return (
+            "Repeated combinations",
+            f"""
+        SELECT
+            {columns},
+            COUNT(*) AS count
+        FROM
+            {self.table_ref(self.table)}
+        {self.diagnostics_where()}
+        GROUP BY ALL
+        HAVING COUNT(*) > 1
+        ORDER BY count DESC, {", ".join(f"{column} NULLS FIRST" for column in self.key_columns)}
+        LIMIT {self.diagnostics_sample_size}
+        """,
+        )
 
 
 class CountCheck(ColumnTransformationCheck):
@@ -1262,6 +1345,255 @@ class MinCheck(ColumnTransformationCheck):
             return None
         condition = f"{self.in_memory_column} < {self.lower_threshold}"
         return "Values below the lower threshold", self.values_query(condition, order="value ASC")
+
+
+class SumCheck(ColumnTransformationCheck):
+    """Compute the sum (SUM) of a numeric column for the filtered rows, e.g. a day's revenue.
+
+    Takes the arguments of [`ColumnTransformationCheck`][koality.checks.ColumnTransformationCheck] and the options in
+    [`CheckOptions`][koality.checks.CheckOptions]. Thresholds apply to the sum; NULLs don't count, and without any
+    value the sum is NULL (which fails).
+    """
+
+    transformation_name = "sum"
+
+    def transformation_statement(self) -> str:
+        """Return the SQL statement for computing the sum."""
+        return f"SUM({self.in_memory_column}) AS {self.name}"
+
+
+class StddevCheck(ColumnTransformationCheck):
+    """Compute the (sample) standard deviation (STDDEV_SAMP) of a numeric column for the filtered rows.
+
+    Takes the arguments of [`ColumnTransformationCheck`][koality.checks.ColumnTransformationCheck] and the options in
+    [`CheckOptions`][koality.checks.CheckOptions]. Thresholds apply to the standard deviation; NULLs don't count, and
+    with fewer than two values it is NULL (which fails).
+    """
+
+    transformation_name = "stddev"
+
+    def transformation_statement(self) -> str:
+        """Return the SQL statement for computing the sample standard deviation."""
+        return f"STDDEV_SAMP({self.in_memory_column}) AS {self.name}"
+
+
+class QuantileCheck(ColumnTransformationCheck):
+    """Compute a quantile (QUANTILE_CONT) of a numeric column for the filtered rows, e.g. the median.
+
+    Takes the arguments of [`ColumnTransformationCheck`][koality.checks.ColumnTransformationCheck] (except
+    `transformation_name`) and the options in [`CheckOptions`][koality.checks.CheckOptions]. Thresholds apply to the
+    quantile, interpolated between the two nearest values; NULLs don't count.
+
+    Args:
+        quantile: The quantile, from 0 to 1 (e.g. 0.5 for the median, 0.95 for the 95th percentile).
+
+    Example:
+        ```python
+        from koality.checks import QuantileCheck
+
+        QuantileCheck(
+            database_accessor="",
+            database_provider=None,
+            table="orders",
+            check_column="delivery_hours",
+            quantile=0.95,
+            upper_threshold=72,
+        )
+        ```
+
+    """
+
+    def __init__(
+        self,
+        database_accessor: str,
+        database_provider: DatabaseProvider | None,
+        table: str,
+        check_column: str,
+        lower_threshold: float = -math.inf,
+        upper_threshold: float = math.inf,
+        *,
+        quantile: float,
+        **options: Unpack[CheckOptions],
+    ) -> None:
+        """Initialize the quantile check."""
+        if not 0 <= quantile <= 1:
+            msg = f"quantile must be between 0 and 1, not {quantile!r}"
+            raise KoalityError(msg)
+        self.quantile = float(quantile)
+        super().__init__(
+            database_accessor=database_accessor,
+            database_provider=database_provider,
+            table=table,
+            check_column=check_column,
+            lower_threshold=lower_threshold,
+            upper_threshold=upper_threshold,
+            # e.g. quantile_0_95; positional, as an exponent (1e-05) isn't valid in the name's identifier
+            transformation_name=f"quantile_{format(Decimal(repr(self.quantile)).normalize(), 'f').replace('.', '_')}",
+            **options,
+        )
+
+    def transformation_statement(self) -> str:
+        """Return the SQL statement for computing the quantile."""
+        return f"QUANTILE_CONT({self.in_memory_column}, {self.quantile!r}) AS {self.name}"
+
+
+class StringLengthCheck(ColumnTransformationCheck):
+    """Check the shortest, longest or average length (in characters) of a text column's values.
+
+    Takes the arguments of [`ColumnTransformationCheck`][koality.checks.ColumnTransformationCheck] (except
+    `transformation_name`) and the options in [`CheckOptions`][koality.checks.CheckOptions]. NULLs don't count.
+
+    Args:
+        aggregate: Which length the thresholds apply to: "min", "max" or "avg".
+
+    Example:
+        ```python
+        from koality.checks import StringLengthCheck
+
+        StringLengthCheck(
+            database_accessor="",
+            database_provider=None,
+            table="products",
+            check_column="sku",
+            aggregate="max",
+            upper_threshold=32,
+        )
+        ```
+
+    """
+
+    AGGREGATES: ClassVar[tuple[str, ...]] = ("min", "max", "avg")
+
+    def __init__(
+        self,
+        database_accessor: str,
+        database_provider: DatabaseProvider | None,
+        table: str,
+        check_column: str,
+        lower_threshold: float = -math.inf,
+        upper_threshold: float = math.inf,
+        *,
+        aggregate: Literal["min", "max", "avg"],
+        **options: Unpack[CheckOptions],
+    ) -> None:
+        """Initialize the string length check."""
+        if aggregate not in self.AGGREGATES:
+            msg = f"aggregate must be one of {', '.join(self.AGGREGATES)}, not {aggregate!r}"
+            raise KoalityError(msg)
+        self.aggregate = aggregate
+        super().__init__(
+            database_accessor=database_accessor,
+            database_provider=database_provider,
+            table=table,
+            check_column=check_column,
+            lower_threshold=lower_threshold,
+            upper_threshold=upper_threshold,
+            transformation_name=f"{aggregate}_length",
+            **options,
+        )
+
+    def transformation_statement(self) -> str:
+        """Return the SQL statement for the aggregate of the values' lengths."""
+        return f"{self.aggregate.upper()}(LENGTH({self.in_memory_column})) AS {self.name}"
+
+    def diagnostics_query(self) -> tuple[str, str] | None:
+        """Return the longest values above the upper threshold (max) or the shortest below the lower one (min)."""
+        length = f"LENGTH({self.in_memory_column})"
+        if self.aggregate == "max" and math.isfinite(self.upper_threshold):
+            condition = f"{length} > {self.upper_threshold}"
+            # The grouped column, not the `value` alias: a table's own `value` column would shadow it
+            return "Values longer than the upper threshold", self.values_query(condition, order=f"{length} DESC")
+        if self.aggregate == "min" and math.isfinite(self.lower_threshold):
+            condition = f"{length} < {self.lower_threshold}"
+            return "Values shorter than the lower threshold", self.values_query(condition, order=length)
+        return None
+
+
+class RangeRatioCheck(ColumnTransformationCheck):
+    """Check the share of a column's values within a range, e.g. prices from 0 to 10000.
+
+    Takes the arguments of [`ColumnTransformationCheck`][koality.checks.ColumnTransformationCheck] (except
+    `transformation_name`) and the options in [`CheckOptions`][koality.checks.CheckOptions]. The thresholds apply to
+    the share (0 to 1) of the rows whose value is within the range, bounds included; a NULL isn't.
+
+    Args:
+        min_value: The range's lower bound (a number, or e.g. a date as "2024-01-01"); None for no lower bound.
+        max_value: The range's upper bound; None for no upper bound. At least one bound is needed.
+
+    Example:
+        ```python
+        from koality.checks import RangeRatioCheck
+
+        RangeRatioCheck(
+            database_accessor="",
+            database_provider=None,
+            table="orders",
+            check_column="price",
+            min_value=0,
+            max_value=10000,
+            lower_threshold=0.999,
+        )
+        ```
+
+    """
+
+    transformation_name = "range_ratio"
+
+    def __init__(
+        self,
+        database_accessor: str,
+        database_provider: DatabaseProvider | None,
+        table: str,
+        check_column: str,
+        lower_threshold: float = -math.inf,
+        upper_threshold: float = math.inf,
+        *,
+        min_value: float | str | dt.date | None = None,
+        max_value: float | str | dt.date | None = None,
+        **options: Unpack[CheckOptions],
+    ) -> None:
+        """Initialize the range ratio check."""
+        if min_value is None and max_value is None:
+            msg = "RangeRatioCheck needs min_value, max_value or both"
+            raise KoalityError(msg)
+        bounds = (min_value, max_value)
+        try:
+            inverted = not any(isinstance(bound, str | None) for bound in bounds) and bounds[0] > bounds[1]  # ty: ignore[unsupported-operator]
+        except TypeError:
+            # Bounds of different types (e.g. a number and a date) are compared by the database, as is text
+            inverted = False
+        if inverted:
+            msg = f"RangeRatioCheck's min_value ({min_value!r}) is above its max_value ({max_value!r})"
+            raise KoalityError(msg)
+        self.min_value = min_value
+        self.max_value = max_value
+        super().__init__(
+            database_accessor=database_accessor,
+            database_provider=database_provider,
+            table=table,
+            check_column=check_column,
+            lower_threshold=lower_threshold,
+            upper_threshold=upper_threshold,
+            **options,
+        )
+
+    def in_range(self) -> str:
+        """Return the condition of a value within the range (NULL for a NULL value)."""
+        bounds = [
+            f"{self.in_memory_column} {operator} {sql_literal(bound)}"
+            for operator, bound in ((">=", self.min_value), ("<=", self.max_value))
+            if bound is not None
+        ]
+        return " AND ".join(bounds)
+
+    def transformation_statement(self) -> str:
+        """Return the SQL statement for the share of values within the range."""
+        return f"AVG(IF({self.in_range()}, 1, 0)) AS {self.name}"
+
+    def diagnostics_query(self) -> tuple[str, str]:
+        """Return the most frequent values outside the range (NULL included)."""
+        condition = f"NOT ({self.in_range()}) OR {self.in_memory_column} IS NULL"
+        return "Values outside the range", self.values_query(condition)
 
 
 class OccurrenceCheck(ColumnTransformationCheck):
