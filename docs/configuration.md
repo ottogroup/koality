@@ -423,7 +423,7 @@ filters:
     type: date
 ```
 
-**Important**: Only one filter with `type: date` is allowed per check. This is the filter used by rolling checks (`RollingValuesInSetCheck`, `RelCountChangeCheck`, `IqrOutlierCheck`) for their date-based calculations.
+**Important**: Only one filter with `type: date` is allowed per check. This is the filter used by rolling checks (`RollingValuesInSetCheck`, `RelCountChangeCheck`, `IqrOutlierCheck`, `DriftCheck`) for their date-based calculations.
 
 If you need to parse multiple date values, use `parse_as_date: true` for additional filters:
 

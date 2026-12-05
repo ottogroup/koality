@@ -18,6 +18,10 @@ Types of changes:
 
 ### Added
 
+- `DriftCheck`: how much a column's distribution on the checked day differs from the `reference_days` days before,
+  as the Population Stability Index (`method: psi`, per value or, with `bins`, per quantile bin) or the
+  Kolmogorov-Smirnov statistic (`method: ks`); a failed PSI without `bins` lists the values whose share changed the
+  most ([#123](https://github.com/ottogroup/koality/issues/123))
 - `CustomSqlCheck`: the value of your own SQL query (`sql`, with `{table}` and `{where}` for the check's table and
   filters) under the metric name `name`; with a `database_accessor`, its `columns` (or all) are fetched
   ([#122](https://github.com/ottogroup/koality/issues/122))

@@ -230,6 +230,7 @@ type CHECK = (
     | _IqrOutlierCheck
     | _FreshnessCheck
     | _CustomSqlCheck
+    | _DriftCheck
 )
 
 
@@ -621,6 +622,24 @@ class _FreshnessCheck(_SingleTableCheck):
     check_type: Literal["FreshnessCheck"]
     unit: Literal["minutes", "hours", "days"] = "hours"
     reference: Literal["date", "now"] = "date"
+
+
+class _DriftCheck(_SingleTableCheck):
+    """Config model for DriftCheck."""
+
+    check_type: Literal["DriftCheck"]
+    reference_days: int = Field(ge=1)
+    method: Literal["psi", "ks"] = "psi"
+    # Quantile bins of a numeric column for method psi; None: each value is a category
+    bins: int | None = Field(default=None, ge=2)
+
+    @model_validator(mode="after")
+    def validate_bins_only_for_psi(self) -> Self:
+        """Bins only apply to the PSI; the KS statistic compares the values themselves."""
+        if self.bins is not None and self.method != "psi":
+            msg = "bins only apply to method 'psi'"
+            raise ValueError(msg)
+        return self
 
 
 class _IqrOutlierCheck(_SingleTableCheck):

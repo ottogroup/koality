@@ -177,6 +177,7 @@ Values not in the set: 'lost' (8), NULL (6).
 | `OccurrenceCheck` | `max`: the values occurring more often than `upper_threshold`; `min`: less often than `lower_threshold` |
 | `MaxCheck`, `MinCheck` | the values above `upper_threshold`, below `lower_threshold` |
 | `IqrOutlierCheck` | the checked day's values outside the computed bounds |
+| `DriftCheck` | `psi` without `bins`: the values whose share changed the most, with their share and reference share |
 | every check, on an error | the check's query and the error (in the result, not in the message) |
 
 The other checks (e.g. `CountCheck`, `MatchRateCheck`) have none: their value says it all. A passing check runs no

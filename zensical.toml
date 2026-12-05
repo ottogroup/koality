@@ -29,6 +29,7 @@ nav = [
     { "IqrOutlierCheck" = "checks/iqr_outlier.md" },
     { "FreshnessCheck" = "checks/freshness.md" },
     { "CustomSqlCheck" = "checks/custom_sql.md" },
+    { "DriftCheck" = "checks/drift.md" },
   ] },
   { "Results" = "results.md" },
   { "Databases" = [

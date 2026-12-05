@@ -43,6 +43,7 @@ POSITIONAL_PARAMETERS = {
     "IqrOutlierCheck": [*COMMON, "check_column", "table", "interval_days", "how", "iqr_factor"],
     "FreshnessCheck": [*COMMON, "table", "check_column", *THRESHOLDS],
     "CustomSqlCheck": [*COMMON, "table", "name", "sql", *THRESHOLDS],
+    "DriftCheck": [*COMMON, "table", "check_column", "reference_days", *THRESHOLDS],
 }
 
 
