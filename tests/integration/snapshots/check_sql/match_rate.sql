@@ -2,7 +2,7 @@
 WITH
             righty AS (
                 SELECT DISTINCT
-                    shop,
+                    shop AS koality_join_0,
                     TRUE AS in_right_table
                 FROM
                     "koality_stage".main."shops"
@@ -20,14 +20,14 @@ WITH
             SELECT
                 CASE
                     WHEN COUNT(*) = 0 THEN 0.0
-                    ELSE ROUND(COUNTIF(in_right_table IS TRUE) / COUNT(*), 3)
+                    ELSE ROUND(COUNTIF(righty.in_right_table IS TRUE) / COUNT(*), 3)
                 END AS shop_matchrate
             FROM
                 lefty
             LEFT JOIN
                 righty
             ON
-                lefty.shop = righty.shop
+                lefty.shop = righty.koality_join_0
 
 -- data exists query
 WITH

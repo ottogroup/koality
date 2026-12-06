@@ -41,7 +41,7 @@ The query koality runs for the example above, on the rows it fetched (see `koali
 WITH
     righty AS (
         SELECT DISTINCT
-            customer_id,
+            customer_id AS koality_join_0,
             TRUE AS in_right_table
         FROM
             "customers"
@@ -55,14 +55,14 @@ WITH
 SELECT
     CASE
         WHEN COUNT(*) = 0 THEN 0.0
-        ELSE ROUND(COUNTIF(in_right_table IS TRUE) / COUNT(*), 3)
+        ELSE ROUND(COUNTIF(righty.in_right_table IS TRUE) / COUNT(*), 3)
     END AS customer_id_matchrate
 FROM
     lefty
 LEFT JOIN
     righty
 ON
-    lefty.customer_id = righty.customer_id
+    lefty.customer_id = righty.koality_join_0
 ```
 
 ## Pitfalls

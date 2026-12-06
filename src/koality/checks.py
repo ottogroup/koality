@@ -1949,27 +1949,17 @@ class MatchRateCheck(DataQualityCheck):
 
     def assemble_query(self) -> str:
         """Assemble the SQL query for calculating match rate between tables."""
-        # Transform dotted column names based on data source:
-        # - With database_accessor: convert to underscores (value.shopId → value_shopId) for flattened data
-        # - Without database_accessor: keep dots for SELECT (value.shopId), use last part for JOIN (shopId)
-        if self.database_accessor:
-            right_column_statement = ",\n    ".join([flat_column(col) for col in self.join_columns_right])
-            join_on_statement = "\n    AND\n    ".join(
-                [
-                    f"lefty.{flat_column(left_col)} = righty.{flat_column(right_col)}"
-                    for left_col, right_col in zip(self.join_columns_left, self.join_columns_right, strict=False)
-                ],
-            )
-        else:
-            # For native DuckDB struct columns: SELECT uses dotted notation,
-            # but DuckDB names the result column as just the last part
-            right_column_statement = ",\n    ".join(self.join_columns_right)
-            join_on_statement = "\n    AND\n    ".join(
-                [
-                    f"lefty.{left_col.split('.')[-1]} = righty.{right_col.split('.')[-1]}"
-                    for left_col, right_col in zip(self.join_columns_left, self.join_columns_right, strict=False)
-                ],
-            )
+        # The right table's join columns under fixed names, joined to the left table's by their names in memory
+        # (a struct field fetched flattened, `meta_shop`, else as written, `meta.shop`), whatever their names
+        # (https://github.com/ottogroup/koality/issues/293)
+        right_column_statement = ",\n    ".join(
+            f"{self.in_memory_name(column)} AS koality_join_{index}"
+            for index, column in enumerate(self.join_columns_right)
+        )
+        join_on_statement = "\n    AND\n    ".join(
+            f"lefty.{self.in_memory_name(column)} = righty.koality_join_{index}"
+            for index, column in enumerate(self.join_columns_left)
+        )
 
         return f"""
         WITH
@@ -1992,7 +1982,7 @@ class MatchRateCheck(DataQualityCheck):
             SELECT
                 CASE
                     WHEN COUNT(*) = 0 THEN 0.0
-                    ELSE ROUND(COUNTIF(in_right_table IS TRUE) / COUNT(*), 3)
+                    ELSE ROUND(COUNTIF(righty.in_right_table IS TRUE) / COUNT(*), 3)
                 END AS {self.name}
             FROM
                 lefty
