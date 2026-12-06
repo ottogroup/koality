@@ -85,14 +85,15 @@ def _thresholds(lower_threshold: float, upper_threshold: float) -> tuple[float, 
 
     Raises:
         KoalityError: If `lower_threshold` or `upper_threshold` is a bool, NaN or not a number (e.g. None or "5"), or
-            `lower_threshold` is above `upper_threshold`, so that the check could never pass.
+            `lower_threshold` is above `upper_threshold`, so that the check could never pass, or `lower_threshold` is
+            `inf` or `upper_threshold` `-inf`, so that only an infinite value would pass.
 
     """
     for name, threshold in (("lower_threshold", lower_threshold), ("upper_threshold", upper_threshold)):
         if isinstance(threshold, bool) or not isinstance(threshold, Real | Decimal):
             msg = f"{name} must be a number, not {threshold!r}"
             raise KoalityError(msg)
-        # NaN passes no comparison, so the check would fail whatever its value; infinity is an open side
+        # NaN passes no comparison, so the check would fail whatever its value; -inf (lower) or inf (upper) is open
         if _is_nan(threshold):
             msg = f"{name} must be a number or (-)infinity, not NaN"
             raise KoalityError(msg)
@@ -100,6 +101,12 @@ def _thresholds(lower_threshold: float, upper_threshold: float) -> tuple[float, 
         msg = (
             f"lower_threshold ({lower_threshold!r}) is above upper_threshold ({upper_threshold!r}), "
             "so the check can never pass"
+        )
+        raise KoalityError(msg)
+    if lower_threshold == math.inf or upper_threshold == -math.inf:
+        msg = (
+            f"lower_threshold must be below infinity and upper_threshold above -infinity, not {lower_threshold!r} and "
+            f"{upper_threshold!r}: only an infinite value would pass"
         )
         raise KoalityError(msg)
     return lower_threshold, upper_threshold

@@ -235,7 +235,7 @@ def is_nan_bound(value: object) -> bool:
     return isinstance(value, float) and math.isnan(value)
 
 
-# A threshold: a number, or -inf/inf for an open side
+# A threshold: a number, or -inf (lower) / inf (upper) for an open side
 Threshold = Annotated[float, NotABool, AfterValidator(_not_nan)]
 
 # A number of days of a check's window; a string such as "7" from `--overwrites` is the number
@@ -532,12 +532,24 @@ class _Check(_CheckDefaults):
         return value
 
     @model_validator(mode="after")
-    def validate_thresholds_not_inverted(self) -> Self:
-        """Reject a lower_threshold above the upper_threshold, once merged with the defaults: it could never pass."""
-        if self.uses_thresholds and self.lower_threshold > self.upper_threshold:
+    def validate_thresholds_can_pass(self) -> Self:
+        """Reject thresholds, once merged with the defaults, that no (finite) value passes.
+
+        That is a lower_threshold above the upper_threshold, a lower_threshold of inf or an upper_threshold of -inf.
+        """
+        if not self.uses_thresholds:
+            return self
+        origin = "(a threshold the check doesn't set comes from the defaults)"
+        if self.lower_threshold > self.upper_threshold:
             msg = (
                 f"lower_threshold ({self.lower_threshold}) is above upper_threshold ({self.upper_threshold}), "
-                "so the check can never pass (a threshold the check doesn't set comes from the defaults)"
+                f"so the check can never pass {origin}"
+            )
+            raise ValueError(msg)
+        if self.lower_threshold == math.inf or self.upper_threshold == -math.inf:
+            msg = (
+                "lower_threshold must be below infinity and upper_threshold above -infinity, not "
+                f"{self.lower_threshold} and {self.upper_threshold}: only an infinite value would pass {origin}"
             )
             raise ValueError(msg)
         return self
