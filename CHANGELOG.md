@@ -246,6 +246,9 @@ Types of changes:
 
 ### Fixed
 
+- `CheckExecutor.log_path` changed after creating the executor is where its run writes the log file, also a run
+  error, or nowhere for `None`; the block went to `defaults.log_path`, or a file named `None` without one
+  ([#309](https://github.com/ottogroup/koality/issues/309))
 - A check, filter, date or identifier column named like a DuckDB reserved keyword (e.g. `order`, `group`, `select`,
   `left`, also as a struct field's part, `info.group`) is quoted wherever koality writes DuckDB SQL (the checks, their
   diagnostics, and the fetch query of DuckDB-attached sources), as `koality.utils.quote_reserved` and the new

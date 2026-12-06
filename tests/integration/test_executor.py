@@ -947,6 +947,35 @@ def test_an_executor_without_writes_log_keeps_the_log_file(tmp_path: Path) -> No
     assert log_path.read_text() == "the latest run's failures\n"
 
 
+def test_the_log_file_is_written_to_the_executors_log_path(tmp_path: Path) -> None:
+    """`executor.log_path` set after creating it is where its run writes, also its run error, or None for nowhere.
+
+    The block went to `defaults.log_path`, or a file named `None` without one
+    (https://github.com/ottogroup/koality/issues/309).
+    """
+    conn = duckdb.connect(":memory:")
+    conn.execute("CREATE TABLE orders AS SELECT DATE '2024-01-01' AS d")
+    config_path, mine, errors = tmp_path / "config.log", tmp_path / "mine.log", tmp_path / "errors.log"
+
+    executor = CheckExecutor(_count_config(config_path, 2), duckdb_client=conn, send_alerts=False)
+    executor.log_path = str(mine)
+    executor.run()
+    executor = CheckExecutor(_count_config(config_path, 2), duckdb_client=conn, send_alerts=False)
+    executor.log_path = str(errors)
+    with patch.object(executor, "execute_checks", side_effect=RuntimeError), pytest.raises(RuntimeError):
+        executor.run()
+    executor = CheckExecutor(_count_config(config_path, 2), duckdb_client=conn, send_alerts=False)
+    executor.log_path = None
+    with patch.object(executor, "execute_checks", side_effect=RuntimeError), pytest.raises(RuntimeError):
+        executor.run()
+
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["errors.log", "mine.log"]
+    assert _blocks(mine)[0][0] == "FAIL (1 checks, 1 failed, 0 errored)"
+    assert _blocks(errors) == [
+        ["ERROR: the run failed with RuntimeError before its checks had results (see the run's log)"],
+    ]
+
+
 def test_a_second_run_of_an_executor_writes_its_log_file(tmp_path: Path) -> None:
     """Writing the log file doesn't need the report's one run per executor."""
     conn = duckdb.connect(":memory:")
