@@ -676,6 +676,18 @@ CASES = [
         },
         0.5,
     ),
+    # 4 rows on the day, 2 on each of the 7 days before
+    Case(
+        "rel_count_change_rows",
+        {
+            "check_type": "RelCountChangeCheck",
+            "upper_threshold": 2,
+            "table": "ShopOrders",
+            "check_column": "*",
+            "rolling_days": 7,
+        },
+        1.0,
+    ),
     Case(
         "iqr_outlier",
         {
