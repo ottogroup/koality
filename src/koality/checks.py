@@ -2648,8 +2648,8 @@ class DriftCheck(DataQualityCheck):
 
     - `method="psi"`: the Population Stability Index, `SUM((actual - expected) * LN(actual / expected))` over the
       shares of each value (a category), or with `bins`, of each of `bins` quantile bins of the reference days'
-      values (for a numeric column). A share below `PSI_EPSILON` (e.g. 0) counts as `PSI_EPSILON`. Below 0.1 is
-      commonly read as stable, above 0.25 as a significant shift.
+      values (for a numeric, date or time column). A share below `PSI_EPSILON` (e.g. 0) counts as `PSI_EPSILON`.
+      Below 0.1 is commonly read as stable, above 0.25 as a significant shift.
     - `method="ks"`: the Kolmogorov-Smirnov statistic, the largest difference of the two cumulative distributions
       (between 0 and 1), for a column whose values are ordered (e.g. numbers or dates).
 
@@ -2662,8 +2662,8 @@ class DriftCheck(DataQualityCheck):
         lower_threshold: The check fails if its result is below this.
         upper_threshold: The check fails if its result is above this, e.g. 0.2.
         method: "psi" or "ks" (required: the thresholds mean something else for each).
-        bins: With `method="psi"`, the number of quantile bins of a numeric column (2 to 1000); without, each
-            value is a category.
+        bins: With `method="psi"`, the number of quantile bins of a numeric, date or time column (2 to 1000);
+            without, each value is a category.
 
     `database_accessor` and `database_provider` are as in [`DataQualityCheck`][koality.checks.DataQualityCheck].
     Further keyword options: see [`CheckOptions`][koality.checks.CheckOptions]; `filters` must include a filter with
@@ -2831,6 +2831,37 @@ class DriftCheck(DataQualityCheck):
             GROUP BY
                 value
         )"""
+
+    def _check(self, duckdb_client: duckdb.DuckDBPyConnection, query: str) -> tuple[list[dict], str | None]:
+        """Run the query; with `bins`, if it failed, check for a column whose quantiles DuckDB can't compute.
+
+        Raises:
+            CheckError: If `bins` are set for a column without quantiles (e.g. VARCHAR or BOOLEAN), instead of the
+                query's long binder error (https://github.com/ottogroup/koality/issues/231).
+
+        """
+        data, error = super()._check(duckdb_client, query)
+        if error and self.bins:
+            column, table = self.in_memory_column, self.table_ref(self.table)
+            try:
+                # DESCRIBE binds the query without running it
+                duckdb_client.query(f"DESCRIBE SELECT QUANTILE_CONT({column}, 0.5) FROM {table}")
+            except duckdb.BinderException as e:
+                try:
+                    rows = duckdb_client.query(f"DESCRIBE SELECT {column} FROM {table}").fetchall()
+                except duckdb.Error:
+                    # E.g. a misspelled column, which the query reports
+                    rows = []
+                if rows:
+                    msg = (
+                        f"bins need a numeric, date or time column, and {self.check_column} is {rows[0][1]}: "
+                        "without bins, each value is a category"
+                    )
+                    raise CheckError(msg) from e
+            except duckdb.Error:
+                # E.g. a missing table, which the query reports
+                pass
+        return data, error
 
     def assemble_query(self) -> str:
         """Assemble the query of the PSI or KS statistic of the checked day against the reference days."""
