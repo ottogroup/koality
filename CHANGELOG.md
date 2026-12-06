@@ -228,6 +228,9 @@ Types of changes:
 
 ### Fixed
 
+- A `lower_threshold` of `inf` or an `upper_threshold` of `-inf` (once merged with the defaults and `--overwrites`)
+  is a config error, and a `KoalityError` when a check is created in code: only an infinite value passed, so the
+  check failed on every run ([#273](https://github.com/ottogroup/koality/issues/273))
 - A `lower_threshold` above the `upper_threshold` (once merged with the defaults and `--overwrites`) is a config
   error, and a `KoalityError` when a check is created in code: no value could pass, so the check failed on every run
   (a `monitor_only` one too, as with a NaN threshold).

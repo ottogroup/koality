@@ -101,6 +101,12 @@ def test_invalid_configuration(check: dict[str, Any], message: str) -> None:
             lambda: SumCheck("", None, "orders", "x", lower_threshold=math.inf, upper_threshold=1e308),
             "lower_threshold .* is above",
         ),
+        # Only an infinite value would pass
+        (lambda: SumCheck("", None, "orders", "x", lower_threshold=math.inf), "only an infinite value would pass"),
+        (
+            lambda: SumCheck("", None, "orders", "x", upper_threshold=Decimal("-Infinity")),
+            "only an infinite value would pass",
+        ),
     ],
 )
 def test_the_check_classes_validate_too(factory: Any, message: str) -> None:  # noqa: ANN401

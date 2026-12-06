@@ -74,8 +74,8 @@ it. The [results](../results.md) page describes the results and how they set `ko
 | `table` | | the table to check, in the `database_accessor` database (`MatchRateCheck` has `left_table` and `right_table`) |
 | `check_column` | | the column to check (`"*"` for row counts) |
 | `filters` | | the filters selecting the rows; see [Filtering](../configuration.md#filtering) |
-| `lower_threshold` | no lower bound | the smallest passing value |
-| `upper_threshold` | no upper bound | the largest passing value; not below `lower_threshold` |
+| `lower_threshold` | no lower bound | the smallest passing value; not `inf` |
+| `upper_threshold` | no upper bound | the largest passing value; not below `lower_threshold`, nor `-inf` |
 | `monitor_only` | `false` | record the value without failing the run |
 | `extra_info` | | text appended to the failure message |
 | `date_info` | | text shown after the date in the failure message |

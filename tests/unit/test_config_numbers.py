@@ -157,6 +157,20 @@ def test_no_lower_threshold_above_the_upper(check: dict[str, Any], defaults: dic
         _config(check, defaults)
 
 
+@pytest.mark.parametrize(
+    ("check", "defaults"),
+    [
+        pytest.param({**COUNT, "lower_threshold": "inf"}, None, id="lower_threshold inf"),
+        pytest.param({**COUNT, "upper_threshold": -math.inf}, None, id="upper_threshold -inf"),
+        pytest.param(COUNT, {"lower_threshold": math.inf}, id="lower_threshold inf in the defaults"),
+    ],
+)
+def test_no_threshold_closes_the_range_at_infinity(check: dict[str, Any], defaults: dict[str, Any] | None) -> None:
+    """A lower_threshold of inf or an upper_threshold of -inf is an error: only an infinite value would pass."""
+    with pytest.raises(ValidationError, match=r"only an infinite value would pass"):
+        _config(check, defaults)
+
+
 def test_a_check_threshold_overrides_an_inverted_default() -> None:
     """Only the merged thresholds count: a check's own lower_threshold below the defaults' upper one is fine."""
     (check,) = (
@@ -166,10 +180,15 @@ def test_a_check_threshold_overrides_an_inverted_default() -> None:
     assert (check.lower_threshold, check.upper_threshold) == (1, 5)
 
 
-def test_an_iqr_outlier_check_ignores_inverted_default_thresholds() -> None:
-    """IqrOutlierCheck computes its thresholds itself, so inverted ones from the defaults, which it drops, are fine."""
+@pytest.mark.parametrize(
+    "defaults",
+    [{"lower_threshold": 10, "upper_threshold": 5}, {"lower_threshold": math.inf}],
+    ids=["inverted", "lower_threshold inf"],
+)
+def test_an_iqr_outlier_check_ignores_default_thresholds(defaults: dict[str, Any]) -> None:
+    """IqrOutlierCheck computes its thresholds itself, so ones from the defaults that it drops aren't validated."""
     iqr = {"check_type": "IqrOutlierCheck", "check_column": "x", "interval_days": 7, "how": "both", "iqr_factor": 1.5}
 
-    (check,) = _config(iqr, {"lower_threshold": 10, "upper_threshold": 5}).check_bundles[0].checks
+    (check,) = _config(iqr, defaults).check_bundles[0].checks
 
     assert check.check_type == "IqrOutlierCheck"
