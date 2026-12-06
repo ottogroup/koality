@@ -396,10 +396,12 @@ QUOTED = {
     [
         ({"check_type": "CountCheck", "check_column": "*"}, "row_count", 2),
         ({"check_type": "NullRatioCheck", "check_column": '"meta".x'}, "x_null_ratio", 0.5),
+        # A quoted last part: the metric name without its quotes (https://github.com/ottogroup/koality/issues/294)
+        ({"check_type": "NullRatioCheck", "check_column": 'meta."x"'}, "x_null_ratio", 0.5),
         ({"check_type": "DuplicateCheck", "check_columns": ['"meta".shop', "c"]}, "shop_c_duplicates", 1),
         ({"check_type": "RelCountChangeCheck", "check_column": "c", "rolling_days": 1}, "c_count_change", 0),
     ],
-    ids=["CountCheck", "NullRatioCheck", "DuplicateCheck", "RelCountChangeCheck"],
+    ids=["CountCheck", "NullRatioCheck", "NullRatioCheck-quoted-field", "DuplicateCheck", "RelCountChangeCheck"],
 )
 def test_quoted_struct_fields(accessor: str, check: dict, name: str, value: float) -> None:
     """Quoted struct fields (`"meta".d`) are read in DuckDB itself, and fetched as a quoted flat name (`"meta_d"`).

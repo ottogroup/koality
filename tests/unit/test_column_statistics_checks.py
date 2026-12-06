@@ -126,6 +126,27 @@ def test_names() -> None:
     assert (key.name, key.check_column) == ("order_id_line_duplicates", "order_id, info.line")
 
 
+@pytest.mark.parametrize(
+    ("column", "name"),
+    [
+        ('meta."x"', "x_sum"),
+        ('"meta".x', "x_sum"),
+        ('"my.amount"', "my_amount_sum"),
+        ('meta."unit price"', "unit_price_sum"),
+        ('"1st"', "_1st_sum"),
+        ("meta.x", "x_sum"),
+    ],
+)
+def test_a_quoted_column_name_gives_a_valid_metric_name(column: str, name: str) -> None:
+    """The metric name has the column's last part without its quotes, made a name.
+
+    A quoted part kept its quotes, e.g. `"x"_sum` (https://github.com/ottogroup/koality/issues/294).
+    """
+    assert SumCheck("", None, "orders", column).name == name
+    key = DuplicateCheck("", None, "orders", check_columns=["id", column])
+    assert key.name == f"id_{name.removesuffix('_sum')}_duplicates"
+
+
 def test_range_bounds_are_literals() -> None:
     """A text bound is quoted (with its quotes doubled), a number isn't."""
     check = RangeRatioCheck("", None, "orders", "s", min_value="O'Brien", max_value=5)
