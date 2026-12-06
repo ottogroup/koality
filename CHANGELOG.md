@@ -236,6 +236,11 @@ Types of changes:
 
 ### Fixed
 
+- A check's query error is a missing table (`table_exists`) only by its type: DuckDB's catalog error for a table (also
+  of a missing schema or attached database), or the bigquery extension's "Not found: Table/Dataset". An error that
+  merely contains "not found" or "does not exist", e.g. a failed cast of the text 'not found', or a missing function,
+  is the check's `ERROR`. `DataQualityCheck._check` returns DuckDB's exception instead of its text, so an override
+  calling `super()._check()` gets the exception (it may still return text, which is never a missing table) ([#226](https://github.com/ottogroup/koality/issues/226))
 - An unknown `check_type` in the global `defaults` (e.g. `CountChek`) is a config error, as in a bundle's
   `defaults`; it was accepted while every check set its own. `koality print` shows the global `check_type` too
   (`null` when unset), and the JSON Schema allows `null` there ([#193](https://github.com/ottogroup/koality/issues/193))

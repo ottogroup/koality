@@ -112,6 +112,28 @@ def _thresholds(lower_threshold: float, upper_threshold: float) -> tuple[float, 
     return lower_threshold, upper_threshold
 
 
+#: A check's query's error: DuckDB's exception, or its text (e.g. from an extension's `_check`), or None
+QueryError = duckdb.Error | str | None
+
+
+def _is_missing_table(error: object) -> bool:
+    """Return whether a query's error says that its table doesn't exist (a check's `table_exists` failure).
+
+    Judged by the exception's type, not its text alone, which may repeat a value of the data (e.g. a failed cast of
+    the text 'not found', https://github.com/ottogroup/koality/issues/226): DuckDB's catalog error for a table or
+    view (also of a missing schema or attached database), or the bigquery extension's "Not found: Table" or
+    "Not found: Dataset" (as `BigQueryBackend` reads it). A misspelled column (a binder error) or function isn't.
+    """
+    lowered = str(error).lower()
+    if isinstance(error, duckdb.CatalogException):
+        return "table with name" in lowered and "does not exist" in lowered
+    # Not of an error that may repeat a value of the data (e.g. a ConversionException); an extension may raise the
+    # base class itself
+    if isinstance(error, duckdb.BinderException | duckdb.IOException) or type(error) is duckdb.Error:
+        return re.search(r"not found: (table|dataset)", lowered) is not None
+    return False
+
+
 def _diagnostics_sample_size(*, diagnostics: dict[str, Any] | bool | None) -> int | None:
     """Return how many values diagnostics list, or None if they're off (`diagnostics` as in `CheckOptions`)."""
     if diagnostics is None or diagnostics is True:
@@ -190,8 +212,8 @@ class DataQualityCheck(abc.ABC):
 
     """
 
-    #: Whether a "not found" / "does not exist" error of the check's query is reported as a missing table
-    #: (`table_exists`); not for a CustomSqlCheck, whose own SQL names the missing function or table
+    #: Whether its query's error for a missing table (see `_is_missing_table`) is reported as `table_exists`; not
+    #: for a CustomSqlCheck, whose own SQL names the missing table
     query_error_may_be_missing_table: ClassVar[bool] = True
 
     def __init__(
@@ -374,7 +396,7 @@ class DataQualityCheck(abc.ABC):
         # The base class's: a subclass's _check may read its own query's result (e.g. IqrOutlierCheck's thresholds)
         rows, query_error = DataQualityCheck._check(self, duckdb_client, query)
         if query_error is not None:
-            return {"description": description, "error": query_error}
+            return {"description": description, "error": str(query_error)}
         # Nothing found (e.g. a MaxCheck that failed its lower threshold): nothing to report
         return {"description": description, "rows": rows} if rows else None
 
@@ -442,9 +464,13 @@ class DataQualityCheck(abc.ABC):
             "TABLE": empty_table,
         }
 
-    def _check(self, duckdb_client: duckdb.DuckDBPyConnection, query: str) -> tuple[list[dict], str | None]:
+    def _check(self, duckdb_client: duckdb.DuckDBPyConnection, query: str) -> tuple[list[dict], QueryError]:
+        """Run `query`, returning its rows and its error (None if it ran), e.g. a `duckdb.Error`.
+
+        A subclass (e.g. of an extension) may return the error as text; only a `duckdb.Error` can be a missing table.
+        """
         data = []
-        error = None
+        error: QueryError = None
         try:
             result = execute_query(
                 query,
@@ -455,7 +481,8 @@ class DataQualityCheck(abc.ABC):
             # Some errors (e.g. a failed cast) are raised only while the rows are fetched
             data = [dict(zip(result.columns, row, strict=False)) for row in result.fetchall()]
         except duckdb.Error as e:
-            error = str(e)
+            # The exception, not its text: its type tells a missing table (see `_is_missing_table`)
+            error = e
         return data, error
 
     def check(self, duckdb_client: duckdb.DuckDBPyConnection) -> dict:
@@ -485,19 +512,13 @@ class DataQualityCheck(abc.ABC):
             # e.g. the quantile or maximum of a date column: an errored check, not a failed run
             error = CheckError(f"the value {check_value!r} is not a number")
             check_value = None
-        # The check's own error (a CheckError), or its query's (a string)
+        # The check's own error (a CheckError), or its query's (DuckDB's exception, or a subclass's text)
         query_failed = not isinstance(error, CheckError)
 
         date = self.date_filter["value"] if self.date_filter else dt.datetime.now(tz=dt.UTC).date().isoformat()
 
         if error:
-            # Map BigQuery binder "dataset not found" errors to a table existence failure
-            err_str = str(error)
-            # "not found" / "does not exist" errors (BigQuery Binder or DuckDB) map to table_exists, except for
-            # a misspelled column, which is a query error, not missing data
-            lowered = err_str.lower()
-            missing = ("not found" in lowered or "does not exist" in lowered) and "referenced column" not in lowered
-            if missing and query_failed and self.query_error_may_be_missing_table:
+            if query_failed and self.query_error_may_be_missing_table and _is_missing_table(error):
                 self.status = "FAIL"
                 result_dict = {
                     "DATE": date,
@@ -2299,7 +2320,7 @@ class IqrOutlierCheck(ColumnTransformationCheck):
                 stats
         """
 
-    def _check(self, duckdb_client: duckdb.DuckDBPyConnection, query: str) -> tuple[list[dict], str | None]:
+    def _check(self, duckdb_client: duckdb.DuckDBPyConnection, query: str) -> tuple[list[dict], QueryError]:
         """Execute check and update thresholds from IQR calculation."""
         result, error = super()._check(duckdb_client, query)
         # overwrite the lower and upper thresholds as required
@@ -2832,7 +2853,7 @@ class DriftCheck(DataQualityCheck):
                 value
         )"""
 
-    def _check(self, duckdb_client: duckdb.DuckDBPyConnection, query: str) -> tuple[list[dict], str | None]:
+    def _check(self, duckdb_client: duckdb.DuckDBPyConnection, query: str) -> tuple[list[dict], QueryError]:
         """Run the query; with `bins`, if it failed, check for a column whose quantiles DuckDB can't compute.
 
         Raises:
