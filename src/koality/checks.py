@@ -54,19 +54,23 @@ def validate_table_name(name: str, label: str = "table name") -> None:
         raise KoalityError(msg)
 
 
-def _whole_number(value: object, name: str, minimum: int = 1) -> int:
+def _whole_number(value: object, name: str, minimum: int = 1, maximum: int | None = None) -> int:
     """Return the option `name` as an int, accepting a whole float such as 7.0 as the config does.
 
     Raises:
-        KoalityError: If it isn't a whole number of at least `minimum` (or is a bool).
+        KoalityError: If it isn't a whole number from `minimum` up to `maximum` (if any), or is a bool.
 
     """
-    whole = int(value) if isinstance(value, float) and value.is_integer() else value
-    # Integral, not int: also an int-like such as numpy's int64
-    if isinstance(whole, bool) or not isinstance(whole, Integral) or whole < minimum:
-        msg = f"{name} must be a whole number of at least {minimum}, not {value!r}"
+    if isinstance(value, float) and value.is_integer():
+        whole = int(value)
+    else:
+        # Integral, not int: also an int-like such as numpy's int64
+        whole = int(value) if isinstance(value, Integral) and not isinstance(value, bool) else None
+    if whole is None or whole < minimum or (maximum is not None and whole > maximum):
+        bounds = f"of at least {minimum}" if maximum is None else f"from {minimum} to {maximum}"
+        msg = f"{name} must be a whole number {bounds}, not {value!r}"
         raise KoalityError(msg)
-    return int(whole)
+    return whole
 
 
 def _diagnostics_sample_size(*, diagnostics: dict[str, Any] | bool | None) -> int | None:
@@ -2587,7 +2591,7 @@ class DriftCheck(DataQualityCheck):
         lower_threshold: The check fails if its result is below this.
         upper_threshold: The check fails if its result is above this, e.g. 0.2.
         method: "psi" or "ks" (required: the thresholds mean something else for each).
-        bins: With `method="psi"`, the number of quantile bins of a numeric column (at least 2); without, each
+        bins: With `method="psi"`, the number of quantile bins of a numeric column (2 to 1000); without, each
             value is a category.
 
     `database_accessor` and `database_provider` are as in [`DataQualityCheck`][koality.checks.DataQualityCheck].
@@ -2615,6 +2619,8 @@ class DriftCheck(DataQualityCheck):
     #: The share a value without rows (or with fewer) on one side counts as, so that its PSI term is finite
     PSI_EPSILON: ClassVar[float] = 0.0001
     MIN_BINS: ClassVar[int] = 2
+    #: Each bin adds a quantile to the query (rounded to 6 digits, so far more bins would repeat them)
+    MAX_BINS: ClassVar[int] = 1000
 
     def __init__(
         self,
@@ -2642,7 +2648,7 @@ class DriftCheck(DataQualityCheck):
             msg = "DriftCheck needs a column, not '*'"
             raise KoalityError(msg)
         self.method = method
-        self.bins = None if bins is None else _whole_number(bins, "bins", self.MIN_BINS)
+        self.bins = None if bins is None else _whole_number(bins, "bins", self.MIN_BINS, self.MAX_BINS)
         super().__init__(
             database_accessor=database_accessor,
             database_provider=database_provider,

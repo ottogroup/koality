@@ -28,7 +28,7 @@ check_bundles:
 | `check_column` | yes | the column whose distribution is compared |
 | `reference_days` | yes | how many days before the checked day are the reference |
 | `method` | yes | `psi`, the Population Stability Index, or `ks`, the Kolmogorov-Smirnov statistic |
-| `bins` | no | with `psi`, the number of quantile bins of a numeric column (at least 2); without, each value is a category |
+| `bins` | no | with `psi`, the number of quantile bins of a numeric column (2 to 1000); without, each value is a category |
 | a filter with `type: date` | yes | the checked day |
 
 Plus the [options every check has](index.md#options-of-every-check).
