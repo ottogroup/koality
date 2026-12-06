@@ -376,3 +376,21 @@ def test_format_filter_value_writes_a_set_sorted() -> None:
     assert format_filter_value({10, 9, 100}, "IN") == "(9, 10, 100)"
     assert format_filter_value({10.5, 9.5}, "IN") == "(9.5, 10.5)"
     assert format_filter_value(frozenset({"b", "a"}), "IN") == "('a', 'b')"
+
+
+@pytest.mark.parametrize(
+    ("column", "named"),
+    [
+        ("order", "`order`"),
+        ("GROUP", "`GROUP`"),
+        ("info.hash", "info.`hash`"),
+        ("lookup", "`lookup`"),
+        ("shop_code", "shop_code"),
+        # A DuckDB keyword BigQuery doesn't reserve
+        ("analyse", "analyse"),
+        ("`order`", "`order`"),
+    ],
+)
+def test_bigquery_quotes_its_reserved_keywords_in_backticks(column: str, named: str) -> None:
+    """A BigQuery reserved keyword is backtick-quoted, part by part (https://github.com/ottogroup/koality/issues/305)."""
+    assert BigQueryBackend(duckdb.connect(), "bq", None).column(column) == named

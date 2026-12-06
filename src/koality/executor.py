@@ -421,7 +421,7 @@ def fetch_query(table: str, requirements: Mapping[str, set], backend: Backend) -
                 select_parts.append(f"{backend.column(col)} AS {new_col}")
             else:
                 seen_flats[col] = col
-                # A DuckDB reserved keyword quoted, e.g. `"order"` (see `SqlDialect.column`)
+                # A keyword quoted as the source quotes it, e.g. `"order"` (see `SqlDialect.column`)
                 select_parts.append(backend.column(col))
         columns = ", ".join(select_parts)
 

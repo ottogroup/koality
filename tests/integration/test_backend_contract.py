@@ -60,6 +60,10 @@ CREATE TABLE {p}flags (d DATE, shop VARCHAR, active BOOLEAN);
 INSERT INTO {p}flags VALUES
     (DATE '2024-01-10', 'A', TRUE), (DATE '2024-01-10', 'B', TRUE), (DATE '2024-01-10', 'C', FALSE),
     (DATE '2024-01-10', 'D', NULL), (DATE '2024-01-09', 'A', TRUE);
+CREATE TABLE {p}keywords ("select" DATE, "order" VARCHAR, "group" VARCHAR);
+INSERT INTO {p}keywords VALUES
+    (DATE '2024-01-10', 'A', 'x'), (DATE '2024-01-10', 'A', NULL), (DATE '2024-01-10', 'B', NULL),
+    (DATE '2024-01-09', 'A', NULL);
 """
 
 STRUCT_SQL = """
@@ -368,7 +372,7 @@ def bigquery_service(services_enabled: None) -> Iterator[Service]:  # noqa: ARG0
             columns = list(zip(relation.columns, relation.types, strict=True))
             statements = [
                 f"CREATE TABLE contract.{table} ("
-                + ", ".join(f"{name} {_bigquery_type(type_)}" for name, type_ in columns)
+                + ", ".join(f"`{name}` {_bigquery_type(type_)}" for name, type_ in columns)
                 + ")",
             ]
             if rows := relation.fetchall():
@@ -378,7 +382,7 @@ def bigquery_service(services_enabled: None) -> Iterator[Service]:  # noqa: ARG0
                     + ")"
                     for row in rows
                 )
-                columns_list = ", ".join(relation.columns)
+                columns_list = ", ".join(f"`{name}`" for name in relation.columns)
                 statements.append(f"INSERT INTO contract.{table} ({columns_list}) VALUES {values}")  # noqa: S608
             for statement in statements:
                 conn.execute("CALL bigquery_execute('bq', ?)", [statement])
@@ -700,6 +704,22 @@ CASES = [
         },
         150,
         "FAIL",
+    ),
+    # Columns named like keywords of DuckDB and BigQuery: the date, the identifier and the checked column
+    # (https://github.com/ottogroup/koality/issues/207, https://github.com/ottogroup/koality/issues/305)
+    Case(
+        "null_ratio_keyword_columns",
+        {
+            "check_type": "NullRatioCheck",
+            "upper_threshold": 1,
+            "table": "keywords",
+            "check_column": "group",
+            "filters": {
+                "d": {"column": "select", "value": DATE, "type": "date"},
+                "shop": {"column": "order", "value": "A", "type": "identifier"},
+            },
+        },
+        0.5,
     ),
     Case(
         "null_ratio_struct_field",
