@@ -112,6 +112,32 @@ def flat_column(column: str) -> str:
     return quote_identifier("_".join(part.replace(".", "_") for part in parts))
 
 
+def column_name_part(column: str) -> str:
+    """Return the last part of a column's name for a metric name, unquoted: `x` of `meta.x` or `meta."x"`.
+
+    In a quoted name, characters other than letters, digits and underscores become underscores, and one starting with
+    a digit gets a leading underscore, so that the metric name stays a name
+    (https://github.com/ottogroup/koality/issues/294).
+
+    Examples:
+        >>> column_name_part('meta."x"')
+        'x'
+        >>> column_name_part('"my.amount"')
+        'my_amount'
+        >>> column_name_part('"1st"')
+        '_1st'
+
+    """
+    try:
+        last = split_table_name(column)[-1]
+    except ValueError:
+        return column.rsplit(".", maxsplit=1)[-1]
+    if '"' not in column:
+        return last
+    name = re.sub(r"\W", "_", last)
+    return f"_{name}" if name[:1].isdigit() else name
+
+
 def qualify_table_name(database_accessor: str, table: str) -> str:
     """Return a quoted reference to `table` inside the attached `database_accessor` catalog.
 

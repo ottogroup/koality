@@ -236,6 +236,10 @@ Types of changes:
 
 ### Fixed
 
+- A check column with a quoted last part (e.g. `meta."x"`, or `"my.amount"`) gives a metric name without the quotes,
+  with characters other than letters, digits and underscores as underscores and a leading underscore before a digit
+  (`x_null_ratio`, `my_amount_sum`, `_1st_sum`); its
+  quotes made the check's query fail (`"x"_null_ratio`) ([#294](https://github.com/ottogroup/koality/issues/294))
 - With a `database_accessor`, a quoted struct field column (e.g. `"meta".d`) is fetched as a quoted flat name
   (`"meta_d"`), and the checks read it so; it was flattened to `"meta"_d`, which isn't SQL. The new
   `koality.utils.flat_column` names fetched struct fields for the fetch query and the checks alike

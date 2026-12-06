@@ -18,6 +18,7 @@ from koality.models import AdaptiveThresholdsConfig, DatabaseProvider, Diagnosti
 from koality.utils import (
     DUCKDB_DIALECT,
     SqlDialect,
+    column_name_part,
     execute_query,
     flat_column,
     format_filter_value,
@@ -860,7 +861,7 @@ class ColumnTransformationCheck(DataQualityCheck, abc.ABC):
 
     def assemble_name(self) -> str:
         """Return the check name combining column and transformation."""
-        return f"{self.check_column.split('.')[-1]}_{self.transformation_name}"
+        return f"{column_name_part(self.check_column)}_{self.transformation_name}"
 
     @abc.abstractmethod
     def transformation_statement(self) -> str:
@@ -1306,7 +1307,7 @@ class DuplicateCheck(ColumnTransformationCheck):
         """Return the check name, e.g. `sku_id_duplicates`, or `order_id_line_duplicates` for a composite key."""
         if self.check_columns is None:
             return super().assemble_name()
-        return "_".join(column.split(".")[-1] for column in self.check_columns) + f"_{self.transformation_name}"
+        return "_".join(column_name_part(column) for column in self.check_columns) + f"_{self.transformation_name}"
 
     def transformation_statement(self) -> str:
         """Return the SQL statement for counting duplicates."""
@@ -1944,7 +1945,7 @@ class MatchRateCheck(DataQualityCheck):
 
     def assemble_name(self) -> str:
         """Return the check name for match rate."""
-        return f"{self.check_column.split('.')[-1]}_matchrate"
+        return f"{column_name_part(self.check_column)}_matchrate"
 
     def assemble_query(self) -> str:
         """Assemble the SQL query for calculating match rate between tables."""
@@ -2111,7 +2112,7 @@ class RelCountChangeCheck(DataQualityCheck):
         """Return the check name: `row_count_change` for rows ("*"), `<column>_value_count_change` without distinct."""
         if self.check_column == "*":
             return "row_count_change"
-        return f"{self.check_column.split('.')[-1]}_{'' if self.distinct else 'value_'}count_change"
+        return f"{column_name_part(self.check_column)}_{'' if self.distinct else 'value_'}count_change"
 
     def count_statement(self) -> str:
         """Return the count per day: of rows, of the column's distinct values, or of its non-NULL values."""
@@ -2507,7 +2508,7 @@ class FreshnessCheck(DataQualityCheck):
 
     def assemble_name(self) -> str:
         """Return the check name, e.g. `updated_at_freshness_hours`."""
-        return f"{self.check_column.split('.')[-1]}_freshness_{self.unit}"
+        return f"{column_name_part(self.check_column)}_freshness_{self.unit}"
 
     def source_query(self, dialect: SqlDialect = DUCKDB_DIALECT, table_ref: str | None = None) -> str:
         """Return the query of the latest value (`latest`) in the source table, in `dialect`'s SQL.
@@ -2795,7 +2796,7 @@ class DriftCheck(DataQualityCheck):
         """Return the check name, e.g. `category_psi`, `revenue_psi_10_bins` or `revenue_ks`."""
         # The bins in the name: a binned PSI's values (and their history in result_table) aren't a categorical one's
         bins = f"_{self.bins}_bins" if self.bins else ""
-        return f"{self.check_column.split('.')[-1]}_{self.method}{bins}"
+        return f"{column_name_part(self.check_column)}_{self.method}{bins}"
 
     def _day(self) -> str:
         """Return the checked day as a DuckDB date literal."""
