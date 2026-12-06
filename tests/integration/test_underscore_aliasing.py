@@ -5,6 +5,8 @@ import duckdb
 import pytest
 
 from koality.checks import MatchRateCheck, NullRatioCheck
+from koality.executor import CheckExecutor
+from koality.models import Config
 
 pytestmark = pytest.mark.integration
 
@@ -237,3 +239,146 @@ def test_underscore_aliasing_with_multiple_nesting_levels() -> None:
     result = check(conn)
     # 1 NULL out of 2 rows (EC1705 only)
     assert result["VALUE"] == 0.5
+
+
+@pytest.mark.parametrize("accessor", ["", "src"], ids=["direct", "fetched"])
+@pytest.mark.parametrize(
+    ("check", "name", "value"),
+    [
+        # Shop S1's 1 distinct value on the day against 2 on the day before
+        ({"check_type": "RelCountChangeCheck", "check_column": "c", "rolling_days": 1}, "c_count_change", -0.5),
+        # The day's 100 against the 3 days before (1 to 4): an outlier
+        (
+            {
+                "check_type": "IqrOutlierCheck",
+                "check_column": "x",
+                "interval_days": 3,
+                "how": "both",
+                "iqr_factor": 1.5,
+            },
+            "x_outlier_iqr_both_1_5",
+            100,
+        ),
+        # 'a' in 4 of the 7 rows of the window
+        (
+            {"check_type": "RollingValuesInSetCheck", "check_column": "c", "value_set": ["a"], "rolling_days": 3},
+            "c_rolling_values_in_set_ratio",
+            4 / 7,
+        ),
+    ],
+    ids=["RelCountChangeCheck", "IqrOutlierCheck", "RollingValuesInSetCheck"],
+)
+def test_a_struct_fields_date_and_identifier_columns(accessor: str, check: dict, name: str, value: float) -> None:
+    """The checks reading the days before read a struct field date (and identifier) column, also when fetched.
+
+    Fetched, the executor flattens its fields (https://github.com/ottogroup/koality/issues/229).
+    """
+    conn = duckdb.connect()
+    conn.execute("ATTACH ':memory:' AS src")
+    conn.execute(
+        """
+        CREATE TABLE events AS
+            SELECT {'d': DATE '2024-01-07' + CAST(day AS INTEGER), 'shop': 'S1'} AS meta, v.c, v.x
+            FROM range(3) t(day), (VALUES ('a', 1.0), ('b', 4.0)) v(c, x)
+            UNION ALL SELECT {'d': DATE '2024-01-10', 'shop': 'S1'}, 'a', 100.0
+            UNION ALL SELECT {'d': DATE '2024-01-10', 'shop': 'S2'}, 'b', 7.0
+        """,
+    )
+    if accessor:
+        conn.execute("CREATE TABLE src.events AS FROM events; DROP TABLE events")
+    config = Config.model_validate(
+        {
+            "name": "struct-date",
+            "database_setup": "",
+            "database_accessor": accessor,
+            "defaults": {
+                "table": "events",
+                "filters": {
+                    "day": {"column": "meta.d", "value": "2024-01-10", "type": "date"},
+                    "shop": {"column": "meta.shop", "value": "S1", "type": "identifier"},
+                },
+            },
+            "check_bundles": [{"name": "b", "checks": [{**check, "monitor_only": True}]}],
+        },
+    )
+    executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
+
+    (result,) = executor.run()
+
+    assert not executor.check_errored, executor.result_dicts
+    assert (result["METRIC_NAME"], result["VALUE"]) == (name, pytest.approx(value))
+
+
+@pytest.mark.parametrize("accessor", ["", "src"], ids=["direct", "fetched"])
+def test_iqr_outlier_of_a_struct_field(accessor: str) -> None:
+    """IqrOutlierCheck reads a struct field check column, also in DuckDB itself (not only flattened when fetched)."""
+    conn = duckdb.connect()
+    conn.execute("ATTACH ':memory:' AS src")
+    conn.execute(
+        "CREATE TABLE events AS SELECT DATE '2024-01-07' + CAST(i AS INTEGER) AS d, {'x': i} AS m FROM range(4) r(i)",
+    )
+    if accessor:
+        conn.execute("CREATE TABLE src.events AS FROM events; DROP TABLE events")
+    check = {
+        "check_type": "IqrOutlierCheck",
+        "check_column": "m.x",
+        "interval_days": 3,
+        "how": "both",
+        "iqr_factor": 1.5,
+    }
+    config = Config.model_validate(
+        {
+            "name": "struct-value",
+            "database_setup": "",
+            "database_accessor": accessor,
+            "defaults": {"table": "events", "filters": {"day": {"column": "d", "value": "2024-01-10", "type": "date"}}},
+            "check_bundles": [{"name": "b", "checks": [check]}],
+        },
+    )
+    executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
+
+    (result,) = executor.run()
+
+    # The day's 3 against 0 to 2: within 1.5 interquartile ranges
+    assert (result["METRIC_NAME"], result["VALUE"], result["RESULT"]) == ("x_outlier_iqr_both_1_5", 3, "SUCCESS")
+
+
+@pytest.mark.parametrize(
+    "column",
+    ['"meta".shop', "koality_value", "shop_code"],
+    ids=["quoted struct", "named as the query's own", "naming only"],
+)
+def test_iqr_outlier_filters_on_any_column(column: str) -> None:
+    """IqrOutlierCheck filters its rows once, before the IQR, on any column.
+
+    Also on a quoted struct field and on a column named like its query's own (`koality_value`); a naming-only
+    identifier filter's column isn't read.
+    """
+    conn = duckdb.connect()
+    conn.execute(
+        """
+        CREATE TABLE events AS SELECT DATE '2024-01-07' + CAST(i AS INTEGER) AS d, {'shop': 'S1'} AS meta,
+            'S1' AS koality_value, CAST(i AS DOUBLE) AS x FROM range(4) r(i)
+        """,
+    )
+    value = "*" if column == "shop_code" else "S1"
+    filters = {
+        "day": {"column": "d", "value": "2024-01-10", "type": "date"},
+        "shop": {"column": column, "value": value, "type": "identifier"},
+    }
+    check = {"check_type": "IqrOutlierCheck", "check_column": "x", "interval_days": 3, "how": "both", "iqr_factor": 1.5}
+    config = Config.model_validate(
+        {
+            "name": "iqr-filters",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {"table": "events", "filters": filters},
+            "check_bundles": [{"name": "b", "checks": [check]}],
+        },
+    )
+    executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
+
+    (result,) = executor.run()
+
+    assert not executor.check_errored, executor.result_dicts
+    assert (result["VALUE"], result["RESULT"]) == (3, "SUCCESS")
