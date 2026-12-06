@@ -136,6 +136,10 @@ Types of changes:
   once the check runs ([#258](https://github.com/ottogroup/koality/issues/258))
 - A NaN `lower_threshold` or `upper_threshold`, which no value passes, is an error in the config and in code; the check
   failed on every run ([#260](https://github.com/ottogroup/koality/issues/260))
+- A NaN `min_value` or `max_value` of a `RangeRatioCheck` is an error in the config and in code, also as the text
+  `nan` (YAML's plain `nan`; or `+nan`, `-nan`, `nan()`), which DuckDB casts to NaN for a numeric column. DuckDB
+  orders NaN above every number, so only NaN values were `>=` it (the ratio was their share, mostly 0), and every value
+  `<=` it, so the bound did nothing ([#263](https://github.com/ottogroup/koality/issues/263))
 - The API reference shows every check's full signature, inherited parameters included, and each check documents
   only its own parameters, linking to `ColumnTransformationCheck` and `CheckOptions` (which now documents the
   shared options) for the rest. The docs enable Zensical's default features (e.g. copy buttons on code blocks,

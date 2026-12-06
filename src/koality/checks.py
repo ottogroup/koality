@@ -14,7 +14,7 @@ import duckdb
 from pydantic import ValidationError
 
 from koality.exceptions import DatabaseError, KoalityError
-from koality.models import AdaptiveThresholdsConfig, DatabaseProvider, DiagnosticsConfig, FilterConfig
+from koality.models import AdaptiveThresholdsConfig, DatabaseProvider, DiagnosticsConfig, FilterConfig, is_nan_bound
 from koality.utils import (
     DUCKDB_DIALECT,
     SqlDialect,
@@ -73,6 +73,13 @@ def _whole_number(value: object, name: str, minimum: int = 1, maximum: int | Non
     return whole
 
 
+def _is_nan(value: object) -> bool:
+    """Return whether `value` is a NaN (a float, Decimal or other real one), which fails every comparison."""
+    if isinstance(value, Decimal):
+        return value.is_nan()
+    return isinstance(value, Real) and value != value  # noqa: PLR0124
+
+
 def _thresholds(lower_threshold: float, upper_threshold: float) -> tuple[float, float]:
     """Return the thresholds, rejecting a boolean, which Python would compare as 1 or 0, NaN and other non-numbers.
 
@@ -85,7 +92,7 @@ def _thresholds(lower_threshold: float, upper_threshold: float) -> tuple[float, 
             msg = f"{name} must be a number, not {threshold!r}"
             raise KoalityError(msg)
         # NaN passes no comparison, so the check would fail whatever its value; infinity is an open side
-        if threshold.is_nan() if isinstance(threshold, Decimal) else threshold != threshold:  # noqa: PLR0124
+        if _is_nan(threshold):
             msg = f"{name} must be a number or (-)infinity, not NaN"
             raise KoalityError(msg)
     return lower_threshold, upper_threshold
@@ -1603,6 +1610,10 @@ class RangeRatioCheck(ColumnTransformationCheck):
             msg = (
                 f"RangeRatioCheck's bounds must be numbers, dates or text, not booleans ({min_value!r}, {max_value!r})"
             )
+            raise KoalityError(msg)
+        if any(is_nan_bound(bound) for bound in bounds):
+            # DuckDB orders NaN above every number: only NaN is >= NaN, every value <= NaN (an empty or open range)
+            msg = f"RangeRatioCheck's bounds must not be NaN ({min_value!r}, {max_value!r})"
             raise KoalityError(msg)
         try:
             inverted = not any(isinstance(bound, str | None) for bound in bounds) and bounds[0] > bounds[1]  # ty: ignore[unsupported-operator]

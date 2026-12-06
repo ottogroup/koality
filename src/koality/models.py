@@ -6,6 +6,7 @@ import math
 import re
 from dataclasses import dataclass
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Annotated, Any, ClassVar, Literal, Self, get_args
 
 import yaml
@@ -220,6 +221,18 @@ def _not_nan(value: float) -> float:
         msg = "expected a number or (-)infinity, not NaN"
         raise ValueError(msg)
     return value
+
+
+def is_nan_bound(value: object) -> bool:
+    """Return whether a RangeRatioCheck bound is NaN: a float or Decimal NaN, or text DuckDB casts to NaN.
+
+    The text is e.g. YAML's plain `nan`, or a value from `--overwrites`; DuckDB also reads "+nan", "-nan" and "nan()".
+    """
+    if isinstance(value, Decimal):
+        return value.is_nan()
+    if isinstance(value, str):
+        return re.fullmatch(r"[+-]?nan(\(\w*\))?", value.strip(), re.IGNORECASE) is not None
+    return isinstance(value, float) and math.isnan(value)
 
 
 # A threshold: a number, or -inf/inf for an open side
@@ -667,8 +680,12 @@ class _RangeRatioCheck(_SingleTableCheck):
         if self.min_value is None and self.max_value is None:
             msg = "RangeRatioCheck needs min_value, max_value or both"
             raise ValueError(msg)
+        bounds = (self.min_value, self.max_value)
+        if any(is_nan_bound(bound) for bound in bounds):
+            # DuckDB orders NaN above every number: only NaN is >= NaN, every value <= NaN (an empty or open range)
+            msg = f"RangeRatioCheck's bounds must not be NaN ({self.min_value!r}, {self.max_value!r})"
+            raise ValueError(msg)
         try:
-            bounds = (self.min_value, self.max_value)
             inverted = not any(isinstance(bound, str | None) for bound in bounds) and bounds[0] > bounds[1]  # ty: ignore[unsupported-operator]
         except TypeError:
             # Bounds of different types (e.g. a number and a date) are compared by the database, as is text
