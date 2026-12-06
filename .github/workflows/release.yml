@@ -71,7 +71,7 @@ jobs:
       id-token: write
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deployment.outputs.page_url || steps.deployment-retry.outputs.page_url }}
     steps:
       - name: Acquire sources
         uses: actions/checkout@v7
@@ -118,10 +118,28 @@ jobs:
       - uses: actions/upload-pages-artifact@v5
         with:
           path: site
+          # One per run attempt: deploy-pages fails if it finds more than one (e.g. a re-run job finds the first's)
+          name: github-pages-${{ github.run_attempt }}
 
+      # GitHub may list the artifact only a moment after its upload, or fail a deployment transiently ("try again
+      # later"), so a failed deployment is tried once more (https://github.com/ottogroup/koality/issues/280)
       - name: Deploy to GitHub Pages
         id: deployment
+        continue-on-error: true
         uses: actions/deploy-pages@v5
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
+
+      - name: Wait before trying the deployment again
+        if: steps.deployment.outcome == 'failure'
+        run: sleep 60
+
+      - name: Deploy to GitHub Pages (second try)
+        id: deployment-retry
+        if: steps.deployment.outcome == 'failure'
+        uses: actions/deploy-pages@v5
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
 
   release:
     # A full release fires both `published` and `released`; publish to PyPI once. A manual run publishes only from a tag

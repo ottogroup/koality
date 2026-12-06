@@ -208,8 +208,10 @@ version in the header; docs built from another ref (e.g. a manual run from `main
 the development version, and local builds (`poe docs_serve`) one saying they're a local build (`overrides/main.html`).
 This needs the repository's Pages source set to "GitHub Actions" (Settings → Pages) and the `github-pages`
 environment's deployment rules to allow release tags (`v*`), since the workflow deploys from the release's tag; both
-are set. To redeploy the docs, run the workflow manually from the latest release's tag. A manual run publishes to
-PyPI only when its `publish` input is checked and it runs from a release tag.
+are set. To redeploy the docs, run the workflow manually from the latest release's tag. A deployment that fails
+(GitHub may list the uploaded docs only a moment later, or fail a deployment transiently) is tried once more after a
+minute; if that fails too, re-run the job or the workflow. A manual run publishes to PyPI only when its `publish`
+input is checked and it runs from a release tag.
 
 ## Pull Request Guidelines
 

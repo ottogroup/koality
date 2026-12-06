@@ -349,6 +349,9 @@ Types of changes:
 - The release workflow deploys a release's docs only once its version is on PyPI (waiting up to 10 minutes),
   and not for a release older than the newest one, e.g. a backport, which would replace the newer docs
   ([#164](https://github.com/ottogroup/koality/issues/164))
+- The release workflow tries a failed docs deployment once more after a minute, and a re-run of its `docs` job no
+  longer fails on finding the earlier attempt's docs as well
+  ([#280](https://github.com/ottogroup/koality/issues/280))
 - `--help` shows each usage example, and each option's example, on one line, so a long example command is no
   longer split (sometimes mid-word) and can be copied; exit codes and other indented items are wrapped without a
   run of spaces inside ([#162](https://github.com/ottogroup/koality/issues/162))
