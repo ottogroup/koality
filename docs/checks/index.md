@@ -85,6 +85,11 @@ it. The [results](../results.md) page describes the results and how they set `ko
 Every option can also be set in the global `defaults` or a bundle's `defaults`, and the check inherits it from there
 (see [Check Bundles](../configuration.md#check-bundles)).
 
+A check needs a `lower_threshold`, an `upper_threshold` or both (except an `IqrOutlierCheck`, which computes them):
+without, it passes on every non-NULL value. `koality validate` and `koality run` warn about such a check, and a later
+release will reject it ([#233](https://github.com/ottogroup/koality/issues/233)); `monitor_only: true` records the
+value on purpose, and [`adaptive_thresholds`](#adaptive-thresholds) set them from the check's history.
+
 ## Adaptive thresholds
 
 Instead of fixed thresholds, a check can learn them from its own earlier values, which every run appends to the

@@ -356,6 +356,7 @@ Checks support filtering using a structured `filters` configuration:
 - check_type: CountCheck
   table: orders
   check_column: "*"
+  lower_threshold: 1
   filters:
     partition_date:
       column: order_date
@@ -511,6 +512,7 @@ check_bundles:
       - check_type: CountCheck
         table: orders
         check_column: "*"
+        lower_threshold: 1
         # Inherits both partition_date and shop_id filters
 ```
 
@@ -536,6 +538,7 @@ check_bundles:
     checks:
       - check_type: CountCheck
         check_column: "*"
+        lower_threshold: 1
 
   - name: shop2_checks
     defaults:
@@ -543,6 +546,7 @@ check_bundles:
     checks:
       - check_type: CountCheck
         check_column: "*"
+        lower_threshold: 1
         filters:
           shop_id:
             value: SHOP002   # Set value at check level

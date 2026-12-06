@@ -215,6 +215,14 @@ Types of changes:
   logo) and links Otto Group one.O's website, which the introduction page now names too
   ([#149](https://github.com/ottogroup/koality/issues/149))
 
+### Deprecated
+
+- A check without thresholds (neither `lower_threshold` nor `upper_threshold`, from the check or the defaults) passes
+  on every non-NULL value. `koality validate` (on stderr) and `koality run` (every `CheckExecutor`, as a logged
+  warning) now warn about it, naming each such check by its bundle and index, and a later release will reject it. It
+  doesn't apply to a check with `monitor_only: true` or `adaptive_thresholds`, nor to `IqrOutlierCheck`; the new
+  `Config.thresholds_warning()` returns the warning ([#233](https://github.com/ottogroup/koality/issues/233))
+
 ### Removed
 
 - The `pydantic-yaml` dependency, which koality itself never used. The docs loaded configs with its

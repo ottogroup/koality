@@ -35,7 +35,8 @@ def _write_config(tmp_path: Path, checks: list[dict], database_setup: str) -> Pa
         "name": "validate",
         "database_setup": database_setup,
         "database_accessor": "src",
-        "defaults": {"filters": DATE_FILTER},
+        # A threshold, so that validate doesn't warn about checks without (see test_open_thresholds.py)
+        "defaults": {"filters": DATE_FILTER, "upper_threshold": 1e9},
         "check_bundles": [{"name": "orders", "defaults": {"table": "orders"}, "checks": checks}],
     }
     config_path.write_text(yaml.safe_dump(config))
@@ -117,7 +118,10 @@ def test_connect_only_checks_columns_the_checks_read(tmp_path: Path) -> None:
         "name": "validate",
         "database_setup": 'CREATE TABLE orders AS SELECT 1.0 AS "my.amount"',
         "database_accessor": "",
-        "defaults": {"filters": {"shop": {"column": "shop_code", "type": "identifier", "value": "*"}}},
+        "defaults": {
+            "filters": {"shop": {"column": "shop_code", "type": "identifier", "value": "*"}},
+            "upper_threshold": 1,
+        },
         "check_bundles": [
             {
                 "name": "orders",

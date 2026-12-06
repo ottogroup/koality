@@ -39,6 +39,7 @@ check_bundles:
   - name: sales_checks
     defaults:
       table: analytics.sales
+      lower_threshold: 1
     checks:
       - check_type: CountCheck
         check_column: "*"

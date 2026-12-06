@@ -1236,6 +1236,32 @@ class Config(BaseModel):
                         raise ValueError(msg)
         return self
 
+    def thresholds_warning(self) -> str | None:
+        """Return a warning naming the checks that pass on every non-NULL value, or None if there are none.
+
+        That is a check without a `lower_threshold` and an `upper_threshold` (both open), unless it records its
+        value on purpose (`monitor_only`), takes them from its history (`adaptive_thresholds`) or computes them
+        (IqrOutlierCheck). Deprecated: a later release rejects such checks
+        (https://github.com/ottogroup/koality/issues/233).
+        """
+        labels = [
+            f"bundle '{bundle.name}', check {index} ({check.check_type})"
+            for bundle in self.check_bundles
+            for index, check in enumerate(bundle.checks)
+            if check.uses_thresholds
+            and check.lower_threshold == -math.inf
+            and check.upper_threshold == math.inf
+            and not check.monitor_only
+            and check.adaptive_thresholds is None
+        ]
+        if not labels:
+            return None
+        return (
+            f"{len(labels)} check(s) without thresholds pass on every non-NULL value: {'; '.join(labels)}. "
+            "Set lower_threshold and/or upper_threshold, or monitor_only: true to only record the value. "
+            "Deprecated: a later release rejects such checks (https://github.com/ottogroup/koality/issues/233)"
+        )
+
 
 #: Where the docs publish the configuration's JSON Schema (`koality schema` writes it)
 SCHEMA_URL = "https://ottogroup.github.io/koality/schema.json"
