@@ -3,6 +3,7 @@
 
 import contextlib
 import datetime as dt
+import functools
 import math
 import re
 from ast import literal_eval
@@ -110,6 +111,45 @@ def flat_column(column: str) -> str:
     except ValueError:
         return column.replace(".", "_")
     return quote_identifier("_".join(part.replace(".", "_") for part in parts))
+
+
+_PLAIN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
+
+
+@functools.cache
+def _duckdb_reserved_words() -> frozenset[str]:
+    """Return DuckDB's keywords that can't be a column's unquoted name, e.g. `order`, `group` or `left`.
+
+    Its reserved keywords and its type/function name keywords (e.g. `left`, `right`, `join`, `like`), which a column
+    reference can't use either.
+    """
+    with duckdb.connect() as connection:
+        rows = connection.execute(
+            "SELECT keyword_name FROM duckdb_keywords() WHERE keyword_category IN ('reserved', 'type_function')",
+        ).fetchall()
+    return frozenset(name.lower() for (name,) in rows)
+
+
+def quote_reserved(column: str) -> str:
+    """Return `column` with each part that is a DuckDB reserved keyword quoted, e.g. `"order"` or `info."group"`.
+
+    Other names stay as written, also a quoted one, so a configured column can be named like a keyword
+    (https://github.com/ottogroup/koality/issues/207).
+
+    Examples:
+        >>> quote_reserved("order")
+        '"order"'
+        >>> quote_reserved("info.group")
+        'info."group"'
+        >>> quote_reserved("shop_code")
+        'shop_code'
+
+    """
+    parts = column.split(".")
+    if not all(_PLAIN_NAME.fullmatch(part) for part in parts):
+        return column
+    reserved = _duckdb_reserved_words()
+    return ".".join(quote_identifier(part) if part.lower() in reserved else part for part in parts)
 
 
 def column_name_part(column: str) -> str:
@@ -364,6 +404,14 @@ class SqlDialect:
     def format_filter_value(self, value: object, operator: str) -> str:
         """Format a filter value (or the parenthesized list for IN / NOT IN) as an SQL literal."""
         return format_filter_value(value, operator)
+
+    def column(self, column: str) -> str:
+        """Return a configured column as this SQL names it: a DuckDB keyword quoted (see `quote_reserved`).
+
+        A backend for a database that quotes names otherwise (e.g. with backticks) or reads `"name"` as text overrides
+        this.
+        """
+        return quote_reserved(column)
 
     def date_column(self, column: str) -> str:
         """Return `column` converted to a date, as compared by date filters."""

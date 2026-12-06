@@ -322,7 +322,7 @@ def _group_condition(filter_group: frozenset, backend: Backend) -> tuple[str, st
         if name != "__date_range__":
             filters[name] = cfg
             continue
-        column = backend.date_column(str(cfg["column"]))
+        column = backend.date_column(backend.column(str(cfg["column"])))
         start, end = cfg["value"]
         if start:
             ranges.append(f"{column} BETWEEN {backend.date_literal(start)} AND {backend.date_literal(end)}")
@@ -410,7 +410,7 @@ def fetch_query(table: str, requirements: Mapping[str, set], backend: Backend) -
                     flat = f'{base[:-1]}_{idx}"' if base.endswith('"') else f"{base}_{idx}"
                     idx += 1
                 seen_flats[flat] = col
-                select_parts.append(f"{col} AS {flat}")
+                select_parts.append(f"{backend.column(col)} AS {flat}")
             # Non-nested column, ensure uniqueness
             elif col in seen_flats:
                 base = col
@@ -420,10 +420,11 @@ def fetch_query(table: str, requirements: Mapping[str, set], backend: Backend) -
                     new_col = f"{base}_{idx}"
                     idx += 1
                 seen_flats[new_col] = col
-                select_parts.append(f"{col} AS {new_col}")
+                select_parts.append(f"{backend.column(col)} AS {new_col}")
             else:
                 seen_flats[col] = col
-                select_parts.append(col)
+                # A DuckDB reserved keyword quoted, e.g. `"order"` (see `SqlDialect.column`)
+                select_parts.append(backend.column(col))
         columns = ", ".join(select_parts)
 
     where = _fetch_where(requirements["filters"], backend)

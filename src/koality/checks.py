@@ -26,6 +26,7 @@ from koality.utils import (
     parse_date,
     qualify_table_name,
     quote_identifier,
+    quote_reserved,
     split_table_name,
     sql_literal,
     to_set,
@@ -332,7 +333,7 @@ class DataQualityCheck(abc.ABC):
         Only with a database_accessor, whose rows the executor fetches with struct fields flattened; DuckDB's own
         tables keep the dotted notation (see `in_memory_column`).
         """
-        return flat_column(column) if self.database_accessor else column
+        return quote_reserved(flat_column(column) if self.database_accessor else column)
 
     @property
     def in_memory_date_column(self) -> str:
@@ -780,6 +781,7 @@ class DataQualityCheck(abc.ABC):
             if isinstance(column, str) and "." in column and strip_dotted_columns and database_accessor:
                 column = flat_column(column)
                 # else: keep dotted notation for native DuckDB struct support
+            column = dialect.column(column)
 
             operator = filter_dict.get("operator", "=")
 
@@ -982,13 +984,15 @@ class NullRatioCheck(ColumnTransformationCheck):
         column = identifier[1].get("column")
         if not column or identifier[1].get("value") not in (None, "*"):
             return None
+        # Named as in the data in the description (e.g. `order`), quoted in the query (`"order"`)
+        name = flat_column(column) if self.database_accessor else column
         column = self.in_memory_name(column)
         if self.crossed == "lower":
-            return f"Non-NULL rows per {column}", self.values_query(
+            return f"Non-NULL rows per {name}", self.values_query(
                 f"{self.in_memory_column} IS NOT NULL",
                 column=column,
             )
-        return f"NULL rows per {column}", self.values_query(f"{self.in_memory_column} IS NULL", column=column)
+        return f"NULL rows per {name}", self.values_query(f"{self.in_memory_column} IS NULL", column=column)
 
 
 class RegexMatchCheck(ColumnTransformationCheck):
@@ -2517,11 +2521,11 @@ class FreshnessCheck(DataQualityCheck):
                 # BigQuery with require_partition_filter) gets a filter on its partition column
                 columns.append(self.date_column)
             for column in columns:
-                condition = f"{dialect.date_column(column)} <= {day}"
+                condition = f"{dialect.date_column(dialect.column(column))} <= {day}"
                 where = f"{where}\n    AND {condition}" if where else f"WHERE\n    {condition}"
         return f"""
         SELECT
-            MAX({self.check_column}) AS latest
+            MAX({dialect.column(self.check_column)}) AS latest
         FROM
             {table_ref or qualify_table_name("", self.table)}
         {where}

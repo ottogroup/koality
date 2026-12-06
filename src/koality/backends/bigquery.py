@@ -47,6 +47,10 @@ class BigQueryBackend(Backend):
         """Return `table` in backticks, as BigQuery resolves it."""
         return f"`{table}`"
 
+    def column(self, column: str) -> str:
+        """Return a configured column as written: BigQuery has its own reserved keywords (and backtick quoting)."""
+        return column
+
     def format_filter_value(self, value: object, operator: str) -> str:
         """Format a filter value as a BigQuery literal."""
         if operator in ("LIKE", "NOT LIKE") and isinstance(value, str):
