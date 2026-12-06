@@ -236,6 +236,12 @@ Types of changes:
 
 ### Fixed
 
+- `MatchRateCheck` joins on a struct field (e.g. `meta.shop`) or a quoted name with a dot (`"my.id"`) of the left
+  table also in DuckDB itself, where it joined on the name's last part, which the left table doesn't have; its query
+  selects the right table's join columns as `koality_join_<n>`, and its match count reads `righty.in_right_table`, so
+  a left table with an `in_right_table` column no longer makes it ambiguous. A join column is a column or struct
+  field: one prefixed with its table's name (`orders.shop`), which happened to work in DuckDB itself, isn't
+  ([#293](https://github.com/ottogroup/koality/issues/293))
 - A check column with a quoted last part (e.g. `meta."x"`, or `"my.amount"`) gives a metric name without the quotes,
   with characters other than letters, digits and underscores as underscores and a leading underscore before a digit
   (`x_null_ratio`, `my_amount_sum`, `_1st_sum`); its

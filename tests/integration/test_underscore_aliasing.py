@@ -500,3 +500,50 @@ def test_two_spellings_of_a_quoted_struct_field_when_fetched() -> None:
 
     assert not executor.check_errored, executor.result_dicts
     assert (result["METRIC_NAME"], result["VALUE"]) == ("x_null_ratio", 0)
+
+
+@pytest.mark.parametrize("accessor", ["", "src"], ids=["direct", "fetched"])
+@pytest.mark.parametrize("column", ["meta.shop", '"meta".shop', 'meta."shop"', '"my.shop"'])
+def test_match_rate_joins_on_struct_fields_and_quoted_names(accessor: str, column: str) -> None:
+    """MatchRateCheck joins on a struct field or quoted name of both tables, also in DuckDB itself.
+
+    The left table's by its name, the right table's under a fixed one (https://github.com/ottogroup/koality/issues/293).
+    """
+    conn = duckdb.connect()
+    conn.execute("ATTACH ':memory:' AS src")
+    conn.execute(
+        """
+        CREATE TABLE events AS SELECT * FROM (VALUES
+            ({'shop': 'S1'}, 'S1', DATE '2024-01-10'),
+            ({'shop': 'S2'}, 'S2', DATE '2024-01-10')
+        ) v(meta, "my.shop", d);
+        CREATE TABLE shops AS SELECT {'shop': 'S1'} AS meta, 'S1' AS "my.shop"
+        """,
+    )
+    if accessor:
+        conn.execute("CREATE TABLE src.events AS FROM events; CREATE TABLE src.shops AS FROM shops")
+        conn.execute("DROP TABLE events; DROP TABLE shops")
+    check = {
+        "check_type": "MatchRateCheck",
+        "left_table": "events",
+        "right_table": "shops",
+        "check_column": column,
+        "join_columns": [column],
+        "filters_left": {"day": {"column": "d", "value": "2024-01-10", "type": "date"}},
+        "monitor_only": True,
+    }
+    config = Config.model_validate(
+        {
+            "name": "match-rate",
+            "database_setup": "",
+            "database_accessor": accessor,
+            "defaults": {},
+            "check_bundles": [{"name": "b", "checks": [check]}],
+        },
+    )
+    executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
+
+    (result,) = executor.run()
+
+    assert not executor.check_errored, executor.result_dicts
+    assert result["VALUE"] == 0.5

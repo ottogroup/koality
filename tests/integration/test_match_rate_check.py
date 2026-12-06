@@ -224,7 +224,7 @@ def test_match_rate_check_with_struct_columns(duckdb_client_with_struct: duckdb.
     are referenced as 'value.shopId', but when the data is loaded into DuckDB cache,
     these columns are aliased with underscores ('value_shopId'). The fix ensures that:
     1. The SELECT DISTINCT statement uses the underscore-aliased name ('value_shopId' not 'value.shopId')
-    2. The JOIN conditions use the underscore-aliased name ('righty.value_shopId')
+    2. The JOIN conditions compare the left column to the right one selected as 'koality_join_<n>'
     3. The WHERE clauses use the underscore-aliased name (via strip_dotted_columns)
     """
     check = MatchRateCheck(
@@ -248,6 +248,23 @@ def test_match_rate_check_with_struct_columns(duckdb_client_with_struct: duckdb.
     result = check(duckdb_client_with_struct)
     # 3 / 4 product_numbers found (PROD-999 not in skufeed)
     assert result["VALUE"] == 0.75
+
+
+def test_match_rate_check_left_table_with_in_right_table_column() -> None:
+    """A left table column named like the query's `in_right_table` marker doesn't make it ambiguous."""
+    conn = duckdb.connect(":memory:")
+    conn.execute("CREATE TABLE events AS SELECT * FROM (VALUES ('S1', FALSE), ('S2', TRUE)) v(shop, in_right_table)")
+    conn.execute("CREATE TABLE shops AS SELECT 'S1' AS shop")
+    check = MatchRateCheck(
+        database_accessor="",
+        database_provider=None,
+        left_table="events",
+        right_table="shops",
+        join_columns=["shop"],
+        check_column="shop",
+    )
+    result = check(conn)
+    assert result["VALUE"] == 0.5, result
 
 
 @pytest.mark.parametrize(
