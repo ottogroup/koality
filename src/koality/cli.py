@@ -782,7 +782,7 @@ def _load_config_with_overwrites(
         overwrite_dict = _parse_overwrites(overwrites)
         _apply_overwrites_to_dict(config_dict, overwrite_dict)
 
-    # Substituted after validation, so validation errors (which echo input values) never contain variable values
+    # Substituted after validation, so validation errors never contain variable values
     config = Config.model_validate(config_dict)
     try:
         database_setup = substitute_variables(config.database_setup, variables or {})

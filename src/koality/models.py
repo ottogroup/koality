@@ -336,7 +336,7 @@ class AlertConfig(BaseModel):
     `defaults.alerts` replaces it for that bundle (`[]`: none). A failure to send is logged, the run's result stays.
     """
 
-    # The URL is a secret: validation errors don't repeat it
+    # The URL is a secret: validation errors don't repeat it (in a Config, as Config's own setting)
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     #: `slack` (an incoming webhook), `teams` (a Workflows or incoming webhook, sent an Adaptive Card) or `webhook`
@@ -443,8 +443,9 @@ def _reject_unknown_check_type(value: str | None) -> None:
 
 
 class _LocalDefaults(_CheckDefaults):
-    # Keep keys of other check types (e.g. `table`), so they survive a model instance being merged into checks
-    model_config = ConfigDict(extra="allow")
+    # Keep keys of other check types (e.g. `table`), so they survive a model instance being merged into checks; its
+    # alerts' URLs are secrets (as in Config, validation errors don't repeat the input)
+    model_config = ConfigDict(extra="allow", hide_input_in_errors=True)
 
     check_type: str | None = None
 
@@ -469,7 +470,8 @@ class _LocalDefaults(_CheckDefaults):
 
 
 class _GlobalDefaults(_Defaults):
-    model_config = ConfigDict(extra="allow")
+    # Its alerts' URLs are secrets (as in Config, validation errors don't repeat the input)
+    model_config = ConfigDict(extra="allow", hide_input_in_errors=True)
 
     monitor_only: bool = False
     verbose: bool = False
@@ -949,7 +951,10 @@ class ExtensionConfig(BaseModel):
 class Config(BaseModel):
     """Root configuration model for koality check execution."""
 
-    model_config = ConfigDict(extra="forbid")
+    # Alert URLs are secrets, and pydantic only takes hide_input_in_errors from the model validated (not from a nested
+    # AlertConfig): no error repeats its input, which may be a mapping holding them, e.g. the defaults with an unknown
+    # key (https://github.com/ottogroup/koality/issues/279)
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     @classmethod
     def from_yaml(cls, text: str) -> Self:

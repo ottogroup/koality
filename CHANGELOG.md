@@ -387,6 +387,10 @@ Types of changes:
 
 ### Security
 
+- A configuration's validation errors no longer repeat their input (pydantic's `input_value`), which could hold an
+  alert's webhook URL, a secret: e.g. an unknown key in the `defaults` repeated the whole `defaults`, alerts included,
+  and an invalid alert URL was repeated as is, since pydantic ignores `AlertConfig`'s `hide_input_in_errors` within a
+  `Config`. The errors still name the option and what's wrong ([#279](https://github.com/ottogroup/koality/issues/279))
 - `koality print` no longer shows values passed as `database_setup` variables (e.g. access tokens): it prints
   `database_setup` as written, with `${VAR_NAME}` placeholders. Use `--show-secrets` to see the substituted SQL.
   `koality run` masks variable values as `***` in error messages, which may repeat a failing `database_setup`
