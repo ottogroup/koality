@@ -786,7 +786,8 @@ class _DriftCheck(_SingleTableCheck):
     reference_days: NumberOfDays
     # Required: a threshold means something else for each
     method: Literal["psi", "ks"]
-    # Quantile bins of a numeric column for method psi (DriftCheck.MIN_BINS to MAX_BINS); None: each value is a category
+    # Quantile bins of a numeric, date or time column for method psi (DriftCheck.MIN_BINS to MAX_BINS); None: each
+    # value is a category
     bins: Annotated[int, Field(ge=2, le=1000), NotABool] | None = None
 
     @model_validator(mode="after")

@@ -7,6 +7,7 @@ from typing import Any
 import duckdb
 import pytest
 
+from koality.checks import DriftCheck
 from koality.executor import CheckExecutor
 from koality.explain import explain
 from koality.models import Config
@@ -166,3 +167,53 @@ def test_a_struct_fields_date_column_when_fetched() -> None:
     (result,) = CheckExecutor(config, duckdb_client=conn, send_alerts=False).run()
 
     assert (result["METRIC_NAME"], result["VALUE"]) == ("cat_psi", 0)
+
+
+def test_bins_on_a_column_without_quantiles_are_a_short_error(accessor: str) -> None:
+    """Bins of a VARCHAR column are the check's own ERROR naming its type, not DuckDB's long binder error."""
+    conn = duckdb.connect()
+    if accessor:
+        conn.execute(f"ATTACH ':memory:' AS {accessor}")
+    conn.execute(EVENTS.format(p=f"{accessor}." if accessor else ""))
+    executor = CheckExecutor(_config(accessor, _drift(bins=3)), duckdb_client=conn, send_alerts=False)
+
+    (result,) = executor.run()
+
+    assert (result["RESULT"], result["VALUE"]) == ("ERROR", None)
+    message = str(executor.checks[0].message)
+    assert message.endswith(
+        "Metric cat_psi_3_bins errored: bins need a numeric, date or time column, and cat is VARCHAR: "
+        "without bins, each value is a category",
+    )
+    assert "Binder Error" not in message
+    assert result["DIAGNOSTICS"]["description"] == "The check errored"
+
+
+def test_bins_on_a_date_column() -> None:
+    """A date column has quantiles, so its values can be binned."""
+    (result,) = _run("", _drift(check_column="d", bins=2, upper_threshold=100))
+
+    assert result["RESULT"] == "SUCCESS"
+
+
+def test_bins_on_a_misspelled_column_are_the_querys_error() -> None:
+    """A column that doesn't exist is the query's error naming it, not one about its type."""
+    conn = duckdb.connect()
+    conn.execute(EVENTS.format(p=""))
+    check = DriftCheck(
+        "",
+        None,
+        "events",
+        "catt",
+        3,
+        upper_threshold=1,
+        method="psi",
+        bins=3,
+        filters={"day": {"column": "d", "value": "2024-01-10", "type": "date"}},
+    )
+
+    result = check.check(conn)
+
+    assert result["RESULT"] == "ERROR"
+    assert 'Referenced column "catt" not found' in str(check.message)
+    assert "bins need" not in str(check.message)

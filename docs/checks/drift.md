@@ -28,7 +28,7 @@ check_bundles:
 | `check_column` | yes | the column whose distribution is compared |
 | `reference_days` | yes | how many days before the checked day are the reference |
 | `method` | yes | `psi`, the Population Stability Index, or `ks`, the Kolmogorov-Smirnov statistic |
-| `bins` | no | with `psi`, the number of quantile bins of a numeric column (2 to 1000); without, each value is a category |
+| `bins` | no | with `psi`, the number of quantile bins of a numeric, date or time column (2 to 1000); without, each value is a category |
 | a filter with `type: date` | yes | the checked day |
 
 Plus the [options every check has](index.md#options-of-every-check).
@@ -42,8 +42,8 @@ other filters (e.g. an identifier filter) apply to both. Named `<column>_psi`, `
 - **`psi`:** `SUM((actual - expected) * LN(actual / expected))` over the categories, where `actual` is a category's
   share of the checked day's values and `expected` its share of the reference days'. A share below 0.0001 (e.g. 0)
   counts as 0.0001, so a value new on the checked day (or gone from it) adds a large term. With `bins`, the categories
-  are bins between the reference days' quantiles (e.g. with `bins: 10`, deciles), for a numeric column. 0 means the
-  same shares.
+  are bins between the reference days' quantiles (e.g. with `bins: 10`, deciles), for a numeric, date or time
+  column. 0 means the same shares.
 - **`ks`:** the largest difference between the two cumulative distributions, from 0 (the same) to 1 (no overlap), for
   a column whose values are ordered (numbers, dates). It measures how far apart the distributions are, not how
   significant the difference is.
@@ -102,4 +102,6 @@ FROM
   that.
 - **Bins with frequent values:** quantiles that are equal (e.g. a column that is mostly 0) make one bin, so there can
   be fewer than `bins` bins.
+- **Bins of text:** a column without quantiles (e.g. `VARCHAR` or `BOOLEAN`) can't be binned: the check is an `ERROR`
+  saying the column's type; without `bins`, each value is a category.
 - **Fetching:** with a `database_accessor`, the rows of the reference days are fetched too.
