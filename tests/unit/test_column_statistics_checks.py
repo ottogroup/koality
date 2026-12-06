@@ -37,13 +37,24 @@ def _config(check: dict[str, Any]) -> Config:
         ({"check_type": "StringLengthCheck", "check_column": "s", "aggregate": "median"}, "aggregate"),
         ({"check_type": "RangeRatioCheck", "check_column": "x"}, "min_value, max_value or both"),
         ({"check_type": "RangeRatioCheck", "check_column": "x", "min_value": 10, "max_value": 1}, "above"),
+        ({"check_type": "RangeRatioCheck", "check_column": "x", "min_value": math.nan}, "must not be NaN"),
+        # YAML's `nan` is the text "nan"
+        ({"check_type": "RangeRatioCheck", "check_column": "x", "min_value": "nan"}, "must not be NaN"),
+        # DuckDB also casts these to NaN
+        ({"check_type": "RangeRatioCheck", "check_column": "x", "min_value": "-nan"}, "must not be NaN"),
+        ({"check_type": "RangeRatioCheck", "check_column": "x", "max_value": "+NaN"}, "must not be NaN"),
+        ({"check_type": "RangeRatioCheck", "check_column": "x", "max_value": "nan()"}, "must not be NaN"),
+        (
+            {"check_type": "RangeRatioCheck", "check_column": "x", "min_value": 0, "max_value": math.nan},
+            "must not be NaN",
+        ),
         ({"check_type": "SumCheck", "check_column": "*"}, "only supported by"),
         ({"check_type": "DuplicateCheck", "check_columns": ["a"]}, "check_columns"),
         ({"check_type": "DuplicateCheck"}, "check_column is required"),
     ],
 )
 def test_invalid_configuration(check: dict[str, Any], message: str) -> None:
-    """Bad quantiles and aggregates, a range without bounds, rows and a key of one column are rejected."""
+    """Bad quantiles and aggregates, a range without (or with NaN) bounds, rows and a key of one column are rejected."""
     with pytest.raises(ValidationError, match=message):
         _config(check)
 
@@ -60,6 +71,12 @@ def test_invalid_configuration(check: dict[str, Any], message: str) -> None:
         (lambda: QuantileCheck("", None, "orders", "x", quantile=True), "quantile must be a number"),
         (lambda: RangeRatioCheck("", None, "orders", "x", min_value=False), "not booleans"),
         (lambda: RangeRatioCheck("", None, "orders", "x", max_value=True), "not booleans"),
+        # DuckDB orders NaN above every number: only NaN is >= NaN, and every value <= NaN
+        (lambda: RangeRatioCheck("", None, "orders", "x", min_value=math.nan), "must not be NaN"),
+        (lambda: RangeRatioCheck("", None, "orders", "x", max_value=Decimal("NaN")), "must not be NaN"),
+        (lambda: RangeRatioCheck("", None, "orders", "x", max_value=" NaN"), "must not be NaN"),
+        (lambda: RangeRatioCheck("", None, "orders", "x", min_value="-nan"), "must not be NaN"),
+        (lambda: RangeRatioCheck("", None, "orders", "x", max_value="NaN(1)"), "must not be NaN"),
         (
             lambda: QuantileCheck("", None, "orders", "x", quantile=0.5, upper_threshold=True),
             "upper_threshold must be a number",
