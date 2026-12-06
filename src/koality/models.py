@@ -9,7 +9,16 @@ from datetime import date, datetime
 from typing import Annotated, Any, ClassVar, Literal, Self, get_args
 
 import yaml
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, computed_field, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    computed_field,
+    field_validator,
+    model_validator,
+)
 
 
 class _YamlLoader(yaml.SafeLoader):
@@ -204,6 +213,18 @@ def _not_a_bool(value: Any) -> Any:  # noqa: ANN401
 # Appended to a number's Annotated metadata (after its Field), so that `true` or `false` is an error, not 1 or 0
 NotABool = BeforeValidator(_not_a_bool)
 
+
+def _not_nan(value: float) -> float:
+    """Reject NaN, which passes no comparison: a NaN threshold fails the check whatever its value."""
+    if math.isnan(value):
+        msg = "expected a number or (-)infinity, not NaN"
+        raise ValueError(msg)
+    return value
+
+
+# A threshold: a number, or -inf/inf for an open side
+Threshold = Annotated[float, NotABool, AfterValidator(_not_nan)]
+
 # A number of days of a check's window; a string such as "7" from `--overwrites` is the number
 NumberOfDays = Annotated[int, Field(ge=1), NotABool]
 
@@ -380,8 +401,8 @@ class _CheckDefaults(_Defaults):
     # A bool is the short form of `enabled`
     diagnostics: bool | DiagnosticsConfig = Field(default_factory=DiagnosticsConfig)
     check_column: str | None = None
-    lower_threshold: Annotated[float, NotABool] = -math.inf
-    upper_threshold: Annotated[float, NotABool] = math.inf
+    lower_threshold: Threshold = -math.inf
+    upper_threshold: Threshold = math.inf
     # Appended to failure messages
     extra_info: str | None = None
     date_info: str | None = None

@@ -134,6 +134,8 @@ Types of changes:
   `KoalityError`, as the config does; `quantile=True` measured the maximum, and `min_value=False` went into the SQL.
   A threshold or `quantile` that isn't a number (e.g. `None` or `"5"`) is a `KoalityError` too, not a `TypeError`
   once the check runs ([#258](https://github.com/ottogroup/koality/issues/258))
+- A NaN `lower_threshold` or `upper_threshold`, which no value passes, is an error in the config and in code; the check
+  failed on every run ([#260](https://github.com/ottogroup/koality/issues/260))
 - The API reference shows every check's full signature, inherited parameters included, and each check documents
   only its own parameters, linking to `ColumnTransformationCheck` and `CheckOptions` (which now documents the
   shared options) for the rest. The docs enable Zensical's default features (e.g. copy buttons on code blocks,

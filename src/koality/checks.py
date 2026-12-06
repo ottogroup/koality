@@ -74,15 +74,19 @@ def _whole_number(value: object, name: str, minimum: int = 1, maximum: int | Non
 
 
 def _thresholds(lower_threshold: float, upper_threshold: float) -> tuple[float, float]:
-    """Return the thresholds, rejecting a boolean, which Python would compare as 1 or 0, and other non-numbers.
+    """Return the thresholds, rejecting a boolean, which Python would compare as 1 or 0, NaN and other non-numbers.
 
     Raises:
-        KoalityError: If `lower_threshold` or `upper_threshold` is a bool or not a number (e.g. None or "5").
+        KoalityError: If `lower_threshold` or `upper_threshold` is a bool, NaN or not a number (e.g. None or "5").
 
     """
     for name, threshold in (("lower_threshold", lower_threshold), ("upper_threshold", upper_threshold)):
         if isinstance(threshold, bool) or not isinstance(threshold, Real | Decimal):
             msg = f"{name} must be a number, not {threshold!r}"
+            raise KoalityError(msg)
+        # NaN passes no comparison, so the check would fail whatever its value; infinity is an open side
+        if threshold.is_nan() if isinstance(threshold, Decimal) else threshold != threshold:  # noqa: PLR0124
+            msg = f"{name} must be a number or (-)infinity, not NaN"
             raise KoalityError(msg)
     return lower_threshold, upper_threshold
 
