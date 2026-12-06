@@ -4,29 +4,51 @@ Each check computes one value from a table's rows, e.g. the share of NULLs in a 
 within its thresholds. A page per check shows an example, its options, how its value is computed, the SQL koality
 generates for the example and the pitfalls to know.
 
+**Values of a column**
+
 | Check | Value |
 |---|---|
-| [`CountCheck`](count.md) | the number of rows, values or distinct values |
 | [`NullRatioCheck`](null_ratio.md) | the share of NULL values |
 | [`RegexMatchCheck`](regex_match.md) | the share of values matching a regular expression |
 | [`ValuesInSetCheck`](values_in_set.md) | the share of values in a set of allowed values |
 | [`RollingValuesInSetCheck`](rolling_values_in_set.md) | the same, over the checked day and the days before it (14 by default) |
+| [`RangeRatioCheck`](range_ratio.md) | the share of values within a range |
+| [`StringLengthCheck`](string_length.md) | the shortest, longest or average length of a text column's values |
 | [`DuplicateCheck`](duplicate.md) | the number of repeated values, or of repeated combinations (a composite key) |
+| [`OccurrenceCheck`](occurrence.md) | how often the most (or least) frequent value occurs |
+
+**Statistics of a column or table**
+
+| Check | Value |
+|---|---|
+| [`CountCheck`](count.md) | the number of rows, values or distinct values |
 | [`AverageCheck`](average.md) | the average of a column |
 | [`MaxCheck`](max.md), [`MinCheck`](min.md) | the largest, the smallest value of a column |
 | [`SumCheck`](sum.md) | the sum of a column |
 | [`StddevCheck`](stddev.md) | the standard deviation of a column |
 | [`QuantileCheck`](quantile.md) | a quantile of a column, e.g. the median |
-| [`StringLengthCheck`](string_length.md) | the shortest, longest or average length of a text column's values |
-| [`RangeRatioCheck`](range_ratio.md) | the share of values within a range |
-| [`OccurrenceCheck`](occurrence.md) | how often the most (or least) frequent value occurs |
-| [`MatchRateCheck`](matchrate.md) | the share of a table's rows with a match in another table |
+
+**Changes over time**
+
+| Check | Value |
+|---|---|
 | [`RelCountChangeCheck`](rel_count_change.md) | the change of the day's count from the average of the days before |
 | [`IqrOutlierCheck`](iqr_outlier.md) | the day's value, with thresholds from the interquartile range of the days before |
-| [`FreshnessCheck`](freshness.md) | the time since the latest value of a timestamp column, e.g. hours since the last load |
-| [`CustomSqlCheck`](custom_sql.md) | the value of your own SQL query |
 | [`DriftCheck`](drift.md) | how much the day's distribution of a column differs from the days before (PSI or KS) |
+| [`FreshnessCheck`](freshness.md) | the time since the latest value of a timestamp column, e.g. hours since the last load |
+
+**Tables**
+
+| Check | Value |
+|---|---|
+| [`MatchRateCheck`](matchrate.md) | the share of a table's rows with a match in another table |
 | [`SchemaCheck`](schema.md) | the number of expected columns a table lacks or has with another type |
+
+**Your own**
+
+| Check | Value |
+|---|---|
+| [`CustomSqlCheck`](custom_sql.md) | the value of your own SQL query |
 
 ## How a check runs
 
