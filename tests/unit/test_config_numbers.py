@@ -136,3 +136,40 @@ def test_no_threshold_is_nan(check: dict[str, Any], defaults: dict[str, Any] | N
         _config(check, defaults)
     (count,) = _config({**COUNT, "lower_threshold": "-inf", "upper_threshold": math.inf}).check_bundles[0].checks
     assert (count.lower_threshold, count.upper_threshold) == (-math.inf, math.inf)
+
+
+@pytest.mark.parametrize(
+    ("check", "defaults"),
+    [
+        pytest.param({**COUNT, "lower_threshold": 10, "upper_threshold": 5}, None, id="on the check"),
+        pytest.param({**COUNT, "lower_threshold": 10}, {"upper_threshold": 5}, id="upper_threshold in the defaults"),
+        pytest.param({**COUNT, "upper_threshold": "5"}, {"lower_threshold": 10}, id="lower_threshold in the defaults"),
+        pytest.param(
+            {**COUNT, "lower_threshold": "inf", "upper_threshold": 1e308},
+            None,
+            id="lower_threshold infinite",
+        ),
+    ],
+)
+def test_no_lower_threshold_above_the_upper(check: dict[str, Any], defaults: dict[str, Any] | None) -> None:
+    """A lower_threshold above the upper_threshold, once merged with the defaults, is an error: no value passes."""
+    with pytest.raises(ValidationError, match=r"lower_threshold \(.*\) is above upper_threshold \(.*\)"):
+        _config(check, defaults)
+
+
+def test_a_check_threshold_overrides_an_inverted_default() -> None:
+    """Only the merged thresholds count: a check's own lower_threshold below the defaults' upper one is fine."""
+    (check,) = (
+        _config({**COUNT, "lower_threshold": 1}, {"lower_threshold": 10, "upper_threshold": 5}).check_bundles[0].checks
+    )
+
+    assert (check.lower_threshold, check.upper_threshold) == (1, 5)
+
+
+def test_an_iqr_outlier_check_ignores_inverted_default_thresholds() -> None:
+    """IqrOutlierCheck computes its thresholds itself, so inverted ones from the defaults, which it drops, are fine."""
+    iqr = {"check_type": "IqrOutlierCheck", "check_column": "x", "interval_days": 7, "how": "both", "iqr_factor": 1.5}
+
+    (check,) = _config(iqr, {"lower_threshold": 10, "upper_threshold": 5}).check_bundles[0].checks
+
+    assert check.check_type == "IqrOutlierCheck"

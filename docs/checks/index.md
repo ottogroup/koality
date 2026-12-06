@@ -75,7 +75,7 @@ it. The [results](../results.md) page describes the results and how they set `ko
 | `check_column` | | the column to check (`"*"` for row counts) |
 | `filters` | | the filters selecting the rows; see [Filtering](../configuration.md#filtering) |
 | `lower_threshold` | no lower bound | the smallest passing value |
-| `upper_threshold` | no upper bound | the largest passing value |
+| `upper_threshold` | no upper bound | the largest passing value; not below `lower_threshold` |
 | `monitor_only` | `false` | record the value without failing the run |
 | `extra_info` | | text appended to the failure message |
 | `date_info` | | text shown after the date in the failure message |

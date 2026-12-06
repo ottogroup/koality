@@ -228,6 +228,11 @@ Types of changes:
 
 ### Fixed
 
+- A `lower_threshold` above the `upper_threshold` (once merged with the defaults and `--overwrites`) is a config
+  error, and a `KoalityError` when a check is created in code: no value could pass, so the check failed on every run
+  (a `monitor_only` one too, as with a NaN threshold).
+  Adaptive thresholds never invert them: thresholds from a history outside the configured ones are not applied
+  ([#261](https://github.com/ottogroup/koality/issues/261))
 - A check that errors although its query ran (e.g. its value isn't a number, or an `IqrOutlierCheck` has no
   interquartile range) says `Metric <name> errored: ...`, and its diagnostics `The check errored`, instead of
   `query errored with ...` and `The check's query failed`; a check (e.g. an extension's) raises the new
