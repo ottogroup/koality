@@ -2203,9 +2203,6 @@ class IqrOutlierCheck(ColumnTransformationCheck):
 
     def transformation_statement(self) -> str:
         """Return the SQL statement for IQR-based outlier detection."""
-        # TODO: currently we only raise an error if there is no data for the date
-        #       we could also raise an error if there is not enough data for the
-        #       IQR calculation
         where_statement = ""
         filter_columns = ""
         if not self.date_filter:
@@ -2277,11 +2274,21 @@ class IqrOutlierCheck(ColumnTransformationCheck):
         """Execute check and update thresholds from IQR calculation."""
         result, error = super()._check(duckdb_client, query)
         # overwrite the lower and upper thresholds as required
-        if result:
-            if self.how in ["both", "lower"]:
-                self.lower_threshold = result[0]["lower_threshold"]
-            if self.how in ["both", "upper"]:
-                self.upper_threshold = result[0]["upper_threshold"]
+        if result and not error:
+            bounds = {side: result[0][f"{side}_threshold"] for side in ("lower", "upper") if self.how in ("both", side)}
+            # NULL without values in the days before; NaN or infinite with NaN or infinite ones among them
+            if any(bound is None or not math.isfinite(bound) for bound in bounds.values()):
+                if self.monitor_only:
+                    # Nothing to compare to anyway: record the value, with the thresholds left open
+                    return result, error
+                msg = (
+                    f"the {self.interval_days} days before {(self.date_filter or {}).get('value')} have no values, "
+                    "or NaN or infinite ones, for a finite interquartile range"
+                )
+                # No rows, as for another errored check: the result has no VALUE
+                return [], msg
+            for side, bound in bounds.items():
+                setattr(self, f"{side}_threshold", bound)
         return result, error
 
     def diagnostics_query(self) -> tuple[str, str] | None:

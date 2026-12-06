@@ -228,6 +228,11 @@ Types of changes:
 
 ### Fixed
 
+- An `IqrOutlierCheck` without an interquartile range from the days before is an `ERROR` saying so (with
+  `monitor_only`, it records the day's value with open thresholds): without values in those days (e.g. a new
+  table), the run stopped with a `TypeError` ([#199](https://github.com/ottogroup/koality/issues/199)), and with NaN
+  or infinite ones, its thresholds were NaN and it failed on every run, or infinite and it passed on every run
+  ([#264](https://github.com/ottogroup/koality/issues/264))
 - A `DriftCheck` created in code rejects `bins` that aren't a whole number of at least 2 (2.5 crashed when its query was
   built), and an `IqrOutlierCheck` an `iqr_factor` that isn't a finite number of at least 1.5 (NaN and infinity passed,
   `"1.5"` raised a `TypeError`), with a `KoalityError`
