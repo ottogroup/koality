@@ -20,8 +20,8 @@ WITH
             ),
             percentiles AS (
                 SELECT
-                  QUANTILE_CONT(CAST(revenue AS FLOAT), 0.25) AS q25,
-                  QUANTILE_CONT(CAST(revenue AS FLOAT), 0.75) AS q75
+                  QUANTILE_CONT(CAST(revenue AS DOUBLE), 0.25) AS q25,
+                  QUANTILE_CONT(CAST(revenue AS DOUBLE), 0.75) AS q75
                 FROM
                   compare
             ),

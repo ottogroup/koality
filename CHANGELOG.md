@@ -228,6 +228,9 @@ Types of changes:
 
 ### Fixed
 
+- `IqrOutlierCheck` computes its quartiles in double precision (`DOUBLE`), not as 32-bit `FLOAT`: a value such as
+  100000001 was rounded to 100000000, so the same value on the checked day failed, and one above about 3.4e38 made
+  the query fail ([#267](https://github.com/ottogroup/koality/issues/267))
 - An `IqrOutlierCheck` without an interquartile range from the days before is an `ERROR` saying so (with
   `monitor_only`, it records the day's value with open thresholds): without values in those days (e.g. a new
   table), the run stopped with a `TypeError` ([#199](https://github.com/ottogroup/koality/issues/199)), and with NaN

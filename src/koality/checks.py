@@ -2241,8 +2241,8 @@ class IqrOutlierCheck(ColumnTransformationCheck):
             ),
             percentiles AS (
                 SELECT
-                  QUANTILE_CONT(CAST({self.in_memory_column} AS FLOAT), 0.25) AS q25,
-                  QUANTILE_CONT(CAST({self.in_memory_column} AS FLOAT), 0.75) AS q75
+                  QUANTILE_CONT(CAST({self.in_memory_column} AS DOUBLE), 0.25) AS q25,
+                  QUANTILE_CONT(CAST({self.in_memory_column} AS DOUBLE), 0.75) AS q75
                 FROM
                   compare
             ),
@@ -2276,14 +2276,16 @@ class IqrOutlierCheck(ColumnTransformationCheck):
         # overwrite the lower and upper thresholds as required
         if result and not error:
             bounds = {side: result[0][f"{side}_threshold"] for side in ("lower", "upper") if self.how in ("both", side)}
-            # NULL without values in the days before; NaN or infinite with NaN or infinite ones among them
+            # NULL without values in the days before; NaN or infinite with NaN or infinite ones among them, or
+            # finite ones so far apart that the thresholds overflow a DOUBLE
             if any(bound is None or not math.isfinite(bound) for bound in bounds.values()):
                 if self.monitor_only:
                     # Nothing to compare to anyway: record the value, with the thresholds left open
                     return result, error
                 msg = (
                     f"the {self.interval_days} days before {(self.date_filter or {}).get('value')} have no values, "
-                    "or NaN or infinite ones, for a finite interquartile range"
+                    "or NaN or infinite ones, for a finite interquartile range "
+                    "(or ones so far apart that its thresholds overflow)"
                 )
                 # No rows, as for another errored check: the result has no VALUE
                 return [], msg
