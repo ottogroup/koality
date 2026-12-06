@@ -4,12 +4,20 @@
 from pathlib import Path
 from textwrap import dedent
 
+import duckdb
 import pytest
 from click.testing import CliRunner
 
 from koality.cli import EXIT_CHECKS_FAILED, EXIT_ERROR, EXIT_INTERRUPTED, EXIT_OK, cli
+from koality.exceptions import DatabaseError
 
 pytestmark = pytest.mark.integration
+
+
+def _wrapped(error: Exception, cause: BaseException) -> Exception:
+    """Return `error` raised from `cause`."""
+    error.__cause__ = cause
+    return error
 
 
 @pytest.fixture
@@ -156,6 +164,9 @@ class TestRunExitCodes:
             (KeyboardInterrupt(), EXIT_INTERRUPTED),
             # How DuckDB reports SIGINT during a query
             (RuntimeError("Query interrupted"), EXIT_INTERRUPTED),
+            (duckdb.InterruptException("INTERRUPT Error: Interrupted!"), EXIT_INTERRUPTED),
+            # How loading data wraps it, which the log_path file reports as INTERRUPTED
+            (_wrapped(DatabaseError("Failed to load data"), duckdb.InterruptException()), EXIT_INTERRUPTED),
         ],
     )
     def test_unexpected_exceptions(

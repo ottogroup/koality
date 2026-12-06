@@ -3,6 +3,7 @@
 
 import copy
 import datetime as dt
+import json
 import logging
 import re
 import uuid
@@ -48,6 +49,58 @@ log = logging.getLogger(__name__)
 #: found for: <identifiers>`): what it's about, and its identifiers. Split at ` for: `, not at a colon, which a table
 #: or date may contain (e.g. a timestamp, https://github.com/ottogroup/koality/issues/287)
 _MISSING_DATA_MESSAGE = re.compile(r"(No data in .+? on .+?|Table .+? not found) for: (.*)", re.DOTALL)
+
+
+def _log_header(config: Config, status: str) -> str:
+    """Return a log_path block's first line: when, which configuration, and the run's result (`status`)."""
+    now = dt.datetime.now(tz=dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return f"{now} koality {json.dumps(config.name, ensure_ascii=False)}: {status}"
+
+
+def _write_log_block(config: Config, block: str) -> None:
+    """Write `block` (lines, each ending with a newline) to `log_path`: replacing the file, or appended to it."""
+    path = Path(str(config.defaults.log_path))
+    if config.defaults.log_mode == "append":
+        # A blank line between runs; a file written before (e.g. by an older koality) may not end with a newline
+        separator = ""
+        if path.is_file() and path.stat().st_size > 0:
+            with path.open("rb") as file:
+                file.seek(-1, 2)
+                separator = "\n" if file.read(1) == b"\n" else "\n\n"
+        with path.open("a", encoding="utf-8") as file:
+            file.write(separator + block)
+    else:
+        path.write_text(block, encoding="utf-8")
+
+
+def _is_interruption(error: BaseException) -> bool:
+    """Return whether `error` is an interruption (Ctrl+C, or DuckDB's, e.g. connection.interrupt()), not an error."""
+    if isinstance(error, KeyboardInterrupt):
+        return True
+    # DuckDB turns SIGINT during a query into RuntimeError("Query interrupted"); loading data wraps its interruption
+    return (isinstance(error, RuntimeError) and str(error) == "Query interrupted") or any(
+        isinstance(cause, duckdb.InterruptException) for cause in (error, error.__cause__)
+    )
+
+
+def _write_run_error(config: Config, error: BaseException, *, interrupted: bool = False) -> None:
+    """Write to log_path that the run stopped with `error` before its checks had results, so no earlier file stays.
+
+    Only the error's type, as in the alerts: its text may repeat database_setup's variables (e.g. a password), which
+    the executor can't mask (https://github.com/ottogroup/koality/issues/216). Failing to write is only logged, so
+    that the run's own error is raised (https://github.com/ottogroup/koality/issues/301).
+    """
+    if not config.defaults.log_path:
+        return
+    if interrupted:
+        status = "INTERRUPTED: the run was interrupted before its checks had results"
+    else:
+        status = f"ERROR: the run failed with {type(error).__name__} before its checks had results (see the run's log)"
+    try:
+        _write_log_block(config, _log_header(config, status) + "\n")
+    except OSError:
+        log.exception("Could not write the log file %s", config.defaults.log_path)
+
 
 # Check classes by check_type: every config model in `models.CHECK` names a class in `koality.checks`
 CHECK_MAP: dict[str, type[DataQualityCheck]] = {name: getattr(checks, name) for name in _CHECK_FIELDS_BY_TYPE}
@@ -414,13 +467,19 @@ class CheckExecutor:
         self.config = config
         # Checked before connecting, since it needs no database
         self.result_table = self.config.defaults.result_table
-        if self.result_table is not None:
-            validate_table_name(self.result_table, "result_table")
-        if warning := config.thresholds_warning():
-            log.warning(warning)
-        # A connection created here only lives as long as the executor, so in-memory results would be lost
-        self._owns_connection = duckdb_client is None
-        self.duckdb_client = duckdb_client if duckdb_client is not None else connect(self.config.extension_directory)
+        try:
+            if self.result_table is not None:
+                validate_table_name(self.result_table, "result_table")
+            if warning := config.thresholds_warning():
+                log.warning(warning)
+            # A connection created here only lives as long as the executor, so in-memory results would be lost
+            self._owns_connection = duckdb_client is None
+            self.duckdb_client = (
+                duckdb_client if duckdb_client is not None else connect(self.config.extension_directory)
+            )
+        except (Exception, KeyboardInterrupt) as e:
+            _write_run_error(self.config, e, interrupted=_is_interruption(e))
+            raise
         self.database_provider = None
         try:
             if self._owns_connection:
@@ -428,7 +487,10 @@ class CheckExecutor:
                 self.duckdb_client.query(self.config.database_setup)
             if self.config.database_accessor:
                 self.database_provider = identify_database_provider(self.duckdb_client, self.config.database_accessor)
-        except BaseException:
+        except BaseException as e:
+            # Before closing, so that a failing close() doesn't leave an earlier run's log file
+            if isinstance(e, Exception | KeyboardInterrupt):
+                _write_run_error(self.config, e, interrupted=_is_interruption(e))
             # Nobody gets the executor, so its own connection would stay open
             if self._owns_connection:
                 self.duckdb_client.close()
@@ -884,12 +946,11 @@ class CheckExecutor:
 
         try:
             self.execute_checks()
-        except Exception as e:
-            # DuckDB's interruption (Ctrl+C, or connection.interrupt(), which loading data wraps) isn't an error to
-            # alert about
-            interrupted = (isinstance(e, RuntimeError) and str(e) == "Query interrupted") or any(
-                isinstance(error, duckdb.InterruptException) for error in (e, e.__cause__)
-            )
+        except (Exception, KeyboardInterrupt) as e:
+            # An interruption isn't an error to alert about
+            interrupted = _is_interruption(e)
+            # Before the alerts, so that one interrupted or hanging doesn't leave an earlier run's log file
+            _write_run_error(self.config, e, interrupted=interrupted)
             if self.send_alerts and not interrupted:
                 try:
                     send_run_error_alerts(self.config, e)
@@ -919,18 +980,31 @@ class CheckExecutor:
         return self.result_dicts
 
     def _write_log_file(self, log_path: str) -> None:
-        """Write the failure messages to `log_path`, or remove an earlier run's file there if there are none.
+        """Write the run's block to `log_path`: a header line with its result, then the failure messages.
 
-        An earlier run's file would report its failures as this run's (https://github.com/ottogroup/koality/issues/198).
+        Overwritten (`log_mode: overwrite`), the file holds the latest run's failures, and is removed after a run
+        without, so that it never reports an earlier run's (https://github.com/ottogroup/koality/issues/198); appended
+        (`log_mode: append`), every run adds its block.
         """
+        # As koality.report's check_records, which raises for an executor that ran more than once
+        results = [
+            "FAIL" if result.get("METRIC_NAME") in ("data_exists", "table_exists") else result.get("RESULT", status)
+            for status, result in zip((check.status for check in self.checks), self.result_dicts, strict=False)
+        ]
+        failed, errored = results.count("FAIL"), results.count("ERROR")
         failed_checks_msg = self.get_failed_checks_msg()
         path = Path(log_path)
-        if failed_checks_msg:
-            with path.open("w", encoding="utf-8") as file:
-                file.write(failed_checks_msg)
-            log.info("DQM outputs were written to %s", log_path)
-        elif path.is_file():
-            path.unlink(missing_ok=True)
-            log.info("No failed checks, so the earlier run's log file %s was removed.", log_path)
-        else:
-            log.info("No failed checks, so no log file was written.")
+        if not failed_checks_msg and self.config.defaults.log_mode == "overwrite":
+            if path.is_file():
+                path.unlink(missing_ok=True)
+                log.info("No failed checks, so the earlier run's log file %s was removed.", log_path)
+            else:
+                log.info("No failed checks, so no log file was written.")
+            return
+        status = "ERROR" if errored else "FAIL" if failed else "PASS"
+        counts = f"{len(results)} checks" + (f", {failed} failed, {errored} errored" if failed or errored else "")
+        # Not splitlines(), which also splits a message at e.g. a \r or \u2028 in a value
+        messages = failed_checks_msg.split("\n") if failed_checks_msg else []
+        lines = [_log_header(self.config, f"{status} ({counts})"), *messages]
+        _write_log_block(self.config, "".join(f"{line}\n" for line in lines))
+        log.info("DQM outputs were written to %s", log_path)

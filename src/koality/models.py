@@ -480,6 +480,9 @@ class _GlobalDefaults(_Defaults):
     # Placeholder used when an identifier filter has no concrete value (e.g., naming-only filters)
     identifier_placeholder: str = "ALL"
     log_path: str | None = None
+    # How a run writes log_path: `overwrite` with its own failures (removed after a run without), or `append` a block
+    # per run, so the file is a history of the runs
+    log_mode: Literal["overwrite", "append"] = "overwrite"
     # Where to send an alert when checks fail or error; a bundle's defaults.alerts replaces them for its checks
     alerts: list[AlertConfig] = Field(default_factory=list)
     # As in a bundle's defaults: only a check without its own check_type takes it, so a typo would go unnoticed

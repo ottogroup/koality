@@ -243,3 +243,19 @@ def test_invalid_result_table_is_invalid(tmp_path: Path) -> None:
 
     assert exit_code == EXIT_ERROR
     assert f"Configuration '{config_path}' is invalid: Invalid result_table: 'a.b.c.d'" in output
+
+
+def test_connect_leaves_the_log_file_alone(tmp_path: Path) -> None:
+    """--connect doesn't run the checks, so a failing database_setup doesn't replace the latest run's log file."""
+    config_path = _write_config(
+        tmp_path,
+        [{"check_type": "NullRatioCheck", "check_column": "amount"}],
+        "ATTACH '/nonexistent/source.duckdb' AS src",
+    )
+    log_path = tmp_path / "failed.log"
+    log_path.write_text("the latest run's failures\n")
+
+    exit_code, _ = _validate(config_path, "--connect", "-o", f"defaults.log_path={log_path}")
+
+    assert exit_code == EXIT_ERROR
+    assert log_path.read_text() == "the latest run's failures\n"

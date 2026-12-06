@@ -90,6 +90,16 @@ def test_run_level_defaults_are_not_merged_into_checks() -> None:
     assert check.monitor_only is True
 
 
+def test_log_mode_is_a_run_level_setting() -> None:
+    """Test that log_mode defaults to overwrite, takes append, and is rejected otherwise or in a bundle's defaults."""
+    assert Config.model_validate(_config()).defaults.log_mode == "overwrite"
+    assert Config.model_validate(_config(defaults={"log_mode": "append"})).defaults.log_mode == "append"
+    with pytest.raises(ValidationError):
+        Config.model_validate(_config(defaults={"log_mode": "rotate"}))
+    with pytest.raises(ValidationError, match="Unknown key\\(s\\): 'log_mode'"):
+        Config.model_validate(_config(bundle={"defaults": {"log_mode": "append"}}))
+
+
 @pytest.mark.parametrize(
     ("config", "location"),
     [

@@ -1442,6 +1442,15 @@
           "default": null,
           "title": "Log Path"
         },
+        "log_mode": {
+          "default": "overwrite",
+          "enum": [
+            "overwrite",
+            "append"
+          ],
+          "title": "Log Mode",
+          "type": "string"
+        },
         "alerts": {
           "items": {
             "$ref": "#/$defs/AlertConfig"
