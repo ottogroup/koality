@@ -86,6 +86,32 @@ def split_table_name(table: str) -> list[str]:
         pos += 1
 
 
+def flat_column(column: str) -> str:
+    """Return the name of a struct field column (`a.b`) as the executor fetches it: its parts joined by underscores.
+
+    A name with a quoted part is quoted, so that it stays a valid name (https://github.com/ottogroup/koality/issues/291);
+    a name without a dot is returned as it is.
+
+    Examples:
+        >>> flat_column("meta.shop")
+        'meta_shop'
+        >>> flat_column('"meta".shop')
+        '"meta_shop"'
+        >>> flat_column("shop")
+        'shop'
+
+    """
+    if "." not in column:
+        return column
+    if '"' not in column:
+        return column.replace(".", "_")
+    try:
+        parts = split_table_name(column)
+    except ValueError:
+        return column.replace(".", "_")
+    return quote_identifier("_".join(part.replace(".", "_") for part in parts))
+
+
 def qualify_table_name(database_accessor: str, table: str) -> str:
     """Return a quoted reference to `table` inside the attached `database_accessor` catalog.
 

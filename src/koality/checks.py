@@ -19,6 +19,7 @@ from koality.utils import (
     DUCKDB_DIALECT,
     SqlDialect,
     execute_query,
+    flat_column,
     format_filter_value,
     format_sql,
     parse_date,
@@ -330,7 +331,7 @@ class DataQualityCheck(abc.ABC):
         Only with a database_accessor, whose rows the executor fetches with struct fields flattened; DuckDB's own
         tables keep the dotted notation (see `in_memory_column`).
         """
-        return column.replace(".", "_") if self.database_accessor and "." in column else column
+        return flat_column(column) if self.database_accessor else column
 
     @property
     def in_memory_date_column(self) -> str:
@@ -776,7 +777,7 @@ class DataQualityCheck(abc.ABC):
             # Callers can disable this by setting `strip_dotted_columns=False`
             # (used when querying source DBs where the original dotted expression is needed).
             if isinstance(column, str) and "." in column and strip_dotted_columns and database_accessor:
-                column = column.replace(".", "_")
+                column = flat_column(column)
                 # else: keep dotted notation for native DuckDB struct support
 
             operator = filter_dict.get("operator", "=")
@@ -980,8 +981,7 @@ class NullRatioCheck(ColumnTransformationCheck):
         column = identifier[1].get("column")
         if not column or identifier[1].get("value") not in (None, "*"):
             return None
-        if "." in column and self.database_accessor:
-            column = column.replace(".", "_")  # the executor flattens struct fields (see `in_memory_column`)
+        column = self.in_memory_name(column)
         if self.crossed == "lower":
             return f"Non-NULL rows per {column}", self.values_query(
                 f"{self.in_memory_column} IS NOT NULL",
@@ -1300,7 +1300,7 @@ class DuplicateCheck(ColumnTransformationCheck):
         if self.check_columns is None:
             return [self.in_memory_column]
         # The executor flattens struct fields when it fetches them (see `in_memory_column`)
-        return [column.replace(".", "_") if self.database_accessor else column for column in self.check_columns]
+        return [self.in_memory_name(column) for column in self.check_columns]
 
     def assemble_name(self) -> str:
         """Return the check name, e.g. `sku_id_duplicates`, or `order_id_line_duplicates` for a composite key."""
@@ -1952,10 +1952,10 @@ class MatchRateCheck(DataQualityCheck):
         # - With database_accessor: convert to underscores (value.shopId → value_shopId) for flattened data
         # - Without database_accessor: keep dots for SELECT (value.shopId), use last part for JOIN (shopId)
         if self.database_accessor:
-            right_column_statement = ",\n    ".join([col.replace(".", "_") for col in self.join_columns_right])
+            right_column_statement = ",\n    ".join([flat_column(col) for col in self.join_columns_right])
             join_on_statement = "\n    AND\n    ".join(
                 [
-                    f"lefty.{left_col.replace('.', '_')} = righty.{right_col.replace('.', '_')}"
+                    f"lefty.{flat_column(left_col)} = righty.{flat_column(right_col)}"
                     for left_col, right_col in zip(self.join_columns_left, self.join_columns_right, strict=False)
                 ],
             )
