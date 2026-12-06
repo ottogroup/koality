@@ -520,6 +520,8 @@ class DataQualityCheck(abc.ABC):
         if error:
             if query_failed and self.query_error_may_be_missing_table and _is_missing_table(error):
                 self.status = "FAIL"
+                # Logged and written to log_path with the other failures, grouped by table like missing data's
+                self.message = f"Table {self.table} not found for: {self.identifier}"
                 result_dict = {
                     "DATE": date,
                     "METRIC_NAME": "table_exists",

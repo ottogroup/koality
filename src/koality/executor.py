@@ -731,10 +731,10 @@ class CheckExecutor:
     def _aggregate_checks_msgs(self, msg_list: list[str]) -> list[str]:
         """Aggregate a list of (failure) check messages.
 
-        If data tables to be checked do not contain any data, a specific failure
+        If data tables to be checked do not contain any data (or do not exist), a specific failure
         will be created. As a larger number of such failures can be created (for
         different checks or for different shop IDs), we aggregate missing data
-        failures, grouping them by table and date and joining all distinct shop
+        failures, grouping them by table (and date) and joining all distinct shop
         IDs to a comma-separated list.
 
         Args:
@@ -744,11 +744,16 @@ class CheckExecutor:
             A list of failure messages with aggregated missing data messages.
 
         """
-        # Other messages to be left untouched
-        msgs_other = [msg for msg in msg_list if not msg.startswith("No data")]
 
-        # Missing data messages to be aggregated
-        msgs_no_data = [msg for msg in msg_list if msg.startswith("No data")]
+        # Missing data messages (also of a missing table) to be aggregated; other messages to be left untouched
+        def is_missing(msg: str) -> bool:
+            table_part = msg.split(":", 1)[0]
+            return msg.startswith("No data") or (
+                table_part.startswith("Table ") and table_part.endswith(" not found for")
+            )
+
+        msgs_other = [msg for msg in msg_list if not is_missing(msg)]
+        msgs_no_data = [msg for msg in msg_list if is_missing(msg)]
 
         # Group and aggregate messages
         grouped_data = {}

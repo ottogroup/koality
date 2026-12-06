@@ -236,6 +236,9 @@ Types of changes:
 
 ### Fixed
 
+- A missing table found by a check's query (`table_exists`, e.g. a `SchemaCheck`'s) is in the failure messages: it's
+  logged and written to `log_path` with the other failures, as `Table <table> not found for: <identifiers>`, grouped
+  by table like missing data ([#211](https://github.com/ottogroup/koality/issues/211))
 - A check's query error is a missing table (`table_exists`) only by its type: DuckDB's catalog error for a table (also
   of a missing schema or attached database), or the bigquery extension's "Not found: Table/Dataset". An error that
   merely contains "not found" or "does not exist", e.g. a failed cast of the text 'not found', or a missing function,
