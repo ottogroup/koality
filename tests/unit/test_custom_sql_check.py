@@ -104,3 +104,22 @@ def test_all_columns_keep_bigquerys_pseudo_columns() -> None:
     requirements = {"columns": {"*", "revenue", "_PARTITIONTIME"}, "filters": set()}
 
     assert "SELECT *, _PARTITIONTIME\n" in fetch_query("dataset.orders", requirements, backend)
+
+
+@pytest.mark.parametrize(
+    ("columns", "select"),
+    [
+        # Quoted as in DuckDB, in backticks for BigQuery (https://github.com/ottogroup/koality/issues/313)
+        ({'info."shop"', '"group"'}, "SELECT `group`, `info`.`shop` AS `info_shop`\n"),
+        # The same column, quoted and not, is fetched once
+        ({"x.y", '"x".y'}, "SELECT `x`.`y` AS `x_y`\n"),
+        ({"group", '"group"'}, "SELECT `group`\n"),
+        # A quoted column renamed after a struct field's name stays a name
+        ({'"info".shop', '"info_shop"'}, "SELECT `info`.`shop` AS `info_shop`, `info_shop` AS `info_shop_1`\n"),
+    ],
+)
+def test_bigquery_fetch_query_quotes_aliases(columns: set[str], select: str) -> None:
+    """The fetch query's aliases are quoted as BigQuery quotes names, and a column is fetched under one name."""
+    backend = BigQueryBackend(duckdb.connect(), "bq", None)
+
+    assert select in fetch_query("dataset.orders", {"columns": columns, "filters": set()}, backend)

@@ -260,6 +260,10 @@ Types of changes:
   `hash`, `lookup`, also a struct field's part) is in backticks in the queries sent to BigQuery, as
   `BigQueryBackend.column` writes it; it made the fetch query fail
   ([#305](https://github.com/ottogroup/koality/issues/305))
+- BigQuery: a column quoted as in DuckDB (`"order"`, `info."group"`) is put in backticks in the queries sent to
+  BigQuery, which read it as a string: a check silently measured a constant, or the query failed; a column named
+  twice in a table's checks and filters, quoted and not or in other case (`x.y` and `"x".y`), is fetched once
+  ([#313](https://github.com/ottogroup/koality/issues/313))
 - A run that stops with an error before its checks had results (e.g. `database_setup` fails) writes so to
   `log_path` (the error's type only), instead of leaving an earlier run's failures there
   ([#301](https://github.com/ottogroup/koality/issues/301))

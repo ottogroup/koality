@@ -389,8 +389,18 @@ def test_format_filter_value_writes_a_set_sorted() -> None:
         # A DuckDB keyword BigQuery doesn't reserve
         ("analyse", "analyse"),
         ("`order`", "`order`"),
+        # Quoted as in DuckDB, which BigQuery reads as a string (https://github.com/ottogroup/koality/issues/313)
+        ('"order"', "`order`"),
+        ('info."group"', "`info`.`group`"),
+        ('"my col"', "`my col`"),
+        ('a."b.c"', "`a`.`b.c`"),
+        ('"we`ird"', "`we\\`ird`"),
+        ('"unclosed', '"unclosed'),
     ],
 )
 def test_bigquery_quotes_its_reserved_keywords_in_backticks(column: str, named: str) -> None:
-    """A BigQuery reserved keyword is backtick-quoted, part by part (https://github.com/ottogroup/koality/issues/305)."""
+    """A BigQuery reserved keyword is backtick-quoted, part by part (https://github.com/ottogroup/koality/issues/305).
+
+    So is every part of a name quoted as in DuckDB.
+    """
     assert BigQueryBackend(duckdb.connect(), "bq", None).column(column) == named
