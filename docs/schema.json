@@ -1021,6 +1021,7 @@
         "bins": {
           "anyOf": [
             {
+              "maximum": 1000,
               "minimum": 2,
               "type": "integer"
             },
@@ -1471,6 +1472,7 @@
         "bins": {
           "anyOf": [
             {
+              "maximum": 1000,
               "minimum": 2,
               "type": "integer"
             },
@@ -1636,7 +1638,7 @@
           "type": "integer"
         },
         "iqr_factor": {
-          "exclusiveMinimum": 0,
+          "minimum": 1.5,
           "title": "Iqr Factor",
           "type": "number"
         },
@@ -1990,7 +1992,7 @@
           "type": "string"
         },
         "iqr_factor": {
-          "exclusiveMinimum": 0,
+          "minimum": 1.5,
           "title": "Iqr Factor",
           "type": "number"
         }
@@ -2166,6 +2168,7 @@
         "bins": {
           "anyOf": [
             {
+              "maximum": 1000,
               "minimum": 2,
               "type": "integer"
             },
@@ -2258,7 +2261,7 @@
           "type": "integer"
         },
         "iqr_factor": {
-          "exclusiveMinimum": 0,
+          "minimum": 1.5,
           "title": "Iqr Factor",
           "type": "number"
         },

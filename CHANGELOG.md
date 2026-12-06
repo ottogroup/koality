@@ -117,6 +117,16 @@ Types of changes:
 
 ### Changed
 
+- The config takes the numbers of `RollingValuesInSetCheck`, `RelCountChangeCheck`, `IqrOutlierCheck` and `DriftCheck`
+  as the checks do, and so does `docs/schema.json`:
+  - A boolean as a number of days (`rolling_days`, `interval_days`, `reference_days`) or `bins` is an error; `true`
+    was 1 day. A string such as `"7"` (as `--overwrites` sets it) is still the number
+    ([#251](https://github.com/ottogroup/koality/issues/251))
+  - `iqr_factor` must be a finite number of at least 1.5; the config took any positive number or infinity, which the
+    check then rejected ([#203](https://github.com/ottogroup/koality/issues/203),
+    [#253](https://github.com/ottogroup/koality/issues/253))
+  - `bins` can be at most 1000, in the config and in code; each bin adds a quantile to the query
+    ([#254](https://github.com/ottogroup/koality/issues/254))
 - The API reference shows every check's full signature, inherited parameters included, and each check documents
   only its own parameters, linking to `ColumnTransformationCheck` and `CheckOptions` (which now documents the
   shared options) for the rest. The docs enable Zensical's default features (e.g. copy buttons on code blocks,

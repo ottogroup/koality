@@ -9,7 +9,7 @@ from datetime import date, datetime
 from typing import Annotated, Any, ClassVar, Literal, Self, get_args
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, computed_field, field_validator, model_validator
 
 
 class _YamlLoader(yaml.SafeLoader):
@@ -192,6 +192,17 @@ class FilterConfig(BaseModel):
             raise ValueError(msg)
         return self
 
+
+def _not_a_bool(value: Any) -> Any:  # noqa: ANN401
+    """Reject a boolean where a number is expected, which pydantic would take as 1 or 0 (e.g. `rolling_days: true`)."""
+    if isinstance(value, bool):
+        msg = f"expected a number, not {value!r}"
+        raise ValueError(msg)  # noqa: TRY004 (pydantic reports a ValueError as a validation error)
+    return value
+
+
+# A number of days of a check's window; a string such as "7" from `--overwrites` is the number
+NumberOfDays = Annotated[int, Field(ge=1), BeforeValidator(_not_a_bool)]
 
 # Type alias for filters dict
 FilterDict = dict[str, Annotated[FilterConfig, Field(default_factory=FilterConfig)]]
@@ -544,7 +555,7 @@ class _RollingValuesInSetCheck(_BaseValuesInSetCheck):
 
     check_type: Literal["RollingValuesInSetCheck"]
     # The days before the date filter's day in the window
-    rolling_days: int = Field(default=14, ge=1)
+    rolling_days: NumberOfDays = 14
     # Not from the defaults, where rolling_days (a RelCountChangeCheck's) didn't apply to this check before
     not_from_defaults: ClassVar[frozenset[str]] = frozenset({"rolling_days"})
 
@@ -685,7 +696,7 @@ class _RelCountChangeCheck(_SingleTableCheck):
     """Config model for RelCountChangeCheck."""
 
     check_type: Literal["RelCountChangeCheck"]
-    rolling_days: int = Field(ge=1)
+    rolling_days: NumberOfDays
     # Count the column's distinct values, or (False) all its non-NULL values; rows ("*") either way
     distinct: bool = True
     counts_rows: ClassVar[bool] = True
@@ -706,11 +717,11 @@ class _DriftCheck(_SingleTableCheck):
     """Config model for DriftCheck."""
 
     check_type: Literal["DriftCheck"]
-    reference_days: int = Field(ge=1)
+    reference_days: NumberOfDays
     # Required: a threshold means something else for each
     method: Literal["psi", "ks"]
-    # Quantile bins of a numeric column for method psi; None: each value is a category
-    bins: int | None = Field(default=None, ge=2)
+    # Quantile bins of a numeric column for method psi (DriftCheck.MIN_BINS to MAX_BINS); None: each value is a category
+    bins: Annotated[int, Field(ge=2, le=1000), BeforeValidator(_not_a_bool)] | None = None
 
     @model_validator(mode="after")
     def validate_bins_only_for_psi(self) -> Self:
@@ -727,9 +738,10 @@ class _IqrOutlierCheck(_SingleTableCheck):
     check_type: Literal["IqrOutlierCheck"]
     # A default adaptive_thresholds doesn't apply to IqrOutlierCheck, which rejects it
     not_from_defaults: ClassVar[frozenset[str]] = frozenset({"adaptive_thresholds"})
-    interval_days: int = Field(ge=1)
+    interval_days: NumberOfDays
     how: Literal["both", "upper", "lower"]
-    iqr_factor: float = Field(gt=0)
+    # At least IqrOutlierCheck.MIN_IQR_FACTOR, and finite
+    iqr_factor: float = Field(ge=1.5, allow_inf_nan=False)
 
     @field_validator("adaptive_thresholds")
     @classmethod

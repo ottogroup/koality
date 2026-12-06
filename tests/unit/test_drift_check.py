@@ -52,7 +52,7 @@ def test_invalid_configuration(check: dict[str, Any], message: str) -> None:
         ({"method": "chi2"}, "method"),
         ({"method": "ks", "bins": 10}, "bins"),
         ({"bins": 1}, "bins"),
-        ({"bins": 2.5}, "bins must be a whole number of at least 2, not 2.5"),
+        ({"bins": 2.5}, "bins must be a whole number from 2 to 1000, not 2.5"),
         ({"bins": True}, "bins must be a whole number"),
         ({"bins": "10"}, "bins must be a whole number"),
         ({"check_column": "*"}, "'\\*'"),
