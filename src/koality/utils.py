@@ -7,7 +7,7 @@ import functools
 import math
 import re
 from ast import literal_eval
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from logging import getLogger
 from typing import Any
 
@@ -130,11 +130,16 @@ def _duckdb_reserved_words() -> frozenset[str]:
     return frozenset(name.lower() for (name,) in rows)
 
 
-def quote_reserved(column: str) -> str:
+def quote_reserved(
+    column: str,
+    reserved: Collection[str] | None = None,
+    quote: Callable[[str], str] = quote_identifier,
+) -> str:
     """Return `column` with each part that is a DuckDB reserved keyword quoted, e.g. `"order"` or `info."group"`.
 
     Other names stay as written, also a quoted one, so a configured column can be named like a keyword
-    (https://github.com/ottogroup/koality/issues/207).
+    (https://github.com/ottogroup/koality/issues/207). Another database's keywords (lowercase) and quoting can be
+    given instead, e.g. BigQuery's with backticks.
 
     Examples:
         >>> quote_reserved("order")
@@ -148,8 +153,8 @@ def quote_reserved(column: str) -> str:
     parts = column.split(".")
     if not all(_PLAIN_NAME.fullmatch(part) for part in parts):
         return column
-    reserved = _duckdb_reserved_words()
-    return ".".join(quote_identifier(part) if part.lower() in reserved else part for part in parts)
+    keywords = _duckdb_reserved_words() if reserved is None else reserved
+    return ".".join(quote(part) if part.lower() in keywords else part for part in parts)
 
 
 def column_name_part(column: str) -> str:

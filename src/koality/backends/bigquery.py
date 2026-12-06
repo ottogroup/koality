@@ -10,9 +10,111 @@ import duckdb
 
 from koality.backends.base import HISTORY_COLUMNS, Backend, result_columns
 from koality.exceptions import DatabaseError
-from koality.utils import format_filter_value, literal_with, sql_literal
+from koality.utils import format_filter_value, literal_with, quote_reserved, sql_literal
 
 _WRITE_STATEMENTS = ("INSERT", "CREATE", "UPDATE", "DELETE", "MERGE", "TRUNCATE", "DROP", "ALTER")
+# GoogleSQL's reserved keywords, which a column can be named like only in backticks
+# (https://cloud.google.com/bigquery/docs/reference/standard-sql/lexical#reserved_keywords)
+_RESERVED_KEYWORDS = frozenset(
+    [
+        "all",
+        "and",
+        "any",
+        "array",
+        "as",
+        "asc",
+        "assert_rows_modified",
+        "at",
+        "between",
+        "by",
+        "case",
+        "cast",
+        "collate",
+        "contains",
+        "create",
+        "cross",
+        "cube",
+        "current",
+        "default",
+        "define",
+        "desc",
+        "distinct",
+        "else",
+        "end",
+        "enum",
+        "escape",
+        "except",
+        "exclude",
+        "exists",
+        "extract",
+        "false",
+        "fetch",
+        "following",
+        "for",
+        "from",
+        "full",
+        "group",
+        "grouping",
+        "groups",
+        "hash",
+        "having",
+        "if",
+        "ignore",
+        "in",
+        "inner",
+        "intersect",
+        "interval",
+        "into",
+        "is",
+        "join",
+        "lateral",
+        "left",
+        "like",
+        "limit",
+        "lookup",
+        "merge",
+        "natural",
+        "new",
+        "no",
+        "not",
+        "null",
+        "nulls",
+        "of",
+        "on",
+        "or",
+        "order",
+        "outer",
+        "over",
+        "partition",
+        "preceding",
+        "proto",
+        "qualify",
+        "range",
+        "recursive",
+        "respect",
+        "right",
+        "rollup",
+        "rows",
+        "select",
+        "set",
+        "some",
+        "struct",
+        "tablesample",
+        "then",
+        "to",
+        "treat",
+        "true",
+        "unbounded",
+        "union",
+        "unnest",
+        "using",
+        "when",
+        "where",
+        "window",
+        "with",
+        "within",
+    ],
+)
 
 
 def _bigquery_quote(text: str) -> str:
@@ -48,8 +150,11 @@ class BigQueryBackend(Backend):
         return f"`{table}`"
 
     def column(self, column: str) -> str:
-        """Return a configured column as written: BigQuery has its own reserved keywords (and backtick quoting)."""
-        return column
+        """Return a configured column with each BigQuery reserved keyword part in backticks, e.g. info.`group`.
+
+        Other names stay as written (https://github.com/ottogroup/koality/issues/305).
+        """
+        return quote_reserved(column, _RESERVED_KEYWORDS, lambda part: f"`{part}`")
 
     def format_filter_value(self, value: object, operator: str) -> str:
         """Format a filter value as a BigQuery literal."""

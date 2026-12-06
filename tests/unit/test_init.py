@@ -1,10 +1,8 @@
 # Copyright (c) 2026 koality maintainers
 """Unit tests for `koality init`'s date column choice and thresholds."""
 
-import duckdb
 import pytest
 
-from koality.backends.bigquery import BigQueryBackend
 from koality.exceptions import KoalityError
 from koality.init import _date_column, _thresholds
 
@@ -34,15 +32,6 @@ def test_a_date_column_must_be_nameable_as_it_is() -> None:
     assert _date_column({"order": "DATE", "day": "DATE"}, None) == "order"
     with pytest.raises(KoalityError, match="as they are"):
         _date_column({"Order Date": "DATE"}, "order date")
-
-
-def test_a_keyword_date_column_is_passed_over_where_the_backend_does_not_quote_it() -> None:
-    """BigQuery names columns as written, so `order` would be read as the keyword there."""
-    backend = BigQueryBackend(duckdb.connect(), "bq", None)
-
-    assert _date_column({"order": "DATE", "day": "DATE"}, None, backend) == "day"
-    with pytest.raises(KoalityError, match="keyword"):
-        _date_column({"order": "DATE"}, "order", backend)
 
 
 @pytest.mark.parametrize(

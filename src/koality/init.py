@@ -12,7 +12,7 @@ from koality.backends import Backend, backend_for
 from koality.exceptions import KoalityError
 from koality.executor import CheckExecutor
 from koality.models import SCHEMA_URL, Config, ExtensionConfig
-from koality.utils import DUCKDB_DIALECT, SqlDialect, identify_database_provider, quote_reserved
+from koality.utils import identify_database_provider
 
 #: A commented example configuration, valid as it is (`koality validate`), to adapt
 TEMPLATE = f"""\
@@ -76,20 +76,16 @@ _KEY_TYPES = ("VARCHAR", "BIGINT", "INTEGER", "HUGEINT", "SMALLINT", "UBIGINT", 
 _PROFILE_TABLE = "koality_init_profile"
 
 
-def _plain_column(name: str, dialect: SqlDialect = DUCKDB_DIALECT) -> bool:
+def _plain_column(name: str) -> bool:
     """Return whether a check can name `name` as it is: letters, digits and `_`.
 
-    A name like a DuckDB keyword only if `dialect` quotes it (https://github.com/ottogroup/koality/issues/306); BigQuery
-    names columns as written, so not there (https://github.com/ottogroup/koality/issues/305).
+    A name like a keyword is quoted where needed (https://github.com/ottogroup/koality/issues/306,
+    https://github.com/ottogroup/koality/issues/305).
     """
-    return bool(_PLAIN_COLUMN.match(name)) and (quote_reserved(name) == name or dialect.column(name) != name)
+    return bool(_PLAIN_COLUMN.match(name))
 
 
-def _date_column(
-    columns: dict[str, str],
-    date_column: str | None,
-    dialect: SqlDialect = DUCKDB_DIALECT,
-) -> str | None:
+def _date_column(columns: dict[str, str], date_column: str | None) -> str | None:
     """Return `date_column`, or the table's first DATE or TIMESTAMP column, or None."""
     if date_column is not None:
         # DuckDB matches column names case-insensitively
@@ -97,10 +93,10 @@ def _date_column(
         if match is None:
             msg = f"Column {date_column!r} not found; the columns are {', '.join(columns)}"
             raise KoalityError(msg)
-        if not _plain_column(match, dialect):
+        if not _plain_column(match):
             msg = (
                 f"Column {match!r} can't be koality init's date column: checks name columns as they are, so only "
-                "letters, digits and _ (and not one named like a keyword on a backend that doesn't quote it)"
+                "letters, digits and _"
             )
             raise KoalityError(msg)
         return match
@@ -109,7 +105,7 @@ def _date_column(
         (
             name
             for name, type_ in columns.items()
-            if (type_ == "DATE" or type_.startswith("TIMESTAMP")) and _plain_column(name, dialect)
+            if (type_ == "DATE" or type_.startswith("TIMESTAMP")) and _plain_column(name)
         ),
         None,
     )
@@ -131,19 +127,14 @@ def _profile(
     return [dict(zip(summary.columns, row, strict=True)) for row in summary.fetchall()]
 
 
-def _candidates(
-    duckdb_client: duckdb.DuckDBPyConnection,
-    stats: list[dict[str, Any]],
-    date: str | None,
-    dialect: SqlDialect = DUCKDB_DIALECT,
-) -> list[dict]:
+def _candidates(duckdb_client: duckdb.DuckDBPyConnection, stats: list[dict[str, Any]], date: str | None) -> list[dict]:
     """Return the checks to propose for the profiled columns, without thresholds."""
     checks: list[dict[str, Any]] = [{"check_type": "CountCheck", "check_column": "*"}]
     if date is not None:
         checks.append({"check_type": "RelCountChangeCheck", "check_column": "*", "rolling_days": 7})
     for column in stats:
         name, type_ = column["column_name"], column["column_type"]
-        if name == date or not _plain_column(name, dialect):
+        if name == date or not _plain_column(name):
             continue
         checks.append({"check_type": "NullRatioCheck", "check_column": name})
         count, distinct = column["count"], column["approx_unique"] or 0
@@ -220,7 +211,7 @@ def propose_config(
     backend = backend_for(duckdb_client, database_accessor, provider)
     # Only the column types are needed: no rows
     relation = backend.query(f"SELECT * FROM {backend.table_ref(table)} LIMIT 0")  # noqa: S608
-    date = _date_column(dict(zip(relation.columns, map(str, relation.types), strict=True)), date_column, backend)
+    date = _date_column(dict(zip(relation.columns, map(str, relation.types), strict=True)), date_column)
     day: str | None = None
     where = ""
     if date is not None:
@@ -238,7 +229,7 @@ def propose_config(
     if not stats or not stats[0]["count"]:
         msg = f"Table {table!r} has no rows to profile"
         raise KoalityError(msg)
-    candidates = _candidates(duckdb_client, stats, date, backend)
+    candidates = _candidates(duckdb_client, stats, date)
 
     defaults: dict[str, Any] = {}
     if date is not None:
