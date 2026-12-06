@@ -41,7 +41,7 @@ from yaml.nodes import ScalarNode
 
 from koality.checks import validate_table_name
 from koality.exceptions import DatabaseError, KoalityError
-from koality.executor import CHECK_MAP, CheckExecutor, create_checks
+from koality.executor import CHECK_MAP, CheckExecutor, _is_interruption, create_checks
 from koality.explain import check_bundle_names, failed_plans, to_json, to_text
 from koality.explain import explain as explain_config
 from koality.extensions import SETUP_INSTALL_HINT, ExtensionError, connect, load_extensions
@@ -316,6 +316,9 @@ def run(
     except click.ClickException as e:
         raise RunError(_mask_variables(e.format_message(), variables)) from e
     except (ValidationError, yaml.YAMLError, KoalityError, duckdb.Error) as e:
+        # DuckDB's interruption, also as loading data wraps it, as the log_path file says it
+        if _is_interruption(e):
+            _exit_interrupted()
         # ExtensionError's message already repeats its cause
         cause = (
             f": {e.__cause__}"
@@ -912,9 +915,14 @@ def validate(  # noqa: C901, PLR0912
     click.echo(f"Configuration '{config_path}' is valid, and all its tables and columns exist.")
 
 
+def _without_log_path(config: Config) -> Config:
+    """Return `config` without `log_path`: an executor that doesn't run the checks mustn't write the run's log file."""
+    return config.model_copy(update={"defaults": config.defaults.model_copy(update={"log_path": None})})
+
+
 def _find_missing_columns(config: Config) -> list[str]:
     """Run the config's setup and return its missing tables and columns (see `CheckExecutor.find_missing_columns`)."""
-    executor = CheckExecutor(config=config)
+    executor = CheckExecutor(config=_without_log_path(config))
     try:
         return executor.find_missing_columns()
     finally:
@@ -1021,6 +1029,7 @@ def explain(  # noqa: C901, PLR0912
         # Before database_setup runs, so a mistyped --bundle doesn't wait for (or change) the database
         check_bundle_names(config, bundles)
         if connect_database:
+            config = _without_log_path(config)
             executor = CheckExecutor(config=config)
         explanation = explain_config(config, executor, bundles=bundles, check_types=check_types)
     except click.UsageError:

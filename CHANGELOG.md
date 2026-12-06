@@ -18,6 +18,9 @@ Types of changes:
 
 ### Added
 
+- `defaults.log_mode`: `overwrite` (the default) writes the latest run's failures to `log_path` as before, `append`
+  adds a block per run (also for a run without failures), so the file is the history of the runs; docs/results.md
+  specifies the log file ([#301](https://github.com/ottogroup/koality/issues/301))
 - `RollingValuesInSetCheck` takes `rolling_days`, the days before the checked day in its window (14 by default), and
   `RelCountChangeCheck` takes `distinct` (`true` by default; `false` counts all of a column's non-NULL values, as
   `<column>_value_count_change`). Neither is taken from the defaults, so existing configs keep their results
@@ -117,6 +120,9 @@ Types of changes:
 
 ### Changed
 
+- The `log_path` file starts with a header line: the time (UTC), the configuration's name and the run's result
+  (`PASS`, `FAIL` or `ERROR`, with the counts), and every line ends with a newline
+  ([#301](https://github.com/ottogroup/koality/issues/301))
 - The config takes the numbers of `RollingValuesInSetCheck`, `RelCountChangeCheck`, `IqrOutlierCheck` and `DriftCheck`
   as the checks do, and so does `docs/schema.json`:
   - A boolean as a number of days (`rolling_days`, `interval_days`, `reference_days`) or `bins` is an error; `true`
@@ -236,6 +242,11 @@ Types of changes:
 
 ### Fixed
 
+- A run that stops with an error before its checks had results (e.g. `database_setup` fails) writes so to
+  `log_path` (the error's type only), instead of leaving an earlier run's failures there
+  ([#301](https://github.com/ottogroup/koality/issues/301))
+- `koality run` interrupted while loading data (DuckDB's interruption, wrapped) exits with 130, as the `log_path`
+  file reports it, instead of 2 ([#301](https://github.com/ottogroup/koality/issues/301))
 - A run without failed or errored checks removes a `log_path` file left by an earlier run, which reported that run's
   failures as the latest's, also when persisting the results to `result_table` fails; the file now exists exactly
   when the latest run that ran its checks had failures

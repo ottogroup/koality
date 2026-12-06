@@ -152,10 +152,44 @@ It starts with the identifier (`ALL` without an identifier filter) and ends with
 <identifiers>`, which lists every identifier without data, and a missing table found by a check's query (e.g. a
 `SchemaCheck`'s) `Table <table> not found for: <identifiers>`.
 
-Set `defaults.log_path` to also write the messages, sorted, one per line, to a file after the run. The file is only
-written if a check failed or errored; otherwise a file there from an earlier run is removed, so the file exists
-exactly when the latest run that ran its checks had failures (a run that stops with an error before, e.g. in
-`database_setup`, leaves it as it is).
+### The log file
+
+Set `defaults.log_path` to also write the messages to a file after the run, e.g. for a CI job to upload. It's meant
+to be read; for tools, `koality run --format json --output <file>` writes the [report](#reports) of every check.
+
+A run writes a block: a header line, then the messages, sorted, a line each (a message spans several lines only if
+its diagnostics or `extra_info` do), UTF-8, every line ending with a newline:
+
+```text
+2026-12-06T18:02:11Z koality "orders": FAIL (12 checks, 2 failed, 0 errored)
+ALL: Metric customer_id_null_ratio failed on 2024-01-09 for orders. Value 0.3300 is not between -inf and 0.0.
+No data in returns on 2024-01-09 for: shop=S1, shop=S2
+```
+
+The header has the time (UTC), the configuration's `name` and the run's result, as its exit code says it (a run
+whose checks ran but whose `result_table` can't be written exits with 2, but its header has its checks' result):
+
+| Result | Exit code | Header |
+|---|---|---|
+| all checks passed | `0` | `PASS (<n> checks)` |
+| a check failed (also missing data) | `1` | `FAIL (<n> checks, <failed> failed, <errored> errored)` |
+| a check errored | `2` | `ERROR (<n> checks, <failed> failed, <errored> errored)` |
+| the run stopped before its checks had results, e.g. `database_setup` failed or a table couldn't be fetched | `2` | `ERROR: the run failed with <error type> before its checks had results (see the run's log)`, without messages |
+| the run was interrupted before its checks had results | `130` | `INTERRUPTED: the run was interrupted before its checks had results` |
+
+The error's type only: its text may repeat `database_setup`'s variables, e.g. a password, which the run's log masks.
+A run whose configuration can't be loaded doesn't know its `log_path` and writes nothing.
+
+`defaults.log_mode` says how runs write the file:
+
+- `overwrite` (the default): the file holds the latest run's block. A run without failed or errored checks removes
+  it instead, so it exists exactly when the latest run had failures or stopped with an error.
+- `append`: every run appends its block (also one without failures, as `PASS`), after a blank line, so the file is
+  the history of the runs. koality never shortens or removes it; rotate it with a tool such as `logrotate`. Runs
+  that may overlap (e.g. two schedules) need a file each, as their blocks aren't written under a lock.
+
+The path is relative to the working directory, and its directory must exist: a file that can't be written after the
+checks ran fails the run (exit code 2), one that can't be written for a run that stopped before is only logged.
 
 ## Diagnostics
 

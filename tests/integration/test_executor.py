@@ -2,6 +2,7 @@
 """Integration tests for CheckExecutor."""
 
 import math
+import re
 from pathlib import Path
 from textwrap import dedent
 from unittest.mock import patch
@@ -760,16 +761,25 @@ def test_a_missing_table_is_in_the_failure_messages(tmp_path: Path) -> None:
 
     assert [(result["METRIC_NAME"], result["RESULT"]) for result in results] == [("table_exists", "FAIL")] * 2
     assert executor.get_failed_checks_msg() == "Table returns not found for: shop=S1, shop=S2"
-    assert log_path.read_text() == "Table returns not found for: shop=S1, shop=S2"
+    assert log_path.read_text().splitlines()[1:] == ["Table returns not found for: shop=S1, shop=S2"]
 
 
-def _count_config(log_path: Path, lower_threshold: int) -> Config:
+def _count_config(
+    log_path: Path,
+    lower_threshold: int,
+    log_mode: str = "overwrite",
+    database_setup: str = "",
+) -> Config:
     return Config.model_validate(
         {
             "name": "log-path",
-            "database_setup": "",
+            "database_setup": database_setup,
             "database_accessor": "",
-            "defaults": {"log_path": str(log_path), "filters": {"d": {"column": "d", "value": "2024-01-01"}}},
+            "defaults": {
+                "log_path": str(log_path),
+                "log_mode": log_mode,
+                "filters": {"d": {"column": "d", "value": "2024-01-01", "type": "date"}},
+            },
             "check_bundles": [
                 {
                     "name": "b",
@@ -826,3 +836,105 @@ def test_a_run_without_failures_removes_an_earlier_log_file_if_persisting_fails(
         CheckExecutor(config, duckdb_client=conn, send_alerts=False).run()
 
     assert not log_path.exists()
+
+
+HEADER = re.compile(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ koality "log-path": (.*)')
+
+
+def _blocks(log_path: Path) -> list[list[str]]:
+    """Return the log file's blocks, each as its status (from the header) and the messages after it."""
+    blocks = []
+    for block in log_path.read_text().split("\n\n"):
+        header, *messages = block.strip("\n").splitlines()
+        match = HEADER.fullmatch(header)
+        assert match, header
+        blocks.append([match[1], *messages])
+    return blocks
+
+
+def test_a_failed_run_writes_a_header_and_its_messages(tmp_path: Path) -> None:
+    """The block starts with when, which configuration and the run's result, then a line per message."""
+    conn = duckdb.connect(":memory:")
+    conn.execute("CREATE TABLE orders AS SELECT DATE '2024-01-01' AS d")
+    log_path = tmp_path / "failed.log"
+
+    CheckExecutor(_count_config(log_path, 2), duckdb_client=conn, send_alerts=False).run()
+
+    assert log_path.read_text().endswith("\n")
+    ((status, message),) = _blocks(log_path)
+    assert status == "FAIL (1 checks, 1 failed, 0 errored)"
+    assert message.startswith("ALL: Metric row_count failed on 2024-01-01 for orders.")
+
+
+def test_an_errored_run_overwrites_an_earlier_log_file(tmp_path: Path) -> None:
+    """A run that stops before its checks (here: database_setup fails) writes so, with only the error's type.
+
+    An earlier run's file reported its failures as the latest's (https://github.com/ottogroup/koality/issues/301).
+    """
+    log_path = tmp_path / "failed.log"
+    log_path.write_text("an earlier run's failures\n")
+
+    with pytest.raises(duckdb.Error):
+        CheckExecutor(_count_config(log_path, 1, database_setup="SELECT secret FROM nowhere"), send_alerts=False)
+
+    ((status,),) = _blocks(log_path)
+    assert status == ("ERROR: the run failed with CatalogException before its checks had results (see the run's log)")
+    assert "secret" not in log_path.read_text()
+
+
+def test_append_mode_adds_a_block_per_run(tmp_path: Path) -> None:
+    """With log_mode append, every run adds its block, also one without failures, and an errored one."""
+    conn = duckdb.connect(":memory:")
+    conn.execute("CREATE TABLE orders AS SELECT DATE '2024-01-01' AS d")
+    log_path = tmp_path / "runs.log"
+
+    CheckExecutor(_count_config(log_path, 2, "append"), duckdb_client=conn, send_alerts=False).run()
+    CheckExecutor(_count_config(log_path, 1, "append"), duckdb_client=conn, send_alerts=False).run()
+    with pytest.raises(duckdb.Error):
+        CheckExecutor(_count_config(log_path, 1, "append", database_setup="SELECT 1 FROM nowhere"), send_alerts=False)
+
+    blocks = _blocks(log_path)
+    assert [block[0] for block in blocks] == [
+        "FAIL (1 checks, 1 failed, 0 errored)",
+        "PASS (1 checks)",
+        "ERROR: the run failed with CatalogException before its checks had results (see the run's log)",
+    ]
+    assert blocks[0][1].startswith("ALL: Metric row_count failed")
+
+
+def test_append_mode_starts_a_block_after_a_file_without_a_final_newline(tmp_path: Path) -> None:
+    """A file written before (e.g. by an older koality, without a final newline) is kept apart by a blank line."""
+    conn = duckdb.connect(":memory:")
+    conn.execute("CREATE TABLE orders AS SELECT DATE '2024-01-01' AS d")
+    log_path = tmp_path / "runs.log"
+    log_path.write_text("an older run's failure")
+
+    CheckExecutor(_count_config(log_path, 1, "append"), duckdb_client=conn, send_alerts=False).run()
+
+    earlier, block = log_path.read_text().split("\n\n")
+    assert earlier == "an older run's failure"
+    assert HEADER.fullmatch(block.strip("\n"))[1] == "PASS (1 checks)"
+
+
+def test_an_interrupted_setup_writes_so(tmp_path: Path) -> None:
+    """Ctrl+C before the checks had results writes INTERRUPTED, not an earlier run's failures or an ERROR."""
+    log_path = tmp_path / "failed.log"
+    log_path.write_text("an earlier run's failures\n")
+
+    with patch("koality.executor.load_extensions", side_effect=KeyboardInterrupt), pytest.raises(KeyboardInterrupt):
+        CheckExecutor(_count_config(log_path, 1), send_alerts=False)
+
+    assert _blocks(log_path) == [["INTERRUPTED: the run was interrupted before its checks had results"]]
+
+
+def test_a_second_run_of_an_executor_writes_its_log_file(tmp_path: Path) -> None:
+    """Writing the log file doesn't need the report's one run per executor."""
+    conn = duckdb.connect(":memory:")
+    conn.execute("CREATE TABLE orders AS SELECT DATE '2024-01-01' AS d")
+    log_path = tmp_path / "failed.log"
+    executor = CheckExecutor(_count_config(log_path, 2), duckdb_client=conn, send_alerts=False)
+
+    executor.run()
+    executor.run()
+
+    assert _blocks(log_path)[0][0] == "FAIL (2 checks, 2 failed, 0 errored)"
