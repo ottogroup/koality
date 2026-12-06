@@ -96,11 +96,22 @@ def test_a_table_without_a_date_column_is_profiled_whole(tmp_path: Path, shop: P
     assert "RelCountChangeCheck" not in {check.check_type for check in config.check_bundles[0].checks}
 
 
-def test_reserved_keyword_columns_are_skipped_and_nothing_is_written(tmp_path: Path) -> None:
-    """A column named like a keyword isn't checked, and profiling writes nothing into the database used with USE."""
+def test_columns_named_like_keywords_are_checked_and_nothing_is_written(tmp_path: Path) -> None:
+    """Keyword-named date, key and text columns get checks, and the config passes on its data.
+
+    They were left out (https://github.com/ottogroup/koality/issues/306). Profiling writes nothing into the database
+    used with USE.
+    """
     path = tmp_path / "shop.duckdb"
     with duckdb.connect(str(path)) as conn:
-        conn.execute("CREATE TABLE t AS SELECT DATE '2024-01-01' AS day, i AS \"order\", i AS id FROM range(5) t(i)")
+        conn.execute(
+            """
+            CREATE TABLE t AS SELECT DATE '2024-01-01' + CAST(i % 2 AS INTEGER) AS "select", i AS "order",
+                IF(i % 2 = 0, 'a', 'b') AS "group"
+            FROM range(10) t(i)
+            """,
+        )
+    config_path = tmp_path / "checks.yaml"
     exit_code, out = _invoke(
         "init",
         "--table",
@@ -109,12 +120,26 @@ def test_reserved_keyword_columns_are_skipped_and_nothing_is_written(tmp_path: P
         f"ATTACH '{path}' AS shop; USE shop",
         "--database_accessor",
         "shop",
+        "--output",
+        str(config_path),
     )
 
     assert exit_code == EXIT_OK, out
-    assert "check_column: order" not in out
     with duckdb.connect(str(path)) as conn:
         assert conn.execute("SELECT view_name FROM duckdb_views() WHERE NOT internal").fetchall() == []
+    config = Config.from_yaml(config_path.read_text())
+    assert config.defaults.filters["partition_date"].column == "select"
+    proposed = {(check.check_type, check.check_column) for check in config.check_bundles[0].checks}
+    assert {
+        ("NullRatioCheck", "order"),
+        ("DuplicateCheck", "order"),
+        ("NullRatioCheck", "group"),
+        ("ValuesInSetCheck", "group"),
+    } <= proposed
+    validate_code, validate_out = _invoke("validate", "--config_path", str(config_path), "--connect")
+    run_code, run_out = _invoke("run", "--config_path", str(config_path))
+    assert validate_code == EXIT_OK, validate_out
+    assert run_code == EXIT_OK, run_out
 
 
 def test_the_template_is_a_valid_configuration(tmp_path: Path) -> None:

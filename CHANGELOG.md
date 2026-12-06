@@ -254,6 +254,9 @@ Types of changes:
   diagnostics, and the fetch query of DuckDB-attached sources), as `koality.utils.quote_reserved` and the new
   `SqlDialect.column` do; it made the query fail. Other names stay as written
   ([#207](https://github.com/ottogroup/koality/issues/207))
+- `koality init --table` proposes checks of columns named like a DuckDB reserved keyword, and takes one as the date
+  column; it left them out (still does on BigQuery, which names columns as written)
+  ([#306](https://github.com/ottogroup/koality/issues/306))
 - A run that stops with an error before its checks had results (e.g. `database_setup` fails) writes so to
   `log_path` (the error's type only), instead of leaving an earlier run's failures there
   ([#301](https://github.com/ottogroup/koality/issues/301))

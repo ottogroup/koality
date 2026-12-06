@@ -1,8 +1,10 @@
 # Copyright (c) 2026 koality maintainers
 """Unit tests for `koality init`'s date column choice and thresholds."""
 
+import duckdb
 import pytest
 
+from koality.backends.bigquery import BigQueryBackend
 from koality.exceptions import KoalityError
 from koality.init import _date_column, _thresholds
 
@@ -24,11 +26,23 @@ def test_a_given_date_column_is_matched_case_insensitively() -> None:
         _date_column({"id": "BIGINT"}, "order_date")
 
 
-def test_a_date_column_must_be_nameable_unquoted() -> None:
-    """A reserved keyword or a name that needs quoting can't be a filter's column."""
-    assert _date_column({"order": "DATE", "day": "DATE"}, None) == "day"
-    with pytest.raises(KoalityError, match="unquoted"):
+def test_a_date_column_must_be_nameable_as_it_is() -> None:
+    """A name that needs quoting (e.g. with a space) can't be a filter's column; one named like a keyword can.
+
+    A keyword is quoted where needed (https://github.com/ottogroup/koality/issues/306).
+    """
+    assert _date_column({"order": "DATE", "day": "DATE"}, None) == "order"
+    with pytest.raises(KoalityError, match="as they are"):
         _date_column({"Order Date": "DATE"}, "order date")
+
+
+def test_a_keyword_date_column_is_passed_over_where_the_backend_does_not_quote_it() -> None:
+    """BigQuery names columns as written, so `order` would be read as the keyword there."""
+    backend = BigQueryBackend(duckdb.connect(), "bq", None)
+
+    assert _date_column({"order": "DATE", "day": "DATE"}, None, backend) == "day"
+    with pytest.raises(KoalityError, match="keyword"):
+        _date_column({"order": "DATE"}, "order", backend)
 
 
 @pytest.mark.parametrize(
