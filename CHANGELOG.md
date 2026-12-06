@@ -236,6 +236,11 @@ Types of changes:
 
 ### Fixed
 
+- A ratio check's diagnostics explain the threshold its value crossed: above its `upper_threshold`, a
+  `ValuesInSetCheck` / `RollingValuesInSetCheck`, `RegexMatchCheck` or `RangeRatioCheck` lists the values in the set,
+  matching the pattern or in the range (not the others, which are fine); below its `lower_threshold`, a
+  `NullRatioCheck` lists the non-NULL rows per identifier, and a `DuplicateCheck` lists none. A failed check's
+  `crossed` says which threshold ([#206](https://github.com/ottogroup/koality/issues/206))
 - Missing data messages (`No data in <table> on <date> for: ...`) with a colon in the table or date (e.g. a
   timestamp) are grouped by table and date like the others, instead of being garbled; one without identifiers is
   kept instead of dropped ([#287](https://github.com/ottogroup/koality/issues/287))
