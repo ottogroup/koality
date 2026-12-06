@@ -171,14 +171,14 @@ Values not in the set: 'lost' (8), NULL (6).
 
 | Check | Diagnostics |
 |---|---|
-| `ValuesInSetCheck`, `RollingValuesInSetCheck` | the values not in the set (NULL included), over the check's rows |
-| `RegexMatchCheck` | the values not matching the pattern (NULL included) |
-| `DuplicateCheck` | the repeated values (NULL included: NULLs count as duplicates), or with `check_columns` the repeated combinations |
-| `NullRatioCheck` | the NULL rows per identifier, with an identifier filter covering all identifiers (`value: "*"`) |
+| `ValuesInSetCheck`, `RollingValuesInSetCheck` | the values not in the set (NULL included), over the check's rows; above `upper_threshold`, the values in the set |
+| `RegexMatchCheck` | the values not matching the pattern (NULL included); above `upper_threshold`, those matching it |
+| `DuplicateCheck` | the repeated values (NULL included: NULLs count as duplicates), or with `check_columns` the repeated combinations; none below `lower_threshold` |
+| `NullRatioCheck` | the NULL rows per identifier, with an identifier filter covering all identifiers (`value: "*"`); below `lower_threshold`, the non-NULL rows |
 | `OccurrenceCheck` | `max`: the values occurring more often than `upper_threshold`; `min`: less often than `lower_threshold` |
 | `MaxCheck`, `MinCheck` | the values above `upper_threshold`, below `lower_threshold` |
 | `StringLengthCheck` | `max`: the values longer than `upper_threshold`; `min`: shorter than `lower_threshold` |
-| `RangeRatioCheck` | the values outside the range (NULL included) |
+| `RangeRatioCheck` | the values outside the range (NULL included); above `upper_threshold`, those in it |
 | `IqrOutlierCheck` | the checked day's values outside the computed bounds |
 | `DriftCheck` | `psi` without `bins`: the values whose share changed the most, with their share and reference share |
 | `SchemaCheck` | the expected columns missing or of another type, with their expected and actual type |
@@ -190,7 +190,8 @@ extra query, and if the diagnostics query fails, the check's result stays as it 
 In Python, a failed (or errored) check's result has them under `DIAGNOSTICS`, e.g.
 `{"description": "Values not in the set", "rows": [{"value": "lost", "count": 8}, {"value": None, "count": 6}]}`
 (`{"description": ..., "query": ..., "error": ...}` for an error). They aren't written to `result_table`, whose
-columns stay the same.
+columns stay the same. A failed check's `crossed` attribute says which threshold its value crossed (`"lower"` or
+`"upper"`; None for a NULL value).
 
 Configure them like any check option, in the `defaults`, a bundle's `defaults` or a check (a check's `diagnostics`
 replaces the defaults' as a whole):

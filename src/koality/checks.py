@@ -249,6 +249,8 @@ class DataQualityCheck(abc.ABC):
         # How many offending values diagnostics list (None: no diagnostics), and what they found (see `diagnose`)
         self.diagnostics_sample_size = _diagnostics_sample_size(diagnostics=diagnostics)
         self.diagnostics: dict[str, Any] | None = None
+        #: The threshold a failed check's value crossed, so that its diagnostics explain that side (None otherwise)
+        self.crossed: Literal["lower", "upper"] | None = None
         # Set into lower_threshold and upper_threshold by the executor (see `koality.adaptive`)
         self.adaptive_thresholds = (
             AdaptiveThresholdsConfig.model_validate(adaptive_thresholds) if adaptive_thresholds is not None else None
@@ -500,6 +502,7 @@ class DataQualityCheck(abc.ABC):
 
         """
         self.diagnostics = None
+        self.crossed = None
         try:
             result, error = self._check(duckdb_client, self.query)
         except CheckError as e:
@@ -558,6 +561,11 @@ class DataQualityCheck(abc.ABC):
         }
 
         if result_dict["RESULT"] == "FAIL":
+            # None for a NULL or NaN value, which crosses neither threshold
+            if check_value is not None and check_value < self.lower_threshold:
+                self.crossed = "lower"
+            elif check_value is not None and check_value > self.upper_threshold:
+                self.crossed = "upper"
             self.diagnostics = self.diagnose(duckdb_client)
             value_string = f"{result_dict['VALUE']:.{FLOAT_PRECISION}f}" if result_dict["VALUE"] is not None else "NULL"
             self.message = (
@@ -574,6 +582,8 @@ class DataQualityCheck(abc.ABC):
 
     def __call__(self, duckdb_client: duckdb.DuckDBPyConnection) -> dict:
         """Execute the data quality check and return results."""
+        # Nothing of an earlier run's, also when the data is missing and the check doesn't run
+        self.diagnostics, self.crossed = None, None
         data_check_result = self.data_check(duckdb_client)
         if data_check_result:
             return data_check_result
@@ -954,7 +964,10 @@ class NullRatioCheck(ColumnTransformationCheck):
         """
 
     def diagnostics_query(self) -> tuple[str, str] | None:
-        """Return the NULL rows per identifier, if an identifier filter names a column but no value (all of them)."""
+        """Return the NULL rows per identifier, if an identifier filter names a column but no value (all of them).
+
+        Too few NULLs (the lower threshold crossed): the non-NULL rows per identifier.
+        """
         identifier = self.get_identifier_filter(self.filters)
         if identifier is None:
             return None
@@ -963,6 +976,11 @@ class NullRatioCheck(ColumnTransformationCheck):
             return None
         if "." in column and self.database_accessor:
             column = column.replace(".", "_")  # the executor flattens struct fields (see `in_memory_column`)
+        if self.crossed == "lower":
+            return f"Non-NULL rows per {column}", self.values_query(
+                f"{self.in_memory_column} IS NOT NULL",
+                column=column,
+            )
         return f"NULL rows per {column}", self.values_query(f"{self.in_memory_column} IS NULL", column=column)
 
 
@@ -1026,10 +1044,12 @@ class RegexMatchCheck(ColumnTransformationCheck):
         return f"""AVG(IF(regexp_matches({self.in_memory_column}, {regex}), 1, 0)) AS {self.name}"""
 
     def diagnostics_query(self) -> tuple[str, str]:
-        """Return the most frequent values that don't match the pattern (NULL included)."""
+        """Return the most frequent values that don't match the pattern (NULL included); if too many match, those."""
         regex = sql_literal(self.regex_to_match)
-        condition = f"NOT COALESCE(regexp_matches({self.in_memory_column}, {regex}), FALSE)"
-        return "Values not matching the pattern", self.values_query(condition)
+        matches = f"COALESCE(regexp_matches({self.in_memory_column}, {regex}), FALSE)"
+        if self.crossed == "upper":
+            return "Values matching the pattern", self.values_query(matches)
+        return "Values not matching the pattern", self.values_query(f"NOT {matches}")
 
 
 class ValuesInSetCheck(ColumnTransformationCheck):
@@ -1105,9 +1125,11 @@ class ValuesInSetCheck(ColumnTransformationCheck):
         return f"""AVG(IF({self.in_memory_column} IN {self.value_set_string}, 1, 0)) AS {self.name}"""
 
     def diagnostics_query(self) -> tuple[str, str]:
-        """Return the most frequent values that aren't in the set (NULL included)."""
-        condition = f"NOT COALESCE({self.in_memory_column} IN {self.value_set_string}, FALSE)"
-        return "Values not in the set", self.values_query(condition)
+        """Return the most frequent values that aren't in the set (NULL included); those that are if too many are."""
+        in_set = f"COALESCE({self.in_memory_column} IN {self.value_set_string}, FALSE)"
+        if self.crossed == "upper":
+            return "Values in the set", self.values_query(in_set)
+        return "Values not in the set", self.values_query(f"NOT {in_set}")
 
 
 class RollingValuesInSetCheck(ValuesInSetCheck):
@@ -1287,8 +1309,13 @@ class DuplicateCheck(ColumnTransformationCheck):
         # A row of the key's values: NULLs in it compare as equal, as in GROUP BY
         return f"COUNT(*) - COUNT(DISTINCT ({', '.join(self.key_columns)})) AS {self.name}"
 
-    def diagnostics_query(self) -> tuple[str, str]:
-        """Return the most repeated values (or combinations); a single column's NULLs count as duplicates."""
+    def diagnostics_query(self) -> tuple[str, str] | None:
+        """Return the most repeated values (or combinations); a single column's NULLs count as duplicates.
+
+        None if there are too few duplicates (the lower threshold crossed), which no rows explain.
+        """
+        if self.crossed == "lower":
+            return None
         if self.check_columns is None:
             having = f"COUNT(*) > 1 OR {self.in_memory_column} IS NULL"
             return "Repeated values", self.values_query(having=having)
@@ -1701,7 +1728,9 @@ class RangeRatioCheck(ColumnTransformationCheck):
         return f"AVG(IF({self.in_range()}, 1, 0)) AS {self.name}"
 
     def diagnostics_query(self) -> tuple[str, str]:
-        """Return the most frequent values outside the range (NULL included)."""
+        """Return the most frequent values outside the range (NULL included); those in it if too many are."""
+        if self.crossed == "upper":
+            return "Values in the range", self.values_query(f"COALESCE({self.in_range()}, FALSE)")
         condition = f"NOT ({self.in_range()}) OR {self.in_memory_column} IS NULL"
         return "Values outside the range", self.values_query(condition)
 

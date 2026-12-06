@@ -8,12 +8,14 @@ import duckdb
 import pytest
 
 from koality.checks import (
+    AverageCheck,
     DuplicateCheck,
     IqrOutlierCheck,
     MaxCheck,
     MinCheck,
     NullRatioCheck,
     OccurrenceCheck,
+    RangeRatioCheck,
     RegexMatchCheck,
     RollingValuesInSetCheck,
     ValuesInSetCheck,
@@ -119,6 +121,87 @@ def test_a_failed_check_reports_the_offending_values(
         "rows": [{"value": value, "count": count} for value, count in rows],
     }
     assert f" {description}: " in check.message
+
+
+@pytest.mark.parametrize(
+    ("check", "description", "rows"),
+    [
+        (
+            # At most half may be 'open', but 6 of 10 are
+            _check(ValuesInSetCheck, check_column="status", value_set=["open"], upper_threshold=0.5),
+            "Values in the set",
+            [("open", 6)],
+        ),
+        (
+            _check(RollingValuesInSetCheck, check_column="status", value_set=["open"], upper_threshold=0.5),
+            "Values in the set",
+            [("open", 6)],
+        ),
+        (
+            _check(RegexMatchCheck, check_column="code", regex_to_match="^B-", upper_threshold=0),
+            "Values matching the pattern",
+            [("B-4", 1)],
+        ),
+        (
+            _check(RangeRatioCheck, check_column="amount", min_value=900, max_value=1000, upper_threshold=0),
+            "Values in the range",
+            [(999, 1)],
+        ),
+    ],
+    ids=["values-in-set", "rolling-values-in-set", "regex", "range-ratio"],
+)
+def test_a_ratio_above_its_upper_threshold_reports_the_values_counted(
+    conn: duckdb.DuckDBPyConnection,
+    check: Any,  # noqa: ANN401
+    description: str,
+    rows: list[tuple],
+) -> None:
+    """A share too high lists the values it counts, not the others (https://github.com/ottogroup/koality/issues/206)."""
+    result = _run(check, conn)
+
+    assert check.crossed == "upper"
+    assert result["DIAGNOSTICS"] == {
+        "description": description,
+        "rows": [{"value": value, "count": count} for value, count in rows],
+    }
+
+
+def test_a_nan_value_crosses_no_threshold() -> None:
+    """A NaN value fails without crossing either threshold, so `crossed` stays None."""
+    conn = duckdb.connect()
+    conn.execute("CREATE TABLE t AS SELECT DATE '2024-01-10' AS d, 'NaN'::DOUBLE AS x")
+    check = _check(AverageCheck, check_column="x", lower_threshold=0, upper_threshold=1)
+
+    _run(check, conn)
+
+    assert check.crossed is None
+
+
+def test_too_few_duplicates_have_no_diagnostics(conn: duckdb.DuckDBPyConnection) -> None:
+    """No rows explain too few duplicates (the lower threshold crossed), so the repeated values aren't listed."""
+    check = _check(DuplicateCheck, check_column="k", lower_threshold=100)
+
+    result = _run(check, conn)
+
+    assert (check.crossed, result.get("DIAGNOSTICS")) == ("lower", None)
+    assert "Repeated values" not in check.message
+
+
+def test_too_few_nulls_report_the_non_null_rows_per_identifier(conn: duckdb.DuckDBPyConnection) -> None:
+    """A NullRatioCheck below its lower threshold lists the non-NULL rows per identifier."""
+    check = NullRatioCheck(
+        database_accessor="",
+        database_provider=None,
+        table="t",
+        check_column="k",
+        lower_threshold=0.5,
+        filters={**DATE_FILTER, "shop": {"column": "shop", "type": "identifier"}},
+    )
+
+    result = _run(check, conn)
+
+    assert result["DIAGNOSTICS"]["rows"] == [{"value": "S1", "count": 4}, {"value": "S2", "count": 3}]
+    assert "Non-NULL rows per shop: 'S1' (4), 'S2' (3)." in check.message
 
 
 def test_null_ratio_reports_the_null_rows_per_identifier(conn: duckdb.DuckDBPyConnection) -> None:
