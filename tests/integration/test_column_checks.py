@@ -2,6 +2,7 @@
 """Integration tests for column transformation checks."""
 
 import math
+from decimal import Decimal
 
 import duckdb
 import pytest
@@ -740,11 +741,17 @@ def test_iqr_outlier_check_success_because_only_lower(duckdb_client_iqr: duckdb.
     [
         ({"interval_days": 0}, "interval_days must be a whole number of at least 1"),
         ({"how": "foo"}, "how must be one of"),
-        ({"iqr_factor": 1.4}, "iqr_factor must be at least"),
+        ({"iqr_factor": 1.4}, "iqr_factor must be a number of at least"),
+        ({"iqr_factor": "1.5"}, "iqr_factor must be a number of at least"),
+        ({"iqr_factor": True}, "iqr_factor must be a number of at least"),
+        ({"iqr_factor": math.nan}, "iqr_factor must be a number of at least"),
+        ({"iqr_factor": math.inf}, "iqr_factor must be a number of at least"),
+        ({"iqr_factor": Decimal("sNaN")}, "iqr_factor must be a number of at least"),
+        ({"iqr_factor": 10**400}, "iqr_factor must be a number of at least"),
     ],
 )
 def test_iqr_outlier_check_value_error(option: dict[str, object], match: str) -> None:
-    """Test IqrOutlierCheck raises ValueError for invalid configuration options."""
+    """Test IqrOutlierCheck raises KoalityError for invalid configuration options."""
     kwargs = {
         "database_accessor": "",
         "database_provider": None,
