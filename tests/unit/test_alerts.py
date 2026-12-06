@@ -174,3 +174,44 @@ def test_an_invalid_url_is_not_repeated_in_the_error() -> None:
     with pytest.raises(ValidationError) as error:
         AlertConfig(type="slack", url="hooks.slack.com/services/T0/B0/SECRET")
     assert "SECRET" not in str(error.value)
+
+
+SLACK = {"type": "slack", "url": "https://hooks.slack.com/services/T0/B0/SECRET"}
+
+
+@pytest.mark.parametrize(
+    ("defaults", "bundle_defaults", "message"),
+    [
+        # Pydantic takes hide_input_in_errors only from the model validated, so in a Config not from AlertConfig
+        ({"alerts": [{**SLACK, "url": "ftp://hooks.slack.com/SECRET"}]}, {}, "expected an http"),
+        # An error of a mapping holding alerts repeated the mapping (https://github.com/ottogroup/koality/issues/279)
+        ({"tabel": "x", "alerts": [SLACK]}, {}, "did you mean 'table'"),
+        ({}, {"tabel": "x", "alerts": [SLACK]}, "did you mean 'table'"),
+        ({"alerts": [SLACK], "persist_results": True}, {}, "persist_results is derived from result_table"),
+    ],
+)
+def test_a_config_error_doesnt_repeat_an_alert_url(
+    defaults: dict[str, Any],
+    bundle_defaults: dict[str, Any],
+    message: str,
+) -> None:
+    """A Config's validation errors don't repeat their input, which may be or hold an alert's URL, a secret."""
+    config = {
+        "name": "alerts",
+        "database_setup": "",
+        "database_accessor": "",
+        "defaults": {"table": "t", **defaults},
+        "check_bundles": [
+            {
+                "name": "b",
+                "defaults": bundle_defaults,
+                "checks": [{"check_type": "CountCheck", "check_column": "*", "lower_threshold": 1}],
+            },
+        ],
+    }
+
+    with pytest.raises(ValidationError, match=message) as error:
+        Config.model_validate(config)
+
+    assert "SECRET" not in str(error.value)
+    assert "input_value" not in str(error.value)
