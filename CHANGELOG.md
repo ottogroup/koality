@@ -236,6 +236,9 @@ Types of changes:
 
 ### Fixed
 
+- An unknown `check_type` in the global `defaults` (e.g. `CountChek`) is a config error, as in a bundle's
+  `defaults`; it was accepted while every check set its own. `koality print` shows the global `check_type` too
+  (`null` when unset), and the JSON Schema allows `null` there ([#193](https://github.com/ottogroup/koality/issues/193))
 - A `DriftCheck` with `bins` on a column without quantiles (e.g. `VARCHAR` or `BOOLEAN`) is an `ERROR` saying the
   column needs to be numeric, a date or a time, and its type, instead of DuckDB's long binder error
   ([#231](https://github.com/ottogroup/koality/issues/231))

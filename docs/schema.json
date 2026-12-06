@@ -1449,6 +1449,39 @@
           "title": "Alerts",
           "type": "array"
         },
+        "check_type": {
+          "anyOf": [
+            {
+              "enum": [
+                "AverageCheck",
+                "CountCheck",
+                "CustomSqlCheck",
+                "DriftCheck",
+                "DuplicateCheck",
+                "FreshnessCheck",
+                "IqrOutlierCheck",
+                "MatchRateCheck",
+                "MaxCheck",
+                "MinCheck",
+                "NullRatioCheck",
+                "OccurrenceCheck",
+                "QuantileCheck",
+                "RangeRatioCheck",
+                "RegexMatchCheck",
+                "RelCountChangeCheck",
+                "RollingValuesInSetCheck",
+                "SchemaCheck",
+                "StddevCheck",
+                "StringLengthCheck",
+                "SumCheck",
+                "ValuesInSetCheck"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "adaptive_thresholds": {
           "anyOf": [
             {
@@ -1510,32 +1543,6 @@
           ],
           "default": null,
           "title": "Check Columns"
-        },
-        "check_type": {
-          "enum": [
-            "AverageCheck",
-            "CountCheck",
-            "CustomSqlCheck",
-            "DriftCheck",
-            "DuplicateCheck",
-            "FreshnessCheck",
-            "IqrOutlierCheck",
-            "MatchRateCheck",
-            "MaxCheck",
-            "MinCheck",
-            "NullRatioCheck",
-            "OccurrenceCheck",
-            "QuantileCheck",
-            "RangeRatioCheck",
-            "RegexMatchCheck",
-            "RelCountChangeCheck",
-            "RollingValuesInSetCheck",
-            "SchemaCheck",
-            "StddevCheck",
-            "StringLengthCheck",
-            "SumCheck",
-            "ValuesInSetCheck"
-          ]
         },
         "columns": {
           "anyOf": [

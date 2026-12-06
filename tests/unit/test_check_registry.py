@@ -125,24 +125,52 @@ def test_new_simple_check_needs_only_its_name_and_sql() -> None:
     assert "STDDEV(amount) AS amount_stddev" in check.query
 
 
-@pytest.mark.parametrize("check_type", ["NoSuchCheck", "DataQualityCheck", "ColumnTransformationCheck"])
-def test_bundle_defaults_reject_unknown_check_types(check_type: str) -> None:
-    """Test that only concrete check types are accepted in bundle defaults."""
-    config = {
+def _registry_config(global_defaults: dict, bundle_defaults: dict) -> dict:
+    return {
         "name": "registry",
         "database_setup": "",
         "database_accessor": "",
-        "defaults": {},
+        "defaults": global_defaults,
         "check_bundles": [
             {
                 "name": "b",
-                "defaults": {"check_type": check_type},
-                "checks": [{"check_type": "CountCheck", "table": "t", "check_column": "*"}],
+                "defaults": bundle_defaults,
+                "checks": [{"check_type": "CountCheck", "table": "t", "check_column": "*", "lower_threshold": 1}],
             },
         ],
     }
-    with pytest.raises(ValidationError, match="Unknown check_type"):
+
+
+@pytest.mark.parametrize("level", ["global", "bundle"])
+@pytest.mark.parametrize("check_type", ["NoSuchCheck", "DataQualityCheck", "ColumnTransformationCheck", 5])
+def test_defaults_reject_unknown_check_types(check_type: object, level: str) -> None:
+    """Only concrete check types are accepted in the global and a bundle's defaults, also where checks set their own.
+
+    A typo in the global defaults went unnoticed (https://github.com/ottogroup/koality/issues/193).
+    """
+    defaults = {"check_type": check_type}
+    config = _registry_config(defaults, {}) if level == "global" else _registry_config({}, defaults)
+
+    with pytest.raises(ValidationError, match=r"Unknown check_type|Input should be a valid string"):
         Config.model_validate(config)
+
+
+def test_global_defaults_check_type_error_does_not_repeat_the_defaults() -> None:
+    """The error names the check_type, not the whole defaults, whose alert URLs are secrets."""
+    url = "https://hooks.slack.com/services/T0/B0/not-a-real-secret"
+    config = _registry_config({"check_type": "CountChek", "alerts": [{"type": "slack", "url": url}]}, {})
+
+    with pytest.raises(ValidationError, match=r"defaults\.check_type") as error:
+        Config.model_validate(config)
+    assert "not-a-real-secret" not in str(error.value)
+
+
+@pytest.mark.parametrize("check_type", ["CountCheck", None])
+def test_global_defaults_accept_a_check_type(check_type: str | None) -> None:
+    """A known check_type (or none) in the global defaults is fine; the check's own wins."""
+    config = Config.model_validate(_registry_config({"check_type": check_type}, {}))
+
+    assert config.check_bundles[0].checks[0].check_type == "CountCheck"
 
 
 @pytest.mark.parametrize(
