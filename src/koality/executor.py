@@ -908,16 +908,29 @@ class CheckExecutor:
         if self.check_failed:
             log.info(self.get_failed_checks_msg())
 
-        if self.persist_results:
-            self.load_to_database()
-
-        if self.log_path:
-            failed_checks_msg = self.get_failed_checks_msg()
-            if not failed_checks_msg:
-                log.info("No failed checks, so no log file was written.")
-            else:
-                with Path(self.log_path).open("w", encoding="utf-8") as file:
-                    file.write(failed_checks_msg)
-                log.info("DQM outputs were written to %s", self.log_path)
+        try:
+            if self.persist_results:
+                self.load_to_database()
+        finally:
+            # Also if persisting fails, so that an earlier run's file doesn't report its failures as this run's
+            if self.log_path:
+                self._write_log_file(self.log_path)
 
         return self.result_dicts
+
+    def _write_log_file(self, log_path: str) -> None:
+        """Write the failure messages to `log_path`, or remove an earlier run's file there if there are none.
+
+        An earlier run's file would report its failures as this run's (https://github.com/ottogroup/koality/issues/198).
+        """
+        failed_checks_msg = self.get_failed_checks_msg()
+        path = Path(log_path)
+        if failed_checks_msg:
+            with path.open("w", encoding="utf-8") as file:
+                file.write(failed_checks_msg)
+            log.info("DQM outputs were written to %s", log_path)
+        elif path.is_file():
+            path.unlink(missing_ok=True)
+            log.info("No failed checks, so the earlier run's log file %s was removed.", log_path)
+        else:
+            log.info("No failed checks, so no log file was written.")

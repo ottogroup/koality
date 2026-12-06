@@ -761,3 +761,68 @@ def test_a_missing_table_is_in_the_failure_messages(tmp_path: Path) -> None:
     assert [(result["METRIC_NAME"], result["RESULT"]) for result in results] == [("table_exists", "FAIL")] * 2
     assert executor.get_failed_checks_msg() == "Table returns not found for: shop=S1, shop=S2"
     assert log_path.read_text() == "Table returns not found for: shop=S1, shop=S2"
+
+
+def _count_config(log_path: Path, lower_threshold: int) -> Config:
+    return Config.model_validate(
+        {
+            "name": "log-path",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {"log_path": str(log_path), "filters": {"d": {"column": "d", "value": "2024-01-01"}}},
+            "check_bundles": [
+                {
+                    "name": "b",
+                    "checks": [
+                        {
+                            "check_type": "CountCheck",
+                            "table": "orders",
+                            "check_column": "*",
+                            "lower_threshold": lower_threshold,
+                        },
+                    ],
+                },
+            ],
+        },
+    )
+
+
+def test_a_run_without_failures_removes_an_earlier_log_file(tmp_path: Path) -> None:
+    """The log file exists exactly when the latest run had failures: a run without removes an earlier run's.
+
+    It reported the earlier run's failures as the latest's (https://github.com/ottogroup/koality/issues/198).
+    """
+    conn = duckdb.connect(":memory:")
+    conn.execute("CREATE TABLE orders AS SELECT DATE '2024-01-01' AS d")
+    log_path = tmp_path / "failed.log"
+
+    CheckExecutor(_count_config(log_path, 2), duckdb_client=conn, send_alerts=False).run()
+    assert "Metric row_count failed" in log_path.read_text()
+
+    CheckExecutor(_count_config(log_path, 1), duckdb_client=conn, send_alerts=False).run()
+    assert not log_path.exists()
+
+
+def test_a_run_without_failures_leaves_a_directory_at_log_path(tmp_path: Path) -> None:
+    """Only a file is removed, not e.g. a directory given as log_path by mistake."""
+    conn = duckdb.connect(":memory:")
+    conn.execute("CREATE TABLE orders AS SELECT DATE '2024-01-01' AS d")
+
+    CheckExecutor(_count_config(tmp_path, 1), duckdb_client=conn, send_alerts=False).run()
+
+    assert tmp_path.is_dir()
+
+
+def test_a_run_without_failures_removes_an_earlier_log_file_if_persisting_fails(tmp_path: Path) -> None:
+    """The log file is written or removed also if persisting the results fails, which is still raised."""
+    conn = duckdb.connect(":memory:")
+    conn.execute("CREATE TABLE orders AS SELECT DATE '2024-01-01' AS d")
+    log_path = tmp_path / "failed.log"
+    log_path.write_text("Metric row_count failed")
+    config = _count_config(log_path, 1)
+    config.defaults.result_table = "missing_catalog.main.results"
+
+    with pytest.raises(Exception, match="missing_catalog"):
+        CheckExecutor(config, duckdb_client=conn, send_alerts=False).run()
+
+    assert not log_path.exists()
