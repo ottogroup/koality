@@ -130,6 +130,10 @@ Types of changes:
 - A boolean where the config expects any other number is an error too: the thresholds, `quantile`, `min_value` and
   `max_value`, `diagnostics.sample_size` and `adaptive_thresholds`' `window_days`, `factor` and `min_history`. E.g.
   `upper_threshold: true` was a threshold of 1 ([#256](https://github.com/ottogroup/koality/issues/256))
+- A check created in code rejects a boolean threshold, `QuantileCheck` `quantile` or `RangeRatioCheck` bound with a
+  `KoalityError`, as the config does; `quantile=True` measured the maximum, and `min_value=False` went into the SQL.
+  A threshold or `quantile` that isn't a number (e.g. `None` or `"5"`) is a `KoalityError` too, not a `TypeError`
+  once the check runs ([#258](https://github.com/ottogroup/koality/issues/258))
 - The API reference shows every check's full signature, inherited parameters included, and each check documents
   only its own parameters, linking to `ColumnTransformationCheck` and `CheckOptions` (which now documents the
   shared options) for the rest. The docs enable Zensical's default features (e.g. copy buttons on code blocks,

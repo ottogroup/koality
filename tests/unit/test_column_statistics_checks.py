@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from koality.checks import DuplicateCheck, QuantileCheck, RangeRatioCheck, StringLengthCheck
+from koality.checks import DuplicateCheck, QuantileCheck, RangeRatioCheck, StringLengthCheck, SumCheck
 from koality.exceptions import KoalityError
 from koality.models import Config
 
@@ -54,10 +54,23 @@ def test_invalid_configuration(check: dict[str, Any], message: str) -> None:
         (lambda: RangeRatioCheck("", None, "orders", "x"), "min_value"),
         (lambda: RangeRatioCheck("", None, "orders", "x", min_value=10, max_value=1), "above"),
         (lambda: DuplicateCheck("", None, "orders", check_columns=["a"]), "at least 2"),
+        # A boolean isn't 1 or 0, as in the config
+        (lambda: QuantileCheck("", None, "orders", "x", quantile=True), "quantile must be a number"),
+        (lambda: RangeRatioCheck("", None, "orders", "x", min_value=False), "not booleans"),
+        (lambda: RangeRatioCheck("", None, "orders", "x", max_value=True), "not booleans"),
+        (
+            lambda: QuantileCheck("", None, "orders", "x", quantile=0.5, upper_threshold=True),
+            "upper_threshold must be a number",
+        ),
+        (lambda: SumCheck("", None, "orders", "x", lower_threshold=False), "lower_threshold must be a number"),
+        # Nor is another non-number, which failed with a TypeError once the check ran
+        (lambda: SumCheck("", None, "orders", "x", lower_threshold=None), "lower_threshold must be a number"),
+        (lambda: SumCheck("", None, "orders", "x", upper_threshold="5"), "upper_threshold must be a number"),
+        (lambda: QuantileCheck("", None, "orders", "x", quantile="0.5"), "quantile must be a number"),
     ],
 )
 def test_the_check_classes_validate_too(factory: Any, message: str) -> None:  # noqa: ANN401
-    """Created in code, the checks reject the same settings."""
+    """Created in code, the checks reject the same settings, and booleans as numbers."""
     with pytest.raises(KoalityError, match=message):
         factory()
 

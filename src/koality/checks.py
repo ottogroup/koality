@@ -73,6 +73,20 @@ def _whole_number(value: object, name: str, minimum: int = 1, maximum: int | Non
     return whole
 
 
+def _thresholds(lower_threshold: float, upper_threshold: float) -> tuple[float, float]:
+    """Return the thresholds, rejecting a boolean, which Python would compare as 1 or 0, and other non-numbers.
+
+    Raises:
+        KoalityError: If `lower_threshold` or `upper_threshold` is a bool or not a number (e.g. None or "5").
+
+    """
+    for name, threshold in (("lower_threshold", lower_threshold), ("upper_threshold", upper_threshold)):
+        if isinstance(threshold, bool) or not isinstance(threshold, Real | Decimal):
+            msg = f"{name} must be a number, not {threshold!r}"
+            raise KoalityError(msg)
+    return lower_threshold, upper_threshold
+
+
 def _diagnostics_sample_size(*, diagnostics: dict[str, Any] | bool | None) -> int | None:
     """Return how many values diagnostics list, or None if they're off (`diagnostics` as in `CheckOptions`)."""
     if diagnostics is None or diagnostics is True:
@@ -178,8 +192,7 @@ class DataQualityCheck(abc.ABC):
         self.database_accessor = database_accessor
         self.table = table
         self._validate_table_names()
-        self.lower_threshold = lower_threshold
-        self.upper_threshold = upper_threshold
+        self.lower_threshold, self.upper_threshold = _thresholds(lower_threshold, upper_threshold)
         self.monitor_only = monitor_only
         self.extra_info_string = f" {extra_info}" if extra_info else ""
         self.date_info_string = f" ({date_info})" if date_info else ""
@@ -1441,8 +1454,8 @@ class QuantileCheck(ColumnTransformationCheck):
         **options: Unpack[CheckOptions],
     ) -> None:
         """Initialize the quantile check."""
-        if not 0 <= quantile <= 1:
-            msg = f"quantile must be between 0 and 1, not {quantile!r}"
+        if isinstance(quantile, bool) or not isinstance(quantile, Real | Decimal) or not 0 <= quantile <= 1:
+            msg = f"quantile must be a number between 0 and 1, not {quantile!r}"
             raise KoalityError(msg)
         self.quantile = float(quantile)
         super().__init__(
@@ -1582,6 +1595,11 @@ class RangeRatioCheck(ColumnTransformationCheck):
             msg = "RangeRatioCheck needs min_value, max_value or both"
             raise KoalityError(msg)
         bounds = (min_value, max_value)
+        if any(isinstance(bound, bool) for bound in bounds):
+            msg = (
+                f"RangeRatioCheck's bounds must be numbers, dates or text, not booleans ({min_value!r}, {max_value!r})"
+            )
+            raise KoalityError(msg)
         try:
             inverted = not any(isinstance(bound, str | None) for bound in bounds) and bounds[0] > bounds[1]  # ty: ignore[unsupported-operator]
         except TypeError:
