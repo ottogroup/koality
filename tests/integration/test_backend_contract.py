@@ -458,6 +458,21 @@ CASES = [
         },
         0.6667,
     ),
+    # Binned (https://github.com/ottogroup/koality/issues/278): the reference days' median 15 splits 10 | 20 into
+    # halves, the checked day's 10 | 30, 40 into 1/3 and 2/3, so (1/3 - 1/2) * LN(2/3) + (2/3 - 1/2) * LN(4/3)
+    Case(
+        "drift_psi_bins",
+        {
+            "check_type": "DriftCheck",
+            "table": "ShopOrders",
+            "check_column": "amount",
+            "reference_days": 3,
+            "method": "psi",
+            "bins": 2,
+            "upper_threshold": 0.25,
+        },
+        round(math.log(2) / 6, 4),
+    ),
     Case("count", {"check_type": "CountCheck", "table": "ShopOrders", "check_column": "*", "lower_threshold": 1}, 4),
     # A boolean filter value is written TRUE, which every source (BigQuery too) compares with a boolean column
     Case(
