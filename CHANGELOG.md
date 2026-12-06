@@ -236,6 +236,12 @@ Types of changes:
 
 ### Fixed
 
+- `RelCountChangeCheck`, `IqrOutlierCheck` and `RollingValuesInSetCheck` read a struct field date column (e.g.
+  `meta.d`) flattened when its rows are fetched (`database_accessor`), as the other checks do; the run stopped with a
+  data check error. `IqrOutlierCheck` also reads a struct field check column or filter (also a quoted one) in DuckDB
+  itself, and there an identifier filter without a value no longer needs its column in the table: its query names
+  the day and the value `koality_day` and `koality_value`, and applies the filters once, in its `base`
+  ([#229](https://github.com/ottogroup/koality/issues/229))
 - A ratio check's diagnostics explain the threshold its value crossed: above its `upper_threshold`, a
   `ValuesInSetCheck` / `RollingValuesInSetCheck`, `RegexMatchCheck` or `RangeRatioCheck` lists the values in the set,
   matching the pattern or in the range (not the others, which are fine); below its `lower_threshold`, a

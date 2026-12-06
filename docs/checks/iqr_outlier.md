@@ -45,8 +45,8 @@ The query koality runs for the example above, on the rows it fetched for the che
 WITH
     base AS (
         SELECT
-            DATE(order_date) AS order_date,
-            revenue
+            DATE(order_date) AS koality_day,
+            revenue AS koality_value
         FROM
             "daily_revenue"
         WHERE
@@ -54,22 +54,22 @@ WITH
             AND DATE '2024-01-31'
     ),
     compare AS (
-        SELECT * FROM base WHERE order_date < DATE '2024-01-31'
+        SELECT * FROM base WHERE koality_day < DATE '2024-01-31'
     ),
     slice AS (
-        SELECT * FROM base WHERE order_date = DATE '2024-01-31'
+        SELECT * FROM base WHERE koality_day = DATE '2024-01-31'
     ),
     percentiles AS (
         SELECT
-            QUANTILE_CONT(CAST(revenue AS DOUBLE), 0.25) AS q25,
-            QUANTILE_CONT(CAST(revenue AS DOUBLE), 0.75) AS q75
+            QUANTILE_CONT(CAST(koality_value AS DOUBLE), 0.25) AS q25,
+            QUANTILE_CONT(CAST(koality_value AS DOUBLE), 0.75) AS q75
         FROM
             compare
     ),
     stats AS (
         SELECT
-            * exclude (revenue),
-            revenue AS revenue_outlier_iqr_both_1_5,
+            * exclude (koality_value),
+            koality_value AS revenue_outlier_iqr_both_1_5,
             (percentiles.q25 - 1.5 * (percentiles.q75 - percentiles.q25)) AS lower_threshold,
             (percentiles.q75 + 1.5 * (percentiles.q75 - percentiles.q25)) AS upper_threshold,
         FROM

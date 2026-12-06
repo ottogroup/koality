@@ -320,12 +320,22 @@ class DataQualityCheck(abc.ABC):
         This property provides the appropriate name without modifying the original
         configured `self.check_column` which is still used for result writing.
         """
-        if isinstance(self.check_column, str) and "." in self.check_column:  # noqa: SIM102
-            # Only convert to underscores if data was loaded via database_accessor
-            # (which flattens structs). For native DuckDB tables, keep dotted notation.
-            if self.database_accessor:
-                return self.check_column.replace(".", "_")
+        if isinstance(self.check_column, str):
+            return self.in_memory_name(self.check_column)
         return self.check_column
+
+    def in_memory_name(self, column: str) -> str:
+        """Return `column` as in-memory queries name it: a struct field (`a.b`) flattened (`a_b`) if fetched.
+
+        Only with a database_accessor, whose rows the executor fetches with struct fields flattened; DuckDB's own
+        tables keep the dotted notation (see `in_memory_column`).
+        """
+        return column.replace(".", "_") if self.database_accessor and "." in column else column
+
+    @property
+    def in_memory_date_column(self) -> str:
+        """Return the date filter's column as in-memory queries name it (see `in_memory_name`), or "" without one."""
+        return self.in_memory_name(str(self.date_filter["column"])) if self.date_filter else ""
 
     def _validate_table_names(self) -> None:
         """Fail at construction on malformed table names instead of when a query is assembled."""
@@ -868,11 +878,7 @@ class ColumnTransformationCheck(DataQualityCheck, abc.ABC):
         """Assemble the complete SQL query for this check."""
         main_query = self.query_boilerplate(self.transformation_statement())
 
-        filters = self.filters.copy()
-        if isinstance(self, IqrOutlierCheck):
-            filters = {name: cfg for name, cfg in filters.items() if cfg.get("type") != "date"}
-
-        if where_statement := self.assemble_where_statement(filters, database_accessor=self.database_accessor):
+        if where_statement := self.assemble_where_statement(self.filters, database_accessor=self.database_accessor):
             return main_query + "\n" + where_statement
 
         return main_query
@@ -1205,7 +1211,7 @@ class RollingValuesInSetCheck(ValuesInSetCheck):
             msg = "RollingValuesInSetCheck requires a filter with type='date'"
             raise KoalityError(msg)
 
-        date_col = self.date_filter["column"]
+        date_col = self.in_memory_date_column
         date_val = self.date_filter["value"]
 
         where = (
@@ -2124,7 +2130,7 @@ class RelCountChangeCheck(DataQualityCheck):
             msg = "RelCountChangeCheck requires a filter with type='date'"
             raise KoalityError(msg)
 
-        date_col = self.date_filter["column"]
+        date_col = self.in_memory_date_column
         date_val = self.date_filter["value"]
 
         return f"""
@@ -2189,7 +2195,7 @@ class RelCountChangeCheck(DataQualityCheck):
             msg = "RelCountChangeCheck requires a filter with type='date'"
             raise KoalityError(msg)
 
-        date_col = self.date_filter["column"]
+        date_col = self.in_memory_date_column
         date_val = self.date_filter["value"]
 
         where_statement = self.assemble_where_statement(self.filters, database_accessor=self.database_accessor)
@@ -2284,29 +2290,25 @@ class IqrOutlierCheck(ColumnTransformationCheck):
 
     def transformation_statement(self) -> str:
         """Return the SQL statement for IQR-based outlier detection."""
-        where_statement = ""
-        filter_columns = ""
         if not self.date_filter:
             msg = "IqrOutlierCheck requires a date filter for the IQR calculation."
             raise KoalityError(msg)
 
-        date_col = self.date_filter["column"]
+        date_col = self.in_memory_date_column
         date_val = self.date_filter["value"]
 
         filters = {k: v for k, v in self.filters.items() if v["type"] != "date"}
 
-        # Naming-only identifier filters have no column and produce no condition
-        if columns := [v["column"] for v in filters.values() if "column" in v]:
-            filter_columns = ",\n" + ",\n".join(columns)
         if where_statement := self.assemble_where_statement(filters, database_accessor=self.database_accessor):
             where_statement = "\nAND\n" + where_statement.removeprefix("WHERE\n")
+        # The day and the value as `koality_day` and `koality_value`: a struct field's dotted name (e.g. `meta.d`) isn't
+        # a column name
         return f"""
         WITH
             base AS (
                 SELECT
-                    DATE({date_col}) AS {date_col},
-                    {self.in_memory_column}
-                    {filter_columns}
+                    DATE({date_col}) AS koality_day,
+                    {self.in_memory_column} AS koality_value
                 FROM
                     {self.table_ref(self.table)}
                 WHERE
@@ -2315,22 +2317,22 @@ class IqrOutlierCheck(ColumnTransformationCheck):
                     {where_statement}
             ),
             compare AS (
-                SELECT * FROM base WHERE {date_col} < DATE '{date_val}'
+                SELECT * FROM base WHERE koality_day < DATE '{date_val}'
             ),
             slice AS (
-                SELECT * FROM base WHERE {date_col} = DATE '{date_val}'
+                SELECT * FROM base WHERE koality_day = DATE '{date_val}'
             ),
             percentiles AS (
                 SELECT
-                  QUANTILE_CONT(CAST({self.in_memory_column} AS DOUBLE), 0.25) AS q25,
-                  QUANTILE_CONT(CAST({self.in_memory_column} AS DOUBLE), 0.75) AS q75
+                  QUANTILE_CONT(CAST(koality_value AS DOUBLE), 0.25) AS q25,
+                  QUANTILE_CONT(CAST(koality_value AS DOUBLE), 0.75) AS q75
                 FROM
                   compare
             ),
             stats AS (
                 SELECT
-                  * exclude ({self.in_memory_column}),
-                  {self.in_memory_column} AS {self.name},
+                  * exclude (koality_value),
+                  koality_value AS {self.name},
                   (percentiles.q25 - {self.iqr_factor} * (percentiles.q75 - percentiles.q25)) AS lower_threshold,
                   (percentiles.q75 + {self.iqr_factor} * (percentiles.q75 - percentiles.q25)) AS upper_threshold,
                 FROM
@@ -2339,6 +2341,10 @@ class IqrOutlierCheck(ColumnTransformationCheck):
                 ON TRUE
             )
         """
+
+    def assemble_query(self) -> str:
+        """Assemble the query; its `base` applies the filters, so the result needs no WHERE of its own."""
+        return self.query_boilerplate(self.transformation_statement())
 
     def query_boilerplate(self, metric_statement: str) -> str:
         """Return the query structure for IQR outlier detection."""
@@ -2397,7 +2403,7 @@ class IqrOutlierCheck(ColumnTransformationCheck):
 
         where_statement = self.assemble_where_statement(filters, database_accessor=self.database_accessor)
         if self.date_filter:
-            date_col = self.date_filter["column"]
+            date_col = self.in_memory_date_column
             date_val = self.date_filter["value"]
             if where_statement:
                 where_statement = f"{where_statement} AND CAST({date_col} AS DATE) = DATE '{date_val}'"
@@ -2796,11 +2802,8 @@ class DriftCheck(DataQualityCheck):
         return f"DATE '{parse_date(str(self.date_filter['value']))}'" if self.date_filter else ""
 
     def _date_column(self) -> str:
-        """Return the date filter's column cast to a date, flattened as fetched (see `in_memory_column`)."""
-        column = str(self.date_filter["column"]) if self.date_filter else ""
-        if "." in column and self.database_accessor:
-            column = column.replace(".", "_")
-        return f"CAST({column} AS DATE)"
+        """Return the date filter's column cast to a date, flattened as fetched (see `in_memory_date_column`)."""
+        return f"CAST({self.in_memory_date_column} AS DATE)"
 
     def _rows(self) -> str:
         """Return the CTEs `days` (the rows: `is_current` and `value`) and `counts` (each side's number of rows)."""
