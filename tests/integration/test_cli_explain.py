@@ -154,6 +154,18 @@ def test_without_connect_no_database_is_contacted(tmp_path: Path) -> None:
     assert "Could not explain" in connect_output
 
 
+def test_connect_leaves_the_log_file_alone(tmp_path: Path) -> None:
+    """--connect doesn't run the checks, so a failing database_setup doesn't replace the latest run's log file."""
+    config_path = _write_config(tmp_path, f"ATTACH '{tmp_path / 'missing.duckdb'}' AS src (READ_ONLY)")
+    log_path = tmp_path / "failed.log"
+    log_path.write_text("the latest run's failures\n")
+
+    exit_code, _ = _explain(config_path, "--connect", "-o", f"defaults.log_path={log_path}")
+
+    assert exit_code == EXIT_ERROR
+    assert log_path.read_text() == "the latest run's failures\n"
+
+
 def test_connect_adds_the_plan_of_each_fetch_query(tmp_path: Path, source: Path) -> None:
     """With --connect, each fetch query gets DuckDB's plan, which names the source table."""
     explanation = _json(_write_config(tmp_path, _attach(source)), "--connect")

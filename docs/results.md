@@ -179,6 +179,9 @@ whose checks ran but whose `result_table` can't be written exits with 2, but its
 
 The error's type only: its text may repeat `database_setup`'s variables, e.g. a password, which the run's log masks.
 A run whose configuration can't be loaded doesn't know its `log_path` and writes nothing.
+`koality validate --connect` and `koality explain --connect` don't run the checks and never write the file; in Python,
+create a `CheckExecutor` that won't run the checks (e.g. to call `find_missing_columns()`) with `writes_log=False`, so
+that a failing `database_setup` doesn't replace the latest run's file.
 
 `defaults.log_mode` says how runs write the file:
 
