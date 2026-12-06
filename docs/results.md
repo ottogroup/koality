@@ -181,7 +181,7 @@ Values not in the set: 'lost' (8), NULL (6).
 | `IqrOutlierCheck` | the checked day's values outside the computed bounds |
 | `DriftCheck` | `psi` without `bins`: the values whose share changed the most, with their share and reference share |
 | `SchemaCheck` | the expected columns missing or of another type, with their expected and actual type |
-| every check, on an error | the check's query and the error (in the result, not in the message) |
+| every check, on an error | the check's query and the error (in the result, not in the message), described as `The check's query failed`, or `The check errored` if the query ran but its result can't be checked (e.g. a value that isn't a number) |
 
 The other checks (e.g. `CountCheck`, `MatchRateCheck`) have none: their value says it all. A passing check runs no
 extra query, and if the diagnostics query fails, the check's result stays as it is.
