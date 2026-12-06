@@ -153,8 +153,9 @@ It starts with the identifier (`ALL` without an identifier filter) and ends with
 `SchemaCheck`'s) `Table <table> not found for: <identifiers>`.
 
 Set `defaults.log_path` to also write the messages, sorted, one per line, to a file after the run. The file is only
-written if a check failed or errored; otherwise an existing file is left as it is
-([an issue](https://github.com/ottogroup/koality/issues/198)).
+written if a check failed or errored; otherwise a file there from an earlier run is removed, so the file exists
+exactly when the latest run that ran its checks had failures (a run that stops with an error before, e.g. in
+`database_setup`, leaves it as it is).
 
 ## Diagnostics
 

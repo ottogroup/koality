@@ -236,6 +236,10 @@ Types of changes:
 
 ### Fixed
 
+- A run without failed or errored checks removes a `log_path` file left by an earlier run, which reported that run's
+  failures as the latest's, also when persisting the results to `result_table` fails; the file now exists exactly
+  when the latest run that ran its checks had failures
+  ([#198](https://github.com/ottogroup/koality/issues/198))
 - `MatchRateCheck` joins on a struct field (e.g. `meta.shop`) or a quoted name with a dot (`"my.id"`) of the left
   table also in DuckDB itself, where it joined on the name's last part, which the left table doesn't have; its query
   selects the right table's join columns as `koality_join_<n>`, and its match count reads `righty.in_right_table`, so
