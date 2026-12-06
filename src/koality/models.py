@@ -435,6 +435,13 @@ def _reject_unknown_keys(data: object, allowed: frozenset[str]) -> None:
         raise ValueError(msg)
 
 
+def _reject_unknown_check_type(value: str | None) -> None:
+    """Raise a ValueError unless `value` is None or the check type of a config model in `CHECK`."""
+    if value is not None and value not in _CHECK_FIELDS_BY_TYPE:
+        msg = f"Unknown check_type {value!r}; expected one of {sorted(_CHECK_FIELDS_BY_TYPE)}"
+        raise ValueError(msg)
+
+
 class _LocalDefaults(_CheckDefaults):
     # Keep keys of other check types (e.g. `table`), so they survive a model instance being merged into checks
     model_config = ConfigDict(extra="allow")
@@ -445,9 +452,7 @@ class _LocalDefaults(_CheckDefaults):
     @classmethod
     def validate_check_type(cls, value: str | None) -> str | None:
         """Accept only the check types of the config models in `CHECK`."""
-        if value is not None and value not in _CHECK_FIELDS_BY_TYPE:
-            msg = f"Unknown check_type {value!r}; expected one of {sorted(_CHECK_FIELDS_BY_TYPE)}"
-            raise ValueError(msg)
+        _reject_unknown_check_type(value)
         return value
 
     right_table: str | None = None
@@ -475,6 +480,15 @@ class _GlobalDefaults(_Defaults):
     log_path: str | None = None
     # Where to send an alert when checks fail or error; a bundle's defaults.alerts replaces them for its checks
     alerts: list[AlertConfig] = Field(default_factory=list)
+    # As in a bundle's defaults: only a check without its own check_type takes it, so a typo would go unnoticed
+    check_type: str | None = None
+
+    @field_validator("check_type")
+    @classmethod
+    def validate_check_type(cls, value: str | None) -> str | None:
+        """Accept only the check types of the config models in `CHECK`."""
+        _reject_unknown_check_type(value)
+        return value
 
     @computed_field
     @property
@@ -1303,7 +1317,8 @@ def config_json_schema() -> dict[str, Any]:
         for key, value in {**{key: check_properties[key] for key in sorted(_CHECK_FIELDS)}, **extra}.items():
             properties.setdefault(key, value)
         defs[name]["additionalProperties"] = False
-    defs["_LocalDefaults"]["properties"]["check_type"] = {"anyOf": [check_properties["check_type"], {"type": "null"}]}
+    for name in ("_GlobalDefaults", "_LocalDefaults"):
+        defs[name]["properties"]["check_type"] = {"anyOf": [check_properties["check_type"], {"type": "null"}]}
     for definition in defs.values():
         for value in definition.get("properties", {}).values():
             if isinstance(value.get("default"), float) and not math.isfinite(value["default"]):
