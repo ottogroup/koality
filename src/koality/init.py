@@ -2,7 +2,6 @@
 """Generate a starter configuration: a commented template, or checks proposed from a table's data."""
 
 import datetime as dt
-import functools
 import math
 import re
 from typing import Any
@@ -13,7 +12,7 @@ from koality.backends import Backend, backend_for
 from koality.exceptions import KoalityError
 from koality.executor import CheckExecutor
 from koality.models import SCHEMA_URL, Config, ExtensionConfig
-from koality.utils import identify_database_provider
+from koality.utils import identify_database_provider, quote_reserved
 
 #: A commented example configuration, valid as it is (`koality validate`), to adapt
 TEMPLATE = f"""\
@@ -77,16 +76,12 @@ _KEY_TYPES = ("VARCHAR", "BIGINT", "INTEGER", "HUGEINT", "SMALLINT", "UBIGINT", 
 _PROFILE_TABLE = "koality_init_profile"
 
 
-@functools.cache
-def _reserved_keywords() -> frozenset[str]:
-    with duckdb.connect() as conn:
-        rows = conn.execute("SELECT keyword_name FROM duckdb_keywords() WHERE keyword_category = 'reserved'")
-        return frozenset(keyword.lower() for (keyword,) in rows.fetchall())
-
-
 def _plain_column(name: str) -> bool:
-    """Return whether koality can name `name` in SQL as it is (checks and filters write their columns unquoted)."""
-    return bool(_PLAIN_COLUMN.match(name)) and name.lower() not in _reserved_keywords()
+    """Return whether init's own queries can name `name` as it is: not quoted, nor a keyword (see `quote_reserved`).
+
+    The checks quote a keyword, but init's profiling queries don't yet (https://github.com/ottogroup/koality/issues/306).
+    """
+    return bool(_PLAIN_COLUMN.match(name)) and quote_reserved(name) == name
 
 
 def _date_column(columns: dict[str, str], date_column: str | None) -> str | None:
@@ -98,10 +93,13 @@ def _date_column(columns: dict[str, str], date_column: str | None) -> str | None
             msg = f"Column {date_column!r} not found; the columns are {', '.join(columns)}"
             raise KoalityError(msg)
         if not _plain_column(match):
-            msg = f"Column {match!r} can't be a date filter's column, which koality writes into the SQL unquoted"
+            msg = (
+                f"Column {match!r} can't be koality init's date column: its queries name columns unquoted, so not one "
+                "with spaces or named like an SQL keyword (https://github.com/ottogroup/koality/issues/306)"
+            )
             raise KoalityError(msg)
         return match
-    # Only a column a filter can name unquoted, as a filter's column is written into the SQL as it is
+    # Only a column init's queries can name as it is (see `_plain_column`)
     return next(
         (
             name

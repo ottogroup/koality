@@ -242,6 +242,11 @@ Types of changes:
 
 ### Fixed
 
+- A check, filter, date or identifier column named like a DuckDB reserved keyword (e.g. `order`, `group`, `select`,
+  `left`, also as a struct field's part, `info.group`) is quoted wherever koality writes DuckDB SQL (the checks, their
+  diagnostics, and the fetch query of DuckDB-attached sources), as `koality.utils.quote_reserved` and the new
+  `SqlDialect.column` do; it made the query fail. Other names stay as written
+  ([#207](https://github.com/ottogroup/koality/issues/207))
 - A run that stops with an error before its checks had results (e.g. `database_setup` fails) writes so to
   `log_path` (the error's type only), instead of leaving an earlier run's failures there
   ([#301](https://github.com/ottogroup/koality/issues/301))
