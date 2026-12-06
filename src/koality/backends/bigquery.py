@@ -10,7 +10,7 @@ import duckdb
 
 from koality.backends.base import HISTORY_COLUMNS, Backend, result_columns
 from koality.exceptions import DatabaseError
-from koality.utils import format_filter_value, literal_with, quote_reserved, sql_literal
+from koality.utils import format_filter_value, literal_with, quote_reserved, split_table_name, sql_literal
 
 _WRITE_STATEMENTS = ("INSERT", "CREATE", "UPDATE", "DELETE", "MERGE", "TRUNCATE", "DROP", "ALTER")
 # GoogleSQL's reserved keywords, which a column can be named like only in backticks
@@ -122,6 +122,11 @@ def _bigquery_quote(text: str) -> str:
     return f"'{escaped}'"
 
 
+def _backtick(name: str) -> str:
+    """Return `name` as a BigQuery quoted identifier, with a backtick or backslash in it escaped."""
+    return "`" + name.replace("\\", "\\\\").replace("`", "\\`") + "`"
+
+
 def bigquery_literal(value: object) -> str:
     r"""Return `value` as a BigQuery SQL literal.
 
@@ -152,9 +157,17 @@ class BigQueryBackend(Backend):
     def column(self, column: str) -> str:
         """Return a configured column with each BigQuery reserved keyword part in backticks, e.g. info.`group`.
 
-        Other names stay as written (https://github.com/ottogroup/koality/issues/305).
+        Other names stay as written (https://github.com/ottogroup/koality/issues/305), except one quoted as in DuckDB
+        (`"order"`, `info."group"`): each of its parts is put in backticks, as BigQuery reads `"order"` as a string
+        (https://github.com/ottogroup/koality/issues/313).
         """
-        return quote_reserved(column, _RESERVED_KEYWORDS, lambda part: f"`{part}`")
+        if '"' in column:
+            try:
+                parts = split_table_name(column)
+            except ValueError:
+                return column
+            return ".".join(_backtick(part) for part in parts)
+        return quote_reserved(column, _RESERVED_KEYWORDS, _backtick)
 
     def format_filter_value(self, value: object, operator: str) -> str:
         """Format a filter value as a BigQuery literal."""

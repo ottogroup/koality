@@ -364,6 +364,14 @@ def _fetch_where(filter_groups: Iterable[frozenset], backend: Backend) -> str:
     return f"WHERE ({days}) AND ({where})"
 
 
+def _name_key(name: str) -> str:
+    """Return the name DuckDB resolves `name` to, unquoted and case-folded: `"x_y"` and `X_y` are both `x_y`."""
+    try:
+        return "\0".join(split_table_name(name)).lower()
+    except ValueError:
+        return name.lower()
+
+
 def fetch_query(table: str, requirements: Mapping[str, set], backend: Backend) -> str:
     """Return the SELECT that fetches `table`'s required columns and rows from the source, in `backend`'s SQL.
 
@@ -390,11 +398,15 @@ def fetch_query(table: str, requirements: Mapping[str, set], backend: Backend) -
     if not raw_cols:
         columns = "*"
     else:
+        # Each fetched name's `_name_key` and that of the column it's fetched from
         seen_flats: dict[str, str] = {}
         select_parts: list[str] = []
         for col in raw_cols:
             if col == "*":
                 select_parts.append("*")
+                continue
+            # The same column named twice, quoted and not (e.g. `x.y` and `"x".y`): fetched once
+            if seen_flats.get(_name_key(flat_column(col))) == _name_key(col):
                 continue
             if isinstance(col, str) and "." in col:
                 # Replace dots with underscores for deterministic aliasing
@@ -403,24 +415,24 @@ def fetch_query(table: str, requirements: Mapping[str, set], backend: Backend) -
                 # Make flattened name unique if duplicate arises
                 base = flat
                 idx = 1
-                while flat in seen_flats:
+                while _name_key(flat) in seen_flats:
                     # Inside the quotes of a quoted flat name (e.g. `"meta_shop_1"`), so it stays a name
                     flat = f'{base[:-1]}_{idx}"' if base.endswith('"') else f"{base}_{idx}"
                     idx += 1
-                seen_flats[flat] = col
-                select_parts.append(f"{backend.column(col)} AS {flat}")
+                seen_flats[_name_key(flat)] = _name_key(col)
+                select_parts.append(f"{backend.column(col)} AS {backend.column(flat)}")
             # Non-nested column, ensure uniqueness
-            elif col in seen_flats:
+            elif _name_key(col) in seen_flats:
                 base = col
                 idx = 1
                 new_col = col
-                while new_col in seen_flats:
-                    new_col = f"{base}_{idx}"
+                while _name_key(new_col) in seen_flats:
+                    new_col = f'{base[:-1]}_{idx}"' if base.endswith('"') else f"{base}_{idx}"
                     idx += 1
-                seen_flats[new_col] = col
-                select_parts.append(f"{backend.column(col)} AS {new_col}")
+                seen_flats[_name_key(new_col)] = _name_key(col)
+                select_parts.append(f"{backend.column(col)} AS {backend.column(new_col)}")
             else:
-                seen_flats[col] = col
+                seen_flats[_name_key(col)] = _name_key(col)
                 # A keyword quoted as the source quotes it, e.g. `"order"` (see `SqlDialect.column`)
                 select_parts.append(backend.column(col))
         columns = ", ".join(select_parts)

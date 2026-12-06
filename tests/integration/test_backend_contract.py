@@ -721,9 +721,30 @@ CASES = [
         },
         0.5,
     ),
+    # The same, quoted as in DuckDB: BigQuery read `"group"` as a string (https://github.com/ottogroup/koality/issues/313)
+    Case(
+        "null_ratio_double_quoted_columns",
+        {
+            "check_type": "NullRatioCheck",
+            "upper_threshold": 1,
+            "table": "keywords",
+            "check_column": '"group"',
+            "filters": {
+                "d": {"column": '"select"', "value": DATE, "type": "date"},
+                "shop": {"column": '"order"', "value": "A", "type": "identifier"},
+            },
+        },
+        0.5,
+    ),
     Case(
         "null_ratio_struct_field",
         {"check_type": "NullRatioCheck", "upper_threshold": 0.5, "table": "events", "check_column": "info.shop"},
+        0.5,
+        needs_structs=True,
+    ),
+    Case(
+        "null_ratio_double_quoted_struct_field",
+        {"check_type": "NullRatioCheck", "upper_threshold": 0.5, "table": "events", "check_column": 'info."shop"'},
         0.5,
         needs_structs=True,
     ),
