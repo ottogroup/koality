@@ -52,12 +52,15 @@ def test_invalid_configuration(check: dict[str, Any], message: str) -> None:
         ({"method": "chi2"}, "method"),
         ({"method": "ks", "bins": 10}, "bins"),
         ({"bins": 1}, "bins"),
+        ({"bins": 2.5}, "bins must be a whole number of at least 2, not 2.5"),
+        ({"bins": True}, "bins must be a whole number"),
+        ({"bins": "10"}, "bins must be a whole number"),
         ({"check_column": "*"}, "'\\*'"),
         ({"filters": {}}, "type='date'"),
     ],
 )
 def test_the_check_class_validates_too(options: dict[str, Any], message: str) -> None:
-    """Created in code, the check rejects the same settings, and needs a date filter."""
+    """Created in code, the check rejects the same settings and bins that aren't whole; it needs a date filter."""
     arguments = {"check_column": "x", "reference_days": 7, "method": "psi", "filters": DATE_FILTER, **options}
     with pytest.raises(KoalityError, match=message):
         DriftCheck("", None, "events", **arguments)
@@ -69,6 +72,7 @@ def test_name_and_window() -> None:
 
     assert check.name == "x_ks"
     assert DriftCheck("", None, "events", "x", 7, method="psi", bins=10, filters=DATE_FILTER).name == "x_psi_10_bins"
+    assert DriftCheck("", None, "events", "x", 7, method="psi", bins=10.0, filters=DATE_FILTER).name == "x_psi_10_bins"  # ty: ignore[invalid-argument-type]
     assert check.filters == {}
     assert "BETWEEN DATE '2024-01-10' - INTERVAL 7 DAY AND DATE '2024-01-10'" in check.query
 

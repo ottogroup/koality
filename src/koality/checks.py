@@ -7,7 +7,7 @@ import math
 import re
 from collections.abc import Iterable
 from decimal import Decimal
-from numbers import Integral
+from numbers import Integral, Real
 from typing import Any, ClassVar, Literal, TypedDict, Unpack
 
 import duckdb
@@ -54,17 +54,17 @@ def validate_table_name(name: str, label: str = "table name") -> None:
         raise KoalityError(msg)
 
 
-def _whole_days(days: object, name: str) -> int:
-    """Return the option `name`, a number of days, as an int, accepting a whole float such as 7.0 as the config does.
+def _whole_number(value: object, name: str, minimum: int = 1) -> int:
+    """Return the option `name` as an int, accepting a whole float such as 7.0 as the config does.
 
     Raises:
-        KoalityError: If it isn't a whole number of at least 1 (or is a bool).
+        KoalityError: If it isn't a whole number of at least `minimum` (or is a bool).
 
     """
-    whole = int(days) if isinstance(days, float) and days.is_integer() else days
+    whole = int(value) if isinstance(value, float) and value.is_integer() else value
     # Integral, not int: also an int-like such as numpy's int64
-    if isinstance(whole, bool) or not isinstance(whole, Integral) or whole < 1:
-        msg = f"{name} must be a whole number of at least 1, not {days!r}"
+    if isinstance(whole, bool) or not isinstance(whole, Integral) or whole < minimum:
+        msg = f"{name} must be a whole number of at least {minimum}, not {value!r}"
         raise KoalityError(msg)
     return int(whole)
 
@@ -1077,7 +1077,7 @@ class RollingValuesInSetCheck(ValuesInSetCheck):
         **options: Unpack[CheckOptions],
     ) -> None:
         """Initialize the rolling values in set check."""
-        self.rolling_days = _whole_days(rolling_days, "rolling_days")
+        self.rolling_days = _whole_number(rolling_days, "rolling_days")
         super().__init__(
             database_accessor=database_accessor,
             database_provider=database_provider,
@@ -1966,7 +1966,7 @@ class RelCountChangeCheck(DataQualityCheck):
         **options: Unpack[CheckOptions],
     ) -> None:
         """Initialize the relative count change check."""
-        self.rolling_days = _whole_days(rolling_days, "rolling_days")
+        self.rolling_days = _whole_number(rolling_days, "rolling_days")
         self.distinct = distinct
 
         super().__init__(
@@ -2136,16 +2136,21 @@ class IqrOutlierCheck(ColumnTransformationCheck):
         **options: Unpack[CheckOptions],
     ) -> None:
         """Initialize the IQR outlier check."""
-        self.interval_days = _whole_days(interval_days, "interval_days")
+        self.interval_days = _whole_number(interval_days, "interval_days")
         if how not in ["both", "upper", "lower"]:
             msg = "how must be one of 'both', 'upper', 'lower'"
             raise KoalityError(msg)
         self.how = how
+        is_number = not isinstance(iqr_factor, bool) and isinstance(iqr_factor, Real | Decimal)
+        try:
+            factor = float(iqr_factor) if is_number else math.nan
+        except (ValueError, OverflowError):  # a signaling NaN, an int beyond a float's range
+            factor = math.nan
         # reasonable lower bound for iqr_factor
-        if iqr_factor < self.MIN_IQR_FACTOR:
-            msg = f"iqr_factor must be at least {self.MIN_IQR_FACTOR}"
+        if not math.isfinite(factor) or factor < self.MIN_IQR_FACTOR:
+            msg = f"iqr_factor must be a number of at least {self.MIN_IQR_FACTOR}, not {iqr_factor!r}"
             raise KoalityError(msg)
-        self.iqr_factor = float(iqr_factor)
+        self.iqr_factor = factor
 
         super().__init__(
             database_accessor=database_accessor,
@@ -2626,21 +2631,18 @@ class DriftCheck(DataQualityCheck):
         **options: Unpack[CheckOptions],
     ) -> None:
         """Initialize the drift check."""
-        self.reference_days = _whole_days(reference_days, "reference_days")
+        self.reference_days = _whole_number(reference_days, "reference_days")
         if method not in ("psi", "ks"):
             msg = f"method must be 'psi' or 'ks', not {method!r}"
             raise KoalityError(msg)
         if bins is not None and method != "psi":
             msg = "bins only apply to method 'psi'"
             raise KoalityError(msg)
-        if bins is not None and bins < self.MIN_BINS:
-            msg = f"bins must be at least {self.MIN_BINS}"
-            raise KoalityError(msg)
         if check_column == "*":
             msg = "DriftCheck needs a column, not '*'"
             raise KoalityError(msg)
         self.method = method
-        self.bins = bins
+        self.bins = None if bins is None else _whole_number(bins, "bins", self.MIN_BINS)
         super().__init__(
             database_accessor=database_accessor,
             database_provider=database_provider,

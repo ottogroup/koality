@@ -205,6 +205,10 @@ Types of changes:
 
 ### Fixed
 
+- A `DriftCheck` created in code rejects `bins` that aren't a whole number of at least 2 (2.5 crashed when its query was
+  built), and an `IqrOutlierCheck` an `iqr_factor` that isn't a finite number of at least 1.5 (NaN and infinity passed,
+  `"1.5"` raised a `TypeError`), with a `KoalityError`
+  ([#250](https://github.com/ottogroup/koality/issues/250))
 - An `IqrOutlierCheck` or `DriftCheck` created in code rejects an `interval_days` or `reference_days` that isn't a whole
   number of at least 1 with a `KoalityError`; 1.5 and `True` were taken as 1, and `"7"` raised a `TypeError`. A whole
   float such as `7.0` is the int
