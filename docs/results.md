@@ -205,6 +205,7 @@ check_bundles:
       - check_type: NullRatioCheck
         table: orders
         check_column: customer_id
+        upper_threshold: 0.05
         diagnostics: false   # short for enabled: false
 ```
 

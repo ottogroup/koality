@@ -408,6 +408,8 @@ class CheckExecutor:
         self.result_table = self.config.defaults.result_table
         if self.result_table is not None:
             validate_table_name(self.result_table, "result_table")
+        if warning := config.thresholds_warning():
+            log.warning(warning)
         # A connection created here only lives as long as the executor, so in-memory results would be lost
         self._owns_connection = duckdb_client is None
         self.duckdb_client = duckdb_client if duckdb_client is not None else connect(self.config.extension_directory)
