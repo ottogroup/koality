@@ -57,9 +57,9 @@ def _log_header(config: Config, status: str) -> str:
     return f"{now} koality {json.dumps(config.name, ensure_ascii=False)}: {status}"
 
 
-def _write_log_block(config: Config, block: str) -> None:
+def _write_log_block(config: Config, log_path: str, block: str) -> None:
     """Write `block` (lines, each ending with a newline) to `log_path`: replacing the file, or appended to it."""
-    path = Path(str(config.defaults.log_path))
+    path = Path(log_path)
     if config.defaults.log_mode == "append":
         # A blank line between runs; a file written before (e.g. by an older koality) may not end with a newline
         separator = ""
@@ -83,23 +83,21 @@ def _is_interruption(error: BaseException) -> bool:
     )
 
 
-def _write_run_error(config: Config, error: BaseException, *, interrupted: bool = False) -> None:
-    """Write to log_path that the run stopped with `error` before its checks had results, so no earlier file stays.
+def _write_run_error(config: Config, log_path: str, error: BaseException, *, interrupted: bool = False) -> None:
+    """Write to `log_path` that the run stopped with `error` before its checks had results, so no earlier file stays.
 
     Only the error's type, as in the alerts: its text may repeat database_setup's variables (e.g. a password), which
     the executor can't mask (https://github.com/ottogroup/koality/issues/216). Failing to write is only logged, so
     that the run's own error is raised (https://github.com/ottogroup/koality/issues/301).
     """
-    if not config.defaults.log_path:
-        return
     if interrupted:
         status = "INTERRUPTED: the run was interrupted before its checks had results"
     else:
         status = f"ERROR: the run failed with {type(error).__name__} before its checks had results (see the run's log)"
     try:
-        _write_log_block(config, _log_header(config, status) + "\n")
+        _write_log_block(config, log_path, _log_header(config, status) + "\n")
     except OSError:
-        log.exception("Could not write the log file %s", config.defaults.log_path)
+        log.exception("Could not write the log file %s", log_path)
 
 
 # Check classes by check_type: every config model in `models.CHECK` names a class in `koality.checks`
@@ -451,6 +449,8 @@ class CheckExecutor:
         writes_log: Whether the executor writes the config's `log_path`, also when its `database_setup` fails here:
             False for one that doesn't run the checks (e.g. to call `find_missing_columns()`), so that it doesn't
             replace the run's log file (https://github.com/ottogroup/koality/issues/303).
+            The executor's `log_path` attribute (the config's, or None without `writes_log`) is where its runs write;
+            set after creating it, it takes another file, or None for none.
 
     """
 
@@ -466,11 +466,12 @@ class CheckExecutor:
     ) -> None:
         """Initialize the check executor with configuration and optional DuckDB client."""
         self.send_alerts = send_alerts
-        self.writes_log = writes_log
         self.verbose = config.defaults.verbose if verbose is None else verbose
         if self.verbose:
             log.setLevel(logging.DEBUG)
         self.config = config
+        # The one path the executor writes, also when its setup fails (https://github.com/ottogroup/koality/issues/309)
+        self.log_path = config.defaults.log_path if writes_log else None
         # Checked before connecting, since it needs no database
         self.result_table = self.config.defaults.result_table
         try:
@@ -515,16 +516,15 @@ class CheckExecutor:
 
         self.result_dicts: list[dict] = []
         self.persist_results = self.config.defaults.persist_results
-        self.log_path = self.config.defaults.log_path if writes_log else None
 
         self._data_existence_cache: dict[tuple, dict] = {}
         # Unique per executor, so it never collides with user catalogs or concurrent executors
         self.staging_catalog = f"koality_stage_{uuid.uuid4().hex}"
 
     def _write_run_error(self, error: BaseException) -> None:
-        """Write to log_path that the run stopped with `error` before its checks had results (with `writes_log`)."""
-        if self.writes_log:
-            _write_run_error(self.config, error, interrupted=_is_interruption(error))
+        """Write to `log_path`, if any, that the run stopped with `error` before its checks had results."""
+        if self.log_path:
+            _write_run_error(self.config, self.log_path, error, interrupted=_is_interruption(error))
 
     @property
     def backend(self) -> Backend:
@@ -1017,5 +1017,5 @@ class CheckExecutor:
         # Not splitlines(), which also splits a message at e.g. a \r or \u2028 in a value
         messages = failed_checks_msg.split("\n") if failed_checks_msg else []
         lines = [_log_header(self.config, f"{status} ({counts})"), *messages]
-        _write_log_block(self.config, "".join(f"{line}\n" for line in lines))
+        _write_log_block(self.config, log_path, "".join(f"{line}\n" for line in lines))
         log.info("DQM outputs were written to %s", log_path)
