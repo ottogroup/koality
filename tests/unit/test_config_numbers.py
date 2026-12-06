@@ -120,3 +120,19 @@ def test_numbers_from_text() -> None:
     (check,) = _config({**COUNT, "lower_threshold": "1", "upper_threshold": "inf"}).check_bundles[0].checks
 
     assert (check.lower_threshold, check.upper_threshold) == (1.0, math.inf)
+
+
+@pytest.mark.parametrize(
+    ("check", "defaults"),
+    [
+        pytest.param({**COUNT, "upper_threshold": math.nan}, None, id="upper_threshold"),
+        pytest.param({**COUNT, "lower_threshold": "nan"}, None, id="lower_threshold as text"),
+        pytest.param(COUNT, {"upper_threshold": math.nan}, id="upper_threshold in the defaults"),
+    ],
+)
+def test_no_threshold_is_nan(check: dict[str, Any], defaults: dict[str, Any] | None) -> None:
+    """A NaN threshold, which no value passes, is an error; infinity is an open side."""
+    with pytest.raises(ValidationError, match=r"not NaN"):
+        _config(check, defaults)
+    (count,) = _config({**COUNT, "lower_threshold": "-inf", "upper_threshold": math.inf}).check_bundles[0].checks
+    assert (count.lower_threshold, count.upper_threshold) == (-math.inf, math.inf)

@@ -2,6 +2,8 @@
 """Configuration and constructor validation of the column statistics checks and DuplicateCheck's composite keys."""
 
 import datetime as dt
+import math
+from decimal import Decimal
 from typing import Any
 
 import pytest
@@ -63,6 +65,12 @@ def test_invalid_configuration(check: dict[str, Any], message: str) -> None:
             "upper_threshold must be a number",
         ),
         (lambda: SumCheck("", None, "orders", "x", lower_threshold=False), "lower_threshold must be a number"),
+        # NaN passes no comparison: the check would fail whatever its value
+        (lambda: SumCheck("", None, "orders", "x", upper_threshold=math.nan), "upper_threshold must be .* not NaN"),
+        (
+            lambda: SumCheck("", None, "orders", "x", lower_threshold=Decimal("NaN")),
+            "lower_threshold must be .* not NaN",
+        ),
         # Nor is another non-number, which failed with a TypeError once the check ran
         (lambda: SumCheck("", None, "orders", "x", lower_threshold=None), "lower_threshold must be a number"),
         (lambda: SumCheck("", None, "orders", "x", upper_threshold="5"), "upper_threshold must be a number"),
