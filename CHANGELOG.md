@@ -236,6 +236,9 @@ Types of changes:
 
 ### Fixed
 
+- Missing data messages (`No data in <table> on <date> for: ...`) with a colon in the table or date (e.g. a
+  timestamp) are grouped by table and date like the others, instead of being garbled; one without identifiers is
+  kept instead of dropped ([#287](https://github.com/ottogroup/koality/issues/287))
 - A missing table found by a check's query (`table_exists`, e.g. a `SchemaCheck`'s) is in the failure messages: it's
   logged and written to `log_path` with the other failures, as `Table <table> not found for: <identifiers>`, grouped
   by table like missing data ([#211](https://github.com/ottogroup/koality/issues/211))
