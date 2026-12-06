@@ -915,14 +915,9 @@ def validate(  # noqa: C901, PLR0912
     click.echo(f"Configuration '{config_path}' is valid, and all its tables and columns exist.")
 
 
-def _without_log_path(config: Config) -> Config:
-    """Return `config` without `log_path`: an executor that doesn't run the checks mustn't write the run's log file."""
-    return config.model_copy(update={"defaults": config.defaults.model_copy(update={"log_path": None})})
-
-
 def _find_missing_columns(config: Config) -> list[str]:
     """Run the config's setup and return its missing tables and columns (see `CheckExecutor.find_missing_columns`)."""
-    executor = CheckExecutor(config=_without_log_path(config))
+    executor = CheckExecutor(config=config, writes_log=False)
     try:
         return executor.find_missing_columns()
     finally:
@@ -1029,8 +1024,7 @@ def explain(  # noqa: C901, PLR0912
         # Before database_setup runs, so a mistyped --bundle doesn't wait for (or change) the database
         check_bundle_names(config, bundles)
         if connect_database:
-            config = _without_log_path(config)
-            executor = CheckExecutor(config=config)
+            executor = CheckExecutor(config=config, writes_log=False)
         explanation = explain_config(config, executor, bundles=bundles, check_types=check_types)
     except click.UsageError:
         raise

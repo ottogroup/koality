@@ -927,6 +927,26 @@ def test_an_interrupted_setup_writes_so(tmp_path: Path) -> None:
     assert _blocks(log_path) == [["INTERRUPTED: the run was interrupted before its checks had results"]]
 
 
+def test_an_executor_without_writes_log_keeps_the_log_file(tmp_path: Path) -> None:
+    """One not created to run the checks (e.g. for find_missing_columns) leaves the run's file, setup failing or not.
+
+    Its failing setup replaced it (https://github.com/ottogroup/koality/issues/303).
+    """
+    log_path = tmp_path / "failed.log"
+    log_path.write_text("the latest run's failures\n")
+    conn = duckdb.connect(":memory:")
+    conn.execute("CREATE TABLE orders AS SELECT DATE '2024-01-01' AS d")
+
+    with pytest.raises(duckdb.Error):
+        CheckExecutor(_count_config(log_path, 1, database_setup="SELECT 1 FROM nowhere"), writes_log=False)
+    CheckExecutor(_count_config(log_path, 1), duckdb_client=conn, send_alerts=False, writes_log=False).run()
+    executor = CheckExecutor(_count_config(log_path, 1), duckdb_client=conn, send_alerts=False, writes_log=False)
+    with patch.object(executor, "execute_checks", side_effect=RuntimeError), pytest.raises(RuntimeError):
+        executor.run()
+
+    assert log_path.read_text() == "the latest run's failures\n"
+
+
 def test_a_second_run_of_an_executor_writes_its_log_file(tmp_path: Path) -> None:
     """Writing the log file doesn't need the report's one run per executor."""
     conn = duckdb.connect(":memory:")

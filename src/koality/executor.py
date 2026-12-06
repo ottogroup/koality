@@ -448,6 +448,9 @@ class CheckExecutor:
             and its `database_setup` run; a provided client is used as it is.
         verbose: Whether to log each check's query (default: the config's `defaults.verbose`).
         send_alerts: Whether a run sends the config's `alerts` (see `koality.alerts`), e.g. False for a trial run.
+        writes_log: Whether the executor writes the config's `log_path`, also when its `database_setup` fails here:
+            False for one that doesn't run the checks (e.g. to call `find_missing_columns()`), so that it doesn't
+            replace the run's log file (https://github.com/ottogroup/koality/issues/303).
 
     """
 
@@ -458,10 +461,12 @@ class CheckExecutor:
         verbose: bool | None = None,  # noqa: FBT001
         *,
         send_alerts: bool = True,
+        writes_log: bool = True,
         **kwargs: object,
     ) -> None:
         """Initialize the check executor with configuration and optional DuckDB client."""
         self.send_alerts = send_alerts
+        self.writes_log = writes_log
         self.verbose = config.defaults.verbose if verbose is None else verbose
         if self.verbose:
             log.setLevel(logging.DEBUG)
@@ -479,7 +484,7 @@ class CheckExecutor:
                 duckdb_client if duckdb_client is not None else connect(self.config.extension_directory)
             )
         except (Exception, KeyboardInterrupt) as e:
-            _write_run_error(self.config, e, interrupted=_is_interruption(e))
+            self._write_run_error(e)
             raise
         self.database_provider = None
         try:
@@ -491,7 +496,7 @@ class CheckExecutor:
         except BaseException as e:
             # Before closing, so that a failing close() doesn't leave an earlier run's log file
             if isinstance(e, Exception | KeyboardInterrupt):
-                _write_run_error(self.config, e, interrupted=_is_interruption(e))
+                self._write_run_error(e)
             # Nobody gets the executor, so its own connection would stay open
             if self._owns_connection:
                 self.duckdb_client.close()
@@ -510,11 +515,16 @@ class CheckExecutor:
 
         self.result_dicts: list[dict] = []
         self.persist_results = self.config.defaults.persist_results
-        self.log_path = self.config.defaults.log_path
+        self.log_path = self.config.defaults.log_path if writes_log else None
 
         self._data_existence_cache: dict[tuple, dict] = {}
         # Unique per executor, so it never collides with user catalogs or concurrent executors
         self.staging_catalog = f"koality_stage_{uuid.uuid4().hex}"
+
+    def _write_run_error(self, error: BaseException) -> None:
+        """Write to log_path that the run stopped with `error` before its checks had results (with `writes_log`)."""
+        if self.writes_log:
+            _write_run_error(self.config, error, interrupted=_is_interruption(error))
 
     @property
     def backend(self) -> Backend:
@@ -951,7 +961,7 @@ class CheckExecutor:
             # An interruption isn't an error to alert about
             interrupted = _is_interruption(e)
             # Before the alerts, so that one interrupted or hanging doesn't leave an earlier run's log file
-            _write_run_error(self.config, e, interrupted=interrupted)
+            self._write_run_error(e)
             if self.send_alerts and not interrupted:
                 try:
                     send_run_error_alerts(self.config, e)

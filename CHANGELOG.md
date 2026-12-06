@@ -18,6 +18,10 @@ Types of changes:
 
 ### Added
 
+- `CheckExecutor(config, writes_log=False)` for an executor that doesn't run the checks (e.g. to call
+  `find_missing_columns()`): it never writes `log_path`, also when its `database_setup` fails, which replaced the
+  latest run's log file; `validate --connect` and `explain --connect` use it
+  ([#303](https://github.com/ottogroup/koality/issues/303))
 - `defaults.log_mode`: `overwrite` (the default) writes the latest run's failures to `log_path` as before, `append`
   adds a block per run (also for a run without failures), so the file is the history of the runs; docs/results.md
   specifies the log file ([#301](https://github.com/ottogroup/koality/issues/301))
