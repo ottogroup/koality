@@ -53,6 +53,20 @@ def validate_table_name(name: str, label: str = "table name") -> None:
         raise KoalityError(msg)
 
 
+def _rolling_days(rolling_days: object) -> int:
+    """Return `rolling_days` as an int, accepting a whole float such as 7.0 as the config does.
+
+    Raises:
+        KoalityError: If it isn't a whole number of at least 1 (or is a bool).
+
+    """
+    days = int(rolling_days) if isinstance(rolling_days, float) and rolling_days.is_integer() else rolling_days
+    if isinstance(days, bool) or not isinstance(days, int) or days < 1:
+        msg = f"rolling_days must be a whole number of at least 1, not {rolling_days!r}"
+        raise KoalityError(msg)
+    return days
+
+
 def _diagnostics_sample_size(*, diagnostics: dict[str, Any] | bool | None) -> int | None:
     """Return how many values diagnostics list, or None if they're off (`diagnostics` as in `CheckOptions`)."""
     if diagnostics is None or diagnostics is True:
@@ -1061,10 +1075,7 @@ class RollingValuesInSetCheck(ValuesInSetCheck):
         **options: Unpack[CheckOptions],
     ) -> None:
         """Initialize the rolling values in set check."""
-        if isinstance(rolling_days, bool) or not isinstance(rolling_days, int) or rolling_days < 1:
-            msg = f"rolling_days must be a whole number of at least 1, not {rolling_days!r}"
-            raise KoalityError(msg)
-        self.rolling_days = rolling_days
+        self.rolling_days = _rolling_days(rolling_days)
         super().__init__(
             database_accessor=database_accessor,
             database_provider=database_provider,
@@ -1953,7 +1964,7 @@ class RelCountChangeCheck(DataQualityCheck):
         **options: Unpack[CheckOptions],
     ) -> None:
         """Initialize the relative count change check."""
-        self.rolling_days = rolling_days
+        self.rolling_days = _rolling_days(rolling_days)
         self.distinct = distinct
 
         super().__init__(
