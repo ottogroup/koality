@@ -205,6 +205,10 @@ Types of changes:
 
 ### Fixed
 
+- An `IqrOutlierCheck` or `DriftCheck` created in code rejects an `interval_days` or `reference_days` that isn't a whole
+  number of at least 1 with a `KoalityError`; 1.5 and `True` were taken as 1, and `"7"` raised a `TypeError`. A whole
+  float such as `7.0` is the int
+  ([#246](https://github.com/ottogroup/koality/issues/246))
 - A `RelCountChangeCheck` created in code rejects a `rolling_days` that isn't a whole number of at least 1 with a
   `KoalityError`, as the config does; 0 made its value NULL and a negative one reversed its window. Both rolling
   checks accept a whole float such as `7.0` as the int

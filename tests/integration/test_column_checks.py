@@ -738,7 +738,7 @@ def test_iqr_outlier_check_success_because_only_lower(duckdb_client_iqr: duckdb.
 @pytest.mark.parametrize(
     ("option", "match"),
     [
-        ({"interval_days": 0}, "interval_days must be at least 1"),
+        ({"interval_days": 0}, "interval_days must be a whole number of at least 1"),
         ({"how": "foo"}, "how must be one of"),
         ({"iqr_factor": 1.4}, "iqr_factor must be at least"),
     ],

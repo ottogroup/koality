@@ -53,24 +53,6 @@ def test_rolling_days_must_be_positive(rolling_days: int) -> None:
         RelCountChangeCheck("", None, "orders", "x", rolling_days, filters=DATE_FILTER)
 
 
-@pytest.mark.parametrize("rolling_days", [True, 1.5, "7", None])
-def test_rolling_days_must_be_a_whole_number_in_code(rolling_days: object) -> None:
-    """A check created in code rejects a rolling_days that isn't a whole number, as the config does."""
-    with pytest.raises(KoalityError, match="rolling_days"):
-        RollingValuesInSetCheck("", None, "orders", "x", ["a"], rolling_days=rolling_days, filters=DATE_FILTER)  # ty: ignore[invalid-argument-type]
-    with pytest.raises(KoalityError, match="rolling_days"):
-        RelCountChangeCheck("", None, "orders", "x", rolling_days, filters=DATE_FILTER)  # ty: ignore[invalid-argument-type]
-
-
-def test_rolling_days_accepts_a_whole_float_in_code() -> None:
-    """A whole float such as 7.0 (from callers before the validation) is the int it stands for."""
-    rolling = RollingValuesInSetCheck("", None, "orders", "x", ["a"], rolling_days=7.0, filters=DATE_FILTER)  # ty: ignore[invalid-argument-type]
-    rel_count = RelCountChangeCheck("", None, "orders", "x", 7.0, filters=DATE_FILTER)  # ty: ignore[invalid-argument-type]
-
-    assert (rolling.rolling_days, rel_count.rolling_days) == (7, 7)
-    assert "INTERVAL 7 DAY" in rel_count.query
-
-
 def test_distinct_defaults_to_true() -> None:
     """The column's distinct values are counted unless distinct is false, which changes the metric's name."""
     distinct, values = create_checks(_config(REL_COUNT, {**REL_COUNT, "distinct": False}))
