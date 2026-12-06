@@ -385,3 +385,40 @@ def test_filter_key_is_hashable_for_list_values() -> None:
 
     assert {key} == {_filter_key({"shop": {**filters["shop"], "value": ["O'Brien", "B"]}})}
     assert dict(dict(key)["shop"])["value"] == ("O'Brien", "B")
+
+
+@pytest.mark.unit
+def test_missing_data_messages_are_grouped_by_table_and_date() -> None:
+    """Missing data (and missing table) messages are grouped, also with a colon in the table or date; others stay."""
+    executor = CheckExecutor.__new__(CheckExecutor)  # The grouping needs no config or connection
+    messages = [
+        "No data in orders on 2024-01-01 for: shop=S2",
+        "No data in orders on 2024-01-01 for: shop=S1",
+        "No data in orders on 2024-01-02 for: shop=S1",
+        # A timestamp's colons (https://github.com/ottogroup/koality/issues/287)
+        "No data in events on 2024-01-01 00:00 for: shop=S1",
+        "No data in events on 2024-01-01 00:00 for: shop=S2",
+        'No data in "db:x".events on 2024-01-01 for: ALL',
+        "Table returns not found for: shop=S1",
+        "Table returns not found for: shop=S2",
+        "shop=S1: Metric x_max failed on 2024-01-01 for orders. Value 5.0000 is not between 0 and 1.",
+        # A check's failure whose identifier and extra_info look like a missing table's message
+        "Table 5: Metric x_max failed on 2024-01-01 for orders. Escalate if not found for: 2 days",
+        # Not of the expected shape (no identifiers): left as it is, not dropped
+        "No data in orders",
+    ]
+
+    grouped = executor._aggregate_checks_msgs(messages)  # noqa: SLF001
+
+    assert sorted(grouped) == sorted(
+        [
+            "No data in orders on 2024-01-01 for: shop=S1, shop=S2",
+            "No data in orders on 2024-01-02 for: shop=S1",
+            "No data in events on 2024-01-01 00:00 for: shop=S1, shop=S2",
+            'No data in "db:x".events on 2024-01-01 for: ALL',
+            "Table returns not found for: shop=S1, shop=S2",
+            "shop=S1: Metric x_max failed on 2024-01-01 for orders. Value 5.0000 is not between 0 and 1.",
+            "Table 5: Metric x_max failed on 2024-01-01 for orders. Escalate if not found for: 2 days",
+            "No data in orders",
+        ],
+    )

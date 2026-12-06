@@ -4,6 +4,7 @@
 import copy
 import datetime as dt
 import logging
+import re
 import uuid
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
@@ -41,6 +42,11 @@ from koality.utils import (
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger(__name__)
+
+#: A missing data message (`No data in <table> on <date> for: <identifiers>`) or a missing table's (`Table <table> not
+#: found for: <identifiers>`): what it's about, and its identifiers. Split at ` for: `, not at a colon, which a table
+#: or date may contain (e.g. a timestamp, https://github.com/ottogroup/koality/issues/287)
+_MISSING_DATA_MESSAGE = re.compile(r"(No data in .+? on .+?|Table .+? not found) for: (.*)", re.DOTALL)
 
 # Check classes by check_type: every config model in `models.CHECK` names a class in `koality.checks`
 CHECK_MAP: dict[str, type[DataQualityCheck]] = {name: getattr(checks, name) for name in _CHECK_FIELDS_BY_TYPE}
@@ -744,31 +750,19 @@ class CheckExecutor:
             A list of failure messages with aggregated missing data messages.
 
         """
-
         # Missing data messages (also of a missing table) to be aggregated; other messages to be left untouched
-        def is_missing(msg: str) -> bool:
-            table_part = msg.split(":", 1)[0]
-            return msg.startswith("No data") or (
-                table_part.startswith("Table ") and table_part.endswith(" not found for")
-            )
-
-        msgs_other = [msg for msg in msg_list if not is_missing(msg)]
-        msgs_no_data = [msg for msg in msg_list if is_missing(msg)]
-
-        # Group and aggregate messages
-        grouped_data = {}
-        expected_parts_count = 2
-        for msg in msgs_no_data:
-            parts = msg.split(":", 1)
-            if len(parts) == expected_parts_count:
-                table_part = parts[0]
-                identifier = parts[1].strip()
-                if table_part not in grouped_data:
-                    grouped_data[table_part] = []
-                grouped_data[table_part].append(identifier)
+        grouped_data: dict[str, list[str]] = defaultdict(list)
+        msgs_other = []
+        for msg in msg_list:
+            # A check's failure (`<identifier>: Metric ...`) isn't, whatever its identifier or extra_info
+            match = None if ": Metric " in msg else _MISSING_DATA_MESSAGE.fullmatch(msg)
+            if match:
+                grouped_data[match[1]].append(match[2].strip())
+            else:
+                msgs_other.append(msg)
 
         msgs_no_data = [
-            f"{table_part}: {self.aggregate_values(identifiers)}" for table_part, identifiers in grouped_data.items()
+            f"{subject} for: {self.aggregate_values(identifiers)}" for subject, identifiers in grouped_data.items()
         ]
 
         return msgs_no_data + msgs_other
