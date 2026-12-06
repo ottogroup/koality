@@ -92,6 +92,15 @@ def test_invalid_configuration(check: dict[str, Any], message: str) -> None:
         (lambda: SumCheck("", None, "orders", "x", lower_threshold=None), "lower_threshold must be a number"),
         (lambda: SumCheck("", None, "orders", "x", upper_threshold="5"), "upper_threshold must be a number"),
         (lambda: QuantileCheck("", None, "orders", "x", quantile="0.5"), "quantile must be a number"),
+        # No value is both at least 10 and at most 5: the check could never pass
+        (
+            lambda: SumCheck("", None, "orders", "x", lower_threshold=10, upper_threshold=Decimal(5)),
+            r"lower_threshold \(10\) is above upper_threshold \(Decimal\('5'\)\)",
+        ),
+        (
+            lambda: SumCheck("", None, "orders", "x", lower_threshold=math.inf, upper_threshold=1e308),
+            "lower_threshold .* is above",
+        ),
     ],
 )
 def test_the_check_classes_validate_too(factory: Any, message: str) -> None:  # noqa: ANN401
@@ -163,3 +172,10 @@ def test_a_range_bound_may_be_a_timestamp() -> None:
     config = _config({"check_type": "RangeRatioCheck", "check_column": "t", "min_value": bound})
 
     assert config.check_bundles[0].checks[0].min_value == bound
+
+
+def test_equal_thresholds_are_one_value() -> None:
+    """A lower_threshold equal to the upper_threshold passes exactly that value, as with `upper_threshold: 0`."""
+    check = SumCheck("", None, "orders", "x", lower_threshold=0, upper_threshold=0)
+
+    assert (check.lower_threshold, check.upper_threshold) == (0, 0)

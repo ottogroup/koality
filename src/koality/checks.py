@@ -84,7 +84,8 @@ def _thresholds(lower_threshold: float, upper_threshold: float) -> tuple[float, 
     """Return the thresholds, rejecting a boolean, which Python would compare as 1 or 0, NaN and other non-numbers.
 
     Raises:
-        KoalityError: If `lower_threshold` or `upper_threshold` is a bool, NaN or not a number (e.g. None or "5").
+        KoalityError: If `lower_threshold` or `upper_threshold` is a bool, NaN or not a number (e.g. None or "5"), or
+            `lower_threshold` is above `upper_threshold`, so that the check could never pass.
 
     """
     for name, threshold in (("lower_threshold", lower_threshold), ("upper_threshold", upper_threshold)):
@@ -95,6 +96,12 @@ def _thresholds(lower_threshold: float, upper_threshold: float) -> tuple[float, 
         if _is_nan(threshold):
             msg = f"{name} must be a number or (-)infinity, not NaN"
             raise KoalityError(msg)
+    if lower_threshold > upper_threshold:
+        msg = (
+            f"lower_threshold ({lower_threshold!r}) is above upper_threshold ({upper_threshold!r}), "
+            "so the check can never pass"
+        )
+        raise KoalityError(msg)
     return lower_threshold, upper_threshold
 
 

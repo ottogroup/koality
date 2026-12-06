@@ -514,6 +514,8 @@ class _Check(_CheckDefaults):
     reads_check_column: ClassVar[bool] = True
     # Fields the check doesn't take from the defaults (see `_CHECK_FIELDS_BY_TYPE`)
     not_from_defaults: ClassVar[frozenset[str]] = frozenset()
+    # Whether the check compares its value to lower_threshold and upper_threshold (IqrOutlierCheck computes its own)
+    uses_thresholds: ClassVar[bool] = True
 
     @field_validator("check_column")
     @classmethod
@@ -528,6 +530,17 @@ class _Check(_CheckDefaults):
             msg = 'check_column "*" (rows) is only supported by CountCheck and RelCountChangeCheck; name a column'
             raise ValueError(msg)
         return value
+
+    @model_validator(mode="after")
+    def validate_thresholds_not_inverted(self) -> Self:
+        """Reject a lower_threshold above the upper_threshold, once merged with the defaults: it could never pass."""
+        if self.uses_thresholds and self.lower_threshold > self.upper_threshold:
+            msg = (
+                f"lower_threshold ({self.lower_threshold}) is above upper_threshold ({self.upper_threshold}), "
+                "so the check can never pass (a threshold the check doesn't set comes from the defaults)"
+            )
+            raise ValueError(msg)
+        return self
 
     @model_validator(mode="after")
     def validate_filters_have_columns(self) -> Self:
@@ -779,6 +792,8 @@ class _IqrOutlierCheck(_SingleTableCheck):
     check_type: Literal["IqrOutlierCheck"]
     # A default adaptive_thresholds doesn't apply to IqrOutlierCheck, which rejects it
     not_from_defaults: ClassVar[frozenset[str]] = frozenset({"adaptive_thresholds"})
+    # Its thresholds come from the interquartile range; the configured ones (e.g. from the defaults) are dropped
+    uses_thresholds: ClassVar[bool] = False
     interval_days: NumberOfDays
     how: Literal["both", "upper", "lower"]
     # At least IqrOutlierCheck.MIN_IQR_FACTOR, and finite
