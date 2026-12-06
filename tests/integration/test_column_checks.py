@@ -807,6 +807,11 @@ def test_iqr_outlier_check_data_exists_error(duckdb_client_iqr_latest_value_miss
             "FROM range(5) r(i)",
             id="NaN values before",
         ),
+        # finite values, but q75 - q25 overflows DOUBLE, so the bounds are -inf and inf
+        pytest.param(
+            "SELECT DATE '2024-01-10' - i::INT AS d, IF(i % 2 = 0, 1e308, -1e308)::DOUBLE AS v FROM range(5) r(i)",
+            id="values too far apart before",
+        ),
     ],
 )
 def test_iqr_outlier_check_without_an_interquartile_range(history: str, how: str) -> None:
@@ -851,6 +856,37 @@ def test_iqr_outlier_check_monitor_only_without_an_interquartile_range() -> None
 
     assert (result["RESULT"], result["VALUE"]) == ("MONITOR_ONLY", 1.0)
     assert (result["LOWER_THRESHOLD"], result["UPPER_THRESHOLD"]) == (-math.inf, math.inf)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param(100000001, id="beyond FLOAT's precision"),
+        pytest.param(1e39, id="beyond FLOAT's range"),
+    ],
+)
+def test_iqr_outlier_check_computes_in_double_precision(value: float) -> None:
+    """The quartiles keep large values: the day's value equal to every day's before passes, as it should."""
+    client = duckdb.connect()
+    client.execute(
+        "CREATE TABLE t AS SELECT DATE '2024-01-10' - i::INT AS d, ?::DOUBLE AS v FROM range(8) r(i)",
+        [value],
+    )
+    check = IqrOutlierCheck(
+        "",
+        None,
+        "v",
+        "t",
+        7,
+        "both",
+        1.5,
+        filters={"d": {"column": "d", "value": "2024-01-10", "type": "date"}},
+    )
+
+    result = check(client)
+
+    assert (result["RESULT"], result["VALUE"]) == ("SUCCESS", value)
+    assert result["LOWER_THRESHOLD"] == result["UPPER_THRESHOLD"] == value
 
 
 def test_iqr_outlier_check_failure_oven_2024_02_12(duckdb_client_iqr_oven: duckdb.DuckDBPyConnection) -> None:

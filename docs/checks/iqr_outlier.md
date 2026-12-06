@@ -61,8 +61,8 @@ WITH
     ),
     percentiles AS (
         SELECT
-            QUANTILE_CONT(CAST(revenue AS FLOAT), 0.25) AS q25,
-            QUANTILE_CONT(CAST(revenue AS FLOAT), 0.75) AS q75
+            QUANTILE_CONT(CAST(revenue AS DOUBLE), 0.25) AS q25,
+            QUANTILE_CONT(CAST(revenue AS DOUBLE), 0.75) AS q75
         FROM
             compare
     ),
@@ -89,5 +89,6 @@ FROM
   (`upper` has no lower bound, `lower` no upper bound).
 - Without values in the days before (e.g. a new table), or with NaN or so many infinite ones that a quartile is NaN or
   infinite, there is no finite interquartile range, and the check is an `ERROR` saying so (with `monitor_only`, it
-  records the day's value with open thresholds).
+  records the day's value with open thresholds); likewise with values so far apart (near ±1.8e308) that a threshold
+  overflows `DOUBLE`.
 - It expects one row per day (a daily aggregate). With several, only the first row returned is compared ([an issue](https://github.com/ottogroup/koality/issues/195)).
