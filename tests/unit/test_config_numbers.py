@@ -1,5 +1,5 @@
 # Copyright (c) 2026 koality maintainers
-"""The numbers of the check configs: days, bins and iqr_factor are validated as the checks validate them."""
+"""The numbers of the config: no boolean, and days, bins and iqr_factor validated as the checks validate them."""
 
 import math
 from typing import Any
@@ -9,7 +9,7 @@ from pydantic import BaseModel, ValidationError
 
 from koality.checks import DriftCheck
 from koality.exceptions import KoalityError
-from koality.models import _DriftCheck, _IqrOutlierCheck, _RelCountChangeCheck, _RollingValuesInSetCheck
+from koality.models import Config, _DriftCheck, _IqrOutlierCheck, _RelCountChangeCheck, _RollingValuesInSetCheck
 
 pytestmark = pytest.mark.unit
 
@@ -69,3 +69,54 @@ def test_iqr_factor_as_the_check_takes_it(factor: float) -> None:
     with pytest.raises(ValidationError, match="iqr_factor"):
         _IqrOutlierCheck.model_validate({**IQR, "iqr_factor": factor})
     assert _IqrOutlierCheck.model_validate({**IQR, "iqr_factor": 1.5}).iqr_factor == 1.5
+
+
+def _config(check: dict[str, Any], defaults: dict[str, Any] | None = None) -> Config:
+    return Config.model_validate(
+        {
+            "name": "numbers",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {"table": "t", "filters": DATE_FILTER, **(defaults or {})},
+            "check_bundles": [{"name": "b", "checks": [check]}],
+        },
+    )
+
+
+COUNT = {"check_type": "CountCheck", "check_column": "*"}
+
+
+@pytest.mark.parametrize(
+    ("check", "defaults"),
+    [
+        pytest.param({**COUNT, "upper_threshold": True}, None, id="upper_threshold"),
+        pytest.param(COUNT, {"lower_threshold": False}, id="lower_threshold in the defaults"),
+        pytest.param({**COUNT, "diagnostics": {"sample_size": True}}, None, id="diagnostics.sample_size"),
+        pytest.param({**COUNT, "adaptive_thresholds": {"factor": True}}, None, id="adaptive_thresholds.factor"),
+        pytest.param(
+            {**COUNT, "adaptive_thresholds": {"window_days": True}},
+            None,
+            id="adaptive_thresholds.window_days",
+        ),
+        pytest.param(
+            {**COUNT, "adaptive_thresholds": {"min_history": True}},
+            None,
+            id="adaptive_thresholds.min_history",
+        ),
+        pytest.param({"check_type": "QuantileCheck", "check_column": "x", "quantile": True}, None, id="quantile"),
+        pytest.param({"check_type": "RangeRatioCheck", "check_column": "x", "min_value": False}, None, id="min_value"),
+        pytest.param({"check_type": "RangeRatioCheck", "check_column": "x", "max_value": True}, None, id="max_value"),
+        pytest.param({"check_type": "IqrOutlierCheck", **IQR, "iqr_factor": True}, None, id="iqr_factor"),
+    ],
+)
+def test_no_number_is_a_bool(check: dict[str, Any], defaults: dict[str, Any] | None) -> None:
+    """`true` or `false` where the config expects a number is an error naming the boolean, not 1 or 0."""
+    with pytest.raises(ValidationError, match=r"expected a number, not (True|False)"):
+        _config(check, defaults)
+
+
+def test_numbers_from_text() -> None:
+    """A threshold as text (as `--overwrites` sets it) is still the number."""
+    (check,) = _config({**COUNT, "lower_threshold": "1", "upper_threshold": "inf"}).check_bundles[0].checks
+
+    assert (check.lower_threshold, check.upper_threshold) == (1.0, math.inf)

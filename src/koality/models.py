@@ -194,15 +194,18 @@ class FilterConfig(BaseModel):
 
 
 def _not_a_bool(value: Any) -> Any:  # noqa: ANN401
-    """Reject a boolean where a number is expected, which pydantic would take as 1 or 0 (e.g. `rolling_days: true`)."""
+    """Reject a boolean where a number is expected, which pydantic takes as 1 or 0 (e.g. `upper_threshold: true`)."""
     if isinstance(value, bool):
         msg = f"expected a number, not {value!r}"
         raise ValueError(msg)  # noqa: TRY004 (pydantic reports a ValueError as a validation error)
     return value
 
 
+# Appended to a number's Annotated metadata (after its Field), so that `true` or `false` is an error, not 1 or 0
+NotABool = BeforeValidator(_not_a_bool)
+
 # A number of days of a check's window; a string such as "7" from `--overwrites` is the number
-NumberOfDays = Annotated[int, Field(ge=1), BeforeValidator(_not_a_bool)]
+NumberOfDays = Annotated[int, Field(ge=1), NotABool]
 
 # Type alias for filters dict
 FilterDict = dict[str, Annotated[FilterConfig, Field(default_factory=FilterConfig)]]
@@ -281,7 +284,7 @@ class DiagnosticsConfig(BaseModel):
     #: Whether a failed check runs its diagnostics query
     enabled: bool = True
     #: How many values (e.g. the most frequent offending ones) diagnostics list
-    sample_size: int = Field(default=10, ge=1, le=1000)
+    sample_size: Annotated[int, Field(ge=1, le=1000), NotABool] = 10
 
 
 AlertResult = Literal["fail", "error"]
@@ -341,14 +344,14 @@ class AdaptiveThresholdsConfig(BaseModel):
     #: standard deviation; `pct_change`: the mean ± `factor` times its absolute value (e.g. 0.5: ±50%)
     method: AdaptiveMethod = "iqr"
     #: How many days before the check's date make up its history
-    window_days: int = Field(default=28, ge=2, le=3660)
+    window_days: Annotated[int, Field(ge=2, le=3660), NotABool] = 28
     #: The method's multiplier; by default 1.5 (iqr), 3 (zscore) or 0.5 (pct_change)
-    factor: float | None = Field(default=None, gt=0)
+    factor: Annotated[float, Field(gt=0), NotABool] | None = None
     #: Which thresholds come from the history: `both`, `upper` or `lower`; the other stays the configured one
     how: Literal["both", "upper", "lower"] = "both"
     #: How many values of the history the thresholds need; until then (a warm-up), only the fixed thresholds apply.
     #: By default 7, or window_days if that's fewer
-    min_history: int = Field(default=7, ge=2)
+    min_history: Annotated[int, Field(ge=2), NotABool] = 7
 
     @model_validator(mode="after")
     def validate_min_history(self) -> Self:
@@ -377,8 +380,8 @@ class _CheckDefaults(_Defaults):
     # A bool is the short form of `enabled`
     diagnostics: bool | DiagnosticsConfig = Field(default_factory=DiagnosticsConfig)
     check_column: str | None = None
-    lower_threshold: float = -math.inf
-    upper_threshold: float = math.inf
+    lower_threshold: Annotated[float, NotABool] = -math.inf
+    upper_threshold: Annotated[float, NotABool] = math.inf
     # Appended to failure messages
     extra_info: str | None = None
     date_info: str | None = None
@@ -618,7 +621,7 @@ class _QuantileCheck(_SingleTableCheck):
     """Config model for QuantileCheck."""
 
     check_type: Literal["QuantileCheck"]
-    quantile: float = Field(ge=0, le=1)
+    quantile: Annotated[float, Field(ge=0, le=1), NotABool]
 
 
 class _StringLengthCheck(_SingleTableCheck):
@@ -634,8 +637,8 @@ class _RangeRatioCheck(_SingleTableCheck):
 
     check_type: Literal["RangeRatioCheck"]
     # Bounds included; a number, or e.g. a date, timestamp or text compared with the column's values
-    min_value: int | float | datetime | date | str | None = None
-    max_value: int | float | datetime | date | str | None = None
+    min_value: Annotated[int | float | datetime | date | str | None, NotABool] = None
+    max_value: Annotated[int | float | datetime | date | str | None, NotABool] = None
 
     @model_validator(mode="after")
     def validate_a_bound(self) -> Self:
@@ -721,7 +724,7 @@ class _DriftCheck(_SingleTableCheck):
     # Required: a threshold means something else for each
     method: Literal["psi", "ks"]
     # Quantile bins of a numeric column for method psi (DriftCheck.MIN_BINS to MAX_BINS); None: each value is a category
-    bins: Annotated[int, Field(ge=2, le=1000), BeforeValidator(_not_a_bool)] | None = None
+    bins: Annotated[int, Field(ge=2, le=1000), NotABool] | None = None
 
     @model_validator(mode="after")
     def validate_bins_only_for_psi(self) -> Self:
@@ -741,7 +744,7 @@ class _IqrOutlierCheck(_SingleTableCheck):
     interval_days: NumberOfDays
     how: Literal["both", "upper", "lower"]
     # At least IqrOutlierCheck.MIN_IQR_FACTOR, and finite
-    iqr_factor: float = Field(ge=1.5, allow_inf_nan=False)
+    iqr_factor: Annotated[float, Field(ge=1.5, allow_inf_nan=False), NotABool]
 
     @field_validator("adaptive_thresholds")
     @classmethod

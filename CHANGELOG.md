@@ -127,6 +127,9 @@ Types of changes:
     [#253](https://github.com/ottogroup/koality/issues/253))
   - `bins` can be at most 1000, in the config and in code; each bin adds a quantile to the query
     ([#254](https://github.com/ottogroup/koality/issues/254))
+- A boolean where the config expects any other number is an error too: the thresholds, `quantile`, `min_value` and
+  `max_value`, `diagnostics.sample_size` and `adaptive_thresholds`' `window_days`, `factor` and `min_history`. E.g.
+  `upper_threshold: true` was a threshold of 1 ([#256](https://github.com/ottogroup/koality/issues/256))
 - The API reference shows every check's full signature, inherited parameters included, and each check documents
   only its own parameters, linking to `ColumnTransformationCheck` and `CheckOptions` (which now documents the
   shared options) for the rest. The docs enable Zensical's default features (e.g. copy buttons on code blocks,
