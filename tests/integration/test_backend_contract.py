@@ -439,6 +439,7 @@ CASES = [
         "drift_psi",
         {
             "check_type": "DriftCheck",
+            "upper_threshold": 5,
             "table": "ShopOrders",
             "check_column": "shop",
             "reference_days": 3,
@@ -451,6 +452,7 @@ CASES = [
         "drift_ks",
         {
             "check_type": "DriftCheck",
+            "upper_threshold": 0.7,
             "table": "ShopOrders",
             "check_column": "amount",
             "reference_days": 3,
@@ -479,6 +481,7 @@ CASES = [
         "count_boolean_filter",
         {
             "check_type": "CountCheck",
+            "lower_threshold": 1,
             "table": "flags",
             "check_column": "*",
             "filters": {"active": {"column": "active", "value": True}},
@@ -501,6 +504,7 @@ CASES = [
         "count_quoted_identifier",
         {
             "check_type": "CountCheck",
+            "lower_threshold": 1,
             "table": "ShopOrders",
             "check_column": "*",
             "filters": {"shop": {"column": "shop", "value": "O'Brien", "type": "identifier"}},
@@ -511,6 +515,7 @@ CASES = [
         "count_quoted_in_filter",
         {
             "check_type": "CountCheck",
+            "lower_threshold": 1,
             "table": "ShopOrders",
             "check_column": "*",
             "filters": {"shop": {"column": "shop", "value": ["O'Brien", "B"], "operator": "IN"}},
@@ -536,41 +541,73 @@ CASES = [
     ),
     Case(
         "values_in_set",
-        {"check_type": "ValuesInSetCheck", "table": "ShopOrders", "check_column": "status", "value_set": ["ok"]},
+        {
+            "check_type": "ValuesInSetCheck",
+            "lower_threshold": 0.5,
+            "table": "ShopOrders",
+            "check_column": "status",
+            "value_set": ["ok"],
+        },
         0.5,
     ),
     Case(
         "rolling_values_in_set",
         {
             "check_type": "RollingValuesInSetCheck",
+            "lower_threshold": 0.9,
             "table": "ShopOrders",
             "check_column": "status",
             "value_set": ["ok"],
         },
         20 / 22,
     ),
-    Case("duplicates", {"check_type": "DuplicateCheck", "table": "ShopOrders", "check_column": "skuCode"}, 1),
+    Case(
+        "duplicates",
+        {"check_type": "DuplicateCheck", "upper_threshold": 1, "table": "ShopOrders", "check_column": "skuCode"},
+        1,
+    ),
     # A-1 twice on the day
     Case(
         "duplicates_composite",
-        {"check_type": "DuplicateCheck", "table": "ShopOrders", "check_columns": ["d", "skuCode"]},
+        {
+            "check_type": "DuplicateCheck",
+            "upper_threshold": 1,
+            "table": "ShopOrders",
+            "check_columns": ["d", "skuCode"],
+        },
         1,
     ),
-    Case("sum", {"check_type": "SumCheck", "table": "ShopOrders", "check_column": "amount"}, 80),
+    Case(
+        "sum",
+        {"check_type": "SumCheck", "upper_threshold": 100, "table": "ShopOrders", "check_column": "amount"},
+        80,
+    ),
     Case(
         "stddev",
-        {"check_type": "StddevCheck", "table": "ShopOrders", "check_column": "amount"},
+        {"check_type": "StddevCheck", "upper_threshold": 20, "table": "ShopOrders", "check_column": "amount"},
         statistics.stdev([10, 30, 40]),
     ),
     Case(
         "quantile",
-        {"check_type": "QuantileCheck", "table": "ShopOrders", "check_column": "amount", "quantile": 0.5},
+        {
+            "check_type": "QuantileCheck",
+            "upper_threshold": 30,
+            "table": "ShopOrders",
+            "check_column": "amount",
+            "quantile": 0.5,
+        },
         30,
     ),
     # O'Brien
     Case(
         "string_length",
-        {"check_type": "StringLengthCheck", "table": "ShopOrders", "check_column": "shop", "aggregate": "max"},
+        {
+            "check_type": "StringLengthCheck",
+            "upper_threshold": 7,
+            "table": "ShopOrders",
+            "check_column": "shop",
+            "aggregate": "max",
+        },
         7,
     ),
     # 10 and 30 of 10, NULL, 30 and 40
@@ -578,6 +615,7 @@ CASES = [
         "range_ratio",
         {
             "check_type": "RangeRatioCheck",
+            "lower_threshold": 0.5,
             "table": "ShopOrders",
             "check_column": "amount",
             "min_value": 0,
@@ -585,23 +623,40 @@ CASES = [
         },
         0.5,
     ),
-    Case("average", {"check_type": "AverageCheck", "table": "ShopOrders", "check_column": "amount"}, 80 / 3),
-    Case("max", {"check_type": "MaxCheck", "table": "ShopOrders", "check_column": "amount"}, 40),
-    Case("min", {"check_type": "MinCheck", "table": "ShopOrders", "check_column": "amount"}, 10),
+    Case(
+        "average",
+        {"check_type": "AverageCheck", "upper_threshold": 30, "table": "ShopOrders", "check_column": "amount"},
+        80 / 3,
+    ),
+    Case("max", {"check_type": "MaxCheck", "upper_threshold": 40, "table": "ShopOrders", "check_column": "amount"}, 40),
+    Case("min", {"check_type": "MinCheck", "lower_threshold": 10, "table": "ShopOrders", "check_column": "amount"}, 10),
     Case(
         "occurrence_max",
-        {"check_type": "OccurrenceCheck", "table": "ShopOrders", "check_column": "shop", "max_or_min": "max"},
+        {
+            "check_type": "OccurrenceCheck",
+            "upper_threshold": 2,
+            "table": "ShopOrders",
+            "check_column": "shop",
+            "max_or_min": "max",
+        },
         2,
     ),
     Case(
         "occurrence_min",
-        {"check_type": "OccurrenceCheck", "table": "ShopOrders", "check_column": "shop", "max_or_min": "min"},
+        {
+            "check_type": "OccurrenceCheck",
+            "lower_threshold": 1,
+            "table": "ShopOrders",
+            "check_column": "shop",
+            "max_or_min": "min",
+        },
         1,
     ),
     Case(
         "match_rate",
         {
             "check_type": "MatchRateCheck",
+            "lower_threshold": 0.75,
             "left_table": "ShopOrders",
             "right_table": "shops",
             "check_column": "shop",
@@ -612,7 +667,13 @@ CASES = [
     ),
     Case(
         "rel_count_change",
-        {"check_type": "RelCountChangeCheck", "table": "ShopOrders", "check_column": "shop", "rolling_days": 7},
+        {
+            "check_type": "RelCountChangeCheck",
+            "upper_threshold": 1,
+            "table": "ShopOrders",
+            "check_column": "shop",
+            "rolling_days": 7,
+        },
         0.5,
     ),
     Case(
@@ -630,7 +691,7 @@ CASES = [
     ),
     Case(
         "null_ratio_struct_field",
-        {"check_type": "NullRatioCheck", "table": "events", "check_column": "info.shop"},
+        {"check_type": "NullRatioCheck", "upper_threshold": 0.5, "table": "events", "check_column": "info.shop"},
         0.5,
         needs_structs=True,
     ),
@@ -736,7 +797,7 @@ def test_empty_table_reports_missing_data(
     make_executor: Callable[[Config], CheckExecutor],
 ) -> None:
     """A check on a table without rows for the date gives a data_exists record (no value) and fails the run."""
-    check = {"check_type": "CountCheck", "table": "empty_orders", "check_column": "*"}
+    check = {"check_type": "CountCheck", "table": "empty_orders", "check_column": "*", "lower_threshold": 1}
     executor = make_executor(_config(backend, database_setup, check))
 
     results = executor.run()
@@ -756,6 +817,12 @@ def test_empty_table_reports_missing_data(
 def test_every_check_type_is_covered() -> None:
     """The suite has a case for every registered check type."""
     assert {case.check["check_type"] for case in CASES} == set(CHECK_MAP)
+
+
+@pytest.mark.parametrize("case", CASES, ids=lambda case: case.id)
+def test_every_case_has_thresholds(case: Case) -> None:
+    """No case configures a check without thresholds (deprecated, https://github.com/ottogroup/koality/issues/233)."""
+    assert _config(BACKENDS[0], "", case.check).thresholds_warning() is None
 
 
 SNAPSHOTS = Path(__file__).parent / "snapshots" / "check_sql"
