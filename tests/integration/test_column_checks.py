@@ -786,6 +786,73 @@ def test_iqr_outlier_check_data_exists_error(duckdb_client_iqr_latest_value_miss
     assert result["METRIC_NAME"] == "data_exists"
 
 
+@pytest.mark.parametrize("how", ["both", "upper", "lower"])
+@pytest.mark.parametrize(
+    "history",
+    [
+        pytest.param("SELECT DATE '2024-01-10' AS d, 1.0 AS v", id="no days before"),
+        # q25 = q75 = inf, so q75 - q25 is NaN
+        pytest.param(
+            "SELECT DATE '2024-01-10' - (i % 5)::INT AS d, IF(i % 5 = 0, 1.0, 'inf'::DOUBLE) AS v FROM range(50) r(i)",
+            id="infinite values before",
+        ),
+        # q75 = inf, so the bounds are -inf and inf: every value would pass
+        pytest.param(
+            "SELECT DATE '2024-01-10' - i::INT AS d, [1.0, 1.0, 2.0, 3.0, 'inf'::DOUBLE][i + 1] AS v "
+            "FROM range(5) r(i)",
+            id="an infinite quartile before",
+        ),
+        pytest.param(
+            "SELECT DATE '2024-01-10' - i::INT AS d, [1.0, 1.0, 2.0, 'nan'::DOUBLE, 'nan'::DOUBLE][i + 1] AS v "
+            "FROM range(5) r(i)",
+            id="NaN values before",
+        ),
+    ],
+)
+def test_iqr_outlier_check_without_an_interquartile_range(history: str, how: str) -> None:
+    """Without values in the days before, or with NaN or infinite ones, the check is an ERROR, not non-finite bounds."""
+    client = duckdb.connect()
+    client.execute(f"CREATE TABLE t AS {history}")
+    check = IqrOutlierCheck(
+        "",
+        None,
+        "v",
+        "t",
+        7,
+        how,  # ty: ignore[invalid-argument-type]
+        1.5,
+        filters={"d": {"column": "d", "value": "2024-01-10", "type": "date"}},
+    )
+
+    result = check(client)
+
+    assert (result["RESULT"], result["VALUE"]) == ("ERROR", None)
+    assert (result["LOWER_THRESHOLD"], result["UPPER_THRESHOLD"]) == (-math.inf, math.inf)
+    assert "the 7 days before 2024-01-10 have no values, or NaN or infinite ones" in check.message
+
+
+def test_iqr_outlier_check_monitor_only_without_an_interquartile_range() -> None:
+    """A monitor_only check without an interquartile range records the day's value with open thresholds."""
+    client = duckdb.connect()
+    client.execute("CREATE TABLE t AS SELECT DATE '2024-01-10' AS d, 1.0 AS v")
+    check = IqrOutlierCheck(
+        "",
+        None,
+        "v",
+        "t",
+        7,
+        "both",
+        1.5,
+        filters={"d": {"column": "d", "value": "2024-01-10", "type": "date"}},
+        monitor_only=True,
+    )
+
+    result = check(client)
+
+    assert (result["RESULT"], result["VALUE"]) == ("MONITOR_ONLY", 1.0)
+    assert (result["LOWER_THRESHOLD"], result["UPPER_THRESHOLD"]) == (-math.inf, math.inf)
+
+
 def test_iqr_outlier_check_failure_oven_2024_02_12(duckdb_client_iqr_oven: duckdb.DuckDBPyConnection) -> None:
     """Test IqrOutlierCheck fails for oven data on 2024-02-12 with outlier value."""
     check = IqrOutlierCheck(

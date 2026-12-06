@@ -87,6 +87,7 @@ FROM
 
 - Configured thresholds are ignored: `how` picks the sides whose computed threshold applies, and the other side is open
   (`upper` has no lower bound, `lower` no upper bound).
-- Without rows in the days before (e.g. a new table), there are no quartiles, and the run stops with an error
-  ([an issue](https://github.com/ottogroup/koality/issues/199)).
+- Without values in the days before (e.g. a new table), or with NaN or so many infinite ones that a quartile is NaN or
+  infinite, there is no finite interquartile range, and the check is an `ERROR` saying so (with `monitor_only`, it
+  records the day's value with open thresholds).
 - It expects one row per day (a daily aggregate). With several, only the first row returned is compared ([an issue](https://github.com/ottogroup/koality/issues/195)).
