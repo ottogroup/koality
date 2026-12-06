@@ -205,6 +205,10 @@ Types of changes:
 
 ### Fixed
 
+- A `RelCountChangeCheck` created in code rejects a `rolling_days` that isn't a whole number of at least 1 with a
+  `KoalityError`, as the config does; 0 made its value NULL and a negative one reversed its window. Both rolling
+  checks accept a whole float such as `7.0` as the int
+  ([#243](https://github.com/ottogroup/koality/issues/243))
 - With a `database_accessor`, each check gets its own rows: the fetch ORs each check's filters (ANDed, with a rolling
   window's days instead of its day) instead of ANDing all date conditions with all other filters, which dropped the
   rows of a check without another check's filter (e.g. a count of all shops next to one of shop A) or without its
