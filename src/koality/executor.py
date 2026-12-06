@@ -35,6 +35,7 @@ from koality.exceptions import DatabaseError
 from koality.extensions import connect, load_extensions
 from koality.models import _CHECK_FIELDS_BY_TYPE, Config, DatabaseProvider
 from koality.utils import (
+    flat_column,
     format_sql,
     identify_database_provider,
     split_table_name,
@@ -347,12 +348,13 @@ def fetch_query(table: str, requirements: Mapping[str, set], backend: Backend) -
             if isinstance(col, str) and "." in col:
                 # Replace dots with underscores for deterministic aliasing
                 # e.g., "value.shopId" becomes "value_shopId"
-                flat = col.replace(".", "_")
+                flat = flat_column(col)
                 # Make flattened name unique if duplicate arises
                 base = flat
                 idx = 1
                 while flat in seen_flats:
-                    flat = f"{base}_{idx}"
+                    # Inside the quotes of a quoted flat name (e.g. `"meta_shop_1"`), so it stays a name
+                    flat = f'{base[:-1]}_{idx}"' if base.endswith('"') else f"{base}_{idx}"
                     idx += 1
                 seen_flats[flat] = col
                 select_parts.append(f"{col} AS {flat}")

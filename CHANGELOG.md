@@ -236,6 +236,10 @@ Types of changes:
 
 ### Fixed
 
+- With a `database_accessor`, a quoted struct field column (e.g. `"meta".d`) is fetched as a quoted flat name
+  (`"meta_d"`), and the checks read it so; it was flattened to `"meta"_d`, which isn't SQL. The new
+  `koality.utils.flat_column` names fetched struct fields for the fetch query and the checks alike
+  ([#291](https://github.com/ottogroup/koality/issues/291))
 - `RelCountChangeCheck`, `IqrOutlierCheck` and `RollingValuesInSetCheck` read a struct field date column (e.g.
   `meta.d`) flattened when its rows are fetched (`database_accessor`), as the other checks do; the run stopped with a
   data check error. `IqrOutlierCheck` also reads a struct field check column or filter (also a quoted one) in DuckDB

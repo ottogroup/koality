@@ -382,3 +382,119 @@ def test_iqr_outlier_filters_on_any_column(column: str) -> None:
 
     assert not executor.check_errored, executor.result_dicts
     assert (result["VALUE"], result["RESULT"]) == (3, "SUCCESS")
+
+
+QUOTED = {
+    "day": {"column": '"meta".d', "value": "2024-01-10", "type": "date"},
+    "shop": {"column": '"meta".shop', "value": "S1", "type": "identifier"},
+}
+
+
+@pytest.mark.parametrize("accessor", ["", "src"], ids=["direct", "fetched"])
+@pytest.mark.parametrize(
+    ("check", "name", "value"),
+    [
+        ({"check_type": "CountCheck", "check_column": "*"}, "row_count", 2),
+        ({"check_type": "NullRatioCheck", "check_column": '"meta".x'}, "x_null_ratio", 0.5),
+        ({"check_type": "DuplicateCheck", "check_columns": ['"meta".shop', "c"]}, "shop_c_duplicates", 1),
+        ({"check_type": "RelCountChangeCheck", "check_column": "c", "rolling_days": 1}, "c_count_change", 0),
+    ],
+    ids=["CountCheck", "NullRatioCheck", "DuplicateCheck", "RelCountChangeCheck"],
+)
+def test_quoted_struct_fields(accessor: str, check: dict, name: str, value: float) -> None:
+    """Quoted struct fields (`"meta".d`) are read in DuckDB itself, and fetched as a quoted flat name (`"meta_d"`).
+
+    Fetched, `"meta".d` was `"meta"_d`, which isn't SQL (https://github.com/ottogroup/koality/issues/291).
+    """
+    conn = duckdb.connect()
+    conn.execute("ATTACH ':memory:' AS src")
+    conn.execute(
+        """
+        CREATE TABLE events AS SELECT * FROM (VALUES
+            ({'d': DATE '2024-01-09', 'shop': 'S1', 'x': 1}, 'a'),
+            ({'d': DATE '2024-01-10', 'shop': 'S1', 'x': 1}, 'a'),
+            ({'d': DATE '2024-01-10', 'shop': 'S1', 'x': NULL}, 'a'),
+            ({'d': DATE '2024-01-10', 'shop': 'S2', 'x': 1}, 'b')
+        ) v(meta, c);
+        """,
+    )
+    if accessor:
+        conn.execute("CREATE TABLE src.events AS FROM events; DROP TABLE events")
+    config = Config.model_validate(
+        {
+            "name": "quoted-struct",
+            "database_setup": "",
+            "database_accessor": accessor,
+            "defaults": {"table": "events", "filters": QUOTED},
+            "check_bundles": [{"name": "b", "checks": [{**check, "monitor_only": True}]}],
+        },
+    )
+    executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
+
+    (result,) = executor.run()
+
+    assert not executor.check_errored, executor.result_dicts
+    assert (result["METRIC_NAME"], result["VALUE"]) == (name, pytest.approx(value))
+
+
+def test_match_rate_on_a_quoted_struct_field_when_fetched() -> None:
+    """MatchRateCheck joins on a quoted struct field fetched from both tables as a quoted flat name."""
+    conn = duckdb.connect()
+    conn.execute("ATTACH ':memory:' AS src")
+    conn.execute(
+        """
+        CREATE TABLE src.events AS SELECT {'d': DATE '2024-01-10', 'shop': 'S1'} AS meta;
+        CREATE TABLE src.shops AS SELECT {'shop': 'S1'} AS meta
+        """,
+    )
+    check = {
+        "check_type": "MatchRateCheck",
+        "left_table": "events",
+        "right_table": "shops",
+        "check_column": '"meta".shop',
+        "join_columns": ['"meta".shop'],
+        "filters_left": QUOTED,
+        "lower_threshold": 1,
+    }
+    config = Config.model_validate(
+        {
+            "name": "quoted-struct",
+            "database_setup": "",
+            "database_accessor": "src",
+            "defaults": {},
+            "check_bundles": [{"name": "b", "checks": [check]}],
+        },
+    )
+    executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
+
+    (result,) = executor.run()
+
+    assert (result["METRIC_NAME"], result["VALUE"], result["RESULT"]) == ("shop_matchrate", 1, "SUCCESS")
+
+
+def test_two_spellings_of_a_quoted_struct_field_when_fetched() -> None:
+    """Two spellings of a field (`"meta".x`, `meta."x"`) flatten alike; the second is fetched under a quoted name."""
+    conn = duckdb.connect()
+    conn.execute("ATTACH ':memory:' AS src")
+    conn.execute("CREATE TABLE src.events AS SELECT {'d': DATE '2024-01-10', 'x': 1} AS meta")
+    check = {
+        "check_type": "NullRatioCheck",
+        "check_column": '"meta".x',
+        "filters": {"x": {"column": 'meta."x"', "value": 1}},
+        "monitor_only": True,
+    }
+    config = Config.model_validate(
+        {
+            "name": "quoted-struct",
+            "database_setup": "",
+            "database_accessor": "src",
+            "defaults": {"table": "events", "filters": {"day": QUOTED["day"]}},
+            "check_bundles": [{"name": "b", "checks": [check]}],
+        },
+    )
+    executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
+
+    (result,) = executor.run()
+
+    assert not executor.check_errored, executor.result_dicts
+    assert (result["METRIC_NAME"], result["VALUE"]) == ("x_null_ratio", 0)
