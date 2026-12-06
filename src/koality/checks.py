@@ -2282,8 +2282,8 @@ class IqrOutlierCheck(ColumnTransformationCheck):
                     # Nothing to compare to anyway: record the value, with the thresholds left open
                     return result, error
                 msg = (
-                    f"the {self.interval_days} days before {self.date_filter['value']} have no values, or NaN or "
-                    "infinite ones, for a finite interquartile range"
+                    f"the {self.interval_days} days before {(self.date_filter or {}).get('value')} have no values, "
+                    "or NaN or infinite ones, for a finite interquartile range"
                 )
                 # No rows, as for another errored check: the result has no VALUE
                 return [], msg
