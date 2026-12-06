@@ -149,7 +149,8 @@ ALL: Metric customer_id_null_ratio failed on 2024-01-09 for orders. Value 0.3300
 
 It starts with the identifier (`ALL` without an identifier filter) and ends with the check's
 [diagnostics](#diagnostics) and `extra_info`, if any. Missing data gives `No data in <table> on <date> for:
-<identifiers>`, which lists every identifier without data.
+<identifiers>`, which lists every identifier without data, and a missing table found by a check's query (e.g. a
+`SchemaCheck`'s) `Table <table> not found for: <identifiers>`.
 
 Set `defaults.log_path` to also write the messages, sorted, one per line, to a file after the run. The file is only
 written if a check failed or errored; otherwise an existing file is left as it is

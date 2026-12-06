@@ -725,3 +725,39 @@ def test_extra_info_from_yaml_appears_in_failure_message(duckdb_client: duckdb.D
     message = executor.get_failed_checks_msg()
     assert "(daily load)" in message
     assert message.endswith("Ask the data team.")
+
+
+def test_a_missing_table_is_in_the_failure_messages(tmp_path: Path) -> None:
+    """A missing table found by a check's query is logged and written to log_path, grouped by table.
+
+    Here a SchemaCheck's, whose data check doesn't read the table (https://github.com/ottogroup/koality/issues/211).
+    """
+    conn = duckdb.connect(":memory:")
+    conn.execute("CREATE TABLE orders AS SELECT 'S1' AS shop, DATE '2024-01-01' AS d")
+    log_path = tmp_path / "failed.log"
+    checks = [
+        {
+            "check_type": "SchemaCheck",
+            "table": "returns",
+            "expected": {"a": "INTEGER"},
+            "upper_threshold": 0,
+            "filters": {"shop": {"column": "shop", "value": shop, "type": "identifier"}},
+        }
+        for shop in ("S1", "S2")
+    ]
+    config = Config.model_validate(
+        {
+            "name": "missing-table",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {"log_path": str(log_path), "filters": {"d": {"column": "d", "value": "2024-01-01"}}},
+            "check_bundles": [{"name": "b", "checks": checks}],
+        },
+    )
+    executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
+
+    results = executor.run()
+
+    assert [(result["METRIC_NAME"], result["RESULT"]) for result in results] == [("table_exists", "FAIL")] * 2
+    assert executor.get_failed_checks_msg() == "Table returns not found for: shop=S1, shop=S2"
+    assert log_path.read_text() == "Table returns not found for: shop=S1, shop=S2"
