@@ -63,7 +63,7 @@ added as a backend (see [`koality.backends`](src/koality/backends/__init__.py)).
 
 Note on missing tables/datasets
 
-Koality maps provider-specific "not found" errors (e.g., BigQuery Binder "Not found: Dataset ..." or DuckDB "does not exist") to a unified `table_exists` metric. When a check's query fails because the target table or dataset is missing, Koality records a `table_exists` failure for the affected table instead of a generic error to make missing-data diagnostics consistent across providers.
+Koality maps a missing table's error, judged by its type (DuckDB's catalog error "Table with name ... does not exist", also of a missing schema or attached database, or the BigQuery extension's "Not found: Table/Dataset ..."), to a unified `table_exists` metric; other errors that mention "not found" or "does not exist" (e.g. a missing function) are the check's `ERROR`. When a check's query fails because the target table or dataset is missing, Koality records a `table_exists` failure for the affected table instead of a generic error to make missing-data diagnostics consistent across providers.
 
 ## Available Checks
 

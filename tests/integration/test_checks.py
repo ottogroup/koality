@@ -4,7 +4,7 @@
 import duckdb
 import pytest
 
-from koality.checks import CountCheck, NullRatioCheck
+from koality.checks import CountCheck, IqrOutlierCheck, NullRatioCheck, _is_missing_table
 
 pytestmark = pytest.mark.integration
 
@@ -229,3 +229,64 @@ def test_missing_table_maps_to_table_exists(table: str) -> None:
     assert result["METRIC_NAME"] == "table_exists"
     assert result["RESULT"] == "FAIL"
     assert result["TABLE"] == table
+
+
+@pytest.mark.parametrize("table", ["src.missing_table", "src.no_schema.missing_table", "no_db.main.missing_table"])
+def test_a_missing_schema_or_database_maps_to_table_exists(table: str) -> None:
+    """A table of a missing schema or attached database is missing too (DuckDB's catalog error)."""
+    conn = duckdb.connect(":memory:")
+    conn.execute("ATTACH ':memory:' AS src")
+    check = CountCheck("", None, table, "*", lower_threshold=1, filters={"d": {"column": "d", "value": "2023-01-01"}})
+
+    result = check.check(conn)
+
+    assert (result["METRIC_NAME"], result["RESULT"], result["TABLE"]) == ("table_exists", "FAIL", table)
+
+
+def test_an_error_repeating_not_found_from_the_data_is_an_error() -> None:
+    """A failed cast of the text 'not found' is the query's error, not a missing table.
+
+    A missing table is judged by the error's type (https://github.com/ottogroup/koality/issues/226).
+    """
+    conn = duckdb.connect(":memory:")
+    conn.execute("CREATE TABLE t AS SELECT 'not found' AS x, DATE '2023-01-01' + i::INT AS d FROM range(5) r(i)")
+    check = IqrOutlierCheck(
+        "",
+        None,
+        "x",
+        "t",
+        3,
+        "both",
+        1.5,
+        filters={"d": {"column": "d", "value": "2023-01-05", "type": "date"}},
+    )
+
+    result = check.check(conn)
+
+    assert (result["METRIC_NAME"], result["RESULT"]) == ("x_outlier_iqr_both_1_5", "ERROR")
+    assert "query errored with Conversion Error: Could not convert string 'not found'" in str(check.message)
+    assert result["DIAGNOSTICS"]["description"] == "The check's query failed"
+
+
+@pytest.mark.parametrize(
+    ("error", "missing"),
+    [
+        (duckdb.CatalogException("Catalog Error: Table with name t does not exist!"), True),
+        (duckdb.CatalogException("Catalog Error: Table with name t already exists!"), False),
+        # A function isn't a table, nor a misspelled column
+        (duckdb.CatalogException("Catalog Error: Scalar Function with name f does not exist!"), False),
+        (duckdb.BinderException('Binder Error: Referenced column "y" not found in FROM clause!'), False),
+        # The bigquery extension's errors, as BigQueryBackend reads them
+        (duckdb.IOException("IO Error: Not found: Table p:d.t was not found in location EU"), True),
+        (duckdb.BinderException("Binder Error: Not found: Dataset p:d"), True),
+        (duckdb.Error("Not found: Table p:d.t"), True),
+        # Errors that may repeat a value of the data
+        (duckdb.ConversionException("Conversion Error: Could not convert string 'Not found: Table x' to INT32"), False),
+        (duckdb.InvalidInputException("Invalid Input Error: table with name x does not exist"), False),
+        # Text, e.g. from an extension's _check
+        ("Catalog Error: Table with name t does not exist!", False),
+    ],
+)
+def test_is_missing_table(error: object, missing: bool) -> None:  # noqa: FBT001
+    """A missing table is told by the error's type, and then its text."""
+    assert _is_missing_table(error) is missing
