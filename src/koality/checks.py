@@ -13,7 +13,7 @@ from typing import Any, ClassVar, Literal, TypedDict, Unpack
 import duckdb
 from pydantic import ValidationError
 
-from koality.exceptions import DatabaseError, KoalityError
+from koality.exceptions import CheckError, DatabaseError, KoalityError
 from koality.models import AdaptiveThresholdsConfig, DatabaseProvider, DiagnosticsConfig, FilterConfig, is_nan_bound
 from koality.utils import (
     DUCKDB_DIALECT,
@@ -333,17 +333,26 @@ class DataQualityCheck(abc.ABC):
         """
         return None
 
-    def diagnose(self, duckdb_client: duckdb.DuckDBPyConnection, error: str | None = None) -> dict[str, Any] | None:
+    def diagnose(
+        self,
+        duckdb_client: duckdb.DuckDBPyConnection,
+        error: str | None = None,
+        *,
+        query_failed: bool = True,
+    ) -> dict[str, Any] | None:
         """Return what made the failed (or, with `error`, errored) check fail, as `diagnostics`; None if off or none.
 
         For a failed check, `{"description": ..., "rows": [...]}`: the rows of `diagnostics_query`. For an errored
-        check, `{"description": ..., "query": ..., "error": ...}`: the check's query and its error. If the diagnostics
-        query itself fails, `{"description": ..., "error": ...}`, so a failing diagnostics query never stops a run.
+        check, `{"description": ..., "query": ..., "error": ...}`: the check's query and its error, described as the
+        query's failure unless `query_failed` is False (the check's own error, e.g. a value that isn't a number). If
+        the diagnostics query itself fails, `{"description": ..., "error": ...}`, so a failing diagnostics query
+        never stops a run.
         """
         if self.diagnostics_sample_size is None:
             return None
         if error is not None:
-            return {"description": "The check's query failed", "query": format_sql(self.query), "error": error}
+            description = "The check's query failed" if query_failed else "The check errored"
+            return {"description": description, "query": format_sql(self.query), "error": error}
         diagnostics = self.diagnostics_query()
         if diagnostics is None:
             return None
@@ -450,15 +459,20 @@ class DataQualityCheck(abc.ABC):
 
         """
         self.diagnostics = None
-        result, error = self._check(duckdb_client, self.query)
+        try:
+            result, error = self._check(duckdb_client, self.query)
+        except CheckError as e:
+            result, error = [], e
 
         check_value = result[0][self.name] if result else None
         try:
             check_value = float(check_value) if check_value is not None else None
         except (TypeError, ValueError):
             # e.g. the quantile or maximum of a date column: an errored check, not a failed run
-            error = f"the value {check_value!r} is not a number"
+            error = CheckError(f"the value {check_value!r} is not a number")
             check_value = None
+        # The check's own error (a CheckError), or its query's (a string)
+        query_failed = not isinstance(error, CheckError)
 
         date = self.date_filter["value"] if self.date_filter else dt.datetime.now(tz=dt.UTC).date().isoformat()
 
@@ -469,7 +483,7 @@ class DataQualityCheck(abc.ABC):
             # a misspelled column, which is a query error, not missing data
             lowered = err_str.lower()
             missing = ("not found" in lowered or "does not exist" in lowered) and "referenced column" not in lowered
-            if missing and self.query_error_may_be_missing_table:
+            if missing and query_failed and self.query_error_may_be_missing_table:
                 self.status = "FAIL"
                 result_dict = {
                     "DATE": date,
@@ -485,8 +499,9 @@ class DataQualityCheck(abc.ABC):
                 self.result = result_dict
                 return result_dict
             result = "ERROR"
-            self.message = f"{self.identifier}: Metric {self.name} query errored with {error}"
-            self.diagnostics = self.diagnose(duckdb_client, error)
+            how = "query errored with" if query_failed else "errored:"
+            self.message = f"{self.identifier}: Metric {self.name} {how} {error}"
+            self.diagnostics = self.diagnose(duckdb_client, str(error), query_failed=query_failed)
         elif self.monitor_only:
             result = "MONITOR_ONLY"
         else:
@@ -2287,8 +2302,8 @@ class IqrOutlierCheck(ColumnTransformationCheck):
                     "or NaN or infinite ones, for a finite interquartile range "
                     "(or ones so far apart that its thresholds overflow)"
                 )
-                # No rows, as for another errored check: the result has no VALUE
-                return [], msg
+                # The check's own error, not its query's: the result has no VALUE
+                raise CheckError(msg)
             for side, bound in bounds.items():
                 setattr(self, f"{side}_threshold", bound)
         return result, error

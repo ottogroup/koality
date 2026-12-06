@@ -833,7 +833,10 @@ def test_iqr_outlier_check_without_an_interquartile_range(history: str, how: str
 
     assert (result["RESULT"], result["VALUE"]) == ("ERROR", None)
     assert (result["LOWER_THRESHOLD"], result["UPPER_THRESHOLD"]) == (-math.inf, math.inf)
-    assert "the 7 days before 2024-01-10 have no values, or NaN or infinite ones" in check.message
+    assert "errored: the 7 days before 2024-01-10 have no values, or NaN or infinite ones" in check.message
+    # The check's own error: its query ran
+    assert "query" not in check.message
+    assert result["DIAGNOSTICS"]["description"] == "The check errored"
 
 
 def test_iqr_outlier_check_monitor_only_without_an_interquartile_range() -> None:

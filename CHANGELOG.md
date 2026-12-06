@@ -228,6 +228,12 @@ Types of changes:
 
 ### Fixed
 
+- A check that errors although its query ran (e.g. its value isn't a number, or an `IqrOutlierCheck` has no
+  interquartile range) says `Metric <name> errored: ...`, and its diagnostics `The check errored`, instead of
+  `query errored with ...` and `The check's query failed`; a check (e.g. an extension's) raises the new
+  `koality.exceptions.CheckError` from its `_check` for this. Such an error is no longer taken for a missing table
+  if its message says "not found" or "does not exist" (e.g. a `MaxCheck` of a text column whose maximum is
+  `'not found'` was a failed `table_exists`) ([#269](https://github.com/ottogroup/koality/issues/269))
 - `IqrOutlierCheck` computes its quartiles in double precision (`DOUBLE`), not as 32-bit `FLOAT`: a value such as
   100000001 was rounded to 100000000, so the same value on the checked day failed, and one above about 3.4e38 made
   the query fail ([#267](https://github.com/ottogroup/koality/issues/267))

@@ -8,7 +8,8 @@ from typing import Any
 import duckdb
 import pytest
 
-from koality.checks import DuplicateCheck, StringLengthCheck
+from koality.checks import DuplicateCheck, MaxCheck, StringLengthCheck
+from koality.exceptions import CheckError
 from koality.executor import CheckExecutor
 from koality.models import Config
 
@@ -192,3 +193,36 @@ def test_a_value_that_is_no_number_errors() -> None:
 
     assert (result["RESULT"], result["VALUE"]) == ("ERROR", None)
     assert "is not a number" in result["DIAGNOSTICS"]["error"]
+    # The check's own error: its query ran
+    assert result["DIAGNOSTICS"]["description"] == "The check errored"
+
+
+def test_a_value_that_is_no_number_errors_even_if_it_reads_not_found() -> None:
+    """The check's own error isn't a missing table, whatever its message says, e.g. a value 'not found'."""
+    conn = duckdb.connect()
+    conn.execute("CREATE TABLE t AS SELECT 'not found' AS s")
+    check = MaxCheck("", None, "t", "s", upper_threshold=1)
+
+    result = check(conn)
+
+    assert (result["METRIC_NAME"], result["RESULT"]) == ("s_max", "ERROR")
+    assert "errored: the value 'not found' is not a number" in str(check.message)
+
+
+def test_a_check_error_from_an_own_check_errors_the_check() -> None:
+    """A check (e.g. an extension's) raising CheckError from its `_check` errors, as its own error."""
+
+    class OwnCheck(MaxCheck):
+        def _check(self, duckdb_client: duckdb.DuckDBPyConnection, query: str) -> tuple[list[dict], str | None]:  # noqa: ARG002
+            msg = "the table does not exist in my reference"
+            raise CheckError(msg)
+
+    conn = duckdb.connect()
+    conn.execute("CREATE TABLE t AS SELECT 1 AS x")
+    check = OwnCheck("", None, "t", "x", upper_threshold=1, diagnostics=True)
+
+    result = check(conn)
+
+    assert (result["METRIC_NAME"], result["RESULT"], result["VALUE"]) == ("x_max", "ERROR", None)
+    assert str(check.message).endswith("Metric x_max errored: the table does not exist in my reference")
+    assert result["DIAGNOSTICS"]["description"] == "The check errored"
