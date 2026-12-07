@@ -460,3 +460,91 @@ def test_bigquery_resolves_a_table_with_quoted_parts_part_by_part(
     assert backend.table_ref(table) == ref
     assert backend.columns(table) == ["d"]
     assert f" FROM {dataset}.INFORMATION_SCHEMA.COLUMNS " in queries[0]
+
+
+TRANSIENT = (
+    "Binder Error: Query execution failed: Error in non-idempotent operation: Error encountered during execution. "
+    "Retrying may solve the problem."
+)
+
+
+class _FlakyConnection:
+    """A DuckDB connection whose first `failures` BigQuery statements fail with `error`."""
+
+    def __init__(self, failures: int, error: str) -> None:
+        self.failures, self.error, self.bigquery = failures, error, []
+
+    def _run(self, statement: str) -> str:
+        if "bigquery_query(" in statement or "bigquery_execute(" in statement:
+            self.bigquery.append(statement)
+            if len(self.bigquery) <= self.failures:
+                raise duckdb.BinderException(self.error)
+        return f"relation of {statement}"
+
+    execute = query = _run
+
+
+@pytest.mark.parametrize(
+    ("failures", "error", "attempts", "succeeds"),
+    [
+        pytest.param(2, TRANSIENT, 3, True, id="transient, then succeeds"),
+        pytest.param(3, TRANSIENT, 3, False, id="transient each time"),
+        pytest.param(1, "Exceeded rate limits: too many table update operations", 2, True, id="rate limit"),
+        pytest.param(1, "Not found: Table p:ds.t was not found in location US", 1, False, id="not transient"),
+        pytest.param(1, "Not found: Table p:ds.ratelimit_log was not found in location US", 1, False, id="name"),
+        pytest.param(1, "Binder Error: Access Denied\n\nLINE 1: SELECT 'rate limit'", 1, False, id="statement"),
+    ],
+)
+def test_bigquery_retries_a_read_that_failed_transiently(
+    monkeypatch: pytest.MonkeyPatch,
+    failures: int,
+    error: str,
+    attempts: int,
+    succeeds: bool,  # noqa: FBT001
+) -> None:
+    """A read whose job failed transiently runs again, with backoff (https://github.com/ottogroup/koality/issues/222).
+
+    It runs to completion into a TEMP table, which the returned relation reads, so using the relation doesn't run the
+    BigQuery job again (outside the retry).
+    """
+    delays: list[float] = []
+    monkeypatch.setattr("koality.backends.bigquery.time.sleep", delays.append)
+    backend = BigQueryBackend(duckdb.connect(), "bq", _provider("bigquery"))
+    connection = _FlakyConnection(failures, error)
+    backend.duckdb_client = connection  # ty: ignore[invalid-assignment]
+
+    if succeeds:
+        assert backend.query("SELECT 1") == 'relation of SELECT * FROM "temp".main.koality_bigquery_result'
+    else:
+        with pytest.raises(duckdb.BinderException):
+            backend.query("SELECT 1")
+
+    assert len(connection.bigquery) == attempts
+    assert all(statement.startswith("CREATE OR REPLACE TEMP TABLE") for statement in connection.bigquery)
+    assert delays == [1.0, 2.0][: attempts - 1]
+
+
+def test_bigquery_does_not_retry_a_write(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed write may have taken effect ("non-idempotent operation"): run again, it could write results twice."""
+    monkeypatch.setattr("koality.backends.bigquery.time.sleep", lambda _: pytest.fail("a write was retried"))
+    backend = BigQueryBackend(duckdb.connect(), "bq", _provider("bigquery"))
+    connection = _FlakyConnection(1, TRANSIENT)
+    backend.duckdb_client = connection  # ty: ignore[invalid-assignment]
+
+    with pytest.raises(duckdb.BinderException):
+        backend.query("INSERT INTO ds.t VALUES (1)")
+
+    (call,) = connection.bigquery
+    assert call.startswith("CALL bigquery_execute")
+
+
+def test_bigquery_reads_run_into_a_temp_table() -> None:
+    """A read's rows are in a DuckDB TEMP table, which the next read replaces."""
+    conn = duckdb.connect()
+    backend = BigQueryBackend(conn, "bq", _provider("bigquery"))
+    conn.execute("CREATE MACRO bigquery_query(accessor, sql) AS TABLE SELECT sql AS q")
+
+    relation = backend.query("SELECT 1")
+
+    assert relation.fetchall() == [("SELECT 1",)]
+    assert conn.execute("SELECT q FROM temp.main.koality_bigquery_result").fetchall() == [("SELECT 1",)]

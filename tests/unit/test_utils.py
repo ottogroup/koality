@@ -332,6 +332,16 @@ class _CapturingClient:
     def query(self, sql: str) -> None:
         self.queries.append(sql)
 
+    execute = query
+
+    @property
+    def bigquery(self) -> list[str]:
+        """The statements calling BigQuery (a read's, into the TEMP table, without the TEMP table's own query)."""
+        prefix = "CREATE OR REPLACE TEMP TABLE koality_bigquery_result AS "
+        return [
+            sql.removeprefix(prefix) for sql in self.queries if "bigquery_query(" in sql or "bigquery_execute(" in sql
+        ]
+
 
 @pytest.mark.parametrize(
     ("query", "expected_tag"),
@@ -344,7 +354,7 @@ def test_bigquery_query_dollar_tag_does_not_occur_in_query(query: str, expected_
 
     execute_query(query, client, "o'x", provider)  # ty: ignore[invalid-argument-type]
 
-    assert client.queries == [f"SELECT * FROM bigquery_query('o''x', {expected_tag}{query}{expected_tag})"]  # noqa: S608
+    assert client.bigquery == [f"SELECT * FROM bigquery_query('o''x', {expected_tag}{query}{expected_tag})"]  # noqa: S608
 
 
 def test_bigquery_query_options_are_passed_to_reads_only() -> None:
@@ -359,7 +369,7 @@ def test_bigquery_query_options_are_passed_to_reads_only() -> None:
     backend.query("SELECT 1")
     backend.query("INSERT INTO t (a) VALUES (1)")
 
-    assert client.queries == [
+    assert client.bigquery == [
         "SELECT * FROM bigquery_query('bq', $bq$SELECT 1$bq$, use_rest_api := TRUE)",
         "CALL bigquery_execute('bq', $bq$INSERT INTO t (a) VALUES (1)$bq$)",
     ]
