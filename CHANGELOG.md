@@ -272,6 +272,10 @@ Types of changes:
 
 ### Fixed
 
+- A run whose `database_setup` fails sends the error's type to the alerts with `error` in their `on`, as a run
+  that fails loading its checks' data does, and so does a run whose checks ran but whose `result_table` or `log_path`
+  can't be written ("The run's checks ran, but writing their results failed: ..."): both sent none
+  ([#216](https://github.com/ottogroup/koality/issues/216), [#217](https://github.com/ottogroup/koality/issues/217))
 - `MatchRateCheck` with its identifier filter only in `filters_left` (or `filters_right`) reports that identifier,
   e.g. `shop_code=S1`, not `ALL`, so its results don't mix with other identifiers' in `result_table` and
   `adaptive_thresholds`' history. With `identifier_format: filter_name` or `column_name`, its identifier filters in

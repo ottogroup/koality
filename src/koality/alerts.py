@@ -62,11 +62,16 @@ def send_alerts(executor: "CheckExecutor") -> None:
             _send(alert, payload(alert, executor.config.name, alert_records))
 
 
-def send_run_error_alerts(config: Config, error: BaseException) -> None:
-    """Send `error`, which stopped a run before its checks had results, to the alerts with `error` in their `on`."""
+def send_run_error_alerts(config: Config, error: BaseException, *, checks_ran: bool = False) -> None:
+    """Send `error`, which stopped a run, to the alerts with `error` in their `on`.
+
+    It stopped the run before its checks had results (e.g. `database_setup` failed,
+    https://github.com/ottogroup/koality/issues/216), or with `checks_ran`, after them, writing their results
+    (`result_table` or `log_path`, https://github.com/ottogroup/koality/issues/217).
+    """
     for alert, _ in destinations(config):
         if "error" in alert.on:
-            _send(alert, payload(alert, config.name, [], error=error))
+            _send(alert, payload(alert, config.name, [], error=error, checks_ran=checks_ran))
 
 
 def destinations(config: Config) -> list[tuple[AlertConfig, set[int]]]:
@@ -89,10 +94,19 @@ def message(
     records: list[dict[str, Any]],
     on: Sequence[str],
     error: BaseException | None = None,
+    *,
+    checks_ran: bool = False,
 ) -> tuple[str, list[str]]:
-    """Return an alert's title and lines: the counts, then a line per check with a result in `on`, or the error."""
+    """Return an alert's title and lines: the counts, then a line per check with a result in `on`, or the error.
+
+    With `checks_ran`, the error stopped the run after its checks, writing their results.
+    """
     if error is not None:
-        return f"💥 koality: {name}", [f"The run failed before its checks had results: {_error_text(error)}"]
+        if checks_ran:
+            line = f"The run's checks ran, but writing their results failed: {_error_text(error)}"
+        else:
+            line = f"The run failed before its checks had results: {_error_text(error)}"
+        return f"💥 koality: {name}", [line]
     results = {_RESULTS[result] for result in on}
     listed = [record for record in records if record["result"] in results]
     lines = [counts_line(summary(records))]
@@ -111,9 +125,11 @@ def payload(
     name: str,
     records: list[dict[str, Any]],
     error: BaseException | None = None,
+    *,
+    checks_ran: bool = False,
 ) -> dict[str, Any]:
     """Return the JSON body that `alert` POSTs about `records` (or about `error`), in the format of its `type`."""
-    title, (first, *items) = message(name, records, alert.on, error)
+    title, (first, *items) = message(name, records, alert.on, error, checks_ran=checks_ran)
     if alert.type == "slack":
         # Slack reads &, < and > as markup (e.g. <url|link>), unless escaped
         lines = [f"*{_slack(title)}*", _slack(first), *(f"• {_slack(item)}" for item in items)]

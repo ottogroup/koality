@@ -113,12 +113,11 @@ check with its message, e.g.
   the alert, e.g. from a CI secret, and keep the URL out of the configuration. koality never logs it.
 - **Per bundle:** a bundle's `defaults.alerts` replaces `defaults.alerts` for its checks, e.g. to alert the team
   that owns its table; `alerts: []` sends none. Bundles with the same alert (type, URL and `on`) share its message.
-- **Run errors:** a run that fails before its checks have results, e.g. because their data can't be loaded, sends
-  the error's type to the alerts with `error` in their `on`; its message, which may repeat secrets of
-  `database_setup`, is only in the run's log. A run that stops earlier (a configuration that can't be loaded, a
-  failing `database_setup`) sends none ([an issue](https://github.com/ottogroup/koality/issues/216)), and neither does
-  one whose checks ran but whose `result_table` or `log_path` can't be written
-  ([an issue](https://github.com/ottogroup/koality/issues/217)).
+- **Run errors:** a run that fails before its checks have results, e.g. because `database_setup` fails or their data
+  can't be loaded, sends the error's type to the alerts with `error` in their `on`; its message, which may repeat
+  secrets of `database_setup`, is only in the run's log. So does a run whose checks ran but whose `result_table` or
+  `log_path` can't be written, after the checks' alert. A configuration that can't be loaded has no alerts to send.
+  `koality validate --connect` and `explain --connect` send none.
 - **Failures to send:** a webhook that fails or times out (10 seconds to connect, and for each read) is logged as an
   error; the run's result, exit code and report stay as they are.
 - **Trial runs:** `koality run --no-alerts` (`CheckExecutor(config, send_alerts=False)`) sends none.
