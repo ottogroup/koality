@@ -272,6 +272,10 @@ Types of changes:
 
 ### Fixed
 
+- With a `database_accessor`, a struct field (`info.shop`) is fetched under a flattened name no other fetched column
+  has (`info_shop_1` next to a column `info_shop`, also with all columns fetched, or another field flattened alike,
+  `a.b_c` and `a_b.c`), compared unquoted and ignoring case, and checks read the name it got: a check silently read
+  the other column's values. A real column keeps its name ([#225](https://github.com/ottogroup/koality/issues/225))
 - A webhook's `error` alert of a run whose checks ran but whose results couldn't be written has the checks' records
   (its `checks` and `summary`), as the checks' alert does; it said 0 checks
   ([#354](https://github.com/ottogroup/koality/issues/354))

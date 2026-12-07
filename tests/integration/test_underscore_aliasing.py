@@ -6,6 +6,7 @@ import pytest
 
 from koality.checks import MatchRateCheck, NullRatioCheck
 from koality.executor import CheckExecutor
+from koality.explain import explain
 from koality.models import Config
 
 pytestmark = pytest.mark.integration
@@ -604,3 +605,84 @@ def test_match_rate_joins_on_struct_fields_and_quoted_names(accessor: str, colum
 
     assert not executor.check_errored, executor.result_dicts
     assert result["VALUE"] == 0.5
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        pytest.param([], id="the checks' columns"),
+        # All columns fetched (SELECT *): the real info_shop comes with them, as fetch_query looks up
+        pytest.param(
+            [{"check_type": "CustomSqlCheck", "name": "rows", "sql": "SELECT COUNT(*) FROM {table}"}],
+            id="all",
+        ),
+    ],
+)
+def test_fetched_columns_of_the_same_flattened_name_are_read_apart(extra: list[dict]) -> None:
+    """A struct field fetched flattened doesn't take another column's name: each check reads its own.
+
+    `info.shop` and a column `info_shop`, `a.b_c` and `a_b.c`: a check read the other's values
+    (https://github.com/ottogroup/koality/issues/225, https://github.com/ottogroup/koality/issues/295).
+    """
+    conn = duckdb.connect()
+    conn.execute("ATTACH ':memory:' AS src")
+    conn.execute(
+        """
+        CREATE TABLE src.t AS SELECT * FROM (VALUES
+            (DATE '2024-01-10', {'shop': NULL}, 'S1', {'b_c': 1}, {'c': NULL}),
+            (DATE '2024-01-10', {'shop': NULL}, NULL, {'b_c': 1}, {'c': NULL}),
+            (DATE '2024-01-10', {'shop': NULL}, 'S3', {'b_c': NULL}, {'c': NULL}),
+            (DATE '2024-01-10', {'shop': 'S4'}, 'S4', {'b_c': 1}, {'c': NULL})
+        ) v(d, info, info_shop, a, a_b)
+        """,
+    )
+    checks = [
+        {"check_type": "NullRatioCheck", "check_column": column, "metric_name": f"m{index}", "monitor_only": True}
+        for index, column in enumerate(["info.shop", "info_shop", "a.b_c", "a_b.c", '"info".shop'])
+    ]
+    config = Config.model_validate(
+        {
+            "name": "flattened",
+            "database_setup": "",
+            "database_accessor": "src",
+            "defaults": {"table": "t", "filters": {"day": {"column": "d", "value": "2024-01-10", "type": "date"}}},
+            "check_bundles": [{"name": "b", "checks": [*checks, *extra]}],
+        },
+    )
+    executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
+
+    results = executor.run()
+
+    assert not executor.check_errored, executor.result_dicts
+    assert [result["VALUE"] for result in results[:5]] == [0.75, 0.25, 0.25, 1.0, 0.75]
+
+
+def test_explain_reads_a_struct_field_under_the_name_it_is_fetched_under() -> None:
+    """Explain shows the check reading the name its fetch query gives a renamed struct field, as a run does.
+
+    https://github.com/ottogroup/koality/issues/225
+    """
+    config = Config.model_validate(
+        {
+            "name": "flattened",
+            "database_setup": "",
+            "database_accessor": "src",
+            "defaults": {"table": "t"},
+            "check_bundles": [
+                {
+                    "name": "b",
+                    "checks": [
+                        {"check_type": "NullRatioCheck", "check_column": column, "metric_name": f"m{index}"}
+                        for index, column in enumerate(["info.shop", "info_shop"])
+                    ],
+                },
+            ],
+        },
+    )
+
+    explanation = explain(config)
+
+    [fetch] = explanation["fetch_queries"]
+    assert "info.shop AS info_shop_1" in fetch["query"]
+    assert "info_shop_1" in explanation["checks"][0]["query"]
+    assert "info_shop_1" not in explanation["checks"][1]["query"]

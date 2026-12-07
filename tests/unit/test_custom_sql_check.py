@@ -114,8 +114,9 @@ def test_all_columns_keep_bigquerys_pseudo_columns() -> None:
         # The same column, quoted and not, is fetched once
         ({"x.y", '"x".y'}, "SELECT `x`.`y` AS `x_y`\n"),
         ({"group", '"group"'}, "SELECT `group`\n"),
-        # A quoted column renamed after a struct field's name stays a name
-        ({'"info".shop', '"info_shop"'}, "SELECT `info`.`shop` AS `info_shop`, `info_shop` AS `info_shop_1`\n"),
+        # A real column keeps its name; the struct field that would take it is renamed, inside the quotes
+        # (https://github.com/ottogroup/koality/issues/225)
+        ({'"info".shop', '"info_shop"'}, "SELECT `info`.`shop` AS `info_shop_1`, `info_shop`\n"),
     ],
 )
 def test_bigquery_fetch_query_quotes_aliases(columns: set[str], select: str) -> None:
