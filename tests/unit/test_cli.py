@@ -151,7 +151,12 @@ class TestPrintCommand:
         assert '    "name"' in result.output
 
     @pytest.mark.parametrize("output_format", ["yaml", "json"])
-    def test_print_writes_a_value_set_as_a_sorted_list(self, tmp_path: Path, output_format: str) -> None:
+    def test_print_writes_a_value_set_as_a_sorted_list(
+        self,
+        runner: CliRunner,
+        tmp_path: Path,
+        output_format: str,
+    ) -> None:
         """The same each run, whatever the hash seed, and a list (https://github.com/ottogroup/koality/issues/204).
 
         It was a `!!set` in YAML, which the JSON Schema rejects, and in a different order each run.
@@ -182,7 +187,10 @@ class TestPrintCommand:
             for seed in ("1", "3")
         ]
 
-        assert outputs[0] == outputs[1]
+        # Also in this process, as other runs (and coverage) see it
+        outputs.append(runner.invoke(cli, [*command[3:], "--format", output_format]).output)
+
+        assert outputs[0] == outputs[1] == outputs[2]
         printed = yaml.safe_load(outputs[0])  # JSON is YAML too
         assert printed["check_bundles"][0]["checks"][0]["value_set"] == [True, 3, "cancelled", "open", "shipped"]
 
