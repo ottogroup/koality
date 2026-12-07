@@ -261,6 +261,11 @@ Types of changes:
 
 ### Fixed
 
+- A `-o` overwrite whose path can't be set is an error naming it, e.g. `-o defaults.identifier_format.x=1` (into a
+  value that isn't a mapping), `-o check_bundles.b.0.filters.date.value.x=1` (past a filter's field) or
+  `-o check_bundles.b.0=1` (no field); it was dropped without a word, so the run went on with the configuration's own
+  value
+  ([#344](https://github.com/ottogroup/koality/issues/344))
 - `-o` overwrites of a configuration whose check bundles, checks, defaults or filters aren't mappings (e.g.
   `check_bundles: [orders]`) report the configuration's validation error; they crashed with an `AttributeError` or
   `TypeError` ([#342](https://github.com/ottogroup/koality/issues/342))

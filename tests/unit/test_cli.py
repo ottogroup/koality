@@ -1522,3 +1522,49 @@ def test_filter_name_overwrites_leave_filters_that_arent_a_mapping_to_validation
     _apply_overwrites_to_dict(config, [(path, "1")])
 
     assert repr(target["filters"]) == before
+
+
+@pytest.mark.parametrize(
+    ("config", "path", "message"),
+    [
+        (
+            {"defaults": {"identifier_format": "column_name"}},
+            "defaults.identifier_format.x",
+            "Can't set defaults.identifier_format.x: identifier_format is a str, not a mapping",
+        ),
+        (
+            {"check_bundles": [{"name": "b", "checks": [{"check_type": "CountCheck"}]}]},
+            "check_bundles.b.0.filters.date.value.x",
+            r"Can't set check_bundles.b.0.filters.date.value.x: a filter's field \(filters.date.value\) has no parts",
+        ),
+        (
+            {"defaults": {"alerts": [{"type": "slack", "url": "https://hooks.slack.com/services/secret"}]}},
+            "defaults.alerts.0.url",
+            "^Can't set defaults.alerts.0.url: alerts is a list, not a mapping$",
+        ),
+        (
+            {"check_bundles": [{"name": "b", "checks": [{"check_type": "CountCheck"}]}]},
+            "check_bundles.b.0",
+            "Can't set check_bundles.b.0: it names no field",
+        ),
+    ],
+    ids=["into text", "past a filter's field", "into a list, without its value", "no field"],
+)
+def test_an_overwrite_that_cant_be_set_is_an_error(config: dict, path: str, message: str) -> None:
+    """Not dropped without a word, so the user doesn't believe it applied.
+
+    https://github.com/ottogroup/koality/issues/344
+    """
+    with pytest.raises(click.BadParameter, match=message):
+        _apply_overwrites_to_dict(config, [(path, "1")])
+
+
+def test_an_overwrite_that_cant_be_set_fails_the_command(runner: CliRunner, valid_config_file: Path) -> None:
+    """The CLI reports it as a bad parameter (exit code 2), before running anything."""
+    result = runner.invoke(
+        cli,
+        ["validate", "--config_path", str(valid_config_file), "-o", "defaults.monitor_only.x=1"],
+    )
+
+    assert result.exit_code == EXIT_ERROR
+    assert "Can't set defaults.monitor_only.x: monitor_only is a bool, not a mapping" in result.output
