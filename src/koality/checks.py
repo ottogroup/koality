@@ -1035,8 +1035,9 @@ class NullRatioCheck(ColumnTransformationCheck):
         column = identifier[1].get("column")
         if not column or identifier[1].get("value") not in (None, "*"):
             return None
-        # Named as in the data in the description (e.g. `order`), quoted in the query (`"order"`)
-        name = flat_column(column) if self.database_accessor else column
+        # Named as configured in the description (e.g. `order`, `info.shop`), as in the data in the query (`"order"`,
+        # `info_shop`, or another name a struct field was fetched under, https://github.com/ottogroup/koality/issues/358)
+        name = column
         column = self.in_memory_name(column)
         if self.crossed == "lower":
             return f"Non-NULL rows per {name}", self.values_query(

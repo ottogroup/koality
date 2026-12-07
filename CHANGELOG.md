@@ -272,6 +272,9 @@ Types of changes:
 
 ### Fixed
 
+- `NullRatioCheck`'s diagnostics name a struct field identifier as configured ("NULL rows per info.shop"), not by
+  its flattened name, which may be another column's since [#225](https://github.com/ottogroup/koality/issues/225)
+  ([#358](https://github.com/ottogroup/koality/issues/358))
 - With a `database_accessor`, a struct field (`info.shop`) is fetched under a flattened name no other fetched column
   has (`info_shop_1` next to a column `info_shop`, also with all columns fetched, or another field flattened alike,
   `a.b_c` and `a_b.c`), compared unquoted and ignoring case, and checks read the name it got: a check silently read

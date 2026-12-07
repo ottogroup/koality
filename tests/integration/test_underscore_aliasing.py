@@ -686,3 +686,46 @@ def test_explain_reads_a_struct_field_under_the_name_it_is_fetched_under() -> No
     assert "info.shop AS info_shop_1" in fetch["query"]
     assert "info_shop_1" in explanation["checks"][0]["query"]
     assert "info_shop_1" not in explanation["checks"][1]["query"]
+
+
+def test_null_ratio_diagnostics_name_a_struct_field_identifier_as_configured() -> None:
+    """Named `info.shop`, not `info_shop`, which may be another column's name (https://github.com/ottogroup/koality/issues/358).
+
+    The rows are grouped by the field, fetched as `info_shop_1` next to a real column `info_shop`.
+    """
+    conn = duckdb.connect()
+    conn.execute("ATTACH ':memory:' AS src")
+    conn.execute(
+        """
+        CREATE TABLE src.t AS SELECT * FROM (VALUES
+            (DATE '2024-01-10', {'shop': 'A'}, 'X', NULL),
+            (DATE '2024-01-10', {'shop': 'A'}, 'Y', 1),
+            (DATE '2024-01-10', {'shop': 'B'}, 'X', NULL)
+        ) v(d, info, info_shop, x)
+        """,
+    )
+    filters = {
+        "day": {"column": "d", "value": "2024-01-10", "type": "date"},
+        "shop": {"column": "info.shop", "value": "*", "type": "identifier"},
+    }
+    checks = [
+        {"check_type": "NullRatioCheck", "check_column": "x", "upper_threshold": 0},
+        # Reads the real column, so it's fetched too
+        {"check_type": "NullRatioCheck", "check_column": "info_shop", "monitor_only": True},
+    ]
+    config = Config.model_validate(
+        {
+            "name": "diagnostics",
+            "database_setup": "",
+            "database_accessor": "src",
+            "defaults": {"table": "t", "filters": filters},
+            "check_bundles": [{"name": "b", "checks": checks}],
+        },
+    )
+
+    result, _ = CheckExecutor(config, duckdb_client=conn, send_alerts=False).run()
+
+    assert result["DIAGNOSTICS"] == {
+        "description": "NULL rows per info.shop",
+        "rows": [{"value": "A", "count": 1}, {"value": "B", "count": 1}],
+    }
