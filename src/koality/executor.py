@@ -29,6 +29,7 @@ from koality.checks import (
     RelCountChangeCheck,
     RollingValuesInSetCheck,
     SchemaCheck,
+    _is_missing_table,
     staged_table_ref,
     validate_table_name,
 )
@@ -672,8 +673,8 @@ class CheckExecutor:
                 select_query = fetch_query(table, requirements, backend)
                 if self.verbose:
                     log.debug("Fetching data for table %s\nQuery:\n%s", table, format_sql(select_query))
-                # Execute the query to get the data as a DuckDB relation
-                relation = backend.query(select_query)
+                # Execute the query to get the data as a DuckDB relation (read by name in the SQL below)
+                relation = backend.query(select_query)  # noqa: F841
                 # Create a table in the staging catalog from the relation
                 staged_table = staged_table_ref(self.staging_catalog, table)
                 self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {staged_table} AS SELECT * FROM relation")  # noqa: S608
@@ -685,6 +686,18 @@ class CheckExecutor:
                 # Decide if we should raise the error or continue
                 raise DatabaseError(msg) from e
 
+        self._fetch_latest_values(backend)
+        self._stage_column_types(backend)
+
+        for check in self.checks:
+            check.staging_catalog = self.staging_catalog
+
+    def _fetch_latest_values(self, backend: Backend) -> None:
+        """Stage the latest value each FreshnessCheck reads, fetched from the source (see `freshness_staging`).
+
+        A fetch that fails other than for a missing table (e.g. a column that isn't a date) is the error of the checks
+        that read it, not the run's (https://github.com/ottogroup/koality/issues/327).
+        """
         for staged, check in freshness_staging(self.checks).items():
             try:
                 select_query = check.source_query(backend, backend.table_ref(check.table))
@@ -695,13 +708,13 @@ class CheckExecutor:
                 self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {staged_table} AS SELECT * FROM relation")  # noqa: S608
             except duckdb.Error as e:
                 msg = f"Failed to load the latest value for {staged}"
-                log.exception(msg)
-                raise DatabaseError(msg) from e
-
-        self._stage_column_types(backend)
-
-        for check in self.checks:
-            check.staging_catalog = self.staging_catalog
+                if _is_missing_table(e):
+                    log.exception(msg)
+                    raise DatabaseError(msg) from e
+                log.warning("%s: %s", msg, e)
+                for other in self.checks:
+                    if isinstance(other, FreshnessCheck) and other.staged_table == staged:
+                        other.latest_error = e
 
     def _stage_column_types(self, backend: Backend) -> None:
         """Stage the column types of each table the SchemaChecks read (see `schema_staging`)."""

@@ -251,6 +251,9 @@ Types of changes:
 
 ### Fixed
 
+- A `FreshnessCheck` on a column that isn't a date or timestamp (e.g. an INTEGER), or with a `database_accessor` on a
+  misspelled column, is an `ERROR` of its own, with or without a `database_accessor`; it stopped the run, so no other
+  check had a result. A missing table still stops it ([#327](https://github.com/ottogroup/koality/issues/327))
 - `FreshnessCheck` without a `database_accessor` computes its latest value once per run (checks of the same latest
   value share it), as with one: its data-exists query, its type lookup and its own query each scanned the table's
   history up to the checked day ([#223](https://github.com/ottogroup/koality/issues/223))
