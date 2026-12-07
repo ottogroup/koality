@@ -99,6 +99,11 @@ FROM
   `min_history` counts values, not days: with several rows per day, one earlier day can be enough, and with days
   without rows (e.g. weekdays only) the window holds fewer values than days.
 - Days before whose values are all equal (e.g. a constant count) have an interquartile range of 0: any other value
-  fails the check.
+  fails the check, by design, as a constant metric that changes is an outlier (10 after days of 10 passes, 11 fails).
+  `iqr_factor` can't widen that (it multiplies 0). To allow a change around a metric that's usually constant, check it
+  against fixed thresholds instead (e.g. a [`CountCheck`](count.md) with `lower_threshold` and `upper_threshold`), or
+  a [`RelCountChangeCheck`](rel_count_change.md) for a relative change, or learn them from its history with
+  [`adaptive_thresholds`](index.md#adaptive-thresholds) and `method: pct_change`, which allows a relative change
+  around a constant ([#317](https://github.com/ottogroup/koality/issues/317)).
 - With several rows on the day, the quartiles also come from every row of the days before: a day's rows are compared
   with the earlier rows, not with earlier days' aggregates. To check a daily total, check a table or view of totals.
