@@ -2743,6 +2743,10 @@ class CustomSqlCheck(DataQualityCheck):
 
     #: What `name` must look like: it is the query's column alias and the result's METRIC_NAME
     NAME_PATTERN: ClassVar[re.Pattern[str]] = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+    #: The option its SQL comes from, for errors in it
+    SQL_OPTION: ClassVar[str] = "sql"
+    #: Trailing semicolons (also before a final comment), which would end the query the SQL is embedded in
+    TRAILING_SEMICOLONS: ClassVar[re.Pattern[str]] = re.compile(r";(?:[;\s]|--[^\n]*+|/\*(?:[^*]|\*(?!/))*+\*/)*+$")
     #: A column in `sql`, replaced with its name in the data (see `in_memory_name`)
     COLUMN_PLACEHOLDER: ClassVar[re.Pattern[str]] = re.compile(r"\{column:([^{}]*)\}")
     #: Metric names of a missing table or missing data, which the executor and reports treat as such
@@ -2775,16 +2779,15 @@ class CustomSqlCheck(DataQualityCheck):
             msg = "sql must read the table as {table}, which stands for its data (fetched with a database_accessor)"
             raise KoalityError(msg)
         if options.get("metric_name") is not None:
-            msg = "a CustomSqlCheck's metric name is its name; set name instead of metric_name"
+            msg = f"a {type(self).__name__}'s metric name is its name; set name instead of metric_name"
             raise KoalityError(msg)
         self.metric_name = name
-        # A trailing semicolon (also before a final comment) would end the query it is embedded in
-        self.sql = re.sub(r";(?:[;\s]|--[^\n]*+|/\*(?:[^*]|\*(?!/))*+\*/)*+$", "", sql.strip()).rstrip()
+        self.sql = self.TRAILING_SEMICOLONS.sub("", sql.strip()).rstrip()
         self.columns = list(columns) if columns else None
         #: The columns `sql` names as `{column:...}`, which the executor fetches as well
         self.sql_columns = list(dict.fromkeys(column.strip() for column in self.COLUMN_PLACEHOLDER.findall(self.sql)))
         if "" in self.sql_columns:
-            msg = "sql names a blank column as {column:}; name one, e.g. {column:info.shop}"
+            msg = f"{self.SQL_OPTION} names a blank column as {{column:}}; name one, e.g. {{column:info.shop}}"
             raise KoalityError(msg)
         super().__init__(
             database_accessor=database_accessor,
@@ -2804,11 +2807,15 @@ class CustomSqlCheck(DataQualityCheck):
         """Return the WHERE clause of the check's filters, which `{where}` stands for ("" without filters)."""
         return self._where(self.filters)
 
+    def with_placeholders(self, sql: str) -> str:
+        """Return `sql` with `{column:...}` (the column's name in the data), `{table}` and `{where}` replaced."""
+        sql = self.COLUMN_PLACEHOLDER.sub(lambda match: self.in_memory_name(match.group(1).strip()), sql)
+        # str.replace, not str.format: the SQL may contain other braces, e.g. a struct literal
+        return sql.replace("{table}", self.table_ref(self.table)).replace("{where}", self.where_statement())
+
     def assemble_query(self) -> str:
         """Return `sql` with its placeholders replaced, as one value cast to DOUBLE (non-numeric text errors)."""
-        # str.replace, not str.format: the SQL may contain other braces, e.g. a struct literal
-        sql = self.COLUMN_PLACEHOLDER.sub(lambda match: self.in_memory_name(match.group(1).strip()), self.sql)
-        sql = sql.replace("{table}", self.table_ref(self.table)).replace("{where}", self.where_statement())
+        sql = self.with_placeholders(self.sql)
         # As a scalar subquery: DuckDB rejects more than one row or column
         return f"""
         SELECT
@@ -2826,6 +2833,119 @@ class CustomSqlCheck(DataQualityCheck):
             {self.table_ref(self.table)}
         {self.where_statement()}
         """
+
+
+class ConditionCheck(CustomSqlCheck):
+    """Check the share of rows meeting a SQL condition across their columns, e.g. `delivered_at >= ordered_at`.
+
+    The thresholds apply to the share (0 to 1) of the check's rows (those of its filters) meeting `condition`; a row
+    whose condition is NULL (e.g. of a NULL column) doesn't meet it. `{column:info.shop}` in `condition` is a column
+    as in a [`CustomSqlCheck`][koality.checks.CustomSqlCheck]'s `sql`.
+
+    Args:
+        table: The table to check (e.g. "orders", or "dataset.orders" in BigQuery).
+        name: The metric's name in the results, a SQL identifier (e.g. "delivery_after_order").
+        condition: A SQL boolean expression on a row's columns, in DuckDB's SQL (e.g. `delivered_at >= ordered_at`).
+        lower_threshold: The check fails if the share is below this.
+        upper_threshold: The check fails if the share is above this.
+        columns: The columns `condition` reads, which a `database_accessor` fetches (all columns by default) and the
+            diagnostics show: the most frequent combinations of their values among the rows that don't meet it.
+        check_column: The column the results show (optional; the condition doesn't use it).
+
+    `database_accessor` and `database_provider` are as in [`DataQualityCheck`][koality.checks.DataQualityCheck].
+    Further keyword options: see [`CheckOptions`][koality.checks.CheckOptions].
+
+    Example:
+        ```python
+        from koality.checks import ConditionCheck
+
+        ConditionCheck(
+            database_accessor="",
+            database_provider=None,
+            table="orders",
+            name="delivery_after_order",
+            condition="delivered_at >= ordered_at",
+            lower_threshold=0.999,
+            columns=["delivered_at", "ordered_at"],
+        )
+        ```
+
+    """
+
+    SQL_OPTION: ClassVar[str] = "condition"
+
+    def __init__(
+        self,
+        database_accessor: str,
+        database_provider: DatabaseProvider | None,
+        table: str,
+        name: str,
+        condition: str,
+        lower_threshold: float = -math.inf,
+        upper_threshold: float = math.inf,
+        *,
+        columns: list[str] | None = None,
+        check_column: str | None = None,
+        **options: Unpack[CheckOptions],
+    ) -> None:
+        """Initialize the condition check."""
+        # A trailing semicolon would end the query it is embedded in, as in a CustomSqlCheck's sql
+        self.condition = self.TRAILING_SEMICOLONS.sub("", condition.strip()).rstrip()
+        if not self.condition:
+            msg = "condition can't be blank; write a SQL boolean expression, e.g. delivered_at >= ordered_at"
+            raise KoalityError(msg)
+        super().__init__(
+            database_accessor=database_accessor,
+            database_provider=database_provider,
+            table=table,
+            name=name,
+            sql=f"SELECT AVG(IF({self.meets()}, 1, 0)) FROM {{table}} {{where}}",
+            lower_threshold=lower_threshold,
+            upper_threshold=upper_threshold,
+            columns=columns,
+            check_column=check_column,
+            **options,
+        )
+
+    def meets(self) -> str:
+        """Return whether a row meets the condition, FALSE (not NULL) for a NULL condition."""
+        # On lines of its own: a trailing comment in the condition ends at its line
+        return f"COALESCE((\n{self.condition}\n), FALSE)"
+
+    def diagnostics_query(self) -> tuple[str, str] | None:
+        """Return the most frequent combinations of `columns` among the rows not meeting the condition.
+
+        Those meeting it if too many do (the upper threshold crossed); None without `columns`.
+        """
+        if not self.columns:
+            return None
+        meets = self.with_placeholders(self.meets())
+        description, condition = (
+            ("Rows meeting the condition", meets)
+            if self.crossed == "upper"
+            else ("Rows not meeting the condition", f"NOT {meets}")
+        )
+        where = self.where_statement()
+        where = f"{where}\n    AND {condition}" if where else f"WHERE\n    {condition}"
+        names = [self.in_memory_name(column) for column in self.columns]
+        # Named as configured, so that struct fields with the same name (`a.id`, `b.id`) stay apart in the rows
+        columns = ", ".join(
+            f"{column} AS {quote_identifier(name)}" for column, name in zip(names, self.columns, strict=True)
+        )
+        return (
+            description,
+            f"""
+        SELECT
+            {columns},
+            COUNT(*) AS count
+        FROM
+            {self.table_ref(self.table)}
+        {where}
+        GROUP BY ALL
+        ORDER BY count DESC, {", ".join(f"{column} NULLS FIRST" for column in names)}
+        LIMIT {self.diagnostics_sample_size}
+        """,
+        )
 
 
 class DriftCheck(DataQualityCheck):

@@ -48,6 +48,7 @@ generates for the example and the pitfalls to know.
 
 | Check | Value |
 |---|---|
+| [`ConditionCheck`](condition.md) | the share of rows meeting your own condition across their columns, e.g. `delivered_at >= ordered_at` |
 | [`CustomSqlCheck`](custom_sql.md) | the value of your own SQL query |
 
 ## How a check runs

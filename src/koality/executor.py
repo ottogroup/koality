@@ -151,12 +151,14 @@ def create_checks(config: Config, database_provider: DatabaseProvider | None = N
             measured = _measured(check_config)
             first = seen.setdefault(key, (check_bundle.name, index, measured))
             if first[2] != measured:
+                # A CustomSqlCheck's or ConditionCheck's metric name is its `name`, which rejects a metric_name
+                rename = "another name" if "name" in type(check_config).model_fields else "a metric_name"
                 msg = (
                     f"Bundle {check_bundle.name!r}, check {index} ({check_config.check_type}) measures another value "
                     f"than bundle {first[0]!r}, check {first[1]} as the same metric {check.name!r} of table "
                     f"{check.table!r}, column {check.check_column!r} and identifier {check.identifier!r}: their "
                     "results (e.g. in result_table, and adaptive_thresholds' history) couldn't be told apart; give "
-                    "one a metric_name (https://github.com/ottogroup/koality/issues/240)"
+                    f"one {rename} (https://github.com/ottogroup/koality/issues/240)"
                 )
                 raise KoalityError(msg)
             checks.append(check)

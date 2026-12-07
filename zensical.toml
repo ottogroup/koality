@@ -16,6 +16,7 @@ nav = [
   { "Checks" = [
     { "Overview" = "checks/index.md" },
     { "AverageCheck" = "checks/average.md" },
+    { "ConditionCheck" = "checks/condition.md" },
     { "CountCheck" = "checks/count.md" },
     { "CustomSqlCheck" = "checks/custom_sql.md" },
     { "DriftCheck" = "checks/drift.md" },
