@@ -709,7 +709,11 @@ def _set_single_field(target: dict[str, Any], field_name: str, value: str, *, is
 # Known fields that should be set directly, not treated as filters; run-level settings are included so that
 # setting one on a check is reported as an unknown key rather than as a filter without a column
 _KNOWN_CHECK_FIELDS = (
-    _CHECK_FIELDS | frozenset(_GlobalDefaults.model_fields) | frozenset(_GlobalDefaults.model_computed_fields)
+    _CHECK_FIELDS
+    | frozenset(_GlobalDefaults.model_fields)
+    | frozenset(_GlobalDefaults.model_computed_fields)
+    # A check's own, never from the defaults
+    | {"metric_name"}
 )
 # Each check type's own fields, also those it doesn't take from the defaults (e.g. a CustomSqlCheck's `sql`)
 _FIELDS_BY_CHECK_TYPE = {

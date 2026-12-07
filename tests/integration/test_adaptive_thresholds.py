@@ -215,13 +215,17 @@ def test_checks_sharing_a_history_keep_their_configured_thresholds(
     conn: duckdb.DuckDBPyConnection,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Two checks with the same metric, table, column and identifier can't be told apart in result_table."""
+    """Two checks of the same metric, table, column and identifier share their rows in result_table.
+
+    Checks measuring the same value (here: once monitor_only) may; ones measuring different values under the same
+    metric are rejected (https://github.com/ottogroup/koality/issues/240).
+    """
     _history(conn, 10)
     adaptive = {"method": "iqr", "window_days": 14}
     config = _config(DAY, adaptive).model_dump(exclude={"defaults": {"persist_results"}})
     checks = config["check_bundles"][0]["checks"]
-    # The same count, but only of S1: its result has the same key as the count of all rows
-    checks.append({**checks[0], "filters": {"shop": {"column": "shop", "value": "S1"}}})
+    # The same count, monitor_only: its result has the same key
+    checks.append({**checks[0], "monitor_only": True})
     executor = CheckExecutor(Config.model_validate(config), duckdb_client=conn, send_alerts=False)
 
     with caplog.at_level(logging.WARNING, logger="koality.adaptive"):

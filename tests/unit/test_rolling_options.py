@@ -32,7 +32,7 @@ def _config(*checks: dict[str, Any], defaults: dict[str, Any] | None = None) -> 
 
 def test_rolling_days_sets_the_window_and_the_fetched_days() -> None:
     """The window is the day and the rolling_days before it (14 by default), and the run fetches those days."""
-    default, week = create_checks(_config(ROLLING, {**ROLLING, "rolling_days": 7}))
+    default, week = create_checks(_config(ROLLING, {**ROLLING, "rolling_days": 7, "metric_name": "week_in_set"}))
 
     assert (default.rolling_days, week.rolling_days) == (14, 7)
     assert "DATE '2024-01-31' - INTERVAL 7 DAY" in week.query

@@ -33,9 +33,9 @@ from koality.checks import (
     staged_table_ref,
     validate_table_name,
 )
-from koality.exceptions import DatabaseError
+from koality.exceptions import DatabaseError, KoalityError
 from koality.extensions import connect, load_extensions
-from koality.models import _CHECK_FIELDS_BY_TYPE, Config, DatabaseProvider
+from koality.models import _CHECK_FIELDS_BY_TYPE, CHECK, Config, DatabaseProvider
 from koality.utils import (
     flat_column,
     format_sql,
@@ -117,12 +117,17 @@ def create_checks(config: Config, database_provider: DatabaseProvider | None = N
     """Create the checks of all bundles of `config`, with their merged defaults; no database is needed.
 
     Raises:
-        KoalityError: If a check's settings don't work together (e.g. a distinct count of `*`).
+        KoalityError: If a check's settings don't work together (e.g. a distinct count of `*`), or two checks measure
+            different values (e.g. two RangeRatioChecks' ranges) as the same metric of the same table, column and
+            identifier, so their results couldn't be told apart.
 
     """
     checks = []
+    # The first check of each result's key (metric, table, column, identifier): its bundle, index and what it measures.
+    # Checks measuring the same value, e.g. once monitor_only and once failing the run, may share a key
+    seen: dict[tuple[str, str, str, str], tuple[str, int, dict[str, Any]]] = {}
     for check_bundle in config.check_bundles:
-        for check_config in check_bundle.checks:
+        for index, check_config in enumerate(check_bundle.checks):
             check_factory = CHECK_MAP[check_config.check_type]
             check_kwargs = check_config.model_dump(exclude={"check_type"}, exclude_none=True)
 
@@ -134,8 +139,49 @@ def create_checks(config: Config, database_provider: DatabaseProvider | None = N
             check_kwargs["database_provider"] = database_provider
             check_kwargs["identifier_format"] = config.defaults.identifier_format
             check_kwargs["identifier_placeholder"] = config.defaults.identifier_placeholder
-            checks.append(check_factory(**check_kwargs))
+            check = check_factory(**check_kwargs)
+            key = (check.name, check.table, check.check_column, check.identifier)
+            measured = _measured(check_config)
+            first = seen.setdefault(key, (check_bundle.name, index, measured))
+            if first[2] != measured:
+                msg = (
+                    f"Bundle {check_bundle.name!r}, check {index} ({check_config.check_type}) measures another value "
+                    f"than bundle {first[0]!r}, check {first[1]} as the same metric {check.name!r} of table "
+                    f"{check.table!r}, column {check.check_column!r} and identifier {check.identifier!r}: their "
+                    "results (e.g. in result_table, and adaptive_thresholds' history) couldn't be told apart; give "
+                    "one a metric_name (https://github.com/ottogroup/koality/issues/240)"
+                )
+                raise KoalityError(msg)
+            checks.append(check)
     return checks
+
+
+# A check's options that don't change the value it measures (see `_measured`)
+_REPORTING_OPTIONS = frozenset(
+    {
+        "lower_threshold",
+        "upper_threshold",
+        "monitor_only",
+        "extra_info",
+        "date_info",
+        "diagnostics",
+        "adaptive_thresholds",
+        "metric_name",
+    },
+)
+
+
+def _measured(check_config: CHECK) -> dict[str, Any]:
+    """Return what a check measures: its options but the thresholds and how it reports, and without its day.
+
+    Compared as a dict, so filters in another order are the same; results of another day have their own DATE.
+    """
+    measured = check_config.model_dump(exclude=set(_REPORTING_OPTIONS))
+    measured["filters"] = {
+        name: {key: value for key, value in spec.items() if not (spec.get("type") == "date" and key == "value")}
+        for name, spec in (measured.get("filters") or {}).items()
+    }
+    return measured
 
 
 def _filter_columns(filters: dict[str, dict[str, Any]], *, fetched: bool) -> set[str]:

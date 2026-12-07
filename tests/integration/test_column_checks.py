@@ -621,6 +621,20 @@ def test_occurrence_check(
     assert result["UPPER_THRESHOLD"] == upper_threshold
 
 
+def test_occurrence_check_named_like_a_keyword(duckdb_client: duckdb.DuckDBPyConnection) -> None:
+    """Its query orders by the metric, which a metric_name such as `order` must not break."""
+    check = OccurrenceCheck(
+        database_accessor="",
+        database_provider=None,
+        max_or_min="max",
+        table="dummy_table",
+        check_column="product_number",
+        metric_name="order",
+    )
+
+    assert check(duckdb_client)["RESULT"] == "SUCCESS"
+
+
 def test_occurrence_check_faulty_mode() -> None:
     """Test faulty mode for occurrence check."""
     with pytest.raises(KoalityError, match="supported modes 'min' or 'max'"):
