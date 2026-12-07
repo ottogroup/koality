@@ -21,6 +21,7 @@ from koality.executor import (
     create_checks,
     data_requirements,
     fetch_query,
+    fetched_names,
     freshness_staging,
     schema_staging,
 )
@@ -138,6 +139,15 @@ def _explain(
     # With a database_accessor, a run fetches the source rows into a staging catalog and the checks read them there
     fetched = bool(config.database_accessor)
     requirements = data_requirements(checks) if fetched else {}
+    # The names struct fields are fetched under, as a run names them (https://github.com/ottogroup/koality/issues/225)
+    table_columns = {
+        table: CheckExecutor._columns_fetched_with(table, table_requirements, backend) if connected else []  # noqa: SLF001
+        for table, table_requirements in requirements.items()
+    }
+    names = {
+        table: fetched_names(table_requirements["columns"], table_columns[table])
+        for table, table_requirements in requirements.items()
+    }
     labels = [
         (bundle.name, index, check.check_type, [name for name, spec in check.filters.items() if spec.type == "date"])
         for bundle in config.check_bundles
@@ -157,6 +167,7 @@ def _explain(
             continue
         if fetched:
             check.staging_catalog = STAGING_CATALOG
+            check.fetched_names = {table: names.get(table, {}) for table in check.source_tables()}
         check_tables = list(_required_columns(check, fetched=fetched))
         if isinstance(check, FreshnessCheck):
             staged.add(check.staged_table)
@@ -189,7 +200,9 @@ def _explain(
 
     # The rows of each table, and the latest value of each FreshnessCheck
     sources: list[tuple[str, Callable[[], str]]] = [
-        (table, functools.partial(fetch_query, table, requirements[table], backend)) for table in tables if fetched
+        (table, functools.partial(fetch_query, table, requirements[table], backend, table_columns.get(table, [])))
+        for table in tables
+        if fetched
     ] + [
         (
             f"{check.table} (latest {check.check_column}, as {name})",

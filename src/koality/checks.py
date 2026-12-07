@@ -287,6 +287,8 @@ class DataQualityCheck(abc.ABC):
         )
         # Set by the executor once the check's data has been staged (see `table_ref`)
         self.staging_catalog: str | None = None
+        # Set by the executor too: per table, the name each struct field was fetched under (see `in_memory_name`)
+        self.fetched_names: dict[str, dict[str, str]] = {}
 
         # Identifier format configuration
         self.identifier_format = identifier_format
@@ -329,13 +331,28 @@ class DataQualityCheck(abc.ABC):
             return self.in_memory_name(self.check_column)
         return self.check_column
 
-    def in_memory_name(self, column: str) -> str:
-        """Return `column` as in-memory queries name it: a struct field (`a.b`) flattened (`a_b`) if fetched.
+    def in_memory_name(self, column: str, table: str | None = None) -> str:
+        """Return `column` (of `table`, by default the check's) as in-memory queries name it.
 
-        Only with a database_accessor, whose rows the executor fetches with struct fields flattened; DuckDB's own
-        tables keep the dotted notation (see `in_memory_column`).
+        A struct field (`a.b`) fetched with a database_accessor is read under the name the executor fetched it under
+        (`fetched_names`, `a_b` unless another column had it, https://github.com/ottogroup/koality/issues/225);
+        DuckDB's own tables keep the dotted notation (see `in_memory_column`).
         """
-        return quote_reserved(flat_column(column) if self.database_accessor else column)
+        if not self.database_accessor:
+            return quote_reserved(column)
+        return quote_reserved(self._fetched(table).get(column) or flat_column(column))
+
+    def _where(self, filters: dict[str, dict[str, Any]], table: str | None = None) -> str:
+        """Return the WHERE statement of `filters` on `table` (by default the check's), as named in memory."""
+        return self.assemble_where_statement(
+            filters,
+            database_accessor=self.database_accessor,
+            names=self._fetched(table),
+        )
+
+    def _fetched(self, table: str | None = None) -> dict[str, str]:
+        """Return the names `table`'s (by default the check's) struct fields were fetched under, if it was fetched."""
+        return self.fetched_names.get(table or self.table, {})
 
     @property
     def in_memory_date_column(self) -> str:
@@ -752,6 +769,7 @@ class DataQualityCheck(abc.ABC):
         strip_dotted_columns: bool = True,
         database_accessor: str | None = None,
         dialect: SqlDialect = DUCKDB_DIALECT,
+        names: dict[str, str] | None = None,
     ) -> str:
         """Generate the where statement for the check query using the specified filters.
 
@@ -770,6 +788,8 @@ class DataQualityCheck(abc.ABC):
                 converted to underscores.
             dialect: How values, date columns and date literals are written (DuckDB by default; the fetch
                 query uses the source's backend, e.g. BigQuery literals).
+            names: The names the executor fetched struct fields under (a check's `fetched_names` of its table),
+                read instead of their flattened names.
 
         Example:
             ```python
@@ -809,7 +829,8 @@ class DataQualityCheck(abc.ABC):
             # Callers can disable this by setting `strip_dotted_columns=False`
             # (used when querying source DBs where the original dotted expression is needed).
             if isinstance(column, str) and "." in column and strip_dotted_columns and database_accessor:
-                column = flat_column(column)
+                # The name it was fetched under (see `fetched_names`)
+                column = (names or {}).get(column) or flat_column(column)
                 # else: keep dotted notation for native DuckDB struct support
             column = dialect.column(column)
 
@@ -912,14 +933,14 @@ class ColumnTransformationCheck(DataQualityCheck, abc.ABC):
         """Assemble the complete SQL query for this check."""
         main_query = self.query_boilerplate(self.transformation_statement())
 
-        if where_statement := self.assemble_where_statement(self.filters, database_accessor=self.database_accessor):
+        if where_statement := self._where(self.filters):
             return main_query + "\n" + where_statement
 
         return main_query
 
     def diagnostics_where(self) -> str:
         """Return the WHERE statement selecting the rows the check's value is computed from."""
-        return self.assemble_where_statement(self.filters, database_accessor=self.database_accessor)
+        return self._where(self.filters)
 
     def values_query(
         self,
@@ -960,7 +981,7 @@ class ColumnTransformationCheck(DataQualityCheck, abc.ABC):
             {self.table_ref(self.table)}
         """
 
-        if where_statement := self.assemble_where_statement(self.filters, database_accessor=self.database_accessor):
+        if where_statement := self._where(self.filters):
             return f"{data_exists_query}\n{where_statement}"
 
         return data_exists_query
@@ -1255,7 +1276,7 @@ class RollingValuesInSetCheck(ValuesInSetCheck):
             f"AND DATE '{date_val}'"
         )
 
-        if where_statement := self.assemble_where_statement(self.filters, database_accessor=self.database_accessor):
+        if where_statement := self._where(self.filters):
             return where + "\nAND\n" + where_statement.removeprefix("WHERE\n")
 
         return where
@@ -1848,7 +1869,7 @@ class OccurrenceCheck(ColumnTransformationCheck):
         order = {"max": "DESC", "min": "ASC"}[self.max_or_min]
         return f"""
             {self.query_boilerplate(self.transformation_statement())}
-            {self.assemble_where_statement(self.filters, database_accessor=self.database_accessor)}
+            {self._where(self.filters)}
             GROUP BY {self.in_memory_column}
             ORDER BY {quote_reserved(self.name)} {order}
             LIMIT 1  -- only the first entry is needed
@@ -2006,11 +2027,11 @@ class MatchRateCheck(DataQualityCheck):
         # (a struct field fetched flattened, `meta_shop`, else as written, `meta.shop`), whatever their names
         # (https://github.com/ottogroup/koality/issues/293)
         right_column_statement = ",\n    ".join(
-            f"{self.in_memory_name(column)} AS koality_join_{index}"
+            f"{self.in_memory_name(column, self.right_table)} AS koality_join_{index}"
             for index, column in enumerate(self.join_columns_right)
         )
         join_on_statement = "\n    AND\n    ".join(
-            f"lefty.{self.in_memory_name(column)} = righty.koality_join_{index}"
+            f"lefty.{self.in_memory_name(column, self.left_table)} = righty.koality_join_{index}"
             for index, column in enumerate(self.join_columns_left)
         )
 
@@ -2022,14 +2043,14 @@ class MatchRateCheck(DataQualityCheck):
                     TRUE AS in_right_table
                 FROM
                     {self.table_ref(self.right_table)}
-                {self.assemble_where_statement(self.filters_right, database_accessor=self.database_accessor)}
+                {self._where(self.filters_right, self.right_table)}
             ),
             lefty AS (
                 SELECT
                     *
                 FROM
                     {self.table_ref(self.left_table)}
-                {self.assemble_where_statement(self.filters_left, database_accessor=self.database_accessor)}
+                {self._where(self.filters_left, self.left_table)}
             )
 
             SELECT
@@ -2059,7 +2080,7 @@ class MatchRateCheck(DataQualityCheck):
                 COUNT(*) AS right_counter,
             FROM
                 {self.table_ref(self.right_table)}
-            {self.assemble_where_statement(self.filters_right, database_accessor=self.database_accessor)}
+            {self._where(self.filters_right, self.right_table)}
         ),
 
         lefty AS (
@@ -2067,7 +2088,7 @@ class MatchRateCheck(DataQualityCheck):
                 COUNT(*) AS left_counter,
             FROM
                 {self.table_ref(self.left_table)}
-            {self.assemble_where_statement(self.filters_left, database_accessor=self.database_accessor)}
+            {self._where(self.filters_left, self.left_table)}
         )
 
         SELECT
@@ -2168,7 +2189,7 @@ class RelCountChangeCheck(DataQualityCheck):
     def assemble_query(self) -> str:
         """Assemble the SQL query for calculating relative count change."""
         # The filters extend the WHERE below; only the leading keyword is replaced, not "WHERE" inside a value
-        where_statement = self.assemble_where_statement(self.filters, database_accessor=self.database_accessor)
+        where_statement = self._where(self.filters)
         where_statement = "AND\n" + where_statement.removeprefix("WHERE\n") if where_statement else ""
         if not self.date_filter:
             msg = "RelCountChangeCheck requires a filter with type='date'"
@@ -2244,7 +2265,7 @@ class RelCountChangeCheck(DataQualityCheck):
 
         # Laid out as the other checks' WHERE, the day's condition first (https://github.com/ottogroup/koality/issues/197)
         where = f"WHERE\n    CAST({date_col} AS DATE) = DATE '{date_val}'"
-        if where_statement := self.assemble_where_statement(self.filters, database_accessor=self.database_accessor):
+        if where_statement := self._where(self.filters):
             where += "\nAND\n" + where_statement.removeprefix("WHERE\n")
         return f"{data_exists_query}\n{where}"
 
@@ -2350,7 +2371,7 @@ class IqrOutlierCheck(ColumnTransformationCheck):
 
         filters = {k: v for k, v in self.filters.items() if v["type"] != "date"}
 
-        if where_statement := self.assemble_where_statement(filters, database_accessor=self.database_accessor):
+        if where_statement := self._where(filters):
             where_statement = "\nAND\n" + where_statement.removeprefix("WHERE\n")
         # The day's most extreme value on the checked side, so that an outlier in any of its rows fails the check, and
         # the result doesn't depend on the rows' order (https://github.com/ottogroup/koality/issues/195); a NaN first,
@@ -2475,7 +2496,7 @@ class IqrOutlierCheck(ColumnTransformationCheck):
         """
         filters = {k: v for k, v in self.filters.items() if v["type"] != "date"}
 
-        where_statement = self.assemble_where_statement(filters, database_accessor=self.database_accessor)
+        where_statement = self._where(filters)
         if self.date_filter:
             # Laid out as the other checks' WHERE, the day's condition first
             # (https://github.com/ottogroup/koality/issues/197)
@@ -2770,7 +2791,7 @@ class CustomSqlCheck(DataQualityCheck):
 
     def where_statement(self) -> str:
         """Return the WHERE clause of the check's filters, which `{where}` stands for ("" without filters)."""
-        return self.assemble_where_statement(self.filters, database_accessor=self.database_accessor)
+        return self._where(self.filters)
 
     def assemble_query(self) -> str:
         """Return `sql` with its placeholders replaced, as one value cast to DOUBLE (non-numeric text errors)."""
@@ -2905,7 +2926,7 @@ class DriftCheck(DataQualityCheck):
         """Return the CTEs `days` (the rows: `is_current` and `value`) and `counts` (each side's number of rows)."""
         date_column = self._date_column()
         day = self._day()
-        where = self.assemble_where_statement(self.filters, database_accessor=self.database_accessor)
+        where = self._where(self.filters)
         where = "AND " + where.removeprefix("WHERE\n") if where else ""
         return f"""
         days AS (
@@ -3066,7 +3087,7 @@ class DriftCheck(DataQualityCheck):
     def assemble_data_exists_query(self) -> str:
         """Assemble the query that finds a table without values of the column on the checked day."""
         date_column = self._date_column()
-        where = self.assemble_where_statement(self.filters, database_accessor=self.database_accessor)
+        where = self._where(self.filters)
         where = "AND " + where.removeprefix("WHERE\n") if where else ""
         return f"""
         SELECT

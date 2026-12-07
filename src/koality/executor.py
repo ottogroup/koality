@@ -422,17 +422,50 @@ def _name_key(name: str) -> str:
         return name.lower()
 
 
-def fetch_query(table: str, requirements: Mapping[str, set], backend: Backend) -> str:
+def fetched_names(columns: Iterable[str], table_columns: Iterable[str] = ()) -> dict[str, str]:
+    """Return the name each struct field (`a.b`) of `columns` is fetched under, as `fetch_query` fetches it.
+
+    Its flattened name (`a_b`, see `flat_column`), with a suffix (`a_b_1`) if another fetched column, or with all
+    columns fetched (`*`) one of `table_columns`, already has it, compared unquoted and ignoring case as DuckDB does:
+    a check then reads its own column, not another of the same name
+    (https://github.com/ottogroup/koality/issues/225). Other columns keep their names, and the same field written
+    twice (`x.y`, `"x".y`) has one.
+    """
+    columns = sorted(column for column in set(columns) if column != "*")
+    taken = {_name_key(column) for column in table_columns} | {
+        _name_key(column) for column in columns if "." not in column
+    }
+    names: dict[str, str] = {}
+    by_key: dict[str, str] = {}
+    for column in columns:
+        if "." not in column:
+            continue
+        if (key := _name_key(column)) in by_key:
+            names[column] = by_key[key]
+            continue
+        base = name = flat_column(column)
+        index = 1
+        while _name_key(name) in taken:
+            # Inside the quotes of a quoted flat name (e.g. `"meta_shop_1"`), so it stays a name
+            name = f'{base[:-1]}_{index}"' if base.endswith('"') else f"{base}_{index}"
+            index += 1
+        taken.add(_name_key(name))
+        names[column] = by_key[key] = name
+    return names
+
+
+def fetch_query(
+    table: str,
+    requirements: Mapping[str, set],
+    backend: Backend,
+    table_columns: Iterable[str] = (),
+) -> str:
     """Return the SELECT that fetches `table`'s required columns and rows from the source, in `backend`'s SQL.
 
     `requirements` is the table's entry of `data_requirements`: its filter groups (see `_fetch_where`) are combined
-    into one WHERE clause.
+    into one WHERE clause. A struct field (`value.shopId`) is fetched under its name in `fetched_names`, which avoids
+    `table_columns` (the table's columns, if all are fetched).
     """
-    # Use configured column names when building the SELECT list. For columns that
-    # reference nested fields (e.g., "value.shopId") keep the configured expression
-    # in the SELECT but alias it to the flattened in-memory column name ("shopId").
-    # This preserves the configured prefix in the SELECT while ensuring checks can
-    # reference the flattened column name when querying the in-memory table.
     raw_cols = sorted(set(requirements["columns"]))
     # All columns (e.g. for a CustomSqlCheck): a column named as well would be fetched twice, except a struct
     # field (fetched flattened) and a pseudo-column, which `*` leaves out (e.g. BigQuery's _PARTITIONTIME)
@@ -448,43 +481,19 @@ def fetch_query(table: str, requirements: Mapping[str, set], backend: Backend) -
     if not raw_cols:
         columns = "*"
     else:
-        # Each fetched name's `_name_key` and that of the column it's fetched from
-        seen_flats: dict[str, str] = {}
+        # Of all the columns named, as the executor names them for the checks (`*` leaves the others out here)
+        names = fetched_names(requirements["columns"], table_columns)
+        # The same column named twice, quoted and not (e.g. `x.y` and `"x".y`, `Shop` and `shop`): fetched once
+        seen: set[str] = set()
         select_parts: list[str] = []
         for col in raw_cols:
             if col == "*":
                 select_parts.append("*")
-                continue
-            # The same column named twice, quoted and not (e.g. `x.y` and `"x".y`): fetched once
-            if seen_flats.get(_name_key(flat_column(col))) == _name_key(col):
-                continue
-            if isinstance(col, str) and "." in col:
-                # Replace dots with underscores for deterministic aliasing
-                # e.g., "value.shopId" becomes "value_shopId"
-                flat = flat_column(col)
-                # Make flattened name unique if duplicate arises
-                base = flat
-                idx = 1
-                while _name_key(flat) in seen_flats:
-                    # Inside the quotes of a quoted flat name (e.g. `"meta_shop_1"`), so it stays a name
-                    flat = f'{base[:-1]}_{idx}"' if base.endswith('"') else f"{base}_{idx}"
-                    idx += 1
-                seen_flats[_name_key(flat)] = _name_key(col)
-                select_parts.append(f"{backend.column(col)} AS {backend.column(flat)}")
-            # Non-nested column, ensure uniqueness
-            elif _name_key(col) in seen_flats:
-                base = col
-                idx = 1
-                new_col = col
-                while _name_key(new_col) in seen_flats:
-                    new_col = f'{base[:-1]}_{idx}"' if base.endswith('"') else f"{base}_{idx}"
-                    idx += 1
-                seen_flats[_name_key(new_col)] = _name_key(col)
-                select_parts.append(f"{backend.column(col)} AS {backend.column(new_col)}")
-            else:
-                seen_flats[_name_key(col)] = _name_key(col)
+            elif (key := _name_key(col)) not in seen:
+                seen.add(key)
                 # A keyword quoted as the source quotes it, e.g. `"order"` (see `SqlDialect.column`)
-                select_parts.append(backend.column(col))
+                alias = f" AS {backend.column(names[col])}" if col in names else ""
+                select_parts.append(f"{backend.column(col)}{alias}")
         columns = ", ".join(select_parts)
 
     where = _fetch_where(requirements["filters"], backend)
@@ -749,9 +758,12 @@ class CheckExecutor:
             msg = f"Could not attach staging catalog {self.staging_catalog}"
             raise DatabaseError(msg) from e
         backend = self.backend
+        names_by_table: dict[str, dict[str, str]] = {}
         for table, requirements in data_requirements.items():
+            table_columns = self._columns_fetched_with(table, requirements, backend)
+            names_by_table[table] = fetched_names(requirements["columns"], table_columns)
             try:
-                select_query = fetch_query(table, requirements, backend)
+                select_query = fetch_query(table, requirements, backend, table_columns)
                 if self.verbose:
                     log.debug("Fetching data for table %s\nQuery:\n%s", table, format_sql(select_query))
                 # Execute the query to get the data as a DuckDB relation (read by name in the SQL below)
@@ -772,6 +784,23 @@ class CheckExecutor:
 
         for check in self.checks:
             check.staging_catalog = self.staging_catalog
+            # The names its struct fields were fetched under (https://github.com/ottogroup/koality/issues/225)
+            check.fetched_names = {table: names_by_table.get(table, {}) for table in check.source_tables()}
+
+    @staticmethod
+    def _columns_fetched_with(table: str, requirements: Mapping[str, set], backend: Backend) -> list[str]:
+        """Return `table`'s columns if all of them are fetched with a struct field, which mustn't take a name of theirs.
+
+        Empty otherwise, or if they can't be looked up (then a field's name only avoids the other fetched columns).
+        """
+        columns = requirements["columns"]
+        if "*" not in columns or not any("." in column for column in columns if column != "*"):
+            return []
+        try:
+            return backend.columns(table)
+        except (duckdb.Error, DatabaseError):
+            log.warning("Could not look up the columns of %s, which a struct field fetched mustn't be named", table)
+            return []
 
     def _fetch_latest_values(self, backend: Backend) -> None:
         """Stage the latest value each FreshnessCheck reads, fetched from the source (see `freshness_staging`).
