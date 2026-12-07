@@ -777,11 +777,13 @@ class CheckExecutor:
         are stored in a results dict for further processing.
 
         Each run starts afresh, so an executor can run again: its checks, results and data-existence answers are
-        this run's only (https://github.com/ottogroup/koality/issues/212).
+        this run's only (https://github.com/ottogroup/koality/issues/212). Until its checks have run, `check_errored`
+        and `check_failed` are True, so a run that raises doesn't read as a clean one
+        (https://github.com/ottogroup/koality/issues/322).
         """
         self.checks = []
         self.result_dicts = []
-        self.check_failed = self.check_errored = False
+        self.check_failed = self.check_errored = True
         self._data_existence_cache = {}
         self.checks = self._instantiate_checks()
         if self.result_table is not None:

@@ -1018,3 +1018,24 @@ def test_an_executor_runs_again_afresh() -> None:
     assert executor.result_dicts[0]["METRIC_NAME"] == "row_count"
     assert json.loads(first)["checks"][0]["metric"] == "data_exists"
     assert json.loads(render(executor, "json"))["checks"][0]["result"] == "SUCCESS"
+
+
+@pytest.mark.parametrize("step", ["_instantiate_checks", "fetch_data_into_memory", "_run_checks"])
+def test_a_run_that_raises_is_errored(step: str) -> None:
+    """A run that raises before its checks have results reads as errored, also after a clean run.
+
+    Its flags used to read False, as for a clean run (https://github.com/ottogroup/koality/issues/322).
+    """
+    conn = duckdb.connect(":memory:")
+    conn.execute("ATTACH ':memory:' AS src")
+    conn.execute("CREATE TABLE src.orders AS SELECT DATE '2024-01-01' AS d")
+    config = _count_config(Path("unused.log"), 1).model_copy(update={"database_accessor": "src"})
+    executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False, writes_log=False)
+    executor.run()
+    assert (executor.check_failed, executor.check_errored) == (False, False)
+
+    with patch.object(CheckExecutor, step, side_effect=RuntimeError("boom")), pytest.raises(RuntimeError):
+        executor.run()
+
+    assert (executor.check_failed, executor.check_errored) == (True, True)
+    assert executor.result_dicts == []

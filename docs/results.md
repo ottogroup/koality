@@ -134,7 +134,9 @@ check with its message, e.g.
 | `130`| The run was interrupted (e.g. Ctrl-C or SIGINT).                                                       |
 
 Checks with `monitor_only: true` never fail a run because of their thresholds, but missing data still fails it
-and errors still count. This matches `CheckExecutor.check_failed` and `CheckExecutor.check_errored` in Python.
+and errors still count. This matches `CheckExecutor.check_failed` and `CheckExecutor.check_errored` in Python,
+which are both `True` after a `run()` that raised before its checks had results; the reason is the exception,
+not in `get_failed_checks_msg()`.
 
 Use `--exit-zero` to exit with `0` even if checks fail or error. Configuration, database setup, data loading
 (e.g. a missing table) and result persistence (`result_table`) errors still exit with `2`.
