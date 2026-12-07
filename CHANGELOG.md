@@ -251,6 +251,10 @@ Types of changes:
 
 ### Fixed
 
+- A `CheckExecutor` that runs again starts afresh: its second `run()` added its checks to the first run's, so they
+  counted twice (also in the `log_path` file), the report raised, alerts weren't sent, adaptive thresholds took the
+  checks for ones sharing a history, and missing data was the first run's; a run's checks are its config's, so checks
+  appended to `executor.checks` before `run()` aren't run ([#212](https://github.com/ottogroup/koality/issues/212))
 - BigQuery: a table written with quoted parts (`` `sales`.orders ``, `"sales".orders`) or spaces around its dots is put
   in backticks part by part, and a name with a quoted part holding dots (`` `project.sales.orders` ``) is read as
   BigQuery reads it; the reference was `` ``sales`.orders` ``, and looking up its columns rejected backticks

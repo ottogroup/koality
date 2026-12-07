@@ -61,7 +61,7 @@ def check_records(executor: CheckExecutor) -> list[dict[str, Any]]:
         (bundle.name, index) for bundle in executor.config.check_bundles for index in range(len(bundle.checks))
     ]
     if not len(positions) == len(executor.checks) == len(executor.result_dicts):
-        msg = "The executor hasn't run its checks exactly once: render the report of an executor after one run()"
+        msg = "The executor hasn't run all its checks: render the report of an executor after its run()"
         raise ValueError(msg)
     records = []
     for (bundle, index), check, result in zip(positions, executor.checks, executor.result_dicts, strict=True):

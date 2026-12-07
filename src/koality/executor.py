@@ -775,8 +775,15 @@ class CheckExecutor:
         When walking through the different checks, parameters are updated using global
         defaults, check defaults of bundles, and a check's parameters. Check results
         are stored in a results dict for further processing.
+
+        Each run starts afresh, so an executor can run again: its checks, results and data-existence answers are
+        this run's only (https://github.com/ottogroup/koality/issues/212).
         """
-        self.checks.extend(self._instantiate_checks())
+        self.checks = []
+        self.result_dicts = []
+        self.check_failed = self.check_errored = False
+        self._data_existence_cache = {}
+        self.checks = self._instantiate_checks()
         if self.result_table is not None:
             apply_adaptive_thresholds(self.checks, self.backend, self.result_table)
 
@@ -1009,7 +1016,7 @@ class CheckExecutor:
         without, so that it never reports an earlier run's (https://github.com/ottogroup/koality/issues/198); appended
         (`log_mode: append`), every run adds its block.
         """
-        # As koality.report's check_records, which raises for an executor that ran more than once
+        # As koality.report's check_records
         results = [
             "FAIL" if result.get("METRIC_NAME") in ("data_exists", "table_exists") else result.get("RESULT", status)
             for status, result in zip((check.status for check in self.checks), self.result_dicts, strict=False)
