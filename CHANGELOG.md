@@ -251,6 +251,10 @@ Types of changes:
 
 ### Fixed
 
+- A struct field column written with backtick-quoted parts (`` `meta`.shop ``) or spaces around its dots
+  (`"meta" . shop`), both of which DuckDB reads, is fetched under a valid flat name (`"meta_shop"`); it was
+  `` `meta`_shop `` or `"meta" _ shop`, which made the fetch query fail; on BigQuery, each of its parts is put in
+  backticks ([#296](https://github.com/ottogroup/koality/issues/296))
 - `IqrOutlierCheck` with several rows on the checked day compares the most extreme one (the largest for `how: upper`,
   the smallest for `lower`, the farthest from the middle of the quartiles for `both`), so an outlier in any row fails
   it; only the first row returned was compared, which one depending on the rows' order

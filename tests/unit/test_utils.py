@@ -12,6 +12,7 @@ from koality.backends import BigQueryBackend, bigquery_literal
 from koality.models import DatabaseProvider
 from koality.utils import (
     execute_query,
+    flat_column,
     format_filter_value,
     identify_database_provider,
     parse_date,
@@ -235,16 +236,24 @@ def test_qualify_table_name(accessor: str, table: str, expected: str) -> None:
         ('"my.orders"', ["my.orders"]),
         ('sales."my.orders"', ["sales", "my.orders"]),
         ('"a""b".c', ['a"b', "c"]),
+        # Backtick-quoted parts and whitespace around the dots, as DuckDB reads them
+        # (https://github.com/ottogroup/koality/issues/296)
+        ("`meta`.shop", ["meta", "shop"]),
+        ("`a.b`.c", ["a.b", "c"]),
+        ("`meta`.`x``y`", ["meta", "x`y"]),
+        ('sales. "my.orders"', ["sales", "my.orders"]),
+        ('"meta" . shop', ["meta", "shop"]),
+        ("meta . shop", ["meta", "shop"]),
     ],
 )
 def test_split_table_name(table: str, expected: list[str]) -> None:
-    """Test that dotted names are split, except inside double-quoted parts."""
+    """Test that dotted names are split, except inside quoted parts."""
     assert split_table_name(table) == expected
 
 
 @pytest.mark.parametrize(
     "table",
-    ['"orders"x', '"orders', "", "sales.", ".orders", "sales..orders", '""', 'sales. "my.orders"'],
+    ['"orders"x', '"orders', "", "sales.", ".orders", "sales..orders", '""', 'sales. "my.orders', "``", "a.`b", "`a`x"],
 )
 def test_split_table_name_rejects_malformed_names(table: str) -> None:
     """Test that unbalanced quotes, text after a quoted part and empty parts are rejected."""
@@ -396,6 +405,10 @@ def test_format_filter_value_writes_a_set_sorted() -> None:
         ('a."b.c"', "`a`.`b.c`"),
         ('"we`ird"', "`we\\`ird`"),
         ('"unclosed', '"unclosed'),
+        # Backticks or spaces around a dot (https://github.com/ottogroup/koality/issues/296)
+        ("meta . group", "`meta`.`group`"),
+        ("`meta`.group", "`meta`.`group`"),
+        ('`a`."b"', "`a`.`b`"),
     ],
 )
 def test_bigquery_quotes_its_reserved_keywords_in_backticks(column: str, named: str) -> None:
@@ -404,3 +417,20 @@ def test_bigquery_quotes_its_reserved_keywords_in_backticks(column: str, named: 
     So is every part of a name quoted as in DuckDB.
     """
     assert BigQueryBackend(duckdb.connect(), "bq", None).column(column) == named
+
+
+@pytest.mark.parametrize(
+    ("column", "flat"),
+    [
+        ("meta.shop", "meta_shop"),
+        ('"meta".shop', '"meta_shop"'),
+        ("`meta`.shop", '"meta_shop"'),
+        ('"meta" . shop', '"meta_shop"'),
+        ("meta . shop", "meta_shop"),
+        ("`a.b`.c", '"a_b_c"'),
+        ("`meta`.`x``y`", '"meta_x`y"'),
+    ],
+)
+def test_flat_column_of_backtick_quoted_parts_and_spaces_around_dots(column: str, flat: str) -> None:
+    """A struct field's fetched name is a valid name (https://github.com/ottogroup/koality/issues/296)."""
+    assert flat_column(column) == flat

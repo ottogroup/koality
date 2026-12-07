@@ -49,9 +49,10 @@ def identify_database_provider(
 
 
 _FULLY_QUALIFIED_PARTS = 3
-# One part of a dotted name: a double-quoted identifier ("" escapes a quote) or non-empty plain text up to the
-# next dot that doesn't start with a quote, even after whitespace (so an unbalanced quote is rejected)
-_NAME_PART = re.compile(r'"((?:[^"]|"")*)"|([^".][^.]*)')
+# One part of a dotted name: a double-quoted identifier ("" escapes a quote) or a backtick-quoted one (`` escapes a
+# backtick), with whitespace around it, or non-empty plain text up to the next dot that doesn't start with a quote,
+# even after whitespace (so an unbalanced quote is rejected)
+_NAME_PART = re.compile(r'\s*(?:"((?:[^"]|"")*)"|`((?:[^`]|``)*)`)\s*|([^".`][^.]*)')
 
 
 def quote_identifier(name: str) -> str:
@@ -60,27 +61,34 @@ def quote_identifier(name: str) -> str:
 
 
 def split_table_name(table: str) -> list[str]:
-    """Split a dotted table name into its parts; double-quoted parts may contain dots.
+    """Split a dotted table name into its parts; quoted parts (double quotes or backticks) may contain dots.
+
+    Whitespace around the dots is ignored, as in SQL (https://github.com/ottogroup/koality/issues/296).
 
     Examples:
         >>> split_table_name('sales."my.orders"')
         ['sales', 'my.orders']
+        >>> split_table_name("`meta` . shop")
+        ['meta', 'shop']
 
     """
     parts: list[str] = []
     pos = 0
     while True:
         match = _NAME_PART.match(table, pos)
+        quoted, backticked, plain = match.groups() if match else (None, None, None)
         if (
             match is None
             or (match.end() < len(table) and table[match.end()] != ".")
-            or match.group(1) == ""
-            or (match.group(1) is None and (not match.group(2).strip() or match.group(2).lstrip().startswith('"')))
+            or "" in (quoted, backticked)
+            or (plain is not None and (not plain.strip() or plain.lstrip().startswith(('"', "`"))))
         ):
             msg = f"Invalid table name: {table!r}"
             raise ValueError(msg)
-        quoted, plain = match.group(1), match.group(2)
-        parts.append(quoted.replace('""', '"') if quoted is not None else plain.strip())
+        if quoted is not None:
+            parts.append(quoted.replace('""', '"'))
+        else:
+            parts.append(backticked.replace("``", "`") if backticked is not None else str(plain).strip())
         pos = match.end()
         if pos >= len(table):
             return parts
@@ -104,13 +112,14 @@ def flat_column(column: str) -> str:
     """
     if "." not in column:
         return column
-    if '"' not in column:
-        return column.replace(".", "_")
     try:
         parts = split_table_name(column)
     except ValueError:
         return column.replace(".", "_")
-    return quote_identifier("_".join(part.replace(".", "_") for part in parts))
+    flat = "_".join(part.replace(".", "_") for part in parts)
+    # Quoted also with a backtick-quoted part; spaces around a dot are dropped
+    # (https://github.com/ottogroup/koality/issues/296)
+    return quote_identifier(flat) if any(quote in column for quote in '"`') else flat
 
 
 _PLAIN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
@@ -177,7 +186,7 @@ def column_name_part(column: str) -> str:
         last = split_table_name(column)[-1]
     except ValueError:
         return column.rsplit(".", maxsplit=1)[-1]
-    if '"' not in column:
+    if not any(quote in column for quote in '"`'):
         return last
     name = re.sub(r"\W", "_", last)
     return f"_{name}" if name[:1].isdigit() else name

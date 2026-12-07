@@ -448,6 +448,54 @@ def test_quoted_struct_fields(accessor: str, check: dict, name: str, value: floa
     assert (result["METRIC_NAME"], result["VALUE"]) == (name, pytest.approx(value))
 
 
+@pytest.mark.parametrize("accessor", ["", "src"], ids=["direct", "fetched"])
+@pytest.mark.parametrize(
+    ("day", "shop", "column"),
+    [
+        ("`meta`.d", "`meta`.shop", "`meta`.x"),
+        ('"meta" . d', "meta . shop", "meta . x"),
+    ],
+    ids=["backticks", "spaces around dots"],
+)
+def test_struct_fields_in_backticks_or_with_spaces_around_dots(accessor: str, day: str, shop: str, column: str) -> None:
+    """DuckDB reads `` `meta`.x `` and `meta . x`, and so does koality, also fetched under a flat name.
+
+    Fetched, they were `` `meta`_x `` and `meta _ x`, which aren't names (https://github.com/ottogroup/koality/issues/296).
+    """
+    conn = duckdb.connect()
+    conn.execute("ATTACH ':memory:' AS src")
+    conn.execute(
+        """
+        CREATE TABLE events AS SELECT * FROM (VALUES
+            ({'d': DATE '2024-01-10', 'shop': 'S1', 'x': 1}),
+            ({'d': DATE '2024-01-10', 'shop': 'S1', 'x': NULL}),
+            ({'d': DATE '2024-01-10', 'shop': 'S2', 'x': NULL})
+        ) v(meta);
+        """,
+    )
+    if accessor:
+        conn.execute("CREATE TABLE src.events AS FROM events; DROP TABLE events")
+    filters = {
+        "day": {"column": day, "value": "2024-01-10", "type": "date"},
+        "shop": {"column": shop, "value": "S1", "type": "identifier"},
+    }
+    config = Config.model_validate(
+        {
+            "name": "struct-names",
+            "database_setup": "",
+            "database_accessor": accessor,
+            "defaults": {"table": "events", "filters": filters},
+            "check_bundles": [{"name": "b", "checks": [{"check_type": "NullRatioCheck", "check_column": column}]}],
+        },
+    )
+    executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
+
+    (result,) = executor.run()
+
+    assert not executor.check_errored, executor.result_dicts
+    assert (result["METRIC_NAME"], result["VALUE"]) == ("x_null_ratio", 0.5)
+
+
 def test_match_rate_on_a_quoted_struct_field_when_fetched() -> None:
     """MatchRateCheck joins on a quoted struct field fetched from both tables as a quoted flat name."""
     conn = duckdb.connect()
