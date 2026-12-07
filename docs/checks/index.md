@@ -65,7 +65,10 @@ generates for the example and the pitfalls to know.
    that aren't in the set, which its failure message lists ([diagnostics](../results.md#diagnostics)).
 
 A check with `monitor_only: true` records its value as `MONITOR_ONLY` without comparing it. Missing data still fails
-it. The [results](../results.md) page describes the results and how they set `koality run`'s exit code.
+it. A check with `severity: warning` is compared as usual, but crossing its thresholds gives `WARN` instead of
+`FAIL`: it's reported, alerted and written to the log file, with its diagnostics, but doesn't fail the run, e.g. for
+a new or noisy check. Its missing data and errors still fail the run. `monitor_only` wins over it: such a check
+isn't compared, so it doesn't warn either (e.g. in a trial run with `-o defaults.monitor_only=true`). The [results](../results.md) page describes the results and how they set `koality run`'s exit code.
 
 ## Options of every check
 
@@ -78,6 +81,7 @@ it. The [results](../results.md) page describes the results and how they set `ko
 | `lower_threshold` | no lower bound | the smallest passing value; not `inf` |
 | `upper_threshold` | no upper bound | the largest passing value; not below `lower_threshold`, nor `-inf` |
 | `monitor_only` | `false` | record the value without failing the run |
+| `severity` | `error` | `warning`: crossing the thresholds warns (`WARN`) without failing the run |
 | `extra_info` | | text appended to the failure message |
 | `date_info` | | text shown after the date in the failure message |
 | `diagnostics` | enabled, 10 values | what a failed check reports; `false` turns it off ([diagnostics](../results.md#diagnostics)) |

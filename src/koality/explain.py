@@ -183,6 +183,7 @@ def _explain(
             "lower_threshold": _threshold(check.lower_threshold),
             "upper_threshold": _threshold(check.upper_threshold),
             "monitor_only": check.monitor_only,
+            "severity": check.severity,
             # Set from the check's history in result_table when it runs (see koality.adaptive)
             "adaptive_thresholds": (
                 check.adaptive_thresholds.model_dump() if check.adaptive_thresholds is not None else None
@@ -293,6 +294,15 @@ def _threshold_line(check: dict[str, Any]) -> str:
     return line + (f"\n{_adaptive_line(check['adaptive_thresholds'])}" if check["adaptive_thresholds"] else "")
 
 
+def _result_lines(check: dict[str, Any]) -> list[str]:
+    """Return how the check's result counts, if not as a failure of the run: monitor only, or a warning."""
+    if check["monitor_only"]:
+        return ["  Monitor only: the result isn't compared to the thresholds"]
+    if check["severity"] == "warning":
+        return ["  Severity: warning (crossing the thresholds warns, WARN, without failing the run)"]
+    return []
+
+
 def _adaptive_line(adaptive: dict[str, Any]) -> str:
     sides = {"both": "thresholds", "upper": "upper threshold", "lower": "lower threshold"}[adaptive["how"]]
     factor = f", factor {adaptive['factor']}" if adaptive["factor"] is not None else ""
@@ -336,8 +346,7 @@ def to_text(explanation: dict[str, Any]) -> str:
         lines.append(f"  Tables: {', '.join(check['tables'])}")
         lines.append(f"  Column: {check['check_column']}")
         lines.append(_threshold_line(check))
-        if check["monitor_only"]:
-            lines.append("  Monitor only: the result isn't compared to the thresholds")
+        lines += _result_lines(check)
         filters = check["filters"]
         if check["check_type"] == "MatchRateCheck":
             filter_lines = _filter_lines(filters["left"], "left ") + _filter_lines(filters["right"], "right ")

@@ -324,11 +324,11 @@ class DiagnosticsConfig(BaseModel):
     sample_size: Annotated[int, Field(ge=1, le=1000), NotABool] = 10
 
 
-AlertResult = Literal["fail", "error"]
+AlertResult = Literal["fail", "error", "warn"]
 
 
 def _all_alert_results() -> list[AlertResult]:
-    return ["fail", "error"]
+    return ["fail", "error", "warn"]
 
 
 class AlertConfig(BaseModel):
@@ -348,7 +348,8 @@ class AlertConfig(BaseModel):
     #: The webhook's http(s) URL; `${VAR}` is replaced with the environment variable `VAR` when the alert is sent,
     #: so the URL, a secret, stays out of the config
     url: str
-    #: The check results that send the alert: `fail` (incl. missing data) and `error`
+    #: The check results that send the alert: `fail` (incl. missing data), `error` and `warn` (a check with
+    #: `severity: warning` that crossed its thresholds)
     on: list[AlertResult] = Field(default_factory=_all_alert_results, min_length=1)
 
     @field_validator("url")
@@ -410,8 +411,14 @@ class AdaptiveThresholdsConfig(BaseModel):
         return self.factor if self.factor is not None else _DEFAULT_ADAPTIVE_FACTORS[self.method]
 
 
+# How a check that crosses its thresholds counts: `error` fails the run, `warning` is a WARN result that doesn't
+# (https://github.com/ottogroup/koality/issues/239)
+Severity = Literal["error", "warning"]
+
+
 class _CheckDefaults(_Defaults):
     monitor_only: bool = False
+    severity: Severity = "error"
     # Thresholds from the check's history in result_table (see AdaptiveThresholdsConfig)
     adaptive_thresholds: AdaptiveThresholdsConfig | None = None
     # A bool is the short form of `enabled`
@@ -477,6 +484,7 @@ class _GlobalDefaults(_Defaults):
     model_config = ConfigDict(extra="allow", hide_input_in_errors=True)
 
     monitor_only: bool = False
+    severity: Severity = "error"
     verbose: bool = False
     result_table: str | None = None
     identifier_format: IdentifierFormat = "identifier"

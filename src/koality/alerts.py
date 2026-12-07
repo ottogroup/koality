@@ -1,5 +1,5 @@
 # Copyright (c) 2026 koality maintainers
-"""Send alerts about a run's failed and errored checks to Slack, Microsoft Teams or any webhook.
+"""Send alerts about a run's failed, errored and warning checks to Slack, Microsoft Teams or any webhook.
 
 The config's `alerts` (see `koality.models.AlertConfig`) say where to; `CheckExecutor` sends them after the checks
 ran: a message per destination, if one of its bundles' checks has a result in its `on`, with the counts and a line
@@ -42,7 +42,7 @@ TIMEOUT = 10
 _MAX_LISTED = 20
 _MAX_MESSAGE_LENGTH = 500
 _VARIABLE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
-_RESULTS = {"fail": "FAIL", "error": "ERROR"}
+_RESULTS = {"fail": "FAIL", "error": "ERROR", "warn": "WARN"}
 
 
 def send_alerts(executor: "CheckExecutor") -> None:
@@ -131,7 +131,9 @@ def message(
     ]
     if len(listed) > _MAX_LISTED:
         lines.append(f"… and {len(listed) - _MAX_LISTED} more")
-    return f"❌ koality: {name}", lines
+    # Only warnings: none of the alert's checks failed the run
+    icon = "⚠️" if listed and all(record["result"] == "WARN" for record in listed) else "❌"
+    return f"{icon} koality: {name}", lines
 
 
 def payload(

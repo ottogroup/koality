@@ -44,9 +44,9 @@ def test_url_must_be_http_or_a_variable(url: str) -> None:
         AlertConfig(type="slack", url=url)
 
 
-def test_on_defaults_to_fail_and_error_and_rejects_others() -> None:
-    """`on` is fail and error by default, a subset of them otherwise, never empty."""
-    assert AlertConfig(type="webhook", url="${URL}").on == ["fail", "error"]
+def test_on_defaults_to_fail_error_and_warn_and_rejects_others() -> None:
+    """`on` is fail, error and warn by default, a subset of them otherwise, never empty."""
+    assert AlertConfig(type="webhook", url="${URL}").on == ["fail", "error", "warn"]
     with pytest.raises(ValidationError):
         AlertConfig.model_validate({"type": "webhook", "url": "https://x", "on": ["success"]})
     with pytest.raises(ValidationError):
@@ -96,6 +96,15 @@ def test_message_lists_the_checks_in_on_on_one_line_each_and_cuts_long_ones() ->
     assert "\n" not in item
     assert item.endswith("…")
     assert len(item) < 600
+
+
+def test_message_of_only_warnings_is_titled_with_a_warning_sign() -> None:
+    """A message listing only WARN checks has ⚠️, one that also lists a failure ❌; the counts include the warned."""
+    warned = _record(0, "WARN", "ALL: Metric warned")
+
+    title, (counts, *_) = alerts.message("shop", [warned, _record(1)], ["warn"])
+    assert (title, counts) == ("⚠️ koality: shop", "2 checks: 0 passed, 1 failed, 0 errored, 1 warned.")
+    assert alerts.message("shop", [warned, _record(1)], ["fail", "warn"])[0] == "❌ koality: shop"
 
 
 def test_message_lists_at_most_twenty_checks() -> None:

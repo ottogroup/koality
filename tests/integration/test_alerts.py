@@ -121,7 +121,7 @@ def test_each_type_gets_one_message_in_its_format(tmp_path: Path, webhook: Webho
     assert (title["text"], counts["text"]) == ("❌ koality: shop-checks", "3 checks: 1 passed, 1 failed, 1 errored.")
     assert items["text"].startswith("- orders, check 1 (ValuesInSetCheck):")
     (hook,) = webhook.bodies("/hook")
-    assert hook["summary"] == {"checks": 3, "passed": 1, "failed": 1, "errored": 1, "monitor_only": 0}
+    assert hook["summary"] == {"checks": 3, "passed": 1, "failed": 1, "errored": 1, "warned": 0, "monitor_only": 0}
     assert [check["result"] for check in hook["checks"]] == ["SUCCESS", "FAIL", "ERROR"]
     assert hook["checks"][1]["diagnostics"]["rows"] == [{"value": "lost", "count": 1}]
     assert hook["text"].startswith("❌ koality: shop-checks\n")

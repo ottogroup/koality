@@ -176,6 +176,7 @@ _REPORTING_OPTIONS = frozenset(
         "diagnostics",
         "adaptive_thresholds",
         "metric_name",
+        "severity",
         # A CustomSqlCheck's or ConditionCheck's: what's fetched (one fetch per table for all its checks) and what the
         # diagnostics show (https://github.com/ottogroup/koality/issues/363)
         "columns",
@@ -588,6 +589,8 @@ class CheckExecutor:
         self.checks: list[DataQualityCheck] = []
         self.check_failed = False
         self.check_errored = False
+        # A check with severity: warning crossed its thresholds (WARN), which doesn't fail the run
+        self.check_warned = False
 
         self.jobs_: list = []
 
@@ -946,6 +949,7 @@ class CheckExecutor:
         self.checks = []
         self.result_dicts = []
         self.check_failed = self.check_errored = True
+        self.check_warned = False
         self._data_existence_cache = {}
         self.checks = self._instantiate_checks()
         if self.result_table is not None:
@@ -968,6 +972,7 @@ class CheckExecutor:
 
         self.check_errored = any(check.status == "ERROR" for check in self.checks)
         self.check_failed = self.check_errored or any(check.status == "FAIL" for check in self.checks)
+        self.check_warned = any(check.status == "WARN" for check in self.checks)
 
         self.result_dicts = results
 
@@ -1154,7 +1159,7 @@ class CheckExecutor:
                 # An alert never changes the run's result
                 log.exception("Could not send the alerts")
 
-        if self.check_failed:
+        if self.check_failed or self.check_warned:
             log.info(self.get_failed_checks_msg())
 
         try:
@@ -1186,7 +1191,7 @@ class CheckExecutor:
             "FAIL" if result.get("METRIC_NAME") in ("data_exists", "table_exists") else result.get("RESULT", status)
             for status, result in zip((check.status for check in self.checks), self.result_dicts, strict=False)
         ]
-        failed, errored = results.count("FAIL"), results.count("ERROR")
+        failed, errored, warned = results.count("FAIL"), results.count("ERROR"), results.count("WARN")
         failed_checks_msg = self.get_failed_checks_msg()
         path = Path(log_path)
         if not failed_checks_msg and self.config.defaults.log_mode == "overwrite":
@@ -1196,8 +1201,9 @@ class CheckExecutor:
             else:
                 log.info("No failed checks, so no log file was written.")
             return
-        status = "ERROR" if errored else "FAIL" if failed else "PASS"
+        status = "ERROR" if errored else "FAIL" if failed else "WARN" if warned else "PASS"
         counts = f"{len(results)} checks" + (f", {failed} failed, {errored} errored" if failed or errored else "")
+        counts += f", {warned} warned" if warned else ""
         # Not splitlines(), which also splits a message at e.g. a \r or \u2028 in a value
         messages = failed_checks_msg.split("\n") if failed_checks_msg else []
         lines = [_log_header(self.config, f"{status} ({counts})"), *messages]

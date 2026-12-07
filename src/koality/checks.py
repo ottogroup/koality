@@ -227,6 +227,10 @@ class CheckOptions(TypedDict, total=False):
         extra_info: Text appended to the failure message.
         monitor_only: If True, the result isn't compared to the thresholds, so the check doesn't fail the run
             (missing data and query errors still do).
+        severity: "error" (default): crossing the thresholds fails the check (FAIL) and the run; "warning": it's a
+            warning (WARN), reported and alerted, which doesn't fail the run (missing data and query errors still
+            do, https://github.com/ottogroup/koality/issues/239). A monitor_only check is never compared, so it
+            doesn't warn either.
         diagnostics: What a failed check reports about its data: `{"enabled": bool, "sample_size": int}` (enabled,
             with 10 values, by default), or False to turn it off. See `DataQualityCheck.diagnose`.
         adaptive_thresholds: Thresholds from the check's history in `result_table`, which `CheckExecutor` sets
@@ -243,6 +247,7 @@ class CheckOptions(TypedDict, total=False):
     date_info: str | None
     extra_info: str | None
     monitor_only: bool
+    severity: Literal["error", "warning"]
     diagnostics: dict[str, Any] | bool | None
     adaptive_thresholds: dict[str, Any] | AdaptiveThresholdsConfig | None
     metric_name: str | None
@@ -287,11 +292,16 @@ class DataQualityCheck(abc.ABC):
         date_info: str | None = None,
         extra_info: str | None = None,
         monitor_only: bool = False,
+        severity: Literal["error", "warning"] = "error",
         diagnostics: dict[str, Any] | bool | None = None,
         adaptive_thresholds: dict[str, Any] | AdaptiveThresholdsConfig | None = None,
         metric_name: str | None = None,
     ) -> None:
         """Initialize the data quality check with configuration parameters."""
+        if severity not in ("error", "warning"):
+            msg = f'severity must be "error" or "warning", not {severity!r}'
+            raise KoalityError(msg)
+        self.severity = severity
         self.database_provider = database_provider
         self.database_accessor = database_accessor
         self.table = table
@@ -633,7 +643,7 @@ class DataQualityCheck(abc.ABC):
             result = "MONITOR_ONLY"
         else:
             success = check_value is not None and self.lower_threshold <= check_value <= self.upper_threshold
-            result = "SUCCESS" if success else "FAIL"
+            result = "SUCCESS" if success else "WARN" if self.severity == "warning" else "FAIL"
 
         result_dict = {
             "DATE": date,
@@ -647,7 +657,7 @@ class DataQualityCheck(abc.ABC):
             "RESULT": result,
         }
 
-        if result_dict["RESULT"] == "FAIL":
+        if result_dict["RESULT"] in ("FAIL", "WARN"):
             # None for a NULL or NaN value, which crosses neither threshold
             if check_value is not None and check_value < self.lower_threshold:
                 self.crossed = "lower"
@@ -656,7 +666,8 @@ class DataQualityCheck(abc.ABC):
             self.diagnostics = self.diagnose(duckdb_client)
             value_string = f"{result_dict['VALUE']:.{FLOAT_PRECISION}f}" if result_dict["VALUE"] is not None else "NULL"
             self.message = (
-                f"{self.identifier}: Metric {self.name} failed on {date}{self.date_info_string} "
+                f"{self.identifier}: Metric {self.name} {'failed' if result == 'FAIL' else 'warned'} on "
+                f"{date}{self.date_info_string} "
                 f"for {self.table}. Value {value_string} is not between {self.lower_threshold} and "
                 f"{self.upper_threshold}.{self._diagnostics_string()}{self.extra_info_string}"
             )
