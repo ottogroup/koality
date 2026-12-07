@@ -43,7 +43,7 @@ def _run(*checks: dict[str, Any], defaults: dict[str, Any] | None = None) -> lis
 def test_a_check_without_the_other_checks_filter_gets_all_rows_of_its_day() -> None:
     """The issue's case: a count of the day's rows next to a count of shop A's (previously both 1)."""
     values = _run(
-        {"check_type": "CountCheck", "check_column": ROWS, "filters": SHOP_A},
+        {"check_type": "CountCheck", "check_column": ROWS, "filters": SHOP_A, "metric_name": "shop_a_rows"},
         {"check_type": "CountCheck", "check_column": ROWS},
     )
 
@@ -54,7 +54,7 @@ def test_a_check_without_a_date_filter_gets_all_days() -> None:
     """A check without the date filter (its own filters only) counts every day's rows, not only the other's day."""
     values = _run(
         {"check_type": "CountCheck", "check_column": ROWS, "filters": DAY},
-        {"check_type": "CountCheck", "check_column": ROWS, "filters": SHOP_A},
+        {"check_type": "CountCheck", "check_column": ROWS, "filters": SHOP_A, "metric_name": "shop_a_rows"},
         defaults={},
     )
 

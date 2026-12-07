@@ -381,6 +381,19 @@
           "default": null,
           "title": "Date Info"
         },
+        "metric_name": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Metric Name"
+        },
         "table": {
           "title": "Table",
           "type": "string"
@@ -655,6 +668,19 @@
           "default": null,
           "title": "Date Info"
         },
+        "metric_name": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Metric Name"
+        },
         "table": {
           "title": "Table",
           "type": "string"
@@ -814,6 +840,19 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "metric_name": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Metric Name"
         },
         "table": {
           "title": "Table",
@@ -995,6 +1034,19 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "metric_name": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Metric Name"
         },
         "table": {
           "title": "Table",
@@ -1178,6 +1230,19 @@
           "default": null,
           "title": "Date Info"
         },
+        "metric_name": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Metric Name"
+        },
         "table": {
           "title": "Table",
           "type": "string"
@@ -1348,6 +1413,19 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "metric_name": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Metric Name"
         },
         "table": {
           "title": "Table",
@@ -1989,6 +2067,19 @@
           "default": null,
           "title": "Date Info"
         },
+        "metric_name": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Metric Name"
+        },
         "table": {
           "title": "Table",
           "type": "string"
@@ -2611,6 +2702,19 @@
           "default": null,
           "title": "Date Info"
         },
+        "metric_name": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Metric Name"
+        },
         "check_type": {
           "const": "MatchRateCheck",
           "title": "Check Type",
@@ -2845,6 +2949,19 @@
           "default": null,
           "title": "Date Info"
         },
+        "metric_name": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Metric Name"
+        },
         "table": {
           "title": "Table",
           "type": "string"
@@ -2999,6 +3116,19 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "metric_name": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Metric Name"
         },
         "table": {
           "title": "Table",
@@ -3155,6 +3285,19 @@
           "default": null,
           "title": "Date Info"
         },
+        "metric_name": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Metric Name"
+        },
         "table": {
           "title": "Table",
           "type": "string"
@@ -3309,6 +3452,19 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "metric_name": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Metric Name"
         },
         "table": {
           "title": "Table",
@@ -3473,6 +3629,19 @@
           "default": null,
           "title": "Date Info"
         },
+        "metric_name": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Metric Name"
+        },
         "table": {
           "title": "Table",
           "type": "string"
@@ -3633,6 +3802,19 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "metric_name": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Metric Name"
         },
         "table": {
           "title": "Table",
@@ -3841,6 +4023,19 @@
           "default": null,
           "title": "Date Info"
         },
+        "metric_name": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Metric Name"
+        },
         "table": {
           "title": "Table",
           "type": "string"
@@ -3999,6 +4194,19 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "metric_name": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Metric Name"
         },
         "table": {
           "title": "Table",
@@ -4164,6 +4372,19 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "metric_name": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Metric Name"
         },
         "table": {
           "title": "Table",
@@ -4343,6 +4564,19 @@
           "default": null,
           "title": "Date Info"
         },
+        "metric_name": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Metric Name"
+        },
         "table": {
           "title": "Table",
           "type": "string"
@@ -4506,6 +4740,19 @@
           "default": null,
           "title": "Date Info"
         },
+        "metric_name": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Metric Name"
+        },
         "table": {
           "title": "Table",
           "type": "string"
@@ -4660,6 +4907,19 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "metric_name": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Metric Name"
         },
         "table": {
           "title": "Table",
@@ -4825,6 +5085,19 @@
           "default": null,
           "title": "Date Info"
         },
+        "metric_name": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Metric Name"
+        },
         "table": {
           "title": "Table",
           "type": "string"
@@ -4979,6 +5252,19 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "metric_name": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Metric Name"
         },
         "table": {
           "title": "Table",

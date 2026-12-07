@@ -81,9 +81,15 @@ it. The [results](../results.md) page describes the results and how they set `ko
 | `date_info` | | text shown after the date in the failure message |
 | `diagnostics` | enabled, 10 values | what a failed check reports; `false` turns it off ([diagnostics](../results.md#diagnostics)) |
 | `adaptive_thresholds` | | thresholds from the check's history in `result_table` ([below](#adaptive-thresholds)) |
+| `metric_name` | generated | the check's metric name (letters, digits and `_`) instead of e.g. `price_range_ratio` |
 
 Every option can also be set in the global `defaults` or a bundle's `defaults`, and the check inherits it from there
-(see [Check Bundles](../configuration.md#check-bundles)).
+(see [Check Bundles](../configuration.md#check-bundles)), except `metric_name`, which would name every check alike.
+
+Two checks may not measure different values as the same metric of the same table, column and identifier (e.g. two
+`RangeRatioCheck`s of a column with different ranges, or two `NullRatioCheck`s with different filters): their rows in
+`result_table` and `adaptive_thresholds`' history couldn't be told apart, so the configuration is rejected; give one
+a `metric_name`. Checks measuring the same value may share it, e.g. once with `monitor_only` and once failing the run.
 
 A check needs a `lower_threshold`, an `upper_threshold` or both (except an `IqrOutlierCheck`, which computes them):
 without, it passes on every non-NULL value. `koality validate` and `koality run` warn about such a check, and a later

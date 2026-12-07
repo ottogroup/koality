@@ -137,6 +137,22 @@ def _is_missing_table(error: object) -> bool:
     return False
 
 
+def _metric_name(metric_name: str | None) -> str | None:
+    """Return a check's `metric_name` option, a name of letters, digits and _ (https://github.com/ottogroup/koality/issues/240).
+
+    Raises:
+        KoalityError: If it isn't such a name.
+
+    """
+    if metric_name is not None and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", metric_name):
+        msg = f"metric_name must be a name of letters, digits and _, not {metric_name!r}"
+        raise KoalityError(msg)
+    if metric_name in ("data_exists", "table_exists"):
+        msg = f"metric_name can't be {metric_name!r}, the metric name of missing data"
+        raise KoalityError(msg)
+    return metric_name
+
+
 def _diagnostics_sample_size(*, diagnostics: dict[str, Any] | bool | None) -> int | None:
     """Return how many values diagnostics list, or None if they're off (`diagnostics` as in `CheckOptions`)."""
     if diagnostics is None or diagnostics is True:
@@ -182,6 +198,8 @@ class CheckOptions(TypedDict, total=False):
         adaptive_thresholds: Thresholds from the check's history in `result_table`, which `CheckExecutor` sets
             before the check runs (see [`AdaptiveThresholdsConfig`][koality.models.AdaptiveThresholdsConfig] and
             `koality.adaptive`), e.g. `{"method": "iqr", "window_days": 28}`.
+        metric_name: The check's metric name instead of the generated one (e.g. `price_range_ratio`), to tell apart
+            two checks that would share it (https://github.com/ottogroup/koality/issues/240).
 
     """
 
@@ -193,6 +211,7 @@ class CheckOptions(TypedDict, total=False):
     monitor_only: bool
     diagnostics: dict[str, Any] | bool | None
     adaptive_thresholds: dict[str, Any] | AdaptiveThresholdsConfig | None
+    metric_name: str | None
 
 
 class DataQualityCheck(abc.ABC):
@@ -236,6 +255,7 @@ class DataQualityCheck(abc.ABC):
         monitor_only: bool = False,
         diagnostics: dict[str, Any] | bool | None = None,
         adaptive_thresholds: dict[str, Any] | AdaptiveThresholdsConfig | None = None,
+        metric_name: str | None = None,
     ) -> None:
         """Initialize the data quality check with configuration parameters."""
         self.database_provider = database_provider
@@ -307,7 +327,7 @@ class DataQualityCheck(abc.ABC):
         else:
             self.check_column = check_column
 
-        self.name = self.assemble_name()
+        self.name = _metric_name(metric_name) or self.assemble_name()
         self.result: dict[str, Any] | None = None
 
     @property
@@ -1820,7 +1840,7 @@ class OccurrenceCheck(ColumnTransformationCheck):
             {self.query_boilerplate(self.transformation_statement())}
             {self.assemble_where_statement(self.filters, database_accessor=self.database_accessor)}
             GROUP BY {self.in_memory_column}
-            ORDER BY {self.name} {order}
+            ORDER BY {quote_reserved(self.name)} {order}
             LIMIT 1  -- only the first entry is needed
         """
 
@@ -2697,6 +2717,9 @@ class CustomSqlCheck(DataQualityCheck):
             raise KoalityError(msg)
         if "{table}" not in sql:
             msg = "sql must read the table as {table}, which stands for its data (fetched with a database_accessor)"
+            raise KoalityError(msg)
+        if options.get("metric_name") is not None:
+            msg = "a CustomSqlCheck's metric name is its name; set name instead of metric_name"
             raise KoalityError(msg)
         self.metric_name = name
         # A trailing semicolon (also before a final comment) would end the query it is embedded in

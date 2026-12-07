@@ -18,6 +18,8 @@ Types of changes:
 
 ### Added
 
+- `metric_name`, an option of every check: its metric name instead of the generated one (e.g. `price_range_ratio`), to
+  tell apart two checks that would share it ([#240](https://github.com/ottogroup/koality/issues/240))
 - `CheckExecutor(config, writes_log=False)` for an executor that doesn't run the checks (e.g. to call
   `find_missing_columns()`): it never writes `log_path`, also when its `database_setup` fails, which replaced the
   latest run's log file; `validate --connect` and `explain --connect` use it
@@ -124,6 +126,11 @@ Types of changes:
 
 ### Changed
 
+- **BREAKING**: a configuration with two checks that measure different values as the same metric of the same table,
+  column and identifier (e.g. two `RangeRatioCheck`s of a column with different ranges, or two checks with different
+  filters) is rejected, as their rows in `result_table` and `adaptive_thresholds`' history couldn't be told apart; give
+  one a `metric_name`. Checks measuring the same value (e.g. once `monitor_only`) may still share it
+  ([#240](https://github.com/ottogroup/koality/issues/240))
 - **BREAKING**: `IqrOutlierCheck` requires `min_history`, the values (not NULL) the days before need at least: with
   fewer, the check is an `ERROR` saying so, as it already was without any (with `monitor_only`, it records the value
   with open thresholds). Quartiles of a single value (or a few) failed any other value: after one day of 10, a day of

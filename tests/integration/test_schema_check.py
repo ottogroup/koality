@@ -99,7 +99,13 @@ def test_checks_of_a_table_share_its_column_types() -> None:
     """With a database_accessor, the column types of a table are fetched once for all of its schema checks."""
     checks = [
         {"check_type": "SchemaCheck", "expected": {"order_id": "BIGINT"}, "upper_threshold": 0},
-        {"check_type": "SchemaCheck", "expected": {"nope": "BIGINT"}, "upper_threshold": 0, "monitor_only": True},
+        {
+            "check_type": "SchemaCheck",
+            "expected": {"nope": "BIGINT"},
+            "upper_threshold": 0,
+            "monitor_only": True,
+            "metric_name": "nope_schema",
+        },
     ]
     executor = CheckExecutor(_config("src", *checks), duckdb_client=_connect("src"), send_alerts=False)
 

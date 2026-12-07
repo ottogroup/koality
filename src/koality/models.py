@@ -528,6 +528,9 @@ class _Check(_CheckDefaults):
     # Every check reads a column (or "*" for rows where supported); it may come from the defaults. Validated even
     # when missing, so that a check without one is a config error (the type stays that of the defaults model)
     check_column: str | None = Field(default=None, validate_default=True)
+    # The check's metric name instead of the generated one, to tell apart two checks that would share it (e.g. two
+    # RangeRatioChecks of a column); never from the defaults, where it would name every check alike
+    metric_name: str | None = Field(default=None, pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
     # Whether check_column may be "*", i.e. the check counts rows
     counts_rows: ClassVar[bool] = False
     # Whether the check reads check_column (CustomSqlCheck only shows it)
@@ -548,6 +551,18 @@ class _Check(_CheckDefaults):
             raise ValueError(msg)
         if value == "*" and not cls.counts_rows:
             msg = 'check_column "*" (rows) is only supported by CountCheck and RelCountChangeCheck; name a column'
+            raise ValueError(msg)
+        return value
+
+    @field_validator("metric_name")
+    @classmethod
+    def validate_metric_name(cls, value: str | None) -> str | None:
+        """Reject the metric names of missing data, and a CustomSqlCheck's, whose metric name is its `name`."""
+        if value in ("data_exists", "table_exists"):
+            msg = f"metric_name can't be {value!r}, the metric name of missing data"
+            raise ValueError(msg)
+        if value is not None and "name" in cls.model_fields:
+            msg = "a CustomSqlCheck's metric name is its name; set name instead of metric_name"
             raise ValueError(msg)
         return value
 
@@ -901,7 +916,9 @@ class _SchemaCheck(_SingleTableCheck):
 
 # The keys each check type accepts, and every key some check type accepts (defaults may set any of them)
 _CHECK_FIELDS_BY_TYPE = {
-    get_args(model.model_fields["check_type"].annotation)[0]: frozenset(model.model_fields) - model.not_from_defaults
+    get_args(model.model_fields["check_type"].annotation)[0]: frozenset(model.model_fields)
+    - model.not_from_defaults
+    - {"metric_name"}
     for model in get_args(CHECK.__value__)
 }
 _CHECK_FIELDS = frozenset().union(*_CHECK_FIELDS_BY_TYPE.values())
