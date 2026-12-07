@@ -233,8 +233,13 @@ def test_values_are_bound_not_formatted(duckdb_client: duckdb.DuckDBPyConnection
     assert rows == [("shop=O'Brien", 'weird"table', None, None)]
 
 
-def test_bigquery_sql(monkeypatch: pytest.MonkeyPatch) -> None:
-    """BigQuery results are written through BigQuery with typed columns and escaped literals."""
+@pytest.mark.parametrize("exists", [False, True], ids=["new table", "existing table"])
+def test_bigquery_sql(monkeypatch: pytest.MonkeyPatch, exists: bool) -> None:  # noqa: FBT001
+    """BigQuery results are written through BigQuery with typed columns and escaped literals.
+
+    Inserted first, and the table created only if BigQuery doesn't find it: an account that may only insert into it
+    may not create tables (https://github.com/ottogroup/koality/issues/331).
+    """
     executor = CheckExecutor(_config("", "", result_table="dqm.results"))
     executor.config.database_accessor = "bq"
     executor.database_provider = DatabaseProvider(
@@ -251,11 +256,27 @@ def test_bigquery_sql(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     executor.result_dicts = [_result(IDENTIFIER="shop=O'Brien")]
     queries: list[str] = []
-    monkeypatch.setattr(BigQueryBackend, "query", lambda _backend, sql: queries.append(sql))
+    created = exists
+
+    def fake_query(_: BigQueryBackend, sql: str) -> None:
+        nonlocal created
+        queries.append(sql)
+        if sql.startswith("CREATE"):
+            created = True
+        elif not created:
+            msg = "Not found: Table koality:dqm.results was not found in location US"
+            raise duckdb.BinderException(msg)
+
+    monkeypatch.setattr(BigQueryBackend, "query", fake_query)
 
     executor.load_to_database()
 
-    create, insert = queries
+    if exists:
+        (insert,) = queries
+        assert insert.startswith("INSERT INTO dqm.results")
+        return
+    first_insert, create, insert = queries
+    assert first_insert == insert
     assert create.startswith("CREATE TABLE IF NOT EXISTS dqm.results (")
     assert "`TABLE` STRING" in create
     assert "`VALUE` FLOAT64" in create
@@ -264,6 +285,38 @@ def test_bigquery_sql(monkeypatch: pytest.MonkeyPatch) -> None:
     assert r"'shop=O\'Brien'" in insert
     assert "CAST('-Infinity' AS FLOAT64)" in insert
     assert "CAST('+Infinity' AS FLOAT64)" in insert
+
+
+def test_bigquery_insert_error_repeating_a_value_creates_no_table(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An insert error whose text repeats a value like "Table not found" isn't a missing table, so none is created."""
+    executor = CheckExecutor(_config("", "", result_table="dqm.results"))
+    executor.config.database_accessor = "bq"
+    executor.database_provider = DatabaseProvider(
+        database_name="bq",
+        database_oid=1,
+        path="",
+        comment=None,
+        tags={},
+        internal=False,
+        type="bigquery",
+        readonly=False,
+        encrypted=False,
+        cipher=None,
+    )
+    executor.result_dicts = [_result(IDENTIFIER="shop=Table not found")]
+    queries: list[str] = []
+
+    def fake_query(_: BigQueryBackend, sql: str) -> None:
+        queries.append(sql)
+        msg = "Conversion Error: Could not convert string 'shop=Table not found' to DATE"
+        raise duckdb.ConversionException(msg)
+
+    monkeypatch.setattr(BigQueryBackend, "query", fake_query)
+
+    with pytest.raises(DatabaseError, match="Could not insert rows"):
+        executor.load_to_database()
+
+    assert [query.split(" ", 1)[0] for query in queries] == ["INSERT"]
 
 
 def test_failed_insert_persists_nothing(duckdb_client: duckdb.DuckDBPyConnection) -> None:

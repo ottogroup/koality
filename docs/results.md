@@ -40,7 +40,8 @@ UTC `TIMESTAMP`, and the other fields are `VARCHAR`. The identifier column is na
 
 For BigQuery, `result_table` is passed to BigQuery as written (`dataset.table` or `project.dataset.table`) and the
 attached database must not be `READ_ONLY`. The table uses the corresponding BigQuery types (`FLOAT64`, `DATE`,
-`TIMESTAMP`, `STRING`).
+`TIMESTAMP`, `STRING`). koality inserts into it and creates it only if BigQuery doesn't find it (e.g. on the first run),
+so an account that may insert into an existing table needn't be allowed to create tables.
 
 `koality run` uses an in-memory DuckDB session. If `result_table` resolves to an in-memory database (e.g. no
 `database_accessor` and no attached file), the results are lost when koality exits, and koality logs a warning.

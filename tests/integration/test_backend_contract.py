@@ -1010,6 +1010,75 @@ def test_results_persist_to_postgres(
 
 
 @pytest.mark.services
+@pytest.mark.usefixtures("registry")
+def test_results_persist_to_bigquery(
+    bigquery_service: Service,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """The first run creates the result table, the second finds it and only inserts.
+
+    So an account that may only insert into the table needn't create tables
+    (https://github.com/ottogroup/koality/issues/331).
+    """
+    assert bigquery_service.backend is not None
+    register_backend(bigquery_service.backend)
+    conn = _connect(bigquery_service.database_setup)
+    try:
+        conn.execute("CALL bigquery_execute('bq', 'DROP TABLE IF EXISTS contract.koality_results')")
+    finally:
+        conn.close()
+    config = Config.model_validate(
+        {
+            "name": "bigquery-results",
+            "database_setup": bigquery_service.database_setup,
+            "database_accessor": "bq",
+            "defaults": {"result_table": "contract.koality_results", "filters": DATE_FILTER},
+            "check_bundles": [
+                {
+                    "name": "bundle",
+                    "checks": [
+                        {
+                            "check_type": "CountCheck",
+                            "table": "contract.ShopOrders",
+                            "check_column": "*",
+                            # Both thresholds: the emulator can't parse the infinity an open one is stored as
+                            "lower_threshold": 1,
+                            "upper_threshold": 100,
+                        },
+                    ],
+                },
+            ],
+        },
+    )
+    statements: list[str] = []
+    for _ in range(2):
+        executor = make_executor(config)
+        backend = executor.backend
+        original = backend.query
+
+        def recording(
+            sql: str,
+            original: Callable[[str], duckdb.DuckDBPyRelation] = original,
+        ) -> duckdb.DuckDBPyRelation:
+            statements.append(sql)
+            return original(sql)
+
+        backend.query = recording  # ty: ignore[invalid-assignment]
+        executor.run()
+        assert not executor.check_errored, executor.result_dicts
+
+    assert sum(statement.startswith("CREATE TABLE") for statement in statements) == 1
+    conn = _connect(bigquery_service.database_setup)
+    try:
+        [(count,)] = conn.execute(
+            "SELECT * FROM bigquery_query('bq', 'SELECT COUNT(*) FROM contract.koality_results', use_rest_api := true)",
+        ).fetchall()
+    finally:
+        conn.close()
+    assert count == 2
+
+
+@pytest.mark.services
 def test_results_persist_to_an_existing_postgres_table_with_only_insert(
     postgres_service: Service,
     make_executor: Callable[[Config], CheckExecutor],

@@ -251,6 +251,10 @@ Types of changes:
 
 ### Fixed
 
+- BigQuery: results are inserted into `result_table` first, and the table is created only if BigQuery doesn't find
+  it: every run sent `CREATE TABLE IF NOT EXISTS` first, a DDL statement that may need permission to create tables in
+  the dataset (and which the BigQuery emulator rejects for an existing table)
+  ([#331](https://github.com/ottogroup/koality/issues/331))
 - `result_table` in a DuckDB-attached database (e.g. Postgres) is created only if it doesn't exist: every run sent
   `CREATE TABLE IF NOT EXISTS`, which Postgres refuses without `CREATE` on the schema even for an existing table, so a
   user with only `INSERT` on it couldn't write results ([#187](https://github.com/ottogroup/koality/issues/187))
