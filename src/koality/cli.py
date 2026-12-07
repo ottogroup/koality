@@ -547,6 +547,7 @@ def _apply_single_overwrite(
 
     """
     min_bundle_path_len = 2  # check_bundles.<bundle_name>
+    path = ".".join(parts)
 
     # Handle explicit check_bundles prefix
     if parts[0] == "check_bundles" and len(parts) >= min_bundle_path_len:
@@ -572,28 +573,35 @@ def _apply_single_overwrite(
                 msg = f"Check index {check_idx} out of range for bundle '{bundle_name}' (has {num_checks} checks)"
                 raise click.BadParameter(msg)
             check = bundle["checks"][check_idx]
-            _set_value_at_path(check, remaining[1:], value, is_check_level=True)
+            _set_value_at_path(check, remaining[1:], value, is_check_level=True, path=path)
         else:
             # Bundle-level defaults
             if "defaults" not in bundle:
                 bundle["defaults"] = {}
-            _set_value_at_path(bundle["defaults"], remaining, value, is_check_level=False)
+            _set_value_at_path(bundle["defaults"], remaining, value, is_check_level=False, path=path)
         return
 
     # Handle explicit defaults prefix (optional but supported)
     if parts[0] == "defaults":
         if "defaults" not in config_dict:
             config_dict["defaults"] = {}
-        _set_value_at_path(config_dict["defaults"], parts[1:], value, is_check_level=False)
+        _set_value_at_path(config_dict["defaults"], parts[1:], value, is_check_level=False, path=path)
         return
 
     # Default: apply to global defaults (implicit)
     if "defaults" not in config_dict:
         config_dict["defaults"] = {}
-    _set_value_at_path(config_dict["defaults"], parts, value, is_check_level=False)
+    _set_value_at_path(config_dict["defaults"], parts, value, is_check_level=False, path=path)
 
 
-def _set_value_at_path(target: dict[str, Any], parts: list[str], value: str, *, is_check_level: bool) -> None:
+def _set_value_at_path(
+    target: dict[str, Any],
+    parts: list[str],
+    value: str,
+    *,
+    is_check_level: bool,
+    path: str,
+) -> None:
     """Set a value at a path within a target dict.
 
     A target that isn't a mapping (e.g. `defaults: x`, a check written as text) is left as it is: the config's
@@ -604,15 +612,28 @@ def _set_value_at_path(target: dict[str, Any], parts: list[str], value: str, *, 
         parts: Remaining path components.
         value: The value to set.
         is_check_level: Whether we're setting at check level (affects filter handling).
+        path: The overwrite's whole path, for its error.
+
+    Raises:
+        click.BadParameter: If the path names no field, leads into a value that isn't a mapping, or goes past a
+            filter's field.
 
     """
-    if not parts or not isinstance(target, dict):
+    if not isinstance(target, dict):
         return
+    if not parts:
+        # E.g. -o check_bundles.orders.0=x, dropped without a word (https://github.com/ottogroup/koality/issues/344)
+        msg = f"Can't set {path}: it names no field"
+        raise click.BadParameter(msg)
 
     min_filter_path_len = 2
 
     # Handle explicit filters path (e.g., filters.partition_date or filters.partition_date.column)
     if parts[0] == "filters" and len(parts) >= min_filter_path_len:
+        if len(parts) > min_filter_path_len + 1:
+            # It would set the field and drop the rest (https://github.com/ottogroup/koality/issues/344)
+            msg = f"Can't set {path}: a filter's field ({'.'.join(parts[:3])}) has no parts"
+            raise click.BadParameter(msg)
         filter_name = parts[1]
         # Determine which field to set (default to "value" if not specified)
         field_name = parts[2] if len(parts) > min_filter_path_len else "value"
@@ -626,8 +647,12 @@ def _set_value_at_path(target: dict[str, Any], parts: list[str], value: str, *, 
     # Nested path - navigate/create intermediate dicts
     if parts[0] not in target:
         target[parts[0]] = {}
-    if isinstance(target[parts[0]], dict):
-        _set_value_at_path(target[parts[0]], parts[1:], value, is_check_level=is_check_level)
+    if not isinstance(target[parts[0]], dict):
+        # It was dropped without a word (https://github.com/ottogroup/koality/issues/344)
+        # Its type, not its value: that may be a secret, e.g. an alert's URL
+        msg = f"Can't set {path}: {parts[0]} is a {type(target[parts[0]]).__name__}, not a mapping"
+        raise click.BadParameter(msg)
+    _set_value_at_path(target[parts[0]], parts[1:], value, is_check_level=is_check_level, path=path)
 
 
 def _set_filter_field(target: dict[str, Any], filter_name: str, field_name: str, value: str) -> None:
