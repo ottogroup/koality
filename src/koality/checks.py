@@ -187,6 +187,33 @@ def _format_diagnostic_value(value: object) -> str:
     return str(value)
 
 
+def _diagnostics_names(columns: list[str]) -> list[str]:
+    """Return the names of `columns` in diagnostics rows: as configured, `count` (the rows' count) suffixed.
+
+    A configured column `count` would overwrite the count in a row (https://github.com/ottogroup/koality/issues/362),
+    so it's `count_1` (or the first suffix no other column has), compared ignoring case as DuckDB does.
+
+    Examples:
+        >>> _diagnostics_names(["shop", "count"])
+        ['shop', 'count_1']
+        >>> _diagnostics_names(["Count", "count_1"])
+        ['Count_2', 'count_1']
+
+    """
+    taken = {"count"} | {column.lower() for column in columns}
+    names = []
+    for column in columns:
+        name = column
+        if column.lower() == "count":
+            index = 1
+            while f"{column}_{index}".lower() in taken:
+                index += 1
+            name = f"{column}_{index}"
+            taken.add(name.lower())
+        names.append(name)
+    return names
+
+
 class CheckOptions(TypedDict, total=False):
     """Keyword options shared by all checks, passed as `**options`.
 
@@ -1382,11 +1409,9 @@ class DuplicateCheck(ColumnTransformationCheck):
         if self.check_columns is None:
             having = f"COUNT(*) > 1 OR {self.in_memory_column} IS NULL"
             return "Repeated values", self.values_query(having=having)
-        # Named as configured, so that struct fields with the same name (`a.id`, `b.id`) stay apart in the rows
-        columns = ", ".join(
-            f"{column} AS {quote_identifier(name)}"
-            for column, name in zip(self.key_columns, self.check_columns, strict=True)
-        )
+        # Named as configured (a column `count` suffixed), so struct fields `a.id` and `b.id` stay apart in the rows
+        names = [quote_identifier(name) for name in _diagnostics_names(self.check_columns)]
+        columns = ", ".join(f"{column} AS {name}" for column, name in zip(self.key_columns, names, strict=True))
         return (
             "Repeated combinations",
             f"""
@@ -1398,7 +1423,7 @@ class DuplicateCheck(ColumnTransformationCheck):
         {self.diagnostics_where()}
         GROUP BY ALL
         HAVING COUNT(*) > 1
-        ORDER BY count DESC, {", ".join(f"{column} NULLS FIRST" for column in self.key_columns)}
+        ORDER BY count DESC, {", ".join(f"{name} NULLS FIRST" for name in names)}
         LIMIT {self.diagnostics_sample_size}
         """,
         )
@@ -2927,10 +2952,10 @@ class ConditionCheck(CustomSqlCheck):
         )
         where = self.where_statement()
         where = f"{where}\n    AND {condition}" if where else f"WHERE\n    {condition}"
-        names = [self.in_memory_name(column) for column in self.columns]
-        # Named as configured, so that struct fields with the same name (`a.id`, `b.id`) stay apart in the rows
+        # Named as configured (a column `count` suffixed), so struct fields `a.id` and `b.id` stay apart in the rows
+        names = [quote_identifier(name) for name in _diagnostics_names(self.columns)]
         columns = ", ".join(
-            f"{column} AS {quote_identifier(name)}" for column, name in zip(names, self.columns, strict=True)
+            f"{self.in_memory_name(column)} AS {name}" for column, name in zip(self.columns, names, strict=True)
         )
         return (
             description,
@@ -2942,7 +2967,7 @@ class ConditionCheck(CustomSqlCheck):
             {self.table_ref(self.table)}
         {where}
         GROUP BY ALL
-        ORDER BY count DESC, {", ".join(f"{column} NULLS FIRST" for column in names)}
+        ORDER BY count DESC, {", ".join(f"{name} NULLS FIRST" for name in names)}
         LIMIT {self.diagnostics_sample_size}
         """,
         )

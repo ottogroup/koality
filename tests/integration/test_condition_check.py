@@ -125,3 +125,19 @@ def test_diagnostics_read_the_table_as_the_condition_does() -> None:
         "description": "Rows not meeting the condition",
         "rows": [{"shop": "B", "count": 1}],
     }
+
+
+def test_a_column_named_count_keeps_its_values_in_the_diagnostics(accessor: str) -> None:
+    """Shown as `count_1`, next to the rows' count (https://github.com/ottogroup/koality/issues/362)."""
+    conn = duckdb.connect()
+    if accessor:
+        conn.execute(f"ATTACH ':memory:' AS {accessor}")
+    conn.execute(
+        f"CREATE TABLE {accessor + '.' if accessor else ''}orders AS "  # noqa: S608
+        "SELECT * FROM (VALUES (DATE '2024-01-10', 3), (DATE '2024-01-10', 3), (DATE '2024-01-10', 0)) v(d, count)",
+    )
+    config = _config(accessor, _condition('"count" > 0', columns=["count"], lower_threshold=1))
+
+    (result,) = CheckExecutor(config, duckdb_client=conn, send_alerts=False).run()
+
+    assert result["DIAGNOSTICS"]["rows"] == [{"count_1": 0, "count": 1}]

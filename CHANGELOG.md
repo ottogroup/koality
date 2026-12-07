@@ -279,6 +279,9 @@ Types of changes:
 
 ### Fixed
 
+- The diagnostics of a `DuplicateCheck` with `check_columns` or a `ConditionCheck` with `columns` show a column named
+  `count` as `count_1`, whose values the rows' count overwrote
+  ([#362](https://github.com/ottogroup/koality/issues/362))
 - Two `CustomSqlCheck`s or `ConditionCheck`s that differ only in `columns` may share their metric: `columns` doesn't
   change the value, so they're no longer rejected as measuring another one
   ([#363](https://github.com/ottogroup/koality/issues/363))

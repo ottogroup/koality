@@ -226,3 +226,28 @@ def test_a_check_error_from_an_own_check_errors_the_check() -> None:
     assert (result["METRIC_NAME"], result["RESULT"], result["VALUE"]) == ("x_max", "ERROR", None)
     assert str(check.message).endswith("Metric x_max errored: the table does not exist in my reference")
     assert result["DIAGNOSTICS"]["description"] == "The check errored"
+
+
+def test_a_key_column_named_count_keeps_its_values_in_the_diagnostics() -> None:
+    """Shown as `count_1`, next to the rows' count (https://github.com/ottogroup/koality/issues/362)."""
+    conn = duckdb.connect()
+    conn.execute("CREATE TABLE t AS SELECT * FROM (VALUES (9, 'a'), (9, 'a'), (1, 'z'), (1, 'z')) v(count, b)")
+    config = Config.model_validate(
+        {
+            "name": "count_column",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {"table": "t"},
+            "check_bundles": [
+                {
+                    "name": "b",
+                    "checks": [{"check_type": "DuplicateCheck", "check_columns": ["count", "b"], "upper_threshold": 0}],
+                },
+            ],
+        },
+    )
+
+    (result,) = CheckExecutor(config, duckdb_client=conn, send_alerts=False).run()
+
+    # Equally often repeated combinations ordered by their values, `count` first
+    assert result["DIAGNOSTICS"]["rows"] == [{"count_1": 1, "b": "z", "count": 2}, {"count_1": 9, "b": "a", "count": 2}]

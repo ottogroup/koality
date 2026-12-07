@@ -213,7 +213,7 @@ Values not in the set: 'lost' (8), NULL (6).
 |---|---|
 | `ValuesInSetCheck`, `RollingValuesInSetCheck` | the values not in the set (NULL included), over the check's rows; above `upper_threshold`, the values in the set |
 | `RegexMatchCheck` | the values not matching the pattern (NULL included); above `upper_threshold`, those matching it |
-| `DuplicateCheck` | the repeated values (NULL included: NULLs count as duplicates), or with `check_columns` the repeated combinations; none below `lower_threshold` |
+| `DuplicateCheck` | the repeated values (NULL included: NULLs count as duplicates), or with `check_columns` the repeated combinations (a column named `count` shown as `count_1`, next to the rows' count); none below `lower_threshold` |
 | `NullRatioCheck` | the NULL rows per identifier, with an identifier filter covering all identifiers (`value: "*"`); below `lower_threshold`, the non-NULL rows |
 | `OccurrenceCheck` | `max`: the values occurring more often than `upper_threshold`; `min`: less often than `lower_threshold` |
 | `MaxCheck`, `MinCheck` | the values above `upper_threshold`, below `lower_threshold` |
