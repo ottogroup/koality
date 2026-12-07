@@ -69,7 +69,7 @@ def test_json_has_a_record_per_check_and_a_summary(tmp_path: Path) -> None:
     assert exit_code == EXIT_ERROR  # the errored check
     report = json.loads(out, parse_constant=lambda constant: pytest.fail(f"not strict JSON: {constant}"))
     assert report["name"] == "shop<&>checks"
-    assert report["summary"] == {"checks": 6, "passed": 1, "failed": 3, "errored": 1, "monitor_only": 1}
+    assert report["summary"] == {"checks": 6, "passed": 1, "failed": 3, "errored": 1, "warned": 0, "monitor_only": 1}
     count, in_set, monitored, errored, late_first, late_second = report["checks"]
     assert count["result"] == "SUCCESS"
     assert (count["bundle"], count["index"], count["check_type"]) == ("orders", 0, "CountCheck")

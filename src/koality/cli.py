@@ -292,7 +292,7 @@ def run(
 
     Exit codes:
 
-        0: All checks passed (monitor-only checks don't fail because of their thresholds).
+        0: All checks passed (monitor-only checks and warnings don't fail because of their thresholds).
 
         1: At least one check failed, or its data is missing.
 

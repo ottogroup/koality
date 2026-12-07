@@ -46,16 +46,17 @@ REPORT_FORMATS: tuple[ReportFormat, ...] = ("json", "junit", "markdown")
 # What XML 1.0 can't contain, not even escaped, e.g. a control character in a value of a check's message
 _XML_ILLEGAL = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
 
-_MARKDOWN_ICONS = {"SUCCESS": "✅", "FAIL": "❌", "ERROR": "💥", "MONITOR_ONLY": "👀"}
+_MARKDOWN_ICONS = {"SUCCESS": "✅", "FAIL": "❌", "ERROR": "💥", "WARN": "⚠️", "MONITOR_ONLY": "👀"}
 
 
 def check_records(executor: CheckExecutor) -> list[dict[str, Any]]:
     """Return a record per check of the run: where it is, what it checked, its result and why it failed.
 
     Each record has `bundle`, `index` (in the bundle), `check_type`, `metric`, `table`, `column`, `identifier`,
-    `date`, `result` (SUCCESS, FAIL, ERROR or MONITOR_ONLY), `value`, `lower_threshold`, `upper_threshold`,
-    `message` (for a failed or errored check) and `diagnostics` (see `DataQualityCheck.diagnose`), None where they
-    don't apply, e.g. a check without data has no value. Open thresholds are None, not infinite.
+    `date`, `result` (SUCCESS, FAIL, ERROR, WARN or MONITOR_ONLY), `value`, `lower_threshold`,
+    `upper_threshold`, `message` (for a failed, errored or warning check) and `diagnostics` (see
+    `DataQualityCheck.diagnose`), None where they don't apply, e.g. a check without data has no value. Open
+    thresholds are None, not infinite.
     """
     positions = [
         (bundle.name, index) for bundle in executor.config.check_bundles for index in range(len(bundle.checks))
@@ -86,7 +87,7 @@ def check_records(executor: CheckExecutor) -> list[dict[str, Any]]:
                 # A check without data (or table) has no result thresholds: its configured ones
                 "lower_threshold": _finite(check.lower_threshold if missing_data else result.get("LOWER_THRESHOLD")),
                 "upper_threshold": _finite(check.upper_threshold if missing_data else result.get("UPPER_THRESHOLD")),
-                "message": message if status in ("FAIL", "ERROR") else None,
+                "message": message if status in ("FAIL", "ERROR", "WARN") else None,
                 "diagnostics": check.diagnostics,
             },
         )
@@ -94,13 +95,14 @@ def check_records(executor: CheckExecutor) -> list[dict[str, Any]]:
 
 
 def summary(records: list[dict[str, Any]]) -> dict[str, int]:
-    """Return how many checks ran, passed, failed, errored and only monitored."""
+    """Return how many checks ran, passed, failed, errored, warned and only monitored."""
     results = [record["result"] for record in records]
     return {
         "checks": len(results),
         "passed": results.count("SUCCESS"),
         "failed": results.count("FAIL"),
         "errored": results.count("ERROR"),
+        "warned": results.count("WARN"),
         "monitor_only": results.count("MONITOR_ONLY"),
     }
 
@@ -203,6 +205,8 @@ def _junit(name: str, records: list[dict[str, Any]]) -> str:
                     type=record["result"],
                 )
                 element.text = _details(record)
+            elif record["result"] == "WARN":
+                ET.SubElement(case, "system-out").text = f"Warning: {_details(record)}\n"
             elif record["result"] == "MONITOR_ONLY":
                 ET.SubElement(case, "system-out").text = f"Monitor only: value {_value(record['value'])}\n"
     ET.indent(suites)
@@ -228,6 +232,8 @@ def _thresholds(record: dict[str, Any]) -> str:
 def counts_line(totals: dict[str, int]) -> str:
     """Return the counts of a `summary` as a sentence, e.g. `4 checks: 1 passed, 2 failed, 1 errored.`."""
     counts = [f"{totals['passed']} passed", f"{totals['failed']} failed", f"{totals['errored']} errored"]
+    if totals["warned"]:
+        counts.append(f"{totals['warned']} warned")
     if totals["monitor_only"]:
         counts.append(f"{totals['monitor_only']} monitor only")
     return f"{totals['checks']} checks: {', '.join(counts)}."
@@ -235,7 +241,7 @@ def counts_line(totals: dict[str, int]) -> str:
 
 def _markdown(name: str, records: list[dict[str, Any]]) -> str:
     totals = summary(records)
-    icon = "❌" if totals["failed"] or totals["errored"] else "✅"
+    icon = "❌" if totals["failed"] or totals["errored"] else "⚠️" if totals["warned"] else "✅"
     lines = [
         f"## {icon} koality: {_cell(name)}",
         "",
@@ -251,10 +257,11 @@ def _markdown(name: str, records: list[dict[str, Any]]) -> str:
         f"{_cell(_thresholds(record))} |"
         for record in records
     ]
-    failures = [record for record in records if record["result"] in ("FAIL", "ERROR")]
-    if failures:
-        lines += ["", "### Failures", ""]
-        for record in failures:
+    for title, results in (("Failures", ("FAIL", "ERROR")), ("Warnings", ("WARN",))):
+        listed = [record for record in records if record["result"] in results]
+        if listed:
+            lines += ["", f"### {title}", ""]
+        for record in listed:
             lines.append(f"- **{_cell(record['bundle'])}, check {record['index']}:** {_cell(record['message'])}")
             query = (record["diagnostics"] or {}).get("query")
             if query:

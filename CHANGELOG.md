@@ -18,6 +18,10 @@ Types of changes:
 
 ### Added
 
+- `severity: warning`, an option of every check: crossing its thresholds gives `WARN` instead of `FAIL`, which is
+  reported (a `warned` count in the reports' summary, a Warnings section in Markdown), written to the log file and
+  alerted (`warn`, a new default of an alert's `on`), but doesn't fail the run; missing data and errors still do,
+  and `monitor_only` wins over it ([#239](https://github.com/ottogroup/koality/issues/239))
 - `ConditionCheck`: the share of rows meeting a SQL `condition` across their columns (e.g.
   `delivered_at >= ordered_at`); a row whose condition is NULL doesn't meet it, and a failed check lists the most
   frequent combinations of its `columns` among the rows that don't

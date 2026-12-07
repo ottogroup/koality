@@ -19,6 +19,7 @@ database_accessor: string       # Database accessor prefix for tables
 
 defaults:                       # Global default settings
   monitor_only: bool            # If true, checks don't fail the run
+  severity: error | warning     # warning: crossing the thresholds warns (WARN) without failing the run
   result_table: string          # Table to store results (optional)
   log_path: string              # File path to write failed checks log (optional)
   log_mode: overwrite | append  # How runs write log_path (default: overwrite)
@@ -295,6 +296,7 @@ Global defaults are applied to all checks unless overridden at the bundle or che
 | Field               | Type   | Description                                                   |
 |---------------------|--------|---------------------------------------------------------------|
 | `monitor_only`      | bool   | If `true`, check failures don't fail the overall run          |
+| `severity`          | string | `error` (default), or `warning`: crossing the thresholds warns (`WARN`) without failing the run |
 | `result_table`      | string | Table to append check results to, resolved like a check's `table` ([details](results.md#the-result-table)) |
 | `log_path`          | string | File path to write failed checks log                          |
 | `log_mode`          | string | `overwrite` (default): the latest run's failures; `append`: a block per run ([the log file](results.md#the-log-file)) |

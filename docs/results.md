@@ -17,7 +17,7 @@ Each check returns a result dictionary with the following fields:
 | `VALUE`           | Actual value measured                                            |
 | `LOWER_THRESHOLD` | Lower threshold for passing                                      |
 | `UPPER_THRESHOLD` | Upper threshold for passing                                      |
-| `RESULT`          | `SUCCESS`, `FAIL`, `MONITOR_ONLY`, or `ERROR`                    |
+| `RESULT`          | `SUCCESS`, `FAIL`, `WARN`, `MONITOR_ONLY`, or `ERROR`            |
 
 ## The result table
 
@@ -58,9 +58,9 @@ koality run --config_path checks.yaml --format markdown >> "$GITHUB_STEP_SUMMARY
 
 | Format | What it is |
 |---|---|
-| `json` | `{"name", "summary": {"checks", "passed", "failed", "errored", "monitor_only"}, "checks": [...]}`, a record per check with its `bundle`, `index`, `check_type`, `metric`, `table`, `column`, `identifier`, `date`, `result`, `value`, `lower_threshold`, `upper_threshold`, `message` and `diagnostics`; open thresholds are `null` |
-| `junit` | JUnit XML: a test suite per bundle and a test case per check, a failed check as a `<failure>` and an errored one as an `<error>`, with its message (and the failed query); CI systems such as GitLab, Jenkins or Azure DevOps show them as tests |
-| `markdown` | the counts, a table with a row per check, and the failures with their messages, e.g. for a GitHub Actions job summary or a pull request comment |
+| `json` | `{"name", "summary": {"checks", "passed", "failed", "errored", "warned", "monitor_only"}, "checks": [...]}`, a record per check with its `bundle`, `index`, `check_type`, `metric`, `table`, `column`, `identifier`, `date`, `result`, `value`, `lower_threshold`, `upper_threshold`, `message` and `diagnostics`; open thresholds are `null` |
+| `junit` | JUnit XML: a test suite per bundle and a test case per check, a failed check as a `<failure>` and an errored one as an `<error>`, with its message (and the failed query), a warning as a passed test case with its message in `<system-out>`; CI systems such as GitLab, Jenkins or Azure DevOps show them as tests |
+| `markdown` | the counts, a table with a row per check, and the failures and warnings with their messages, e.g. for a GitHub Actions job summary or a pull request comment |
 
 The report is written after the checks ran, whether they passed or not, and the exit code stays the same, unless the
 report can't be written (exit code 2, e.g. a missing directory of `--output`). A run that
@@ -81,7 +81,7 @@ defaults:
   alerts:
     - type: slack                 # slack | teams | webhook
       url: ${SLACK_WEBHOOK_URL}   # the environment variable's value, when the alert is sent
-      on: [fail, error]           # the default; [error]: only for errored checks
+      on: [fail, error, warn]     # the default; [error]: only for errored checks
 check_bundles:
   - name: orders
     defaults:
@@ -93,8 +93,8 @@ check_bundles:
 ```
 
 After the checks ran, each alert sends one message if a check has a result in its `on` (`fail`, which includes
-missing data, also of monitor-only checks, which otherwise don't fail, and `error`): the counts and a line per such
-check with its message, e.g.
+missing data, also of monitor-only checks, which otherwise don't fail, `error`, and `warn`, a check with
+`severity: warning` that crossed its thresholds): the counts and a line per such check with its message, e.g.
 
 ```text
 ❌ koality: orders-checks
@@ -102,6 +102,8 @@ check with its message, e.g.
 • orders, check 1 (ValuesInSetCheck): ALL: Metric status_values_in_set_ratio failed on 2024-01-10 for orders. …
 • orders, check 2 (AverageCheck): ALL: Metric amount_average query errored with Binder Error: …
 ```
+
+A message that lists only warnings is titled `⚠️` instead of `❌`.
 
 | Type | `url` | Sends |
 |---|---|---|
@@ -128,15 +130,16 @@ check with its message, e.g.
 
 | Code | Meaning                                                                                                   |
 |------|-----------------------------------------------------------------------------------------------------------|
-| `0`  | All checks passed.                                                                                        |
+| `0`  | All checks passed, or only warned (`severity: warning`).                                                  |
 | `1`  | At least one check failed: its value is outside its thresholds, or its data is missing.                   |
 | `2`  | At least one check errored (e.g. its query failed), the configuration or database setup is invalid, a table is missing, or data could not be loaded from the `database_accessor` database. |
 | `130`| The run was interrupted (e.g. Ctrl-C or SIGINT).                                                       |
 
-Checks with `monitor_only: true` never fail a run because of their thresholds, but missing data still fails it
-and errors still count. This matches `CheckExecutor.check_failed` and `CheckExecutor.check_errored` in Python,
-which are both `True` after a `run()` that raised before its checks had results; the reason is the exception,
-not in `get_failed_checks_msg()`.
+Checks with `monitor_only: true` or `severity: warning` never fail a run because of their thresholds, but missing
+data still fails it and errors still count. This matches `CheckExecutor.check_failed` and
+`CheckExecutor.check_errored` in Python, which are both `True` after a `run()` that raised before its checks had
+results; the reason is the exception, not in `get_failed_checks_msg()`. A warning's `WARN` sets
+`CheckExecutor.check_warned` instead.
 
 Use `--exit-zero` to exit with `0` even if checks fail or error. Configuration, database setup, data loading
 (e.g. a missing table) and result persistence (`result_table`) errors still exit with `2`.
@@ -174,7 +177,8 @@ whose checks ran but whose `result_table` can't be written exits with 2, but its
 | Result | Exit code | Header |
 |---|---|---|
 | all checks passed | `0` | `PASS (<n> checks)` |
-| a check failed (also missing data) | `1` | `FAIL (<n> checks, <failed> failed, <errored> errored)` |
+| a check with `severity: warning` crossed its thresholds, none failed or errored | `0` | `WARN (<n> checks, <warned> warned)` |
+| a check failed (also missing data) | `1` | `FAIL (<n> checks, <failed> failed, <errored> errored)`, and `, <warned> warned` if one did |
 | a check errored | `2` | `ERROR (<n> checks, <failed> failed, <errored> errored)` |
 | the run stopped before its checks had results, e.g. `database_setup` failed or a table couldn't be fetched | `2` | `ERROR: the run failed with <error type> before its checks had results (see the run's log)`, without messages |
 | the run was interrupted before its checks had results | `130` | `INTERRUPTED: the run was interrupted before its checks had results` |
@@ -187,8 +191,8 @@ that a failing `database_setup` doesn't replace the latest run's file.
 
 `defaults.log_mode` says how runs write the file:
 
-- `overwrite` (the default): the file holds the latest run's block. A run without failed or errored checks removes
-  it instead, so it exists exactly when the latest run had failures or stopped with an error.
+- `overwrite` (the default): the file holds the latest run's block. A run without failed, errored or warning checks
+  removes it instead, so it exists exactly when the latest run had failures or warnings, or stopped with an error.
 - `append`: every run appends its block (also one without failures, as `PASS`), after a blank line, so the file is
   the history of the runs. koality never shortens or removes it; rotate it with a tool such as `logrotate`. Runs
   that may overlap (e.g. two schedules) need a file each, as their blocks aren't written under a lock.

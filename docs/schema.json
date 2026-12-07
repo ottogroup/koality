@@ -77,7 +77,8 @@
           "items": {
             "enum": [
               "fail",
-              "error"
+              "error",
+              "warn"
             ],
             "type": "string"
           },
@@ -314,6 +315,15 @@
           "default": false,
           "title": "Monitor Only",
           "type": "boolean"
+        },
+        "severity": {
+          "default": "error",
+          "enum": [
+            "error",
+            "warning"
+          ],
+          "title": "Severity",
+          "type": "string"
         },
         "adaptive_thresholds": {
           "anyOf": [
@@ -606,6 +616,15 @@
           "title": "Monitor Only",
           "type": "boolean"
         },
+        "severity": {
+          "default": "error",
+          "enum": [
+            "error",
+            "warning"
+          ],
+          "title": "Severity",
+          "type": "string"
+        },
         "adaptive_thresholds": {
           "anyOf": [
             {
@@ -800,6 +819,15 @@
           "title": "Monitor Only",
           "type": "boolean"
         },
+        "severity": {
+          "default": "error",
+          "enum": [
+            "error",
+            "warning"
+          ],
+          "title": "Severity",
+          "type": "string"
+        },
         "adaptive_thresholds": {
           "anyOf": [
             {
@@ -972,6 +1000,15 @@
           "default": false,
           "title": "Monitor Only",
           "type": "boolean"
+        },
+        "severity": {
+          "default": "error",
+          "enum": [
+            "error",
+            "warning"
+          ],
+          "title": "Severity",
+          "type": "string"
         },
         "adaptive_thresholds": {
           "anyOf": [
@@ -1166,6 +1203,15 @@
           "default": false,
           "title": "Monitor Only",
           "type": "boolean"
+        },
+        "severity": {
+          "default": "error",
+          "enum": [
+            "error",
+            "warning"
+          ],
+          "title": "Severity",
+          "type": "string"
         },
         "adaptive_thresholds": {
           "anyOf": [
@@ -1362,6 +1408,15 @@
           "title": "Monitor Only",
           "type": "boolean"
         },
+        "severity": {
+          "default": "error",
+          "enum": [
+            "error",
+            "warning"
+          ],
+          "title": "Severity",
+          "type": "string"
+        },
         "adaptive_thresholds": {
           "anyOf": [
             {
@@ -1546,6 +1601,15 @@
           "title": "Monitor Only",
           "type": "boolean"
         },
+        "severity": {
+          "default": "error",
+          "enum": [
+            "error",
+            "warning"
+          ],
+          "title": "Severity",
+          "type": "string"
+        },
         "adaptive_thresholds": {
           "anyOf": [
             {
@@ -1673,6 +1737,15 @@
           "default": false,
           "title": "Monitor Only",
           "type": "boolean"
+        },
+        "severity": {
+          "default": "error",
+          "enum": [
+            "error",
+            "warning"
+          ],
+          "title": "Severity",
+          "type": "string"
         },
         "verbose": {
           "default": false,
@@ -2208,6 +2281,15 @@
           "title": "Monitor Only",
           "type": "boolean"
         },
+        "severity": {
+          "default": "error",
+          "enum": [
+            "error",
+            "warning"
+          ],
+          "title": "Severity",
+          "type": "string"
+        },
         "adaptive_thresholds": {
           "type": "null"
         },
@@ -2333,6 +2415,15 @@
           "default": false,
           "title": "Monitor Only",
           "type": "boolean"
+        },
+        "severity": {
+          "default": "error",
+          "enum": [
+            "error",
+            "warning"
+          ],
+          "title": "Severity",
+          "type": "string"
         },
         "adaptive_thresholds": {
           "anyOf": [
@@ -2836,6 +2927,15 @@
           "title": "Monitor Only",
           "type": "boolean"
         },
+        "severity": {
+          "default": "error",
+          "enum": [
+            "error",
+            "warning"
+          ],
+          "title": "Severity",
+          "type": "string"
+        },
         "adaptive_thresholds": {
           "anyOf": [
             {
@@ -3083,6 +3183,15 @@
           "title": "Monitor Only",
           "type": "boolean"
         },
+        "severity": {
+          "default": "error",
+          "enum": [
+            "error",
+            "warning"
+          ],
+          "title": "Severity",
+          "type": "string"
+        },
         "adaptive_thresholds": {
           "anyOf": [
             {
@@ -3250,6 +3359,15 @@
           "default": false,
           "title": "Monitor Only",
           "type": "boolean"
+        },
+        "severity": {
+          "default": "error",
+          "enum": [
+            "error",
+            "warning"
+          ],
+          "title": "Severity",
+          "type": "string"
         },
         "adaptive_thresholds": {
           "anyOf": [
@@ -3419,6 +3537,15 @@
           "title": "Monitor Only",
           "type": "boolean"
         },
+        "severity": {
+          "default": "error",
+          "enum": [
+            "error",
+            "warning"
+          ],
+          "title": "Severity",
+          "type": "string"
+        },
         "adaptive_thresholds": {
           "anyOf": [
             {
@@ -3586,6 +3713,15 @@
           "default": false,
           "title": "Monitor Only",
           "type": "boolean"
+        },
+        "severity": {
+          "default": "error",
+          "enum": [
+            "error",
+            "warning"
+          ],
+          "title": "Severity",
+          "type": "string"
         },
         "adaptive_thresholds": {
           "anyOf": [
@@ -3763,6 +3899,15 @@
           "title": "Monitor Only",
           "type": "boolean"
         },
+        "severity": {
+          "default": "error",
+          "enum": [
+            "error",
+            "warning"
+          ],
+          "title": "Severity",
+          "type": "string"
+        },
         "adaptive_thresholds": {
           "anyOf": [
             {
@@ -3936,6 +4081,15 @@
           "default": false,
           "title": "Monitor Only",
           "type": "boolean"
+        },
+        "severity": {
+          "default": "error",
+          "enum": [
+            "error",
+            "warning"
+          ],
+          "title": "Severity",
+          "type": "string"
         },
         "adaptive_thresholds": {
           "anyOf": [
@@ -4157,6 +4311,15 @@
           "title": "Monitor Only",
           "type": "boolean"
         },
+        "severity": {
+          "default": "error",
+          "enum": [
+            "error",
+            "warning"
+          ],
+          "title": "Severity",
+          "type": "string"
+        },
         "adaptive_thresholds": {
           "anyOf": [
             {
@@ -4328,6 +4491,15 @@
           "default": false,
           "title": "Monitor Only",
           "type": "boolean"
+        },
+        "severity": {
+          "default": "error",
+          "enum": [
+            "error",
+            "warning"
+          ],
+          "title": "Severity",
+          "type": "string"
         },
         "adaptive_thresholds": {
           "anyOf": [
@@ -4506,6 +4678,15 @@
           "default": false,
           "title": "Monitor Only",
           "type": "boolean"
+        },
+        "severity": {
+          "default": "error",
+          "enum": [
+            "error",
+            "warning"
+          ],
+          "title": "Severity",
+          "type": "string"
         },
         "adaptive_thresholds": {
           "anyOf": [
@@ -4698,6 +4879,15 @@
           "title": "Monitor Only",
           "type": "boolean"
         },
+        "severity": {
+          "default": "error",
+          "enum": [
+            "error",
+            "warning"
+          ],
+          "title": "Severity",
+          "type": "string"
+        },
         "adaptive_thresholds": {
           "anyOf": [
             {
@@ -4874,6 +5064,15 @@
           "title": "Monitor Only",
           "type": "boolean"
         },
+        "severity": {
+          "default": "error",
+          "enum": [
+            "error",
+            "warning"
+          ],
+          "title": "Severity",
+          "type": "string"
+        },
         "adaptive_thresholds": {
           "anyOf": [
             {
@@ -5041,6 +5240,15 @@
           "default": false,
           "title": "Monitor Only",
           "type": "boolean"
+        },
+        "severity": {
+          "default": "error",
+          "enum": [
+            "error",
+            "warning"
+          ],
+          "title": "Severity",
+          "type": "string"
         },
         "adaptive_thresholds": {
           "anyOf": [
@@ -5219,6 +5427,15 @@
           "title": "Monitor Only",
           "type": "boolean"
         },
+        "severity": {
+          "default": "error",
+          "enum": [
+            "error",
+            "warning"
+          ],
+          "title": "Severity",
+          "type": "string"
+        },
         "adaptive_thresholds": {
           "anyOf": [
             {
@@ -5386,6 +5603,15 @@
           "default": false,
           "title": "Monitor Only",
           "type": "boolean"
+        },
+        "severity": {
+          "default": "error",
+          "enum": [
+            "error",
+            "warning"
+          ],
+          "title": "Severity",
+          "type": "string"
         },
         "adaptive_thresholds": {
           "anyOf": [

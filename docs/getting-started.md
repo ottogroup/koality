@@ -113,6 +113,9 @@ results = executor.run()
 if executor.check_failed:
     print("Some checks failed:")
     print(executor.get_failed_checks_msg())
+elif executor.check_warned:
+    print("Some checks warned:")
+    print(executor.get_failed_checks_msg())
 else:
     print("All checks passed!")
 ```
@@ -250,7 +253,7 @@ can't be planned, e.g. because of a missing column; the explanation is still pri
 
 ## Understanding Check Results
 
-Each check's result has its value, thresholds and outcome (`SUCCESS`, `FAIL`, `MONITOR_ONLY` or `ERROR`). The
+Each check's result has its value, thresholds and outcome (`SUCCESS`, `FAIL`, `WARN`, `MONITOR_ONLY` or `ERROR`). The
 [results](results.md) page describes the fields, appending them to a `result_table`, and the log file.
 
 ## Next Steps
