@@ -32,7 +32,7 @@ defaults:                       # Global default settings
       parse_as_date: bool       # Parse value as date (default: false)
 
 check_bundles:                  # List of check bundles
-  - name: string                # Bundle name
+  - name: string                # Bundle name, each bundle its own
     defaults:                   # Default arguments for checks in this bundle
       table: string
       check_column: string

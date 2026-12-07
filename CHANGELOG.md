@@ -126,6 +126,9 @@ Types of changes:
 
 ### Changed
 
+- **BREAKING**: two check bundles can't share a name, as reports, alerts, messages and `-o check_bundles.<name>`
+  overwrites refer to a bundle by its name; in a JUnit report, two bundles of one name merged into one test suite
+  ([#213](https://github.com/ottogroup/koality/issues/213))
 - **BREAKING**: a configuration with two checks that measure different values as the same metric of the same table,
   column and identifier (e.g. two `RangeRatioCheck`s of a column with different ranges, or two checks with different
   filters) is rejected, as their rows in `result_table` and `adaptive_thresholds`' history couldn't be told apart; give
