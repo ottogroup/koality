@@ -438,6 +438,19 @@ CASES = [
         },
         32,
     ),
+    # The day's 4 rows: O'Brien's with a NULL amount has a NULL condition, which isn't met; B's is met by its status
+    Case(
+        "condition",
+        {
+            "check_type": "ConditionCheck",
+            "table": "ShopOrders",
+            "name": "small_or_cancelled",
+            "condition": "{column:amount} < 35 OR status = 'cancelled'",
+            "columns": ["amount", "status"],
+            "lower_threshold": 0.75,
+        },
+        0.75,
+    ),
     # The checked day's shops A, O'Brien (twice) and B against A and B on each of the 3 days before
     Case(
         "drift_psi",

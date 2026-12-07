@@ -285,6 +285,7 @@ type CHECK = (
     | _IqrOutlierCheck
     | _FreshnessCheck
     | _CustomSqlCheck
+    | _ConditionCheck
     | _DriftCheck
     | _SchemaCheck
 )
@@ -563,7 +564,8 @@ class _Check(_CheckDefaults):
             msg = f"metric_name can't be {value!r}, the metric name of missing data"
             raise ValueError(msg)
         if value is not None and "name" in cls.model_fields:
-            msg = "a CustomSqlCheck's metric name is its name; set name instead of metric_name"
+            check_type = get_args(cls.model_fields["check_type"].annotation)[0]
+            msg = f"a {check_type}'s metric name is its name; set name instead of metric_name"
             raise ValueError(msg)
         return value
 
@@ -900,6 +902,22 @@ class _IqrOutlierCheck(_SingleTableCheck):
         return value
 
 
+def _named_metric(value: str) -> str:
+    """Reject the metric names of missing data, which the executor and reports treat as such."""
+    if value in ("data_exists", "table_exists"):
+        msg = f"name can't be {value!r}, the metric name of missing data"
+        raise ValueError(msg)
+    return value
+
+
+def _no_blank_column_placeholder(value: str, field: str) -> str:
+    """Reject a blank column placeholder (`{column:}`) in `field`'s SQL, as the check does."""
+    if re.search(r"\{column:\s*\}", value):
+        msg = f"{field} names a blank column as {{column:}}; name one, e.g. {{column:info.shop}}"
+        raise ValueError(msg)
+    return value
+
+
 class _CustomSqlCheck(_SingleTableCheck):
     """Config model for CustomSqlCheck."""
 
@@ -917,19 +935,40 @@ class _CustomSqlCheck(_SingleTableCheck):
     @classmethod
     def validate_name(cls, value: str) -> str:
         """Reject the metric names of missing data, which the executor and reports treat as such."""
-        if value in ("data_exists", "table_exists"):
-            msg = f"name can't be {value!r}, the metric name of missing data"
-            raise ValueError(msg)
-        return value
+        return _named_metric(value)
 
     @field_validator("sql")
     @classmethod
     def validate_sql(cls, value: str) -> str:
         """Reject a blank column placeholder (`{column:}`), as the check does."""
-        if re.search(r"\{column:\s*\}", value):
-            msg = "sql names a blank column as {column:}; name one, e.g. {column:info.shop}"
-            raise ValueError(msg)
-        return value
+        return _no_blank_column_placeholder(value, "sql")
+
+
+class _ConditionCheck(_SingleTableCheck):
+    """Config model for ConditionCheck."""
+
+    check_type: Literal["ConditionCheck"]
+    # Each check's own: a default name or condition would repeat in every check, and it doesn't read check_column
+    not_from_defaults: ClassVar[frozenset[str]] = frozenset({"name", "condition", "check_column"})
+    name: str = Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
+    condition: str = Field(pattern=r"\S")
+    # With a database_accessor, the columns condition reads, which are fetched (None: all of them); the diagnostics
+    # show their values
+    columns: list[str] | None = Field(default=None, min_length=1)
+    # Only shown in the results
+    reads_check_column: ClassVar[bool] = False
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        """Reject the metric names of missing data, which the executor and reports treat as such."""
+        return _named_metric(value)
+
+    @field_validator("condition")
+    @classmethod
+    def validate_condition(cls, value: str) -> str:
+        """Reject a blank column placeholder (`{column:}`), as the check does."""
+        return _no_blank_column_placeholder(value, "condition")
 
 
 class _SchemaCheck(_SingleTableCheck):

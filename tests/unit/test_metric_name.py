@@ -42,6 +42,13 @@ def test_checks_measuring_different_values_as_one_metric_are_rejected() -> None:
         create_checks(_config(SMALL, LARGE))
 
 
+def test_checks_named_by_name_are_told_to_take_another_name() -> None:
+    """A ConditionCheck's metric name is its `name`; it rejects a metric_name, so the error doesn't suggest one."""
+    check = {"check_type": "ConditionCheck", "name": "in_order", "condition": "a <= b"}
+    with pytest.raises(KoalityError, match=r"\(ConditionCheck\) measures another value .* give one another name"):
+        create_checks(_config(check, {**check, "condition": "a < b"}))
+
+
 def test_a_metric_name_tells_them_apart() -> None:
     """The check's metric is its metric_name instead of the generated one."""
     small, large = create_checks(_config(SMALL, {**LARGE, "metric_name": "price_up_to_10000_ratio"}))

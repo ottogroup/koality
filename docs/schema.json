@@ -425,6 +425,7 @@
             "discriminator": {
               "mapping": {
                 "AverageCheck": "#/$defs/_AverageCheck",
+                "ConditionCheck": "#/$defs/_ConditionCheck",
                 "CountCheck": "#/$defs/_CountCheck",
                 "CustomSqlCheck": "#/$defs/_CustomSqlCheck",
                 "DriftCheck": "#/$defs/_DriftCheck",
@@ -511,6 +512,9 @@
                 "$ref": "#/$defs/_CustomSqlCheck"
               },
               {
+                "$ref": "#/$defs/_ConditionCheck"
+              },
+              {
                 "$ref": "#/$defs/_DriftCheck"
               },
               {
@@ -527,6 +531,200 @@
         "checks"
       ],
       "title": "_CheckBundle",
+      "type": "object"
+    },
+    "_ConditionCheck": {
+      "additionalProperties": false,
+      "description": "Config model for ConditionCheck.",
+      "properties": {
+        "filters": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/FilterConfig"
+                  },
+                  {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "format": "date-time",
+                        "type": "string"
+                      },
+                      {
+                        "items": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "boolean"
+                            },
+                            {
+                              "type": "integer"
+                            },
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "format": "date-time",
+                              "type": "string"
+                            }
+                          ]
+                        },
+                        "type": "array"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                ]
+              },
+              "title": "Filters",
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "monitor_only": {
+          "default": false,
+          "title": "Monitor Only",
+          "type": "boolean"
+        },
+        "adaptive_thresholds": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AdaptiveThresholdsConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "diagnostics": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/DiagnosticsConfig"
+            }
+          ],
+          "title": "Diagnostics"
+        },
+        "check_column": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Check Column"
+        },
+        "lower_threshold": {
+          "title": "Lower Threshold",
+          "type": "number"
+        },
+        "upper_threshold": {
+          "title": "Upper Threshold",
+          "type": "number"
+        },
+        "extra_info": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Extra Info"
+        },
+        "date_info": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Date Info"
+        },
+        "metric_name": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Metric Name"
+        },
+        "table": {
+          "title": "Table",
+          "type": "string"
+        },
+        "check_type": {
+          "const": "ConditionCheck",
+          "title": "Check Type",
+          "type": "string"
+        },
+        "name": {
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+          "title": "Name",
+          "type": "string"
+        },
+        "condition": {
+          "pattern": "\\S",
+          "title": "Condition",
+          "type": "string"
+        },
+        "columns": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Columns"
+        }
+      },
+      "required": [
+        "check_type"
+      ],
+      "title": "_ConditionCheck",
       "type": "object"
     },
     "_CountCheck": {
@@ -1541,6 +1739,7 @@
             {
               "enum": [
                 "AverageCheck",
+                "ConditionCheck",
                 "CountCheck",
                 "CustomSqlCheck",
                 "DriftCheck",
@@ -2206,6 +2405,7 @@
             {
               "enum": [
                 "AverageCheck",
+                "ConditionCheck",
                 "CountCheck",
                 "CustomSqlCheck",
                 "DriftCheck",

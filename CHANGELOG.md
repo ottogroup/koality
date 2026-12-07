@@ -18,6 +18,10 @@ Types of changes:
 
 ### Added
 
+- `ConditionCheck`: the share of rows meeting a SQL `condition` across their columns (e.g.
+  `delivered_at >= ordered_at`); a row whose condition is NULL doesn't meet it, and a failed check lists the most
+  frequent combinations of its `columns` among the rows that don't
+  ([#235](https://github.com/ottogroup/koality/issues/235))
 - `{column:info.shop}` in a `CustomSqlCheck`'s `sql`: a column under the name the query reads it by, also a struct
   field fetched as `info_shop_1` next to a column `info_shop`, and fetched even if `columns` doesn't list it
   ([#357](https://github.com/ottogroup/koality/issues/357))
