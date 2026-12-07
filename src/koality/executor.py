@@ -600,9 +600,17 @@ class CheckExecutor:
             return
         # Imported here: koality.alerts uses koality.report, which imports this module
         from koality.alerts import send_run_error_alerts  # noqa: PLC0415
+        from koality.report import check_records  # noqa: PLC0415
 
+        records = None
+        if checks_ran:
+            try:
+                records = check_records(self)
+            except Exception:
+                # Still sent, without the checks' records
+                log.exception("Could not collect the checks' records for the error alert")
         try:
-            send_run_error_alerts(self.config, error, checks_ran=checks_ran)
+            send_run_error_alerts(self.config, error, checks_ran=checks_ran, records=records)
         except Exception:
             # An alert never changes the run's result
             log.exception("Could not send the alerts")
