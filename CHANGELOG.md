@@ -279,6 +279,9 @@ Types of changes:
 
 ### Fixed
 
+- Two `CustomSqlCheck`s or `ConditionCheck`s that differ only in `columns` may share their metric: `columns` doesn't
+  change the value, so they're no longer rejected as measuring another one
+  ([#363](https://github.com/ottogroup/koality/issues/363))
 - `NullRatioCheck`'s diagnostics name a struct field identifier as configured ("NULL rows per info.shop"), not by
   its flattened name, which may be another column's since [#225](https://github.com/ottogroup/koality/issues/225)
   ([#358](https://github.com/ottogroup/koality/issues/358))

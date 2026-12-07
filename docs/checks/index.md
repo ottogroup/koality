@@ -90,7 +90,8 @@ Every option can also be set in the global `defaults` or a bundle's `defaults`, 
 Two checks may not measure different values as the same metric of the same table, column and identifier (e.g. two
 `RangeRatioCheck`s of a column with different ranges, or two `NullRatioCheck`s with different filters): their rows in
 `result_table` and `adaptive_thresholds`' history couldn't be told apart, so the configuration is rejected; give one
-a `metric_name`. Checks measuring the same value may share it, e.g. once with `monitor_only` and once failing the run.
+a `metric_name`. Checks measuring the same value may share it, e.g. once with `monitor_only` and once failing the run,
+or two `CustomSqlCheck`s or `ConditionCheck`s that differ only in `columns`.
 
 A check needs a `lower_threshold`, an `upper_threshold` or both (except an `IqrOutlierCheck`, which computes them):
 without, it passes on every non-NULL value. `koality validate` and `koality run` warn about such a check, and a later

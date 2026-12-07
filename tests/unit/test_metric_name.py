@@ -49,6 +49,17 @@ def test_checks_named_by_name_are_told_to_take_another_name() -> None:
         create_checks(_config(check, {**check, "condition": "a < b"}))
 
 
+@pytest.mark.parametrize("check_type", ["ConditionCheck", "CustomSqlCheck"])
+def test_checks_differing_only_in_columns_may_share_a_metric(check_type: str) -> None:
+    """`columns` only says what's fetched and shown, not the value (https://github.com/ottogroup/koality/issues/363)."""
+    query = {"condition": "a <= b"} if check_type == "ConditionCheck" else {"sql": "SELECT MAX(a) FROM {table}"}
+    check = {"check_type": check_type, "name": "m", **query}
+
+    first, second = create_checks(_config(check, {**check, "columns": ["a", "b"]}))
+
+    assert first.name == second.name == "m"
+
+
 def test_a_metric_name_tells_them_apart() -> None:
     """The check's metric is its metric_name instead of the generated one."""
     small, large = create_checks(_config(SMALL, {**LARGE, "metric_name": "price_up_to_10000_ratio"}))
