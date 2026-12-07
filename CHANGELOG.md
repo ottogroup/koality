@@ -251,6 +251,10 @@ Types of changes:
 
 ### Fixed
 
+- BigQuery: a table written with quoted parts (`` `sales`.orders ``, `"sales".orders`) or spaces around its dots is put
+  in backticks part by part, and a name with a quoted part holding dots (`` `project.sales.orders` ``) is read as
+  BigQuery reads it; the reference was `` ``sales`.orders` ``, and looking up its columns rejected backticks
+  ([#319](https://github.com/ottogroup/koality/issues/319))
 - A struct field column written with backtick-quoted parts (`` `meta`.shop ``) or spaces around its dots
   (`"meta" . shop`), both of which DuckDB reads, is fetched under a valid flat name (`"meta_shop"`); it was
   `` `meta`_shop `` or `"meta" _ shop`, which made the fetch query fail; on BigQuery, each of its parts is put in

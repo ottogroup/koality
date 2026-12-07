@@ -415,10 +415,48 @@ def test_bigquery_columns_of_an_ingestion_time_partitioned_table(monkeypatch: py
     }
 
 
-@pytest.mark.parametrize("table", ["orders", "sales.`orders`"])
+@pytest.mark.parametrize("table", ["orders", "sales.`orders", "`orders`"])
 def test_bigquery_columns_rejects_names_it_cannot_look_up(table: str) -> None:
-    """A BigQuery table must be dataset.table or project.dataset.table, without backticks."""
+    """A BigQuery table must be dataset.table or project.dataset.table, each part quoted or not."""
     backend = BigQueryBackend(duckdb.connect(), "bq", _provider("bigquery"))
 
     with pytest.raises(koality.exceptions.DatabaseError, match=r"must be written as dataset\.table"):
         backend.columns(table)
+
+
+@pytest.mark.parametrize(
+    ("table", "ref", "dataset"),
+    [
+        ("sales.orders", "`sales.orders`", "`sales`"),
+        ("my-project.sales.orders", "`my-project.sales.orders`", "`my-project.sales`"),
+        ("`sales`.orders", "`sales`.`orders`", "`sales`"),
+        ('"sales"."order"', "`sales`.`order`", "`sales`"),
+        ("sales . orders", "`sales`.`orders`", "`sales`"),
+        # As BigQuery's own SQL writes it
+        ("`my-project.sales.orders`", "`my-project.sales.orders`", "`my-project`.`sales`"),
+        ("my-project.`sales.orders`", "`my-project`.`sales.orders`", "`my-project`.`sales`"),
+    ],
+)
+def test_bigquery_resolves_a_table_with_quoted_parts_part_by_part(
+    monkeypatch: pytest.MonkeyPatch,
+    table: str,
+    ref: str,
+    dataset: str,
+) -> None:
+    """A table written with quoted parts is in backticks part by part (https://github.com/ottogroup/koality/issues/319).
+
+    Wrapped as a whole, `` `sales`.orders `` was `` ``sales`.orders` ``.
+    """
+    duckdb_client = duckdb.connect()
+    queries: list[str] = []
+
+    def fake_query(_: BigQueryBackend, sql: str) -> duckdb.DuckDBPyRelation:
+        queries.append(sql)
+        return duckdb_client.query("SELECT * FROM (VALUES ('d', 'DATE')) t(column_name, data_type)")
+
+    monkeypatch.setattr(BigQueryBackend, "query", fake_query)
+    backend = BigQueryBackend(duckdb_client, "bq", _provider("bigquery"))
+
+    assert backend.table_ref(table) == ref
+    assert backend.columns(table) == ["d"]
+    assert f" FROM {dataset}.INFORMATION_SCHEMA.COLUMNS " in queries[0]

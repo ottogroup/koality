@@ -1,6 +1,7 @@
 # Copyright (c) 2026 koality maintainers
 """Backend for BigQuery, attached through DuckDB's community `bigquery` extension."""
 
+import contextlib
 import datetime as dt
 import re
 from collections.abc import Mapping
@@ -128,6 +129,16 @@ def _backtick(name: str) -> str:
     return "`" + name.replace("\\", "\\\\").replace("`", "\\`") + "`"
 
 
+def _is_quoted(table: str) -> bool:
+    """Return whether `table` has a quoted part (double quotes or backticks), so it's resolved part by part."""
+    return any(quote in table for quote in '"`')
+
+
+def _has_split_parts(name: str) -> bool:
+    """Return whether `name` has a quoted part or spaces around a dot, so it's put in backticks part by part."""
+    return _is_quoted(name) or re.search(r"\s\.|\.\s", name) is not None
+
+
 def bigquery_literal(value: object) -> str:
     r"""Return `value` as a BigQuery SQL literal.
 
@@ -152,8 +163,19 @@ class BigQueryBackend(Backend):
     pseudo_columns: ClassVar[frozenset[str]] = frozenset({"_PARTITIONTIME", "_PARTITIONDATE", "_TABLE_SUFFIX"})
 
     def table_ref(self, table: str) -> str:
-        """Return `table` in backticks, as BigQuery resolves it."""
+        """Return `table` in backticks, as BigQuery resolves it.
+
+        One written with quoted parts (`` `ds`.events `` or `"ds".events`) or spaces around its dots is put in
+        backticks part by part (https://github.com/ottogroup/koality/issues/319).
+        """
+        if _has_split_parts(table):
+            with contextlib.suppress(ValueError):
+                return self._qualified(split_table_name(table))
         return f"`{table}`"
+
+    @staticmethod
+    def _qualified(parts: list[str]) -> str:
+        return ".".join(_backtick(part) for part in parts)
 
     def column(self, column: str) -> str:
         """Return a configured column with each BigQuery reserved keyword part in backticks, e.g. info.`group`.
@@ -163,7 +185,7 @@ class BigQueryBackend(Backend):
         or with a backtick-quoted part or spaces around a dot (https://github.com/ottogroup/koality/issues/296): each of
         its parts is put in backticks.
         """
-        if any(quote in column for quote in '"`') or re.search(r"\s\.|\.\s", column):
+        if _has_split_parts(column):
             try:
                 parts = split_table_name(column)
             except ValueError:
@@ -194,21 +216,27 @@ class BigQueryBackend(Backend):
         The types are INFORMATION_SCHEMA.COLUMNS' `data_type`, e.g. `INT64`, `NUMERIC(18, 3)` or
         `STRUCT<shop STRING>`.
         """
-        dataset, _, name = table.rpartition(".")
-        if not dataset or "`" in table:
+        try:
+            parts = split_table_name(table)
+        except ValueError:
+            parts = []
+        # A quoted part with dots (`` `sales.orders` ``) is split at them, as BigQuery does
+        *qualifier, name = [piece for part in parts for piece in part.split(".")] or [""]
+        if not qualifier:
             msg = f"BigQuery table {table!r} must be written as dataset.table or project.dataset.table"
             raise DatabaseError(msg)
+        dataset = self._qualified(qualifier) if _is_quoted(table) else f"`{'.'.join(qualifier)}`"
         wildcard = name.endswith("*")
         if wildcard:
             condition = (
-                f"table_name = (SELECT table_name FROM `{dataset}`.INFORMATION_SCHEMA.TABLES "  # noqa: S608
+                f"table_name = (SELECT table_name FROM {dataset}.INFORMATION_SCHEMA.TABLES "  # noqa: S608
                 f"WHERE STARTS_WITH(table_name, {bigquery_literal(name[:-1])}) AND table_type = 'BASE TABLE' "
                 "ORDER BY creation_time DESC LIMIT 1)"
             )
         else:
             condition = f"table_name = {bigquery_literal(name)}"
         rows = self.query(
-            f"SELECT column_name, data_type FROM `{dataset}`.INFORMATION_SCHEMA.COLUMNS "  # noqa: S608
+            f"SELECT column_name, data_type FROM {dataset}.INFORMATION_SCHEMA.COLUMNS "  # noqa: S608
             f"WHERE {condition} ORDER BY ordinal_position",
         ).fetchall()
         if not rows:

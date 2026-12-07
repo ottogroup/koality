@@ -706,6 +706,22 @@ CASES = [
         150,
         "FAIL",
     ),
+    # The table's name quoted, as `` `keywords` `` after the backend's prefix: on BigQuery, the reference was
+    # `` `contract.`keywords`` `` (https://github.com/ottogroup/koality/issues/319)
+    Case(
+        "null_ratio_quoted_table",
+        {
+            "check_type": "NullRatioCheck",
+            "upper_threshold": 1,
+            "table": "`keywords`",
+            "check_column": "group",
+            "filters": {
+                "d": {"column": "select", "value": DATE, "type": "date"},
+                "shop": {"column": "order", "value": "A", "type": "identifier"},
+            },
+        },
+        0.5,
+    ),
     # Columns named like keywords of DuckDB and BigQuery: the date, the identifier and the checked column
     # (https://github.com/ottogroup/koality/issues/207, https://github.com/ottogroup/koality/issues/305)
     Case(
