@@ -643,6 +643,7 @@ def test_iqr_outlier_check_success(duckdb_client_iqr: duckdb.DuckDBPyConnection)
         interval_days=14,
         how="both",
         iqr_factor=1.5,
+        min_history=1,
         filters={
             "date": {"column": "BQ_PARTITIONTIME", "value": "2023-01-15", "type": "date"},
         },
@@ -665,6 +666,7 @@ def test_iqr_outlier_check_two_shops_success(duckdb_client_iqr_two_shops: duckdb
         interval_days=14,
         how="both",
         iqr_factor=1.5,
+        min_history=1,
         filters={
             "date": {"column": "BQ_PARTITIONTIME", "value": "2023-01-15", "type": "date"},
             "shop_id": {"column": "SHOP_ID", "value": "abcd", "type": "identifier"},
@@ -685,6 +687,7 @@ def test_iqr_outlier_check_two_shops_success(duckdb_client_iqr_two_shops: duckdb
         interval_days=14,
         how="both",
         iqr_factor=1.5,
+        min_history=1,
         filters={
             "date": {"column": "BQ_PARTITIONTIME", "value": "2023-01-15", "type": "date"},
             "shop_id": {"column": "SHOP_ID", "value": "efgh", "type": "identifier"},
@@ -706,6 +709,7 @@ def test_iqr_outlier_check_failure(duckdb_client_iqr: duckdb.DuckDBPyConnection)
         interval_days=14,
         how="both",
         iqr_factor=1.5,
+        min_history=1,
         filters={
             "date": {"column": "BQ_PARTITIONTIME", "value": "2023-01-11", "type": "date"},
         },
@@ -729,6 +733,7 @@ def test_iqr_outlier_check_success_because_only_lower(duckdb_client_iqr: duckdb.
         interval_days=14,
         how="lower",
         iqr_factor=1.5,
+        min_history=1,
     )
     result = check(duckdb_client_iqr)
     assert result["VALUE"] == 101.0
@@ -741,13 +746,15 @@ def test_iqr_outlier_check_success_because_only_lower(duckdb_client_iqr: duckdb.
     [
         ({"interval_days": 0}, "interval_days must be a whole number of at least 1"),
         ({"how": "foo"}, "how must be one of"),
-        ({"iqr_factor": 1.4}, "iqr_factor must be a number of at least"),
-        ({"iqr_factor": "1.5"}, "iqr_factor must be a number of at least"),
-        ({"iqr_factor": True}, "iqr_factor must be a number of at least"),
-        ({"iqr_factor": math.nan}, "iqr_factor must be a number of at least"),
-        ({"iqr_factor": math.inf}, "iqr_factor must be a number of at least"),
-        ({"iqr_factor": Decimal("sNaN")}, "iqr_factor must be a number of at least"),
-        ({"iqr_factor": 10**400}, "iqr_factor must be a number of at least"),
+        ({"iqr_factor": 1.4, "min_history": 1}, "iqr_factor must be a number of at least"),
+        ({"iqr_factor": "1.5", "min_history": 1}, "iqr_factor must be a number of at least"),
+        ({"iqr_factor": True, "min_history": 1}, "iqr_factor must be a number of at least"),
+        ({"iqr_factor": math.nan, "min_history": 1}, "iqr_factor must be a number of at least"),
+        ({"iqr_factor": math.inf, "min_history": 1}, "iqr_factor must be a number of at least"),
+        ({"iqr_factor": Decimal("sNaN"), "min_history": 1}, "iqr_factor must be a number of at least"),
+        ({"iqr_factor": 10**400, "min_history": 1}, "iqr_factor must be a number of at least"),
+        ({"min_history": 0}, "min_history must be a whole number of at least 1"),
+        ({"min_history": True}, "min_history must be a whole number of at least 1"),
     ],
 )
 def test_iqr_outlier_check_value_error(option: dict[str, object], match: str) -> None:
@@ -763,6 +770,7 @@ def test_iqr_outlier_check_value_error(option: dict[str, object], match: str) ->
         "interval_days": 14,
         "how": "lower",
         "iqr_factor": 1.5,
+        "min_history": 1,
     } | option
     with pytest.raises(KoalityError, match=match):
         IqrOutlierCheck(**kwargs)
@@ -781,6 +789,7 @@ def test_iqr_outlier_check_data_exists_error(duckdb_client_iqr_latest_value_miss
         interval_days=14,
         how="upper",
         iqr_factor=1.5,
+        min_history=1,
     )
     result = check(duckdb_client_iqr_latest_value_missing)
     assert result["METRIC_NAME"] == "data_exists"
@@ -818,6 +827,7 @@ def test_iqr_outlier_check_without_an_interquartile_range(history: str, how: str
     """Without values in the days before, or with NaN or infinite ones, the check is an ERROR, not non-finite bounds."""
     client = duckdb.connect()
     client.execute(f"CREATE TABLE t AS {history}")
+    [(before,)] = client.execute("SELECT COUNT(v) FROM t WHERE d < DATE '2024-01-10'").fetchall()
     check = IqrOutlierCheck(
         "",
         None,
@@ -826,6 +836,7 @@ def test_iqr_outlier_check_without_an_interquartile_range(history: str, how: str
         7,
         how,  # ty: ignore[invalid-argument-type]
         1.5,
+        min_history=1,
         filters={"d": {"column": "d", "value": "2024-01-10", "type": "date"}},
     )
 
@@ -833,7 +844,8 @@ def test_iqr_outlier_check_without_an_interquartile_range(history: str, how: str
 
     assert (result["RESULT"], result["VALUE"]) == ("ERROR", None)
     assert (result["LOWER_THRESHOLD"], result["UPPER_THRESHOLD"]) == (-math.inf, math.inf)
-    assert "errored: the 7 days before 2024-01-10 have no values, or NaN or infinite ones" in check.message
+    reason = "have 0 values, fewer than min_history (1)" if before == 0 else "have NaN or infinite values"
+    assert f"errored: the 7 days before 2024-01-10 {reason}" in check.message
     # The check's own error: its query ran
     assert "query" not in check.message
     assert result["DIAGNOSTICS"]["description"] == "The check errored"
@@ -869,6 +881,7 @@ def test_iqr_outlier_check_takes_the_days_most_extreme_value(how: str, day: str,
         10,
         how,  # ty: ignore[invalid-argument-type]
         1.5,
+        min_history=1,
         filters={"d": {"column": "d", "value": "2024-01-11", "type": "date"}},
     )
 
@@ -876,6 +889,51 @@ def test_iqr_outlier_check_takes_the_days_most_extreme_value(how: str, day: str,
 
     assert checked["RESULT"] == result
     assert math.isnan(checked["VALUE"]) if math.isnan(value) else checked["VALUE"] == value
+
+
+@pytest.mark.parametrize(
+    ("history", "options", "result", "message"),
+    [
+        # The issue's case: a single value before, so the quartiles fail any other value
+        pytest.param(1, {"min_history": 4}, "ERROR", "have 1 value, fewer than min_history (4)", id="one value"),
+        pytest.param(3, {"min_history": 4}, "ERROR", "have 3 values, fewer than min_history (4)", id="three values"),
+        pytest.param(4, {"min_history": 4}, "SUCCESS", None, id="enough values"),
+        pytest.param(1, {"min_history": 2, "monitor_only": True}, "MONITOR_ONLY", None, id="monitor_only"),
+    ],
+)
+def test_iqr_outlier_check_needs_min_history(history: int, options: dict, result: str, message: str | None) -> None:
+    """Too few values before are an ERROR: quartiles of one fail any other (https://github.com/ottogroup/koality/issues/268).
+
+    A day of 11 after days of 10 and 12, alternating, passes with enough of them.
+    """
+    client = duckdb.connect()
+    client.execute(
+        "CREATE TABLE t AS SELECT DATE '2024-01-10' - i::INT AS d, IF(i = 0, 11, 10 + 2 * (i % 2)) AS v "
+        "FROM range(?) r(i)",
+        [history + 1],
+    )
+    check = IqrOutlierCheck(
+        "",
+        None,
+        "v",
+        "t",
+        7,
+        "both",
+        1.5,
+        filters={"d": {"column": "d", "value": "2024-01-10", "type": "date"}},
+        **options,
+    )
+
+    checked = check(client)
+
+    assert checked["RESULT"] == result
+    if message:
+        assert f"errored: the 7 days before 2024-01-10 {message}" in check.message
+    else:
+        assert checked["VALUE"] == 11
+    if result != "SUCCESS":
+        # Too little history: no thresholds computed from it
+        assert (checked["LOWER_THRESHOLD"], checked["UPPER_THRESHOLD"]) == (-math.inf, math.inf)
 
 
 def test_iqr_outlier_check_monitor_only_without_an_interquartile_range() -> None:
@@ -890,6 +948,7 @@ def test_iqr_outlier_check_monitor_only_without_an_interquartile_range() -> None
         7,
         "both",
         1.5,
+        min_history=1,
         filters={"d": {"column": "d", "value": "2024-01-10", "type": "date"}},
         monitor_only=True,
     )
@@ -922,6 +981,7 @@ def test_iqr_outlier_check_computes_in_double_precision(value: float) -> None:
         7,
         "both",
         1.5,
+        min_history=1,
         filters={"d": {"column": "d", "value": "2024-01-10", "type": "date"}},
     )
 
@@ -944,6 +1004,7 @@ def test_iqr_outlier_check_failure_oven_2024_02_12(duckdb_client_iqr_oven: duckd
         interval_days=14,
         how="upper",
         iqr_factor=1.5,
+        min_history=1,
     )
     result = check(duckdb_client_iqr_oven)
     assert result["VALUE"] == 554.0
@@ -963,6 +1024,7 @@ def test_iqr_outlier_check_failure_oven_2024_02_13(duckdb_client_iqr_oven: duckd
         interval_days=14,
         how="upper",
         iqr_factor=1.5,
+        min_history=1,
     )
     result = check(duckdb_client_iqr_oven)
     assert result["VALUE"] == 583.0

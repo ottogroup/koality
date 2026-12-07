@@ -61,6 +61,7 @@ def test_a_check_without_thresholds_is_named() -> None:
                     "interval_days": 7,
                     "how": "both",
                     "iqr_factor": 2,
+                    "min_history": 1,
                 },
             ],
             None,

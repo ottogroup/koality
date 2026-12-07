@@ -830,6 +830,8 @@ class _IqrOutlierCheck(_SingleTableCheck):
     how: Literal["both", "upper", "lower"]
     # At least IqrOutlierCheck.MIN_IQR_FACTOR, and finite
     iqr_factor: Annotated[float, Field(ge=1.5, allow_inf_nan=False), NotABool]
+    # The values the days before need at least (fewer: an ERROR)
+    min_history: Annotated[int, Field(ge=1), NotABool]
 
     @field_validator("adaptive_thresholds")
     @classmethod

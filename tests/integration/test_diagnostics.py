@@ -245,6 +245,7 @@ def test_iqr_outlier_reports_the_days_values_outside_the_bounds() -> None:
         interval_days=10,
         how="both",
         iqr_factor=1.5,
+        min_history=1,
         filters={"day": {"column": "d", "value": "2024-01-11", "type": "date"}},
     )
 

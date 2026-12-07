@@ -124,6 +124,11 @@ Types of changes:
 
 ### Changed
 
+- **BREAKING**: `IqrOutlierCheck` requires `min_history`, the values (not NULL) the days before need at least: with
+  fewer, the check is an `ERROR` saying so, as it already was without any (with `monitor_only`, it records the value
+  with open thresholds). Quartiles of a single value (or a few) failed any other value: after one day of 10, a day of
+  11 failed. An existing config fails validation until it sets `min_history`, e.g. 7 for daily data
+  ([#268](https://github.com/ottogroup/koality/issues/268))
 - The `log_path` file starts with a header line: the time (UTC), the configuration's name and the run's result
   (`PASS`, `FAIL` or `ERROR`, with the counts), and every line ends with a newline
   ([#301](https://github.com/ottogroup/koality/issues/301))

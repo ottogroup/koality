@@ -701,6 +701,7 @@ CASES = [
             "interval_days": 9,
             "how": "both",
             "iqr_factor": 1.5,
+            "min_history": 1,
         },
         150,
         "FAIL",

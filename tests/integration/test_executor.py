@@ -606,6 +606,7 @@ def test_executor_iqr_outlier_check_from_config(tmp_path: Path, duckdb_client: d
               interval_days: 14
               how: both
               iqr_factor: 1.5
+              min_history: 1
             checks:
               - filters:
                   date:
@@ -685,6 +686,7 @@ def test_data_exists_cache_distinguishes_check_specific_queries(duckdb_client: d
                             "interval_days": 1,
                             "how": "both",
                             "iqr_factor": 1.5,
+                            "min_history": 1,
                         },
                         {"check_type": "CountCheck", "check_column": "*", "lower_threshold": 3},
                     ],

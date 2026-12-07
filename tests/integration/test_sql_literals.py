@@ -52,6 +52,7 @@ def _config(shop: str, accessor: str) -> Config:
             "interval_days": 3,
             "how": "both",
             "iqr_factor": 1.5,
+            "min_history": 1,
         },
         {
             "check_type": "MatchRateCheck",
@@ -160,6 +161,7 @@ def test_iqr_outlier_check_with_naming_only_identifier(duckdb_client: duckdb.Duc
         interval_days=3,
         how="both",
         iqr_factor=1.5,
+        min_history=1,
         filters={
             "d": {"column": "d", "value": "2024-01-01", "type": "date"},
             "shop": {"type": "identifier", "value": None},

@@ -255,6 +255,7 @@ def test_underscore_aliasing_with_multiple_nesting_levels() -> None:
                 "interval_days": 3,
                 "how": "both",
                 "iqr_factor": 1.5,
+                "min_history": 1,
             },
             "x_outlier_iqr_both_1_5",
             100,
@@ -325,6 +326,7 @@ def test_iqr_outlier_of_a_struct_field(accessor: str) -> None:
         "interval_days": 3,
         "how": "both",
         "iqr_factor": 1.5,
+        "min_history": 1,
     }
     config = Config.model_validate(
         {
@@ -366,7 +368,14 @@ def test_iqr_outlier_filters_on_any_column(column: str) -> None:
         "day": {"column": "d", "value": "2024-01-10", "type": "date"},
         "shop": {"column": column, "value": value, "type": "identifier"},
     }
-    check = {"check_type": "IqrOutlierCheck", "check_column": "x", "interval_days": 3, "how": "both", "iqr_factor": 1.5}
+    check = {
+        "check_type": "IqrOutlierCheck",
+        "check_column": "x",
+        "interval_days": 3,
+        "how": "both",
+        "iqr_factor": 1.5,
+        "min_history": 1,
+    }
     config = Config.model_validate(
         {
             "name": "iqr-filters",

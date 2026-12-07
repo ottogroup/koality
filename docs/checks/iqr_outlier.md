@@ -18,6 +18,7 @@ check_bundles:
         interval_days: 28
         how: both
         iqr_factor: 1.5
+        min_history: 7
 ```
 
 ## Options
@@ -28,6 +29,7 @@ check_bundles:
 | `interval_days` | yes | how many days before the checked day the quartiles cover |
 | `how` | yes | `both`, `upper` or `lower`: which outliers fail the check |
 | `iqr_factor` | yes | the IQR multiplier, at least 1.5 |
+| `min_history` | yes | the values (not NULL) the days before need at least, or the check is an `ERROR`, e.g. 7 for daily data (quartiles of a few values swing widely) |
 | a filter with `type: date` | yes | the checked day |
 
 Plus the [options every check has](index.md#options-of-every-check), except `lower_threshold` and `upper_threshold`,
@@ -62,7 +64,8 @@ WITH
     percentiles AS (
         SELECT
             QUANTILE_CONT(CAST(koality_value AS DOUBLE), 0.25) AS q25,
-            QUANTILE_CONT(CAST(koality_value AS DOUBLE), 0.75) AS q75
+            QUANTILE_CONT(CAST(koality_value AS DOUBLE), 0.75) AS q75,
+            COUNT(koality_value) AS koality_history
         FROM
             compare
     ),
@@ -89,9 +92,13 @@ FROM
 
 - Configured thresholds are ignored: `how` picks the sides whose computed threshold applies, and the other side is open
   (`upper` has no lower bound, `lower` no upper bound).
-- Without values in the days before (e.g. a new table), or with NaN or so many infinite ones that a quartile is NaN or
-  infinite, there is no finite interquartile range, and the check is an `ERROR` saying so (with `monitor_only`, it
-  records the day's value with open thresholds, with several rows the largest for `both`); likewise with values so
-  far apart (near ±1.8e308) that a threshold overflows `DOUBLE`.
+- With fewer than `min_history` values in the days before (e.g. a new table), the check is an `ERROR` saying so, as
+  quartiles of a single value (or a few) would fail any other one; likewise with NaN or so many infinite ones that a
+  quartile is NaN or infinite, or values so far apart (near ±1.8e308) that a threshold overflows `DOUBLE`. With
+  `monitor_only`, it records the day's value with open thresholds instead (with several rows the largest for `both`).
+  `min_history` counts values, not days: with several rows per day, one earlier day can be enough, and with days
+  without rows (e.g. weekdays only) the window holds fewer values than days.
+- Days before whose values are all equal (e.g. a constant count) have an interquartile range of 0: any other value
+  fails the check.
 - With several rows on the day, the quartiles also come from every row of the days before: a day's rows are compared
   with the earlier rows, not with earlier days' aggregates. To check a daily total, check a table or view of totals.
