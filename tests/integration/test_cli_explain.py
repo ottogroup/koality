@@ -2,6 +2,9 @@
 """Integration tests for `koality explain`: the resolved checks, their SQL and the fetch queries, without data."""
 
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import duckdb
@@ -310,3 +313,49 @@ def test_an_unquoted_no_stays_text_in_the_cli(tmp_path: Path) -> None:
 
     assert explanation["checks"][0]["filters"]["country"]["value"] == "NO"
     assert "country = 'NO'" in explanation["checks"][0]["query"]
+
+
+def test_a_fetch_querys_conditions_are_in_the_same_order_every_run(tmp_path: Path) -> None:
+    """Whatever Python's hash seed: the filters are written by name (https://github.com/ottogroup/koality/issues/202).
+
+    The fetch keeps a check's filters as a frozenset, whose order changed with the hash seed, and so did the fetch
+    query's conditions.
+    """
+    config_path = tmp_path / "checks.yaml"
+    # "kind" filters the column "type_code": by name it comes second, by column last
+    filters = {
+        "day": {"column": "d", "value": "2024-01-10", "type": "date"},
+        "status": {"column": "status", "value": "open"},
+        "kind": {"column": "type_code", "value": "k"},
+        "shop": {"column": "shop", "value": "S1", "type": "identifier"},
+    }
+    config = {
+        "name": "explain",
+        "database_setup": "",
+        "database_accessor": "src",
+        "defaults": {"table": "orders", "filters": filters},
+        "check_bundles": [{"name": "b", "checks": [{"check_type": "CountCheck", "check_column": "*"}]}],
+    }
+    config_path.write_text(yaml.safe_dump(config))
+    command = [sys.executable, "-c", "from koality.cli import cli; cli()", "explain", "--config_path", str(config_path)]
+
+    outputs = {
+        subprocess.run(  # noqa: S603
+            [*command, "--format", "json"],
+            capture_output=True,
+            text=True,
+            check=True,
+            env={**os.environ, "PYTHONHASHSEED": seed},
+        ).stdout
+        for seed in ("1", "2", "3", "4")
+    }
+
+    assert len(outputs) == 1
+    (query,) = (fetch["query"] for fetch in json.loads(outputs.pop())["fetch_queries"])
+    conditions = [line.strip() for line in query.splitlines() if " = " in line]
+    assert [condition.split(" = ")[0].removeprefix("WHERE ").strip("(") for condition in conditions] == [
+        "CAST(d AS DATE)",
+        "type_code",
+        "shop",
+        "status",
+    ]
