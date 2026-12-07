@@ -261,6 +261,9 @@ Types of changes:
 
 ### Fixed
 
+- `-o` overwrites of a configuration whose check bundles, checks, defaults or filters aren't mappings (e.g.
+  `check_bundles: [orders]`) report the configuration's validation error; they crashed with an `AttributeError` or
+  `TypeError` ([#342](https://github.com/ottogroup/koality/issues/342))
 - BigQuery: a read whose job failed transiently ("Retrying may solve the problem", a rate limit) runs again, up to
   twice, after 1 and 2 seconds; such a flake failed the run (exit code 2). A read now runs to completion into a DuckDB
   TEMP table (`koality_bigquery_result`, replaced by the next read), so its job runs once, not again when its result is

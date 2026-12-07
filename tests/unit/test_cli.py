@@ -1,6 +1,7 @@
 # Copyright (c) 2026 koality maintainers
 """Unit tests for CLI commands."""
 
+import contextlib
 import json
 import os
 import subprocess
@@ -1468,3 +1469,56 @@ def test_setup_reports_an_impossible_date_as_an_invalid_configuration(tmp_path: 
     assert result.exit_code == EXIT_ERROR
     assert "is invalid" in result.output
     assert "Traceback" not in result.output
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        {"check_bundles": ["just-a-string"]},
+        {"check_bundles": None},
+        {"check_bundles": [{"name": ["b"]}]},
+        {"check_bundles": [{"name": "b", "checks": "oops"}]},
+        {"check_bundles": [{"name": "b", "checks": ["oops"]}]},
+        {"defaults": "oops"},
+        {"defaults": {"filters": "oops"}},
+    ],
+    ids=["text bundle", "no bundles", "list bundle name", "text checks", "text check", "text defaults", "text filters"],
+)
+def test_overwrites_leave_what_isnt_a_mapping_to_validation(config: dict) -> None:
+    """A malformed part isn't changed, so the config's validation reports it, not a crash.
+
+    An AttributeError or TypeError escaped before (https://github.com/ottogroup/koality/issues/342).
+    """
+    ((key, malformed),) = config.items()
+    before = repr(malformed)
+
+    _apply_overwrites_to_dict(config, [("filters.date", "1")])
+    if key == "check_bundles":
+        # E.g. no such bundle or check: a clear error, not a crash
+        with contextlib.suppress(click.BadParameter):
+            _apply_overwrites_to_dict(config, [("check_bundles.b.0.table", "t")])
+
+    assert repr(config[key]) == before
+
+
+@pytest.mark.parametrize(
+    ("config", "path"),
+    [
+        ({"defaults": {"filters": None}}, "date"),
+        ({"defaults": {"filters": ["date"]}}, "date"),
+        ({"defaults": {"filters": "partition_date"}}, "date"),
+        ({"check_bundles": [{"name": "b", "checks": [{"filters": None}]}]}, "check_bundles.b.0.date"),
+    ],
+    ids=["null filters", "list filters", "text filters", "null check filters"],
+)
+def test_filter_name_overwrites_leave_filters_that_arent_a_mapping_to_validation(config: dict, path: str) -> None:
+    """`-o <filter name>=value` leaves filters that aren't a mapping to validation, rather than crashing.
+
+    A TypeError escaped before (https://github.com/ottogroup/koality/issues/342).
+    """
+    target = config["check_bundles"][0]["checks"][0] if "check_bundles" in config else config["defaults"]
+    before = repr(target["filters"])
+
+    _apply_overwrites_to_dict(config, [(path, "1")])
+
+    assert repr(target["filters"]) == before
