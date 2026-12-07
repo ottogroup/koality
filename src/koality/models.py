@@ -1007,6 +1007,21 @@ class Config(BaseModel):
     defaults: _GlobalDefaults
     check_bundles: list[_CheckBundle]
 
+    @field_validator("check_bundles")
+    @classmethod
+    def reject_repeated_bundle_names(cls, bundles: list[_CheckBundle]) -> list[_CheckBundle]:
+        """Reject two bundles of the same name: reports, alerts, `-o check_bundles.<name>` and messages name bundles.
+
+        In a JUnit report, two bundles of one name merged into one test suite, so a CI system showed only one of their
+        checks (https://github.com/ottogroup/koality/issues/213).
+        """
+        first: dict[str, int] = {}
+        for index, bundle in enumerate(bundles):
+            if (other := first.setdefault(bundle.name, index)) != index:
+                msg = f"check_bundles {other} and {index} are both named {bundle.name!r}: give each bundle its own name"
+                raise ValueError(msg)
+        return bundles
+
     @field_validator(
         "extensions",
         mode="before",

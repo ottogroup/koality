@@ -503,3 +503,23 @@ def test_invalid_diagnostics_are_rejected(diagnostics: object) -> None:
     """A typo, a sample size below 1 or a value of the wrong type is a config error."""
     with pytest.raises(ValidationError):
         Config.model_validate(_diagnostics_config(check=diagnostics))
+
+
+def test_bundles_need_their_own_names() -> None:
+    """Two bundles of one name merged in reports (one JUnit test suite), so a name is used once.
+
+    https://github.com/ottogroup/koality/issues/213
+    """
+    bundle = {"name": "orders", "checks": [{"check_type": "CountCheck", "table": "orders", "check_column": "*"}]}
+    config = {
+        "name": "bundles",
+        "database_setup": "",
+        "database_accessor": "",
+        "defaults": {},
+        "check_bundles": [bundle, {**bundle, "name": "returns"}, bundle],
+    }
+
+    with pytest.raises(ValidationError, match="check_bundles 0 and 2 are both named 'orders'"):
+        Config.model_validate(config)
+    config["check_bundles"] = config["check_bundles"][:2]
+    assert [bundle.name for bundle in Config.model_validate(config).check_bundles] == ["orders", "returns"]
