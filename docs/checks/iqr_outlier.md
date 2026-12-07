@@ -24,7 +24,7 @@ check_bundles:
 
 | Option | Required | Meaning |
 |---|---|---|
-| `check_column` | yes | a numeric column, one value per day (e.g. a daily aggregate) |
+| `check_column` | yes | a numeric column, e.g. a daily aggregate |
 | `interval_days` | yes | how many days before the checked day the quartiles cover |
 | `how` | yes | `both`, `upper` or `lower`: which outliers fail the check |
 | `iqr_factor` | yes | the IQR multiplier, at least 1.5 |
@@ -35,7 +35,7 @@ which koality ignores for this check.
 
 ## Value
 
-The day's value; the thresholds aren't configured but computed from the days before: `q25 − iqr_factor × (q75 − q25)` and `q75 + iqr_factor × (q75 − q25)`. Named `<column>_outlier_iqr_<how>_<factor>`. The check passes if `lower_threshold <= value <= upper_threshold`.
+The day's value, or with several rows on the day, its most extreme one: the largest for `how: upper`, the smallest for `lower`, the one farthest from the middle of the quartiles for `both`, and NaN before any (so any row that is an outlier fails the check). The thresholds aren't configured but computed from the days before: `q25 − iqr_factor × (q75 − q25)` and `q75 + iqr_factor × (q75 − q25)`. Named `<column>_outlier_iqr_<how>_<factor>`. The check passes if `lower_threshold <= value <= upper_threshold`.
 
 ## Generated SQL
 
@@ -76,6 +76,8 @@ WITH
             slice
         LEFT JOIN percentiles
         ON TRUE
+        ORDER BY isnan(CAST(koality_value AS DOUBLE)) DESC NULLS LAST, ABS(CAST(koality_value AS DOUBLE) - (percentiles.q25 + percentiles.q75) / 2) DESC NULLS LAST, CAST(koality_value AS DOUBLE) DESC NULLS LAST
+        LIMIT 1
     )
 SELECT
     *
@@ -89,6 +91,7 @@ FROM
   (`upper` has no lower bound, `lower` no upper bound).
 - Without values in the days before (e.g. a new table), or with NaN or so many infinite ones that a quartile is NaN or
   infinite, there is no finite interquartile range, and the check is an `ERROR` saying so (with `monitor_only`, it
-  records the day's value with open thresholds); likewise with values so far apart (near ±1.8e308) that a threshold
-  overflows `DOUBLE`.
-- It expects one row per day (a daily aggregate). With several, only the first row returned is compared ([an issue](https://github.com/ottogroup/koality/issues/195)).
+  records the day's value with open thresholds, with several rows the largest for `both`); likewise with values so
+  far apart (near ±1.8e308) that a threshold overflows `DOUBLE`.
+- With several rows on the day, the quartiles also come from every row of the days before: a day's rows are compared
+  with the earlier rows, not with earlier days' aggregates. To check a daily total, check a table or view of totals.

@@ -34,6 +34,8 @@ WITH
                   slice
                 LEFT JOIN percentiles
                 ON TRUE
+                ORDER BY isnan(CAST(koality_value AS DOUBLE)) DESC NULLS LAST, ABS(CAST(koality_value AS DOUBLE) - (percentiles.q25 + percentiles.q75) / 2) DESC NULLS LAST, CAST(koality_value AS DOUBLE) DESC NULLS LAST
+                LIMIT 1
             )
 
 
