@@ -17,6 +17,7 @@ from pydantic import (
     ConfigDict,
     Field,
     computed_field,
+    field_serializer,
     field_validator,
     model_validator,
 )
@@ -623,6 +624,14 @@ class _BaseValuesInSetCheck(_SingleTableCheck):
     """Shared fields for values-in-set check configurations."""
 
     value_set: set[str | bool | int]
+
+    @field_serializer("value_set", when_used="json")
+    def _sorted_value_set(self, value_set: set[str | bool | int]) -> list[str | bool | int]:
+        """Write the set as a sorted list, the same each run (https://github.com/ottogroup/koality/issues/204)."""
+        # Imported here: koality.utils imports this module
+        from koality.utils import sorted_values  # noqa: PLC0415
+
+        return sorted_values(value_set)
 
 
 class _ValuesInSetCheck(_BaseValuesInSetCheck):

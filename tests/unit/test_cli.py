@@ -2,6 +2,9 @@
 """Unit tests for CLI commands."""
 
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 from textwrap import dedent
 
@@ -146,6 +149,50 @@ class TestPrintCommand:
         assert result.exit_code == 0
         # Verify 4-space indentation in output
         assert '    "name"' in result.output
+
+    @pytest.mark.parametrize("output_format", ["yaml", "json"])
+    def test_print_writes_a_value_set_as_a_sorted_list(
+        self,
+        runner: CliRunner,
+        tmp_path: Path,
+        output_format: str,
+    ) -> None:
+        """The same each run, whatever the hash seed, and a list (https://github.com/ottogroup/koality/issues/204).
+
+        It was a `!!set` in YAML, which the JSON Schema rejects, and in a different order each run.
+        """
+        config_path = tmp_path / "checks.yaml"
+        config_path.write_text(
+            VALID_CONFIG.replace(
+                "check_type: CountCheck",
+                "check_type: ValuesInSetCheck\n        value_set: [open, shipped, cancelled, 3, true]",
+            ),
+        )
+        command = [
+            sys.executable,
+            "-c",
+            "from koality.cli import cli; cli()",
+            "print",
+            "--config_path",
+            str(config_path),
+        ]
+        outputs = [
+            subprocess.run(  # noqa: S603
+                [*command, "--format", output_format],
+                capture_output=True,
+                text=True,
+                check=True,
+                env={**os.environ, "PYTHONHASHSEED": seed},
+            ).stdout
+            for seed in ("1", "3")
+        ]
+
+        # Also in this process, as other runs (and coverage) see it
+        outputs.append(runner.invoke(cli, [*command[3:], "--format", output_format]).output)
+
+        assert outputs[0] == outputs[1] == outputs[2]
+        printed = yaml.safe_load(outputs[0])  # JSON is YAML too
+        assert printed["check_bundles"][0]["checks"][0]["value_set"] == [True, 3, "cancelled", "open", "shipped"]
 
     def test_print_invalid_config(self, runner: CliRunner, invalid_config_file: Path) -> None:
         """Test print command with invalid configuration."""
