@@ -18,6 +18,9 @@ Types of changes:
 
 ### Added
 
+- `{column:info.shop}` in a `CustomSqlCheck`'s `sql`: a column under the name the query reads it by, also a struct
+  field fetched as `info_shop_1` next to a column `info_shop`, and fetched even if `columns` doesn't list it
+  ([#357](https://github.com/ottogroup/koality/issues/357))
 - `metric_name`, an option of every check: its metric name instead of the generated one (e.g. `price_range_ratio`), to
   tell apart two checks that would share it ([#240](https://github.com/ottogroup/koality/issues/240))
 - `CheckExecutor(config, writes_log=False)` for an executor that doesn't run the checks (e.g. to call

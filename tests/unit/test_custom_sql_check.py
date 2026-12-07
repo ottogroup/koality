@@ -37,13 +37,14 @@ def _custom(**options: Any) -> dict[str, Any]:  # noqa: ANN401
         (_custom(name="negative share"), None, "name"),
         (_custom(name="data_exists"), None, "missing data"),
         (_custom(sql="SELECT 1"), None, "sql"),
+        (_custom(sql="SELECT MAX({column: }) FROM {table}"), None, "blank column"),
         (_custom(columns=[]), None, "columns"),
         (_custom(), {"name": "everywhere"}, "name"),
         (_custom(), {"sql": "SELECT 1 FROM {table}"}, "sql"),
     ],
 )
 def test_invalid_configuration(check: dict[str, Any], defaults: dict[str, Any] | None, message: str) -> None:
-    """A bad name (not an identifier, or a missing-data metric), sql without `{table}`, a default name or sql."""
+    """A bad name (an invalid or missing-data one), sql without `{table}` or with `{column:}`, a default name or sql."""
     with pytest.raises(ValidationError, match=message):
         Config.model_validate(_config(check, defaults))
 
@@ -54,6 +55,7 @@ def test_invalid_configuration(check: dict[str, Any], defaults: dict[str, Any] |
         ("1st", "SELECT 1 FROM {table}", "SQL identifier"),
         ("table_exists", "SELECT 1 FROM {table}", "missing data"),
         ("ok", "SELECT 1", "{table}"),
+        ("ok", "SELECT MAX({column: }) FROM {table}", "blank column"),
     ],
 )
 def test_the_check_class_validates_too(name: str, sql: str, message: str) -> None:
@@ -124,3 +126,17 @@ def test_bigquery_fetch_query_quotes_aliases(columns: set[str], select: str) -> 
     backend = BigQueryBackend(duckdb.connect(), "bq", None)
 
     assert select in fetch_query("dataset.orders", {"columns": columns, "filters": set()}, backend)
+
+
+def test_column_placeholders_name_the_columns_as_the_data_does() -> None:
+    """Without a database_accessor, a column as DuckDB reads it: a struct field dotted, a keyword quoted."""
+    check = CustomSqlCheck(
+        "",
+        None,
+        "orders",
+        "n",
+        "SELECT MAX({column:info.shop}) + MAX({column: order }) FROM {table}",
+    )
+
+    assert check.sql_columns == ["info.shop", "order"]
+    assert 'SELECT MAX(info.shop) + MAX("order") FROM "orders"' in check.query

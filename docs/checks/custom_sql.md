@@ -27,7 +27,7 @@ check_bundles:
 | Option | Required | Meaning |
 |---|---|---|
 | `name` | yes | the metric's name in the results (`METRIC_NAME`): letters, digits and underscores, not starting with a digit; not `data_exists` or `table_exists` (missing data) |
-| `sql` | yes | a query returning one number; `{table}` stands for the table, `{where}` for the WHERE clause of the check's filters |
+| `sql` | yes | a query returning one number; `{table}` stands for the table, `{where}` for the WHERE clause of the check's filters, `{column:info.shop}` for a column as the data names it |
 | `columns` | no | with a `database_accessor`, the columns the query reads, which koality fetches with the filters' columns; all columns by default |
 | `check_column` | no | only shown in the results (`COLUMN`, otherwise `*`); the query doesn't use it |
 
@@ -42,6 +42,12 @@ more than one row or column, or text that isn't a number (text such as `'3'` is 
 
 `{where}` is `WHERE` and the check's filters, or nothing without filters. As for every check, a table without rows for
 the filters fails as missing data (`data_exists`) before the query runs.
+
+`{column:info.shop}` is a column, here the struct field `info.shop`, under the name the query reads it by. Without a
+`database_accessor` that's `info.shop`; with one, it's the name the field was fetched under: `info_shop`, or
+`info_shop_1` when the table has a column `info_shop` as well. A column named this way is fetched even if `columns`
+doesn't list it, and a keyword is quoted (`{column:order}` is `"order"`). It is replaced anywhere in `sql`, also in a
+string literal or a comment.
 
 ## Generated SQL
 
@@ -69,5 +75,7 @@ SELECT
 - **The filters apply only through `{where}`:** a query without it reads all rows (of the fetched data, with a
   `database_accessor`: the rows of all checks of the table).
 - **`columns`:** a column the query reads but `columns` doesn't list isn't fetched, and the query errors. Nested
-  fields are fetched with underscores (`info.shop` as `info_shop`).
+  fields are fetched with underscores (`info.shop` as `info_shop`, or `info_shop_1` next to a column `info_shop`),
+  so read them as `{column:info.shop}`: a query that writes `info_shop` reads the column of that name if the table
+  has one.
 - **No diagnostics:** a failed check shows no offending values; a query that errors shows its error.

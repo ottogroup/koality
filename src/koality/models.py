@@ -922,6 +922,15 @@ class _CustomSqlCheck(_SingleTableCheck):
             raise ValueError(msg)
         return value
 
+    @field_validator("sql")
+    @classmethod
+    def validate_sql(cls, value: str) -> str:
+        """Reject a blank column placeholder (`{column:}`), as the check does."""
+        if re.search(r"\{column:\s*\}", value):
+            msg = "sql names a blank column as {column:}; name one, e.g. {column:info.shop}"
+            raise ValueError(msg)
+        return value
+
 
 class _SchemaCheck(_SingleTableCheck):
     """Config model for SchemaCheck."""
