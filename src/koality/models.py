@@ -940,6 +940,20 @@ def _overrides_composite_key(*levels: dict) -> bool:
     return "check_column" in level and "check_columns" not in level
 
 
+def _identifier_filters(check: _Check) -> list[tuple[str, FilterConfig]]:
+    """Return a check's identifier filters by name, also a MatchRateCheck's table-specific ones.
+
+    A MatchRateCheck takes its identifier from them, too (https://github.com/ottogroup/koality/issues/347).
+    """
+    filter_dicts = [check.filters, getattr(check, "filters_left", None), getattr(check, "filters_right", None)]
+    return [
+        (name, config)
+        for filters in filter_dicts
+        for name, config in (filters or {}).items()
+        if config.type == "identifier"
+    ]
+
+
 def _check_defaults(values: dict) -> dict:
     """Return the defaults that are check fields; run-level settings stay global, unknown keys are reported."""
     return {key: value for key, value in values.items() if key in _CHECK_FIELDS}
@@ -1166,15 +1180,13 @@ class Config(BaseModel):
 
         for bundle in self.check_bundles:
             for check in bundle.checks:
-                has_identifier_filter = False
-                for name, config in check.filters.items():
-                    if config.type == "identifier":
-                        has_identifier_filter = True
-                        filter_names.add(name)
-                        if config.column:
-                            column_names.add(config.column)
+                identifier_filters = _identifier_filters(check)
+                for name, config in identifier_filters:
+                    filter_names.add(name)
+                    if config.column:
+                        column_names.add(config.column)
 
-                if not has_identifier_filter:
+                if not identifier_filters:
                     msg = (
                         f"Check '{check.check_type}' in bundle '{bundle.name}' is missing an identifier filter. "
                         f"When identifier_format is '{identifier_format}', every check must have a filter with "
@@ -1248,8 +1260,7 @@ class Config(BaseModel):
             name if identifier_format == "filter_name" else config.column or ""
             for bundle in self.check_bundles
             for check in bundle.checks
-            for name, config in check.filters.items()
-            if config.type == "identifier"
+            for name, config in _identifier_filters(check)
         }
         if clashes := sorted(name for name in names if name.upper() in RESULT_FIELDS):
             msg = (

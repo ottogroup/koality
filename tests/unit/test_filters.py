@@ -853,6 +853,52 @@ check_bundles:
         config = Config.from_yaml(yaml_config)
         assert config.defaults.identifier_format == "column_name"
 
+    @pytest.mark.parametrize("side", ["filters_left", "filters_right"])
+    def test_column_name_format_takes_a_match_rate_checks_table_filters(self, side: str) -> None:
+        """A MatchRateCheck's identifier filter in filters_left or filters_right counts, like it does for its result.
+
+        https://github.com/ottogroup/koality/issues/347
+        """
+        yaml_config = f"""
+name: test
+database_setup: ""
+database_accessor: ""
+defaults:
+  identifier_format: column_name
+check_bundles:
+  - name: bundle1
+    checks:
+      - check_type: MatchRateCheck
+        left_table: t1
+        right_table: t2
+        join_columns: [id]
+        check_column: id
+        {side}:
+          shop_id:
+            column: shop_code
+            value: SHOP1
+            type: identifier
+"""
+        assert Config.from_yaml(yaml_config).defaults.identifier_format == "column_name"
+
+        mismatched = (
+            yaml_config.replace("column: shop_code", "column: tenant_code")
+            + """
+  - name: bundle2
+    checks:
+      - check_type: CountCheck
+        table: t3
+        check_column: "*"
+        filters:
+          shop_id:
+            column: shop_code
+            value: SHOP1
+            type: identifier
+"""
+        )
+        with pytest.raises(ValueError, match="all identifier filters must have the same column name"):
+            Config.from_yaml(mismatched)
+
 
 class TestFilterValueValidation:
     """Tests for filter value completeness validation."""
