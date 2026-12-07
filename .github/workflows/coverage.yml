@@ -64,9 +64,11 @@ jobs:
           if [ "$KOALITY_BIGQUERY_LIVE" != "1" ]; then
             echo "::notice::No BigQuery credentials (e.g. a pull request from a fork): the live BigQuery tests are skipped"
           fi
-          # junit.xml: the test results, for Codecov Test Analytics (legacy: test names as Codecov shows them best)
+          # junit.xml: the test results, for Codecov Test Analytics (legacy: test names as Codecov shows them best);
+          # src/ for its docstring examples, as pyproject.toml's testpaths
+          # (https://github.com/ottogroup/koality/issues/335)
           uv run pytest --cov=koality --cov-report=term-missing --cov-report=xml \
-            --junitxml=junit.xml -o junit_family=legacy tests/
+            --junitxml=junit.xml -o junit_family=legacy tests/ src/
 
       - name: Redact secrets from the test results
         # A failure's message may repeat a live test's database_setup, which holds the access token; GitHub masks it
