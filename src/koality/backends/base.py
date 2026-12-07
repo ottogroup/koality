@@ -35,6 +35,24 @@ def result_columns(identifier_column: str, type_names: dict[str, str]) -> dict[s
     return {name: type_names[type_] for name, type_ in columns.items()}
 
 
+def keys_columns(identifier_column: str, type_names: dict[str, str]) -> dict[str, str]:
+    """Return the `keys_table` columns in order, with their types named by `type_names` (as in `result_columns`).
+
+    A row per failing row of a check: its result's DATE, METRIC_NAME, TABLE, identifier and COLUMN, and its key
+    columns' values as a JSON object in KEYS (https://github.com/ottogroup/koality/issues/368).
+    """
+    columns = {
+        "DATE": "date",
+        "METRIC_NAME": "text",
+        "TABLE": "text",
+        identifier_column: "text",
+        "COLUMN": "text",
+        "KEYS": "text",
+        "INSERT_TIMESTAMP": "timestamp",
+    }
+    return {name: type_names[type_] for name, type_ in columns.items()}
+
+
 class Backend(SqlDialect, abc.ABC):
     """How koality reads source tables from, and writes results to, one kind of attached database.
 
@@ -142,6 +160,21 @@ class Backend(SqlDialect, abc.ABC):
         if `result_table` doesn't exist yet. A backend that doesn't override this can't use adaptive thresholds.
         """
         msg = f"{type(self).__name__} can't read result_table, which adaptive_thresholds need"
+        raise DatabaseError(msg)
+
+    def write_keys(
+        self,
+        keys_table: str,  # noqa: ARG002
+        rows: list[dict],  # noqa: ARG002
+        identifier_column: str,  # noqa: ARG002
+        now: dt.datetime,  # noqa: ARG002
+    ) -> str:
+        """Append failing rows' keys to `keys_table`, creating it if needed, and return where they were written.
+
+        As `write_results`, with the columns of `keys_columns`. A backend that doesn't override this can't write
+        `keys_table`.
+        """
+        msg = f"{type(self).__name__} can't write keys_table"
         raise DatabaseError(msg)
 
     @abc.abstractmethod

@@ -502,6 +502,10 @@ class _GlobalDefaults(_Defaults):
     severity: Severity = "error"
     verbose: bool = False
     result_table: str | None = None
+    # A table to append the keys of failed checks' failing rows to, a row each (their `diagnostics.key_columns`), at
+    # most keys_limit per check (https://github.com/ottogroup/koality/issues/368)
+    keys_table: str | None = None
+    keys_limit: Annotated[int, Field(ge=1), NotABool] = 10_000
     identifier_format: IdentifierFormat = "identifier"
     # Placeholder used when an identifier filter has no concrete value (e.g., naming-only filters)
     identifier_placeholder: str = "ALL"
@@ -520,6 +524,14 @@ class _GlobalDefaults(_Defaults):
         """Accept only the check types of the config models in `CHECK`."""
         _reject_unknown_check_type(value)
         return value
+
+    @model_validator(mode="after")
+    def validate_keys_table(self) -> Self:
+        """Reject a keys_table that is the result_table, whose columns differ."""
+        if self.keys_table is not None and self.keys_table.lower() == (self.result_table or "").lower():
+            msg = "keys_table can't be result_table: the keys have their own columns"
+            raise ValueError(msg)
+        return self
 
     @computed_field
     @property

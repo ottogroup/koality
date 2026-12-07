@@ -532,6 +532,15 @@ def fetch_query(
             """  # noqa: S608
 
 
+def _check_settings(config: Config) -> None:
+    """Validate the tables the run writes and warn about checks without thresholds, before connecting."""
+    for name in ("result_table", "keys_table"):
+        if (table := getattr(config.defaults, name)) is not None:
+            validate_table_name(table, name)
+    if warning := config.thresholds_warning():
+        log.warning(warning)
+
+
 class CheckExecutor:
     """Provide all the logic to actually run checks.
 
@@ -573,11 +582,11 @@ class CheckExecutor:
         self.log_path = config.defaults.log_path if writes_log else None
         # Checked before connecting, since it needs no database
         self.result_table = self.config.defaults.result_table
+        self.keys_table = self.config.defaults.keys_table
+        #: When the latest run persisted its results and keys (their INSERT_TIMESTAMP), None before
+        self.insert_timestamp: dt.datetime | None = None
         try:
-            if self.result_table is not None:
-                validate_table_name(self.result_table, "result_table")
-            if warning := config.thresholds_warning():
-                log.warning(warning)
+            _check_settings(config)
             # A connection created here only lives as long as the executor, so in-memory results would be lost
             self._owns_connection = duckdb_client is None
             self.duckdb_client = (
@@ -1012,6 +1021,9 @@ class CheckExecutor:
         self.check_warned = False
         self._data_existence_cache = {}
         self.checks = self._instantiate_checks()
+        if self.keys_table is not None:
+            for check in self.checks:
+                check.keys_limit = self.config.defaults.keys_limit
         if self.result_table is not None:
             apply_adaptive_thresholds(self.checks, self.backend, self.result_table)
 
@@ -1186,10 +1198,47 @@ class CheckExecutor:
         # Get the identifier column name from the first check (all checks have the same column name)
         identifier_column = self.checks[0].identifier_column if self.checks else "IDENTIFIER"
         rows = self._aggregate_result_dicts(self.result_dicts)
-        now = dt.datetime.now(tz=dt.UTC)
+        # The run's: keys_table's rows get the same INSERT_TIMESTAMP, so they can be joined to their results
+        now = self.insert_timestamp or dt.datetime.now(tz=dt.UTC)
 
         target = self.backend.write_results(result_table, rows, identifier_column, now)
         log.info("%d entries were persisted to %s", len(rows), target)
+
+    def write_failing_keys(self) -> None:
+        """Append the keys of the failed checks' failing rows to `keys_table`, a row each (see `keys_columns`).
+
+        Those of the checks with `diagnostics.key_columns`, up to `keys_limit` each, collected when they ran
+        (https://github.com/ottogroup/koality/issues/368).
+        """
+        # Imported here: koality.report imports this module
+        from koality.report import _plain  # noqa: PLC0415
+
+        if self.keys_table is None:
+            return
+        rows = [
+            {
+                "DATE": check.result["DATE"],
+                "METRIC_NAME": check.result["METRIC_NAME"],
+                "TABLE": check.result["TABLE"],
+                check.identifier_column: check.identifier,
+                "COLUMN": check.result["COLUMN"],
+                # Key columns differ between checks, so a JSON object of each row's; strict JSON, as in the reports
+                "KEYS": json.dumps(_plain(keys), ensure_ascii=False),
+            }
+            for check in self.checks
+            if check.result is not None
+            for keys in check.failing_keys
+        ]
+        if not rows:
+            if not any(check.diagnostics_key_columns for check in self.checks):
+                log.warning("keys_table is set, but no check has diagnostics.key_columns, so it gets no keys")
+            else:
+                log.info("No failing rows' keys, so none were written to %s", self.keys_table)
+            return
+        identifier_column = self.checks[0].identifier_column
+        now = self.insert_timestamp or dt.datetime.now(tz=dt.UTC)
+        target = self.backend.write_keys(self.keys_table, rows, identifier_column, now)
+        log.info("%d failing rows' keys were persisted to %s", len(rows), target)
 
     def __call__(self) -> list[dict]:
         """Run the checks: the same as `run()`, which reads better; kept so that existing code keeps working."""
@@ -1222,10 +1271,14 @@ class CheckExecutor:
         if self.check_failed or self.check_warned:
             log.info(self.get_failed_checks_msg())
 
+        # One INSERT_TIMESTAMP for the run's results and keys
+        self.insert_timestamp = dt.datetime.now(tz=dt.UTC)
         try:
             try:
                 if self.persist_results:
                     self.load_to_database()
+                if self.keys_table is not None:
+                    self.write_failing_keys()
             finally:
                 # Also if persisting fails, so that an earlier run's file doesn't report its failures as this run's
                 if self.log_path:

@@ -1,0 +1,193 @@
+# Copyright (c) 2026 koality maintainers
+"""`defaults.keys_table`: the keys of failed checks' failing rows, a row each.
+
+https://github.com/ottogroup/koality/issues/368
+"""
+
+import datetime as dt
+import json
+from pathlib import Path
+from typing import Any
+
+import duckdb
+import pytest
+from pydantic import ValidationError
+
+from koality.backends import Backend, BigQueryBackend, DuckDBBackend
+from koality.exceptions import DatabaseError
+from koality.executor import CheckExecutor
+from koality.models import Config
+
+pytestmark = pytest.mark.integration
+
+ORDERS = """
+CREATE TABLE orders AS SELECT * FROM (VALUES
+    (DATE '2024-01-10', 1, NULL, 'S1'),
+    (DATE '2024-01-10', 2, 'open', 'S1'),
+    (DATE '2024-01-10', 3, NULL, 'S2'),
+    (DATE '2024-01-10', 4, NULL, 'S2'),
+    (DATE '2024-01-10', 5, 'lost', 'S2')
+) v(d, order_id, status, shop);
+"""
+
+NULLS = {"check_type": "NullRatioCheck", "check_column": "status", "upper_threshold": 0}
+
+
+def _config(*checks: dict[str, Any], **defaults: Any) -> Config:  # noqa: ANN401
+    return Config.model_validate(
+        {
+            "name": "keys",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {
+                "table": "orders",
+                "filters": {"day": {"column": "d", "value": "2024-01-10", "type": "date"}},
+                "diagnostics": {"key_columns": ["order_id", "shop"], "sample_size": 1},
+                "keys_table": "failing_keys",
+                **defaults,
+            },
+            "check_bundles": [{"name": "b", "checks": list(checks)}],
+        },
+    )
+
+
+def _run(config: Config) -> tuple[duckdb.DuckDBPyConnection, CheckExecutor]:
+    conn = duckdb.connect()
+    conn.execute(ORDERS)
+    executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
+    executor.run()
+    return conn, executor
+
+
+def _keys(conn: duckdb.DuckDBPyConnection) -> list[tuple]:
+    columns = '"DATE"::VARCHAR, "METRIC_NAME", "TABLE", "IDENTIFIER", "COLUMN", "KEYS"'
+    return conn.execute(f'SELECT {columns} FROM failing_keys ORDER BY "KEYS"').fetchall()  # noqa: S608
+
+
+def test_every_failing_row_s_keys_a_row_each() -> None:
+    """All of them, not only the diagnostics' sample; with the result's date, metric, table, identifier and column."""
+    conn, executor = _run(_config(NULLS))
+
+    assert executor.result_dicts[0]["DIAGNOSTICS"]["keys"] == [{"order_id": 1, "shop": "S1"}]
+    assert _keys(conn) == [
+        ("2024-01-10", "status_null_ratio", "orders", "ALL", "status", json.dumps({"order_id": key, "shop": shop}))
+        for key, shop in ((1, "S1"), (3, "S2"), (4, "S2"))
+    ]
+
+
+def test_at_most_keys_limit_per_check_and_appended_by_each_run() -> None:
+    """The first by key; a second run appends its own."""
+    config = _config(NULLS, keys_limit=2)
+    conn = duckdb.connect()
+    conn.execute(ORDERS)
+    for _ in range(2):
+        CheckExecutor(config, duckdb_client=conn, send_alerts=False).run()
+
+    keys = [json.loads(row[5])["order_id"] for row in _keys(conn)]
+    assert keys == [1, 1, 3, 3]
+
+
+def test_a_warning_s_keys_too_but_not_a_passing_or_monitor_only_check_s() -> None:
+    """Of every check that crossed its thresholds; a check without key columns has none."""
+    checks = [
+        {**NULLS, "severity": "warning"},
+        {**NULLS, "upper_threshold": 1, "metric_name": "passing"},
+        {**NULLS, "monitor_only": True, "metric_name": "monitored"},
+        {**NULLS, "diagnostics": True, "metric_name": "keyless"},
+    ]
+
+    conn, executor = _run(_config(*checks))
+
+    assert [result["RESULT"] for result in executor.result_dicts] == ["WARN", "SUCCESS", "MONITOR_ONLY", "FAIL"]
+    assert {row[1] for row in _keys(conn)} == {"status_null_ratio"}
+
+
+def test_no_failing_keys_create_no_table() -> None:
+    """A run without failing rows writes nothing."""
+    conn, _ = _run(_config({**NULLS, "upper_threshold": 1}))
+
+    assert conn.execute("SELECT COUNT(*) FROM duckdb_tables() WHERE table_name = 'failing_keys'").fetchone() == (0,)
+
+
+def test_a_failing_write_fails_the_run(tmp_path: Path) -> None:
+    """As for result_table: the checks ran, but the run fails, after the log file is written."""
+    log_path = tmp_path / "dqm.log"
+    config = _config(NULLS, keys_table="nope.failing_keys", log_path=str(log_path))
+    conn = duckdb.connect()
+    conn.execute(ORDERS)
+
+    with pytest.raises(DatabaseError, match="Could not persist keys"):
+        CheckExecutor(config, duckdb_client=conn, send_alerts=False).run()
+    assert log_path.is_file()
+
+
+def test_keys_table_can_t_be_result_table_or_malformed() -> None:
+    """Its columns differ from result_table's; its name is validated like result_table's."""
+    with pytest.raises(ValidationError, match="keys_table can't be result_table"):
+        _config(NULLS, result_table="FAILING_KEYS")
+    with pytest.raises(ValidationError, match="keys_limit"):
+        _config(NULLS, keys_limit=0)
+    with pytest.raises(Exception, match="keys_table"):
+        CheckExecutor(_config(NULLS, keys_table="a..b"), duckdb_client=duckdb.connect(), send_alerts=False)
+
+
+def test_a_backend_without_write_keys_says_so() -> None:
+    """A third-party backend that doesn't override `write_keys` can't write keys_table."""
+
+    class Minimal(DuckDBBackend):
+        write_keys = Backend.write_keys
+
+    backend = Minimal(duckdb.connect(), "", None)
+    with pytest.raises(DatabaseError, match="can't write keys_table"):
+        backend.write_keys("t", [], "IDENTIFIER", None)  # ty: ignore[invalid-argument-type]
+
+
+def test_bigquery_writes_the_keys_in_batches(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One INSERT of keys_limit rows per check would exceed BigQuery's limit of a query's length."""
+    backend = BigQueryBackend(duckdb.connect(), "bq", None)
+    monkeypatch.setattr(BigQueryBackend, "KEYS_BATCH_SIZE", 2)
+    queries: list[str] = []
+    monkeypatch.setattr(backend, "query", queries.append)
+    rows = [{"METRIC_NAME": "m", "KEYS": json.dumps({"id": key})} for key in range(5)]
+
+    target = backend.write_keys("dqm.keys", rows, "IDENTIFIER", dt.datetime(2024, 1, 1, tzinfo=dt.UTC))
+
+    assert target == "bq.dqm.keys"
+    assert [query.count('{"id": ') for query in queries] == [2, 2, 1]
+
+
+def test_the_keys_are_strict_json() -> None:
+    """A whole DECIMAL key as a number, as in the reports, not as a string."""
+    conn = duckdb.connect()
+    conn.execute(ORDERS)
+    conn.execute("ALTER TABLE orders ALTER order_id TYPE DECIMAL(20, 0)")
+
+    CheckExecutor(
+        _config(NULLS, diagnostics={"key_columns": ["order_id"]}),
+        duckdb_client=conn,
+        send_alerts=False,
+    ).run()
+
+    keys = conn.execute('SELECT "KEYS" FROM failing_keys ORDER BY ALL').fetchall()
+    assert keys == [('{"order_id": 1}',), ('{"order_id": 3}',), ('{"order_id": 4}',)]
+
+
+def test_the_keys_share_their_results_insert_timestamp() -> None:
+    """So that a run's keys can be joined to its results."""
+    conn, _ = _run(_config(NULLS, result_table="dqm_results"))
+
+    joined = conn.execute(
+        """
+        SELECT COUNT(*) FROM failing_keys k JOIN dqm_results r
+        USING ("DATE", "METRIC_NAME", "TABLE", "IDENTIFIER", "COLUMN", "INSERT_TIMESTAMP")
+        """,
+    ).fetchone()
+    assert joined == (3,)
+
+
+def test_keys_table_without_key_columns_warns(caplog: pytest.LogCaptureFixture) -> None:
+    """It would never get a row."""
+    with caplog.at_level("WARNING"):
+        _run(_config(NULLS, diagnostics=True))
+
+    assert "no check has diagnostics.key_columns" in caplog.text

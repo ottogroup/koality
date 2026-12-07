@@ -12,7 +12,7 @@ from typing import ClassVar
 
 import duckdb
 
-from koality.backends.base import HISTORY_COLUMNS, Backend, result_columns
+from koality.backends.base import HISTORY_COLUMNS, Backend, keys_columns, result_columns
 from koality.exceptions import DatabaseError
 from koality.utils import format_filter_value, literal_with, quote_reserved, split_table_name, sql_literal
 
@@ -346,12 +346,31 @@ class BigQueryBackend(Backend):
             raise DatabaseError(msg) from e
         return [dict(zip(HISTORY_COLUMNS, row, strict=True)) for row in rows]
 
+    #: BigQuery's names of the generic column types (see `result_columns`)
+    TYPE_NAMES: ClassVar[dict[str, str]] = {
+        "date": "DATE",
+        "text": "STRING",
+        "float": "FLOAT64",
+        "timestamp": "TIMESTAMP",
+    }
+
     def write_results(self, result_table: str, rows: list[dict], identifier_column: str, now: dt.datetime) -> str:
         """Append `rows` to `result_table` through BigQuery, with values as escaped BigQuery literals."""
-        columns = result_columns(
-            identifier_column,
-            {"date": "DATE", "text": "STRING", "float": "FLOAT64", "timestamp": "TIMESTAMP"},
-        )
+        return self._append(result_table, rows, result_columns(identifier_column, self.TYPE_NAMES), now)
+
+    #: Rows per INSERT into keys_table: keys_limit rows per check would exceed BigQuery's limit of a query's length
+    KEYS_BATCH_SIZE: ClassVar[int] = 1_000
+
+    def write_keys(self, keys_table: str, rows: list[dict], identifier_column: str, now: dt.datetime) -> str:
+        """Append failing rows' keys to `keys_table` through BigQuery, as `write_results` does, in batches."""
+        columns = keys_columns(identifier_column, self.TYPE_NAMES)
+        target = f"{self.database_accessor}.{keys_table}"
+        for start in range(0, len(rows), self.KEYS_BATCH_SIZE):
+            target = self._append(keys_table, rows[start : start + self.KEYS_BATCH_SIZE], columns, now)
+        return target
+
+    def _append(self, result_table: str, rows: list[dict], columns: dict[str, str], now: dt.datetime) -> str:
+        """Append `rows` (their values of `columns`, `now` as INSERT_TIMESTAMP) to a table, creating it if needed."""
         column_definitions = ", ".join(f"`{name}` {type_}" for name, type_ in columns.items())
         column_list = ", ".join(f"`{name}`" for name in columns)
         values = ", ".join(
