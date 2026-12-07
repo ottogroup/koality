@@ -19,7 +19,12 @@ BASE = {"table": "t", "check_column": "x", "filters": DATE_FILTER}
 DAYS = [
     pytest.param(_RollingValuesInSetCheck, "rolling_days", {"value_set": ["a"]}, id="RollingValuesInSetCheck"),
     pytest.param(_RelCountChangeCheck, "rolling_days", {}, id="RelCountChangeCheck"),
-    pytest.param(_IqrOutlierCheck, "interval_days", {"how": "both", "iqr_factor": 1.5}, id="IqrOutlierCheck"),
+    pytest.param(
+        _IqrOutlierCheck,
+        "interval_days",
+        {"how": "both", "iqr_factor": 1.5, "min_history": 1},
+        id="IqrOutlierCheck",
+    ),
     pytest.param(_DriftCheck, "reference_days", {"method": "psi"}, id="DriftCheck"),
 ]
 IQR = {**BASE, "check_type": "IqrOutlierCheck", "interval_days": 7, "how": "both"}
@@ -67,8 +72,8 @@ def test_bins_from_2_to_1000(bins: object, valid: bool) -> None:  # noqa: FBT001
 def test_iqr_factor_as_the_check_takes_it(factor: float) -> None:
     """The config rejects an iqr_factor below 1.5 or not finite, as IqrOutlierCheck does."""
     with pytest.raises(ValidationError, match="iqr_factor"):
-        _IqrOutlierCheck.model_validate({**IQR, "iqr_factor": factor})
-    assert _IqrOutlierCheck.model_validate({**IQR, "iqr_factor": 1.5}).iqr_factor == 1.5
+        _IqrOutlierCheck.model_validate({**IQR, "iqr_factor": factor, "min_history": 1})
+    assert _IqrOutlierCheck.model_validate({**IQR, "iqr_factor": 1.5, "min_history": 1}).iqr_factor == 1.5
 
 
 def _config(check: dict[str, Any], defaults: dict[str, Any] | None = None) -> Config:
@@ -106,7 +111,11 @@ COUNT = {"check_type": "CountCheck", "check_column": "*"}
         pytest.param({"check_type": "QuantileCheck", "check_column": "x", "quantile": True}, None, id="quantile"),
         pytest.param({"check_type": "RangeRatioCheck", "check_column": "x", "min_value": False}, None, id="min_value"),
         pytest.param({"check_type": "RangeRatioCheck", "check_column": "x", "max_value": True}, None, id="max_value"),
-        pytest.param({"check_type": "IqrOutlierCheck", **IQR, "iqr_factor": True}, None, id="iqr_factor"),
+        pytest.param(
+            {"check_type": "IqrOutlierCheck", **IQR, "iqr_factor": True, "min_history": 1},
+            None,
+            id="iqr_factor",
+        ),
     ],
 )
 def test_no_number_is_a_bool(check: dict[str, Any], defaults: dict[str, Any] | None) -> None:
@@ -187,7 +196,14 @@ def test_a_check_threshold_overrides_an_inverted_default() -> None:
 )
 def test_an_iqr_outlier_check_ignores_default_thresholds(defaults: dict[str, Any]) -> None:
     """IqrOutlierCheck computes its thresholds itself, so ones from the defaults that it drops aren't validated."""
-    iqr = {"check_type": "IqrOutlierCheck", "check_column": "x", "interval_days": 7, "how": "both", "iqr_factor": 1.5}
+    iqr = {
+        "check_type": "IqrOutlierCheck",
+        "check_column": "x",
+        "interval_days": 7,
+        "how": "both",
+        "iqr_factor": 1.5,
+        "min_history": 1,
+    }
 
     (check,) = _config(iqr, defaults).check_bundles[0].checks
 

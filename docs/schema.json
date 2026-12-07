@@ -1753,6 +1753,11 @@
           "title": "Method",
           "type": "string"
         },
+        "min_history": {
+          "minimum": 1,
+          "title": "Min History",
+          "type": "integer"
+        },
         "min_value": {
           "anyOf": [
             {
@@ -2011,6 +2016,11 @@
           "minimum": 1.5,
           "title": "Iqr Factor",
           "type": "number"
+        },
+        "min_history": {
+          "minimum": 1,
+          "title": "Min History",
+          "type": "integer"
         }
       },
       "required": [
@@ -2367,6 +2377,11 @@
           ],
           "title": "Method",
           "type": "string"
+        },
+        "min_history": {
+          "minimum": 1,
+          "title": "Min History",
+          "type": "integer"
         },
         "min_value": {
           "anyOf": [

@@ -258,6 +258,7 @@ def test_an_error_repeating_not_found_from_the_data_is_an_error() -> None:
         3,
         "both",
         1.5,
+        min_history=1,
         filters={"d": {"column": "d", "value": "2023-01-05", "type": "date"}},
     )
 

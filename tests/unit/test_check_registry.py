@@ -174,18 +174,18 @@ def test_global_defaults_accept_a_check_type(check_type: str | None) -> None:
 
 
 @pytest.mark.parametrize(
-    ("name", "args"),
+    ("name", "args", "kwargs"),
     [
-        ("RollingValuesInSetCheck", ("", None, "orders", "category", ["a"])),
-        ("RelCountChangeCheck", ("", None, "orders", "*", 7)),
-        ("IqrOutlierCheck", ("", None, "amount", "orders", 7, "both", 1.5)),
+        ("RollingValuesInSetCheck", ("", None, "orders", "category", ["a"]), {}),
+        ("RelCountChangeCheck", ("", None, "orders", "*", 7), {}),
+        ("IqrOutlierCheck", ("", None, "amount", "orders", 7, "both", 1.5), {"min_history": 1}),
     ],
 )
 @pytest.mark.parametrize(
     "filters",
     [None, {"shop": {"column": "shop_id", "value": "S1"}}, {"day": {"column": "dt", "type": "date"}}],
 )
-def test_rolling_checks_require_a_date_filter(name: str, args: tuple, filters: dict | None) -> None:
+def test_rolling_checks_require_a_date_filter(name: str, args: tuple, kwargs: dict, filters: dict | None) -> None:
     """Test that rolling-window checks reject a missing date filter or one without a value."""
     with pytest.raises(KoalityError, match=f"{name} requires a filter with type='date'"):
-        CHECK_MAP[name](*args, filters=filters)
+        CHECK_MAP[name](*args, filters=filters, **kwargs)

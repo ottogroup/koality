@@ -20,7 +20,8 @@ WITH
             percentiles AS (
                 SELECT
                   QUANTILE_CONT(CAST(koality_value AS DOUBLE), 0.25) AS q25,
-                  QUANTILE_CONT(CAST(koality_value AS DOUBLE), 0.75) AS q75
+                  QUANTILE_CONT(CAST(koality_value AS DOUBLE), 0.75) AS q75,
+                  COUNT(koality_value) AS koality_history
                 FROM
                   compare
             ),

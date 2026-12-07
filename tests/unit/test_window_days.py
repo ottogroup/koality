@@ -31,7 +31,7 @@ CHECKS: dict[str, tuple[str, Callable[[object], DataQualityCheck]]] = {
     ),
     "IqrOutlierCheck": (
         "interval_days",
-        lambda days: IqrOutlierCheck("", None, "x", "t", days, "both", 1.5, filters=DATE_FILTER),  # ty: ignore[invalid-argument-type]
+        lambda days: IqrOutlierCheck("", None, "x", "t", days, "both", 1.5, min_history=1, filters=DATE_FILTER),  # ty: ignore[invalid-argument-type]
     ),
     "DriftCheck": (
         "reference_days",

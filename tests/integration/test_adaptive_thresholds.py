@@ -185,7 +185,9 @@ def test_iqr_outlier_check_takes_none_but_a_default_skips_it() -> None:
         Config.model_validate(
             {
                 **base,
-                "check_bundles": [{"name": "b", "checks": [{**iqr, "iqr_factor": 1.5, "adaptive_thresholds": {}}]}],
+                "check_bundles": [
+                    {"name": "b", "checks": [{**iqr, "iqr_factor": 1.5, "min_history": 1, "adaptive_thresholds": {}}]},
+                ],
             },
         )
     config = Config.model_validate(
@@ -196,7 +198,7 @@ def test_iqr_outlier_check_takes_none_but_a_default_skips_it() -> None:
                     "name": "b",
                     "defaults": {"adaptive_thresholds": {"method": "zscore"}},
                     "checks": [
-                        {**iqr, "iqr_factor": 1.5},
+                        {**iqr, "iqr_factor": 1.5, "min_history": 1},
                         {"check_type": "CountCheck", "table": "t", "check_column": "*"},
                     ],
                 },

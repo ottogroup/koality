@@ -2219,6 +2219,8 @@ class IqrOutlierCheck(ColumnTransformationCheck):
         interval_days: Number of historic days to use for IQR calculation.
         how: Check mode - 'both', 'upper', or 'lower' outliers.
         iqr_factor: Multiplier for IQR range (minimum 1.5).
+        min_history: The values (non-NULL) the days before need at least, or the check is an `ERROR`: quartiles of a
+            single value (or a few) fail any other one (https://github.com/ottogroup/koality/issues/268).
 
     Example:
         ```python
@@ -2232,6 +2234,7 @@ class IqrOutlierCheck(ColumnTransformationCheck):
             interval_days=14,
             how="both",
             iqr_factor=1.5,
+            min_history=7,
             filters={
                 "partition_date": {"column": "DATE", "value": "2023-01-01", "type": "date"},
                 "identifier": {"column": "shop_code", "value": "SHOP01", "type": "identifier"},
@@ -2252,10 +2255,13 @@ class IqrOutlierCheck(ColumnTransformationCheck):
         interval_days: int,
         how: Literal["both", "upper", "lower"],
         iqr_factor: float,
+        *,
+        min_history: int,
         **options: Unpack[CheckOptions],
     ) -> None:
         """Initialize the IQR outlier check."""
         self.interval_days = _whole_number(interval_days, "interval_days")
+        self.min_history = _whole_number(min_history, "min_history")
         if how not in ["both", "upper", "lower"]:
             msg = "how must be one of 'both', 'upper', 'lower'"
             raise KoalityError(msg)
@@ -2333,7 +2339,8 @@ class IqrOutlierCheck(ColumnTransformationCheck):
             percentiles AS (
                 SELECT
                   QUANTILE_CONT(CAST(koality_value AS DOUBLE), 0.25) AS q25,
-                  QUANTILE_CONT(CAST(koality_value AS DOUBLE), 0.75) AS q75
+                  QUANTILE_CONT(CAST(koality_value AS DOUBLE), 0.75) AS q75,
+                  COUNT(koality_value) AS koality_history
                 FROM
                   compare
             ),
@@ -2373,17 +2380,24 @@ class IqrOutlierCheck(ColumnTransformationCheck):
         # overwrite the lower and upper thresholds as required
         if result and not error:
             bounds = {side: result[0][f"{side}_threshold"] for side in ("lower", "upper") if self.how in ("both", side)}
-            # NULL without values in the days before; NaN or infinite with NaN or infinite ones among them, or
-            # finite ones so far apart that the thresholds overflow a DOUBLE
-            if any(bound is None or not math.isfinite(bound) for bound in bounds.values()):
-                if self.monitor_only:
-                    # Nothing to compare to anyway: record the value, with the thresholds left open
-                    return result, error
+            days_before = f"the {self.interval_days} days before {(self.date_filter or {}).get('value')}"
+            history = result[0]["koality_history"]
+            msg = None
+            # Quartiles of a single value (or a few) fail any other one
+            if history < self.min_history:
+                values = "value" if history == 1 else "values"
+                msg = f"{days_before} have {history} {values}, fewer than min_history ({self.min_history})"
+            # NaN or infinite with NaN or infinite ones among them, or finite ones so far apart that the thresholds
+            # overflow a DOUBLE
+            elif any(bound is None or not math.isfinite(bound) for bound in bounds.values()):
                 msg = (
-                    f"the {self.interval_days} days before {(self.date_filter or {}).get('value')} have no values, "
-                    "or NaN or infinite ones, for a finite interquartile range "
+                    f"{days_before} have NaN or infinite values, so no finite interquartile range "
                     "(or ones so far apart that its thresholds overflow)"
                 )
+            if msg:
+                if self.monitor_only:
+                    # Nothing to compare to: record the value, with the thresholds left open
+                    return result, error
                 # The check's own error, not its query's: the result has no VALUE
                 raise CheckError(msg)
             for side, bound in bounds.items():

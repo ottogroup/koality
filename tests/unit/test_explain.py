@@ -69,6 +69,7 @@ def test_unbounded_thresholds_are_null_and_iqr_thresholds_come_from_the_data() -
                 "interval_days": 7,
                 "how": "both",
                 "iqr_factor": 1.5,
+                "min_history": 1,
             },
         ),
     )
