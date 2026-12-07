@@ -1104,7 +1104,10 @@ def schema(indent: int) -> None:
     help="A DuckDB extension to install (if missing) and load first, as `name` or `name:repository` "
     "(e.g. bigquery:community); written into the configuration's extensions. Can be used multiple times.",
 )
-@click.option("--date_column", help="The table's date column; by default its first DATE or TIMESTAMP column, if any.")
+@click.option(
+    "--date_column",
+    help="The table's date column; by default its first DATE, DATETIME or TIMESTAMP column, if any.",
+)
 @click.option(
     "--database_setup_variable",
     "-dsv",

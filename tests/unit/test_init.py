@@ -17,6 +17,13 @@ def test_the_first_plain_date_column_is_chosen() -> None:
     assert _date_column({"id": "BIGINT"}, None) is None
 
 
+def test_a_date_column_is_found_by_the_sources_name_of_its_type() -> None:
+    """A backend's `column_types` may name the types as the source does (e.g. BigQuery's DATETIME), in any case."""
+    assert _date_column({"id": "INT64", "created": "DATETIME"}, None) == "created"
+    assert _date_column({"id": "integer", "created": "timestamp without time zone"}, None) == "created"
+    assert _date_column({"id": "Int64", "day": "date"}, None) == "day"
+
+
 def test_a_given_date_column_is_matched_case_insensitively() -> None:
     """--date_column names the column as DuckDB would match it, and a missing one is an error."""
     assert _date_column({"Order_Date": "DATE"}, "order_date") == "Order_Date"

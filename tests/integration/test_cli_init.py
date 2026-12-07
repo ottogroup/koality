@@ -2,12 +2,16 @@
 """Integration tests for `koality init`: a generated configuration validates and passes on its data."""
 
 from pathlib import Path
+from typing import ClassVar
 
 import duckdb
 import pytest
 from click.testing import CliRunner
 
+from koality import init
+from koality.backends import DuckDBBackend
 from koality.cli import EXIT_ERROR, EXIT_OK, cli
+from koality.exceptions import DatabaseError
 from koality.models import Config
 
 pytestmark = pytest.mark.integration
@@ -212,3 +216,68 @@ def test_extensions_are_loaded_and_written_into_the_config(tmp_path: Path, shop:
 
     assert exit_code == EXIT_OK, out
     assert [extension.name for extension in Config.from_yaml(config_path.read_text()).extensions] == ["json"]
+
+
+class _MetadataBackend(DuckDBBackend):
+    """A backend whose column types come from metadata, as BigQuery's (with its type names and pseudo-columns)."""
+
+    pseudo_columns: ClassVar[frozenset[str]] = frozenset({"_PARTITIONTIME", "_PARTITIONDATE"})
+    queries: ClassVar[list[str]] = []
+
+    def column_types(self, table: str) -> dict[str, str]:  # noqa: ARG002
+        """Return BigQuery's names of the types, with the pseudo-columns SELECT * doesn't return."""
+        return {"_PARTITIONTIME": "TIMESTAMP", "id": "INT64", "created": "DATETIME", "_PARTITIONDATE": "DATE"}
+
+    def query(self, sql: str) -> duckdb.DuckDBPyRelation:
+        """Record the query, and run it in DuckDB."""
+        self.queries.append(sql)
+        return super().query(sql)
+
+
+def test_column_types_come_from_the_sources_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Not from a SELECT * ... LIMIT 0, which BigQuery bills as a scan of the whole table.
+
+    A DATETIME (BigQuery's) is a date column, a pseudo-column isn't (https://github.com/ottogroup/koality/issues/191).
+    """
+    conn = duckdb.connect()
+    conn.execute(
+        "CREATE TABLE t AS SELECT i AS id, TIMESTAMP '2024-01-01' + INTERVAL (i % 2) DAY AS created FROM range(4) r(i)",
+    )
+    _MetadataBackend.queries.clear()
+    monkeypatch.setattr(
+        init,
+        "backend_for",
+        lambda client, accessor, _provider: _MetadataBackend(client, accessor, None),
+    )
+
+    config, day = init.propose_config(conn, table="t")
+
+    assert not any("LIMIT 0" in query for query in _MetadataBackend.queries)
+    assert config["defaults"]["filters"]["partition_date"]["column"] == "created"
+    assert day == "2024-01-02"
+
+
+class _NoMetadataBackend(_MetadataBackend):
+    """A backend whose metadata can't be read, e.g. without access to BigQuery's INFORMATION_SCHEMA."""
+
+    def column_types(self, table: str) -> dict[str, str]:
+        """Fail as BigQuery's INFORMATION_SCHEMA lookup does without access to it."""
+        msg = f"Table {table!r} not found in BigQuery"
+        raise DatabaseError(msg)
+
+
+def test_column_types_come_from_a_query_if_the_metadata_cant_be_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without the metadata, the types come from a SELECT * ... LIMIT 0, as before, so init still works."""
+    conn = duckdb.connect()
+    conn.execute("CREATE TABLE t AS SELECT i AS id, DATE '2024-01-01' + i::INT AS d FROM range(4) r(i)")
+    _MetadataBackend.queries.clear()
+    monkeypatch.setattr(
+        init,
+        "backend_for",
+        lambda client, accessor, _provider: _NoMetadataBackend(client, accessor, None),
+    )
+
+    config, day = init.propose_config(conn, table="t")
+
+    assert any("LIMIT 0" in query for query in _MetadataBackend.queries)
+    assert (config["defaults"]["filters"]["partition_date"]["column"], day) == ("d", "2024-01-04")

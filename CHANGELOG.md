@@ -251,6 +251,11 @@ Types of changes:
 
 ### Fixed
 
+- `koality init --table` reads the table's column types from the source's metadata (`Backend.column_types`, e.g.
+  BigQuery's `INFORMATION_SCHEMA`), not with a `SELECT * ... LIMIT 0`, which BigQuery bills as a scan of the whole
+  table (if the metadata can't be read, e.g. without access to the dataset's, from that query as before); a
+  `DATETIME` column (BigQuery's) is taken as a date column too, and type names in any case
+  ([#191](https://github.com/ottogroup/koality/issues/191))
 - BigQuery: results are inserted into `result_table` first, and the table is created only if BigQuery doesn't find
   it: every run sent `CREATE TABLE IF NOT EXISTS` first, a DDL statement that may need permission to create tables in
   the dataset (and which the BigQuery emulator rejects for an existing table)
