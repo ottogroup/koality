@@ -2702,8 +2702,11 @@ class FreshnessCheck(DataQualityCheck):
 class CustomSqlCheck(DataQualityCheck):
     """Check the single numeric value of your own SQL query, e.g. the share of orders with a negative revenue.
 
-    In `sql`, `{table}` stands for the table (its fetched data with a `database_accessor`) and `{where}` for the
-    WHERE clause of the check's filters (empty without filters). The query must return one row with one numeric
+    In `sql`, `{table}` stands for the table (its fetched data with a `database_accessor`), `{where}` for the
+    WHERE clause of the check's filters (empty without filters) and `{column:info.shop}` for a column (here a struct
+    field) as the data names it, which with a `database_accessor` is also fetched: a struct field is fetched under a
+    name of its own (`info_shop`, or `info_shop_1` next to a column `info_shop`,
+    https://github.com/ottogroup/koality/issues/357). The query must return one row with one numeric
     column (an empty result is NULL, which fails); the value is checked against the thresholds under the metric
     name `name`. As for other checks, a table without rows for the filters fails as missing data first.
 
@@ -2740,6 +2743,8 @@ class CustomSqlCheck(DataQualityCheck):
 
     #: What `name` must look like: it is the query's column alias and the result's METRIC_NAME
     NAME_PATTERN: ClassVar[re.Pattern[str]] = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+    #: A column in `sql`, replaced with its name in the data (see `in_memory_name`)
+    COLUMN_PLACEHOLDER: ClassVar[re.Pattern[str]] = re.compile(r"\{column:([^{}]*)\}")
     #: Metric names of a missing table or missing data, which the executor and reports treat as such
     RESERVED_NAMES: ClassVar[frozenset[str]] = frozenset({"data_exists", "table_exists"})
     # Its data_check has read its table: a missing name is in its own SQL, a query error
@@ -2776,6 +2781,11 @@ class CustomSqlCheck(DataQualityCheck):
         # A trailing semicolon (also before a final comment) would end the query it is embedded in
         self.sql = re.sub(r";(?:[;\s]|--[^\n]*+|/\*(?:[^*]|\*(?!/))*+\*/)*+$", "", sql.strip()).rstrip()
         self.columns = list(columns) if columns else None
+        #: The columns `sql` names as `{column:...}`, which the executor fetches as well
+        self.sql_columns = list(dict.fromkeys(column.strip() for column in self.COLUMN_PLACEHOLDER.findall(self.sql)))
+        if "" in self.sql_columns:
+            msg = "sql names a blank column as {column:}; name one, e.g. {column:info.shop}"
+            raise KoalityError(msg)
         super().__init__(
             database_accessor=database_accessor,
             database_provider=database_provider,
@@ -2797,7 +2807,8 @@ class CustomSqlCheck(DataQualityCheck):
     def assemble_query(self) -> str:
         """Return `sql` with its placeholders replaced, as one value cast to DOUBLE (non-numeric text errors)."""
         # str.replace, not str.format: the SQL may contain other braces, e.g. a struct literal
-        sql = self.sql.replace("{table}", self.table_ref(self.table)).replace("{where}", self.where_statement())
+        sql = self.COLUMN_PLACEHOLDER.sub(lambda match: self.in_memory_name(match.group(1).strip()), self.sql)
+        sql = sql.replace("{table}", self.table_ref(self.table)).replace("{where}", self.where_statement())
         # As a scalar subquery: DuckDB rejects more than one row or column
         return f"""
         SELECT

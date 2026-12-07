@@ -222,7 +222,7 @@ def _required_columns(check: DataQualityCheck, *, fetched: bool = True) -> dict[
     columns: set[str] = set()
     if isinstance(check, CustomSqlCheck):
         # Its check_column is only shown in the results; without `columns`, its SQL may read any column
-        columns.update(check.columns or (["*"] if fetched else []))
+        columns.update(check.columns or (["*"] if fetched else []), check.sql_columns)
     elif isinstance(check, DuplicateCheck) and check.check_columns:
         # Its check_column names the key's columns for the results
         columns.update(check.check_columns)

@@ -194,3 +194,53 @@ def test_data_requirements_of_a_check_without_columns() -> None:
     requirements = data_requirements(create_checks(_config("src", _custom())))
 
     assert "*" in requirements["orders"]["columns"]
+
+
+@pytest.mark.parametrize("columns", [None, ["info_shop"]], ids=["all", "named"])
+def test_column_placeholder_reads_a_struct_field_next_to_a_column_of_its_flattened_name(
+    accessor: str,
+    columns: list[str] | None,
+) -> None:
+    """`{column:info.shop}` is the field however it's fetched, not the column `info_shop` (https://github.com/ottogroup/koality/issues/357).
+
+    Fetched, the field is named `info_shop_1`, as the real column has `info_shop`; it's fetched without `columns`
+    listing it, also next to all columns.
+    """
+    conn = duckdb.connect()
+    if accessor:
+        conn.execute(f"ATTACH ':memory:' AS {accessor}")
+    conn.execute(
+        f"""
+        CREATE TABLE {accessor + "." if accessor else ""}t AS SELECT * FROM (VALUES
+            (DATE '2024-01-10', {{'shop': 'A'}}, 'B'),
+            (DATE '2024-01-10', {{'shop': 'A'}}, 'B'),
+            (DATE '2024-01-10', {{'shop': 'B'}}, 'B')
+        ) v(d, info, info_shop)
+        """,  # noqa: S608
+    )
+    sql = "SELECT AVG(IF({column:info.shop} = 'A' AND {column: info_shop } = 'B', 1, 0)) FROM {table} {where}"
+    config = Config.model_validate(
+        {
+            "name": "custom",
+            "database_setup": "",
+            "database_accessor": accessor,
+            "defaults": {"table": "t", "filters": {"day": {"column": "d", "value": "2024-01-10", "type": "date"}}},
+            "check_bundles": [{"name": "b", "checks": [_custom(sql, **({"columns": columns} if columns else {}))]}],
+        },
+    )
+
+    (result,) = CheckExecutor(config, duckdb_client=conn, send_alerts=False).run()
+
+    assert result["VALUE"] == pytest.approx(2 / 3)
+
+
+def test_validate_finds_a_missing_column_of_a_placeholder() -> None:
+    """`koality validate --connect` looks up a `{column:...}` of the query as well."""
+    conn = duckdb.connect()
+    conn.execute(ORDERS.format(p=""))
+    config = _config("", _custom("SELECT MAX({column:nope}) FROM {table} {where}"))
+
+    problems = CheckExecutor(config, duckdb_client=conn, send_alerts=False).find_missing_columns()
+
+    assert len(problems) == 1
+    assert "column 'nope' not found" in problems[0]
