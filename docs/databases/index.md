@@ -42,5 +42,18 @@ Keep credentials out of the configuration file:
 - **Cloud identities:** BigQuery uses Google's application default credentials (e.g. `gcloud auth
   application-default login` locally, a service account or workload identity federation in CI). AWS's
   `credential_chain` reads the environment, `~/.aws` and instance or task roles.
+- **BigQuery secrets:** to use another identity than the application default credentials, create a DuckDB secret of
+  type `bigquery` (e.g. with `SERVICE_ACCOUNT_PATH`, `EXTERNAL_ACCOUNT_PATH` for workload identity federation, or a
+  short-lived `ACCESS_TOKEN`) and name it in the `ATTACH`; `billing_project=` in the attach string bills the queries to
+  another project than the data's. See the extension's
+  [authentication and secrets](https://hafenkran.github.io/duckdb-bigquery/getting-started/authentication-and-secrets/):
+
+  ```sql
+  CREATE SECRET koality_bq (TYPE bigquery, SCOPE 'bq://my-gcp-project', SERVICE_ACCOUNT_PATH '${KEY_FILE}');
+  ATTACH 'project=my-gcp-project billing_project=my-billing-project' AS bq (TYPE bigquery, READ_ONLY, SECRET koality_bq);
+  ```
+
 - **Read-only access:** koality only reads the source tables, so attach them `READ_ONLY` where the extension supports
-  it and give its user read rights. Only a `result_table` needs write rights (on the schema where koality creates it).
+  it and give its user read rights. Only a `result_table` or `keys_table` needs write rights (on the schema where
+  koality creates it). In BigQuery, a `READ_ONLY` attachment rejects every write (koality writes through
+  `bigquery_execute`), so a run with a `result_table` or `keys_table` attaches the project without it.
