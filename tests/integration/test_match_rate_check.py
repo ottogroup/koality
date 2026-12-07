@@ -517,3 +517,62 @@ def test_match_rate_check_different_dates_per_table(duckdb_client: duckdb.DuckDB
     result = check(duckdb_client)
     # SHOP001-0040 on 2023-01-02 left; skufeed on 2023-01-01 has SHOP001-0040 → match rate 1.0
     assert result["VALUE"] == 1.0
+
+
+@pytest.mark.parametrize(
+    ("filters", "day"),
+    [
+        pytest.param({"filters": {"date": {"column": "DATE", "value": "2023-01-01", "type": "date"}}}, "2023-01-01"),
+        pytest.param(
+            {"filters_left": {"date": {"column": "DATE", "value": "2023-01-01", "type": "date"}}},
+            "2023-01-01",
+            id="left only",
+        ),
+        pytest.param(
+            {"filters_right": {"date": {"column": "DATE", "value": "2023-01-01", "type": "date"}}},
+            "2023-01-01",
+            id="right only",
+        ),
+        pytest.param(
+            {
+                "filters_left": {"date": {"column": "DATE", "value": "2023-01-02", "type": "date"}},
+                "filters_right": {"date": {"column": "DATE", "value": "2023-01-01", "type": "date"}},
+            },
+            "2023-01-02",
+            id="left's day before right's",
+        ),
+        pytest.param(
+            {
+                "filters": {"date": {"column": "DATE", "value": "2023-01-01", "type": "date"}},
+                "filters_left": {"date": {"column": "DATE", "value": "2023-01-02", "type": "date"}},
+            },
+            "2023-01-02",
+            id="left's day overriding the shared one",
+        ),
+        pytest.param(
+            {
+                "filters_left": {"date": {"column": "DATE", "type": "date", "operator": "!="}},
+                "filters_right": {"date": {"column": "DATE", "value": "2023-01-01", "type": "date"}},
+            },
+            "2023-01-01",
+            id="left's any day, right's day",
+        ),
+    ],
+    ids=lambda value: value if isinstance(value, str) else None,
+)
+def test_the_results_date_is_the_checked_day(duckdb_client: duckdb.DuckDBPyConnection, filters: dict, day: str) -> None:
+    """Also from a table's own date filter, e.g. on the left only, not the day of the run.
+
+    https://github.com/ottogroup/koality/issues/201
+    """
+    check = MatchRateCheck(
+        database_accessor="",
+        database_provider=None,
+        left_table="purchase_order",
+        right_table="skufeed",
+        join_columns=["product_number"],
+        check_column="product_number",
+        **filters,
+    )
+
+    assert check(duckdb_client)["DATE"] == day

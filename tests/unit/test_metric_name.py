@@ -99,3 +99,39 @@ def test_checks_with_the_same_filters_in_another_order_measure_the_same_value() 
     second = {**SMALL, "filters": {"price": price, "shop": shop}, "monitor_only": True}
 
     assert len(create_checks(_config(first, second))) == 2
+
+
+def _match_rate(left_day: str, right_day: str | None = None) -> dict[str, Any]:
+    check: dict[str, Any] = {
+        "check_type": "MatchRateCheck",
+        "left_table": "orders",
+        "right_table": "customers",
+        "check_column": "customer_id",
+        "join_columns": ["customer_id"],
+        "filters": {},
+        "filters_left": {"day": {"column": "d", "value": left_day, "type": "date"}},
+    }
+    if right_day:
+        check["filters_right"] = {"day": {"column": "d", "value": right_day, "type": "date"}}
+    return check
+
+
+def _match_rate_config(*checks: dict[str, Any]) -> Config:
+    return Config.model_validate(
+        {
+            "name": "match-rates",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {},
+            "check_bundles": [{"name": "b", "checks": list(checks)}],
+        },
+    )
+
+
+def test_checks_of_another_day_may_share_a_metric() -> None:
+    """Their results have their own DATE, also a MatchRateCheck's from filters_left; the same day's may not differ."""
+    assert len(create_checks(_match_rate_config(_match_rate("2024-01-09"), _match_rate("2024-01-10")))) == 2
+    with pytest.raises(KoalityError, match="measures another value"):
+        create_checks(
+            _match_rate_config(_match_rate("2024-01-10", "2024-01-01"), _match_rate("2024-01-10", "2024-01-05")),
+        )

@@ -125,7 +125,7 @@ def create_checks(config: Config, database_provider: DatabaseProvider | None = N
     checks = []
     # The first check of each result's key (metric, table, column, identifier): its bundle, index and what it measures.
     # Checks measuring the same value, e.g. once monitor_only and once failing the run, may share a key
-    seen: dict[tuple[str, str, str, str], tuple[str, int, dict[str, Any]]] = {}
+    seen: dict[tuple[str, str, str, str, str], tuple[str, int, dict[str, Any]]] = {}
     for check_bundle in config.check_bundles:
         for index, check_config in enumerate(check_bundle.checks):
             check_factory = CHECK_MAP[check_config.check_type]
@@ -140,7 +140,9 @@ def create_checks(config: Config, database_provider: DatabaseProvider | None = N
             check_kwargs["identifier_format"] = config.defaults.identifier_format
             check_kwargs["identifier_placeholder"] = config.defaults.identifier_placeholder
             check = check_factory(**check_kwargs)
-            key = (check.name, check.table, check.check_column, check.identifier)
+            # With the checked day: results of another day have their own DATE (e.g. a MatchRateCheck's of filters_left)
+            day = str((check.date_filter or {}).get("value"))
+            key = (check.name, check.table, check.check_column, check.identifier, day)
             measured = _measured(check_config)
             first = seen.setdefault(key, (check_bundle.name, index, measured))
             if first[2] != measured:
@@ -172,16 +174,12 @@ _REPORTING_OPTIONS = frozenset(
 
 
 def _measured(check_config: CHECK) -> dict[str, Any]:
-    """Return what a check measures: its options but the thresholds and how it reports, and without its day.
+    """Return what a check measures: its options but the thresholds and how it reports.
 
-    Compared as a dict, so filters in another order are the same; results of another day have their own DATE.
+    Compared as a dict, so filters in another order are the same. Checks of another day aren't compared: the result's
+    key has its day.
     """
-    measured = check_config.model_dump(exclude=set(_REPORTING_OPTIONS))
-    measured["filters"] = {
-        name: {key: value for key, value in spec.items() if not (spec.get("type") == "date" and key == "value")}
-        for name, spec in (measured.get("filters") or {}).items()
-    }
-    return measured
+    return check_config.model_dump(exclude=set(_REPORTING_OPTIONS))
 
 
 def _filter_columns(filters: dict[str, dict[str, Any]], *, fetched: bool) -> set[str]:
