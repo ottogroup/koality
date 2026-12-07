@@ -1996,7 +1996,117 @@ class OccurrenceCheck(ColumnTransformationCheck):
         return "Values occurring too rarely", self.values_query(having=having, order="count ASC")
 
 
-class MatchRateCheck(DataQualityCheck):
+class TwoTableCheck(DataQualityCheck, abc.ABC):
+    """Base class of a check reading two tables, each with its own filters on top of the shared ones.
+
+    Args:
+        left_table: The left table (e.g. "pdp_views", or "dataset.pdp_views" in BigQuery).
+        right_table: The right table (e.g. "skufeed_latest").
+        table: A label of both in the results (`TABLE`), e.g. "pdp_views_JOIN_skufeed_latest".
+        filters_left: Filters for the left table only, merged into `filters` (the shared ones) by name.
+        filters_right: Filters for the right table only, merged into `filters` by name.
+
+    The checked day (the result's DATE) and identifier are the left table's, else the right table's.
+
+    """
+
+    def __init__(
+        self,
+        database_accessor: str,
+        database_provider: DatabaseProvider | None,
+        left_table: str,
+        right_table: str,
+        table: str,
+        check_column: str | None,
+        lower_threshold: float = -math.inf,
+        upper_threshold: float = math.inf,
+        *,
+        filters_left: dict[str, Any] | None = None,
+        filters_right: dict[str, Any] | None = None,
+        **options: Unpack[CheckOptions],
+    ) -> None:
+        """Initialize the two-table check."""
+        self.left_table = left_table
+        self.right_table = right_table
+        super().__init__(
+            database_accessor=database_accessor,
+            database_provider=database_provider,
+            table=table,
+            check_column=check_column,
+            lower_threshold=lower_threshold,
+            upper_threshold=upper_threshold,
+            **options,
+        )
+
+        # Support table-specific filters via filters_left and filters_right, each merged into the shared filter of its
+        # name key by key, as the config does (https://github.com/ottogroup/koality/issues/350)
+        shared = options.get("filters")
+        self.filters_left = self.filters | self.get_filters(merge_table_filters(shared, filters_left or {}))
+        self.filters_right = self.filters | self.get_filters(merge_table_filters(shared, filters_right or {}))
+        # The checked day (the result's DATE) is the left table's, else the right table's: also from a table's own date
+        # filter, e.g. on the left only, as a dimension table on the right often has no date, or overriding the shared
+        # one (https://github.com/ottogroup/koality/issues/201). A date filter without a value (e.g. `operator: "!="`,
+        # any day) checks no day
+        found = [
+            named[1]
+            for named in (self.get_date_filter(self.filters_left), self.get_date_filter(self.filters_right))
+            if named and named[1].get("value") is not None
+        ]
+        if found:
+            self.date_filter = found[0]
+        # Likewise the identifier: the left table's, else the right table's, also from a table's own filters, so the
+        # result isn't stored as ALL (https://github.com/ottogroup/koality/issues/347)
+        for table_filters in (self.filters_left, self.filters_right):
+            if self.get_identifier_filter(table_filters):
+                self._set_identifier(table_filters)
+                break
+
+    def source_tables(self) -> list[str]:
+        """Return the left and right tables; `table` is only a label for both."""
+        return [self.left_table, self.right_table]
+
+    @abc.abstractmethod
+    def side_columns(self, *, fetched: bool) -> tuple[list[str], list[str]]:
+        """Return the columns the check reads from the left and the right table, but its filters' columns.
+
+        With `fetched`, those the executor fetches, where `*` stands for all columns.
+        """
+
+    def assemble_data_exists_query(self) -> str:
+        """First checks left, then right table for data.
+
+        Returns:
+            Empty table name or empty string
+
+        """
+        return f"""
+        WITH
+        righty AS (
+            SELECT
+                COUNT(*) AS right_counter,
+            FROM
+                {self.table_ref(self.right_table)}
+            {self._where(self.filters_right, self.right_table)}
+        ),
+
+        lefty AS (
+            SELECT
+                COUNT(*) AS left_counter,
+            FROM
+                {self.table_ref(self.left_table)}
+            {self._where(self.filters_left, self.left_table)}
+        )
+
+        SELECT
+            IF(
+                (SELECT * FROM lefty) > 0,
+                IF((SELECT * FROM righty) > 0, '', {sql_literal(self.right_table)}),
+                {sql_literal(self.left_table)}
+            ) AS empty_table
+        """
+
+
+class MatchRateCheck(TwoTableCheck):
     """Checks the match rate between two tables after joining on specific columns.
 
     If left_join_columns (or right_join_columns) is defined, these columns will be
@@ -2065,9 +2175,6 @@ class MatchRateCheck(DataQualityCheck):
         **options: Unpack[CheckOptions],
     ) -> None:
         """Initialize the match rate check."""
-        self.left_table = left_table
-        self.right_table = right_table
-
         if not (join_columns or (join_columns_left and join_columns_right)):
             msg = "No join_columns was provided. Use either join_columns or join_columns_left and join_columns_right"
             raise KoalityError(msg)
@@ -2091,39 +2198,23 @@ class MatchRateCheck(DataQualityCheck):
         super().__init__(
             database_accessor=database_accessor,
             database_provider=database_provider,
-            table=f"{self.left_table}_JOIN_{self.right_table}",
+            left_table=left_table,
+            right_table=right_table,
+            table=f"{left_table}_JOIN_{right_table}",
             check_column=check_column,
             lower_threshold=lower_threshold,
             upper_threshold=upper_threshold,
+            filters_left=filters_left,
+            filters_right=filters_right,
             **options,
         )
 
-        # Support table-specific filters via filters_left and filters_right, each merged into the shared filter of its
-        # name key by key, as the config does (https://github.com/ottogroup/koality/issues/350)
-        shared = options.get("filters")
-        self.filters_left = self.filters | self.get_filters(merge_table_filters(shared, filters_left or {}))
-        self.filters_right = self.filters | self.get_filters(merge_table_filters(shared, filters_right or {}))
-        # The checked day (the result's DATE) is the left table's, else the right table's: also from a table's own date
-        # filter, e.g. on the left only, as a dimension table on the right often has no date, or overriding the shared
-        # one (https://github.com/ottogroup/koality/issues/201). A date filter without a value (e.g. `operator: "!="`,
-        # any day) checks no day
-        found = [
-            named[1]
-            for named in (self.get_date_filter(self.filters_left), self.get_date_filter(self.filters_right))
-            if named and named[1].get("value") is not None
-        ]
-        if found:
-            self.date_filter = found[0]
-        # Likewise the identifier: the left table's, else the right table's, also from a table's own filters, so the
-        # result isn't stored as ALL (https://github.com/ottogroup/koality/issues/347)
-        for table_filters in (self.filters_left, self.filters_right):
-            if self.get_identifier_filter(table_filters):
-                self._set_identifier(table_filters)
-                break
-
-    def source_tables(self) -> list[str]:
-        """Return the left and right tables; `table` is only a label for the join."""
-        return [self.left_table, self.right_table]
+    def side_columns(self, *, fetched: bool) -> tuple[list[str], list[str]]:  # noqa: ARG002
+        """Return the join columns of each table, and the left table's check_column (only read from it)."""
+        left = list(self.join_columns_left)
+        if self.check_column and self.check_column != "*":
+            left.append(self.check_column)
+        return left, list(self.join_columns_right)
 
     def assemble_name(self) -> str:
         """Return the check name for match rate."""
@@ -2174,38 +2265,200 @@ class MatchRateCheck(DataQualityCheck):
                 {join_on_statement}
         """
 
-    def assemble_data_exists_query(self) -> str:
-        """First checks left, then right table for data.
 
-        Returns:
-            Empty table name or empty string
+class ReconciliationCheck(TwoTableCheck):
+    """Check the difference of an aggregate between two tables, e.g. a load's target against its source.
 
-        """
-        return f"""
-        WITH
-        righty AS (
-            SELECT
-                COUNT(*) AS right_counter,
-            FROM
-                {self.table_ref(self.right_table)}
-            {self._where(self.filters_right, self.right_table)}
-        ),
+    `aggregate` (e.g. `COUNT(*)` or `SUM(amount)`, in DuckDB's SQL) is computed on each table's rows, those of its
+    filters, and the value is the difference of the right one from the left one: relative, `(right - left) / left`
+    (0 if both are 0, NULL if only the left one is, which fails), or absolute, `right - left`. A NULL aggregate (e.g.
+    the SUM of no values) also gives NULL.
 
-        lefty AS (
-            SELECT
-                COUNT(*) AS left_counter,
-            FROM
-                {self.table_ref(self.left_table)}
-            {self._where(self.filters_left, self.left_table)}
+    Args:
+        left_table: The table compared against, e.g. the source (e.g. "staging.orders").
+        right_table: The table compared, e.g. the target (e.g. "mart.orders").
+        name: The metric's name in the results, a SQL identifier (e.g. "orders_amount_difference").
+        aggregate: The aggregate of the left table's rows, and of the right table's without `aggregate_right`;
+            `{column:info.shop}` stands for a column as in a [`CustomSqlCheck`][koality.checks.CustomSqlCheck].
+        lower_threshold: The check fails if the difference is below this.
+        upper_threshold: The check fails if the difference is above this.
+        aggregate_right: The right table's aggregate, if it differs (e.g. other column names).
+        difference: "relative" (default) or "absolute".
+        columns_left: With a `database_accessor`, the columns `aggregate` reads from the left table, which are fetched
+            (with the filters' columns); all columns by default.
+        columns_right: Likewise for the right table.
+        check_column: The column the results show (optional; the aggregates don't use it).
+        filters_left: Filters for the left table only, merged into `filters` (the shared ones) by name.
+        filters_right: Filters for the right table only.
+
+    `database_accessor` and `database_provider` are as in [`DataQualityCheck`][koality.checks.DataQualityCheck]; both
+    tables are read through it. Further keyword options: see [`CheckOptions`][koality.checks.CheckOptions].
+
+    Example:
+        ```python
+        from koality.checks import ReconciliationCheck
+
+        ReconciliationCheck(
+            database_accessor="",
+            database_provider=None,
+            left_table="staging_orders",
+            right_table="orders",
+            name="orders_amount_difference",
+            aggregate="SUM(amount)",
+            lower_threshold=-0.001,
+            upper_threshold=0.001,
+            filters={"date": {"column": "order_date", "value": "2024-01-31", "type": "date"}},
+        )
+        ```
+
+    """
+
+    DIFFERENCES: ClassVar[tuple[str, ...]] = ("relative", "absolute")
+
+    def __init__(
+        self,
+        database_accessor: str,
+        database_provider: DatabaseProvider | None,
+        left_table: str,
+        right_table: str,
+        name: str,
+        aggregate: str,
+        lower_threshold: float = -math.inf,
+        upper_threshold: float = math.inf,
+        *,
+        aggregate_right: str | None = None,
+        difference: Literal["relative", "absolute"] = "relative",
+        columns_left: list[str] | None = None,
+        columns_right: list[str] | None = None,
+        check_column: str | None = None,
+        filters_left: dict[str, Any] | None = None,
+        filters_right: dict[str, Any] | None = None,
+        **options: Unpack[CheckOptions],
+    ) -> None:
+        """Initialize the reconciliation check."""
+        if not CustomSqlCheck.NAME_PATTERN.fullmatch(name):
+            msg = f"name must be a SQL identifier (letters, digits and underscores), not {name!r}"
+            raise KoalityError(msg)
+        if name in CustomSqlCheck.RESERVED_NAMES:
+            msg = f"name can't be {name!r}, the metric name of missing data"
+            raise KoalityError(msg)
+        if options.get("metric_name") is not None:
+            msg = "a ReconciliationCheck's metric name is its name; set name instead of metric_name"
+            raise KoalityError(msg)
+        if difference not in self.DIFFERENCES:
+            msg = f'difference must be "relative" or "absolute", not {difference!r}'
+            raise KoalityError(msg)
+        self.aggregate = self._aggregate(aggregate, "aggregate")
+        self.aggregate_right = (
+            self._aggregate(aggregate_right, "aggregate_right") if aggregate_right is not None else None
+        )
+        self.metric_name = name
+        self.difference = difference
+        self.columns_left = list(columns_left) if columns_left else None
+        self.columns_right = list(columns_right) if columns_right else None
+        super().__init__(
+            database_accessor=database_accessor,
+            database_provider=database_provider,
+            left_table=left_table,
+            right_table=right_table,
+            table=f"{left_table}_VS_{right_table}",
+            check_column=check_column,
+            lower_threshold=lower_threshold,
+            upper_threshold=upper_threshold,
+            filters_left=filters_left,
+            filters_right=filters_right,
+            **options,
         )
 
+    @staticmethod
+    def _aggregate(aggregate: str, option: str) -> str:
+        """Return `aggregate` without a trailing semicolon; a KoalityError if it's blank or names a blank column."""
+        aggregate = CustomSqlCheck.TRAILING_SEMICOLONS.sub("", aggregate.strip()).rstrip()
+        if not aggregate:
+            msg = f"{option} can't be blank; write a SQL aggregate, e.g. COUNT(*) or SUM(amount)"
+            raise KoalityError(msg)
+        if any(not column.strip() for column in CustomSqlCheck.COLUMN_PLACEHOLDER.findall(aggregate)):
+            msg = f"{option} names a blank column as {{column:}}; name one, e.g. {{column:info.shop}}"
+            raise KoalityError(msg)
+        return aggregate
+
+    def placeholder_columns(self, side: Literal["left", "right"]) -> list[str]:
+        """Return the columns a side's aggregate names as `{column:...}`, which the executor fetches as well."""
+        aggregate = self.aggregate if side == "left" else self.aggregate_right or self.aggregate
+        return list(dict.fromkeys(column.strip() for column in CustomSqlCheck.COLUMN_PLACEHOLDER.findall(aggregate)))
+
+    def side_columns(self, *, fetched: bool) -> tuple[list[str], list[str]]:
+        """Return each table's `columns_left`/`columns_right` (fetched without them: all) and its placeholders'."""
+        every = ["*"] if fetched else []
+        return (
+            [*(self.columns_left or every), *self.placeholder_columns("left")],
+            [*(self.columns_right or every), *self.placeholder_columns("right")],
+        )
+
+    def assemble_name(self) -> str:
+        """Return the configured metric name."""
+        return self.metric_name
+
+    def _side(self, side: Literal["left", "right"]) -> str:
+        """Return the query of a side's aggregate, `koality_value`, on its table's rows."""
+        table = self.left_table if side == "left" else self.right_table
+        aggregate = self.aggregate if side == "left" else self.aggregate_right or self.aggregate
+        filters = self.filters_left if side == "left" else self.filters_right
+        aggregate = CustomSqlCheck.COLUMN_PLACEHOLDER.sub(
+            lambda match: self.in_memory_name(match.group(1).strip(), table),
+            aggregate,
+        )
+        # On lines of its own: a trailing comment in the aggregate ends at its line. As a scalar subquery: DuckDB
+        # rejects more than one row (e.g. of a column that isn't aggregated) instead of comparing an arbitrary one
+        return f"""
+                SELECT (
+                    SELECT
+                        CAST((
+{aggregate}
+                        ) AS DOUBLE)
+                    FROM
+                        {self.table_ref(table)}
+                    {self._where(filters, table)}
+                ) AS koality_value"""
+
+    def assemble_query(self) -> str:
+        """Return the difference of the right table's aggregate from the left one's (relative or absolute)."""
+        if self.difference == "absolute":
+            value = "righty.koality_value - lefty.koality_value"
+        else:
+            value = """CASE
+                    WHEN lefty.koality_value = 0 THEN IF(righty.koality_value = 0, 0.0, NULL)
+                    ELSE (righty.koality_value - lefty.koality_value) / lefty.koality_value
+                END"""
+        return f"""
+        WITH
+            lefty AS ({self._side("left")}
+            ),
+            righty AS ({self._side("right")}
+            )
         SELECT
-            IF(
-                (SELECT * FROM lefty) > 0,
-                IF((SELECT * FROM righty) > 0, '', {sql_literal(self.right_table)}),
-                {sql_literal(self.left_table)}
-            ) AS empty_table
+            {value} AS {self.name}
+        FROM
+            lefty, righty
         """
+
+    def diagnostics_query(self) -> tuple[str, str]:
+        """Return the two aggregates, `left` and `right`."""
+        return (
+            "The left (right) aggregate",
+            f"""
+        WITH
+            lefty AS ({self._side("left")}
+            ),
+            righty AS ({self._side("right")}
+            )
+        SELECT
+            lefty.koality_value AS "left",
+            righty.koality_value AS "right"
+        FROM
+            lefty, righty
+        """,
+        )
 
 
 class RelCountChangeCheck(DataQualityCheck):

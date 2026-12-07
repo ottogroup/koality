@@ -42,6 +42,7 @@ generates for the example and the pitfalls to know.
 | Check | Value |
 |---|---|
 | [`MatchRateCheck`](matchrate.md) | the share of a table's rows with a match in another table |
+| [`ReconciliationCheck`](reconciliation.md) | the difference of an aggregate (e.g. the row count or a sum) between two tables, e.g. a load's target and its source |
 | [`SchemaCheck`](schema.md) | the number of expected columns a table lacks or has with another type |
 
 **Your own**
@@ -75,7 +76,7 @@ isn't compared, so it doesn't warn either (e.g. in a trial run with `-o defaults
 | Option | Default | Meaning |
 |---|---|---|
 | `check_type` | | which check, e.g. `NullRatioCheck` |
-| `table` | | the table to check, in the `database_accessor` database (`MatchRateCheck` has `left_table` and `right_table`) |
+| `table` | | the table to check, in the `database_accessor` database (`MatchRateCheck` and `ReconciliationCheck` have `left_table` and `right_table`) |
 | `check_column` | | the column to check (`"*"` for row counts) |
 | `filters` | | the filters selecting the rows; see [Filtering](../configuration.md#filtering) |
 | `lower_threshold` | no lower bound | the smallest passing value; not `inf` |

@@ -465,6 +465,7 @@
                 "OccurrenceCheck": "#/$defs/_OccurrenceCheck",
                 "QuantileCheck": "#/$defs/_QuantileCheck",
                 "RangeRatioCheck": "#/$defs/_RangeRatioCheck",
+                "ReconciliationCheck": "#/$defs/_ReconciliationCheck",
                 "RegexMatchCheck": "#/$defs/_RegexMatchCheck",
                 "RelCountChangeCheck": "#/$defs/_RelCountChangeCheck",
                 "RollingValuesInSetCheck": "#/$defs/_RollingValuesInSetCheck",
@@ -539,6 +540,9 @@
               },
               {
                 "$ref": "#/$defs/_ConditionCheck"
+              },
+              {
+                "$ref": "#/$defs/_ReconciliationCheck"
               },
               {
                 "$ref": "#/$defs/_DriftCheck"
@@ -1842,6 +1846,7 @@
                 "OccurrenceCheck",
                 "QuantileCheck",
                 "RangeRatioCheck",
+                "ReconciliationCheck",
                 "RegexMatchCheck",
                 "RelCountChangeCheck",
                 "RollingValuesInSetCheck",
@@ -1869,11 +1874,7 @@
           "default": null
         },
         "aggregate": {
-          "enum": [
-            "min",
-            "max",
-            "avg"
-          ],
+          "pattern": "\\S",
           "title": "Aggregate",
           "type": "string"
         },
@@ -1935,6 +1936,38 @@
           "default": null,
           "title": "Columns"
         },
+        "columns_left": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Columns Left"
+        },
+        "columns_right": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Columns Right"
+        },
         "date_info": {
           "anyOf": [
             {
@@ -1957,6 +1990,15 @@
             }
           ],
           "title": "Diagnostics"
+        },
+        "difference": {
+          "default": "relative",
+          "enum": [
+            "relative",
+            "absolute"
+          ],
+          "title": "Difference",
+          "type": "string"
         },
         "distinct": {
           "default": false,
@@ -2526,6 +2568,7 @@
                 "OccurrenceCheck",
                 "QuantileCheck",
                 "RangeRatioCheck",
+                "ReconciliationCheck",
                 "RegexMatchCheck",
                 "RelCountChangeCheck",
                 "RollingValuesInSetCheck",
@@ -2581,11 +2624,7 @@
           "title": "Alerts"
         },
         "aggregate": {
-          "enum": [
-            "min",
-            "max",
-            "avg"
-          ],
+          "pattern": "\\S",
           "title": "Aggregate",
           "type": "string"
         },
@@ -2634,6 +2673,47 @@
           ],
           "default": null,
           "title": "Columns"
+        },
+        "columns_left": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Columns Left"
+        },
+        "columns_right": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Columns Right"
+        },
+        "difference": {
+          "default": "relative",
+          "enum": [
+            "relative",
+            "absolute"
+          ],
+          "title": "Difference",
+          "type": "string"
         },
         "distinct": {
           "default": false,
@@ -3031,17 +3111,47 @@
           "default": null,
           "title": "Metric Name"
         },
-        "check_type": {
-          "const": "MatchRateCheck",
-          "title": "Check Type",
-          "type": "string"
-        },
         "left_table": {
           "title": "Left Table",
           "type": "string"
         },
         "right_table": {
           "title": "Right Table",
+          "type": "string"
+        },
+        "filters_left": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/FilterConfig"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Filters Left"
+        },
+        "filters_right": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/FilterConfig"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Filters Right"
+        },
+        "check_type": {
+          "const": "MatchRateCheck",
+          "title": "Check Type",
           "type": "string"
         },
         "join_columns": {
@@ -3088,36 +3198,6 @@
           ],
           "default": null,
           "title": "Join Columns Right"
-        },
-        "filters_left": {
-          "anyOf": [
-            {
-              "additionalProperties": {
-                "$ref": "#/$defs/FilterConfig"
-              },
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Filters Left"
-        },
-        "filters_right": {
-          "anyOf": [
-            {
-              "additionalProperties": {
-                "$ref": "#/$defs/FilterConfig"
-              },
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Filters Right"
         }
       },
       "required": [
@@ -4252,6 +4332,281 @@
         "check_type"
       ],
       "title": "_RangeRatioCheck",
+      "type": "object"
+    },
+    "_ReconciliationCheck": {
+      "additionalProperties": false,
+      "description": "Config model for ReconciliationCheck.",
+      "properties": {
+        "filters": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/FilterConfig"
+                  },
+                  {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "format": "date-time",
+                        "type": "string"
+                      },
+                      {
+                        "items": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "boolean"
+                            },
+                            {
+                              "type": "integer"
+                            },
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "format": "date-time",
+                              "type": "string"
+                            }
+                          ]
+                        },
+                        "type": "array"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                ]
+              },
+              "title": "Filters",
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "monitor_only": {
+          "default": false,
+          "title": "Monitor Only",
+          "type": "boolean"
+        },
+        "severity": {
+          "default": "error",
+          "enum": [
+            "error",
+            "warning"
+          ],
+          "title": "Severity",
+          "type": "string"
+        },
+        "adaptive_thresholds": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AdaptiveThresholdsConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "diagnostics": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/DiagnosticsConfig"
+            }
+          ],
+          "title": "Diagnostics"
+        },
+        "check_column": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Check Column"
+        },
+        "lower_threshold": {
+          "title": "Lower Threshold",
+          "type": "number"
+        },
+        "upper_threshold": {
+          "title": "Upper Threshold",
+          "type": "number"
+        },
+        "extra_info": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Extra Info"
+        },
+        "date_info": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Date Info"
+        },
+        "metric_name": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Metric Name"
+        },
+        "left_table": {
+          "title": "Left Table",
+          "type": "string"
+        },
+        "right_table": {
+          "title": "Right Table",
+          "type": "string"
+        },
+        "filters_left": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/FilterConfig"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Filters Left"
+        },
+        "filters_right": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/FilterConfig"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Filters Right"
+        },
+        "check_type": {
+          "const": "ReconciliationCheck",
+          "title": "Check Type",
+          "type": "string"
+        },
+        "name": {
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+          "title": "Name",
+          "type": "string"
+        },
+        "aggregate": {
+          "pattern": "\\S",
+          "title": "Aggregate",
+          "type": "string"
+        },
+        "aggregate_right": {
+          "anyOf": [
+            {
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Aggregate Right"
+        },
+        "difference": {
+          "default": "relative",
+          "enum": [
+            "relative",
+            "absolute"
+          ],
+          "title": "Difference",
+          "type": "string"
+        },
+        "columns_left": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Columns Left"
+        },
+        "columns_right": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Columns Right"
+        }
+      },
+      "required": [
+        "check_type"
+      ],
+      "title": "_ReconciliationCheck",
       "type": "object"
     },
     "_RegexMatchCheck": {

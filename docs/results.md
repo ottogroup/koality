@@ -226,6 +226,7 @@ Values not in the set: 'lost' (8), NULL (6).
 | `IqrOutlierCheck` | the checked day's values outside the computed bounds |
 | `DriftCheck` | `psi` without `bins`: the values whose share changed the most, with their share and reference share |
 | `SchemaCheck` | the expected columns missing or of another type, with their expected and actual type |
+| `ReconciliationCheck` | both aggregates, `left` and `right` |
 | `ConditionCheck` | with `columns`, the most frequent combinations of their values among the rows not meeting the condition; above `upper_threshold`, among those meeting it |
 | every check, on an error | the check's query and the error (in the result, not in the message), described as `The check's query failed`, or `The check errored` if the query ran but its result can't be checked (e.g. a value that isn't a number) |
 

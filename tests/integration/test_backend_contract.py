@@ -451,6 +451,21 @@ CASES = [
         },
         0.75,
     ),
+    # The day's amounts, 80 (O'Brien's NULL left out), against those of shops A and B, 50: (50 - 80) / 80
+    Case(
+        "reconciliation",
+        {
+            "check_type": "ReconciliationCheck",
+            "left_table": "ShopOrders",
+            "right_table": "ShopOrders",
+            "name": "amount_difference",
+            "aggregate": "SUM({column:amount})",
+            "filters_right": {"shop": {"column": "shop", "value": ["A", "B"], "operator": "IN"}},
+            "lower_threshold": -0.5,
+            "upper_threshold": 0,
+        },
+        -0.375,
+    ),
     # The checked day's shops A, O'Brien (twice) and B against A and B on each of the 3 days before
     Case(
         "drift_psi",

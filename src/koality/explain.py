@@ -11,7 +11,7 @@ from typing import Any
 import duckdb
 
 from koality.backends import Backend, backend_for
-from koality.checks import DataQualityCheck, FreshnessCheck, MatchRateCheck, SchemaCheck
+from koality.checks import DataQualityCheck, FreshnessCheck, SchemaCheck, TwoTableCheck
 from koality.exceptions import DatabaseError, KoalityError
 from koality.executor import (
     CHECK_MAP,
@@ -45,7 +45,7 @@ def _threshold(value: float) -> float | None:
 
 def _filters(check: DataQualityCheck, configured: Collection[str]) -> dict[str, Any]:
     """Return the check's filters by name; `configured` are the names of its config's date filters."""
-    if isinstance(check, MatchRateCheck):
+    if isinstance(check, TwoTableCheck):
         return {"left": check.filters_left, "right": check.filters_right}
     # Rolling checks (e.g. RelCountChangeCheck) move their date filter out of `filters` into their date window:
     # show it under its configured name (e.g. partition_date), which -o overwrites use
@@ -355,7 +355,7 @@ def to_text(explanation: dict[str, Any]) -> str:
         lines.append(_threshold_line(check))
         lines += _result_lines(check)
         filters = check["filters"]
-        if check["check_type"] == "MatchRateCheck":
+        if check["check_type"] in ("MatchRateCheck", "ReconciliationCheck"):
             filter_lines = _filter_lines(filters["left"], "left ") + _filter_lines(filters["right"], "right ")
         else:
             filter_lines = _filter_lines(filters)
