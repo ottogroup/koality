@@ -321,6 +321,10 @@ class DataQualityCheck(abc.ABC):
             list(diagnostics_config.key_columns or []) if diagnostics_config else []
         )
         self.diagnostics: dict[str, Any] | None = None
+        #: How many failing rows' keys a failed check collects for `keys_table` (None: none; set by the executor), and
+        #: those it collected (https://github.com/ottogroup/koality/issues/368)
+        self.keys_limit: int | None = None
+        self.failing_keys: list[dict[str, Any]] = []
         #: The threshold a failed check's value crossed, so that its diagnostics explain that side (None otherwise)
         self.crossed: Literal["lower", "upper"] | None = None
         # Set into lower_threshold and upper_threshold by the executor (see `koality.adaptive`)
@@ -485,8 +489,11 @@ class DataQualityCheck(abc.ABC):
         """
         return None
 
-    def keys_query(self) -> str | None:
-        """Return the query of up to `diagnostics_sample_size` failing rows' key columns, by key; None without."""
+    def keys_query(self, limit: int | None = None) -> str | None:
+        """Return the query of up to `limit` (by default `diagnostics_sample_size`) failing rows' keys; None without.
+
+        The diagnostics list the first `diagnostics_sample_size`; `keys_table` gets `keys_limit` of them.
+        """
         condition = self.failing_row_condition()
         if not self.diagnostics_key_columns or condition is None:
             return None
@@ -511,7 +518,7 @@ class DataQualityCheck(abc.ABC):
         WHERE
             koality_failing_row
         ORDER BY {", ".join(f"{key} NULLS FIRST" for key in keys)}
-        LIMIT {self.diagnostics_sample_size}
+        LIMIT {limit or self.diagnostics_sample_size}
         """
 
     def diagnose(
@@ -535,13 +542,17 @@ class DataQualityCheck(abc.ABC):
             description = "The check's query failed" if query_failed else "The check errored"
             return {"description": description, "query": format_sql(self.query), "error": error}
         found = self._diagnostics_rows(duckdb_client)
-        keys_query = self.keys_query()
+        sample_size = self.diagnostics_sample_size
+        keys_query = self.keys_query(max(sample_size, self.keys_limit or 0))
         if keys_query is None:
             return found
         keys, query_error = DataQualityCheck._check(self, duckdb_client, keys_query)
         found = found or {"description": "Failing rows"}
         if query_error is not None:
             return {**found, "keys_error": str(query_error)}
+        if self.keys_limit:
+            self.failing_keys = keys[: self.keys_limit]
+        keys = keys[:sample_size]
         return {**found, "keys": keys} if keys else (found if "rows" in found or "error" in found else None)
 
     def _diagnostics_rows(self, duckdb_client: duckdb.DuckDBPyConnection) -> dict[str, Any] | None:
@@ -657,6 +668,7 @@ class DataQualityCheck(abc.ABC):
 
         """
         self.diagnostics = None
+        self.failing_keys = []
         self.crossed = None
         try:
             result, error = self._check(duckdb_client, self.query)
@@ -739,7 +751,7 @@ class DataQualityCheck(abc.ABC):
     def __call__(self, duckdb_client: duckdb.DuckDBPyConnection) -> dict:
         """Execute the data quality check and return results."""
         # Nothing of an earlier run's, also when the data is missing and the check doesn't run
-        self.diagnostics, self.crossed = None, None
+        self.diagnostics, self.crossed, self.failing_keys = None, None, []
         data_check_result = self.data_check(duckdb_client)
         if data_check_result:
             return data_check_result

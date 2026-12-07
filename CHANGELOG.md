@@ -18,6 +18,10 @@ Types of changes:
 
 ### Added
 
+- `defaults.keys_table` (and `keys_limit`, 10,000 by default): a table to append the keys of failed checks' failing
+  rows to, a row each with the result's date, metric, table, identifier and column and the keys as JSON (`KEYS`),
+  written like `result_table` by the DuckDB and BigQuery backends (`Backend.write_keys`)
+  ([#368](https://github.com/ottogroup/koality/issues/368))
 - `ReconciliationCheck`: the difference of an `aggregate` (e.g. `COUNT(*)` or `SUM(amount)`) between two tables,
   relative (`(right - left) / left`) or absolute, each table with its own filters as in a `MatchRateCheck`, e.g. a
   load's target against its source; a failed check lists both aggregates

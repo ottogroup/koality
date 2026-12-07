@@ -904,10 +904,11 @@ def validate(  # noqa: C901, PLR0912
         variables = _get_variables_with_env(database_setup_variable)
         config = _load_config_with_overwrites(config_path, overwrites, variables)
         # Settings that don't work together (or values such as an unparsable date) are only found when the
-        # checks are created, and result_table when the executor is
+        # checks are created, and result_table and keys_table when the executor is
         create_checks(config)
-        if config.defaults.result_table is not None:
-            validate_table_name(config.defaults.result_table, "result_table")
+        for name in ("result_table", "keys_table"):
+            if (table := getattr(config.defaults, name)) is not None:
+                validate_table_name(table, name)
     except click.UsageError:
         raise
     except click.ClickException as e:

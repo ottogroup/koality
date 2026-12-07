@@ -542,3 +542,28 @@ def test_bundles_need_their_own_names() -> None:
         Config.model_validate(config)
     config["check_bundles"] = config["check_bundles"][:2]
     assert [bundle.name for bundle in Config.model_validate(config).check_bundles] == ["orders", "returns"]
+
+
+@pytest.mark.parametrize(
+    ("defaults", "error"),
+    [
+        ({"keys_table": "dqm.results", "result_table": "DQM.RESULTS"}, "keys_table can't be result_table"),
+        ({"keys_table": "dqm.keys", "keys_limit": 0}, "keys_limit"),
+        ({"keys_table": "dqm.keys", "keys_limit": True}, "keys_limit"),
+    ],
+)
+def test_invalid_keys_table_settings_are_rejected(defaults: dict, error: str) -> None:
+    """keys_table has its own columns, and keys_limit is a count (https://github.com/ottogroup/koality/issues/368)."""
+    with pytest.raises(ValidationError, match=error):
+        Config.model_validate(_config(defaults=defaults))
+
+
+def test_validate_rejects_a_malformed_keys_table(tmp_path: Path) -> None:
+    """As `koality run` does, before connecting (https://github.com/ottogroup/koality/issues/368)."""
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(yaml.safe_dump(_config(defaults={"keys_table": "a..b"})))
+
+    result = CliRunner().invoke(cli, ["validate", "--config_path", str(config_path)])
+
+    assert result.exit_code != 0
+    assert "keys_table" in result.output

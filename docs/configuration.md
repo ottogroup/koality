@@ -21,6 +21,8 @@ defaults:                       # Global default settings
   monitor_only: bool            # If true, checks don't fail the run
   severity: error | warning     # warning: crossing the thresholds warns (WARN) without failing the run
   result_table: string          # Table to store results (optional)
+  keys_table: string            # Table to store failed checks' failing rows' keys (optional)
+  keys_limit: int               # At most this many keys per check in keys_table (default: 10000)
   log_path: string              # File path to write failed checks log (optional)
   log_mode: overwrite | append  # How runs write log_path (default: overwrite)
   identifier_format: string     # How to format identifier in results (optional)
@@ -55,7 +57,7 @@ check_bundles:                  # List of check bundles
 Unknown keys are rejected, so a typo such as `uper_threshold` fails validation instead of being ignored. Keys in
 `defaults` and in a bundle's `defaults` must be arguments of some check type; each applies to the checks whose type
 has that argument (e.g. `table` is not applied to `MatchRateCheck`), and must apply to at least one of them.
-Run-level settings such as `result_table`, `log_path`, `log_mode` and `verbose` are only allowed in the top-level `defaults`.
+Run-level settings such as `result_table`, `keys_table`, `log_path`, `log_mode` and `verbose` are only allowed in the top-level `defaults`.
 
 ### Editor support
 
@@ -299,6 +301,8 @@ Global defaults are applied to all checks unless overridden at the bundle or che
 | `monitor_only`      | bool   | If `true`, check failures don't fail the overall run          |
 | `severity`          | string | `error` (default), or `warning`: crossing the thresholds warns (`WARN`) without failing the run |
 | `result_table`      | string | Table to append check results to, resolved like a check's `table` ([details](results.md#the-result-table)) |
+| `keys_table`        | string | Table to append failed checks' failing rows' keys to, a row each ([details](results.md#the-keys-table)) |
+| `keys_limit`        | int    | At most this many failing rows' keys per check in `keys_table` (default: 10000) |
 | `log_path`          | string | File path to write failed checks log                          |
 | `log_mode`          | string | `overwrite` (default): the latest run's failures; `append`: a block per run ([the log file](results.md#the-log-file)) |
 | `identifier_format` | string | How to format identifier in output (see below)                |

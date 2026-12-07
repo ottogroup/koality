@@ -46,6 +46,29 @@ so an account that may insert into an existing table needn't be allowed to creat
 `koality run` uses an in-memory DuckDB session. If `result_table` resolves to an in-memory database (e.g. no
 `database_accessor` and no attached file), the results are lost when koality exits, and koality logs a warning.
 
+### The keys table
+
+Set `defaults.keys_table` to also append the keys of failed checks' failing rows to a table, a row each: those of the
+checks with [`diagnostics.key_columns`](#the-failing-rows-keys) whose value crossed its thresholds (`FAIL` or `WARN`),
+at most `defaults.keys_limit` (10,000 by default) per check, the first by key. The diagnostics still list only
+`sample_size` of them.
+
+```yaml
+defaults:
+  result_table: dqm_results
+  keys_table: dqm_failing_keys
+  keys_limit: 10000            # per check
+  diagnostics:
+    key_columns: [order_id]
+```
+
+Its columns are `DATE`, `METRIC_NAME`, `TABLE`, the identifier column and `COLUMN`, as in the check's result, `KEYS`,
+the row's key columns as a JSON object (e.g. `{"order_id": 17}`, as checks may have other key columns), and
+`INSERT_TIMESTAMP`, the same as the run's results', so the keys can be joined to them. It's resolved, created and written like `result_table` (it can't be the same table), also through
+BigQuery (in INSERTs of at most 1,000 rows); a run without failing keys writes nothing, and koality warns if no
+check has `key_columns`. Writing it fails the run as writing `result_table` does, after the
+checks' alerts went out and the log file was written.
+
 ## Reports
 
 `koality run --format` writes a report of the run, to standard output or, with `--output`, to a file (replacing it):
@@ -250,8 +273,8 @@ With a `database_accessor`, the key columns are fetched with those checks' colum
 fetched (a warning in the log, and `keys_error` for its checks), so it doesn't stop the run. `koality validate
 --connect` looks them up. A check's own `diagnostics` replaces the defaults' as a whole, so it needs its own
 `key_columns`. The keys are in the result's `DIAGNOSTICS` as `keys` (`keys_error` if their query failed), in the JSON
-report, and in the JUnit and Markdown reports under the failure's message, but not in the message itself. Saving all
-failing rows' keys is [#368](https://github.com/ottogroup/koality/issues/368).
+report, and in the JUnit and Markdown reports under the failure's message, but not in the message itself. To save all
+failing rows' keys, set [`keys_table`](#the-keys-table).
 
 In Python, a failed (or errored) check's result has them under `DIAGNOSTICS`, e.g.
 `{"description": "Values not in the set", "rows": [{"value": "lost", "count": 8}, {"value": None, "count": 6}]}`

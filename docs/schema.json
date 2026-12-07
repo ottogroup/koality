@@ -1784,6 +1784,24 @@
           "default": null,
           "title": "Result Table"
         },
+        "keys_table": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Keys Table"
+        },
+        "keys_limit": {
+          "default": 10000,
+          "minimum": 1,
+          "title": "Keys Limit",
+          "type": "integer"
+        },
         "identifier_format": {
           "default": "identifier",
           "enum": [

@@ -7,7 +7,7 @@ from typing import ClassVar
 
 import duckdb
 
-from koality.backends.base import HISTORY_COLUMNS, Backend, result_columns
+from koality.backends.base import HISTORY_COLUMNS, Backend, keys_columns, result_columns
 from koality.exceptions import DatabaseError
 from koality.utils import qualify_table_name, quote_identifier, split_catalog
 
@@ -79,13 +79,25 @@ class DuckDBBackend(Backend):
             raise DatabaseError(msg) from e
         return [dict(zip(HISTORY_COLUMNS, row, strict=True)) for row in rows]
 
+    #: DuckDB's names of the generic column types (see `result_columns`)
+    TYPE_NAMES: ClassVar[dict[str, str]] = {
+        "date": "DATE",
+        "text": "VARCHAR",
+        "float": "DOUBLE",
+        "timestamp": "TIMESTAMP",
+    }
+
     def write_results(self, result_table: str, rows: list[dict], identifier_column: str, now: dt.datetime) -> str:
         """Append `rows` to `result_table` in one INSERT with bound parameters."""
-        target = qualify_table_name(self.database_accessor, result_table)
-        columns = result_columns(
-            identifier_column,
-            {"date": "DATE", "text": "VARCHAR", "float": "DOUBLE", "timestamp": "TIMESTAMP"},
-        )
+        return self._append(result_table, rows, result_columns(identifier_column, self.TYPE_NAMES), now, "results")
+
+    def write_keys(self, keys_table: str, rows: list[dict], identifier_column: str, now: dt.datetime) -> str:
+        """Append failing rows' keys to `keys_table` in one INSERT with bound parameters."""
+        return self._append(keys_table, rows, keys_columns(identifier_column, self.TYPE_NAMES), now, "keys")
+
+    def _append(self, table: str, rows: list[dict], columns: dict[str, str], now: dt.datetime, what: str) -> str:
+        """Append `rows` (their values of `columns`, `now` as INSERT_TIMESTAMP) to `table`, creating it if needed."""
+        target = qualify_table_name(self.database_accessor, table)
         column_definitions = ", ".join(f"{quote_identifier(name)} {type_}" for name, type_ in columns.items())
         column_list = ", ".join(quote_identifier(name) for name in columns)
         row_placeholders = "(" + ", ".join("?" for _ in columns) + ")"
@@ -103,13 +115,14 @@ class DuckDBBackend(Backend):
                 values,
             ).fetchall()
         except duckdb.Error as e:
-            msg = f"Could not persist results to {target}"
+            msg = f"Could not persist {what} to {target}"
             raise DatabaseError(msg) from e
 
-        if self.owns_connection and self._is_in_memory(result_table):
+        if self.owns_connection and self._is_in_memory(table):
             log.warning(
-                "Results were persisted to %s in an in-memory database and are lost when koality exits. "
-                "Attach a database file in database_setup and point result_table at it.",
+                "The %s were persisted to %s in an in-memory database and are lost when koality exits. "
+                "Attach a database file in database_setup and point the table at it.",
+                what,
                 target,
             )
         return target

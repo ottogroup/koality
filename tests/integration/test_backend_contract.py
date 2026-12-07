@@ -1107,6 +1107,58 @@ def test_results_persist_to_bigquery(
 
 
 @pytest.mark.services
+@pytest.mark.usefixtures("registry")
+def test_failing_keys_persist_to_bigquery(
+    bigquery_service: Service,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """`keys_table` gets a row per failing row, with its keys as JSON (https://github.com/ottogroup/koality/issues/368)."""
+    assert bigquery_service.backend is not None
+    register_backend(bigquery_service.backend)
+    conn = _connect(bigquery_service.database_setup)
+    try:
+        conn.execute("CALL bigquery_execute('bq', 'DROP TABLE IF EXISTS contract.koality_keys')")
+    finally:
+        conn.close()
+    config = Config.model_validate(
+        {
+            "name": "bigquery-keys",
+            "database_setup": bigquery_service.database_setup,
+            "database_accessor": "bq",
+            "defaults": {"keys_table": "contract.koality_keys", "filters": DATE_FILTER},
+            "check_bundles": [
+                {
+                    "name": "bundle",
+                    "checks": [
+                        {
+                            "check_type": "NullRatioCheck",
+                            "table": "contract.ShopOrders",
+                            "check_column": "amount",
+                            "upper_threshold": 0,
+                            "diagnostics": {"key_columns": ["skuCode"]},
+                        },
+                    ],
+                },
+            ],
+        },
+    )
+
+    executor = make_executor(config)
+    executor.run()
+
+    assert executor.result_dicts[0]["RESULT"] == "FAIL"
+    conn = _connect(bigquery_service.database_setup)
+    try:
+        rows = conn.execute(
+            "SELECT * FROM bigquery_query('bq', 'SELECT METRIC_NAME, KEYS FROM contract.koality_keys', "
+            "use_rest_api := true)",
+        ).fetchall()
+    finally:
+        conn.close()
+    assert rows == [("amount_null_ratio", '{"skuCode": "X 1"}')]
+
+
+@pytest.mark.services
 def test_results_persist_to_an_existing_postgres_table_with_only_insert(
     postgres_service: Service,
     make_executor: Callable[[Config], CheckExecutor],
