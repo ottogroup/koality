@@ -251,6 +251,9 @@ Types of changes:
 
 ### Fixed
 
+- `CheckExecutor.check_failed` and `check_errored` are `True` after a `run()` that raised before its checks had
+  results (e.g. data couldn't be loaded); they used to read `False`, as after a clean run
+  ([#322](https://github.com/ottogroup/koality/issues/322))
 - A `CheckExecutor` that runs again starts afresh: its second `run()` added its checks to the first run's, so they
   counted twice (also in the `log_path` file), the report raised, alerts weren't sent, adaptive thresholds took the
   checks for ones sharing a history, and missing data was the first run's; a run's checks are its config's, so checks
