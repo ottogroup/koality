@@ -198,7 +198,8 @@ poe docs_build
 The docs publish the configuration's JSON Schema from `docs/schema.json`. After changing a config model, regenerate
 it with `uv run koality schema > docs/schema.json`; `tests/unit/test_schema.py` fails while it is out of date.
 
-CI runs the same strict build on every pull request (the `Lint` workflow's `docs` job).
+CI runs the same strict build on every pull request that changes the docs or the docstrings they show (the `Lint`
+workflow's `docs` job).
 
 The docs are not versioned: publishing a release (not a pre-release) builds them and deploys them to GitHub Pages
 (`.github/workflows/release.yml`), so https://ottogroup.github.io/koality/ shows the newest release. The deploy waits
@@ -219,6 +220,12 @@ PyPI only when its `publish` input is checked and it runs from a release tag.
 - Update documentation as needed
 - Keep pull requests focused on a single change
 - Ensure all CI checks pass
+
+A pull request runs only the CI jobs its changes concern: each workflow's `changes` job matches the changed files
+against `.github/filters.yml` ([dorny/paths-filter](https://github.com/dorny/paths-filter)), and a job none of them
+concerns is skipped, which counts as passed (e.g. a change to only the README runs no tests). A push to `main` and a
+manual run always run every job, and so do a change to `.github/filters.yml` and a pull request whose `changes` job
+failed. When a job starts reading other files, add them to its filter there.
 
 ## Project Structure
 

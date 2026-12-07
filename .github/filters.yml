@@ -1,0 +1,60 @@
+# The files each CI job depends on, for dorny/paths-filter: a pull request runs only the jobs its changes concern (a
+# skipped job counts as passed). A push to main and a manual run always run every job. A change to this file runs them
+# all, too.
+
+# The package, its tests and its dependencies, and the docs, whose examples and schema.json the tests check
+python: &python
+  - "src/**"
+  - "tests/**"
+  - "docs/**"
+  - "pyproject.toml"
+  - "uv.lock"
+  - ".github/filters.yml"
+
+tests:
+  - *python
+  - ".github/workflows/tests.yml"
+
+coverage:
+  - *python
+  - "codecov.yml"
+  - ".github/workflows/coverage.yml"
+
+type:
+  - "src/**"
+  - "pyproject.toml"
+  - "uv.lock"
+  - ".github/filters.yml"
+  - ".github/workflows/type.yml"
+
+# ruff, configured in pyproject.toml, checks every Python file
+lint:
+  - "**/*.py"
+  - "pyproject.toml"
+  - ".github/filters.yml"
+  - ".github/workflows/lint.yml"
+
+# The docs, their theme overrides, and the API reference from the docstrings in src/
+docs:
+  - "docs/**"
+  - "overrides/**"
+  - "zensical.toml"
+  - "src/**"
+  - "pyproject.toml"
+  - "uv.lock"
+  - ".github/filters.yml"
+  - ".github/workflows/lint.yml"
+
+# uv audit and deptry: the dependencies, and the imports deptry compares them with
+dependencies:
+  - "src/**"
+  - "pyproject.toml"
+  - "uv.lock"
+  - ".github/filters.yml"
+  - ".github/workflows/checks.yml"
+
+# zizmor
+actions:
+  - ".github/workflows/**"
+  - "zizmor.yml"
+  - ".github/filters.yml"
