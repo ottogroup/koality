@@ -62,16 +62,30 @@ def send_alerts(executor: "CheckExecutor") -> None:
             _send(alert, payload(alert, executor.config.name, alert_records))
 
 
-def send_run_error_alerts(config: Config, error: BaseException, *, checks_ran: bool = False) -> None:
+def send_run_error_alerts(
+    config: Config,
+    error: BaseException,
+    *,
+    checks_ran: bool = False,
+    records: list[dict[str, Any]] | None = None,
+) -> None:
     """Send `error`, which stopped a run, to the alerts with `error` in their `on`.
 
     It stopped the run before its checks had results (e.g. `database_setup` failed,
     https://github.com/ottogroup/koality/issues/216), or with `checks_ran`, after them, writing their results
-    (`result_table` or `log_path`, https://github.com/ottogroup/koality/issues/217).
+    (`result_table` or `log_path`, https://github.com/ottogroup/koality/issues/217). Then a webhook's body has the
+    `records` (`check_records`) of the bundles that send to it, as the checks' alert
+    (https://github.com/ottogroup/koality/issues/354).
     """
-    for alert, _ in destinations(config):
+    positions = [position for position, bundle in enumerate(config.check_bundles) for _ in bundle.checks]
+    for alert, bundles in destinations(config):
         if "error" in alert.on:
-            _send(alert, payload(alert, config.name, [], error=error, checks_ran=checks_ran))
+            alert_records = (
+                []
+                if records is None
+                else [record for record, position in zip(records, positions, strict=True) if position in bundles]
+            )
+            _send(alert, payload(alert, config.name, alert_records, error=error, checks_ran=checks_ran))
 
 
 def destinations(config: Config) -> list[tuple[AlertConfig, set[int]]]:

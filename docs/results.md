@@ -107,7 +107,7 @@ check with its message, e.g.
 |---|---|---|
 | `slack` | a Slack [incoming webhook](https://api.slack.com/messaging/webhooks) | `{"text": ...}` |
 | `teams` | a Teams channel's Workflows webhook ("Post to a channel when a webhook request is received") | an Adaptive Card |
-| `webhook` | any http(s) URL (`user:password@` in it: basic authentication) | the [JSON report](#reports) of the alert's checks, its `text`, and `error` for a run error |
+| `webhook` | any http(s) URL (`user:password@` in it: basic authentication) | the [JSON report](#reports) of the alert's checks, its `text`, and `error` for a run error (with the checks' records if they ran, else none) |
 
 - **The URL is a secret:** write `${VAR}`, which koality replaces with the environment variable `VAR` when it sends
   the alert, e.g. from a CI secret, and keep the URL out of the configuration. koality never logs it.

@@ -272,6 +272,9 @@ Types of changes:
 
 ### Fixed
 
+- A webhook's `error` alert of a run whose checks ran but whose results couldn't be written has the checks' records
+  (its `checks` and `summary`), as the checks' alert does; it said 0 checks
+  ([#354](https://github.com/ottogroup/koality/issues/354))
 - A run whose `database_setup` fails sends the error's type to the alerts with `error` in their `on`, as a run
   that fails loading its checks' data does, and so does a run whose checks ran but whose `result_table` or `log_path`
   can't be written ("The run's checks ran, but writing their results failed: ..."): both sent none

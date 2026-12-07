@@ -374,6 +374,40 @@ def test_a_failing_result_table_write_alerts_after_the_checks(
     assert error["text"].endswith(
         "The run's checks ran, but writing their results failed: DatabaseError (see the run's log)",
     )
+    # The checks' records, as the checks' alert has them (https://github.com/ottogroup/koality/issues/354)
+    assert error["summary"]["checks"] == 1
+    assert [check["result"] for check in error["checks"]] == ["SUCCESS"]
+
+
+def test_a_failing_result_table_write_alerts_without_records_it_cant_collect(
+    tmp_path: Path,
+    webhook: Webhook,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The error alert still goes out, without the checks' records, if collecting them fails."""
+    executor = CheckExecutor(_error_alert_config(tmp_path, webhook))
+    executor.persist_results = True
+
+    def fail() -> None:
+        msg = "Could not persist results to dqm.results"
+        raise DatabaseError(msg)
+
+    def no_records(*_: object) -> None:
+        msg = "no records"
+        raise ValueError(msg)
+
+    monkeypatch.setattr(executor, "load_to_database", fail)
+    # The executor's, not the checks' alert's (koality.alerts imported its own)
+    monkeypatch.setattr("koality.report.check_records", no_records)
+
+    with pytest.raises(DatabaseError):
+        executor.run()
+
+    (error,) = webhook.bodies("/errors")
+    assert error["text"].endswith(
+        "The run's checks ran, but writing their results failed: DatabaseError (see the run's log)",
+    )
+    assert error["summary"]["checks"] == 0
 
 
 def test_an_interrupted_result_table_write_sends_nothing(
