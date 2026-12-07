@@ -18,6 +18,9 @@ Types of changes:
 
 ### Added
 
+- Docs: a timeout for BigQuery queries, `SET bq_query_timeout_ms` in `database_setup`, so a query job that never
+  completes fails the run instead of hanging it; a live test checks that it fails the read and isn't retried
+  ([#374](https://github.com/ottogroup/koality/issues/374))
 - `koality explain --connect` plans each BigQuery fetch query with a dry run: BigQuery validates it without running
   it, for free (an invalid query, e.g. with a missing column, is reported at it), and the plan shows the bytes it
   would process, which a run is billed for ([#373](https://github.com/ottogroup/koality/issues/373))

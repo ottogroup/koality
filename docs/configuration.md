@@ -220,6 +220,7 @@ extensions:
     repository: community
 database_setup: |
   ATTACH 'project=my-gcp-project' AS bq (TYPE bigquery, READ_ONLY);
+  SET bq_query_timeout_ms = 1800000;   -- fail a query BigQuery doesn't complete in 30 minutes
 database_accessor: bq
 ```
 
@@ -228,6 +229,15 @@ When using BigQuery, Koality automatically:
 - Uses `bigquery_query()` for SELECT operations (supports views)
 - Uses `bigquery_execute()` for write operations (INSERT, CREATE, etc.)
 - Maps DuckDB types to BigQuery types (e.g., VARCHAR → STRING, NUMERIC → FLOAT64)
+
+**A timeout for BigQuery queries.** The extension waits for a query job without limit by default
+(`bq_query_timeout_ms` is `0`), so a job that is stuck or queued for long (e.g. without free slots) blocks the run
+until something else, such as the CI job's timeout, kills it, without an error koality could report or alert about.
+`SET bq_query_timeout_ms` in `database_setup` fails a read that BigQuery doesn't complete in time instead: the run
+errors (exit code 2) and sends its alerts, and koality doesn't retry it as it does a transient error. Reaching the
+timeout stops waiting, but doesn't cancel the job in BigQuery
+([#374](https://github.com/ottogroup/koality/issues/374)). Choose it well above your longest fetch, which
+`koality explain --connect` estimates in bytes.
 
 ### Database Setup Variables
 
