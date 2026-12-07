@@ -65,7 +65,7 @@ def test_json_keeps_whole_decimals_exact() -> None:
     ]
 
 
-def test_render_needs_an_executor_that_ran_once() -> None:
+def test_render_needs_an_executor_that_ran() -> None:
     """An executor that hasn't run has no results to report: a clear error, not a mismatch in `zip`."""
     executor = SimpleNamespace(
         config=SimpleNamespace(name="checks", check_bundles=[SimpleNamespace(name="orders", checks=[object()])]),
@@ -73,7 +73,7 @@ def test_render_needs_an_executor_that_ran_once() -> None:
         result_dicts=[],
     )
 
-    with pytest.raises(ValueError, match="run its checks exactly once"):
+    with pytest.raises(ValueError, match="hasn't run all its checks"):
         report.render(executor, "json")  # ty: ignore[invalid-argument-type]
 
 

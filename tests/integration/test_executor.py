@@ -1,6 +1,7 @@
 # Copyright (c) 2026 koality maintainers
 """Integration tests for CheckExecutor."""
 
+import json
 import math
 import re
 from pathlib import Path
@@ -12,6 +13,7 @@ import pytest
 
 from koality.executor import CheckExecutor
 from koality.models import Config, DatabaseProvider
+from koality.report import render
 from koality.utils import execute_query
 
 pytestmark = pytest.mark.integration
@@ -979,7 +981,7 @@ def test_the_log_file_is_written_to_the_executors_log_path(tmp_path: Path) -> No
 
 
 def test_a_second_run_of_an_executor_writes_its_log_file(tmp_path: Path) -> None:
-    """Writing the log file doesn't need the report's one run per executor."""
+    """A second run's log file has its own block: one check, not the first run's again."""
     conn = duckdb.connect(":memory:")
     conn.execute("CREATE TABLE orders AS SELECT DATE '2024-01-01' AS d")
     log_path = tmp_path / "failed.log"
@@ -988,4 +990,31 @@ def test_a_second_run_of_an_executor_writes_its_log_file(tmp_path: Path) -> None
     executor.run()
     executor.run()
 
-    assert _blocks(log_path)[0][0] == "FAIL (2 checks, 2 failed, 0 errored)"
+    assert _blocks(log_path)[0][0] == "FAIL (1 checks, 1 failed, 0 errored)"
+
+
+def test_an_executor_runs_again_afresh() -> None:
+    """A second run has this run's checks, results and data only (https://github.com/ottogroup/koality/issues/212).
+
+    Its checks were added to the first run's, so they counted twice, the report raised, and alerts weren't sent; its
+    missing data was the first run's.
+    """
+    conn = duckdb.connect(":memory:")
+    conn.execute("CREATE TABLE orders (d DATE)")
+    executor = CheckExecutor(
+        _count_config(Path("unused.log"), 1),
+        duckdb_client=conn,
+        send_alerts=False,
+        writes_log=False,
+    )
+
+    executor.run()
+    first = render(executor, "json")
+    conn.execute("INSERT INTO orders VALUES (DATE '2024-01-01')")
+    executor.run()
+
+    assert len(executor.checks) == len(executor.result_dicts) == 1
+    assert (executor.check_failed, executor.check_errored) == (False, False)
+    assert executor.result_dicts[0]["METRIC_NAME"] == "row_count"
+    assert json.loads(first)["checks"][0]["metric"] == "data_exists"
+    assert json.loads(render(executor, "json"))["checks"][0]["result"] == "SUCCESS"
