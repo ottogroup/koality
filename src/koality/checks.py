@@ -2505,6 +2505,8 @@ class FreshnessCheck(DataQualityCheck):
         self.reference = reference
         #: Set by the executor to the staged table holding the latest value, fetched by `source_query`
         self.staged_table: str | None = None
+        # The error of fetching the latest value (with a database_accessor), which is then the check's own error
+        self.latest_error: duckdb.Error | None = None
         self._latest_is_text = False
         super().__init__(
             database_accessor=database_accessor,
@@ -2580,21 +2582,38 @@ class FreshnessCheck(DataQualityCheck):
 
     def check(self, duckdb_client: duckdb.DuckDBPyConnection) -> dict:
         """Look up the latest value's type (a source without date types, e.g. SQLite, gives text), then check it."""
-        try:
-            rows = duckdb_client.sql(f"SELECT typeof(latest) FROM {self._latest()} LIMIT 1").fetchall()
-        except duckdb.Error:
-            # The check's own query reports it
-            rows = []
+        rows = []
+        if self.latest_error is None:
+            try:
+                rows = duckdb_client.sql(f"SELECT typeof(latest) FROM {self._latest()} LIMIT 1").fetchall()
+            except duckdb.Error:
+                # The check's own query reports it
+                rows = []
         self._latest_is_text = bool(rows) and rows[0][0] == "VARCHAR"
         return super().check(duckdb_client)
 
+    def _check(self, duckdb_client: duckdb.DuckDBPyConnection, query: str) -> tuple[list[dict], QueryError]:
+        """Run the check's query, unless its latest value couldn't be fetched: then that is its error."""
+        if self.latest_error is not None:
+            msg = f"its latest value couldn't be fetched: {self.latest_error}"
+            raise CheckError(msg)
+        return super()._check(duckdb_client, query)
+
     def data_check(self, duckdb_client: duckdb.DuckDBPyConnection) -> dict:
-        """Check that the column has a value; a misspelled column is the check's own error, as for other checks."""
+        """Check that the column has a value; an error of its column is the check's own error, as for other checks.
+
+        Unlike other checks' data-exists queries, this one reads the check column: one the table lacks, or that isn't
+        a date or timestamp (a conversion error), is the check's error, not the run's
+        (https://github.com/ottogroup/koality/issues/327). So is a latest value that couldn't be fetched.
+        """
+        if self.latest_error is not None:
+            return {}
         try:
             return super().data_check(duckdb_client)
         except DatabaseError as e:
-            # Unlike other checks' data-exists queries, this one reads the check column
-            if "referenced column" in str(e.__cause__).lower():
+            if isinstance(e.__cause__, duckdb.BinderException | duckdb.ConversionException) and not _is_missing_table(
+                e.__cause__,
+            ):
                 return {}
             raise
 

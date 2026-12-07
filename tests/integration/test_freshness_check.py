@@ -8,6 +8,7 @@ import duckdb
 import pytest
 from pydantic import ValidationError
 
+from koality.exceptions import DatabaseError
 from koality.executor import CheckExecutor
 from koality.explain import explain, to_text
 from koality.models import Config
@@ -118,15 +119,21 @@ def test_a_table_without_rows_is_missing_data(accessor: str) -> None:
     assert (result["METRIC_NAME"], result["TABLE"]) == ("data_exists", "empty_events")
 
 
-def test_a_misspelled_column_errors_only_its_check() -> None:
+def test_a_misspelled_column_errors_only_its_check(accessor: str) -> None:
     """As for other checks, a column the table lacks is the check's error, and the other checks still run."""
     results = _run(
-        "",
+        accessor,
         {"check_type": "FreshnessCheck", "unit": "hours", "check_column": "nope"},
         {"check_type": "FreshnessCheck", "unit": "hours", "check_column": "ts"},
     )
 
     assert [result["RESULT"] for result in results] == ["ERROR", "SUCCESS"]
+
+
+def test_a_missing_table_stops_the_run(accessor: str) -> None:
+    """Unlike a column's error, a table that doesn't exist stops the run, as for other checks."""
+    with pytest.raises(DatabaseError):
+        _run(accessor, {"check_type": "FreshnessCheck", "unit": "hours", "table": "gone", "check_column": "ts"})
 
 
 class _RecordingConnection:
@@ -169,6 +176,30 @@ def test_without_an_accessor_the_latest_value_is_computed_once() -> None:
     assert [result["VALUE"] for result in results] == [41.5, 1.729]
     # The staging catalog is gone after the run
     assert executor.staging_catalog not in {name for (name,) in conn.execute("SHOW DATABASES").fetchall()}
+
+
+def test_a_column_that_is_not_a_date_errors_only_its_check(accessor: str) -> None:
+    """A column that can't be a date (e.g. INTEGER) is its check's error; the run's other checks get their results.
+
+    It stopped the run (https://github.com/ottogroup/koality/issues/327).
+    """
+    conn = duckdb.connect()
+    prefix = ""
+    if accessor:
+        conn.execute(f"ATTACH ':memory:' AS {accessor}")
+        prefix = f"{accessor}."
+    conn.execute(EVENTS.format(p=prefix))
+    conn.execute(f"ALTER TABLE {prefix}events ADD COLUMN n INTEGER DEFAULT 5")
+    checks = (
+        {"check_type": "FreshnessCheck", "unit": "hours", "check_column": "n"},
+        {"check_type": "FreshnessCheck", "unit": "hours", "check_column": "ts", "upper_threshold": 48},
+    )
+    executor = CheckExecutor(_config(accessor, *checks), duckdb_client=conn, send_alerts=False)
+
+    results = executor.run()
+
+    assert [result["RESULT"] for result in results] == ["ERROR", "SUCCESS"]
+    assert "n_freshness_hours" in str(executor.checks[0].message)
 
 
 def test_fetches_only_the_latest_value_once_per_query() -> None:
