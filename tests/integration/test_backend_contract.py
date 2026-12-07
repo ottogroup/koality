@@ -1010,6 +1010,77 @@ def test_results_persist_to_postgres(
 
 
 @pytest.mark.services
+def test_results_persist_to_an_existing_postgres_table_with_only_insert(
+    postgres_service: Service,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """A user with USAGE on the schema and INSERT on the existing table, but not CREATE, writes results.
+
+    `CREATE TABLE IF NOT EXISTS` needed CREATE on the schema even for an existing table
+    (https://github.com/ottogroup/koality/issues/187).
+    """
+    admin_setup = postgres_service.database_setup
+    conn = _connect(admin_setup)
+    try:
+        for statement in (
+            "DROP TABLE IF EXISTS locked.results",
+            "DROP SCHEMA IF EXISTS locked",
+            "DROP ROLE IF EXISTS writer",
+            "CREATE SCHEMA locked",
+            "CREATE ROLE writer LOGIN PASSWORD ''writer''",
+            "GRANT USAGE ON SCHEMA locked TO writer",
+            'GRANT SELECT ON "ShopOrders" TO writer',
+        ):
+            conn.execute(f"CALL postgres_execute('src', '{statement}')")
+    finally:
+        conn.close()
+
+    def config(setup: str) -> Config:
+        return Config.model_validate(
+            {
+                "name": "postgres-results",
+                "database_setup": setup,
+                "database_accessor": "src",
+                "defaults": {"result_table": "locked.results", "filters": DATE_FILTER},
+                "check_bundles": [
+                    {
+                        "name": "bundle",
+                        "checks": [
+                            {
+                                "check_type": "CountCheck",
+                                "table": "ShopOrders",
+                                "check_column": "*",
+                                "lower_threshold": 1,
+                            },
+                        ],
+                    },
+                ],
+            },
+        )
+
+    # The admin's run creates the table; then the writer may only insert into it
+    make_executor(config(admin_setup)).run()
+    conn = _connect(admin_setup)
+    try:
+        conn.execute("CALL postgres_execute('src', 'GRANT INSERT ON locked.results TO writer')")
+    finally:
+        conn.close()
+    writer_setup = admin_setup.replace("user=koality password=koality", "user=writer password=writer")
+    assert writer_setup != admin_setup
+    writer = make_executor(config(writer_setup))
+
+    writer.run()
+
+    assert not writer.check_errored, writer.result_dicts
+    conn = _connect(admin_setup)
+    try:
+        [(count,)] = conn.execute("SELECT COUNT(*) FROM src.locked.results").fetchall()
+    finally:
+        conn.close()
+    assert count == 2
+
+
+@pytest.mark.services
 def test_s3_views_are_read_once_through_the_memory_accessor(
     s3_parquet_service: Service,
     make_executor: Callable[[Config], CheckExecutor],
