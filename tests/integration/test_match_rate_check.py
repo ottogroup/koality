@@ -576,3 +576,36 @@ def test_the_results_date_is_the_checked_day(duckdb_client: duckdb.DuckDBPyConne
     )
 
     assert check(duckdb_client)["DATE"] == day
+
+
+SHOP = {"shop_id": {"column": "shop_code", "value": "SHOP001", "type": "identifier"}}
+DAY = {"date": {"column": "DATE", "value": "2023-01-01", "type": "date"}}
+
+
+@pytest.mark.parametrize(
+    "filters",
+    [
+        pytest.param({"filters": {**SHOP, **DAY}}, id="shared"),
+        pytest.param({"filters": DAY, "filters_left": SHOP}, id="left only"),
+        pytest.param({"filters": DAY, "filters_right": SHOP}, id="right only"),
+    ],
+)
+def test_the_results_identifier_is_the_identifier_filters(
+    duckdb_client: duckdb.DuckDBPyConnection,
+    filters: dict,
+) -> None:
+    """Also from a table's own identifier filter, so the result isn't stored as ALL among other shops' results.
+
+    https://github.com/ottogroup/koality/issues/347
+    """
+    check = MatchRateCheck(
+        database_accessor="",
+        database_provider=None,
+        left_table="purchase_order",
+        right_table="skufeed",
+        join_columns=["product_number"],
+        check_column="product_number",
+        **filters,
+    )
+
+    assert check(duckdb_client)["IDENTIFIER"] == "shop_code=SHOP001"

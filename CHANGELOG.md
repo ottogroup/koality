@@ -261,6 +261,12 @@ Types of changes:
 
 ### Fixed
 
+- `MatchRateCheck` with its identifier filter only in `filters_left` (or `filters_right`) reports that identifier,
+  e.g. `shop_code=S1`, not `ALL`, so its results don't mix with other identifiers' in `result_table` and
+  `adaptive_thresholds`' history. With `identifier_format: filter_name` or `column_name`, its identifier filters in
+  `filters_left` and `filters_right` count as its identifier filter and must be named like the other checks' (a
+  differently named one gave its result another identifier field than `result_table`'s, failing to persist it)
+  ([#347](https://github.com/ottogroup/koality/issues/347))
 - `MatchRateCheck` reports the left table's checked day (else the right table's) as the result's `DATE`, also from a
   date filter only in `filters_left`, e.g. as the right table is a dimension table without a date; it was the day of
   the run, or with `filters_left` overriding the shared date filter, the right table's day. Two such checks of

@@ -288,32 +288,7 @@ class DataQualityCheck(abc.ABC):
         # for where filter handling
         self.filters = self.get_filters(filters or {})
 
-        # Find identifier filter by type and format based on identifier_format setting
-        identifier_filter_result = self.get_identifier_filter(self.filters)
-        if identifier_filter_result:
-            filter_name, filter_config = identifier_filter_result
-            # If value key is missing or explicitly None, treat as identifier_placeholder (meaning "no specific value")
-            if "value" in filter_config and filter_config["value"] is not None:
-                value = filter_config["value"]
-            else:
-                value = self.identifier_placeholder
-            column = filter_config.get("column", "")
-
-            if self.identifier_format == "identifier":
-                # Format as "column=value"
-                self.identifier = f"{column}={value}" if column else str(value)
-                self.identifier_column = "IDENTIFIER"
-            elif self.identifier_format == "filter_name":
-                # Use filter name as column, value as-is
-                self.identifier = str(value)
-                self.identifier_column = filter_name.upper()
-            else:  # column_name
-                # Use database column name as column, value as-is
-                self.identifier = str(value)
-                self.identifier_column = column.upper() if column else "IDENTIFIER"
-        else:
-            self.identifier = "ALL"
-            self.identifier_column = "IDENTIFIER"
+        self._set_identifier(self.filters)
 
         # Find date filter by type and store the filter dict
         date_filter_result = self.get_date_filter(self.filters)
@@ -378,6 +353,34 @@ class DataQualityCheck(abc.ABC):
         if self.staging_catalog:
             return staged_table_ref(self.staging_catalog, table)
         return qualify_table_name("", table)
+
+    def _set_identifier(self, filters: dict[str, Any]) -> None:
+        """Set `identifier` and `identifier_column` from the identifier filter of `filters`, formatted as configured."""
+        identifier_filter_result = self.get_identifier_filter(filters)
+        if identifier_filter_result:
+            filter_name, filter_config = identifier_filter_result
+            # If value key is missing or explicitly None, treat as identifier_placeholder (meaning "no specific value")
+            if "value" in filter_config and filter_config["value"] is not None:
+                value = filter_config["value"]
+            else:
+                value = self.identifier_placeholder
+            column = filter_config.get("column", "")
+
+            if self.identifier_format == "identifier":
+                # Format as "column=value"
+                self.identifier = f"{column}={value}" if column else str(value)
+                self.identifier_column = "IDENTIFIER"
+            elif self.identifier_format == "filter_name":
+                # Use filter name as column, value as-is
+                self.identifier = str(value)
+                self.identifier_column = filter_name.upper()
+            else:  # column_name
+                # Use database column name as column, value as-is
+                self.identifier = str(value)
+                self.identifier_column = column.upper() if column else "IDENTIFIER"
+        else:
+            self.identifier = "ALL"
+            self.identifier_column = "IDENTIFIER"
 
     @property
     def query(self) -> str:
@@ -1973,6 +1976,12 @@ class MatchRateCheck(DataQualityCheck):
         ]
         if found:
             self.date_filter = found[0]
+        # Likewise the identifier: the left table's, else the right table's, also from a table's own filters, so the
+        # result isn't stored as ALL (https://github.com/ottogroup/koality/issues/347)
+        for table_filters in (self.filters_left, self.filters_right):
+            if self.get_identifier_filter(table_filters):
+                self._set_identifier(table_filters)
+                break
 
     def source_tables(self) -> list[str]:
         """Return the left and right tables; `table` is only a label for the join."""
