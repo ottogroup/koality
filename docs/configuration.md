@@ -48,6 +48,7 @@ check_bundles:                  # List of check bundles
         diagnostics:            # What a failed check reports about its data (optional; or false to turn off)
           enabled: bool         # Default: true
           sample_size: int      # How many values to list (default: 10)
+          key_columns: [string] # Also list the failing rows' keys (optional)
         # ... check-specific arguments
 ```
 

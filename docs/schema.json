@@ -109,6 +109,22 @@
           "minimum": 1,
           "title": "Sample Size",
           "type": "integer"
+        },
+        "key_columns": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Key Columns"
         }
       },
       "title": "DiagnosticsConfig",

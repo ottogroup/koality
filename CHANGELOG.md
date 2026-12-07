@@ -18,6 +18,11 @@ Types of changes:
 
 ### Added
 
+- `diagnostics.key_columns` (e.g. `[order_id]`): a failed check whose rows fail one by one (`NullRatioCheck`,
+  `RegexMatchCheck`, `ValuesInSetCheck`, `RollingValuesInSetCheck`, `RangeRatioCheck`, `DuplicateCheck`,
+  `ConditionCheck`) also lists the keys of up to `sample_size` failing rows (`keys` in its diagnostics, and in the
+  JUnit and Markdown reports); with a `database_accessor` they're fetched with its columns
+  ([#236](https://github.com/ottogroup/koality/issues/236))
 - `severity: warning`, an option of every check: crossing its thresholds gives `WARN` instead of `FAIL`, which is
   reported (a `warned` count in the reports' summary, a Warnings section in Markdown), written to the log file and
   alerted (`warn`, a new default of an alert's `on`), but doesn't fail the run; missing data and errors still do,

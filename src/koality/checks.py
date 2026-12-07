@@ -160,10 +160,10 @@ def _metric_name(metric_name: str | None) -> str | None:
     return metric_name
 
 
-def _diagnostics_sample_size(*, diagnostics: dict[str, Any] | bool | None) -> int | None:
-    """Return how many values diagnostics list, or None if they're off (`diagnostics` as in `CheckOptions`)."""
+def _diagnostics_config(*, diagnostics: dict[str, Any] | bool | None) -> DiagnosticsConfig | None:
+    """Return the diagnostics' settings, or None if they're off (`diagnostics` as in `CheckOptions`)."""
     if diagnostics is None or diagnostics is True:
-        return DIAGNOSTICS_SAMPLE_SIZE
+        return DiagnosticsConfig(sample_size=DIAGNOSTICS_SAMPLE_SIZE)
     if diagnostics is False:
         return None
     try:
@@ -171,7 +171,7 @@ def _diagnostics_sample_size(*, diagnostics: dict[str, Any] | bool | None) -> in
     except ValidationError as e:
         msg = f"Invalid diagnostics {diagnostics!r}: {e}"
         raise KoalityError(msg) from e
-    return config.sample_size if config.enabled else None
+    return config if config.enabled else None
 
 
 def _format_diagnostic_value(value: object) -> str:
@@ -314,7 +314,12 @@ class DataQualityCheck(abc.ABC):
         self.status = "NOT_EXECUTED"
         self.message: str | None = None
         # How many offending values diagnostics list (None: no diagnostics), and what they found (see `diagnose`)
-        self.diagnostics_sample_size = _diagnostics_sample_size(diagnostics=diagnostics)
+        diagnostics_config = _diagnostics_config(diagnostics=diagnostics)
+        self.diagnostics_sample_size = diagnostics_config.sample_size if diagnostics_config else None
+        #: The columns whose values identify a failing row in the diagnostics (`keys`), if configured
+        self.diagnostics_key_columns: list[str] = (
+            list(diagnostics_config.key_columns or []) if diagnostics_config else []
+        )
         self.diagnostics: dict[str, Any] | None = None
         #: The threshold a failed check's value crossed, so that its diagnostics explain that side (None otherwise)
         self.crossed: Literal["lower", "upper"] | None = None
@@ -468,6 +473,47 @@ class DataQualityCheck(abc.ABC):
         """
         return None
 
+    def diagnostics_where(self) -> str:
+        """Return the WHERE statement selecting the rows the check's value is computed from."""
+        return self._where(self.filters)
+
+    def failing_row_condition(self) -> str | None:
+        """Return the condition of a row that makes the failed check fail, or None if its rows don't fail one by one.
+
+        On the side of the threshold it crossed (`crossed`): e.g. a NULL for a NullRatioCheck above its upper
+        threshold, a non-NULL value below its lower one. The diagnostics list such rows' `key_columns` (`keys`).
+        """
+        return None
+
+    def keys_query(self) -> str | None:
+        """Return the query of up to `diagnostics_sample_size` failing rows' key columns, by key; None without."""
+        condition = self.failing_row_condition()
+        if not self.diagnostics_key_columns or condition is None:
+            return None
+        keys = [self.in_memory_name(column) for column in self.diagnostics_key_columns]
+        # Named as configured; the condition may be a window function (e.g. a DuplicateCheck's), so it's computed on
+        # the check's rows before they're filtered by it
+        columns = ", ".join(
+            f"{key} AS {quote_identifier(column)}"
+            for key, column in zip(keys, self.diagnostics_key_columns, strict=True)
+        )
+        return f"""
+        SELECT
+            {columns}
+        FROM (
+            SELECT
+                *,
+                ({condition}) AS koality_failing_row
+            FROM
+                {self.table_ref(self.table)}
+            {self.diagnostics_where()}
+        )
+        WHERE
+            koality_failing_row
+        ORDER BY {", ".join(f"{key} NULLS FIRST" for key in keys)}
+        LIMIT {self.diagnostics_sample_size}
+        """
+
     def diagnose(
         self,
         duckdb_client: duckdb.DuckDBPyConnection,
@@ -488,6 +534,18 @@ class DataQualityCheck(abc.ABC):
         if error is not None:
             description = "The check's query failed" if query_failed else "The check errored"
             return {"description": description, "query": format_sql(self.query), "error": error}
+        found = self._diagnostics_rows(duckdb_client)
+        keys_query = self.keys_query()
+        if keys_query is None:
+            return found
+        keys, query_error = DataQualityCheck._check(self, duckdb_client, keys_query)
+        found = found or {"description": "Failing rows"}
+        if query_error is not None:
+            return {**found, "keys_error": str(query_error)}
+        return {**found, "keys": keys} if keys else (found if "rows" in found or "error" in found else None)
+
+    def _diagnostics_rows(self, duckdb_client: duckdb.DuckDBPyConnection) -> dict[str, Any] | None:
+        """Return the rows of `diagnostics_query` with its description, its error, or None if there are none."""
         diagnostics = self.diagnostics_query()
         if diagnostics is None:
             return None
@@ -976,10 +1034,6 @@ class ColumnTransformationCheck(DataQualityCheck, abc.ABC):
 
         return main_query
 
-    def diagnostics_where(self) -> str:
-        """Return the WHERE statement selecting the rows the check's value is computed from."""
-        return self._where(self.filters)
-
     def values_query(
         self,
         condition: str = "",
@@ -1077,12 +1131,12 @@ class NullRatioCheck(ColumnTransformationCheck):
         # `info_shop`, or another name a struct field was fetched under, https://github.com/ottogroup/koality/issues/358)
         name = column
         column = self.in_memory_name(column)
-        if self.crossed == "lower":
-            return f"Non-NULL rows per {name}", self.values_query(
-                f"{self.in_memory_column} IS NOT NULL",
-                column=column,
-            )
-        return f"NULL rows per {name}", self.values_query(f"{self.in_memory_column} IS NULL", column=column)
+        rows = "Non-NULL rows" if self.crossed == "lower" else "NULL rows"
+        return f"{rows} per {name}", self.values_query(self.failing_row_condition(), column=column)
+
+    def failing_row_condition(self) -> str:
+        """Return a NULL value, or a non-NULL one if there are too few NULLs (the lower threshold crossed)."""
+        return f"{self.in_memory_column} IS {'NOT ' if self.crossed == 'lower' else ''}NULL"
 
 
 class RegexMatchCheck(ColumnTransformationCheck):
@@ -1146,11 +1200,14 @@ class RegexMatchCheck(ColumnTransformationCheck):
 
     def diagnostics_query(self) -> tuple[str, str]:
         """Return the most frequent values that don't match the pattern (NULL included); if too many match, those."""
+        description = "Values matching the pattern" if self.crossed == "upper" else "Values not matching the pattern"
+        return description, self.values_query(self.failing_row_condition())
+
+    def failing_row_condition(self) -> str:
+        """Return a value not matching the pattern (NULL included), or matching it if too many do."""
         regex = sql_literal(self.regex_to_match)
         matches = f"COALESCE(regexp_matches({self.in_memory_column}, {regex}), FALSE)"
-        if self.crossed == "upper":
-            return "Values matching the pattern", self.values_query(matches)
-        return "Values not matching the pattern", self.values_query(f"NOT {matches}")
+        return matches if self.crossed == "upper" else f"NOT {matches}"
 
 
 class ValuesInSetCheck(ColumnTransformationCheck):
@@ -1227,10 +1284,13 @@ class ValuesInSetCheck(ColumnTransformationCheck):
 
     def diagnostics_query(self) -> tuple[str, str]:
         """Return the most frequent values that aren't in the set (NULL included); those that are if too many are."""
+        description = "Values in the set" if self.crossed == "upper" else "Values not in the set"
+        return description, self.values_query(self.failing_row_condition())
+
+    def failing_row_condition(self) -> str:
+        """Return a value not in the set (NULL included), or in it if too many are."""
         in_set = f"COALESCE({self.in_memory_column} IN {self.value_set_string}, FALSE)"
-        if self.crossed == "upper":
-            return "Values in the set", self.values_query(in_set)
-        return "Values not in the set", self.values_query(f"NOT {in_set}")
+        return in_set if self.crossed == "upper" else f"NOT {in_set}"
 
 
 class RollingValuesInSetCheck(ValuesInSetCheck):
@@ -1409,6 +1469,13 @@ class DuplicateCheck(ColumnTransformationCheck):
             return f"COUNT(*) - COUNT(DISTINCT {self.in_memory_column}) AS {self.name}"
         # A row of the key's values: NULLs in it compare as equal, as in GROUP BY
         return f"COUNT(*) - COUNT(DISTINCT ({', '.join(self.key_columns)})) AS {self.name}"
+
+    def failing_row_condition(self) -> str | None:
+        """Return a row whose value (or combination) is repeated, or NULL; None below the lower threshold."""
+        if self.crossed == "lower":
+            return None
+        repeated = f"COUNT(*) OVER (PARTITION BY {', '.join(self.key_columns)}) > 1"
+        return repeated if self.check_columns is not None else f"{repeated} OR {self.in_memory_column} IS NULL"
 
     def diagnostics_query(self) -> tuple[str, str] | None:
         """Return the most repeated values (or combinations); a single column's NULLs count as duplicates.
@@ -1828,10 +1895,14 @@ class RangeRatioCheck(ColumnTransformationCheck):
 
     def diagnostics_query(self) -> tuple[str, str]:
         """Return the most frequent values outside the range (NULL included); those in it if too many are."""
+        description = "Values in the range" if self.crossed == "upper" else "Values outside the range"
+        return description, self.values_query(self.failing_row_condition())
+
+    def failing_row_condition(self) -> str:
+        """Return a value outside the range (NULL included), or in it if too many are."""
         if self.crossed == "upper":
-            return "Values in the range", self.values_query(f"COALESCE({self.in_range()}, FALSE)")
-        condition = f"NOT ({self.in_range()}) OR {self.in_memory_column} IS NULL"
-        return "Values outside the range", self.values_query(condition)
+            return f"COALESCE({self.in_range()}, FALSE)"
+        return f"NOT ({self.in_range()}) OR {self.in_memory_column} IS NULL"
 
 
 class OccurrenceCheck(ColumnTransformationCheck):
@@ -2943,6 +3014,11 @@ class ConditionCheck(CustomSqlCheck):
             **options,
         )
 
+    def failing_row_condition(self) -> str:
+        """Return a row not meeting the condition (a NULL one included), or meeting it if too many do."""
+        meets = self.with_placeholders(self.meets())
+        return meets if self.crossed == "upper" else f"NOT {meets}"
+
     def meets(self) -> str:
         """Return whether a row meets the condition, FALSE (not NULL) for a NULL condition."""
         # On lines of its own: a trailing comment in the condition ends at its line
@@ -2955,12 +3031,8 @@ class ConditionCheck(CustomSqlCheck):
         """
         if not self.columns:
             return None
-        meets = self.with_placeholders(self.meets())
-        description, condition = (
-            ("Rows meeting the condition", meets)
-            if self.crossed == "upper"
-            else ("Rows not meeting the condition", f"NOT {meets}")
-        )
+        description = "Rows meeting the condition" if self.crossed == "upper" else "Rows not meeting the condition"
+        condition = self.failing_row_condition()
         where = self.where_statement()
         where = f"{where}\n    AND {condition}" if where else f"WHERE\n    {condition}"
         # Named as configured (a column `count` suffixed), so struct fields `a.id` and `b.id` stay apart in the rows

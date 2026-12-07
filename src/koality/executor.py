@@ -203,12 +203,13 @@ def _filter_columns(filters: dict[str, dict[str, Any]], *, fetched: bool) -> set
     }
 
 
-def _required_columns(check: DataQualityCheck, *, fetched: bool = True) -> dict[str, set[str]]:
+def _required_columns(check: DataQualityCheck, *, fetched: bool = True, keys: bool = True) -> dict[str, set[str]]:
     """Return the columns `check` reads from each of its source tables (check, filter, join and date columns).
 
     With `fetched`, the columns the executor fetches into memory (with a database_accessor); otherwise the
     columns the check's own query reads, which skips identifier filters without a concrete value. Fetched, `*`
-    stands for all columns (a CustomSqlCheck without `columns`).
+    stands for all columns (a CustomSqlCheck without `columns`). With `keys`, also the diagnostics' key columns
+    (`_key_columns`).
     """
     if isinstance(check, MatchRateCheck):
         left: set[str] = set(check.join_columns_left)
@@ -238,7 +239,20 @@ def _required_columns(check: DataQualityCheck, *, fetched: bool = True) -> dict[
     date_filter: dict[str, Any] | None = getattr(check, "date_filter", None)
     if date_filter and date_filter.get("column"):
         columns.add(date_filter["column"])
+    if keys:
+        columns.update(_key_columns(check))
     return {check.table: columns}
+
+
+def _key_columns(check: DataQualityCheck) -> set[str]:
+    """Return the key columns of the failing rows `check`'s diagnostics list (https://github.com/ottogroup/koality/issues/236).
+
+    Only of a check whose rows fail one by one (see `DataQualityCheck.failing_row_condition`).
+    """
+    # A monitor_only check never fails, so it never lists keys
+    if check.monitor_only or type(check).failing_row_condition is DataQualityCheck.failing_row_condition:
+        return set()
+    return set(check.diagnostics_key_columns)
 
 
 def _staged_check_columns(check: FreshnessCheck | SchemaCheck) -> set[str]:
@@ -300,7 +314,8 @@ def data_requirements(checks: Iterable[DataQualityCheck]) -> defaultdict[str, de
     """Aggregate the tables, columns and filter groups that `checks` read, which a run fetches into memory.
 
     Returns:
-        A mapping of each table to its required "columns" and its unique "filters" groups (see `fetch_query`).
+        A mapping of each table to its required "columns", its unique "filters" groups (see `fetch_query`) and the
+        "key_columns" the checks' diagnostics list, which are fetched only if the table has them.
 
     """
     data_requirements = defaultdict(lambda: defaultdict(set))
@@ -309,8 +324,10 @@ def data_requirements(checks: Iterable[DataQualityCheck]) -> defaultdict[str, de
             # Fetches only its latest value (see `freshness_staging`) or its column types (`schema_staging`), not the
             # rows of its table
             continue
-        for table, columns in _required_columns(check).items():
+        for table, columns in _required_columns(check, keys=False).items():
             data_requirements[table]["columns"].update(columns)
+        if key_columns := _key_columns(check):
+            data_requirements[check.table]["key_columns"].update(key_columns)
         # Skip synthetic JOIN table entries created for MatchRateCheck; handle left/right tables explicitly
         if isinstance(check, MatchRateCheck):
             # Store unique filter configurations for both tables
@@ -460,6 +477,11 @@ def fetched_names(columns: Iterable[str], table_columns: Iterable[str] = ()) -> 
     return names
 
 
+def fetched_columns(requirements: Mapping[str, set]) -> set[str]:
+    """Return the columns a table's `data_requirements` fetch: the checks' and their diagnostics' key columns."""
+    return set(requirements["columns"]) | set(requirements.get("key_columns", ()))
+
+
 def fetch_query(
     table: str,
     requirements: Mapping[str, set],
@@ -472,7 +494,8 @@ def fetch_query(
     into one WHERE clause. A struct field (`value.shopId`) is fetched under its name in `fetched_names`, which avoids
     `table_columns` (the table's columns, if all are fetched).
     """
-    raw_cols = sorted(set(requirements["columns"]))
+    required = fetched_columns(requirements)
+    raw_cols = sorted(required)
     # All columns (e.g. for a CustomSqlCheck): a column named as well would be fetched twice, except a struct
     # field (fetched flattened) and a pseudo-column, which `*` leaves out (e.g. BigQuery's _PARTITIONTIME)
     if "*" in raw_cols:
@@ -488,7 +511,7 @@ def fetch_query(
         columns = "*"
     else:
         # Of all the columns named, as the executor names them for the checks (`*` leaves the others out here)
-        names = fetched_names(requirements["columns"], table_columns)
+        names = fetched_names(required, table_columns)
         # The same column named twice, quoted and not (e.g. `x.y` and `"x".y`, `Shop` and `shop`): fetched once
         seen: set[str] = set()
         select_parts: list[str] = []
@@ -767,20 +790,22 @@ class CheckExecutor:
             raise DatabaseError(msg) from e
         backend = self.backend
         names_by_table: dict[str, dict[str, str]] = {}
-        for table, requirements in data_requirements.items():
-            table_columns = self._columns_fetched_with(table, requirements, backend)
-            names_by_table[table] = fetched_names(requirements["columns"], table_columns)
+        for table, all_requirements in data_requirements.items():
+            requirements = self._with_existing_key_columns(table, all_requirements, backend)
             try:
-                select_query = fetch_query(table, requirements, backend, table_columns)
-                if self.verbose:
-                    log.debug("Fetching data for table %s\nQuery:\n%s", table, format_sql(select_query))
-                # Execute the query to get the data as a DuckDB relation (read by name in the SQL below)
-                relation = backend.query(select_query)  # noqa: F841
-                # Create a table in the staging catalog from the relation
-                staged_table = staged_table_ref(self.staging_catalog, table)
-                self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {staged_table} AS SELECT * FROM relation")  # noqa: S608
-                msg = f"Successfully loaded data for table {table} into memory."
-                log.info(msg)
+                try:
+                    names_by_table[table] = self._fetch_table(table, requirements, backend)
+                except duckdb.Error as e:
+                    if not requirements.get("key_columns"):
+                        raise
+                    # e.g. a struct field `info.nope` of a column `info` the table has: the key columns' failure is
+                    # their checks' `keys_error`, not the run's (https://github.com/ottogroup/koality/issues/236)
+                    log.warning(
+                        "Failed to fetch %s with the diagnostics' key columns, fetching it without: %s",
+                        table,
+                        e,
+                    )
+                    names_by_table[table] = self._fetch_table(table, {**requirements, "key_columns": set()}, backend)
             except duckdb.Error as e:
                 msg = f"Failed to load data for table {table}"
                 log.exception(msg)
@@ -795,13 +820,50 @@ class CheckExecutor:
             # The names its struct fields were fetched under (https://github.com/ottogroup/koality/issues/225)
             check.fetched_names = {table: names_by_table.get(table, {}) for table in check.source_tables()}
 
+    def _fetch_table(self, table: str, requirements: Mapping[str, set], backend: Backend) -> dict[str, str]:
+        """Fetch `table`'s required rows into the staging catalog; return the names its struct fields got there."""
+        table_columns = self._columns_fetched_with(table, requirements, backend)
+        select_query = fetch_query(table, requirements, backend, table_columns)
+        if self.verbose:
+            log.debug("Fetching data for table %s\nQuery:\n%s", table, format_sql(select_query))
+        # Execute the query to get the data as a DuckDB relation (read by name in the SQL below)
+        relation = backend.query(select_query)  # noqa: F841
+        # Create a table in the staging catalog from the relation
+        staged_table = staged_table_ref(self.staging_catalog, table)
+        self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {staged_table} AS SELECT * FROM relation")  # noqa: S608
+        log.info("Successfully loaded data for table %s into memory.", table)
+        return fetched_names(fetched_columns(requirements), table_columns)
+
+    @staticmethod
+    def _with_existing_key_columns(
+        table: str,
+        requirements: Mapping[str, set],
+        backend: Backend,
+    ) -> Mapping[str, set]:
+        """Return `requirements` with only the key columns `table` has: a missing one is its checks' `keys_error`.
+
+        Not the fetch's error, which would stop the run (https://github.com/ottogroup/koality/issues/236).
+        """
+        key_columns = requirements.get("key_columns")
+        if not key_columns:
+            return requirements
+        try:
+            available = {column.lower() for column in backend.columns(table)}
+        except (duckdb.Error, DatabaseError):
+            # Fetched with them, and without if that fails (see `fetch_data_into_memory`)
+            return requirements
+        existing = {column for column in key_columns if _top_level_column(column) in available}
+        if missing := sorted(key_columns - existing):
+            log.warning("The diagnostics' key columns %s aren't in %s, so they aren't fetched", missing, table)
+        return {**requirements, "key_columns": existing}
+
     @staticmethod
     def _columns_fetched_with(table: str, requirements: Mapping[str, set], backend: Backend) -> list[str]:
         """Return `table`'s columns if all of them are fetched with a struct field, which mustn't take a name of theirs.
 
         Empty otherwise, or if they can't be looked up (then a field's name only avoids the other fetched columns).
         """
-        columns = requirements["columns"]
+        columns = fetched_columns(requirements)
         if "*" not in columns or not any("." in column for column in columns if column != "*"):
             return []
         try:

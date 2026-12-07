@@ -44,6 +44,18 @@ def test_markdown_escapes_html_so_values_show() -> None:
     assert "<NA>" not in out
 
 
+def test_failing_rows_keys_are_listed_under_the_failure() -> None:
+    """Text quoted, so a text 'NULL' isn't a NULL; in Markdown as a list item, not continuing the message."""
+    keys = [{"order_id": 1, "shop": "NULL"}, {"order_id": 2, "shop": None}]
+    record = _record(diagnostics={"description": "Failing rows", "keys": keys})
+
+    assert report._details(record).endswith("order_id=1, shop='NULL'\norder_id=2, shop=NULL\n")  # noqa: SLF001
+    assert "\n  - Failing rows' keys: order_id=1, shop='NULL'; order_id=2, shop=NULL\n" in report._markdown(  # noqa: SLF001
+        "checks",
+        [record],
+    )
+
+
 def test_json_writes_non_string_keys_as_strings() -> None:
     """A MAP's keys in diagnostics' rows, e.g. dates, become JSON object keys."""
     rows = [{"value": {dt.date(2024, 1, 1): 1}, "count": 2}]

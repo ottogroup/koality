@@ -232,9 +232,30 @@ Values not in the set: 'lost' (8), NULL (6).
 The other checks (e.g. `CountCheck`, `MatchRateCheck`) have none: their value says it all. A passing check runs no
 extra query, and if the diagnostics query fails, the check's result stays as it is.
 
+### The failing rows' keys
+
+With `key_columns` (e.g. `[order_id]`), a failed check whose rows fail one by one also lists the keys of up to
+`sample_size` failing rows, ordered by the keys (NULL first), to find them in the data:
+
+| Check | Failing rows |
+|---|---|
+| `NullRatioCheck` | the NULL rows; below `lower_threshold`, the non-NULL rows |
+| `RegexMatchCheck`, `ValuesInSetCheck`, `RangeRatioCheck` | the rows whose value doesn't match, isn't in the set or is outside the range (NULL included); above `upper_threshold`, those whose value does or is |
+| `RollingValuesInSetCheck` | the same, over its window (the days before included) |
+| `DuplicateCheck` | the rows whose value (or with `check_columns`, combination) is repeated, and with one column the NULL rows; none below `lower_threshold` |
+| `ConditionCheck` | the rows not meeting the condition (a NULL one included); above `upper_threshold`, those meeting it |
+
+With a `database_accessor`, the key columns are fetched with those checks' columns; one the table doesn't have isn't
+fetched (a warning in the log, and `keys_error` for its checks), so it doesn't stop the run. `koality validate
+--connect` looks them up. A check's own `diagnostics` replaces the defaults' as a whole, so it needs its own
+`key_columns`. The keys are in the result's `DIAGNOSTICS` as `keys` (`keys_error` if their query failed), in the JSON
+report, and in the JUnit and Markdown reports under the failure's message, but not in the message itself. Saving all
+failing rows' keys is [#368](https://github.com/ottogroup/koality/issues/368).
+
 In Python, a failed (or errored) check's result has them under `DIAGNOSTICS`, e.g.
 `{"description": "Values not in the set", "rows": [{"value": "lost", "count": 8}, {"value": None, "count": 6}]}`
-(`{"description": ..., "query": ..., "error": ...}` for an error). They aren't written to `result_table`, whose
+(`{"description": ..., "query": ..., "error": ...}` for an error), with `"keys": [{"order_id": 17}, ...]` for
+[`key_columns`](#the-failing-rows-keys). They aren't written to `result_table`, whose
 columns stay the same. A failed check's `crossed` attribute says which threshold its value crossed (`"lower"` or
 `"upper"`; None for a NULL value).
 
@@ -246,6 +267,7 @@ defaults:
   diagnostics:
     enabled: true     # default
     sample_size: 10   # how many values to list (default)
+    key_columns: [order_id]   # also list the failing rows' keys (optional)
 check_bundles:
   - name: orders
     checks:
