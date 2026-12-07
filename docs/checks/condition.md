@@ -40,7 +40,8 @@ The share (0 to 1) of the day's rows meeting the condition. A row whose conditio
 compares is NULL, doesn't meet it. The check passes if `lower_threshold <= value <= upper_threshold`.
 
 With `columns`, a failed check lists the most frequent combinations of their values among the rows that don't meet
-the condition, or among those that do if too many do ([diagnostics](../results.md#diagnostics)).
+the condition, or among those that do if too many do ([diagnostics](../results.md#diagnostics)). A column named
+`count` is shown as `count_1`, next to the rows' count.
 
 ## Generated SQL
 
