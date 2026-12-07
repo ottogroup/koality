@@ -2193,10 +2193,11 @@ class RelCountChangeCheck(DataQualityCheck):
         date_col = self.in_memory_date_column
         date_val = self.date_filter["value"]
 
-        where_statement = self.assemble_where_statement(self.filters, database_accessor=self.database_accessor)
-        if where_statement:
-            return f"{data_exists_query}\n{where_statement} AND CAST({date_col} AS DATE) = DATE '{date_val}'"
-        return f"{data_exists_query}\nWHERE CAST({date_col} AS DATE) = DATE '{date_val}'"
+        # Laid out as the other checks' WHERE, the day's condition first (https://github.com/ottogroup/koality/issues/197)
+        where = f"WHERE\n    CAST({date_col} AS DATE) = DATE '{date_val}'"
+        if where_statement := self.assemble_where_statement(self.filters, database_accessor=self.database_accessor):
+            where += "\nAND\n" + where_statement.removeprefix("WHERE\n")
+        return f"{data_exists_query}\n{where}"
 
 
 class IqrOutlierCheck(ColumnTransformationCheck):
@@ -2427,12 +2428,12 @@ class IqrOutlierCheck(ColumnTransformationCheck):
 
         where_statement = self.assemble_where_statement(filters, database_accessor=self.database_accessor)
         if self.date_filter:
-            date_col = self.in_memory_date_column
-            date_val = self.date_filter["value"]
+            # Laid out as the other checks' WHERE, the day's condition first
+            # (https://github.com/ottogroup/koality/issues/197)
+            where = f"WHERE\n    CAST({self.in_memory_date_column} AS DATE) = DATE '{self.date_filter['value']}'"
             if where_statement:
-                where_statement = f"{where_statement} AND CAST({date_col} AS DATE) = DATE '{date_val}'"
-            else:
-                where_statement = f"WHERE CAST({date_col} AS DATE) = DATE '{date_val}'"
+                where += "\nAND\n" + where_statement.removeprefix("WHERE\n")
+            where_statement = where
         return f"{data_exists_query}\n{where_statement}"
 
 

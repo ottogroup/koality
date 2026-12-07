@@ -251,6 +251,8 @@ Types of changes:
 
 ### Fixed
 
+- `koality explain` shows `RelCountChangeCheck`'s and `IqrOutlierCheck`'s data check queries with `WHERE` on its own
+  line and each condition below it, as the other checks' ([#197](https://github.com/ottogroup/koality/issues/197))
 - A `FreshnessCheck` on a column that isn't a date or timestamp (e.g. an INTEGER), or with a `database_accessor` on a
   misspelled column, is an `ERROR` of its own, with or without a `database_accessor`; it stopped the run, so no other
   check had a result. A missing table still stops it ([#327](https://github.com/ottogroup/koality/issues/327))

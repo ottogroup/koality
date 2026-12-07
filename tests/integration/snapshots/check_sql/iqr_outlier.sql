@@ -51,4 +51,5 @@ SELECT
         FROM
             "koality_stage".main."daily_metrics"
 
-WHERE CAST(d AS DATE) = DATE '2024-01-10'
+WHERE
+    CAST(d AS DATE) = DATE '2024-01-10'

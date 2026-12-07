@@ -53,4 +53,5 @@ SELECT
         FROM
             "koality_stage".main."ShopOrders"
 
-WHERE CAST(d AS DATE) = DATE '2024-01-10'
+WHERE
+    CAST(d AS DATE) = DATE '2024-01-10'
