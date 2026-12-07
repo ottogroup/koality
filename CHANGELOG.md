@@ -251,6 +251,9 @@ Types of changes:
 
 ### Fixed
 
+- `koality print` writes a `value_set` as a sorted list, the same each run, in YAML and JSON: it was in the set's
+  order, which changes with Python's hash seed, and in YAML a `!!set`, which the JSON Schema rejects
+  ([#204](https://github.com/ottogroup/koality/issues/204))
 - `CheckExecutor.check_failed` and `check_errored` are `True` after a `run()` that raised before its checks had
   results (e.g. data couldn't be loaded); they used to read `False`, as after a clean run
   ([#322](https://github.com/ottogroup/koality/issues/322))

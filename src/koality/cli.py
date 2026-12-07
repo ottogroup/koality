@@ -37,7 +37,7 @@ import click
 import duckdb
 import yaml
 from pydantic import ValidationError
-from yaml.nodes import ScalarNode
+from yaml.nodes import ScalarNode, SequenceNode
 
 from koality.checks import validate_table_name
 from koality.exceptions import DatabaseError, KoalityError
@@ -58,7 +58,7 @@ from koality.models import (
     load_yaml,
 )
 from koality.report import REPORT_FORMATS, ReportFormat, render
-from koality.utils import substitute_variables
+from koality.utils import sorted_values, substitute_variables
 
 DATABASE_SETUP_VARIABLES_ENV = "DATABASE_SETUP_VARIABLES"
 
@@ -1456,6 +1456,19 @@ def _literal_str_representer(dumper: yaml.Dumper, data: str) -> ScalarNode:
 
 
 _LiteralBlockDumper.add_representer(str, _literal_str_representer)  # ty:ignore[invalid-argument-type]
+
+
+def _sorted_list_representer(dumper: yaml.Dumper, data: set | frozenset) -> SequenceNode:
+    """Represent a set (e.g. a `value_set`) as a sorted list.
+
+    A `!!set` is in a different order each run, and the JSON Schema expects a list
+    (https://github.com/ottogroup/koality/issues/204).
+    """
+    return dumper.represent_list(sorted_values(data))
+
+
+_LiteralBlockDumper.add_representer(set, _sorted_list_representer)  # ty:ignore[invalid-argument-type]
+_LiteralBlockDumper.add_representer(frozenset, _sorted_list_representer)  # ty:ignore[invalid-argument-type]
 
 
 def _dump_yaml(data: dict, *, indent: int = 2) -> str:

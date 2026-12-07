@@ -287,6 +287,20 @@ def parse_date(date: str) -> str:
     return dt.datetime.fromisoformat(date).date().isoformat()
 
 
+def sorted_values(values: Iterable[Any]) -> list[Any]:
+    """Return `values` (e.g. a set, whose order changes between runs) in an order that doesn't: by type, then value.
+
+    Examples:
+        >>> sorted_values({"b", 2, "a", True})
+        [True, 2, 'a', 'b']
+
+    """
+    return sorted(
+        values,
+        key=lambda v: (type(v).__name__, v if isinstance(v, (int, float)) and not math.isnan(v) else 0, str(v)),
+    )
+
+
 def to_set(value: object) -> set[Any]:
     """Convert the input value to a set.
 
@@ -399,10 +413,7 @@ def format_filter_value(
         values = value if isinstance(value, (list, tuple, set, frozenset)) else [value]
         if isinstance(values, (set, frozenset)):
             # A set's order changes between runs (hash randomization); sorted, the SQL doesn't
-            values = sorted(
-                values,
-                key=lambda v: (type(v).__name__, v if isinstance(v, (int, float)) and not math.isnan(v) else 0, str(v)),
-            )
+            values = sorted_values(values)
         return "(" + ", ".join(literal(v) for v in values) + ")"
     return literal(value)
 
