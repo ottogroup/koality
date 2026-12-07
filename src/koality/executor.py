@@ -176,6 +176,9 @@ _REPORTING_OPTIONS = frozenset(
         "diagnostics",
         "adaptive_thresholds",
         "metric_name",
+        # A CustomSqlCheck's or ConditionCheck's: what's fetched (one fetch per table for all its checks) and what the
+        # diagnostics show (https://github.com/ottogroup/koality/issues/363)
+        "columns",
     },
 )
 
