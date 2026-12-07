@@ -839,6 +839,45 @@ def test_iqr_outlier_check_without_an_interquartile_range(history: str, how: str
     assert result["DIAGNOSTICS"]["description"] == "The check errored"
 
 
+@pytest.mark.parametrize(
+    ("how", "day", "value", "result"),
+    [
+        # 100, 101 and 102 before: bounds 97.375 and 104.375
+        pytest.param("both", "999, NULL, 100, -500", 999, "FAIL", id="both: the farthest from the quartiles' middle"),
+        pytest.param("both", "100, NULL, 103", 103, "SUCCESS", id="both: all inside"),
+        pytest.param("upper", "-500, 999, 100", 999, "FAIL", id="upper: the largest"),
+        pytest.param("lower", "999, -500, 100", -500, "FAIL", id="lower: the smallest"),
+        # A NaN fails a day of one row, so it's the most extreme on every side
+        pytest.param("lower", "100, 'nan'::DOUBLE, 99", math.nan, "FAIL", id="lower: NaN"),
+    ],
+)
+def test_iqr_outlier_check_takes_the_days_most_extreme_value(how: str, day: str, value: float, result: str) -> None:
+    """With several rows on the day, any outlier among them fails the check, whatever the rows' order.
+
+    Only the first row returned was compared (https://github.com/ottogroup/koality/issues/195).
+    """
+    client = duckdb.connect()
+    client.execute(
+        "CREATE TABLE t AS SELECT DATE '2024-01-01' + i::INT AS d, (100 + i % 3)::DOUBLE AS v FROM range(10) r(i)",
+    )
+    client.execute(f"INSERT INTO t SELECT DATE '2024-01-11', UNNEST([{day}])")
+    check = IqrOutlierCheck(
+        "",
+        None,
+        "v",
+        "t",
+        10,
+        how,  # ty: ignore[invalid-argument-type]
+        1.5,
+        filters={"d": {"column": "d", "value": "2024-01-11", "type": "date"}},
+    )
+
+    checked = check(client)
+
+    assert checked["RESULT"] == result
+    assert math.isnan(checked["VALUE"]) if math.isnan(value) else checked["VALUE"] == value
+
+
 def test_iqr_outlier_check_monitor_only_without_an_interquartile_range() -> None:
     """A monitor_only check without an interquartile range records the day's value with open thresholds."""
     client = duckdb.connect()

@@ -246,6 +246,10 @@ Types of changes:
 
 ### Fixed
 
+- `IqrOutlierCheck` with several rows on the checked day compares the most extreme one (the largest for `how: upper`,
+  the smallest for `lower`, the farthest from the middle of the quartiles for `both`), so an outlier in any row fails
+  it; only the first row returned was compared, which one depending on the rows' order
+  ([#195](https://github.com/ottogroup/koality/issues/195))
 - `CheckExecutor.log_path` changed after creating the executor is where its run writes the log file, also a run
   error, or nowhere for `None`; the block went to `defaults.log_path`, or a file named `None` without one
   ([#309](https://github.com/ottogroup/koality/issues/309))

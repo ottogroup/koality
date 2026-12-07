@@ -2296,6 +2296,19 @@ class IqrOutlierCheck(ColumnTransformationCheck):
 
         if where_statement := self.assemble_where_statement(filters, database_accessor=self.database_accessor):
             where_statement = "\nAND\n" + where_statement.removeprefix("WHERE\n")
+        # The day's most extreme value on the checked side, so that an outlier in any of its rows fails the check, and
+        # the result doesn't depend on the rows' order (https://github.com/ottogroup/koality/issues/195); a NaN first,
+        # on every side, as it fails a day of one row
+        value = "CAST(koality_value AS DOUBLE)"
+        middle = "(percentiles.q25 + percentiles.q75) / 2"
+        most_extreme = (
+            f"isnan({value}) DESC NULLS LAST, "
+            + {
+                "upper": f"{value} DESC NULLS LAST",
+                "lower": f"{value} ASC NULLS LAST",
+                "both": f"ABS({value} - {middle}) DESC NULLS LAST, {value} DESC NULLS LAST",
+            }[self.how]
+        )
         # The day and the value as `koality_day` and `koality_value`: a struct field's dotted name (e.g. `meta.d`) isn't
         # a column name
         return f"""
@@ -2334,6 +2347,8 @@ class IqrOutlierCheck(ColumnTransformationCheck):
                   slice
                 LEFT JOIN percentiles
                 ON TRUE
+                ORDER BY {most_extreme}
+                LIMIT 1
             )
         """
 
