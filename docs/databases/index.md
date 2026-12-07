@@ -39,7 +39,7 @@ Keep credentials out of the configuration file:
   with `-dsv VAR=value` or the `DATABASE_SETUP_VARIABLES` environment variable
   ([Database Setup Variables](../configuration.md#database-setup-variables)). koality masks the values (of 4 characters or
   more) in its error messages.
-- **Cloud identities:** BigQuery uses Google's application default credentials (e.g. `gcloud auth
+- **Cloud identities:** BigQuery uses Google's application default credentials by default (e.g. `gcloud auth
   application-default login` locally, a service account or workload identity federation in CI). AWS's
   `credential_chain` reads the environment, `~/.aws` and instance or task roles.
 - **BigQuery secrets:** to use another identity than the application default credentials, create a DuckDB secret of
@@ -50,6 +50,7 @@ Keep credentials out of the configuration file:
 
   ```sql
   CREATE SECRET koality_bq (TYPE bigquery, SCOPE 'bq://my-gcp-project', SERVICE_ACCOUNT_PATH '${KEY_FILE}');
+  -- without READ_ONLY when the run writes a result_table or keys_table (see below)
   ATTACH 'project=my-gcp-project billing_project=my-billing-project' AS bq (TYPE bigquery, READ_ONLY, SECRET koality_bq);
   ```
 
