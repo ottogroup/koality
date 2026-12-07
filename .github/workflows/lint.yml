@@ -22,7 +22,32 @@ env:
   PYTHON: "3.15"
 
 jobs:
+  # Which jobs a pull request's changes concern (see .github/filters.yml); a push or manual run runs them all, and so
+  # does a pull request whose filtering failed
+  changes:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      lint: ${{ steps.filter.outputs.lint }}
+      docs: ${{ steps.filter.outputs.docs }}
+    steps:
+      - name: Acquire sources
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Match the changed files against the filters
+        id: filter
+        uses: dorny/paths-filter@v4.0.3
+        with:
+          filters: .github/filters.yml
+
   lint:
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.lint == 'true') }}
     runs-on: "ubuntu-latest"
     steps:
       - name: Acquire sources
@@ -42,6 +67,8 @@ jobs:
 
   # The release builds the docs the same way, so a broken link fails here rather than the docs deploy
   docs:
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs == 'true') }}
     runs-on: "ubuntu-latest"
     steps:
       - name: Acquire sources

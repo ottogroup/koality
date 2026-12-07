@@ -1,7 +1,6 @@
 name: Checks
 
 permissions:
-    id-token: write
     contents: read
 
 on:
@@ -23,7 +22,32 @@ env:
   PYTHON: "3.15"
 
 jobs:
+  # Which jobs a pull request's changes concern (see .github/filters.yml); a push or manual run runs them all, and so
+  # does a pull request whose filtering failed
+  changes:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      dependencies: ${{ steps.filter.outputs.dependencies }}
+      actions: ${{ steps.filter.outputs.actions }}
+    steps:
+      - name: Acquire sources
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Match the changed files against the filters
+        id: filter
+        uses: dorny/paths-filter@v4.0.3
+        with:
+          filters: .github/filters.yml
+
   checks:
+    needs: changes
+    if: ${{ !cancelled() }}
     runs-on: "ubuntu-latest"
     strategy:
       matrix:
@@ -31,18 +55,38 @@ jobs:
           - check_vulnerable_dependencies
           - check_unused_dependencies
           - check_githubactions
+        # The filter of .github/filters.yml whose files each check reads
+        include:
+          - check_command: check_vulnerable_dependencies
+            filter: dependencies
+          - check_command: check_unused_dependencies
+            filter: dependencies
+          - check_command: check_githubactions
+            filter: actions
+    env:
+      # A matrix entry isn't known to a job's `if`, so a check its changes don't concern passes without running
+      RUN: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success'
+        || needs.changes.outputs[matrix.filter] == 'true' }}
     steps:
       - name: Acquire sources
+        if: env.RUN == 'true'
         uses: actions/checkout@v7
         with:
           persist-credentials: false
 
       - uses: astral-sh/setup-uv@v10.3.3
+        if: env.RUN == 'true'
         with:
           python-version: ${{ env.PYTHON }}
 
       - name: Install project
+        if: env.RUN == 'true'
         run: uv sync
 
       - name: Run code-style checks
+        if: env.RUN == 'true'
         run: uv run poe ${{ matrix.check_command }}
+
+      - name: Skip the check
+        if: env.RUN != 'true'
+        run: echo "::notice::The pull request changes no file ${{ matrix.check_command }} reads (see .github/filters.yml)"
