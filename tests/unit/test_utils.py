@@ -444,3 +444,46 @@ def test_bigquery_quotes_its_reserved_keywords_in_backticks(column: str, named: 
 def test_flat_column_of_backtick_quoted_parts_and_spaces_around_dots(column: str, flat: str) -> None:
     """A struct field's fetched name is a valid name (https://github.com/ottogroup/koality/issues/296)."""
     assert flat_column(column) == flat
+
+
+class _DryRun:
+    """A connection whose `bigquery_query` dry run returns `row`, recording the statement."""
+
+    def __init__(self, row: tuple) -> None:
+        self.row = row
+        self.statements: list[str] = []
+        self.columns = ["total_bytes_processed", "cache_hit", "location"]
+
+    def execute(self, statement: str) -> "_DryRun":
+        self.statements.append(statement)
+        return self
+
+    def query(self, _statement: str) -> "_DryRun":
+        return self
+
+    def fetchall(self) -> list[tuple]:
+        return [self.row]
+
+
+@pytest.mark.parametrize(
+    ("row", "plan"),
+    [
+        ((1610612736, False, "EU"), "BigQuery dry run: 1.5 GiB (1610612736 bytes) processed\nLocation: EU"),
+        ((0, True, None), "BigQuery dry run: 0 bytes processed (cached)"),
+        ((1048575, False, None), "BigQuery dry run: 1.0 MiB (1048575 bytes) processed"),
+        ((None, False, "US"), "BigQuery dry run: unknown bytes processed\nLocation: US"),
+    ],
+)
+def test_bigquery_plan_is_a_dry_run_of_the_query(row: tuple, plan: str) -> None:
+    """The bytes the query would process, in binary units, and its location (https://github.com/ottogroup/koality/issues/373)."""
+    backend = BigQueryBackend(duckdb.connect(), "bq", None)
+    connection = _DryRun(row)
+    backend.duckdb_client = connection  # ty: ignore[invalid-assignment]
+
+    assert backend.plan("SELECT 'it''s' AS $bq") == plan
+    assert connection.statements == [
+        (
+            "CREATE OR REPLACE TEMP TABLE koality_bigquery_result AS "
+            "SELECT * FROM bigquery_query('bq', $bq_$SELECT 'it''s' AS $bq$bq_$, dry_run := TRUE)"
+        ),
+    ]

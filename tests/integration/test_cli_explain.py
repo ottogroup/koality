@@ -12,7 +12,7 @@ import pytest
 import yaml
 from click.testing import CliRunner
 
-from koality.backends import BigQueryBackend, DuckDBBackend
+from koality.backends import DuckDBBackend
 from koality.cli import EXIT_ERROR, EXIT_OK, cli
 
 pytestmark = pytest.mark.integration
@@ -197,7 +197,10 @@ def test_without_accessor_the_checks_read_their_tables_and_get_plans(tmp_path: P
 
 
 def test_no_plan_where_duckdb_does_not_read_the_source() -> None:
-    """Backend.plan is None for a backend that sends its queries elsewhere: BigQuery's, or one overriding query."""
+    """Backend.plan is None for a DuckDB backend that sends its queries elsewhere, by overriding query.
+
+    BigQuery's plans a query with a dry run (https://github.com/ottogroup/koality/issues/373; see the contract suite).
+    """
 
     class ApiBackend(DuckDBBackend):
         def query(self, sql: str) -> duckdb.DuckDBPyRelation:
@@ -205,7 +208,6 @@ def test_no_plan_where_duckdb_does_not_read_the_source() -> None:
 
     client = duckdb.connect()
     try:
-        assert BigQueryBackend(client, "bq", None).plan("SELECT 1") is None
         assert ApiBackend(client, "", None).plan("SELECT 1") is None
         assert "Projection" in DuckDBBackend(client, "", None).plan("SELECT 1 AS x")
     finally:
