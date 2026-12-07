@@ -2,6 +2,7 @@
 """Generate a starter configuration: a commented template, or checks proposed from a table's data."""
 
 import datetime as dt
+import logging
 import math
 import re
 from typing import Any
@@ -13,6 +14,8 @@ from koality.exceptions import KoalityError
 from koality.executor import CheckExecutor
 from koality.models import SCHEMA_URL, Config, ExtensionConfig
 from koality.utils import identify_database_provider
+
+log = logging.getLogger(__name__)
 
 #: A commented example configuration, valid as it is (`koality validate`), to adapt
 TEMPLATE = f"""\
@@ -86,7 +89,7 @@ def _plain_column(name: str) -> bool:
 
 
 def _date_column(columns: dict[str, str], date_column: str | None) -> str | None:
-    """Return `date_column`, or the table's first DATE or TIMESTAMP column, or None."""
+    """Return `date_column`, or the table's first DATE, DATETIME or TIMESTAMP column, or None."""
     if date_column is not None:
         # DuckDB matches column names case-insensitively
         match = next((name for name in columns if name.lower() == date_column.lower()), None)
@@ -105,7 +108,9 @@ def _date_column(columns: dict[str, str], date_column: str | None) -> str | None
         (
             name
             for name, type_ in columns.items()
-            if (type_ == "DATE" or type_.startswith("TIMESTAMP")) and _plain_column(name)
+            # As the backend names the type (`Backend.column_types`), in any case: DATETIME is e.g. BigQuery's or
+            # MySQL's name of a timestamp without a time zone
+            if (type_.upper() == "DATE" or type_.upper().startswith(("TIMESTAMP", "DATETIME"))) and _plain_column(name)
         ),
         None,
     )
@@ -182,6 +187,23 @@ def _thresholds(check_type: str, value: float) -> dict[str, float]:
     return {"lower_threshold": min(-0.5, _round_down(value - 0.1)), "upper_threshold": max(0.5, _round_up(value + 0.1))}
 
 
+def _column_types(backend: Backend, table: str) -> dict[str, str]:
+    """Return `table`'s columns with their types, from the source's metadata if it can be read.
+
+    BigQuery bills a `SELECT * ... LIMIT 0` as a scan of the whole table, so the types come from `column_types`
+    (BigQuery's INFORMATION_SCHEMA) (https://github.com/ottogroup/koality/issues/191), without its pseudo-columns,
+    which `SELECT *` doesn't return. If the metadata can't be read (e.g. without access to the dataset's, or a table
+    named in another case than INFORMATION_SCHEMA lists it), they come from the `SELECT * ... LIMIT 0`, as before.
+    """
+    try:
+        types = backend.column_types(table)
+    except (duckdb.Error, KoalityError) as e:
+        log.warning("Could not read the column types of %s from its metadata (%s), reading them from a query", table, e)
+        relation = backend.query(f"SELECT * FROM {backend.table_ref(table)} LIMIT 0")  # noqa: S608
+        return dict(zip(relation.columns, map(str, relation.types), strict=True))
+    return {name: type_ for name, type_ in types.items() if name.upper() not in backend.pseudo_columns}
+
+
 def propose_config(
     duckdb_client: duckdb.DuckDBPyConnection,
     *,
@@ -195,9 +217,9 @@ def propose_config(
     """Return a configuration with checks proposed from `table`'s data, and the date its rows were profiled on.
 
     `duckdb_client` must have loaded `extensions` and run `database_setup` already (both are only written into the
-    configuration). With a
-    date column (`date_column`, or else the table's first DATE or TIMESTAMP column), the rows of its latest date are
-    profiled, and the configuration's date filter selects that date; without one, the whole table. The proposed checks
+    configuration). With a date column (`date_column`, or else the table's first DATE, DATETIME or TIMESTAMP column),
+    the rows of its latest date are profiled, and the configuration's date filter selects that date; without one, the
+    whole table. The proposed checks
     (a `CountCheck`, a `RelCountChangeCheck` with a date column, a `NullRatioCheck` per column, a `ValuesInSetCheck`
     per text column with few values, a `DuplicateCheck` per unique key-like column) are run with koality on those
     rows, and each gets thresholds around its result, so the configuration passes on the data it was generated from.
@@ -209,9 +231,7 @@ def propose_config(
     """
     provider = identify_database_provider(duckdb_client, database_accessor) if database_accessor else None
     backend = backend_for(duckdb_client, database_accessor, provider)
-    # Only the column types are needed: no rows
-    relation = backend.query(f"SELECT * FROM {backend.table_ref(table)} LIMIT 0")  # noqa: S608
-    date = _date_column(dict(zip(relation.columns, map(str, relation.types), strict=True)), date_column)
+    date = _date_column(_column_types(backend, table), date_column)
     day: str | None = None
     where = ""
     if date is not None:
