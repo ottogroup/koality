@@ -251,6 +251,9 @@ Types of changes:
 
 ### Fixed
 
+- `FreshnessCheck` without a `database_accessor` computes its latest value once per run (checks of the same latest
+  value share it), as with one: its data-exists query, its type lookup and its own query each scanned the table's
+  history up to the checked day ([#223](https://github.com/ottogroup/koality/issues/223))
 - `koality print` writes a `value_set` as a sorted list, the same each run, in YAML and JSON: it was in the set's
   order, which changes with Python's hash seed, and in YAML a `!!set`, which the JSON Schema rejects
   ([#204](https://github.com/ottogroup/koality/issues/204))

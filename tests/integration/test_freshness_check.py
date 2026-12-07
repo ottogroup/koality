@@ -129,6 +129,48 @@ def test_a_misspelled_column_errors_only_its_check() -> None:
     assert [result["RESULT"] for result in results] == ["ERROR", "SUCCESS"]
 
 
+class _RecordingConnection:
+    """A DuckDB connection that records the queries computing a latest value (`MAX(...) AS latest`)."""
+
+    def __init__(self, conn: duckdb.DuckDBPyConnection) -> None:
+        self._conn = conn
+        self.latest_queries: list[str] = []
+
+    def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+        attribute = getattr(self._conn, name)
+        if name not in ("sql", "query", "execute"):
+            return attribute
+
+        def recorded(query: object, *args: object, **kwargs: object) -> Any:  # noqa: ANN401
+            if ") AS latest" in str(query):
+                self.latest_queries.append(str(query))
+            return attribute(query, *args, **kwargs)
+
+        return recorded
+
+
+def test_without_an_accessor_the_latest_value_is_computed_once() -> None:
+    """Not by its data-exists query, its type lookup and its own query each: a scan of the table's history each.
+
+    Checks of the same latest value share it, as with an accessor (https://github.com/ottogroup/koality/issues/223).
+    """
+    conn = duckdb.connect()
+    conn.execute(EVENTS.format(p=""))
+    recording = _RecordingConnection(conn)
+    checks = (
+        {"check_type": "FreshnessCheck", "unit": "hours", "check_column": "ts", "upper_threshold": 48},
+        {"check_type": "FreshnessCheck", "check_column": "ts", "unit": "days"},
+    )
+    executor = CheckExecutor(_config("", *checks), duckdb_client=recording, send_alerts=False)  # ty: ignore[invalid-argument-type]
+
+    results = executor.run()
+
+    assert len(recording.latest_queries) == 1
+    assert [result["VALUE"] for result in results] == [41.5, 1.729]
+    # The staging catalog is gone after the run
+    assert executor.staging_catalog not in {name for (name,) in conn.execute("SHOW DATABASES").fetchall()}
+
+
 def test_fetches_only_the_latest_value_once_per_query() -> None:
     """With an accessor, a run stages one row per distinct latest value, which explain shows as a fetch query."""
     checks = (

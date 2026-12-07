@@ -39,13 +39,14 @@ by the date filter's column, so a run for an earlier day (e.g. a backfill) gives
 passes if `lower_threshold <= value <= upper_threshold`.
 
 The date filter doesn't select the day's rows (the latest one may be older than the checked day), it only bounds them;
-the other filters, e.g. an identifier filter, select them. With a `database_accessor`, koality fetches only the latest
-value from the source, not the table's rows; `koality explain` shows that query.
+the other filters, e.g. an identifier filter, select them. koality computes the latest value once per run (checks of
+the same table, column, filters and day share it): with a `database_accessor`, it fetches only that value from the source, not
+the table's rows (`koality explain` shows that query); without one, it computes it in DuckDB.
 
 ## Generated SQL
 
-The query koality runs for the example above, without a `database_accessor` (with one, it reads the fetched latest
-value instead of the subquery):
+The query of the example above, as `koality explain` shows it without a `database_accessor`; in a run, it reads the
+latest value koality computed once instead of the subquery:
 
 ```sql
 SELECT

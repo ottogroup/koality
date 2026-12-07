@@ -278,7 +278,7 @@ def freshness_staging(checks: Iterable[DataQualityCheck]) -> dict[str, Freshness
     """Return a staged table name per distinct latest value the FreshnessChecks read, with a check that reads it.
 
     Each check's `staged_table` is set to its name; checks with the same query (table, column, filters and day) share
-    one. The executor stages `check.source_query` of each, in the backend's SQL.
+    one. The executor stages `check.source_query` of each, in the backend's SQL (DuckDB's without a database_accessor).
     """
     staging: dict[str, FreshnessCheck] = {}
     names: dict[str, str] = {}
@@ -720,6 +720,40 @@ class CheckExecutor:
                 log.exception(msg)
                 raise DatabaseError(msg) from e
 
+    def _stage_latest_values(self) -> None:
+        """Without a database_accessor, compute each FreshnessCheck's latest value once, into the staging catalog.
+
+        Its data-exists query, type lookup and own query read it, instead of each scanning the table's history
+        (https://github.com/ottogroup/koality/issues/223). A query that fails isn't staged: the check's own queries
+        report the error, as for other checks without an accessor.
+        """
+        staging = freshness_staging(self.checks)
+        if not staging:
+            return
+        try:
+            self.duckdb_client.sql(f"ATTACH IF NOT EXISTS ':memory:' AS \"{self.staging_catalog}\" (READ_WRITE)")
+        except duckdb.Error:
+            log.warning("Could not attach staging catalog %s", self.staging_catalog, exc_info=True)
+            staging = {}
+        staged = set()
+        for name, check in staging.items():
+            try:
+                select_query = check.source_query()
+                if self.verbose:
+                    log.debug("Computing the latest value for %s\nQuery:\n%s", name, format_sql(select_query))
+                self.duckdb_client.sql(
+                    f"CREATE OR REPLACE TABLE {staged_table_ref(self.staging_catalog, name)} AS {select_query}",
+                )
+                staged.add(name)
+            except duckdb.Error:
+                log.debug("Could not stage the latest value for %s", name, exc_info=True)
+        for check in self.checks:
+            if isinstance(check, FreshnessCheck):
+                if check.staged_table in staged:
+                    check.staging_catalog = self.staging_catalog
+                else:
+                    check.staged_table = None
+
     def _detach_staging_catalog(self) -> None:
         """Free staged data once checks have run."""
         for check in self.checks:
@@ -796,6 +830,8 @@ class CheckExecutor:
             if self.config.database_accessor:
                 data_requirements = self.get_data_requirements()
                 self.fetch_data_into_memory(data_requirements)
+            else:
+                self._stage_latest_values()
 
             # Then, execute the checks against the in-memory data
             results = self._run_checks()
