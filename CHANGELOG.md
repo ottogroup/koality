@@ -251,6 +251,11 @@ Types of changes:
 
 ### Fixed
 
+- BigQuery: a read whose job failed transiently ("Retrying may solve the problem", a rate limit) runs again, up to
+  twice, after 1 and 2 seconds; such a flake failed the run (exit code 2). A read now runs to completion into a DuckDB
+  TEMP table (`koality_bigquery_result`, replaced by the next read), so its job runs once, not again when its result is
+  used. A write (e.g. the `INSERT` of results) isn't retried: it may have taken effect, and would then be written twice
+  ([#222](https://github.com/ottogroup/koality/issues/222))
 - `koality init --table` reads the table's column types from the source's metadata (`Backend.column_types`, e.g.
   BigQuery's `INFORMATION_SCHEMA`), not with a `SELECT * ... LIMIT 0`, which BigQuery bills as a scan of the whole
   table (if the metadata can't be read, e.g. without access to the dataset's, from that query as before); a

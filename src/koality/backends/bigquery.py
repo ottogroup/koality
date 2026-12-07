@@ -3,7 +3,9 @@
 
 import contextlib
 import datetime as dt
+import logging
 import re
+import time
 from collections.abc import Mapping
 from types import MappingProxyType
 from typing import ClassVar
@@ -13,6 +15,8 @@ import duckdb
 from koality.backends.base import HISTORY_COLUMNS, Backend, result_columns
 from koality.exceptions import DatabaseError
 from koality.utils import format_filter_value, literal_with, quote_reserved, split_table_name, sql_literal
+
+log = logging.getLogger(__name__)
 
 _WRITE_STATEMENTS = ("INSERT", "CREATE", "UPDATE", "DELETE", "MERGE", "TRUNCATE", "DROP", "ALTER")
 # GoogleSQL's reserved keywords, which a column can be named like only in backticks
@@ -129,6 +133,13 @@ def _backtick(name: str) -> str:
     return "`" + name.replace("\\", "\\\\").replace("`", "\\`") + "`"
 
 
+# An error of a BigQuery job that may succeed when run again; not a name like `ds.ratelimit_log` in another error
+_TRANSIENT = re.compile(
+    r"retrying may solve the problem|(?<![\w.])rate ?limits?(?!\w)|ratelimitexceeded",
+    re.IGNORECASE,
+)
+
+
 def _is_quoted(table: str) -> bool:
     """Return whether `table` has a quoted part (double quotes or backticks), so it's resolved part by part."""
     return any(quote in table for quote in '"`')
@@ -173,6 +184,11 @@ class BigQueryBackend(Backend):
     type: ClassVar[str] = "bigquery"
     query_options: ClassVar[Mapping[str, object]] = MappingProxyType({})
     pseudo_columns: ClassVar[frozenset[str]] = frozenset({"_PARTITIONTIME", "_PARTITIONDATE", "_TABLE_SUFFIX"})
+    # How often a statement is run again after a transient error, waiting RETRY_DELAY seconds, then twice as long
+    RETRIES: ClassVar[int] = 2
+    RETRY_DELAY: ClassVar[float] = 1.0
+    # The DuckDB TEMP table a read's result is held in (see `query`)
+    RESULT_TABLE: ClassVar[str] = "koality_bigquery_result"
 
     def table_ref(self, table: str) -> str:
         """Return `table` in backticks, as BigQuery resolves it.
@@ -263,7 +279,12 @@ class BigQueryBackend(Backend):
         return types
 
     def query(self, sql: str) -> duckdb.DuckDBPyRelation:
-        """Run `sql` in BigQuery: `bigquery_execute` for statements that write, `bigquery_query` otherwise."""
+        """Run `sql` in BigQuery: `bigquery_execute` for statements that write, `bigquery_query` otherwise.
+
+        A read runs to completion here, into a DuckDB TEMP table (`RESULT_TABLE`), and the relation reads that table:
+        so a transient error is retried (see `_read`), and the BigQuery job runs once, not again when the relation is
+        used. The next read replaces the table, so use a read's relation before the next one (as koality does).
+        """
         # Dollar-quote the query, with a tag that cannot occur in it (e.g. inside a filter value);
         # "$tag" rather than "$tag$" also excludes a query ending in "$tag", which would close early
         tag = "bq"
@@ -271,9 +292,31 @@ class BigQueryBackend(Backend):
             tag += "_"
         accessor = sql_literal(self.database_accessor)
         if sql.strip().upper().startswith(_WRITE_STATEMENTS):
+            # Not retried: the client may not know whether a failed write took effect ("non-idempotent operation"),
+            # so running it again could write the results twice
             return self.duckdb_client.query(f"CALL bigquery_execute({accessor}, ${tag}${sql}${tag}$)")
         options = "".join(f", {name} := {sql_literal(value)}" for name, value in self.query_options.items())
-        return self.duckdb_client.query(f"SELECT * FROM bigquery_query({accessor}, ${tag}${sql}${tag}${options})")  # noqa: S608
+        return self._read(f"SELECT * FROM bigquery_query({accessor}, ${tag}${sql}${tag}${options})")  # noqa: S608
+
+    def _read(self, statement: str) -> duckdb.DuckDBPyRelation:
+        """Run the read `statement` into the TEMP table, again after a transient BigQuery error, and return it.
+
+        Up to `RETRIES` times, with backoff, after an error saying that BigQuery's job failed and may succeed again
+        ("Retrying may solve the problem", a rate limit) (https://github.com/ottogroup/koality/issues/222).
+        """
+        table = f'"temp".main.{self.RESULT_TABLE}'
+        retries = max(self.RETRIES, 0)
+        for attempt in range(retries + 1):
+            try:
+                self.duckdb_client.execute(f"CREATE OR REPLACE TEMP TABLE {self.RESULT_TABLE} AS {statement}")
+                return self.duckdb_client.query(f"SELECT * FROM {table}")  # noqa: S608
+            except duckdb.Error as e:
+                # Not DuckDB's context after the message ("LINE 1: ..."), which quotes the statement
+                if attempt == retries or not _TRANSIENT.search(str(e).split("\nLINE ", 1)[0]):
+                    raise
+                log.warning("BigQuery failed transiently, retrying (%d of %d): %s", attempt + 1, retries, e)
+                time.sleep(self.RETRY_DELAY * 2**attempt)
+        raise AssertionError  # unreachable: the last attempt returns or raises
 
     def read_results(
         self,
