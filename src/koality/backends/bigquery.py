@@ -139,6 +139,18 @@ def _has_split_parts(name: str) -> bool:
     return _is_quoted(name) or re.search(r"\s\.|\.\s", name) is not None
 
 
+def _is_table_not_found(error: duckdb.Error) -> bool:
+    """Return whether `error` says that the queried table doesn't exist.
+
+    BigQuery's "Not found: Table ..." or the emulator's "Table not found: ...", told also by the exception's type: an
+    error that may repeat a value of the data (e.g. a ConversionException) isn't one
+    (https://github.com/ottogroup/koality/issues/226).
+    """
+    if not (isinstance(error, duckdb.BinderException | duckdb.IOException) or type(error) is duckdb.Error):
+        return False
+    return re.search(r"not found: table|table not found", str(error).lower()) is not None
+
+
 def bigquery_literal(value: object) -> str:
     r"""Return `value` as a BigQuery SQL literal.
 
@@ -284,7 +296,7 @@ class BigQueryBackend(Backend):
         try:
             rows = self.query(sql).fetchall()
         except duckdb.Error as e:
-            if "not found: table" in str(e).lower():
+            if _is_table_not_found(e):
                 # No run has written results yet
                 return []
             msg = f"Could not read the history of adaptive thresholds from {result_table}"
@@ -305,14 +317,24 @@ class BigQueryBackend(Backend):
             + ")"
             for row in rows
         )
+        insert = f"INSERT INTO {result_table} ({column_list}) VALUES {values}"  # noqa: S608
+        # Inserted first, and the table created only if BigQuery doesn't find it: a DDL statement may need permission to
+        # create tables in the dataset, which an account that may only insert into the table lacks; an existing table
+        # takes one statement (https://github.com/ottogroup/koality/issues/331)
         try:
-            self.query(f"CREATE TABLE IF NOT EXISTS {result_table} ({column_definitions})")
+            self.query(insert)
         except duckdb.Error as e:
-            msg = f"Could not create or replace table {result_table}"
-            raise DatabaseError(msg) from e
-        try:
-            self.query(f"INSERT INTO {result_table} ({column_list}) VALUES {values}")  # noqa: S608
-        except duckdb.Error as e:
-            msg = f"Could not insert rows into table {result_table}"
-            raise DatabaseError(msg) from e
+            if not _is_table_not_found(e):
+                msg = f"Could not insert rows into table {result_table}"
+                raise DatabaseError(msg) from e
+            try:
+                self.query(f"CREATE TABLE IF NOT EXISTS {result_table} ({column_definitions})")
+            except duckdb.Error as create_error:
+                msg = f"Could not create table {result_table}, which inserting rows didn't find ({e})"
+                raise DatabaseError(msg) from create_error
+            try:
+                self.query(insert)
+            except duckdb.Error as insert_error:
+                msg = f"Could not insert rows into table {result_table}"
+                raise DatabaseError(msg) from insert_error
         return f"{self.database_accessor}.{result_table}"
