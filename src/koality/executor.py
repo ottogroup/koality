@@ -130,6 +130,11 @@ def create_checks(config: Config, database_provider: DatabaseProvider | None = N
         for index, check_config in enumerate(check_bundle.checks):
             check_factory = CHECK_MAP[check_config.check_type]
             check_kwargs = check_config.model_dump(exclude={"check_type"}, exclude_none=True)
+            # A MatchRateCheck merges its table filters into the shared ones again: with a `value: null` dropped, a
+            # filter would take the shared one's value (https://github.com/ottogroup/koality/issues/350)
+            for side in ("filters_left", "filters_right"):
+                if getattr(check_config, side, None):
+                    check_kwargs[side] = check_config.model_dump(include={side})[side]
 
             if check_config.check_type == "IqrOutlierCheck":
                 check_kwargs.pop("lower_threshold", None)

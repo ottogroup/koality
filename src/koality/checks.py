@@ -14,7 +14,14 @@ import duckdb
 from pydantic import ValidationError
 
 from koality.exceptions import CheckError, DatabaseError, KoalityError
-from koality.models import AdaptiveThresholdsConfig, DatabaseProvider, DiagnosticsConfig, FilterConfig, is_nan_bound
+from koality.models import (
+    AdaptiveThresholdsConfig,
+    DatabaseProvider,
+    DiagnosticsConfig,
+    FilterConfig,
+    is_nan_bound,
+    merge_table_filters,
+)
 from koality.utils import (
     DUCKDB_DIALECT,
     SqlDialect,
@@ -1962,9 +1969,11 @@ class MatchRateCheck(DataQualityCheck):
             **options,
         )
 
-        # Support table-specific filters via filters_left and filters_right
-        self.filters_left = self.filters | self.get_filters(filters_left or {})
-        self.filters_right = self.filters | self.get_filters(filters_right or {})
+        # Support table-specific filters via filters_left and filters_right, each merged into the shared filter of its
+        # name key by key, as the config does (https://github.com/ottogroup/koality/issues/350)
+        shared = options.get("filters")
+        self.filters_left = self.filters | self.get_filters(merge_table_filters(shared, filters_left or {}))
+        self.filters_right = self.filters | self.get_filters(merge_table_filters(shared, filters_right or {}))
         # The checked day (the result's DATE) is the left table's, else the right table's: also from a table's own date
         # filter, e.g. on the left only, as a dimension table on the right often has no date, or overriding the shared
         # one (https://github.com/ottogroup/koality/issues/201). A date filter without a value (e.g. `operator: "!="`,

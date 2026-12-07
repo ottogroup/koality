@@ -4,6 +4,7 @@
 import difflib
 import math
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
@@ -609,8 +610,8 @@ class _Check(_CheckDefaults):
             # Filter has a value but no column - this is an error
             if filter_config.column is None:
                 of_field = "" if field == "filters" else f" of {field}"
-                # A table's own filter replaces the shared one of its name, not only its value
-                replaces = "" if field == "filters" else " (it replaces a shared one of its name: restate its type)"
+                # A table's own filter merges into the shared one of its name, so it lacks a key only without one
+                replaces = "" if field == "filters" else " (no shared filter of its name gives it one)"
                 msg = (
                     f"Filter '{filter_name}'{of_field} has value '{filter_config.value}' "
                     f"but no column specified. Add 'column: <column_name>' to the filter definition{replaces}."
@@ -787,12 +788,24 @@ class _MatchRateCheck(_Check):
     filters_left: dict[str, FilterConfig] | None = None
     filters_right: dict[str, FilterConfig] | None = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def merge_shared_filters(cls, data: object) -> object:
+        """Merge each table filter into the shared filter of its name, key by key (see `merge_table_filters`)."""
+        if not isinstance(data, dict):
+            return data
+        merged = dict(data)
+        for side in ("filters_left", "filters_right"):
+            if isinstance(data.get(side), dict):
+                merged[side] = merge_table_filters(data.get("filters"), data[side])
+        return merged
+
     @model_validator(mode="after")
     def validate_single_type_table_filters(self) -> Self:
         """Allow one date and one identifier filter per table.
 
-        A table's filters are the shared ones with its own, which replace those of the same name
-        (https://github.com/ottogroup/koality/issues/348).
+        A table's filters are the shared ones with its own, each merged into the shared one of its name
+        (https://github.com/ottogroup/koality/issues/348, https://github.com/ottogroup/koality/issues/350).
         """
         for side, own in (("filters_left", self.filters_left), ("filters_right", self.filters_right)):
             table_filters = self.filters | (own or {})
@@ -958,6 +971,24 @@ def _overrides_composite_key(*levels: dict) -> bool:
     """
     level = next((level for level in levels if "check_column" in level or "check_columns" in level), {})
     return "check_column" in level and "check_columns" not in level
+
+
+def merge_table_filters(shared: object, own: Mapping[str, object]) -> dict[str, object]:
+    """Return a MatchRateCheck's table filters (`own`), each merged into the shared filter of its name key by key.
+
+    As the defaults merge into a check: `filters_left: {day: {value: 2024-01-10}}` keeps the shared `day`'s column and
+    type (https://github.com/ottogroup/koality/issues/350). A filter that isn't a mapping is returned as it is.
+    """
+    shared_filters = shared if isinstance(shared, Mapping) else {}
+
+    def as_dict(config: object, *, set_only: bool) -> object:
+        return config.model_dump(exclude_unset=set_only) if isinstance(config, BaseModel) else config
+
+    merged: dict[str, object] = {}
+    for name, config in own.items():
+        base, override = as_dict(shared_filters.get(name), set_only=False), as_dict(config, set_only=True)
+        merged[name] = {**base, **override} if isinstance(base, Mapping) and isinstance(override, Mapping) else config
+    return merged
 
 
 def _all_filters(check: _Check) -> list[tuple[str, str, FilterConfig]]:
@@ -1303,11 +1334,11 @@ class Config(BaseModel):
                 # Also a MatchRateCheck's table-specific filters (https://github.com/ottogroup/koality/issues/348)
                 for field, name, config in _all_filters(check):
                     of_field = "" if field == "filters" else f" of {field}"
-                    # The defaults don't reach a table's own filter, which replaces the shared one of its name
+                    # The defaults don't reach a table's own filter, which merges into the shared one of its name
                     where = (
                         "defaults, bundle defaults, or the check itself"
                         if field == "filters"
-                        else f"{field} (its filter replaces a shared one of its name: restate the column and type)"
+                        else f"{field}, or in a shared filter of its name, into which it merges"
                     )
                     # Non-identifier filters must define a column
                     if config.type != "identifier" and config.column is None:

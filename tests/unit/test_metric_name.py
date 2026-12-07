@@ -181,3 +181,38 @@ def test_a_match_rate_checks_table_filter_may_replace_a_shared_one_of_its_name()
     (match_rate,) = create_checks(_match_rate_config(check))
 
     assert match_rate.filters_left["day"]["value"] == match_rate.date_filter["value"] == "2024-01-10"
+
+
+def test_a_match_rate_checks_table_filter_merges_into_the_shared_one() -> None:
+    """Only its value given, it keeps the shared filter's column and type, as the defaults merge into a check.
+
+    It was dropped without a word, the table filtered by the shared day (https://github.com/ottogroup/koality/issues/350).
+    """
+    check = {
+        **_match_rate("2024-01-10"),
+        "filters": {"day": {"column": "d", "value": "2024-01-09", "type": "date"}},
+        "filters_left": {"day": {"value": "2024-01-10"}},
+    }
+
+    (created,) = create_checks(_match_rate_config(check))
+
+    assert created.filters_left["day"] == {"column": "d", "value": "2024-01-10", "type": "date", "operator": "="}
+    assert created.filters_right["day"]["value"] == "2024-01-09"
+    assert created.date_filter["value"] == "2024-01-10"
+
+
+def test_a_match_rate_checks_table_filter_without_a_value_keeps_none() -> None:
+    """Its `value: null` (with `!=`: any day) isn't the shared filter's value once the check is created.
+
+    https://github.com/ottogroup/koality/issues/350
+    """
+    check = {
+        **_match_rate("2024-01-10"),
+        "filters": {"day": {"column": "d", "value": "2024-01-09", "type": "date"}},
+        "filters_left": {"day": {"value": None, "operator": "!="}},
+    }
+
+    (created,) = create_checks(_match_rate_config(check))
+
+    assert created.filters_left["day"]["value"] is None
+    assert created.date_filter["value"] == "2024-01-09"

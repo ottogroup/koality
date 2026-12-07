@@ -609,3 +609,25 @@ def test_the_results_identifier_is_the_identifier_filters(
     )
 
     assert check(duckdb_client)["IDENTIFIER"] == "shop_code=SHOP001"
+
+
+def test_a_table_filter_merges_into_the_shared_one_in_code(duckdb_client: duckdb.DuckDBPyConnection) -> None:
+    """Created in code, too: only the left table's day given, its column and type come from the shared date filter.
+
+    https://github.com/ottogroup/koality/issues/350
+    """
+    check = MatchRateCheck(
+        database_accessor="",
+        database_provider=None,
+        left_table="purchase_order",
+        right_table="skufeed",
+        join_columns=["product_number"],
+        check_column="product_number",
+        filters={**SHOP, "date": {"column": "DATE", "value": "2023-01-01", "type": "date"}},
+        filters_left={"date": {"value": "2023-01-02"}},
+    )
+
+    result = check(duckdb_client)
+
+    # SHOP001-0040 on 2023-01-02 left; skufeed on 2023-01-01 has it
+    assert (result["DATE"], result["VALUE"]) == ("2023-01-02", 1.0)

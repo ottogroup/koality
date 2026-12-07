@@ -68,5 +68,5 @@ ON
 ## Pitfalls
 
 - `check_column` must exist in the left table; the right table only needs the join and filter columns.
-- The shared `filters` apply to both tables: a filter on a column only one table has belongs in `filters_left` or `filters_right`. A filter there replaces the shared one of its name as a whole, so it restates its `column` and `type`; each table has one date and one identifier filter at most.
+- The shared `filters` apply to both tables: a filter on a column only one table has belongs in `filters_left` or `filters_right`. A filter there merges into the shared one of its name key by key, so e.g. `filters_left: {partition_date: {value: "2024-01-30"}}` keeps its `column` and `type`; each table has one date and one identifier filter at most.
 - A dimension table without a date column can't take the date filter: give the left table's date filter in `filters_left`. The result's `DATE` (and a missing-data message) is the left table's checked day (its date filter with a `value`, from `filters` or `filters_left`, which overrides it), else the right table's; its identifier likewise comes from the left table's identifier filter, else the right table's.
