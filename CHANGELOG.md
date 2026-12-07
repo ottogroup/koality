@@ -261,6 +261,11 @@ Types of changes:
 
 ### Fixed
 
+- `MatchRateCheck` reports the left table's checked day (else the right table's) as the result's `DATE`, also from a
+  date filter only in `filters_left`, e.g. as the right table is a dimension table without a date; it was the day of
+  the run, or with `filters_left` overriding the shared date filter, the right table's day. Two such checks of
+  different days no longer count as one metric measuring different values
+  ([#201](https://github.com/ottogroup/koality/issues/201))
 - A `-o` overwrite whose path can't be set is an error naming it, e.g. `-o defaults.identifier_format.x=1` (into a
   value that isn't a mapping), `-o check_bundles.b.0.filters.date.value.x=1` (past a filter's field) or
   `-o check_bundles.b.0=1` (no field); it was dropped without a word, so the run went on with the configuration's own

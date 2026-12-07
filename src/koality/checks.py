@@ -1962,6 +1962,17 @@ class MatchRateCheck(DataQualityCheck):
         # Support table-specific filters via filters_left and filters_right
         self.filters_left = self.filters | self.get_filters(filters_left or {})
         self.filters_right = self.filters | self.get_filters(filters_right or {})
+        # The checked day (the result's DATE) is the left table's, else the right table's: also from a table's own date
+        # filter, e.g. on the left only, as a dimension table on the right often has no date, or overriding the shared
+        # one (https://github.com/ottogroup/koality/issues/201). A date filter without a value (e.g. `operator: "!="`,
+        # any day) checks no day
+        found = [
+            named[1]
+            for named in (self.get_date_filter(self.filters_left), self.get_date_filter(self.filters_right))
+            if named and named[1].get("value") is not None
+        ]
+        if found:
+            self.date_filter = found[0]
 
     def source_tables(self) -> list[str]:
         """Return the left and right tables; `table` is only a label for the join."""
