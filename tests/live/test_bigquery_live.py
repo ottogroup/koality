@@ -102,7 +102,7 @@ def test_a_query_over_bq_query_timeout_ms_raises_and_isnt_retried(
     # Seconds of work: a count over a cross join of generated arrays; CURRENT_TIMESTAMP() keeps BigQuery from
     # answering from its cache, which the job the timeout doesn't cancel fills
     slow = (
-        "SELECT COUNT(*) AS n, CURRENT_TIMESTAMP() AS at FROM UNNEST(GENERATE_ARRAY(1, 100000)) AS a "
+        "SELECT COUNT(*) AS n, CURRENT_TIMESTAMP() AS started_at FROM UNNEST(GENERATE_ARRAY(1, 100000)) AS a "
         "CROSS JOIN UNNEST(GENERATE_ARRAY(1, 100000)) AS b"
     )
     started = time.monotonic()
