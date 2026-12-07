@@ -4,7 +4,7 @@
 import duckdb
 import pytest
 
-from koality.checks import RelCountChangeCheck
+from koality.checks import IqrOutlierCheck, RelCountChangeCheck
 
 pytestmark = pytest.mark.integration
 
@@ -306,3 +306,24 @@ def test_rel_count_change_check_without_distinct_skips_nulls() -> None:
 
     # 3 values against 2 the day before
     assert check(conn)["VALUE"] == 0.5
+
+
+FILTERS = {
+    "d": {"column": "d", "value": "2024-01-10", "type": "date"},
+    "shop": {"column": "shop", "value": "S1", "type": "identifier"},
+}
+
+
+@pytest.mark.parametrize(
+    "check",
+    [
+        RelCountChangeCheck("", None, "orders", "shop", 7, filters=FILTERS),
+        IqrOutlierCheck("", None, "amount", "orders", 7, "both", 1.5, min_history=1, filters=FILTERS),
+    ],
+    ids=["RelCountChangeCheck", "IqrOutlierCheck"],
+)
+def test_the_data_check_query_has_where_on_its_own_line(check: RelCountChangeCheck | IqrOutlierCheck) -> None:
+    """Laid out as the other checks' data check queries (https://github.com/ottogroup/koality/issues/197)."""
+    where = check.assemble_data_exists_query().split("\nWHERE\n", 1)[1]
+
+    assert where == "    CAST(d AS DATE) = DATE '2024-01-10'\nAND\n    shop = 'S1'"
