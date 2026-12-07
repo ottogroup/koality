@@ -17,6 +17,7 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    ValidationInfo,
     computed_field,
     field_serializer,
     field_validator,
@@ -286,6 +287,7 @@ type CHECK = (
     | _FreshnessCheck
     | _CustomSqlCheck
     | _ConditionCheck
+    | _ReconciliationCheck
     | _DriftCheck
     | _SchemaCheck
 )
@@ -799,15 +801,11 @@ class _OccurrenceCheck(_SingleTableCheck):
     max_or_min: Literal["max", "min"]
 
 
-class _MatchRateCheck(_Check):
-    """Config model for MatchRateCheck."""
+class _TwoTableCheck(_Check):
+    """Base model of a check reading two tables, each with its own filters on top of the shared ones."""
 
-    check_type: Literal["MatchRateCheck"]
     left_table: str
     right_table: str
-    join_columns: list[str] | None = None
-    join_columns_left: list[str] | None = None
-    join_columns_right: list[str] | None = None
     filters_left: dict[str, FilterConfig] | None = None
     filters_right: dict[str, FilterConfig] | None = None
 
@@ -838,6 +836,15 @@ class _MatchRateCheck(_Check):
                     msg = f"Only one filter with type='{type_}' is allowed for a table, found with {side}: {names}"
                     raise ValueError(msg)
         return self
+
+
+class _MatchRateCheck(_TwoTableCheck):
+    """Config model for MatchRateCheck."""
+
+    check_type: Literal["MatchRateCheck"]
+    join_columns: list[str] | None = None
+    join_columns_left: list[str] | None = None
+    join_columns_right: list[str] | None = None
 
     @model_validator(mode="after")
     def validate_join_columns(self) -> Self:
@@ -990,6 +997,35 @@ class _ConditionCheck(_SingleTableCheck):
     def validate_condition(cls, value: str) -> str:
         """Reject a blank column placeholder (`{column:}`), as the check does."""
         return _no_blank_column_placeholder(value, "condition")
+
+
+class _ReconciliationCheck(_TwoTableCheck):
+    """Config model for ReconciliationCheck."""
+
+    check_type: Literal["ReconciliationCheck"]
+    # Each check's own: a default name or aggregate would repeat in every check, and it doesn't read check_column
+    not_from_defaults: ClassVar[frozenset[str]] = frozenset({"name", "aggregate", "aggregate_right", "check_column"})
+    name: str = Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
+    aggregate: str = Field(pattern=r"\S")
+    aggregate_right: str | None = Field(default=None, pattern=r"\S")
+    difference: Literal["relative", "absolute"] = "relative"
+    # With a database_accessor, the columns each table's aggregate reads, which are fetched (None: all of them)
+    columns_left: list[str] | None = Field(default=None, min_length=1)
+    columns_right: list[str] | None = Field(default=None, min_length=1)
+    # Only shown in the results
+    reads_check_column: ClassVar[bool] = False
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        """Reject the metric names of missing data, which the executor and reports treat as such."""
+        return _named_metric(value)
+
+    @field_validator("aggregate", "aggregate_right")
+    @classmethod
+    def validate_aggregate(cls, value: str | None, info: ValidationInfo) -> str | None:
+        """Reject a blank column placeholder (`{column:}`), as the check does."""
+        return value if value is None else _no_blank_column_placeholder(value, str(info.field_name))
 
 
 class _SchemaCheck(_SingleTableCheck):

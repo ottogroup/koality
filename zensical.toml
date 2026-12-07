@@ -30,6 +30,7 @@ nav = [
     { "OccurrenceCheck" = "checks/occurrence.md" },
     { "QuantileCheck" = "checks/quantile.md" },
     { "RangeRatioCheck" = "checks/range_ratio.md" },
+    { "ReconciliationCheck" = "checks/reconciliation.md" },
     { "RegexMatchCheck" = "checks/regex_match.md" },
     { "RelCountChangeCheck" = "checks/rel_count_change.md" },
     { "RollingValuesInSetCheck" = "checks/rolling_values_in_set.md" },

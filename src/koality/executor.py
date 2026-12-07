@@ -25,10 +25,10 @@ from koality.checks import (
     DuplicateCheck,
     FreshnessCheck,
     IqrOutlierCheck,
-    MatchRateCheck,
     RelCountChangeCheck,
     RollingValuesInSetCheck,
     SchemaCheck,
+    TwoTableCheck,
     _is_missing_table,
     staged_table_ref,
     validate_table_name,
@@ -180,6 +180,9 @@ _REPORTING_OPTIONS = frozenset(
         # A CustomSqlCheck's or ConditionCheck's: what's fetched (one fetch per table for all its checks) and what the
         # diagnostics show (https://github.com/ottogroup/koality/issues/363)
         "columns",
+        # Likewise a ReconciliationCheck's, per table
+        "columns_left",
+        "columns_right",
     },
 )
 
@@ -211,13 +214,9 @@ def _required_columns(check: DataQualityCheck, *, fetched: bool = True, keys: bo
     stands for all columns (a CustomSqlCheck without `columns`). With `keys`, also the diagnostics' key columns
     (`_key_columns`).
     """
-    if isinstance(check, MatchRateCheck):
-        left: set[str] = set(check.join_columns_left)
-        # check_column is only read from the left table
-        if check.check_column and check.check_column != "*":
-            left.add(check.check_column)
+    if isinstance(check, TwoTableCheck):
+        left, right = (set(columns) for columns in check.side_columns(fetched=fetched))
         left.update(_filter_columns(check.filters_left, fetched=fetched))
-        right: set[str] = set(check.join_columns_right)
         right.update(_filter_columns(check.filters_right, fetched=fetched))
         if check.left_table == check.right_table:
             return {check.left_table: left | right}
@@ -328,8 +327,8 @@ def data_requirements(checks: Iterable[DataQualityCheck]) -> defaultdict[str, de
             data_requirements[table]["columns"].update(columns)
         if key_columns := _key_columns(check):
             data_requirements[check.table]["key_columns"].update(key_columns)
-        # Skip synthetic JOIN table entries created for MatchRateCheck; handle left/right tables explicitly
-        if isinstance(check, MatchRateCheck):
+        # Not the label `table` of a two-table check: its left and right tables, each with its own filters
+        if isinstance(check, TwoTableCheck):
             # Store unique filter configurations for both tables
             filter_key_left = _filter_key(check.filters_left)
             filter_key_right = _filter_key(check.filters_right)
@@ -738,9 +737,8 @@ class CheckExecutor:
                 )
                 filters_items.append(filter_tuple)
 
-        # Special handling for MatchRateCheck which has table-specific filters
-        # These are used in the data existence query and must be part of the cache key
-        if isinstance(check_instance, MatchRateCheck):
+        # A two-table check's table-specific filters are used in the data existence query, so they're part of the key
+        if isinstance(check_instance, TwoTableCheck):
             # Add left table filters
             for filter_name, filter_config in sorted(check_instance.filters_left.items()):
                 filter_tuple = (
