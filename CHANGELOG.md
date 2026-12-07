@@ -18,6 +18,9 @@ Types of changes:
 
 ### Added
 
+- `koality explain --connect` plans each BigQuery fetch query with a dry run: BigQuery validates it without running
+  it, for free (an invalid query, e.g. with a missing column, is reported at it), and the plan shows the bytes it
+  would process, which a run is billed for ([#373](https://github.com/ottogroup/koality/issues/373))
 - `defaults.keys_table` (and `keys_limit`, 10,000 by default): a table to append the keys of failed checks' failing
   rows to, a row each with the result's date, metric, table, identifier and column and the keys as JSON (`KEYS`),
   written like `result_table` by the DuckDB and BigQuery backends (`Backend.write_keys`)

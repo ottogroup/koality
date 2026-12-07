@@ -1014,7 +1014,8 @@ def _find_missing_columns(config: Config) -> list[str]:
     is_flag=True,
     default=False,
     help="Also run database_setup, write the SQL for the attached database's backend, and add DuckDB's plan "
-    "(EXPLAIN, which doesn't run the query) of each fetch query (or, without a database_accessor, each check's query).",
+    "(EXPLAIN, which doesn't run the query) of each fetch query (or, without a database_accessor, each check's query); "
+    "for BigQuery, a dry run with the bytes it would process.",
 )
 def explain(  # noqa: C901, PLR0912
     config_path: Path,
@@ -1035,8 +1036,8 @@ def explain(  # noqa: C901, PLR0912
     Without --connect, no database is contacted, and the SQL is written for DuckDB; a source with its own
     backend (e.g. BigQuery) gets its own SQL in a run. With --connect, database_setup runs (as for `koality run`),
     the SQL is written by the attached database's backend, and each fetch query (or, without a database_accessor,
-    each check's query) gets DuckDB's plan where DuckDB reads the source itself (not for e.g. BigQuery, which would
-    receive the query).
+    each check's query) gets DuckDB's plan where DuckDB reads the source itself, and BigQuery's dry run (free, the
+    bytes the query would process) for BigQuery.
 
     Exit codes:
 

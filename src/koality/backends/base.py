@@ -110,8 +110,8 @@ class Backend(SqlDialect, abc.ABC):
     def plan(self, sql: str) -> str | None:  # noqa: ARG002
         """Return the source's plan of `sql` without running it (for `koality explain --connect`), or None.
 
-        The default is None: a backend that sends its queries to the source (e.g. BigQuery's) can't have them
-        planned without sending them.
+        The default is None: a backend that sends its queries to the source can't have them planned without sending
+        them, unless the source plans a query without running it (e.g. BigQuery's dry run, `BigQueryBackend.plan`).
 
         Raises:
             duckdb.Error | koality.exceptions.DatabaseError: If `sql` can't be planned (e.g. a missing column).

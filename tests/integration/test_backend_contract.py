@@ -1107,6 +1107,25 @@ def test_results_persist_to_bigquery(
 
 
 @pytest.mark.services
+def test_bigquery_plans_a_query_with_a_dry_run(bigquery_service: Service) -> None:
+    """A valid query's plan is its dry run's bytes; an invalid one raises (https://github.com/ottogroup/koality/issues/373)."""
+    assert bigquery_service.backend is not None
+    conn = _connect(bigquery_service.database_setup)
+    try:
+        backend = bigquery_service.backend(conn, "bq", None)
+
+        plan = backend.plan("SELECT shop, amount FROM `contract.ShopOrders`")
+
+        assert plan.startswith("BigQuery dry run: ")
+        assert " processed" in plan
+        assert "unknown bytes" not in plan
+        with pytest.raises(duckdb.Error):
+            backend.plan("SELECT nope FROM `contract.ShopOrders`")
+    finally:
+        conn.close()
+
+
+@pytest.mark.services
 @pytest.mark.usefixtures("registry")
 def test_failing_keys_persist_to_bigquery(
     bigquery_service: Service,

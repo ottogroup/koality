@@ -172,6 +172,28 @@ def bigquery_literal(value: object) -> str:
     return literal_with(value, _bigquery_quote, "FLOAT64")
 
 
+def _dollar_quoted(sql: str) -> str:
+    """Return `sql` dollar-quoted, with a tag that cannot occur in it (e.g. inside a filter value).
+
+    "$tag" rather than "$tag$" also excludes a query ending in "$tag", which would close early.
+    """
+    tag = "bq"
+    while f"${tag}" in sql:
+        tag += "_"
+    return f"${tag}${sql}${tag}$"
+
+
+def _bytes(count: int) -> str:
+    """Return a number of bytes in binary units, as BigQuery bills them, e.g. `1.5 GiB (1610612736 bytes)`."""
+    units = ("bytes", "KiB", "MiB", "GiB", "TiB", "PiB")
+    size, index = float(count), 0
+    # Rounded as shown, so that e.g. 1048575 bytes are "1.0 MiB", not "1024.0 KiB"
+    while round(size, 1) >= 1024 and index < len(units) - 1:  # noqa: PLR2004
+        size /= 1024
+        index += 1
+    return f"{count} bytes" if index == 0 else f"{size:.1f} {units[index]} ({count} bytes)"
+
+
 class BigQueryBackend(Backend):
     """Runs SQL in BigQuery itself, through `bigquery_query` (reads, which supports views) and `bigquery_execute`.
 
@@ -285,18 +307,38 @@ class BigQueryBackend(Backend):
         so a transient error is retried (see `_read`), and the BigQuery job runs once, not again when the relation is
         used. The next read replaces the table, so use a read's relation before the next one (as koality does).
         """
-        # Dollar-quote the query, with a tag that cannot occur in it (e.g. inside a filter value);
-        # "$tag" rather than "$tag$" also excludes a query ending in "$tag", which would close early
-        tag = "bq"
-        while f"${tag}" in sql:
-            tag += "_"
         accessor = sql_literal(self.database_accessor)
         if sql.strip().upper().startswith(_WRITE_STATEMENTS):
             # Not retried: the client may not know whether a failed write took effect ("non-idempotent operation"),
             # so running it again could write the results twice
-            return self.duckdb_client.query(f"CALL bigquery_execute({accessor}, ${tag}${sql}${tag}$)")
-        options = "".join(f", {name} := {sql_literal(value)}" for name, value in self.query_options.items())
-        return self._read(f"SELECT * FROM bigquery_query({accessor}, ${tag}${sql}${tag}${options})")  # noqa: S608
+            return self.duckdb_client.query(f"CALL bigquery_execute({accessor}, {_dollar_quoted(sql)})")
+        return self._read(f"SELECT * FROM bigquery_query({accessor}, {_dollar_quoted(sql)}{self._options()})")  # noqa: S608
+
+    def _options(self, **extra: object) -> str:
+        """Return `query_options` and `extra` as named arguments of `bigquery_query`, e.g. ", use_rest_api := true"."""
+        return "".join(f", {name} := {sql_literal(value)}" for name, value in {**self.query_options, **extra}.items())
+
+    def plan(self, sql: str) -> str:
+        """Return BigQuery's dry run of `sql`: the bytes it would process (what a run is billed for) and where.
+
+        A dry run validates the query without running it, and is free; an invalid one (e.g. a missing column)
+        raises a `duckdb.Error` (https://github.com/ottogroup/koality/issues/373). It is read like a query (see
+        `_read`), so a transient error is retried.
+        """
+        accessor = sql_literal(self.database_accessor)
+        relation = self._read(
+            f"SELECT * FROM bigquery_query({accessor}, {_dollar_quoted(sql)}{self._options(dry_run=True)})",  # noqa: S608
+        )
+        rows = relation.fetchall()
+        row = dict(zip(relation.columns, rows[0] if rows else (), strict=False))
+        processed = row.get("total_bytes_processed")
+        lines = [
+            f"BigQuery dry run: {_bytes(int(processed)) if processed is not None else 'unknown bytes'} processed"
+            + (" (cached)" if row.get("cache_hit") else ""),
+        ]
+        if row.get("location"):
+            lines.append(f"Location: {row['location']}")
+        return "\n".join(lines)
 
     def _read(self, statement: str) -> duckdb.DuckDBPyRelation:
         """Run the read `statement` into the TEMP table, again after a transient BigQuery error, and return it.

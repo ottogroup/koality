@@ -246,10 +246,11 @@ Fetch queries (one per source table, for all checks of the run):
 Without `--connect`, no database is contacted and the SQL is written for DuckDB. With `--connect`, `database_setup`
 runs as for `koality run`, the SQL is written for the attached database (e.g. BigQuery's own SQL and literals),
 and each fetch query (or, without a `database_accessor`, each check's query) gets DuckDB's plan (`EXPLAIN`, which
-doesn't run the query). There is no
-plan for a source such as BigQuery, which would receive the query. `koality explain` exits with `0`, or `2` for an
-invalid configuration, an unknown `--bundle`, or (with `--connect`) a failing `database_setup` or a query that
-can't be planned, e.g. because of a missing column; the explanation is still printed, with the error at that query.
+doesn't run the query). For BigQuery, each fetch query gets a dry run instead, which BigQuery validates without
+running it, for free: its plan shows the bytes the query would process, which is what a run is billed for.
+`koality explain` exits with `0`, or `2` for an invalid configuration, an unknown `--bundle`, or (with `--connect`)
+a failing `database_setup` or a query that can't be planned, e.g. because of a missing column; the explanation is
+still printed, with the error at that query.
 
 ## Understanding Check Results
 

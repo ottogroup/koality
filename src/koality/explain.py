@@ -91,7 +91,7 @@ def explain(
     Without `executor`, the SQL is written by the default (DuckDB) backend and no database is contacted. With
     a connected `executor` (whose `database_setup` ran), it is written by the attached database's backend, and
     the queries that read the source (the fetch queries, or without a database_accessor the checks' queries) get
-    DuckDB's plan (`EXPLAIN`, which doesn't run them) where DuckDB reads the source itself.
+    DuckDB's plan (`EXPLAIN`, which doesn't run them) where DuckDB reads the source itself, or BigQuery's dry run.
 
     Args:
         config: The configuration, with overwrites applied.
