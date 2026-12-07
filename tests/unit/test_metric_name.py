@@ -135,3 +135,49 @@ def test_checks_of_another_day_may_share_a_metric() -> None:
         create_checks(
             _match_rate_config(_match_rate("2024-01-10", "2024-01-01"), _match_rate("2024-01-10", "2024-01-05")),
         )
+
+
+@pytest.mark.parametrize(
+    ("left", "message"),
+    [
+        pytest.param({"day": {"column": "d", "type": "date"}}, "is missing a value", id="date without a value"),
+        pytest.param(
+            {"day": {"value": "2024-01-10", "type": "date"}},
+            "'day' of filters_left has value .* but no column specified",
+            id="without a column",
+        ),
+        pytest.param(
+            {**DAY, "shop": {"value": "S1", "type": "identifier"}},
+            "'shop' of filters_left has value 'S1' but no column",
+            id="an identifier with a value but without a column",
+        ),
+        pytest.param(
+            {"day": {"column": "d", "value": "2024-01-10", "type": "date"}},
+            r"type='date' is allowed for a table, found with filters_left: \['shared_day', 'day'\]",
+            id="a second date filter",
+        ),
+    ],
+)
+def test_a_match_rate_checks_table_filters_are_validated(left: dict[str, Any], message: str) -> None:
+    """As the shared filters are: a value and a column, one date filter per table.
+
+    A date filter without a value filtered the left table to `d IS NULL` (https://github.com/ottogroup/koality/issues/348).
+    """
+    check = {**_match_rate("2024-01-10"), "filters_left": left}
+    if "found with filters_left" in message:
+        check["filters"] = {"shared_day": {"column": "d", "value": "2024-01-10", "type": "date"}}
+
+    with pytest.raises(ValidationError, match=message):
+        _match_rate_config(check)
+
+
+def test_a_match_rate_checks_table_filter_may_replace_a_shared_one_of_its_name() -> None:
+    """The table's own day replaces the shared one of the same name: still one date filter for the table."""
+    check = {
+        **_match_rate("2024-01-10"),
+        "filters": {"day": {"column": "d", "value": "2024-01-09", "type": "date"}},
+    }
+
+    (match_rate,) = create_checks(_match_rate_config(check))
+
+    assert match_rate.filters_left["day"]["value"] == match_rate.date_filter["value"] == "2024-01-10"

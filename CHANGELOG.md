@@ -126,6 +126,11 @@ Types of changes:
 
 ### Changed
 
+- **BREAKING**: a `MatchRateCheck`'s `filters_left` and `filters_right` are validated as `filters` are: a filter needs
+  a column and (but for `operator` or an identifier) a value, and each table one date and one identifier filter at
+  most (its own replace the shared ones of their names). A date filter there without a value filtered the table to
+  `IS NULL`, and one with only a value (overriding a shared filter) was dropped without a word; a config with a second
+  date filter in `filters_left` loaded, and now fails ([#348](https://github.com/ottogroup/koality/issues/348))
 - **BREAKING**: two check bundles can't share a name, as reports, alerts, messages and `-o check_bundles.<name>`
   overwrites refer to a bundle by its name; in a JUnit report, two bundles of one name merged into one test suite
   ([#213](https://github.com/ottogroup/koality/issues/213))

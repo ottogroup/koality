@@ -596,7 +596,8 @@ class _Check(_CheckDefaults):
         This validation runs after defaults merging, ensuring the final filter
         configuration is complete.
         """
-        for filter_name, filter_config in self.filters.items():
+        # Also a MatchRateCheck's table-specific filters (https://github.com/ottogroup/koality/issues/348)
+        for field, filter_name, filter_config in _all_filters(self):
             # Skip identifier filters without concrete values (naming-only)
             if filter_config.type == "identifier" and (filter_config.value is None or filter_config.value == "*"):
                 continue
@@ -607,9 +608,12 @@ class _Check(_CheckDefaults):
 
             # Filter has a value but no column - this is an error
             if filter_config.column is None:
+                of_field = "" if field == "filters" else f" of {field}"
+                # A table's own filter replaces the shared one of its name, not only its value
+                replaces = "" if field == "filters" else " (it replaces a shared one of its name: restate its type)"
                 msg = (
-                    f"Filter '{filter_name}' has value '{filter_config.value}' "
-                    f"but no column specified. Add 'column: <column_name>' to the filter definition."
+                    f"Filter '{filter_name}'{of_field} has value '{filter_config.value}' "
+                    f"but no column specified. Add 'column: <column_name>' to the filter definition{replaces}."
                 )
                 raise ValueError(msg)
 
@@ -784,6 +788,22 @@ class _MatchRateCheck(_Check):
     filters_right: dict[str, FilterConfig] | None = None
 
     @model_validator(mode="after")
+    def validate_single_type_table_filters(self) -> Self:
+        """Allow one date and one identifier filter per table.
+
+        A table's filters are the shared ones with its own, which replace those of the same name
+        (https://github.com/ottogroup/koality/issues/348).
+        """
+        for side, own in (("filters_left", self.filters_left), ("filters_right", self.filters_right)):
+            table_filters = self.filters | (own or {})
+            for type_ in ("date", "identifier"):
+                names = [name for name, cfg in table_filters.items() if cfg.type == type_]
+                if len(names) > 1:
+                    msg = f"Only one filter with type='{type_}' is allowed for a table, found with {side}: {names}"
+                    raise ValueError(msg)
+        return self
+
+    @model_validator(mode="after")
     def validate_join_columns(self) -> Self:
         if not (self.join_columns or (self.join_columns_left and self.join_columns_right)):
             msg = "No join_columns provided. Use either join_columns or join_columns_left and join_columns_right"
@@ -940,18 +960,18 @@ def _overrides_composite_key(*levels: dict) -> bool:
     return "check_column" in level and "check_columns" not in level
 
 
+def _all_filters(check: _Check) -> list[tuple[str, str, FilterConfig]]:
+    """Return a check's filters as (field, name, config), also a MatchRateCheck's filters_left and filters_right."""
+    fields = ("filters", "filters_left", "filters_right")
+    return [(field, name, config) for field in fields for name, config in (getattr(check, field, None) or {}).items()]
+
+
 def _identifier_filters(check: _Check) -> list[tuple[str, FilterConfig]]:
     """Return a check's identifier filters by name, also a MatchRateCheck's table-specific ones.
 
     A MatchRateCheck takes its identifier from them, too (https://github.com/ottogroup/koality/issues/347).
     """
-    filter_dicts = [check.filters, getattr(check, "filters_left", None), getattr(check, "filters_right", None)]
-    return [
-        (name, config)
-        for filters in filter_dicts
-        for name, config in (filters or {}).items()
-        if config.type == "identifier"
-    ]
+    return [(name, config) for _, name, config in _all_filters(check) if config.type == "identifier"]
 
 
 def _check_defaults(values: dict) -> dict:
@@ -1280,13 +1300,21 @@ class Config(BaseModel):
         """
         for bundle in self.check_bundles:
             for check in bundle.checks:
-                for name, config in check.filters.items():
+                # Also a MatchRateCheck's table-specific filters (https://github.com/ottogroup/koality/issues/348)
+                for field, name, config in _all_filters(check):
+                    of_field = "" if field == "filters" else f" of {field}"
+                    # The defaults don't reach a table's own filter, which replaces the shared one of its name
+                    where = (
+                        "defaults, bundle defaults, or the check itself"
+                        if field == "filters"
+                        else f"{field} (its filter replaces a shared one of its name: restate the column and type)"
+                    )
                     # Non-identifier filters must define a column
                     if config.type != "identifier" and config.column is None:
                         msg = (
-                            f"Filter '{name}' in check '{check.check_type}' "
+                            f"Filter '{name}'{of_field} in check '{check.check_type}' "
                             f"(bundle '{bundle.name}') is missing a column. "
-                            f"Set column in defaults, bundle defaults, or the check itself."
+                            f"Set column in {where}."
                         )
                         raise ValueError(msg)
                     # For identifier filters, a missing value is allowed only when the
@@ -1298,17 +1326,17 @@ class Config(BaseModel):
                             and config.operator == "="
                         ):
                             msg = (
-                                f"Filter '{name}' in check '{check.check_type}' "
+                                f"Filter '{name}'{of_field} in check '{check.check_type}' "
                                 f"(bundle '{bundle.name}') is missing a value. "
-                                f"Set value in defaults, bundle defaults, or the check itself."
+                                f"Set value in {where}."
                             )
                             raise ValueError(msg)
                     # Require a value for non-identifier filters (unless operator explicitly allows None)
                     elif config.value is None and config.operator == "=":
                         msg = (
-                            f"Filter '{name}' in check '{check.check_type}' "
+                            f"Filter '{name}'{of_field} in check '{check.check_type}' "
                             f"(bundle '{bundle.name}') is missing a value. "
-                            f"Set value in defaults, bundle defaults, or the check itself."
+                            f"Set value in {where}."
                         )
                         raise ValueError(msg)
         return self
