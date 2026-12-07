@@ -64,7 +64,19 @@ jobs:
           if [ "$KOALITY_BIGQUERY_LIVE" != "1" ]; then
             echo "::notice::No BigQuery credentials (e.g. a pull request from a fork): the live BigQuery tests are skipped"
           fi
-          uv run pytest --cov=koality --cov-report=term-missing --cov-report=xml tests/
+          # junit.xml: the test results, for Codecov Test Analytics (legacy: test names as Codecov shows them best)
+          uv run pytest --cov=koality --cov-report=term-missing --cov-report=xml \
+            --junitxml=junit.xml -o junit_family=legacy tests/
+
+      - name: Redact secrets from the test results
+        # A failure's message may repeat a live test's database_setup, which holds the access token; GitHub masks it
+        # only in the log, not in junit.xml uploaded to Codecov (whose PR comment shows the failures)
+        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' && hashFiles('junit.xml') != '' }}
+        env:
+          ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
+          PROJECT: ${{ secrets.BIGQUERY_TEST_PROJECT }}
+        run: |
+          perl -pi -e 'for my $s (@ENV{qw(ACCESS_TOKEN PROJECT)}) { s/\Q$s\E/***/g if length $s }' junit.xml
 
       - name: Upload coverage report to Codecov
         # Upload also when coverage is below the threshold, so Codecov reports the drop
@@ -73,7 +85,21 @@ jobs:
         with:
           token: ${{ secrets.CODECOV_TOKEN }} # zizmor: ignore[secrets-outside-env]
           files: ./coverage.xml
+          # Not junit.xml, the test results, uploaded on their own below
+          disable_search: true
           flags: unittests
           env_vars: OS,PYTHON
           name: codecov-umbrella
+          fail_ci_if_error: false
+
+      - name: Upload test results to Codecov
+        # Also when tests fail: Codecov's PR comment lists the failed tests, and flags those known to be flaky
+        # (https://github.com/ottogroup/koality/issues/334)
+        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
+        uses: codecov/codecov-action@v7
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }} # zizmor: ignore[secrets-outside-env]
+          report_type: test_results
+          files: ./junit.xml
+          disable_search: true
           fail_ci_if_error: false
