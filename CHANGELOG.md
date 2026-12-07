@@ -126,6 +126,12 @@ Types of changes:
 
 ### Changed
 
+- **BREAKING**: a `MatchRateCheck`'s `filters_left` or `filters_right` filter merges into the shared filter of its
+  name key by key, as the defaults merge into a check: `filters_left: {partition_date: {value: "2024-01-30"}}` keeps
+  the shared filter's column and type. It replaced it as a whole, so such an override was dropped without a word
+  (since [#348](https://github.com/ottogroup/koality/issues/348), rejected). A filter there that restates the column
+  but leaves out `operator`, `type` or `parse_as_date` now takes the shared filter's, e.g. its `operator: "!="`, where
+  it took the default (`=`) ([#350](https://github.com/ottogroup/koality/issues/350))
 - **BREAKING**: a `MatchRateCheck`'s `filters_left` and `filters_right` are validated as `filters` are: a filter needs
   a column and (but for `operator` or an identifier) a value, and each table one date and one identifier filter at
   most (its own replace the shared ones of their names). A date filter there without a value filtered the table to
