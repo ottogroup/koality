@@ -517,11 +517,13 @@ def _apply_overwrites_to_dict(config_dict: dict[str, Any], overwrites: list[tupl
         overwrites: List of (path, value) tuples.
 
     """
-    # Build a lookup for bundle names to their indices
+    # Build a lookup for bundle names to their indices; what isn't a list of mappings is left for the config's
+    # validation to report, rather than crashing here (https://github.com/ottogroup/koality/issues/342)
+    bundles = config_dict.get("check_bundles")
     bundle_lookup = {}
-    for idx, bundle in enumerate(config_dict.get("check_bundles", [])):
-        bundle_name = bundle.get("name")
-        if bundle_name:
+    for idx, bundle in enumerate(bundles if isinstance(bundles, list) else []):
+        bundle_name = bundle.get("name") if isinstance(bundle, dict) else None
+        if isinstance(bundle_name, str) and bundle_name:
             bundle_lookup[bundle_name] = idx
 
     for path, value in overwrites:
@@ -559,9 +561,13 @@ def _apply_single_overwrite(
         remaining = parts[2:]
 
         # Check if next part is a check index
-        if remaining and remaining[0].isdigit():
+        if remaining and remaining[0].isdecimal():
             check_idx = int(remaining[0])
-            num_checks = len(bundle.get("checks", []))
+            checks = bundle.get("checks")
+            if not isinstance(checks, list):
+                # Left for the config's validation to report
+                return
+            num_checks = len(checks)
             if check_idx >= num_checks:
                 msg = f"Check index {check_idx} out of range for bundle '{bundle_name}' (has {num_checks} checks)"
                 raise click.BadParameter(msg)
@@ -590,6 +596,9 @@ def _apply_single_overwrite(
 def _set_value_at_path(target: dict[str, Any], parts: list[str], value: str, *, is_check_level: bool) -> None:
     """Set a value at a path within a target dict.
 
+    A target that isn't a mapping (e.g. `defaults: x`, a check written as text) is left as it is: the config's
+    validation reports it.
+
     Args:
         target: The target dictionary (defaults or check).
         parts: Remaining path components.
@@ -597,7 +606,7 @@ def _set_value_at_path(target: dict[str, Any], parts: list[str], value: str, *, 
         is_check_level: Whether we're setting at check level (affects filter handling).
 
     """
-    if not parts:
+    if not parts or not isinstance(target, dict):
         return
 
     min_filter_path_len = 2
@@ -634,6 +643,9 @@ def _set_filter_field(target: dict[str, Any], filter_name: str, field_name: str,
     if "filters" not in target:
         target["filters"] = {}
     filters = target["filters"]
+    if not isinstance(filters, dict):
+        # Left for the config's validation to report
+        return
 
     if filter_name not in filters:
         # Filter doesn't exist - create it with the specified field
@@ -681,8 +693,8 @@ def _set_single_field(target: dict[str, Any], field_name: str, value: str, *, is
 
     """
     # Check if this is a filter name (backward compatibility)
-    filters = target.get("filters", {})
-    if field_name in filters:
+    filters = target.get("filters")
+    if isinstance(filters, dict) and field_name in filters:
         filter_config = filters[field_name]
         if isinstance(filter_config, dict):
             filter_config["value"] = value
