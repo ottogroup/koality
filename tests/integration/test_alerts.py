@@ -299,3 +299,99 @@ def test_an_interrupted_run_sends_nothing(tmp_path: Path, webhook: Webhook, monk
         executor.run()
 
     assert webhook.requests == []
+
+
+def _error_alert_config(tmp_path: Path, webhook: Webhook, **overrides: object) -> Config:
+    config = yaml.safe_load(
+        _config(
+            tmp_path,
+            [{"type": "webhook", "url": f"{webhook.url}/errors"}],
+            [{"name": "o", "checks": [PASSING]}],
+        ).read_text(),
+    )
+    return Config.model_validate({**config, **overrides})
+
+
+def test_a_failing_database_setup_alerts_with_its_type_only(tmp_path: Path, webhook: Webhook) -> None:
+    """The configuration is valid then, so its alerts can be sent; not the error's text, which repeats the setup.
+
+    https://github.com/ottogroup/koality/issues/216
+    """
+    secret = "token_s3cr3t"  # noqa: S105  (not a real one)
+    config = _error_alert_config(
+        tmp_path,
+        webhook,
+        database_setup=f"ATTACH '{tmp_path / secret}.duckdb' AS x (READ_ONLY)",
+    )
+
+    with pytest.raises(duckdb.Error, match=secret):
+        CheckExecutor(config)
+
+    (error,) = webhook.bodies("/errors")
+    assert error["text"].endswith("The run failed before its checks had results: IOException (see the run's log)")
+    assert secret not in json.dumps(error)
+
+
+def test_a_failing_database_setup_of_an_executor_that_doesnt_run_sends_nothing(
+    tmp_path: Path,
+    webhook: Webhook,
+) -> None:
+    """E.g. `validate --connect` or `explain --connect` (`writes_log=False`): no run failed."""
+    config = _error_alert_config(
+        tmp_path,
+        webhook,
+        database_setup=f"ATTACH '{tmp_path / 'missing'}.duckdb' AS x (READ_ONLY)",
+    )
+
+    with pytest.raises(duckdb.Error):
+        CheckExecutor(config, writes_log=False)
+
+    assert webhook.bodies("/errors") == []
+
+
+def test_a_failing_result_table_write_alerts_after_the_checks(
+    tmp_path: Path,
+    webhook: Webhook,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The checks passed, but the run fails writing their results: an error alert says so.
+
+    No alert was sent, so the failed run went unnoticed (https://github.com/ottogroup/koality/issues/217).
+    """
+    executor = CheckExecutor(_error_alert_config(tmp_path, webhook))
+    executor.persist_results = True
+
+    def fail() -> None:
+        msg = "Could not persist results to dqm.results"
+        raise DatabaseError(msg)
+
+    monkeypatch.setattr(executor, "load_to_database", fail)
+
+    with pytest.raises(DatabaseError):
+        executor.run()
+
+    (error,) = webhook.bodies("/errors")
+    assert error["text"].endswith(
+        "The run's checks ran, but writing their results failed: DatabaseError (see the run's log)",
+    )
+
+
+def test_an_interrupted_result_table_write_sends_nothing(
+    tmp_path: Path,
+    webhook: Webhook,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An interruption while writing the results is no error to alert about."""
+    executor = CheckExecutor(_error_alert_config(tmp_path, webhook))
+    executor.persist_results = True
+
+    def interrupted() -> None:
+        msg = "Query interrupted"
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr(executor, "load_to_database", interrupted)
+
+    with pytest.raises(RuntimeError):
+        executor.run()
+
+    assert webhook.bodies("/errors") == []

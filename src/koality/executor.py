@@ -510,7 +510,7 @@ class CheckExecutor:
         send_alerts: Whether a run sends the config's `alerts` (see `koality.alerts`), e.g. False for a trial run.
         writes_log: Whether the executor writes the config's `log_path`, also when its `database_setup` fails here:
             False for one that doesn't run the checks (e.g. to call `find_missing_columns()`), so that it doesn't
-            replace the run's log file (https://github.com/ottogroup/koality/issues/303).
+            replace the run's log file (https://github.com/ottogroup/koality/issues/303), nor alert that it failed.
             The executor's `log_path` attribute (the config's, or None without `writes_log`) is where its runs write;
             set after creating it, it takes another file, or None for none.
 
@@ -547,7 +547,7 @@ class CheckExecutor:
                 duckdb_client if duckdb_client is not None else connect(self.config.extension_directory)
             )
         except (Exception, KeyboardInterrupt) as e:
-            self._write_run_error(e)
+            self._report_run_error(e, alert=writes_log)
             raise
         self.database_provider = None
         try:
@@ -559,7 +559,8 @@ class CheckExecutor:
         except BaseException as e:
             # Before closing, so that a failing close() doesn't leave an earlier run's log file
             if isinstance(e, Exception | KeyboardInterrupt):
-                self._write_run_error(e)
+                # Also to the alerts, but not from an executor that doesn't run the checks (e.g. validate --connect)
+                self._report_run_error(e, alert=writes_log)
             # Nobody gets the executor, so its own connection would stay open
             if self._owns_connection:
                 self.duckdb_client.close()
@@ -582,6 +583,29 @@ class CheckExecutor:
         self._data_existence_cache: dict[tuple, dict] = {}
         # Unique per executor, so it never collides with user catalogs or concurrent executors
         self.staging_catalog = f"koality_stage_{uuid.uuid4().hex}"
+
+    def _report_run_error(self, error: BaseException, *, alert: bool = True) -> None:
+        """Write to `log_path` that the run stopped with `error` before its checks had results, and alert about it.
+
+        Written first, so that an alert interrupted or hanging doesn't leave an earlier run's log file; not sent for an
+        interruption, nor without `alert`.
+        """
+        self._write_run_error(error)
+        if alert and not _is_interruption(error):
+            self._send_run_error_alerts(error)
+
+    def _send_run_error_alerts(self, error: BaseException, *, checks_ran: bool = False) -> None:
+        """Send `error`, its type only, to the alerts with `error` in their `on` (see `send_run_error_alerts`)."""
+        if not self.send_alerts:
+            return
+        # Imported here: koality.alerts uses koality.report, which imports this module
+        from koality.alerts import send_run_error_alerts  # noqa: PLC0415
+
+        try:
+            send_run_error_alerts(self.config, error, checks_ran=checks_ran)
+        except Exception:
+            # An alert never changes the run's result
+            log.exception("Could not send the alerts")
 
     def _write_run_error(self, error: BaseException) -> None:
         """Write to `log_path`, if any, that the run stopped with `error` before its checks had results."""
@@ -1072,20 +1096,12 @@ class CheckExecutor:
 
         """
         # Imported here: koality.alerts uses koality.report, which imports this module
-        from koality.alerts import send_alerts, send_run_error_alerts  # noqa: PLC0415
+        from koality.alerts import send_alerts  # noqa: PLC0415
 
         try:
             self.execute_checks()
         except (Exception, KeyboardInterrupt) as e:
-            # An interruption isn't an error to alert about
-            interrupted = _is_interruption(e)
-            # Before the alerts, so that one interrupted or hanging doesn't leave an earlier run's log file
-            self._write_run_error(e)
-            if self.send_alerts and not interrupted:
-                try:
-                    send_run_error_alerts(self.config, e)
-                except Exception:
-                    log.exception("Could not send the alerts")
+            self._report_run_error(e)
             raise
         log.info("Ran %d checks", len(self.checks))
         # Before persisting the results, so that an alert goes out even if that fails
@@ -1100,12 +1116,19 @@ class CheckExecutor:
             log.info(self.get_failed_checks_msg())
 
         try:
-            if self.persist_results:
-                self.load_to_database()
-        finally:
-            # Also if persisting fails, so that an earlier run's file doesn't report its failures as this run's
-            if self.log_path:
-                self._write_log_file(self.log_path)
+            try:
+                if self.persist_results:
+                    self.load_to_database()
+            finally:
+                # Also if persisting fails, so that an earlier run's file doesn't report its failures as this run's
+                if self.log_path:
+                    self._write_log_file(self.log_path)
+        except Exception as e:
+            # The checks' alert went out, but the run fails (https://github.com/ottogroup/koality/issues/217);
+            # an interruption isn't an error to alert about
+            if not _is_interruption(e):
+                self._send_run_error_alerts(e, checks_ran=True)
+            raise
 
         return self.result_dicts
 
