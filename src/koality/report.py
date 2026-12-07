@@ -166,7 +166,17 @@ def _details(record: dict[str, Any]) -> str:
     diagnostics = record["diagnostics"] or {}
     if "query" in diagnostics:
         lines += ["", "Query:", diagnostics["query"]]
+    if diagnostics.get("keys"):
+        lines += ["", "Failing rows' keys:", *(_keys(keys) for keys in diagnostics["keys"])]
     return "\n".join(lines).strip() + "\n"
+
+
+def _keys(keys: dict[str, Any]) -> str:
+    """Return a failing row's key columns as text, e.g. `order_id=17, shop='S1'`: text quoted, apart from NULL."""
+    return ", ".join(
+        f"{column}={'NULL' if value is None else repr(value) if isinstance(value, str) else _value(value)}"
+        for column, value in keys.items()
+    )
 
 
 def _junit(name: str, records: list[dict[str, Any]]) -> str:
@@ -263,6 +273,10 @@ def _markdown(name: str, records: list[dict[str, Any]]) -> str:
             lines += ["", f"### {title}", ""]
         for record in listed:
             lines.append(f"- **{_cell(record['bundle'])}, check {record['index']}:** {_cell(record['message'])}")
+            keys = (record["diagnostics"] or {}).get("keys")
+            if keys:
+                # A list item of its own: a plain indented line would continue the message's paragraph
+                lines.append(f"  - Failing rows' keys: {'; '.join(_cell(_keys(row)) for row in keys)}")
             query = (record["diagnostics"] or {}).get("query")
             if query:
                 lines += ["", "  ```sql", *(f"  {line}" for line in query.splitlines()), "  ```", ""]

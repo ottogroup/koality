@@ -322,6 +322,19 @@ class DiagnosticsConfig(BaseModel):
     enabled: bool = True
     #: How many values (e.g. the most frequent offending ones) diagnostics list
     sample_size: Annotated[int, Field(ge=1, le=1000), NotABool] = 10
+    #: Columns identifying a row (e.g. `[order_id]`): a failed check whose rows fail one by one (e.g. a NULL in a
+    #: NullRatioCheck) also lists the keys of up to `sample_size` failing rows
+    #: (https://github.com/ottogroup/koality/issues/236)
+    key_columns: list[str] | None = Field(default=None, min_length=1)
+
+    @field_validator("key_columns")
+    @classmethod
+    def key_columns_name_columns(cls, value: list[str] | None) -> list[str] | None:
+        """Reject a blank key column and `*`, which would fetch all columns and name none."""
+        if value and any(column.strip() in ("", "*") for column in value):
+            msg = "key_columns must name columns, e.g. [order_id], not a blank or *"
+            raise ValueError(msg)
+        return value
 
 
 AlertResult = Literal["fail", "error", "warn"]

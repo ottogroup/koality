@@ -498,7 +498,26 @@ def test_diagnostics_are_configured_like_other_check_options(levels: dict, sampl
     assert check.diagnostics_sample_size == sample_size
 
 
-@pytest.mark.parametrize("diagnostics", [{"sample_sise": 3}, {"sample_size": 0}, "yes please"])
+def test_diagnostics_key_columns_propagate() -> None:
+    """`key_columns` from the defaults; a check's `diagnostics` replaces the defaults' as a whole."""
+    check = create_checks(Config.model_validate(_diagnostics_config(global_={"key_columns": ["order_id"]})))[0]
+    assert check.diagnostics_key_columns == ["order_id"]
+
+    config = _diagnostics_config(global_={"key_columns": ["order_id"]}, check={"sample_size": 3})
+    assert create_checks(Config.model_validate(config))[0].diagnostics_key_columns == []
+
+
+@pytest.mark.parametrize(
+    "diagnostics",
+    [
+        {"sample_sise": 3},
+        {"sample_size": 0},
+        "yes please",
+        {"key_columns": []},
+        {"key_columns": [" "]},
+        {"key_columns": ["*"]},
+    ],
+)
 def test_invalid_diagnostics_are_rejected(diagnostics: object) -> None:
     """A typo, a sample size below 1 or a value of the wrong type is a config error."""
     with pytest.raises(ValidationError):

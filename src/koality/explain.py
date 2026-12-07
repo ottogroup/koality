@@ -21,6 +21,7 @@ from koality.executor import (
     create_checks,
     data_requirements,
     fetch_query,
+    fetched_columns,
     fetched_names,
     freshness_staging,
     schema_staging,
@@ -139,13 +140,19 @@ def _explain(
     # With a database_accessor, a run fetches the source rows into a staging catalog and the checks read them there
     fetched = bool(config.database_accessor)
     requirements = data_requirements(checks) if fetched else {}
+    if connected:
+        # As a run fetches them: only the diagnostics' key columns the table has
+        requirements = {
+            table: CheckExecutor._with_existing_key_columns(table, table_requirements, backend)  # noqa: SLF001
+            for table, table_requirements in requirements.items()
+        }
     # The names struct fields are fetched under, as a run names them (https://github.com/ottogroup/koality/issues/225)
     table_columns = {
         table: CheckExecutor._columns_fetched_with(table, table_requirements, backend) if connected else []  # noqa: SLF001
         for table, table_requirements in requirements.items()
     }
     names = {
-        table: fetched_names(table_requirements["columns"], table_columns[table])
+        table: fetched_names(fetched_columns(table_requirements), table_columns[table])
         for table, table_requirements in requirements.items()
     }
     labels = [
