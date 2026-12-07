@@ -2,6 +2,7 @@
 """Backend for BigQuery, attached through DuckDB's community `bigquery` extension."""
 
 import datetime as dt
+import re
 from collections.abc import Mapping
 from types import MappingProxyType
 from typing import ClassVar
@@ -158,10 +159,11 @@ class BigQueryBackend(Backend):
         """Return a configured column with each BigQuery reserved keyword part in backticks, e.g. info.`group`.
 
         Other names stay as written (https://github.com/ottogroup/koality/issues/305), except one quoted as in DuckDB
-        (`"order"`, `info."group"`): each of its parts is put in backticks, as BigQuery reads `"order"` as a string
-        (https://github.com/ottogroup/koality/issues/313).
+        (`"order"`, `info."group"`), which BigQuery reads as a string (https://github.com/ottogroup/koality/issues/313),
+        or with a backtick-quoted part or spaces around a dot (https://github.com/ottogroup/koality/issues/296): each of
+        its parts is put in backticks.
         """
-        if '"' in column:
+        if any(quote in column for quote in '"`') or re.search(r"\s\.|\.\s", column):
             try:
                 parts = split_table_name(column)
             except ValueError:
