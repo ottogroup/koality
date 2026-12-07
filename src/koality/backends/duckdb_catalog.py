@@ -94,7 +94,10 @@ class DuckDBBackend(Backend):
         # One multi-row INSERT, so a failing row persists nothing and attached databases get a single statement
         values = [insert_timestamp if name == "INSERT_TIMESTAMP" else row.get(name) for row in rows for name in columns]
         try:
-            self.duckdb_client.sql(f"CREATE TABLE IF NOT EXISTS {target} ({column_definitions})")
+            # Only if it doesn't exist: Postgres checks CREATE on the schema even for CREATE TABLE IF NOT EXISTS, which
+            # a user who may only INSERT into the table lacks (https://github.com/ottogroup/koality/issues/187)
+            if not self._table_exists(target):
+                self.duckdb_client.sql(f"CREATE TABLE IF NOT EXISTS {target} ({column_definitions})")
             self.duckdb_client.execute(
                 f"INSERT INTO {target} ({column_list}) VALUES {', '.join(row_placeholders for _ in rows)}",  # noqa: S608
                 values,

@@ -251,6 +251,9 @@ Types of changes:
 
 ### Fixed
 
+- `result_table` in a DuckDB-attached database (e.g. Postgres) is created only if it doesn't exist: every run sent
+  `CREATE TABLE IF NOT EXISTS`, which Postgres refuses without `CREATE` on the schema even for an existing table, so a
+  user with only `INSERT` on it couldn't write results ([#187](https://github.com/ottogroup/koality/issues/187))
 - `koality explain` shows `RelCountChangeCheck`'s and `IqrOutlierCheck`'s data check queries with `WHERE` on its own
   line and each condition below it, as the other checks' ([#197](https://github.com/ottogroup/koality/issues/197))
 - A `FreshnessCheck` on a column that isn't a date or timestamp (e.g. an INTEGER), or with a `database_accessor` on a

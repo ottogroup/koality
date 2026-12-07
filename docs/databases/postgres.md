@@ -56,8 +56,8 @@ usual `PGHOST`, `PGPASSWORD`, … environment variables, as `libpq` does.
 
 ## Results
 
-With `result_table` set, koality creates the table on the first run (`CREATE TABLE IF NOT EXISTS`) and appends a row
-per check. The table name is relative to `database_accessor`, as the checks' tables are; its schema (`dqm` above) must
+With `result_table` set, koality creates the table if it doesn't exist yet (on the first run) and appends a row per
+check. The table name is relative to `database_accessor`, as the checks' tables are; its schema (`dqm` above) must
 exist. The columns get Postgres types:
 
 | Column | Type |
@@ -69,9 +69,10 @@ exist. The columns get Postgres types:
 
 The column names are upper case, so quote them in Postgres (`SELECT "VALUE" FROM dqm.results`).
 
-The user needs `SELECT` on the checked tables and, for results, `CREATE` on the result schema and `INSERT` on the
-result table: every run sends `CREATE TABLE IF NOT EXISTS`, which Postgres refuses without `CREATE` on the schema even
-when the table exists. To check without writing, leave `result_table` out and attach the database read-only:
+The user needs `SELECT` on the checked tables and, for results, `INSERT` on the result table and `USAGE` on its
+schema; `CREATE` on the schema only to create the table, e.g. on the first run. So an admin can create the table (a run
+as the admin does) and grant the koality user only `INSERT` on it. With `adaptive_thresholds`, the user also reads the
+table (`SELECT`). To check without writing, leave `result_table` out and attach the database read-only:
 `ATTACH '' AS shop (TYPE postgres, SECRET shop_db, READ_ONLY)`.
 
 ## What Postgres runs
