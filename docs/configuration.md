@@ -233,11 +233,14 @@ When using BigQuery, Koality automatically:
 **A timeout for BigQuery queries.** The extension waits for a query job without limit by default
 (`bq_query_timeout_ms` is `0`), so a job that is stuck or queued for long (e.g. without free slots) blocks the run
 until something else, such as the CI job's timeout, kills it, without an error koality could report or alert about.
-`SET bq_query_timeout_ms` in `database_setup` fails a read that BigQuery doesn't complete in time instead: the run
+`SET bq_query_timeout_ms` in `database_setup` fails a query that BigQuery doesn't complete in time instead: the run
 errors (exit code 2) and sends its alerts, and koality doesn't retry it as it does a transient error. Reaching the
 timeout stops waiting, but doesn't cancel the job in BigQuery
 ([#374](https://github.com/ottogroup/koality/issues/374)). Choose it well above your longest fetch, which
-`koality explain --connect` estimates in bytes.
+`koality explain --connect` estimates in bytes. It also bounds the writes of `result_table` and `keys_table`: a
+timed-out write may still complete in BigQuery, so check the table before running the day again, or its results are
+written twice. The extension keeps the setting for the whole Python process, so in Python it also applies to other
+DuckDB connections, e.g. another executor's.
 
 ### Database Setup Variables
 

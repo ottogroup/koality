@@ -107,8 +107,12 @@ def test_a_query_over_bq_query_timeout_ms_raises_and_isnt_retried(
     )
     started = time.monotonic()
 
-    with caplog.at_level("WARNING", logger="koality.backends.bigquery"), pytest.raises(duckdb.Error) as raised:
-        backend.query(slow)
+    try:
+        with caplog.at_level("WARNING", logger="koality.backends.bigquery"), pytest.raises(duckdb.Error) as raised:
+            backend.query(slow)
+    finally:
+        # The extension keeps the setting for the whole process, also for other connections (e.g. the next tests')
+        client.execute("SET bq_query_timeout_ms = 0")
 
     # Not before the timeout, so not another error
     assert 1 <= time.monotonic() - started < 60, raised.value
