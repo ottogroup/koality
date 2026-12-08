@@ -217,15 +217,17 @@ CI runs the same strict build on every pull request that changes the docs or the
 workflow's `docs` job).
 
 The docs are not versioned: publishing a release (not a pre-release) builds them and deploys them to GitHub Pages
-(`.github/workflows/release.yml`), so https://ottogroup.github.io/koality/ shows the newest release. The deploy waits
-until the release's version is on PyPI (uploaded by the same workflow's `release` job), and fails if it isn't after 10
-minutes; a release older than the newest one (e.g. a backport) doesn't replace the docs. A release's docs show its
-version in the header; docs built from another ref (e.g. a manual run from `main`) show a banner saying they describe
-the development version, and local builds (`poe docs_serve`) one saying they're a local build (`overrides/main.html`).
-This needs the repository's Pages source set to "GitHub Actions" (Settings → Pages) and the `github-pages`
-environment's deployment rules to allow release tags (`v*`), since the workflow deploys from the release's tag; both
-are set. To redeploy the docs, run the workflow manually from the latest release's tag. A manual run publishes to
-PyPI only when its `publish` input is checked and it runs from a release tag.
+(the `Docs` workflow, `.github/workflows/docs.yml`), so https://ottogroup.github.io/koality/ shows the newest release.
+The deploy waits until the release's version is on PyPI (uploaded by the `Release` workflow,
+`.github/workflows/release.yml`), and fails if it isn't after 10 minutes; a release older than the newest one (e.g. a
+backport) doesn't replace the docs. A release's docs show its version in the header; docs built from another ref (e.g.
+a manual run from `main`) show a banner saying they describe the development version, and local builds
+(`poe docs_serve`) one saying they're a local build (`overrides/main.html`). This needs the repository's Pages source
+set to "GitHub Actions" (Settings → Pages) and the `github-pages` environment's deployment rules to allow release tags
+(`v*`), since the workflow deploys from the release's tag, and `main`; both are set. To redeploy the docs, run the
+`Docs` workflow manually: from the latest release's tag (`gh workflow run docs.yml --ref <tag>`) for the release's
+docs, or from `main` (`--ref main`) for the development version's, which replace them until the next release. A manual
+run of `Release` publishes to PyPI only when its `publish` input is checked and it runs from a release tag.
 
 ## Pull Request Guidelines
 
