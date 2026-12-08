@@ -14,8 +14,10 @@ import duckdb
 from koality.exceptions import KoalityError
 from koality.models import ExtensionConfig
 
-# A repository written as a name (core, community, ...) rather than as a URL or path
-_REPOSITORY_NAME = re.compile(r"^[A-Za-z0-9_]+$")
+# A repository written as a name (core, community, ...) or a host DuckDB knows (e.g. aws.amazon.com, AWS's, for its
+# athena extension: https://github.com/ottogroup/koality/issues/189), rather than as a URL or path (with a : or /,
+# or . or .. for a directory)
+_REPOSITORY_NAME = re.compile(r"^[A-Za-z0-9_]+(?:[.-][A-Za-z0-9_]+)*$")
 
 _RUN_INSTALL_HINT = (
     "Check the extension's name and repository. To run without network access, install the extensions "

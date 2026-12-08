@@ -12,7 +12,7 @@ name: string                    # Name of the configuration
 extensions:                     # DuckDB extensions to install (if missing) and load (optional)
   - string                      # An extension's name, e.g. httpfs
   - name: string                # ... or its name and
-    repository: string          #     repository: core, community, or a URL or path
+    repository: string          #     repository: core, community, a host (aws.amazon.com), or a URL or path
 extension_directory: string     # Where extensions are installed (optional, DuckDB's default otherwise)
 database_setup: string          # SQL to set up database connections
 database_accessor: string       # Database accessor prefix for tables
@@ -160,7 +160,8 @@ setting changes nothing.
 
 `extensions` lists the DuckDB extensions a config needs. When koality creates its connection, it installs each one
 that is not installed yet, then loads it, before `database_setup` runs. An extension is written as its name, or with
-the repository to install it from: `core` (DuckDB's default), `community`, or the URL or path of a custom repository
+the repository to install it from: `core` (DuckDB's default), `community`, a repository host DuckDB knows (e.g.
+`aws.amazon.com` for AWS's [`athena`](databases/aws.md#amazon-athena)), or the URL or path of a custom repository
 (write a relative path with a slash, e.g. `./repository`, or it is read as a repository name).
 
 ```yaml
@@ -200,8 +201,9 @@ declare every extension a run needs to run it offline. Run `koality setup` where
 
     An image that runs many configurations, each mounted or passed in when the container starts, has none to set up
     from: `koality extensions install` installs extensions by name instead, each as `NAME` or `NAME@REPOSITORY`
-    (`core` by default, `community`, or a URL or path), and `koality extensions list` shows what the image has. Each
-    configuration still declares the extensions it needs, which the run then only loads.
+    (`core` by default, `community`, a repository host such as `aws.amazon.com`, or a URL or path), and `koality
+    extensions list` shows what the image has. Each configuration still declares the extensions it needs, which the
+    run then only loads.
 
     ```dockerfile
     RUN koality extensions install bigquery@community httpfs

@@ -1157,8 +1157,9 @@ class ExtensionConfig(BaseModel):
     """A DuckDB extension to install (if missing) and load before `database_setup` runs.
 
     In a config, an extension is written as its name (`httpfs`) or as a mapping with the repository to install it
-    from (`{name: bigquery, repository: community}`): a repository name such as `core` or `community`, or a URL or
-    path of a custom repository (a relative path needs a slash, e.g. `./repository`, or it is read as a name).
+    from (`{name: bigquery, repository: community}`): a repository name such as `core` or `community`, a repository
+    host DuckDB knows (e.g. `aws.amazon.com` for AWS's `athena`), or a URL or path of a custom repository (a relative
+    path needs a slash, e.g. `./repository`, or it is read as a name).
     Without a repository, DuckDB's default (`core`) is used.
     """
 

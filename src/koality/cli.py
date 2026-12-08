@@ -1395,7 +1395,7 @@ _EXTENSION_DIRECTORY_HELP = (
 
 
 def _extension(spec: str) -> ExtensionConfig:
-    """Return the extension `spec` names: `NAME` or `NAME@REPOSITORY` (core, community, or a URL or path)."""
+    """Return the extension `spec` names: `NAME` or `NAME@REPOSITORY` (core, community, a host, or a URL or path)."""
     name, at, repository = spec.partition("@")
     msg = f"{spec!r} isn't an extension: write NAME or NAME@REPOSITORY (e.g. bigquery@community)"
     if at and not repository:
@@ -1424,9 +1424,9 @@ def extensions_install(names: tuple[str, ...], extension_directory: str | None, 
     """Install DuckDB extensions by name, without a configuration.
 
     Installs each extension that isn't installed yet, from its repository after an `@` (`core` by default,
-    `community`, or a URL or path), and loads it to check that it works with this DuckDB version, as `koality
-    setup` does for a configuration's extensions. Run it while building a Docker image that runs many
-    configurations: `koality run` then loads the extensions without network access
+    `community`, a repository host such as `aws.amazon.com`, or a URL or path), and loads it to check that it works
+    with this DuckDB version, as `koality setup` does for a configuration's extensions. Run it while building a Docker
+    image that runs many configurations: `koality run` then loads the extensions without network access
     (https://github.com/ottogroup/koality/issues/384).
 
     Exit codes:

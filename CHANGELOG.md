@@ -18,6 +18,9 @@ Types of changes:
 
 ### Added
 
+- An extension's `repository` can be a repository host DuckDB knows, e.g. `aws.amazon.com` for AWS's `athena`
+  extension, which reads tables through Amazon Athena (documented, not tested yet:
+  [#189](https://github.com/ottogroup/koality/issues/189)); it was passed to DuckDB as a URL
 - `koality extensions install NAME[@REPOSITORY]...` installs and loads DuckDB extensions by name, without a
   configuration (e.g. in a Docker image that runs many configurations), and `koality extensions list` shows the
   installed ones ([#384](https://github.com/ottogroup/koality/issues/384))

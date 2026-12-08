@@ -5,8 +5,8 @@ on S3 through `httpfs`, and Iceberg tables (in the AWS Glue Data Catalog, Amazon
 catalog) through `iceberg`. CI runs every check type against S3 (emulated by [moto](https://docs.getmoto.org/)) and an
 Iceberg REST catalog with its warehouse on S3, and writes results to Iceberg.
 
-Reading through Amazon Athena isn't supported yet; see
-[issue #189](https://github.com/ottogroup/koality/issues/189) for AWS's DuckDB `athena` extension.
+Tables only reachable through Amazon Athena (views, Lake Formation permissions) can be read through AWS's DuckDB
+[`athena` extension](#amazon-athena), which CI can't test, as there's no Athena emulator.
 
 ## Credentials
 
@@ -116,3 +116,46 @@ where `ENDPOINT_TYPE` doesn't work).
 With a REST catalog, `result_table` can be an Iceberg table too, e.g. `dqm.results` (the namespace must exist):
 koality creates it on the first run and appends a row per check. If DuckDB reports that the table metadata has no
 `metadata-log`, as some catalogs write it, add `SET iceberg_use_metadata_log = false;` to `database_setup`.
+
+## Amazon Athena
+
+AWS publishes a DuckDB [`athena` extension](https://duckdb.org/docs/stable/extensions/thirdparty_extensions/aws/athena/overview)
+in its own extension repository, `aws.amazon.com`, which DuckDB knows. It attaches Athena's catalog: koality reads
+its tables like any attached database's, through the default backend, and the extension runs the fetch query on
+Athena (with filter pushdown).
+
+```yaml
+name: orders-dqm
+extensions:
+  - aws                    # for PROVIDER credential_chain
+  - name: athena
+    repository: aws.amazon.com
+database_setup: |
+  CREATE SECRET aws_identity (TYPE aws, PROVIDER credential_chain, REFRESH 'auto');
+  ATTACH 'athena://eu-central-1' AS ath (TYPE athena, WorkGroup 'primary', Catalog 'AwsDataCatalog', Database 'my_db');
+  ATTACH 'results.duckdb' AS results;
+database_accessor: ath
+defaults:
+  result_table: results.main.dqm_results   # Athena is read-only
+  filters:
+    partition_date:
+      column: order_date
+      value: yesterday
+      type: date
+check_bundles:
+  - name: orders
+    defaults:
+      table: my_db.orders
+    checks:
+      - check_type: CountCheck
+        check_column: "*"
+        lower_threshold: 1
+```
+
+`koality setup` (or `koality extensions install athena@aws.amazon.com`, e.g. in a Docker image) installs it ahead of
+a run. The extension only reads, so point `result_table` (and `keys_table`) at another database, e.g. a DuckDB file
+or Postgres attached in `database_setup`, as `catalog.schema.table`.
+
+This route isn't tested by CI or by koality's maintainers yet; see
+[issue #189](https://github.com/ottogroup/koality/issues/189) for what to check against a real Athena workgroup, and
+report what you find there.
