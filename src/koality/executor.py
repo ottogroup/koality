@@ -813,10 +813,10 @@ class CheckExecutor:
                 staged = staged_table_ref(self.staging_catalog, name)
                 self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {staged} AS SELECT * FROM relation")  # noqa: S608
                 check.remote_staged[side] = name
-            except duckdb.InterruptException:
-                # An interruption stops the run, not only this check
-                raise
             except (duckdb.Error, DatabaseError) as e:
+                # An interruption, also one a backend wraps, stops the run, not only this check
+                if _is_interruption(e):
+                    raise
                 if isinstance(e, duckdb.Error) and _is_missing_table(e):
                     msg = f"Failed to compute the aggregate of {table} at {accessor or 'DuckDB'}"
                     log.exception(msg)
@@ -941,7 +941,9 @@ class CheckExecutor:
         try:
             return self._fetch_table(table, requirements, backend)
         except (duckdb.Error, DatabaseError) as e:
-            if not requirements.get("key_columns"):
+            # An interruption, also one a backend wraps, isn't a failure to fall back from: the run stops
+            # (https://github.com/ottogroup/koality/issues/393)
+            if _is_interruption(e) or not requirements.get("key_columns"):
                 raise
             # e.g. a struct field `info.nope` of a column `info` the table has: the key columns' failure is their
             # checks' `keys_error`, not the run's (https://github.com/ottogroup/koality/issues/236)
@@ -978,9 +980,13 @@ class CheckExecutor:
                 for table, requirements in data_requirements(checks).items()
             }
         except (duckdb.Error, DatabaseError) as e:
-            log.warning("Could not fetch rows for the diagnostics of checks computed at the source: %s", e)
             for check, (table, column) in zip(checks, aggregated, strict=True):
                 check.aggregate_table, check.aggregate_column = table, column
+            # An interruption, also one a backend wraps, isn't a failure to fall back from: the run stops
+            # (https://github.com/ottogroup/koality/issues/393)
+            if _is_interruption(e):
+                raise
+            log.warning("Could not fetch rows for the diagnostics of checks computed at the source: %s", e)
             return results
         results = list(results)
         for position, check, (table, column) in zip(positions, checks, aggregated, strict=True):
@@ -1014,6 +1020,10 @@ class CheckExecutor:
                 staged_table = staged_table_ref(self.staging_catalog, staged)
                 self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {staged_table} AS SELECT * FROM relation")  # noqa: S608
             except (duckdb.Error, DatabaseError) as e:
+                # An interruption, also one a backend wraps, isn't a failure to fall back from: the run stops
+                # (https://github.com/ottogroup/koality/issues/393)
+                if _is_interruption(e):
+                    raise
                 # A backend may raise a DatabaseError too (see `Backend`); a missing table is then its fetch's error
                 if _is_missing_table(e):
                     msg = f"Failed to compute aggregates at the source for {members[0].table}"
@@ -1061,7 +1071,9 @@ class CheckExecutor:
             return requirements
         try:
             available = {column.lower() for column in backend.columns(table)}
-        except (duckdb.Error, DatabaseError):
+        except (duckdb.Error, DatabaseError) as e:
+            if _is_interruption(e):
+                raise
             # Fetched with them, and without if that fails (see `fetch_data_into_memory`)
             return requirements
         existing = {column for column in key_columns if _top_level_column(column) in available}
@@ -1080,7 +1092,9 @@ class CheckExecutor:
             return []
         try:
             return backend.columns(table)
-        except (duckdb.Error, DatabaseError):
+        except (duckdb.Error, DatabaseError) as e:
+            if _is_interruption(e):
+                raise
             log.warning("Could not look up the columns of %s, which a struct field fetched mustn't be named", table)
             return []
 
@@ -1098,6 +1112,9 @@ class CheckExecutor:
                 relation = backend.query(select_query)  # noqa: F841
                 staged_table = staged_table_ref(self.staging_catalog, staged)
                 self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {staged_table} AS SELECT * FROM relation")  # noqa: S608
+            except duckdb.InterruptException:
+                # Not the checks' error: the run stops (https://github.com/ottogroup/koality/issues/393)
+                raise
             except duckdb.Error as e:
                 msg = f"Failed to load the latest value for {staged}"
                 if _is_missing_table(e):
@@ -1150,6 +1167,10 @@ class CheckExecutor:
                     f"CREATE OR REPLACE TABLE {staged_table_ref(self.staging_catalog, name)} AS {select_query}",
                 )
                 staged.add(name)
+            except duckdb.InterruptException:
+                # Not a failure to leave to the check's own queries: the run stops
+                # (https://github.com/ottogroup/koality/issues/393)
+                raise
             except duckdb.Error:
                 log.debug("Could not stage the latest value for %s", name, exc_info=True)
         for check in self.checks:
@@ -1196,6 +1217,9 @@ class CheckExecutor:
                         found = self.backend_of(accessor).columns(table)
                         tables[accessor, table] = {column.lower() for column in found}
                     except (duckdb.Error, DatabaseError) as e:
+                        # An interruption, also one a backend wraps, stops the validation
+                        if _is_interruption(e):
+                            raise
                         cause = f": {e.__cause__}" if isinstance(e, DatabaseError) and e.__cause__ else ""
                         tables[accessor, table] = (f"{e}{cause}".splitlines() or [type(e).__name__])[0]
                 available = tables[accessor, table]
