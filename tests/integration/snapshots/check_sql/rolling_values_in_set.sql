@@ -11,3 +11,9 @@ SELECT
             IF(COUNT(*) > 0, '', 'ShopOrders') AS empty_table
         FROM
             "koality_stage".main."ShopOrders"
+
+-- source aggregate (duckdb)
+AVG(IF(status IN ('ok'), 1, 0))
+
+-- source aggregate (bigquery)
+AVG(IF(status IN ('ok'), 1, 0))

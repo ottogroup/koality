@@ -139,7 +139,8 @@ defaults:
   aggregate_at_source: true
 ```
 
-It applies to `CountCheck`, `NullRatioCheck`, `AverageCheck`, `MinCheck`, `MaxCheck`, `SumCheck`, `ValuesInSetCheck`,
+It applies to `CountCheck`, `NullRatioCheck`, `AverageCheck`, `MinCheck`, `MaxCheck`, `SumCheck`, `StddevCheck`,
+`StringLengthCheck`, `ValuesInSetCheck`, `RollingValuesInSetCheck` (with a query of its own over its window's days),
 `RangeRatioCheck`, `RegexMatchCheck` and `DuplicateCheck`; the other checks' rows are fetched as before, for a table
 only with the columns those checks read. The values are the same (the contract suite compares them on every source),
 and so are the results, `result_table` and the reports. A check computed at the source that fails (or warns) and has
