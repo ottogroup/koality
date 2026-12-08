@@ -633,6 +633,9 @@ class DataQualityCheck(abc.ABC):
                 None,
                 None,
             ).fetchall()
+        except duckdb.InterruptException:
+            # Not the check's error: the run stops (https://github.com/ottogroup/koality/issues/395)
+            raise
         except duckdb.Error as e:
             msg = f"Error while executing data check query on {self.table}"
             raise DatabaseError(msg) from e
@@ -669,6 +672,9 @@ class DataQualityCheck(abc.ABC):
             )
             # Some errors (e.g. a failed cast) are raised only while the rows are fetched
             data = [dict(zip(result.columns, row, strict=False)) for row in result.fetchall()]
+        except duckdb.InterruptException:
+            # Not the check's error: the run stops (https://github.com/ottogroup/koality/issues/395)
+            raise
         except duckdb.Error as e:
             # The exception, not its text: its type tells a missing table (see `_is_missing_table`)
             error = e
@@ -3162,7 +3168,7 @@ class FreshnessCheck(DataQualityCheck):
         #: Set by the executor to the staged table holding the latest value, fetched by `source_query`
         self.staged_table: str | None = None
         # The error of fetching the latest value (with a database_accessor), which is then the check's own error
-        self.latest_error: duckdb.Error | None = None
+        self.latest_error: Exception | None = None
         self._latest_is_text = False
         super().__init__(
             database_accessor=database_accessor,
@@ -3242,6 +3248,8 @@ class FreshnessCheck(DataQualityCheck):
         if self.latest_error is None:
             try:
                 rows = duckdb_client.sql(f"SELECT typeof(latest) FROM {self._latest()} LIMIT 1").fetchall()
+            except duckdb.InterruptException:
+                raise
             except duckdb.Error:
                 # The check's own query reports it
                 rows = []
@@ -3738,6 +3746,8 @@ class DriftCheck(DataQualityCheck):
             except duckdb.BinderException as e:
                 try:
                     rows = duckdb_client.query(f"DESCRIBE SELECT {column} FROM {table}").fetchall()
+                except duckdb.InterruptException:
+                    raise
                 except duckdb.Error:
                     # E.g. a misspelled column, which the query reports
                     rows = []
@@ -3747,6 +3757,8 @@ class DriftCheck(DataQualityCheck):
                         "without bins, each value is a category"
                     )
                     raise CheckError(msg) from e
+            except duckdb.InterruptException:
+                raise
             except duckdb.Error:
                 # E.g. a missing table, which the query reports
                 pass

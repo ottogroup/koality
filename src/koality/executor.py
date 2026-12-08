@@ -1112,12 +1112,15 @@ class CheckExecutor:
                 relation = backend.query(select_query)  # noqa: F841
                 staged_table = staged_table_ref(self.staging_catalog, staged)
                 self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {staged_table} AS SELECT * FROM relation")  # noqa: S608
-            except duckdb.InterruptException:
-                # Not the checks' error: the run stops (https://github.com/ottogroup/koality/issues/393)
-                raise
-            except duckdb.Error as e:
+            except (duckdb.Error, DatabaseError) as e:
+                # Not the checks' error: an interruption, also one a backend wraps, stops the run
+                # (https://github.com/ottogroup/koality/issues/393)
+                if _is_interruption(e):
+                    raise
+                # A backend may raise a DatabaseError too (see `Backend`), a missing table's then its cause
+                # (https://github.com/ottogroup/koality/issues/396)
                 msg = f"Failed to load the latest value for {staged}"
-                if _is_missing_table(e):
+                if _is_missing_table(e) or _is_missing_table(e.__cause__):
                     log.exception(msg)
                     raise DatabaseError(msg) from e
                 log.warning("%s: %s", msg, e)

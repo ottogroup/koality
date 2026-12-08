@@ -315,6 +315,11 @@ Types of changes:
 
 ### Fixed
 
+- An interruption during a check's own queries (its query, a `FreshnessCheck`'s type lookup or a `DriftCheck`'s bins
+  lookups) stops the run; it was that check's `ERROR` and the run went on. During its missing-data query, it's raised
+  as it is, no longer as a `DatabaseError` ([#395](https://github.com/ottogroup/koality/issues/395))
+- A backend's `DatabaseError` while fetching a `FreshnessCheck`'s latest value is that check's error, as DuckDB's is,
+  unless its cause is a missing table; it stopped the run ([#396](https://github.com/ottogroup/koality/issues/396))
 - An interrupted query (a `duckdb.InterruptException`, e.g. of `connection.interrupt()`, also one a backend raises a
   `DatabaseError` from) stops the run when it computes aggregates at the source, fetches a failed check's rows for its
   diagnostics, looks up a table's columns, or fetches or stages a FreshnessCheck's latest value, and stops
