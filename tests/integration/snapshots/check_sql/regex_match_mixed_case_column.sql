@@ -15,3 +15,9 @@ SELECT
 
 WHERE
     CAST(d AS DATE) = DATE '2024-01-10'
+
+-- source aggregate (duckdb)
+AVG(IF(regexp_matches(skuCode, '^[A-Z]-[0-9]$'), 1, 0))
+
+-- source aggregate (bigquery)
+AVG(IF(REGEXP_CONTAINS(skuCode, '^[A-Z]-[0-9]$'), 1, 0))

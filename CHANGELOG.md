@@ -18,6 +18,11 @@ Types of changes:
 
 ### Added
 
+- `defaults.aggregate_at_source`: with a `database_accessor`, the values of aggregate checks (`CountCheck`,
+  `NullRatioCheck`, `AverageCheck`, `MinCheck`, `MaxCheck`, `SumCheck`, `ValuesInSetCheck`, `RangeRatioCheck`,
+  `RegexMatchCheck`, `DuplicateCheck`) are computed at the source, one query per table and filters in its SQL, instead
+  of fetching their rows; their failures have no diagnostics yet, nor keys in `keys_table`
+  ([#238](https://github.com/ottogroup/koality/issues/238))
 - Docs: a timeout for BigQuery queries, `SET bq_query_timeout_ms` in `database_setup`, so a query job that never
   completes fails the run instead of hanging it; a live test checks that it fails the read and isn't retried
   ([#374](https://github.com/ottogroup/koality/issues/374))

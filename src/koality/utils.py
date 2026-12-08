@@ -446,6 +446,14 @@ class SqlDialect:
         """Return the date `value` (an ISO date string) as a date literal."""
         return f"DATE {self.format_filter_value(value, '=')}"
 
+    def regex_match(self, value: str, pattern: str) -> str:
+        """Return whether `value` matches the regular expression `pattern` (a literal) anywhere, NULL for NULL."""
+        return f"regexp_matches({value}, {pattern})"
+
+    def row_value(self, columns: list[str]) -> str:
+        """Return `columns` as one value, equal for equal values (NULLs too), e.g. to count distinct combinations."""
+        return f"({', '.join(columns)})"
+
 
 DUCKDB_DIALECT = SqlDialect()
 

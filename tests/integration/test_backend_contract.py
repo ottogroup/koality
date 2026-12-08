@@ -26,8 +26,9 @@ import pytest
 from duckdb.sqltypes import DuckDBPyType
 
 from koality.backends import BigQueryBackend, DuckDBBackend, bigquery_literal, register_backend
-from koality.executor import CHECK_MAP, CheckExecutor
+from koality.executor import CHECK_MAP, CheckExecutor, create_checks
 from koality.models import Config
+from koality.utils import DUCKDB_DIALECT
 
 if TYPE_CHECKING:
     from testcontainers.core.network import Network
@@ -796,7 +797,7 @@ CASES = [
 ]
 
 
-def _config(backend: Backend, database_setup: str, check: dict) -> Config:
+def _config(backend: Backend, database_setup: str, check: dict, **defaults: object) -> Config:
     # MatchRateCheck filters its left table only; its right table is a dimension table without a date
     if check["check_type"] != "MatchRateCheck":
         check = {**check, "filters": {**DATE_FILTER, **check.get("filters", {})}}
@@ -807,7 +808,7 @@ def _config(backend: Backend, database_setup: str, check: dict) -> Config:
             "name": "contract",
             "database_setup": database_setup,
             "database_accessor": backend.accessor,
-            "defaults": {},
+            "defaults": defaults,
             "check_bundles": [{"name": "bundle", "checks": [check]}],
         },
     )
@@ -889,6 +890,39 @@ def test_check_gives_the_same_result_on_every_backend(
     assert result["RESULT"] == case.result, result
 
 
+def _computed_at_the_source(case: Case) -> bool:
+    """Return whether the case's check has a source aggregate (https://github.com/ottogroup/koality/issues/238)."""
+    (check,) = create_checks(_config(BACKENDS[0], "", case.check))
+    return check.source_aggregate(DUCKDB_DIALECT) is not None
+
+
+AGGREGATE_CASES = [case for case in CASES if _computed_at_the_source(case)]
+
+
+@pytest.mark.parametrize("case", AGGREGATE_CASES, ids=lambda case: case.id)
+def test_check_computed_at_the_source_gives_the_same_result(
+    backend: Backend,
+    case: Case,
+    database_setup: str,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """With aggregate_at_source, the value is computed in the source's SQL, and equals the one from fetched rows."""
+    if case.needs_structs and not backend.has_structs:
+        pytest.skip(f"{backend.name} has no STRUCT type")
+    if not backend.accessor:
+        pytest.skip("Without a database_accessor, the checks read the source directly")
+    executor = make_executor(_config(backend, database_setup, case.check, aggregate_at_source=True))
+
+    results = executor.run()
+
+    assert not executor.check_errored, executor.result_dicts
+    (result,) = results
+    assert result["VALUE"] == pytest.approx(case.value), result
+    assert result["RESULT"] == case.result, result
+    # Not fallen back to fetching rows
+    assert executor.checks[0].aggregate_table is not None
+
+
 def test_empty_table_reports_missing_data(
     backend: Backend,
     database_setup: str,
@@ -938,6 +972,10 @@ def _rendered_sql(case: Case) -> str:
     # A fixed name instead of the executor's random one, so the staged table references are pinned too
     check.staging_catalog = "koality_stage"
     sections = {"query": check.query, "data exists query": check.assemble_data_exists_query()}
+    # Its value computed at the source with aggregate_at_source, in DuckDB's and BigQuery's SQL
+    for name, dialect in (("duckdb", DUCKDB_DIALECT), ("bigquery", BigQueryBackend(duckdb.connect(), "bq", None))):
+        if (aggregate := check.source_aggregate(dialect)) is not None:
+            sections[f"source aggregate ({name})"] = aggregate
     text = "".join(f"-- {name}\n{sql.strip()}\n\n" for name, sql in sections.items())
     return "\n".join(line.rstrip() for line in text.splitlines()).strip() + "\n"
 

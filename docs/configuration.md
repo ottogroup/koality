@@ -23,6 +23,7 @@ defaults:                       # Global default settings
   result_table: string          # Table to store results (optional)
   keys_table: string            # Table to store failed checks' failing rows' keys (optional)
   keys_limit: int               # At most this many keys per check in keys_table (default: 10000)
+  aggregate_at_source: bool     # Compute aggregate checks at the source, not on fetched rows (default: false)
   log_path: string              # File path to write failed checks log (optional)
   log_mode: overwrite | append  # How runs write log_path (default: overwrite)
   identifier_format: string     # How to format identifier in results (optional)
@@ -123,6 +124,32 @@ the session's current database (e.g. `database_accessor: memory`, or after `USE 
 and reads a `TEMP` table of that name instead. It never reads a table from any other catalog.
 
 For BigQuery, `table` is passed to BigQuery as written, e.g. `dataset.table` or `project.dataset.table`.
+
+### Computing aggregates at the source
+
+With a `database_accessor`, koality fetches the rows its checks read (a day's partition, the columns they name) into
+an in-memory staging catalog and computes every check there. Set `defaults.aggregate_at_source: true` to compute the
+values of aggregate checks at the source instead: one query per table and filters, in the source's SQL (e.g.
+BigQuery's), returns all of them in one row, so their rows are never transferred or held in memory. For BigQuery that
+saves the transfer of the rows (and the Storage Read API's charge for it), not the query's own cost, which bills the
+columns scanned either way.
+
+```yaml
+defaults:
+  aggregate_at_source: true
+```
+
+It applies to `CountCheck`, `NullRatioCheck`, `AverageCheck`, `MinCheck`, `MaxCheck`, `SumCheck`, `ValuesInSetCheck`,
+`RangeRatioCheck`, `RegexMatchCheck` and `DuplicateCheck`; the other checks' rows are fetched as before, for a table
+only with the columns those checks read. The values are the same (the contract suite compares them on every source),
+and so are the results, `result_table` and the reports, but a failed check computed at the source has no
+[diagnostics](results.md#diagnostics) yet, nor failing rows' keys for [`keys_table`](results.md#the-keys-table)
+([#238](https://github.com/ottogroup/koality/issues/238)). In BigQuery,
+`MinCheck`, `MaxCheck` and a `RangeRatioCheck` with one bound can differ from fetched rows on a column with NaN values
+([#385](https://github.com/ottogroup/koality/issues/385)). If a source can't run a query (e.g. a function it lacks),
+koality logs a warning and fetches those checks' rows instead.
+`koality explain` shows the queries. Without a `database_accessor`, the checks read the source directly, so the
+setting changes nothing.
 
 ### DuckDB extensions
 
@@ -316,6 +343,7 @@ Global defaults are applied to all checks unless overridden at the bundle or che
 | `result_table`      | string | Table to append check results to, resolved like a check's `table` ([details](results.md#the-result-table)) |
 | `keys_table`        | string | Table to append failed checks' failing rows' keys to, a row each ([details](results.md#the-keys-table)) |
 | `keys_limit`        | int    | At most this many failing rows' keys per check in `keys_table` (default: 10000) |
+| `aggregate_at_source` | bool | Compute aggregate checks' values at the source instead of fetching their rows ([details](#computing-aggregates-at-the-source)) |
 | `log_path`          | string | File path to write failed checks log                          |
 | `log_mode`          | string | `overwrite` (default): the latest run's failures; `append`: a block per run ([the log file](results.md#the-log-file)) |
 | `identifier_format` | string | How to format identifier in output (see below)                |

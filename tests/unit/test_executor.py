@@ -9,8 +9,9 @@ from textwrap import dedent
 import duckdb
 import pytest
 
+from koality.backends import DuckDBBackend
 from koality.checks import CountCheck, NullRatioCheck
-from koality.executor import CheckExecutor, _filter_key
+from koality.executor import CheckExecutor, _filter_key, aggregate_staging, create_checks
 from koality.models import Config
 
 
@@ -422,3 +423,37 @@ def test_missing_data_messages_are_grouped_by_table_and_date() -> None:
             "No data in orders",
         ],
     )
+
+
+@pytest.mark.unit
+def test_aggregate_staging_groups_the_aggregate_checks_by_table_and_filters() -> None:
+    """One staged row per table and filters, of the checks with a source aggregate only (https://github.com/ottogroup/koality/issues/238)."""
+    day = {"day": {"column": "d", "value": "2024-01-10", "type": "date"}}
+    other_day = {"day": {"column": "d", "value": "2024-01-11", "type": "date"}}
+    config = Config.model_validate(
+        {
+            "name": "aggregates",
+            "database_setup": "",
+            "database_accessor": "src",
+            "defaults": {"table": "orders", "filters": day, "aggregate_at_source": True},
+            "check_bundles": [
+                {
+                    "name": "b",
+                    "checks": [
+                        {"check_type": "NullRatioCheck", "check_column": "x", "upper_threshold": 1},
+                        {"check_type": "CountCheck", "check_column": "*", "filters": other_day, "lower_threshold": 1},
+                        {"check_type": "QuantileCheck", "check_column": "x", "quantile": 0.5, "lower_threshold": 0},
+                    ],
+                },
+            ],
+        },
+    )
+    checks = create_checks(config)
+
+    staging = aggregate_staging(checks, DuckDBBackend(duckdb.connect(), "src", None))
+
+    assert {name: members for name, (_, members) in staging.items()} == {
+        "koality_aggregates_0": [checks[0]],
+        "koality_aggregates_1": [checks[1]],
+    }
+    assert [check.aggregate_table for check in checks] == ["koality_aggregates_0", "koality_aggregates_1", None]

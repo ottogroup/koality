@@ -506,6 +506,9 @@ class _GlobalDefaults(_Defaults):
     # most keys_limit per check (https://github.com/ottogroup/koality/issues/368)
     keys_table: str | None = None
     keys_limit: Annotated[int, Field(ge=1), NotABool] = 10_000
+    # With a database_accessor, compute the values of aggregate checks (e.g. counts, NULL ratios) at the source instead
+    # of fetching their rows; their failures have no diagnostics (https://github.com/ottogroup/koality/issues/238)
+    aggregate_at_source: bool = False
     identifier_format: IdentifierFormat = "identifier"
     # Placeholder used when an identifier filter has no concrete value (e.g., naming-only filters)
     identifier_placeholder: str = "ALL"
