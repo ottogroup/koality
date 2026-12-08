@@ -6,12 +6,12 @@ import json
 import math
 import textwrap
 from collections.abc import Callable, Collection
-from typing import Any
+from typing import Any, Literal
 
 import duckdb
 
 from koality.backends import Backend, backend_for
-from koality.checks import DataQualityCheck, FreshnessCheck, SchemaCheck, TwoTableCheck
+from koality.checks import DataQualityCheck, FreshnessCheck, ReconciliationCheck, SchemaCheck, TwoTableCheck
 from koality.exceptions import DatabaseError, KoalityError
 from koality.executor import (
     CHECK_MAP,
@@ -25,6 +25,7 @@ from koality.executor import (
     fetched_columns,
     fetched_names,
     freshness_staging,
+    remote_staging,
     schema_staging,
 )
 from koality.models import Config
@@ -118,13 +119,29 @@ def explain(
         raise KoalityError(msg)
     if executor is not None:
         checks = create_checks(config, executor.database_provider)
-        return _explain(config, checks, executor.backend, connected=True, bundles=bundles, types=check_types)
+        return _explain(
+            config,
+            checks,
+            executor.backend,
+            connected=True,
+            bundles=bundles,
+            types=check_types,
+            backend_of=executor.backend_of,
+        )
     # Only to write SQL in DuckDB's dialect: the in-memory database has no tables and nothing is read
     client = duckdb.connect()
     try:
         backend = backend_for(client, config.database_accessor, None)
         checks = create_checks(config)
-        return _explain(config, checks, backend, connected=False, bundles=bundles, types=check_types)
+        return _explain(
+            config,
+            checks,
+            backend,
+            connected=False,
+            bundles=bundles,
+            types=check_types,
+            backend_of=lambda accessor: backend_for(client, accessor, None),
+        )
     finally:
         client.close()
 
@@ -137,6 +154,7 @@ def _explain(
     connected: bool,
     bundles: Collection[str],
     types: Collection[str],
+    backend_of: Callable[[str], Backend],
 ) -> dict[str, Any]:
     # With a database_accessor, a run fetches the source rows into a staging catalog and the checks read them there
     fetched = bool(config.database_accessor)
@@ -168,7 +186,9 @@ def _explain(
     # A SchemaCheck fetches its table's column types (`Backend.column_types`), which no fetch query lists
     if fetched:
         schema_staging(checks)
+    _name_remote_aggregates(checks)
     explained = []
+    selected: list[DataQualityCheck] = []
     tables: dict[str, None] = {}
     # The staged latest values the selected checks read
     staged: set[str | None] = set()
@@ -178,6 +198,7 @@ def _explain(
         if fetched:
             check.staging_catalog = STAGING_CATALOG
             check.fetched_names = {table: names.get(table, {}) for table in check.source_tables()}
+        selected.append(check)
         check_tables = list(_required_columns(check, fetched=fetched))
         if isinstance(check, FreshnessCheck):
             staged.add(check.staged_table)
@@ -185,12 +206,13 @@ def _explain(
             staged.add(check.aggregate_table)
         elif not isinstance(check, SchemaCheck):
             tables.update(dict.fromkeys(check_tables))
+        remote = check.remote_sides if isinstance(check, ReconciliationCheck) else []
         entry: dict[str, Any] = {
             "bundle": bundle,
             "index": index,
             "check_type": check_type,
             "name": check.name,
-            "tables": check_tables,
+            "tables": _shown_tables(check, check_tables),
             "check_column": check.check_column,
             "lower_threshold": _threshold(check.lower_threshold),
             "upper_threshold": _threshold(check.upper_threshold),
@@ -206,8 +228,9 @@ def _explain(
             "data_exists_query": _sql(check.assemble_data_exists_query()),
             "query": _sql(check.query),
         }
-        if connected and not fetched:
-            # Without a database_accessor, the check's query reads the source tables itself
+        if connected and not fetched and not remote:
+            # Without a database_accessor, the check's query reads the source tables itself (not the staged aggregate
+            # of a table in another database, planned among the fetch queries)
             entry.update(_plan(backend, check.query))
         explained.append(entry)
 
@@ -234,7 +257,12 @@ def _explain(
     )
     fetch_queries = (
         [_fetch_entry(table, query, backend, connected=connected) for table, query in sources] if fetched else []
-    )
+    ) + [
+        _remote_entry(check, side, backend_of, connected=connected)
+        for check in selected
+        if isinstance(check, ReconciliationCheck)
+        for side in check.remote_sides
+    ]
     return {
         "backend": backend.type,
         "connected": connected,
@@ -243,6 +271,24 @@ def _explain(
         "checks": explained,
         "fetch_queries": fetch_queries,
     }
+
+
+def _name_remote_aggregates(checks: list[DataQualityCheck]) -> None:
+    """Have each ReconciliationCheck read the aggregate a run stages of its table in another database.
+
+    https://github.com/ottogroup/koality/issues/370
+    """
+    for check, side, name in remote_staging(checks):
+        check.remote_catalog = STAGING_CATALOG
+        check.remote_staged[side] = name
+
+
+def _shown_tables(check: DataQualityCheck, check_tables: list[str]) -> list[str]:
+    """Return the tables `check` reads: `check_tables`, and a ReconciliationCheck's table in another database."""
+    if not isinstance(check, ReconciliationCheck):
+        return check_tables
+    remote = [check.left_table if side == "left" else check.right_table for side in check.remote_sides]
+    return list(dict.fromkeys([*check_tables, *remote]))
 
 
 def _freshness_query(check: FreshnessCheck, backend: Backend) -> str:
@@ -264,6 +310,34 @@ def _fetch_entry(table: str, query: Callable[[], str], backend: Backend, *, conn
     if connected:
         fetch.update(_plan(backend, sql))
     return fetch
+
+
+def _remote_entry(
+    check: ReconciliationCheck,
+    side: Literal["left", "right"],
+    backend_of: Callable[[str], Backend],
+    *,
+    connected: bool,
+) -> dict[str, Any]:
+    """Return the entry of a ReconciliationCheck side's aggregate at its own database, planned there if `connected`.
+
+    https://github.com/ottogroup/koality/issues/370
+    """
+    accessor = check.accessors[side]
+    table = check.left_table if side == "left" else check.right_table
+    label = f"{table} (aggregate of {check.name} at {accessor or 'DuckDB'})"
+    try:
+        backend = backend_of(accessor)
+    except DatabaseError as e:
+        if not connected:
+            raise
+        return {"table": label, "query": None, "plan": None, "plan_error": str(e)}
+    return _fetch_entry(
+        label,
+        lambda: check.remote_query(side, backend, backend.table_ref(table)),
+        backend,
+        connected=connected,
+    )
 
 
 def to_json(explanation: dict[str, Any], *, indent: int = 2) -> str:
@@ -382,7 +456,10 @@ def to_text(explanation: dict[str, Any]) -> str:
     if explanation["fetch_queries"]:
         lines += [
             "",
-            "Fetch queries (one per source table, for all checks of the run; a FreshnessCheck's latest value):",
+            (
+                "Fetch queries (one per source table, for all checks of the run; a FreshnessCheck's latest value; the "
+                "aggregate of a table in another database):"
+            ),
         ]
         for fetch in explanation["fetch_queries"]:
             lines += ["", f"  {fetch['table']}:"]

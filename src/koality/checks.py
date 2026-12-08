@@ -2162,6 +2162,8 @@ class TwoTableCheck(DataQualityCheck, abc.ABC):
         """Initialize the two-table check."""
         self.left_table = left_table
         self.right_table = right_table
+        #: The sides ("left", "right") read from another database, whose rows aren't fetched (see ReconciliationCheck)
+        self.remote_sides: list[Literal["left", "right"]] = []
         super().__init__(
             database_accessor=database_accessor,
             database_provider=database_provider,
@@ -2424,9 +2426,14 @@ class ReconciliationCheck(TwoTableCheck):
         check_column: The column the results show (optional; the aggregates don't use it).
         filters_left: Filters for the left table only, merged into `filters` (the shared ones) by name.
         filters_right: Filters for the right table only.
+        left_accessor: The attached database the left table is read from, if not `database_accessor` (e.g. "pg" for a
+            Postgres source): its aggregate is then computed there, in its SQL, and its rows aren't fetched
+            (https://github.com/ottogroup/koality/issues/370).
+        right_accessor: Likewise for the right table.
 
-    `database_accessor` and `database_provider` are as in [`DataQualityCheck`][koality.checks.DataQualityCheck]; both
-    tables are read through it. Further keyword options: see [`CheckOptions`][koality.checks.CheckOptions].
+    `database_accessor` and `database_provider` are as in [`DataQualityCheck`][koality.checks.DataQualityCheck]; the
+    tables are read through it unless `left_accessor` or `right_accessor` names another. Further keyword options: see
+    [`CheckOptions`][koality.checks.CheckOptions].
 
     Example:
         ```python
@@ -2467,6 +2474,8 @@ class ReconciliationCheck(TwoTableCheck):
         check_column: str | None = None,
         filters_left: dict[str, Any] | None = None,
         filters_right: dict[str, Any] | None = None,
+        left_accessor: str | None = None,
+        right_accessor: str | None = None,
         **options: Unpack[CheckOptions],
     ) -> None:
         """Initialize the reconciliation check."""
@@ -2503,6 +2512,84 @@ class ReconciliationCheck(TwoTableCheck):
             filters_right=filters_right,
             **options,
         )
+        #: The attached database each side's table is read from
+        self.accessors: dict[str, str] = {
+            "left": database_accessor if left_accessor is None else left_accessor,
+            "right": database_accessor if right_accessor is None else right_accessor,
+        }
+        #: The sides read from another database than `database_accessor`: their aggregate is computed there
+        sides: tuple[Literal["left", "right"], ...] = ("left", "right")
+        self.remote_sides = [side for side in sides if self.accessors[side] != database_accessor]
+        #: Set by the executor: the staged table of each remote side's aggregate and rows (`remote_query`), the
+        #: catalog it's staged in, and the error of computing one, which is then the check's own error
+        self.remote_staged: dict[str, str] = {}
+        self.remote_catalog: str | None = None
+        self.remote_error: Exception | None = None
+
+    def remote_query(self, side: Literal["left", "right"], dialect: SqlDialect, table_ref: str) -> str:
+        """Return the query of a side's rows (`koality_rows`) and aggregate (`koality_value`) at its own source.
+
+        In `dialect`'s SQL (its source's), with its filters; `table_ref` is how that source names the table.
+        """
+        aggregate = self.aggregate if side == "left" else self.aggregate_right or self.aggregate
+        aggregate = CustomSqlCheck.COLUMN_PLACEHOLDER.sub(
+            lambda match: dialect.column(match.group(1).strip()),
+            aggregate,
+        )
+        filters = self.filters_left if side == "left" else self.filters_right
+        where = self.assemble_where_statement(filters, strip_dotted_columns=False, dialect=dialect)
+        # The aggregate on lines of its own: a trailing comment in it ends at its line
+        return f"""
+        SELECT
+            COUNT(*) AS koality_rows,
+            (
+{aggregate}
+            ) AS koality_value
+        FROM
+            {table_ref}
+        {where}
+        """
+
+    def _remote(self, side: str) -> str | None:
+        """Return the staged relation of a remote side's aggregate, if it was staged."""
+        if side in self.remote_staged and self.remote_catalog:
+            return staged_table_ref(self.remote_catalog, self.remote_staged[side])
+        return None
+
+    def _check(self, duckdb_client: duckdb.DuckDBPyConnection, query: str) -> tuple[list[dict], QueryError]:
+        """Run the check's query, unless a side's aggregate couldn't be computed at its source (then its error)."""
+        if self.remote_error is not None:
+            msg = f"an aggregate couldn't be computed at its source: {self.remote_error}"
+            raise CheckError(msg)
+        return super()._check(duckdb_client, query)
+
+    def data_check(self, duckdb_client: duckdb.DuckDBPyConnection) -> dict:
+        """Check that both tables have rows, unless a side's aggregate couldn't be computed: then that's its error."""
+        if self.remote_error is not None:
+            return {}
+        return super().data_check(duckdb_client)
+
+    def assemble_data_exists_query(self) -> str:
+        """Find a table without rows for its filters, a remote side's from its staged row count."""
+        if not self.remote_sides:
+            return super().assemble_data_exists_query()
+        counts = {}
+        for side, table in (("left", self.left_table), ("right", self.right_table)):
+            filters = self.filters_left if side == "left" else self.filters_right
+            remote = self._remote(side)
+            counts[side] = (
+                f"(SELECT koality_rows FROM {remote})"
+                if remote
+                else f"(SELECT COUNT(*) FROM {self.table_ref(table)} {self._where(filters, table)})"
+            )
+        return f"""
+        SELECT
+            IF(
+                COALESCE({counts["left"]}, 0) > 0,
+                IF(COALESCE({counts["right"]}, 0) > 0, '', {sql_literal(self.right_table)}),
+                {sql_literal(self.left_table)}
+            ) AS empty_table
+        """
 
     @staticmethod
     def _aggregate(aggregate: str, option: str) -> str:
@@ -2534,7 +2621,10 @@ class ReconciliationCheck(TwoTableCheck):
         return self.metric_name
 
     def _side(self, side: Literal["left", "right"]) -> str:
-        """Return the query of a side's aggregate, `koality_value`, on its table's rows."""
+        """Return the query of a side's aggregate, `koality_value`, on its table's rows (or staged at its source)."""
+        if remote := self._remote(side):
+            return f"""
+                SELECT CAST(koality_value AS DOUBLE) AS koality_value FROM {remote}"""
         table = self.left_table if side == "left" else self.right_table
         aggregate = self.aggregate if side == "left" else self.aggregate_right or self.aggregate
         filters = self.filters_left if side == "left" else self.filters_right

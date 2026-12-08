@@ -1027,6 +1027,10 @@ class _ReconciliationCheck(_TwoTableCheck):
     # With a database_accessor, the columns each table's aggregate reads, which are fetched (None: all of them)
     columns_left: list[str] | None = Field(default=None, min_length=1)
     columns_right: list[str] | None = Field(default=None, min_length=1)
+    # The attached database each table is read from, if not the config's database_accessor: its aggregate is computed
+    # there (https://github.com/ottogroup/koality/issues/370)
+    left_accessor: str | None = None
+    right_accessor: str | None = None
     # Only shown in the results
     reads_check_column: ClassVar[bool] = False
 

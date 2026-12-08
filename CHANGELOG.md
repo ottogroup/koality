@@ -42,7 +42,9 @@ Types of changes:
 - `ReconciliationCheck`: the difference of an `aggregate` (e.g. `COUNT(*)` or `SUM(amount)`) between two tables,
   relative (`(right - left) / left`) or absolute, each table with its own filters as in a `MatchRateCheck`, e.g. a
   load's target against its source; a failed check lists both aggregates
-  ([#237](https://github.com/ottogroup/koality/issues/237))
+  ([#237](https://github.com/ottogroup/koality/issues/237)). With `left_accessor` or `right_accessor`, a table can
+  be in another attached database (e.g. a Postgres source against a BigQuery target), whose aggregate is computed
+  there ([#370](https://github.com/ottogroup/koality/issues/370))
 - `diagnostics.key_columns` (e.g. `[order_id]`): a failed check whose rows fail one by one (`NullRatioCheck`,
   `RegexMatchCheck`, `ValuesInSetCheck`, `RollingValuesInSetCheck`, `RangeRatioCheck`, `DuplicateCheck`,
   `ConditionCheck`) also lists the keys of up to `sample_size` failing rows (`keys` in its diagnostics, and in the

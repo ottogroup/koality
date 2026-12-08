@@ -6,6 +6,7 @@ from typing import Any
 import duckdb
 import pytest
 
+from koality.exceptions import DatabaseError
 from koality.executor import CheckExecutor
 from koality.explain import explain
 from koality.models import Config
@@ -181,3 +182,119 @@ def test_a_struct_field_by_placeholder(accessor: str) -> None:
     (result,) = CheckExecutor(_config(accessor, check), duckdb_client=conn, send_alerts=False).run()
 
     assert result["VALUE"] == 1.0
+
+
+ACROSS = """
+ATTACH ':memory:' AS src;
+ATTACH ':memory:' AS mart;
+CREATE TABLE src.orders AS SELECT * FROM (VALUES
+    (DATE '2024-01-10', 10.0), (DATE '2024-01-10', 30.0), (DATE '2024-01-09', 5.0)
+) v(d, amount);
+CREATE TABLE mart.sales AS SELECT * FROM (VALUES
+    (DATE '2024-01-10', 10.0), (DATE '2024-01-10', 32.0)
+) v(day, revenue);
+"""
+
+
+def _across(*, accessor: str = "src", **options: Any) -> tuple[duckdb.DuckDBPyConnection, Config]:  # noqa: ANN401
+    """Return a source table in `src` and a check against a target in another database, `mart`.
+
+    https://github.com/ottogroup/koality/issues/370
+    """
+    conn = duckdb.connect()
+    conn.execute(ACROSS)
+    check = {
+        "check_type": "ReconciliationCheck",
+        "left_table": "orders",
+        "right_table": "sales",
+        "right_accessor": "mart",
+        "name": "amount_difference",
+        "aggregate": "SUM(amount)",
+        "aggregate_right": "SUM({column:revenue})",
+        "filters_left": {"day": {"column": "d", "value": "2024-01-10", "type": "date"}},
+        "filters_right": {"day": {"column": "day", "value": "2024-01-10", "type": "date"}},
+        "lower_threshold": -0.01,
+        "upper_threshold": 0.01,
+        **options,
+    }
+    config = Config.model_validate(
+        {
+            "name": "across",
+            "database_setup": "",
+            "database_accessor": accessor,
+            "defaults": {},
+            "check_bundles": [{"name": "b", "checks": [check]}],
+        },
+    )
+    return conn, config
+
+
+@pytest.mark.parametrize("accessor", ["src", ""], ids=["fetched", "direct"])
+def test_a_table_in_another_database_is_computed_at_its_source(accessor: str) -> None:
+    """Its aggregate runs there, its rows aren't fetched; the other table is read as usual: (42 - 40) / 40."""
+    left = {} if accessor else {"left_table": "src.orders"}
+    conn, config = _across(accessor=accessor, **left)
+    executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
+    queries: list[str] = []
+    original = executor.backend_of("mart").query
+    executor.backend_of("mart").query = lambda sql: queries.append(sql) or original(sql)  # ty: ignore[invalid-assignment]
+
+    (result,) = executor.run()
+
+    assert (result["VALUE"], result["RESULT"]) == (pytest.approx(0.05), "FAIL")
+    assert result["DIAGNOSTICS"]["rows"] == [{"left": 40.0, "right": 42.0}]
+    assert len(queries) == 1
+    assert "COUNT(*) AS koality_rows" in queries[0]
+    assert '"mart"."sales"' in queries[0]
+
+
+def test_missing_data_in_the_other_database() -> None:
+    """Its row count says so, as for a table read as usual."""
+    conn, config = _across(filters_right={"day": {"column": "day", "value": "2024-02-01", "type": "date"}})
+
+    (result,) = CheckExecutor(config, duckdb_client=conn, send_alerts=False).run()
+
+    assert (result["METRIC_NAME"], result["TABLE"]) == ("data_exists", "sales")
+
+
+def test_an_aggregate_the_other_database_can_t_run_is_the_check_s_error() -> None:
+    """E.g. a function it lacks; the run goes on."""
+    conn, config = _across(aggregate_right="nofunc(revenue)")
+
+    (result,) = CheckExecutor(config, duckdb_client=conn, send_alerts=False).run()
+
+    assert result["RESULT"] == "ERROR"
+    assert "couldn't be computed at its source" in result["DIAGNOSTICS"]["error"]
+
+
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        ({"right_table": "nope"}, "Failed to compute the aggregate of nope at mart"),
+        ({"right_accessor": "other"}, "Database accessor 'other' not found"),
+    ],
+)
+def test_a_missing_table_or_database_stops_the_run(options: dict[str, Any], message: str) -> None:
+    """As a missing table does when its rows are fetched."""
+    conn, config = _across(**options)
+
+    with pytest.raises(DatabaseError, match=message):
+        CheckExecutor(config, duckdb_client=conn, send_alerts=False).run()
+
+
+def test_explain_and_validate_read_the_other_database() -> None:
+    """`explain` lists its aggregate query (planned with --connect); `validate --connect` looks its columns up there."""
+    conn, config = _across()
+    executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
+
+    explanation = explain(config, executor)
+    remote = [entry for entry in explanation["fetch_queries"] if "at mart" in entry["table"]]
+
+    assert [entry["table"] for entry in remote] == ["sales (aggregate of amount_difference at mart)"]
+    assert "plan" in remote[0]
+    assert [entry["table"] for entry in explanation["fetch_queries"] if "at mart" not in entry["table"]] == ["orders"]
+
+    conn, config = _across(aggregate_right="SUM({column:nope})")
+    problems = CheckExecutor(config, duckdb_client=conn, send_alerts=False).find_missing_columns()
+    assert len(problems) == 1
+    assert "column 'nope' not found in table 'sales'" in problems[0]
