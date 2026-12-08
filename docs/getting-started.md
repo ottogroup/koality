@@ -248,6 +248,31 @@ runs as for `koality run`, the SQL is written for the attached database (e.g. Bi
 and each fetch query (or, without a `database_accessor`, each check's query) gets DuckDB's plan (`EXPLAIN`, which
 doesn't run the query). For BigQuery, each fetch query gets a dry run instead, which BigQuery validates without
 running it, for free: its plan shows the bytes the query would process, which is what a run is billed for.
+
+For BigQuery, the queries' plans are followed by the run's estimate: the bytes processed and billed (at least 10 MiB
+per query, as BigQuery's on-demand pricing bills). With `--price-per-tib` (e.g. `6.25`, your region's on-demand price
+per TiB), it also shows their cost, and with `--compare-aggregate-at-source` the same with
+[`aggregate_at_source`](configuration.md#computing-aggregates-at-the-source) the other way:
+
+```bash
+koality explain --config_path checks.yaml --connect --price-per-tib 6.25 --compare-aggregate-at-source
+```
+
+```text
+Estimated cost (from the dry runs; each query billed for at least the source's minimum):
+  With aggregate_at_source: false: 2 queries, 2.0 GiB (2147483648 bytes) processed, 2.0 GiB (2147483648 bytes) billed, about 0.0122 at 6.25 per TiB
+  With aggregate_at_source: true: 3 queries, 2.0 GiB (2148532224 bytes) processed, 2.0 GiB (2157969408 bytes) billed, about 0.0123 at 6.25 per TiB
+  Not included: the transfer of the fetched rows (BigQuery's Storage Read API), the rows a check computed at the source fetches when it fails, for its diagnostics, and the metadata (INFORMATION_SCHEMA) and result_table queries of a run (e.g. a SchemaCheck's column types, adaptive thresholds' history).
+```
+
+It estimates the queries' processing only (of the selected checks, with `--bundle` or `--check-type`): a query
+BigQuery answers from its cache is free in a run (a dry run of it processes no bytes, so none are billed), the transfer
+of the fetched rows (the Storage Read API) is billed apart, a check computed at the source that fails fetches its rows
+afterwards, and a run's metadata queries (e.g. a `SchemaCheck`'s column types) and reads of `result_table` (adaptive
+thresholds) aren't planned. With `--format json`, `cost` has the same numbers (`compared` for the other setting), and
+each query's entry its `bytes_processed` and `bytes_billed`
+([#405](https://github.com/ottogroup/koality/issues/405)).
+
 `koality explain` exits with `0`, or `2` for an invalid configuration, an unknown `--bundle`, or (with `--connect`)
 a failing `database_setup` or a query that can't be planned, e.g. because of a missing column; the explanation is
 still printed, with the error at that query.

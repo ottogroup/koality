@@ -14,7 +14,14 @@ import duckdb
 
 from koality.backends.base import HISTORY_COLUMNS, Backend, keys_columns, result_columns
 from koality.exceptions import DatabaseError
-from koality.utils import format_filter_value, literal_with, quote_reserved, split_table_name, sql_literal
+from koality.utils import (
+    format_bytes,
+    format_filter_value,
+    literal_with,
+    quote_reserved,
+    split_table_name,
+    sql_literal,
+)
 
 log = logging.getLogger(__name__)
 
@@ -183,17 +190,6 @@ def _dollar_quoted(sql: str) -> str:
     return f"${tag}${sql}${tag}$"
 
 
-def _bytes(count: int) -> str:
-    """Return a number of bytes in binary units, as BigQuery bills them, e.g. `1.5 GiB (1610612736 bytes)`."""
-    units = ("bytes", "KiB", "MiB", "GiB", "TiB", "PiB")
-    size, index = float(count), 0
-    # Rounded as shown, so that e.g. 1048575 bytes are "1.0 MiB", not "1024.0 KiB"
-    while round(size, 1) >= 1024 and index < len(units) - 1:  # noqa: PLR2004
-        size /= 1024
-        index += 1
-    return f"{count} bytes" if index == 0 else f"{size:.1f} {units[index]} ({count} bytes)"
-
-
 class BigQueryBackend(Backend):
     """Runs SQL in BigQuery itself, through `bigquery_query` (reads, which supports views) and `bigquery_execute`.
 
@@ -206,6 +202,8 @@ class BigQueryBackend(Backend):
     type: ClassVar[str] = "bigquery"
     query_options: ClassVar[Mapping[str, object]] = MappingProxyType({})
     pseudo_columns: ClassVar[frozenset[str]] = frozenset({"_PARTITIONTIME", "_PARTITIONDATE", "_TABLE_SUFFIX"})
+    # On-demand pricing bills at least 10 MiB of each table a query references; koality's queries reference one
+    min_billed_bytes: ClassVar[int] = 10 * 2**20
     # How often a statement is run again after a transient error, waiting RETRY_DELAY seconds, then twice as long
     RETRIES: ClassVar[int] = 2
     RETRY_DELAY: ClassVar[float] = 1.0
@@ -336,20 +334,27 @@ class BigQueryBackend(Backend):
         raises a `duckdb.Error` (https://github.com/ottogroup/koality/issues/373). It is read like a query (see
         `_read`), so a transient error is retried.
         """
+        return self.plan_estimate(sql)[0]
+
+    def plan_estimate(self, sql: str) -> tuple[str, int | None]:
+        """Return BigQuery's dry run of `sql` (see `plan`) and the bytes it would process, None if it doesn't say.
+
+        `plan` returns its text, and `koality explain` calls this, so a subclass changing the plan overrides this.
+        """
         accessor = sql_literal(self.database_accessor)
         relation = self._read(
             f"SELECT * FROM bigquery_query({accessor}, {_dollar_quoted(sql)}{self._options(dry_run=True)})",  # noqa: S608
         )
         rows = relation.fetchall()
         row = dict(zip(relation.columns, rows[0] if rows else (), strict=False))
-        processed = row.get("total_bytes_processed")
+        processed = None if row.get("total_bytes_processed") is None else int(row["total_bytes_processed"])
         lines = [
-            f"BigQuery dry run: {_bytes(int(processed)) if processed is not None else 'unknown bytes'} processed"
+            f"BigQuery dry run: {format_bytes(processed) if processed is not None else 'unknown bytes'} processed"
             + (" (cached)" if row.get("cache_hit") else ""),
         ]
         if row.get("location"):
             lines.append(f"Location: {row['location']}")
-        return "\n".join(lines)
+        return "\n".join(lines), processed
 
     def _read(self, statement: str) -> duckdb.DuckDBPyRelation:
         """Run the read `statement` into the TEMP table, again after a transient BigQuery error, and return it.

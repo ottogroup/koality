@@ -75,6 +75,8 @@ class Backend(SqlDialect, abc.ABC):
     type: ClassVar[str]
     #: Upper-cased columns that a `SELECT *` leaves out (e.g. BigQuery's `_PARTITIONTIME`), fetched by name
     pseudo_columns: ClassVar[frozenset[str]] = frozenset()
+    #: The least bytes a query is billed for, for a source that bills the bytes a query processes (e.g. BigQuery)
+    min_billed_bytes: ClassVar[int] = 0
 
     def __init__(
         self,
@@ -118,6 +120,14 @@ class Backend(SqlDialect, abc.ABC):
 
         """
         return None
+
+    def plan_estimate(self, sql: str) -> tuple[str | None, int | None]:
+        """Return the source's plan of `sql` (see `plan`) and the bytes it would process, None if it doesn't say.
+
+        `koality explain --connect` adds the bytes up to estimate a run's cost
+        (https://github.com/ottogroup/koality/issues/405); the default is `plan`'s, without bytes.
+        """
+        return self.plan(sql), None
 
     def columns(self, table: str) -> list[str]:
         """Return the column names of the source `table`, e.g. to check a config's columns against the database.

@@ -383,6 +383,17 @@ def _duckdb_quote(text: str) -> str:
     return "'" + text.replace("'", "''") + "'"
 
 
+def format_bytes(count: int) -> str:
+    """Return a number of bytes in binary units, as BigQuery bills them, e.g. `1.5 GiB (1610612736 bytes)`."""
+    units = ("bytes", "KiB", "MiB", "GiB", "TiB", "PiB")
+    size, index = float(count), 0
+    # Rounded as shown, so that e.g. 1048575 bytes are "1.0 MiB", not "1024.0 KiB"
+    while round(size, 1) >= 1024 and index < len(units) - 1:  # noqa: PLR2004
+        size /= 1024
+        index += 1
+    return f"{count} bytes" if index == 0 else f"{size:.1f} {units[index]} ({count} bytes)"
+
+
 def sql_literal(value: object) -> str:
     """Return `value` as a DuckDB SQL literal.
 

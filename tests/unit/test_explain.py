@@ -5,7 +5,7 @@ import pytest
 
 from koality.exceptions import KoalityError
 from koality.executor import CheckExecutor
-from koality.explain import explain, to_text
+from koality.explain import _cost, _cost_lines, _plan, explain, to_text
 from koality.models import Config
 
 pytestmark = pytest.mark.unit
@@ -135,3 +135,37 @@ def test_adaptive_thresholds_are_explained() -> None:
         "  Adaptive: the upper threshold from its results of the 28 days before in result_table (zscore, factor 2.0), "
         "within the above; with fewer than 7 results, the above"
     ) in to_text(explanation)
+
+
+def test_cost_counts_queries_without_bytes_and_shows_a_tiny_cost() -> None:
+    """A query planned without bytes or not at all is counted apart (https://github.com/ottogroup/koality/issues/405)."""
+    explanation = {
+        "aggregate_at_source": False,
+        "checks": [{"plan": None, "plan_error": "missing column"}, {"query": "SELECT 1"}],
+        "fetch_queries": [{"plan": "dry run", "bytes_processed": 100, "bytes_billed": 10 * 2**20}],
+    }
+
+    cost = _cost(explanation, 6.25)
+
+    assert cost is not None
+    assert (cost["queries"], cost["unestimated_queries"], cost["bytes_billed"]) == (1, 1, 10 * 2**20)
+    line = _cost_lines(cost)[1]
+    assert "1 query, 100 bytes processed, 10.0 MiB (10485760 bytes) billed, about < 0.0001 at 6.25 per TiB" in line
+    assert line.endswith("(and 1 without an estimate, see their plans)")
+    assert _cost({**explanation, "fetch_queries": []}, None) is None
+
+
+def test_a_query_that_processes_no_bytes_isnt_billed_the_minimum() -> None:
+    """E.g. one BigQuery answers from its cache (https://github.com/ottogroup/koality/issues/405)."""
+
+    class _Backend:
+        min_billed_bytes = 10 * 2**20
+
+        def plan_estimate(self, _sql: str) -> tuple[str, int]:
+            return "dry run (cached)", 0
+
+    assert _plan(_Backend(), "SELECT 1") == {  # ty: ignore[invalid-argument-type]
+        "plan": "dry run (cached)",
+        "bytes_processed": 0,
+        "bytes_billed": 0,
+    }

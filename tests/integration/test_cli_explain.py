@@ -6,13 +6,14 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import ClassVar
 
 import duckdb
 import pytest
 import yaml
 from click.testing import CliRunner
 
-from koality.backends import DuckDBBackend
+from koality.backends import DuckDBBackend, register_backend
 from koality.cli import EXIT_ERROR, EXIT_OK, cli
 
 pytestmark = pytest.mark.integration
@@ -361,3 +362,73 @@ def test_a_fetch_querys_conditions_are_in_the_same_order_every_run(tmp_path: Pat
         "shop",
         "status",
     ]
+
+
+def test_connect_estimates_the_bytes_and_cost_with_aggregate_at_source_on_and_off(
+    tmp_path: Path,
+    source: Path,
+    registry: None,  # noqa: ARG001
+) -> None:
+    """The dry runs' bytes add up to the run's, billed at least the minimum per query, and priced if asked.
+
+    With aggregate_at_source, `orders` gets an aggregate query and is still fetched for the MatchRateCheck, so the
+    run costs more (https://github.com/ottogroup/koality/issues/405).
+    """
+
+    @register_backend
+    class DryRunBackend(DuckDBBackend):
+        type: ClassVar[str] = "duckdb"
+        min_billed_bytes: ClassVar[int] = 10 * 2**20
+
+        def plan_estimate(self, sql: str) -> tuple[str | None, int | None]:
+            return "dry run", 2**20 if "koality_rows" in sql else 2**30
+
+    config_path = _write_config(tmp_path, _attach(source))
+    args = ("--connect", "--price-per-tib", "6.25", "--compare-aggregate-at-source")
+    cost = _json(config_path, *args)["cost"]
+
+    assert cost == {
+        "aggregate_at_source": False,
+        "queries": 2,
+        "unestimated_queries": 0,
+        "bytes_processed": 2 * 2**30,
+        "bytes_billed": 2 * 2**30,
+        "price_per_tib": 6.25,
+        "estimated_cost": 2 / 1024 * 6.25,
+        "compared": {
+            "aggregate_at_source": True,
+            "queries": 3,
+            "unestimated_queries": 0,
+            "bytes_processed": 2 * 2**30 + 2**20,
+            "bytes_billed": 2 * 2**30 + 10 * 2**20,
+            "price_per_tib": 6.25,
+            "estimated_cost": (2 * 2**30 + 10 * 2**20) / 2**40 * 6.25,
+        },
+    }
+    exit_code, output = _explain(config_path, *args)
+    assert exit_code == EXIT_OK, output
+    assert "With aggregate_at_source: false: 2 queries, 2.0 GiB (2147483648 bytes) processed" in output
+    assert "With aggregate_at_source: true: 3 queries" in output
+    assert ", about 0.0123 at 6.25 per TiB" in output
+    assert "Not included: the transfer of the fetched rows" in output
+
+
+def test_no_cost_estimate_without_bytes_or_without_connect(tmp_path: Path, source: Path) -> None:
+    """DuckDB's plans have no bytes; the estimate needs --connect, as it comes from the dry runs."""
+    config_path = _write_config(tmp_path, _attach(source))
+
+    result = CliRunner().invoke(
+        cli,
+        ["explain", "--config_path", str(config_path), "--connect", "--price-per-tib", "5"],
+    )
+    assert result.exit_code == EXIT_OK, result.output
+    assert "Estimated cost" not in result.stdout
+    assert "No cost estimate: the duckdb backend's plans don't say the bytes" in result.stderr
+
+    exit_code, output = _explain(config_path, "--compare-aggregate-at-source")
+    assert exit_code != EXIT_OK
+    assert "need --connect" in output
+
+    exit_code, output = _explain(config_path, "--connect", "--price-per-tib", "nan")
+    assert exit_code != EXIT_OK
+    assert "--price-per-tib must be a finite number" in output

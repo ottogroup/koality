@@ -170,8 +170,9 @@ per query), the number of queries a run sends matters, and the setting changes i
       their conditions combined; at the source, each set of filters is a query of its own, each scanning the day again;
     - a failed check with diagnostics has its rows fetched afterwards, another scan of its table.
 
-To compare, run `koality explain --connect` with the setting on and off: for BigQuery, each query's plan is a dry run
-with the bytes it would process (free), the fetch queries' and the aggregate queries' alike. For databases DuckDB
+To compare, run `koality explain --connect --compare-aggregate-at-source` (add `--price-per-tib` for the cost): for
+BigQuery, it adds up the bytes of each query's dry run (free) with the setting on and off
+([estimating a run's cost](getting-started.md#6-explain-checks-and-their-sql)). For databases DuckDB
 attaches (e.g. Postgres) or files, nothing is billed per query; the setting then trades the rows' transfer and memory
 for more queries.
 
