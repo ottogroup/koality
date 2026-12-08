@@ -298,3 +298,18 @@ def test_explain_and_validate_read_the_other_database() -> None:
     problems = CheckExecutor(config, duckdb_client=conn, send_alerts=False).find_missing_columns()
     assert len(problems) == 1
     assert "column 'nope' not found in table 'sales'" in problems[0]
+
+
+def test_an_interrupted_query_in_the_other_database_stops_the_run() -> None:
+    """Not the check's error, as a failing query is (https://github.com/ottogroup/koality/issues/393)."""
+    conn, config = _across()
+    executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
+
+    def interrupting(sql: str) -> duckdb.DuckDBPyRelation:
+        msg = f"INTERRUPT Error: Interrupted! ({len(sql)})"
+        raise duckdb.InterruptException(msg)
+
+    executor.backend_of("mart").query = interrupting  # ty: ignore[invalid-assignment]
+
+    with pytest.raises(duckdb.InterruptException):
+        executor.run()

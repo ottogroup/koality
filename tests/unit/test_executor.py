@@ -5,12 +5,14 @@ import logging
 import math
 from pathlib import Path
 from textwrap import dedent
+from typing import Any
 
 import duckdb
 import pytest
 
 from koality.backends import DuckDBBackend
 from koality.checks import CountCheck, NullRatioCheck
+from koality.exceptions import DatabaseError
 from koality.executor import CheckExecutor, _filter_key, aggregate_staging, create_checks
 from koality.models import Config
 
@@ -457,3 +459,45 @@ def test_aggregate_staging_groups_the_aggregate_checks_by_table_and_filters() ->
         "koality_aggregates_1": [checks[1]],
     }
     assert [check.aggregate_table for check in checks] == ["koality_aggregates_0", "koality_aggregates_1", None]
+
+
+class _FailingColumns:
+    """A backend whose column lookup raises `error`."""
+
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+
+    def columns(self, table: str) -> list[str]:  # noqa: ARG002
+        raise self.error
+
+
+@pytest.mark.parametrize(
+    "lookup",
+    [
+        lambda backend: CheckExecutor._with_existing_key_columns(  # noqa: SLF001
+            "orders",
+            {"columns": {"id"}, "key_columns": {"order_id"}},
+            backend,
+        ),
+        lambda backend: CheckExecutor._columns_fetched_with(  # noqa: SLF001
+            "orders",
+            {"columns": {"*", "info.shop"}},
+            backend,
+        ),
+    ],
+    ids=["key columns", "struct fields next to all columns"],
+)
+def test_a_column_lookup_before_a_fetch_is_interrupted_or_fails(lookup: Any) -> None:  # noqa: ANN401
+    """An interruption stops the run (https://github.com/ottogroup/koality/issues/393); a failure is fetched around."""
+    with pytest.raises(duckdb.InterruptException):
+        lookup(_FailingColumns(duckdb.InterruptException("INTERRUPT Error: Interrupted!")))
+    wrapped = DatabaseError("Could not look up the columns")
+    wrapped.__cause__ = duckdb.InterruptException("INTERRUPT Error: Interrupted!")
+    with pytest.raises(DatabaseError):
+        lookup(_FailingColumns(wrapped))
+
+    # Not interrupted: the key columns are fetched as they are, or the struct fields avoid only the other columns
+    assert lookup(_FailingColumns(duckdb.IOException("IO Error: connection lost"))) in (
+        {"columns": {"id"}, "key_columns": {"order_id"}},
+        [],
+    )
