@@ -132,7 +132,7 @@
     },
     "ExtensionConfig": {
       "additionalProperties": false,
-      "description": "A DuckDB extension to install (if missing) and load before `database_setup` runs.\n\nIn a config, an extension is written as its name (`httpfs`) or as a mapping with the repository to install it\nfrom (`{name: bigquery, repository: community}`): a repository name such as `core` or `community`, or a URL or\npath of a custom repository (a relative path needs a slash, e.g. `./repository`, or it is read as a name).\nWithout a repository, DuckDB's default (`core`) is used.",
+      "description": "A DuckDB extension to install (if missing) and load before `database_setup` runs.\n\nIn a config, an extension is written as its name (`httpfs`) or as a mapping with the repository to install it\nfrom (`{name: bigquery, repository: community}`): a repository name such as `core` or `community`, a repository\nhost DuckDB knows (e.g. `aws.amazon.com` for AWS's `athena`), or a URL or path of a custom repository (a relative\npath needs a slash, e.g. `./repository`, or it is read as a name).\nWithout a repository, DuckDB's default (`core`) is used.",
       "properties": {
         "name": {
           "pattern": "^[A-Za-z0-9_]+$",
