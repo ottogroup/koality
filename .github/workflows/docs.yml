@@ -21,7 +21,8 @@ env:
 jobs:
   # A release's docs go live only for the newest release (not a backport such as v0.13.4 after v0.14.0), and only
   # once its version is on PyPI, which the Release workflow (release.yml) uploads. A manual run deploys the docs of
-  # the ref it runs on. A job of its own, so waiting for PyPI doesn't hold the `pages` concurrency group.
+  # the ref it runs on, or of its `tag` input. A job of its own, so waiting for PyPI doesn't hold the `pages`
+  # concurrency group.
   docs-gate:
     # The docs aren't versioned, so a pre-release mustn't replace the latest release's docs: `released` skips them
     if: ${{ github.event_name == 'workflow_dispatch' || github.event.action == 'released' }}
