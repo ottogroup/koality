@@ -16,6 +16,8 @@ Types of changes:
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-08
+
 ### Removed
 
 - A check without thresholds (neither `lower_threshold` nor `upper_threshold`, from the check or the defaults), which
@@ -907,7 +909,8 @@ koality needs DuckDB 2 (`duckdb>=2.0.1,<3`).
 - GitHub Actions workflows for CI/CD and releases
 - Use common `defaults` key instead of `global_defaults` and `default_args`
 
-[Unreleased]: https://github.com/ottogroup/koality/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/ottogroup/koality/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/ottogroup/koality/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/ottogroup/koality/compare/v0.14.0...v1.0.0
 [0.14.0]: https://github.com/ottogroup/koality/compare/v0.13.3...v0.14.0
 [0.13.3]: https://github.com/ottogroup/koality/compare/v0.13.2...v0.13.3
