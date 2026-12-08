@@ -115,4 +115,9 @@ def test_a_date_filter_without_a_value_gives_today() -> None:
         filters={"d": {"column": "d", "type": "date", "operator": "!=", "value": None}},
     )
 
-    assert check_date(check) == dt.datetime.now(tz=dt.UTC).date()
+    before = dt.datetime.now(tz=dt.UTC).date()
+    day = check_date(check)
+    after = dt.datetime.now(tz=dt.UTC).date()
+
+    # Either day, if the call crossed midnight UTC (https://github.com/ottogroup/koality/issues/382)
+    assert day in {before, after}
