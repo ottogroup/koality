@@ -340,14 +340,18 @@ def data_requirements(checks: Iterable[DataQualityCheck]) -> defaultdict[str, de
             data_requirements[check.right_table]["filters"].add(filter_key_right)
             continue
 
-        # The check's own rows: all of its filters, with a rolling window's days instead of its date filter's day.
         # fetch_query ORs the groups, so each check gets exactly its rows (and the others' too)
-        group = dict(check.filters)
-        if (window := _date_window(check)) is not None:
-            group = {name: spec for name, spec in group.items() if spec.get("type") != "date"}
-            group["__date_range__"] = window
-        data_requirements[check.table]["filters"].add(_filter_key(group))
+        data_requirements[check.table]["filters"].add(_row_group(check))
     return data_requirements
+
+
+def _row_group(check: DataQualityCheck) -> frozenset:
+    """Return the filter group of the check's own rows: its filters, with a rolling window's days instead of its day."""
+    group = dict(check.filters)
+    if (window := _date_window(check)) is not None:
+        group = {name: spec for name, spec in group.items() if spec.get("type") != "date"}
+        group["__date_range__"] = window
+    return _filter_key(group)
 
 
 def aggregate_staging(
@@ -365,7 +369,8 @@ def aggregate_staging(
     groups: dict[tuple[str, frozenset], list[tuple[DataQualityCheck, str]]] = {}
     for check in checks:
         if (aggregate := check.source_aggregate(backend)) is not None:
-            groups.setdefault((check.table, _filter_key(check.filters)), []).append((check, aggregate))
+            # Its own rows, e.g. a rolling window's days
+            groups.setdefault((check.table, _row_group(check)), []).append((check, aggregate))
     staging: dict[str, tuple[Callable[[], str], list[DataQualityCheck]]] = {}
     for index, ((table, filters), members) in enumerate(groups.items()):
         name = f"koality_aggregates_{index}"

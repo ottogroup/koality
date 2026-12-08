@@ -315,3 +315,27 @@ def test_the_message_lists_the_diagnostics_before_extra_info() -> None:
 
     assert aggregated.checks[0].message == fetched.checks[0].message
     assert aggregated.checks[0].message.endswith("Values not in the set: NULL (1), 'y' (1). See the runbook.")
+
+
+def test_a_rolling_check_gets_its_window_s_query_and_diagnostics() -> None:
+    """Its own query over its window's days, apart from the day's checks; on failure, its window's rows' diagnostics."""
+    rolling = {
+        "check_type": "RollingValuesInSetCheck",
+        "check_column": "status",
+        "value_set": ["x"],
+        "rolling_days": 1,
+        "lower_threshold": 1,
+    }
+    checks = create_checks(_config(rolling, NULLS))
+    staging = aggregate_staging(checks, DuckDBBackend(duckdb.connect(), "src", None))
+
+    assert [check.aggregate_table for check in checks] == ["koality_aggregates_0", "koality_aggregates_1"]
+    rolling_query = staging["koality_aggregates_0"][0]()
+    assert "BETWEEN DATE '2024-01-09' AND DATE '2024-01-10'" in rolling_query
+
+    fetched = _executor(_config(rolling, aggregate_at_source=False)).run()
+    aggregated = _executor(_config(rolling)).run()
+
+    assert aggregated == fetched
+    assert aggregated[0]["VALUE"] == pytest.approx(1 / 4)
+    assert aggregated[0]["DIAGNOSTICS"]["rows"] == [{"value": None, "count": 2}, {"value": "y", "count": 1}]

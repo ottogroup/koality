@@ -15,3 +15,9 @@ SELECT
 
 WHERE
     CAST(d AS DATE) = DATE '2024-01-10'
+
+-- source aggregate (duckdb)
+MAX(LENGTH(shop))
+
+-- source aggregate (bigquery)
+MAX(LENGTH(shop))

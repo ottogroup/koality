@@ -1422,12 +1422,11 @@ class RollingValuesInSetCheck(ValuesInSetCheck):
         # Remove date filter from WHERE clause (it's used in the rolling window SQL, not WHERE)
         self.filters = {name: cfg for name, cfg in self.filters.items() if cfg.get("type") != "date"}
 
-    def source_aggregate(self, dialect: SqlDialect) -> None:  # noqa: ARG002
-        """Return None: its window isn't the rows of its filters (not computed at the source yet)."""
-        return
-
     def assemble_query(self) -> str:
         """Assemble query with rolling date range for values in set check."""
+        if self._aggregated():
+            # Computed at the source, on its window's rows (https://github.com/ottogroup/koality/issues/238)
+            return super().assemble_query()
         return self.query_boilerplate(self.transformation_statement()) + self.diagnostics_where()
 
     def diagnostics_where(self) -> str:
@@ -1766,6 +1765,10 @@ class StddevCheck(ColumnTransformationCheck):
         """Return the SQL statement for computing the sample standard deviation."""
         return f"STDDEV_SAMP({self.in_memory_column}) AS {self.name}"
 
+    def source_aggregate(self, dialect: SqlDialect) -> str:
+        """Return the sample standard deviation in `dialect`'s SQL."""
+        return f"STDDEV_SAMP({self.source_column(dialect)})"
+
 
 class QuantileCheck(ColumnTransformationCheck):
     """Compute a quantile (QUANTILE_CONT) of a numeric column for the filtered rows, e.g. the median.
@@ -1885,6 +1888,10 @@ class StringLengthCheck(ColumnTransformationCheck):
     def transformation_statement(self) -> str:
         """Return the SQL statement for the aggregate of the values' lengths."""
         return f"{self.aggregate.upper()}(LENGTH({self.in_memory_column})) AS {self.name}"
+
+    def source_aggregate(self, dialect: SqlDialect) -> str:
+        """Return the aggregate of the values' lengths (in characters) in `dialect`'s SQL."""
+        return f"{self.aggregate.upper()}(LENGTH({self.source_column(dialect)}))"
 
     def diagnostics_query(self) -> tuple[str, str] | None:
         """Return the longest values above the upper threshold (max) or the shortest below the lower one (min)."""

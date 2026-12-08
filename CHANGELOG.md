@@ -22,9 +22,10 @@ Types of changes:
   configuration (e.g. in a Docker image that runs many configurations), and `koality extensions list` shows the
   installed ones ([#384](https://github.com/ottogroup/koality/issues/384))
 - `defaults.aggregate_at_source`: with a `database_accessor`, the values of aggregate checks (`CountCheck`,
-  `NullRatioCheck`, `AverageCheck`, `MinCheck`, `MaxCheck`, `SumCheck`, `ValuesInSetCheck`, `RangeRatioCheck`,
-  `RegexMatchCheck`, `DuplicateCheck`) are computed at the source, one query per table and filters in its SQL, instead
-  of fetching their rows (in BigQuery, not `MinCheck` and a `RangeRatioCheck` without `max_value`, whose NaN values
+  `NullRatioCheck`, `AverageCheck`, `MinCheck`, `MaxCheck`, `SumCheck`, `StddevCheck`, `StringLengthCheck`,
+  `ValuesInSetCheck`, `RollingValuesInSetCheck`, `RangeRatioCheck`, `RegexMatchCheck`, `DuplicateCheck`) are
+  computed at the source, one query per table and filters (a rolling check's over its window's days) in its SQL,
+  instead of fetching their rows (in BigQuery, not `MinCheck` and a `RangeRatioCheck` without `max_value`, whose NaN values
   BigQuery orders otherwise, [#385](https://github.com/ottogroup/koality/issues/385)); one that fails or warns has its
   rows fetched afterwards for its diagnostics and failing rows' keys, so a passing run fetches none
   ([#238](https://github.com/ottogroup/koality/issues/238))
