@@ -193,6 +193,16 @@ declare every extension a run needs to run it offline. Run `koality setup` where
     CMD ["koality", "run", "--config_path", "checks.yaml"]
     ```
 
+    An image that runs many configurations, each mounted or passed in when the container starts, has none to set up
+    from: `koality extensions install` installs extensions by name instead, each as `NAME` or `NAME@REPOSITORY`
+    (`core` by default, `community`, or a URL or path), and `koality extensions list` shows what the image has. Each
+    configuration still declares the extensions it needs, which the run then only loads.
+
+    ```dockerfile
+    RUN koality extensions install bigquery@community httpfs
+    ENTRYPOINT ["koality", "run", "--config_path", "/checks/checks.yaml"]
+    ```
+
 - **CI:** in a step before the run, and cache `extension_directory` (e.g. `~/.duckdb/extensions` with
   `actions/cache`, keyed on the DuckDB version).
 
