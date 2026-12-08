@@ -339,3 +339,32 @@ def test_a_rolling_check_gets_its_window_s_query_and_diagnostics() -> None:
     assert aggregated == fetched
     assert aggregated[0]["VALUE"] == pytest.approx(1 / 4)
     assert aggregated[0]["DIAGNOSTICS"]["rows"] == [{"value": None, "count": 2}, {"value": "y", "count": 1}]
+
+
+@pytest.mark.parametrize("aggregate_at_source", [False, True], ids=["fetched", "at the source"])
+def test_a_rolling_check_with_an_empty_window_is_missing_data(aggregate_at_source: bool) -> None:  # noqa: FBT001
+    """Also next to a longer window with rows, and the same with and without the setting.
+
+    https://github.com/ottogroup/koality/issues/390
+    """
+    window = {"check_type": "RollingValuesInSetCheck", "check_column": "status", "value_set": ["x"]}
+    short = {**window, "rolling_days": 1, "lower_threshold": 0}
+    long = {**window, "check_column": "k", "value_set": ["a"], "rolling_days": 5, "lower_threshold": 0}
+    config = Config.model_validate(
+        {
+            "name": "aggregates",
+            "database_setup": "",
+            "database_accessor": "src",
+            "defaults": {
+                "table": "orders",
+                "filters": {"day": {"column": "d", "value": "2024-01-12", "type": "date"}},
+                "aggregate_at_source": aggregate_at_source,
+            },
+            "check_bundles": [{"name": "b", "checks": [short, long]}],
+        },
+    )
+
+    short_result, long_result = _executor(config).run()
+
+    assert (short_result["METRIC_NAME"], short_result["DATE"]) == ("data_exists", "2024-01-12")
+    assert (long_result["METRIC_NAME"], long_result["RESULT"]) == ("k_rolling_values_in_set_ratio", "SUCCESS")
