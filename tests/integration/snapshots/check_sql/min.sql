@@ -18,6 +18,3 @@ WHERE
 
 -- source aggregate (duckdb)
 MIN(amount)
-
--- source aggregate (bigquery)
-MIN(amount)

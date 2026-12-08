@@ -499,3 +499,19 @@ def test_bigquery_plan_is_a_dry_run_of_the_query(row: tuple, plan: str) -> None:
             "SELECT * FROM bigquery_query('bq', $bq_$SELECT 'it''s' AS $bq$bq_$, dry_run := TRUE)"
         ),
     ]
+
+
+def test_checks_depending_on_nan_aren_t_computed_at_bigquery() -> None:
+    """BigQuery's MIN returns NaN if any value is NaN, unlike DuckDB's (https://github.com/ottogroup/koality/issues/385)."""
+    from koality.checks import AverageCheck, MaxCheck, MinCheck, RangeRatioCheck  # noqa: PLC0415
+    from koality.utils import DUCKDB_DIALECT  # noqa: PLC0415
+
+    bigquery = BigQueryBackend(duckdb.connect(), "bq", None)
+    affected = [MinCheck("", None, "t", "x"), RangeRatioCheck("", None, "t", "x", min_value=0)]
+
+    assert all(check.source_aggregate(bigquery) is None for check in affected)
+    assert all(check.source_aggregate(DUCKDB_DIALECT) is not None for check in affected)
+    # Their MAX is NaN and a NaN is outside a range with a maximum in both
+    assert MaxCheck("", None, "t", "x").source_aggregate(bigquery) == "MAX(x)"
+    assert RangeRatioCheck("", None, "t", "x", min_value=0, max_value=1).source_aggregate(bigquery) is not None
+    assert AverageCheck("", None, "t", "x").source_aggregate(bigquery) == "AVG(x)"
