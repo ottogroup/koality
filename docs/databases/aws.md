@@ -156,6 +156,11 @@ check_bundles:
 a run. The extension only reads, so point `result_table` (and `keys_table`) at another database, e.g. a DuckDB file
 or Postgres attached in `database_setup`, as `catalog.schema.table`.
 
-This route isn't tested by CI or by koality's maintainers yet; see
-[issue #189](https://github.com/ottogroup/koality/issues/189) for what to check against a real Athena workgroup, and
-report what you find there.
+Koality picks its Athena backend for the attached catalog: it reads as the default backend does (Athena runs the
+extension's queries on its DuckDB engine, in DuckDB's SQL) and refuses a `result_table` or `keys_table` in Athena's
+catalog with a clear message, before any check queries Athena (and `koality validate --connect` reports it).
+
+**Not tested against Athena yet.** There's no Athena emulator and the project has no AWS account, so neither CI nor
+the maintainers have run koality against a real workgroup. Opt-in live tests exist for that (`tests/live_athena/`,
+see [CONTRIBUTING](https://github.com/ottogroup/koality/blob/main/CONTRIBUTING.md)); if you run them, or use koality
+with Athena, please report what you find in [issue #189](https://github.com/ottogroup/koality/issues/189).

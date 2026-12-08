@@ -150,6 +150,21 @@ its coverage alone stays above the threshold. Codecov's patch check can then cou
 lines only the live tests reach (e.g. in the BigQuery backend) as uncovered. A push
 or manual run always runs the live tests, so a missing secret fails it.
 
+#### Live Amazon Athena tests
+
+`tests/live_athena/` checks koality against a real Athena workgroup through AWS's DuckDB `athena` extension: that it
+installs and attaches, that the checks' values are the same with `aggregate_at_source`, that results go to another
+database (Athena is read-only), and `explain`/`validate --connect`. **They have never been run**: there's no Athena
+emulator, and the project has no AWS account, so CI doesn't run them. With access to a workgroup, run them with
+credentials from the AWS credential chain (e.g. after `aws sso login`) and report the result in
+[#189](https://github.com/ottogroup/koality/issues/189):
+
+```bash
+KOALITY_ATHENA_LIVE=1 KOALITY_ATHENA_REGION=eu-central-1 KOALITY_ATHENA_WORKGROUP=primary \
+KOALITY_ATHENA_DATABASE=my_db KOALITY_ATHENA_TABLE=orders KOALITY_ATHENA_COLUMN=amount \
+KOALITY_ATHENA_DATE_COLUMN=order_date KOALITY_ATHENA_DATE=2024-01-31 poe test_athena_live
+```
+
 ### Code Quality
 
 We use [Ruff](https://docs.astral.sh/ruff/) for linting and formatting. It also formats the Python examples in

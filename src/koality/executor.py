@@ -1236,7 +1236,15 @@ class CheckExecutor:
                     for column in sorted(columns)
                     if column != "*" and _top_level_column(column) not in available
                 )
-        return problems
+        return [*problems, *self._write_problems()]
+
+    def _write_problems(self) -> list[str]:
+        """Return why the run's result_table or keys_table can't be written (see `Backend.write_problem`)."""
+        return [
+            f"{name} '{table}': {problem}"
+            for name, table in (("result_table", self.result_table), ("keys_table", self.keys_table))
+            if table is not None and (problem := self.backend.write_problem(table))
+        ]
 
     def _read_columns(self, check: DataQualityCheck, *, fetched: bool) -> dict[tuple[str, str], set[str]]:
         """Return the columns `check` reads per (accessor, table), also of a table in another database.
@@ -1273,6 +1281,10 @@ class CheckExecutor:
         self.check_warned = False
         self._data_existence_cache = {}
         self.checks = self._instantiate_checks()
+        # Before the checks query the source, e.g. a result_table in a read-only Athena catalog
+        # (https://github.com/ottogroup/koality/issues/400)
+        if problems := self._write_problems():
+            raise DatabaseError("; ".join(problems))
         if self.keys_table is not None:
             for check in self.checks:
                 check.keys_limit = self.config.defaults.keys_limit

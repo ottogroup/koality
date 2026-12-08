@@ -162,6 +162,14 @@ class Backend(SqlDialect, abc.ABC):
         msg = f"{type(self).__name__} can't read result_table, which adaptive_thresholds need"
         raise DatabaseError(msg)
 
+    def write_problem(self, table: str) -> str | None:  # noqa: ARG002
+        """Return why `table`, a `result_table` or `keys_table`, can't be written, or None (the default).
+
+        Checked before a run's checks query the source, and by `koality validate --connect`, so that e.g. a read-only
+        source fails at once (https://github.com/ottogroup/koality/issues/400).
+        """
+        return None
+
     def write_keys(
         self,
         keys_table: str,  # noqa: ARG002
