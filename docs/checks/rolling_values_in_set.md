@@ -35,6 +35,9 @@ Plus the [options every check has](index.md#options-of-every-check).
 
 Rows whose value is in the set ÷ all rows of the window, between 0 and 1. Named `<column>_rolling_values_in_set_ratio`. The check passes if `lower_threshold <= value <= upper_threshold`.
 
+A window without rows (for the other filters) fails as missing data (`data_exists`); a window with some rows is
+checked, also if the checked day has none.
+
 ## Generated SQL
 
 The query koality runs for the example above, on the rows it fetched for the window (see `koality explain`):

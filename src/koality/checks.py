@@ -1449,6 +1449,21 @@ class RollingValuesInSetCheck(ValuesInSetCheck):
 
         return where
 
+    def assemble_data_exists_query(self) -> str:
+        """Find a window without rows: its days, not the whole table (https://github.com/ottogroup/koality/issues/390).
+
+        So it reports missing data as when computed at the source, where its rows are its window's.
+        """
+        if self._aggregated():
+            return super().assemble_data_exists_query()
+        return f"""
+        SELECT
+            IF(COUNT(*) > 0, '', {sql_literal(self.table)}) AS empty_table
+        FROM
+            {self.table_ref(self.table)}
+        {self.diagnostics_where()}
+        """
+
 
 class DuplicateCheck(ColumnTransformationCheck):
     """Check the number of duplicates of a column, or of a combination of columns (a composite key).

@@ -313,6 +313,9 @@ Types of changes:
 
 ### Fixed
 
+- A `RollingValuesInSetCheck` whose window has no rows fails as missing data: its missing-data query read the whole
+  table (or every row fetched for the table's checks) instead of its window, so next to a check with rows it reported
+  a NULL value instead, unlike with `aggregate_at_source` ([#390](https://github.com/ottogroup/koality/issues/390))
 - The diagnostics of a `DuplicateCheck` with `check_columns` or a `ConditionCheck` with `columns` show a column named
   `count` as `count_1`, whose values the rows' count overwrote
   ([#362](https://github.com/ottogroup/koality/issues/362))
