@@ -264,3 +264,75 @@ def test_setup_with_invalid_config(tmp_path: Path) -> None:
     assert result.exit_code == EXIT_ERROR
     assert "is invalid" in result.output
     assert not (tmp_path / "extensions").exists()
+
+
+def test_extensions_install_then_offline_run(tmp_path: Path) -> None:
+    """`koality extensions install` needs no configuration; a run then loads the extension without network access.
+
+    https://github.com/ottogroup/koality/issues/384
+    """
+    runner = CliRunner()
+    directory = tmp_path / "extensions"
+    install = ["extensions", "install", "sqlite@core", "json", "--extension_directory", str(directory)]
+
+    first = runner.invoke(cli, install)
+    if first.exit_code == EXIT_ERROR and "Could not install DuckDB extension 'sqlite'" in first.output:
+        pytest.skip(f"DuckDB's sqlite extension can't be downloaded: {first.output}")
+    assert first.exit_code == EXIT_OK, first.output
+    listed = runner.invoke(cli, ["extensions", "list", "--extension_directory", str(directory)])
+
+    assert first.output.splitlines()[0].startswith("sqlite: Installed from core, loads with DuckDB")
+    assert first.output.splitlines()[1].startswith("json: Already installed")
+    assert listed.exit_code == EXIT_OK
+    assert "json: " in listed.output
+    assert "built in" in listed.output
+    assert any(line.startswith("sqlite_scanner: ") and line.endswith(", core") for line in listed.output.splitlines())
+
+    source = tmp_path / "source.db"
+    database_setup = f"ATTACH '{source}' AS src (TYPE sqlite); CREATE TABLE src.orders AS SELECT DATE '2024-01-01' AS d"
+    run_config = tmp_path / "checks.yaml"
+    run_config.write_text(
+        yaml.safe_dump(
+            {
+                "name": "extensions",
+                # Unreachable: the run works only because the extension is already installed
+                "extensions": [{"name": "sqlite", "repository": UNREACHABLE_REPOSITORY}],
+                "extension_directory": str(directory),
+                "database_setup": database_setup,
+                "database_accessor": "",
+                "defaults": {},
+                "check_bundles": [],
+            },
+        ),
+    )
+    result = runner.invoke(cli, ["run", "--config_path", str(run_config)])
+
+    assert result.exit_code == EXIT_OK, result.output
+
+
+@pytest.mark.parametrize("spec", ["bad name", "@community", "sqlite@"])
+def test_extensions_install_rejects_a_malformed_name(spec: str) -> None:
+    """NAME or NAME@REPOSITORY, with a name of letters, digits and underscores and a non-empty repository."""
+    result = CliRunner().invoke(cli, ["extensions", "install", spec])
+
+    assert result.exit_code == EXIT_ERROR
+    assert "isn't an extension" in result.output
+
+
+def test_extensions_install_fails_when_an_extension_cannot_be_installed(tmp_path: Path) -> None:
+    """It exits with 2 and names the extension, as `koality setup` does."""
+    result = CliRunner().invoke(
+        cli,
+        ["extensions", "install", f"missing_ext@{UNREACHABLE_REPOSITORY}", "--extension_directory", str(tmp_path)],
+    )
+
+    assert result.exit_code == EXIT_ERROR
+    assert "Could not install DuckDB extension 'missing_ext' from http://127.0.0.1:9" in result.output
+
+
+def test_extensions_list_rejects_a_missing_extension_directory(tmp_path: Path) -> None:
+    """A mistyped --extension_directory is an error, rather than a list of only the extensions built into DuckDB."""
+    result = CliRunner().invoke(cli, ["extensions", "list", "--extension_directory", str(tmp_path / "missing")])
+
+    assert result.exit_code == EXIT_ERROR
+    assert "does not exist" in result.output

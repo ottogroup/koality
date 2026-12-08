@@ -72,7 +72,8 @@ def load_extensions(
             msg = (
                 f"Could not load DuckDB extension '{extension.name}' with DuckDB {duckdb.__version__}: {e}\n"
                 "If it was installed for another DuckDB version or is damaged, reinstall it with "
-                "`koality setup --force`; an extension from a custom repository must also be signed."
+                "`koality setup --force` (or `koality extensions install --force`); an extension from a custom "
+                "repository must also be signed."
             )
             raise ExtensionError(msg) from e
         statuses.append(ExtensionStatus(extension, installed=install))

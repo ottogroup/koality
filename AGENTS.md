@@ -60,6 +60,7 @@ Purpose: Guide Copilot to produce accurate, minimal, and maintainable changes fo
 ## CLI behavior
 - Primary command: `koality --config_path <file>`
 - `koality setup --config_path <file>` installs the config's DuckDB extensions without running checks
+- `koality extensions install NAME[@REPOSITORY]... [--extension_directory] [--force]` installs extensions by name, without a config; `koality extensions list` lists the installed ones
 - `koality validate --config_path <file> [--connect]` validates the config as `run` loads it; `--connect` also checks tables and columns via `Backend.columns`
 - `koality init --template | --table <t> [--database_setup] [--database_accessor] [--extension] [--date_column] [-dsv] [--output]` writes a starter config; with `--table` it profiles the table (`SUMMARIZE` of its latest date's rows), proposes checks and sets thresholds around their results on that data (`src/koality/init.py`)
 - `koality schema` prints the config's JSON Schema (`models.config_json_schema`); `docs/schema.json` publishes it and must be regenerated (`uv run koality schema > docs/schema.json`) after a config model change, which `tests/unit/test_schema.py` checks

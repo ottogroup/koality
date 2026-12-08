@@ -128,3 +128,17 @@ def test_paragraphs_already_marked_are_kept() -> None:
     help_text = _format_help("Run.\n\n\b\n    a  b\n    c  d\n")
 
     assert "\b\n    a  b\n    c  d" in help_text
+
+
+@pytest.mark.parametrize("command", ["install", "list"])
+def test_extensions_subcommands_example_commands_are_not_wrapped(command: str) -> None:
+    """The `koality extensions` subcommands' example commands are shown on one line too."""
+    doc = inspect.getdoc(cli.commands["extensions"].commands[command].callback) or ""  # ty:ignore[unresolved-attribute]
+    examples = [line.strip() for line in doc.partition("Usage examples:")[2].splitlines() if line.strip()]
+    result = CliRunner().invoke(cli, ["extensions", command, "--help"], terminal_width=60)
+    output_lines = [line.strip() for line in result.output.splitlines()]
+
+    assert result.exit_code == 0, result.output
+    assert examples
+    for example in examples:
+        assert example in output_lines

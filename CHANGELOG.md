@@ -18,6 +18,9 @@ Types of changes:
 
 ### Added
 
+- `koality extensions install NAME[@REPOSITORY]...` installs and loads DuckDB extensions by name, without a
+  configuration (e.g. in a Docker image that runs many configurations), and `koality extensions list` shows the
+  installed ones ([#384](https://github.com/ottogroup/koality/issues/384))
 - `defaults.aggregate_at_source`: with a `database_accessor`, the values of aggregate checks (`CountCheck`,
   `NullRatioCheck`, `AverageCheck`, `MinCheck`, `MaxCheck`, `SumCheck`, `ValuesInSetCheck`, `RangeRatioCheck`,
   `RegexMatchCheck`, `DuplicateCheck`) are computed at the source, one query per table and filters in its SQL, instead

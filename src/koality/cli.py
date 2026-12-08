@@ -10,6 +10,7 @@ Example:
     $ koality validate --config_path checks.yaml
     $ koality explain --config_path checks.yaml
     $ koality setup --config_path checks.yaml
+    $ koality extensions install bigquery@community httpfs
     $ koality print --config_path checks.yaml --format json
     ```
 
@@ -20,6 +21,7 @@ Commands:
     - init: Generate a starter configuration, from a table's data or as a commented template.
     - explain: Show the resolved checks, their filters and thresholds, and the SQL a run executes.
     - setup: Install the DuckDB extensions a configuration declares, without executing checks.
+    - extensions: Install DuckDB extensions by name (install) and list the installed ones (list), without a config.
     - print: Print the resolved configuration in various formats.
 
 """
@@ -173,9 +175,16 @@ class _Command(click.Command):
 
 
 class _Group(click.Group):
-    """The koality command group, whose commands are `_Command`s."""
+    """A koality command group, whose commands are `_Command`s and groups `_Group`s, with its help as theirs."""
 
     command_class = _Command
+    group_class = type
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:  # noqa: ANN401
+        """Create the group, preparing its help for Click's wrapping (see `_Command`)."""
+        super().__init__(*args, **kwargs)
+        if self.help:
+            self.help = _format_help(self.help)
 
 
 @click.group(cls=_Group)
@@ -1327,12 +1336,22 @@ def setup(config_path: Path, force: bool) -> None:  # noqa: FBT001
     if not config.extensions:
         click.echo(f"Configuration '{config_path}' declares no extensions.")
         return
+    _install_extensions(config.extensions, config.extension_directory, force=force)
+
+
+def _install_extensions(
+    extensions: list[ExtensionConfig],
+    extension_directory: str | None,
+    *,
+    force: bool,
+) -> None:
+    """Install `extensions` (if missing, or all with `force`) into `extension_directory` and load each, reporting it."""
     try:
-        duckdb_client = connect(config.extension_directory)
+        duckdb_client = connect(extension_directory)
         try:
             statuses = load_extensions(
                 duckdb_client,
-                config.extensions,
+                extensions,
                 force_install=force,
                 install_hint=SETUP_INSTALL_HINT,
             )
@@ -1351,6 +1370,117 @@ def setup(config_path: Path, force: bool) -> None:  # noqa: FBT001
         source = f" from {status.extension.repository}" if status.extension.repository else ""
         action = f"Installed{source}" if status.installed else "Already installed"
         click.echo(f"{status.extension.name}: {action}, loads with DuckDB {duckdb.__version__}")
+
+
+@cli.group(name="extensions")
+def extensions_group() -> None:
+    """Install and list DuckDB extensions without a configuration, e.g. while building a Docker image.
+
+    Unlike `koality setup`, which installs the extensions a configuration declares, these commands take the
+    extensions by name, so an image that runs many configurations can install them once. Each configuration still
+    declares the extensions it needs (`extensions`), which `koality run` then only loads.
+
+    Usage examples:
+
+        koality extensions install bigquery@community httpfs
+
+        koality extensions list
+
+    """
+
+
+_EXTENSION_DIRECTORY_HELP = (
+    "Where DuckDB installs extensions, as a configuration's extension_directory (DuckDB's default if not set)."
+)
+
+
+def _extension(spec: str) -> ExtensionConfig:
+    """Return the extension `spec` names: `NAME` or `NAME@REPOSITORY` (core, community, or a URL or path)."""
+    name, at, repository = spec.partition("@")
+    msg = f"{spec!r} isn't an extension: write NAME or NAME@REPOSITORY (e.g. bigquery@community)"
+    if at and not repository:
+        raise click.BadParameter(msg)
+    try:
+        return ExtensionConfig(name=name, repository=repository or None)
+    except ValidationError as e:
+        raise click.BadParameter(msg) from e
+
+
+@extensions_group.command(name="install")
+@click.argument("names", nargs=-1, required=True, metavar="NAME[@REPOSITORY]...")
+@click.option(
+    "--extension_directory",
+    type=click.Path(file_okay=False),
+    default=None,
+    help=_EXTENSION_DIRECTORY_HELP,
+)
+@click.option(
+    "--force",
+    is_flag=True,
+    default=False,
+    help="Reinstall extensions that are already installed, e.g. one installed for another DuckDB version.",
+)
+def extensions_install(names: tuple[str, ...], extension_directory: str | None, force: bool) -> None:  # noqa: FBT001
+    """Install DuckDB extensions by name, without a configuration.
+
+    Installs each extension that isn't installed yet, from its repository after an `@` (`core` by default,
+    `community`, or a URL or path), and loads it to check that it works with this DuckDB version, as `koality
+    setup` does for a configuration's extensions. Run it while building a Docker image that runs many
+    configurations: `koality run` then loads the extensions without network access
+    (https://github.com/ottogroup/koality/issues/384).
+
+    Exit codes:
+
+        0: All extensions are installed and load.
+
+        2: A name is malformed, or an extension could not be installed or loaded.
+
+    Usage examples:
+
+        koality extensions install bigquery@community
+
+        koality extensions install httpfs postgres --extension_directory /opt/duckdb/extensions
+
+    """
+    _install_extensions([_extension(name) for name in names], extension_directory, force=force)
+
+
+@extensions_group.command(name="list")
+@click.option(
+    "--extension_directory",
+    type=click.Path(exists=True, file_okay=False),
+    default=None,
+    help=_EXTENSION_DIRECTORY_HELP,
+)
+def extensions_list(extension_directory: str | None) -> None:
+    """List the installed DuckDB extensions, with their version and where they were installed from.
+
+    Built-in extensions (e.g. parquet) are marked as such. Use it to check what an image has installed.
+
+    Usage examples:
+
+        koality extensions list
+
+        koality extensions list --extension_directory /opt/duckdb/extensions
+
+    """
+    try:
+        duckdb_client = connect(extension_directory)
+        try:
+            rows = duckdb_client.execute(
+                "SELECT extension_name, extension_version, installed_from, install_mode FROM duckdb_extensions() "
+                "WHERE installed ORDER BY extension_name",
+            ).fetchall()
+        finally:
+            duckdb_client.close()
+    except duckdb.Error as e:
+        raise RunError(str(e)) from e
+    for name, version, source, mode in rows:
+        if mode == "STATICALLY_LINKED":
+            origin = "built in"
+        else:
+            origin = source or ("core" if mode == "REPOSITORY" else "unknown source")
+        click.echo(f"{name}: {version or 'unknown version'}, {origin}")
 
 
 @cli.command(name="print")
