@@ -142,8 +142,11 @@ defaults:
 It applies to `CountCheck`, `NullRatioCheck`, `AverageCheck`, `MinCheck`, `MaxCheck`, `SumCheck`, `ValuesInSetCheck`,
 `RangeRatioCheck`, `RegexMatchCheck` and `DuplicateCheck`; the other checks' rows are fetched as before, for a table
 only with the columns those checks read. The values are the same (the contract suite compares them on every source),
-and so are the results, `result_table` and the reports, but a failed check computed at the source has no
-[diagnostics](results.md#diagnostics) yet, nor failing rows' keys for [`keys_table`](results.md#the-keys-table)
+and so are the results, `result_table` and the reports. A check computed at the source that fails (or warns) and has
+diagnostics to show (not e.g. a `CountCheck`, whose rows explain nothing) has its rows fetched after all checks ran,
+only its columns and its filters', for its [diagnostics](results.md#diagnostics) and failing rows' keys (for
+[`keys_table`](results.md#the-keys-table)); its value and result stay the source's. So a run whose checks pass fetches
+no rows; if they can't be fetched, the result stands without diagnostics
 ([#238](https://github.com/ottogroup/koality/issues/238)). In BigQuery,
 `MinCheck`, `MaxCheck` and a `RangeRatioCheck` with one bound can differ from fetched rows on a column with NaN values
 ([#385](https://github.com/ottogroup/koality/issues/385)). If a source can't run a query (e.g. a function it lacks),

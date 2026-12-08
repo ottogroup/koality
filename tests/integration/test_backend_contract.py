@@ -919,7 +919,8 @@ def test_check_computed_at_the_source_gives_the_same_result(
     (result,) = results
     assert result["VALUE"] == pytest.approx(case.value), result
     assert result["RESULT"] == case.result, result
-    # Not fallen back to fetching rows
+    # Not fallen back to fetching rows: the value is the source's, also for a failed check, whose diagnostics come
+    # from its rows fetched afterwards
     assert executor.checks[0].aggregate_table is not None
 
 
