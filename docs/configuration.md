@@ -130,9 +130,8 @@ For BigQuery, `table` is passed to BigQuery as written, e.g. `dataset.table` or 
 With a `database_accessor`, koality fetches the rows its checks read (a day's partition, the columns they name) into
 an in-memory staging catalog and computes every check there. Set `defaults.aggregate_at_source: true` to compute the
 values of aggregate checks at the source instead: one query per table and filters, in the source's SQL (e.g.
-BigQuery's), returns all of them in one row, so their rows are never transferred or held in memory. For BigQuery that
-saves the transfer of the rows (and the Storage Read API's charge for it), not the query's own cost, which bills the
-columns scanned either way.
+BigQuery's), returns all of them in one row, so their rows are never transferred or held in memory. It's off by
+default, as whether it saves or costs depends on the configuration ([below](#does-it-cost-more)).
 
 ```yaml
 defaults:
@@ -155,6 +154,26 @@ comparison with NaN is false, while koality's values follow DuckDB, where NaN is
 koality logs a warning and fetches those checks' rows instead.
 `koality explain` shows the queries. Without a `database_accessor`, the checks read the source directly, so the
 setting changes nothing.
+
+#### Does it cost more?
+
+For a source that bills per query, such as BigQuery (on-demand: the bytes of the columns a query scans, at least 10 MB
+per query), the number of queries a run sends matters, and the setting changes it:
+
+- **It saves** the transfer of the rows out of the source (in BigQuery, the Storage Read API's charge per byte read),
+  koality's memory and time. A table whose checks are all computed at the source, with one set of filters (e.g. the
+  day), is scanned once either way, with only a row instead of the day's rows coming back.
+- **It costs more** when a table is scanned more often:
+    - a table with checks that aren't computed at the source (e.g. a `QuantileCheck`, `IqrOutlierCheck` or
+      `MatchRateCheck`) is scanned by the aggregate query and again by the fetch of those checks' rows;
+    - checks of a table with different filters (e.g. an identifier filter per shop) share one fetch query today, with
+      their conditions combined; at the source, each set of filters is a query of its own, each scanning the day again;
+    - a failed check with diagnostics has its rows fetched afterwards, another scan of its table.
+
+To compare, run `koality explain --connect` with the setting on and off: for BigQuery, each query's plan is a dry run
+with the bytes it would process (free), the fetch queries' and the aggregate queries' alike. For databases DuckDB
+attaches (e.g. Postgres) or files, nothing is billed per query; the setting then trades the rows' transfer and memory
+for more queries.
 
 ### DuckDB extensions
 
