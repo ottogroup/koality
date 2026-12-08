@@ -2,6 +2,7 @@
 """Unit tests for filter parsing functionality."""
 
 import datetime as dt
+from collections.abc import Callable
 
 import pytest
 
@@ -10,6 +11,19 @@ from koality.models import Config, FilterConfig, _Defaults
 from koality.utils import SqlDialect
 
 pytestmark = pytest.mark.unit
+
+
+def _on_one_day[T](call: Callable[[], T]) -> tuple[T, dt.date]:
+    """Return `call()`'s result and the UTC day it ran on, calling it again if midnight passed meanwhile.
+
+    So a relative date (e.g. "yesterday") is compared with the day it was resolved on
+    (https://github.com/ottogroup/koality/issues/382).
+    """
+    while True:
+        day = dt.datetime.now(tz=dt.UTC).date()
+        result = call()
+        if dt.datetime.now(tz=dt.UTC).date() == day:
+            return result, day
 
 
 class TestNewFiltersSyntax:
@@ -67,9 +81,9 @@ class TestNewFiltersSyntax:
                 },
             },
         }
-        result = DataQualityCheck.get_filters(kwargs.get("filters", {}))
+        result, today = _on_one_day(lambda: DataQualityCheck.get_filters(kwargs.get("filters", {})))
 
-        expected_date = (dt.datetime.now(tz=dt.UTC).date() - dt.timedelta(days=1)).isoformat()
+        expected_date = (today - dt.timedelta(days=1)).isoformat()
         assert result == {"date": {"column": "DATE", "value": expected_date, "operator": "=", "type": "date"}}
 
     def test_date_type_with_today(self) -> None:
@@ -83,9 +97,9 @@ class TestNewFiltersSyntax:
                 },
             },
         }
-        result = DataQualityCheck.get_filters(kwargs.get("filters", {}))
+        result, today = _on_one_day(lambda: DataQualityCheck.get_filters(kwargs.get("filters", {})))
 
-        expected_date = dt.datetime.now(tz=dt.UTC).date().isoformat()
+        expected_date = today.isoformat()
         assert result == {"date": {"column": "DATE", "value": expected_date, "operator": "=", "type": "date"}}
 
     def test_date_type_with_inline_offset(self) -> None:
@@ -99,9 +113,9 @@ class TestNewFiltersSyntax:
                 },
             },
         }
-        result = DataQualityCheck.get_filters(kwargs.get("filters", {}))
+        result, today = _on_one_day(lambda: DataQualityCheck.get_filters(kwargs.get("filters", {})))
 
-        expected_date = (dt.datetime.now(tz=dt.UTC).date() - dt.timedelta(days=2)).isoformat()
+        expected_date = (today - dt.timedelta(days=2)).isoformat()
         assert result == {"date": {"column": "DATE", "value": expected_date, "operator": "=", "type": "date"}}
 
     def test_date_type_with_yesterday_offset(self) -> None:
@@ -115,9 +129,9 @@ class TestNewFiltersSyntax:
                 },
             },
         }
-        result = DataQualityCheck.get_filters(kwargs.get("filters", {}))
+        result, today = _on_one_day(lambda: DataQualityCheck.get_filters(kwargs.get("filters", {})))
 
-        expected_date = (dt.datetime.now(tz=dt.UTC).date() - dt.timedelta(days=3)).isoformat()
+        expected_date = (today - dt.timedelta(days=3)).isoformat()
         assert result == {"date": {"column": "DATE", "value": expected_date, "operator": "=", "type": "date"}}
 
     def test_date_type_auto_parses(self) -> None:
@@ -131,9 +145,9 @@ class TestNewFiltersSyntax:
                 },
             },
         }
-        result = DataQualityCheck.get_filters(kwargs.get("filters", {}))
+        result, today = _on_one_day(lambda: DataQualityCheck.get_filters(kwargs.get("filters", {})))
 
-        expected_date = (dt.datetime.now(tz=dt.UTC).date() - dt.timedelta(days=1)).isoformat()
+        expected_date = (today - dt.timedelta(days=1)).isoformat()
         assert result == {"date": {"column": "DATE", "value": expected_date, "operator": "=", "type": "date"}}
 
     def test_other_type_does_not_parse(self) -> None:
@@ -174,9 +188,9 @@ class TestNewFiltersSyntax:
                 ),
             },
         }
-        result = DataQualityCheck.get_filters(kwargs.get("filters", {}))
+        result, today = _on_one_day(lambda: DataQualityCheck.get_filters(kwargs.get("filters", {})))
 
-        expected_date = (dt.datetime.now(tz=dt.UTC).date() - dt.timedelta(days=1)).isoformat()
+        expected_date = (today - dt.timedelta(days=1)).isoformat()
         assert result == {"date": {"column": "DATE", "value": expected_date, "operator": "=", "type": "date"}}
 
     def test_filter_with_filter_config_and_inline_offset(self) -> None:
@@ -190,9 +204,9 @@ class TestNewFiltersSyntax:
                 ),
             },
         }
-        result = DataQualityCheck.get_filters(kwargs.get("filters", {}))
+        result, today = _on_one_day(lambda: DataQualityCheck.get_filters(kwargs.get("filters", {})))
 
-        expected_date = (dt.datetime.now(tz=dt.UTC).date() - dt.timedelta(days=2)).isoformat()
+        expected_date = (today - dt.timedelta(days=2)).isoformat()
         assert result == {"date": {"column": "DATE", "value": expected_date, "operator": "=", "type": "date"}}
 
     def test_filter_without_column_is_skipped(self) -> None:
@@ -226,9 +240,9 @@ class TestNewFiltersSyntax:
                 "shop_id": {"column": "shop_code", "value": "SHOP001"},
             },
         }
-        result = DataQualityCheck.get_filters(kwargs.get("filters", {}))
+        result, today = _on_one_day(lambda: DataQualityCheck.get_filters(kwargs.get("filters", {})))
 
-        expected_date = (dt.datetime.now(tz=dt.UTC).date() - dt.timedelta(days=1)).isoformat()
+        expected_date = (today - dt.timedelta(days=1)).isoformat()
         assert result == {
             "date": {"column": "DATE", "value": expected_date, "operator": "=", "type": "date"},
             "shop_id": {"column": "shop_code", "value": "SHOP001", "operator": "=", "type": "other"},
