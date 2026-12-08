@@ -18,6 +18,11 @@ Types of changes:
 
 ### Added
 
+- `AthenaBackend` for an Amazon Athena catalog attached by AWS's `athena` extension: it reads as the default backend
+  and refuses a `result_table` or `keys_table` in Athena's catalog, which is read-only, before any check queries it
+  (`Backend.write_problem`, also reported by `validate --connect`, [#400](https://github.com/ottogroup/koality/issues/400)); opt-in
+  live tests (`poe test_athena_live`) exist but haven't been run, as there's no Athena emulator or AWS account
+  ([#189](https://github.com/ottogroup/koality/issues/189))
 - An extension's `repository` can be a repository host DuckDB knows, e.g. `aws.amazon.com` for AWS's `athena`
   extension, which reads tables through Amazon Athena (documented, not tested yet:
   [#189](https://github.com/ottogroup/koality/issues/189)); it was passed to DuckDB as a URL

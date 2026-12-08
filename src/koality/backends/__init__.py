@@ -14,6 +14,7 @@ from importlib.metadata import entry_points
 
 import duckdb
 
+from koality.backends.athena import AthenaBackend
 from koality.backends.base import Backend
 from koality.backends.bigquery import BigQueryBackend, bigquery_literal
 from koality.backends.duckdb_catalog import DuckDBBackend
@@ -21,6 +22,7 @@ from koality.models import DatabaseProvider
 
 __all__ = [
     "ENTRY_POINT_GROUP",
+    "AthenaBackend",
     "Backend",
     "BigQueryBackend",
     "DuckDBBackend",
@@ -33,7 +35,7 @@ log = logging.getLogger(__name__)
 
 ENTRY_POINT_GROUP = "koality.backends"
 
-_BUILT_IN: tuple[type[Backend], ...] = (DuckDBBackend, BigQueryBackend)
+_BUILT_IN: tuple[type[Backend], ...] = (DuckDBBackend, BigQueryBackend, AthenaBackend)
 _BACKENDS: dict[str, type[Backend]] = {}
 _entry_points_loaded = False
 # Reentrant, since a plugin may call register_backend on import while its entry point is being loaded
