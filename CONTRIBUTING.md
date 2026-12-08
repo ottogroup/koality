@@ -225,9 +225,14 @@ a manual run from `main`) show a banner saying they describe the development ver
 (`poe docs_serve`) one saying they're a local build (`overrides/main.html`). This needs the repository's Pages source
 set to "GitHub Actions" (Settings → Pages) and the `github-pages` environment's deployment rules to allow release tags
 (`v*`), since the workflow deploys from the release's tag, and `main`; both are set. To redeploy the docs, run the
-`Docs` workflow manually: from the latest release's tag (`gh workflow run docs.yml --ref <tag>`) for the release's
-docs, or from `main` (`--ref main`) for the development version's, which replace them until the next release. A manual
-run of `Release` publishes to PyPI only when its `publish` input is checked and it runs from a release tag.
+`Docs` workflow manually: from `main` (`gh workflow run docs.yml --ref main`) for the development version's docs, which
+replace the release's until the next release, or with a release's tag (`--ref main -f tag=<tag>`) for its docs.
+
+GitHub Pages keeps the first deployment of a commit: a later deployment of the same commit reports success but changes
+nothing. So don't deploy the docs from `main` while its newest commit is the one you're about to release (e.g. right
+after merging the release's pull request), or the release's own deployment won't replace them; if it happened, deploy
+the release's docs with `-f tag=<tag>` once `main` has a newer commit (each run deploys as the commit it runs on). A
+manual run of `Release` publishes to PyPI only when its `publish` input is checked and it runs from a release tag.
 
 ## Pull Request Guidelines
 

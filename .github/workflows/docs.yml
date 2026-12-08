@@ -2,6 +2,13 @@ name: Docs
 
 on:
   workflow_dispatch:
+    inputs:
+      tag:
+        # GitHub Pages keeps the first deployment of a commit, so a release whose commit was already deployed (e.g.
+        # from main) can't replace those docs; run from main's newest commit with the release's tag to deploy them
+        description: "Build the docs of this release tag (e.g. v1.0.0) instead of the ref the workflow runs on"
+        type: string
+        default: ""
   release:
     types:
       # Fires for a release published as such and for a pre-release promoted to one, not for a pre-release
@@ -14,7 +21,8 @@ env:
 jobs:
   # A release's docs go live only for the newest release (not a backport such as v0.13.4 after v0.14.0), and only
   # once its version is on PyPI, which the Release workflow (release.yml) uploads. A manual run deploys the docs of
-  # the ref it runs on. A job of its own, so waiting for PyPI doesn't hold the `pages` concurrency group.
+  # the ref it runs on, or of its `tag` input. A job of its own, so waiting for PyPI doesn't hold the `pages`
+  # concurrency group.
   docs-gate:
     # The docs aren't versioned, so a pre-release mustn't replace the latest release's docs: `released` skips them
     if: ${{ github.event_name == 'workflow_dispatch' || github.event.action == 'released' }}
@@ -70,6 +78,7 @@ jobs:
       - name: Acquire sources
         uses: actions/checkout@v7
         with:
+          ref: ${{ inputs.tag || github.ref }}
           persist-credentials: false
 
       - uses: astral-sh/setup-uv@v10.3.3
@@ -86,12 +95,17 @@ jobs:
           REF_TYPE: ${{ github.ref_type }}
           SHA: ${{ github.sha }}
           EVENT_NAME: ${{ github.event_name }}
+          TAG: ${{ inputs.tag }}
         run: |
           uv run --no-project python - <<'EOF'
-          import json, os, pathlib, re, tomllib
+          import json, os, pathlib, re, subprocess, tomllib
 
           version = tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]["version"]
           ref_name, ref_type, sha = os.environ["REF_NAME"], os.environ["REF_TYPE"], os.environ["SHA"]
+          if os.environ.get("TAG"):
+              # The tag's sources, checked out above
+              ref_name, ref_type = os.environ["TAG"], "tag"
+              sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
           released = ref_type == "tag" and ref_name == f"v{version}"
           ref = ref_name if released else f"{ref_name} @ {sha[:7]}"
           path = pathlib.Path("zensical.toml")
