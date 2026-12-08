@@ -224,10 +224,10 @@ backport) doesn't replace the docs. A release's docs show its version in the hea
 a manual run from `main`) show a banner saying they describe the development version, and local builds
 (`poe docs_serve`) one saying they're a local build (`overrides/main.html`). This needs the repository's Pages source
 set to "GitHub Actions" (Settings → Pages) and the `github-pages` environment's deployment rules to allow release tags
-(`v*`), since the workflow deploys from the release's tag; both are set. To redeploy the docs, run the `Docs` workflow
-manually: from the latest release's tag (`gh workflow run docs.yml --ref <tag>`) for the release's docs, or from
-`main` (`--ref main`) for the development version's, which replace them until the next release. A manual run of `Release` publishes to PyPI only when its
-`publish` input is checked and it runs from a release tag.
+(`v*`), since the workflow deploys from the release's tag, and `main`; both are set. To redeploy the docs, run the
+`Docs` workflow manually: from the latest release's tag (`gh workflow run docs.yml --ref <tag>`) for the release's
+docs, or from `main` (`--ref main`) for the development version's, which replace them until the next release. A manual
+run of `Release` publishes to PyPI only when its `publish` input is checked and it runs from a release tag.
 
 ## Pull Request Guidelines
 
