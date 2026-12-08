@@ -65,7 +65,7 @@ jobs:
       - name: Run lint
         run: uv run poe lint
 
-  # The release builds the docs the same way, so a broken link fails here rather than the docs deploy
+  # The Docs workflow builds the docs the same way, so a broken link fails here rather than the docs deploy
   docs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.docs == 'true') }}

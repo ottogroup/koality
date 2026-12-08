@@ -1,0 +1,118 @@
+name: Docs
+
+on:
+  workflow_dispatch:
+  release:
+    types:
+      # Fires for a release published as such and for a pre-release promoted to one, not for a pre-release
+      - released
+
+env:
+  OS: "ubuntu-latest"
+  PYTHON: "3.15"
+
+jobs:
+  # A release's docs go live only for the newest release (not a backport such as v0.13.4 after v0.14.0), and only
+  # once its version is on PyPI, which the Release workflow (release.yml) uploads. A manual run deploys the docs of
+  # the ref it runs on. A job of its own, so waiting for PyPI doesn't hold the `pages` concurrency group.
+  docs-gate:
+    # The docs aren't versioned, so a pre-release mustn't replace the latest release's docs: `released` skips them
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.action == 'released' }}
+    runs-on: "ubuntu-latest"
+    permissions:
+      contents: read
+    outputs:
+      deploy: ${{ steps.gate.outputs.deploy }}
+    steps:
+      - name: Check that this release's docs should go live
+        id: gate
+        if: ${{ github.event_name == 'release' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          newest=$({ gh api --paginate "repos/$REPOSITORY/releases" \
+            --jq '.[] | select(.draft or .prerelease | not) | .tag_name'; echo "$TAG"; } | sort -V | tail -n 1)
+          if [ "$newest" != "$TAG" ]; then
+            echo "::notice::$TAG is older than the newest release $newest, so its docs don't replace the current ones"
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          version="${TAG#v}"
+          for _ in $(seq 60); do
+            if curl --fail --silent --max-time 10 --output /dev/null "https://pypi.org/pypi/koality/$version/json"; then
+              echo "deploy=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::koality $version isn't on PyPI after 10 minutes, so its docs aren't deployed"
+          exit 1
+
+  # Needs Pages source "GitHub Actions" and a `github-pages` environment that allows tags `v*` (see CONTRIBUTING.md)
+  docs:
+    needs: docs-gate
+    if: ${{ needs.docs-gate.outputs.deploy != 'false' }}
+    runs-on: "ubuntu-latest"
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Acquire sources
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@v10.3.3
+        with:
+          python-version: ${{ env.PYTHON }}
+
+      - uses: actions/configure-pages@v6
+
+      # A release's docs show its version in the header; docs built from another ref (e.g. a manual run from main)
+      # say in a banner that they describe the development version (see overrides/main.html)
+      - name: Write the version the docs are built from into zensical.toml
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          SHA: ${{ github.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          uv run --no-project python - <<'EOF'
+          import json, os, pathlib, re, tomllib
+
+          version = tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]["version"]
+          ref_name, ref_type, sha = os.environ["REF_NAME"], os.environ["REF_TYPE"], os.environ["SHA"]
+          released = ref_type == "tag" and ref_name == f"v{version}"
+          ref = ref_name if released else f"{ref_name} @ {sha[:7]}"
+          path = pathlib.Path("zensical.toml")
+          config = path.read_text()
+          if released:
+              config, count = re.subn(r'^site_name = "(.*)"$', rf'site_name = "\g<1> {version}"', config, flags=re.M)
+              assert count == 1, "site_name not found in zensical.toml"
+          elif os.environ["EVENT_NAME"] == "release":
+              print(f"::warning::The release's tag {ref_name} isn't v{version} (pyproject.toml), so its docs say they describe the development version")
+          config += f"\n[project.extra.build]\nversion = {json.dumps(version)}\nref = {json.dumps(ref)}\nreleased = {json.dumps(released)}\n"
+          path.write_text(config)
+          print(f"Docs of koality {version}, built from {ref} ({'release' if released else 'development version'})")
+          EOF
+
+      - name: Build documentation
+        run: uv run --only-group docs zensical build --strict --clean
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5
