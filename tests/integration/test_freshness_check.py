@@ -8,6 +8,7 @@ import duckdb
 import pytest
 from pydantic import ValidationError
 
+from koality import executor as executor_module
 from koality.exceptions import DatabaseError
 from koality.executor import CheckExecutor
 from koality.explain import explain, to_text
@@ -307,3 +308,45 @@ def test_the_unit_may_come_from_the_defaults() -> None:
     )
 
     assert config.check_bundles[0].checks[0].unit == "days"
+
+
+def test_an_interrupted_latest_value_query_stops_the_run() -> None:
+    """It isn't the check's error, as a misspelled column is (https://github.com/ottogroup/koality/issues/393)."""
+    conn = duckdb.connect()
+    conn.execute("ATTACH ':memory:' AS src")
+    conn.execute(EVENTS.format(p="src."))
+    executor = CheckExecutor(
+        _config("src", {"check_type": "FreshnessCheck", "check_column": "ts", "unit": "hours", "upper_threshold": 48}),
+        duckdb_client=conn,
+        send_alerts=False,
+    )
+
+    def interrupting(sql: str) -> duckdb.DuckDBPyRelation:
+        msg = f"INTERRUPT Error: Interrupted! ({sql.split(maxsplit=1)[0]})"
+        raise duckdb.InterruptException(msg)
+
+    executor.backend.query = interrupting  # ty: ignore[invalid-assignment]
+
+    with pytest.raises(duckdb.InterruptException):
+        executor.run()
+
+
+def test_an_interrupted_latest_value_stops_a_run_without_a_database_accessor(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Not left to the check's own queries, as a query that fails is (https://github.com/ottogroup/koality/issues/393)."""
+    conn = duckdb.connect()
+    conn.execute(EVENTS.format(p=""))
+    executor = CheckExecutor(
+        _config("", {"check_type": "FreshnessCheck", "check_column": "ts", "unit": "hours", "upper_threshold": 48}),
+        duckdb_client=conn,
+        send_alerts=False,
+    )
+
+    def interrupting(catalog: str, name: str) -> str:
+        msg = f"INTERRUPT Error: Interrupted! ({catalog}.{name})"
+        raise duckdb.InterruptException(msg)
+
+    # Only staging the latest value names a staged table without a database_accessor
+    monkeypatch.setattr(executor_module, "staged_table_ref", interrupting)
+
+    with pytest.raises(duckdb.InterruptException):
+        executor.run()

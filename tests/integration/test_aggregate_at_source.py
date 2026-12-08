@@ -368,3 +368,55 @@ def test_a_rolling_check_with_an_empty_window_is_missing_data(aggregate_at_sourc
 
     assert (short_result["METRIC_NAME"], short_result["DATE"]) == ("data_exists", "2024-01-12")
     assert (long_result["METRIC_NAME"], long_result["RESULT"]) == ("k_rolling_values_in_set_ratio", "SUCCESS")
+
+
+@pytest.mark.parametrize("interrupted", ["aggregates", "diagnostics rows"])
+def test_an_interrupted_query_stops_the_run(interrupted: str) -> None:
+    """It isn't a failure to fall back from (https://github.com/ottogroup/koality/issues/393)."""
+    failing = {"check_type": "ValuesInSetCheck", "check_column": "status", "value_set": ["x"], "lower_threshold": 1}
+    executor = _executor(_config(failing))
+    original = executor.backend.query
+
+    def interrupting(sql: str) -> duckdb.DuckDBPyRelation:
+        if ("koality_rows" in sql) == (interrupted == "aggregates"):
+            msg = "INTERRUPT Error: Interrupted!"
+            raise duckdb.InterruptException(msg)
+        return original(sql)
+
+    executor.backend.query = interrupting  # ty: ignore[invalid-assignment]
+
+    with pytest.raises(duckdb.InterruptException):
+        executor.run()
+
+
+def test_an_interruption_a_backend_wraps_stops_the_run() -> None:
+    """A backend may raise a DatabaseError from it (see `Backend`) (https://github.com/ottogroup/koality/issues/393)."""
+    executor = _executor(_config(NULLS))
+    original = executor.backend.query
+
+    def interrupting(sql: str) -> duckdb.DuckDBPyRelation:
+        if "koality_rows" in sql:
+            msg = "Could not read the source"
+            raise DatabaseError(msg) from duckdb.InterruptException("INTERRUPT Error: Interrupted!")
+        return original(sql)
+
+    executor.backend.query = interrupting  # ty: ignore[invalid-assignment]
+
+    with pytest.raises(DatabaseError) as raised:
+        executor.run()
+
+    assert isinstance(raised.value.__cause__, duckdb.InterruptException)
+
+
+def test_an_interrupted_column_lookup_stops_the_validation() -> None:
+    """It isn't a table that can't be read (https://github.com/ottogroup/koality/issues/393)."""
+    executor = _executor(_config(NULLS))
+
+    def interrupting(table: str) -> list[str]:
+        msg = f"INTERRUPT Error: Interrupted! ({table})"
+        raise duckdb.InterruptException(msg)
+
+    executor.backend.columns = interrupting  # ty: ignore[invalid-assignment]
+
+    with pytest.raises(duckdb.InterruptException):
+        executor.find_missing_columns()

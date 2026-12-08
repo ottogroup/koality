@@ -315,6 +315,11 @@ Types of changes:
 
 ### Fixed
 
+- An interrupted query (a `duckdb.InterruptException`, e.g. of `connection.interrupt()`, also one a backend raises a
+  `DatabaseError` from) stops the run when it computes aggregates at the source, fetches a failed check's rows for its
+  diagnostics, looks up a table's columns, or fetches or stages a FreshnessCheck's latest value, and stops
+  `koality validate --connect`; it fell back to fetching rows, was the check's error or the table's problem, and the
+  run went on ([#393](https://github.com/ottogroup/koality/issues/393))
 - A `RollingValuesInSetCheck` whose window has no rows fails as missing data: its missing-data query read the whole
   table (or every row fetched for the table's checks) instead of its window, so next to a check with rows it reported
   a NULL value instead, unlike with `aggregate_at_source` ([#390](https://github.com/ottogroup/koality/issues/390))
