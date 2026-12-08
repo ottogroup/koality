@@ -2134,6 +2134,18 @@
           "default": null,
           "title": "Join Columns Right"
         },
+        "left_accessor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Left Accessor"
+        },
         "left_table": {
           "title": "Left Table",
           "type": "string"
@@ -2238,6 +2250,18 @@
         "regex_to_match": {
           "title": "Regex To Match",
           "type": "string"
+        },
+        "right_accessor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Right Accessor"
         },
         "right_table": {
           "title": "Right Table",
@@ -2837,6 +2861,18 @@
           "default": null,
           "title": "Join Columns Right"
         },
+        "left_accessor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Left Accessor"
+        },
         "max_or_min": {
           "enum": [
             "max",
@@ -2933,6 +2969,18 @@
         "regex_to_match": {
           "title": "Regex To Match",
           "type": "string"
+        },
+        "right_accessor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Right Accessor"
         },
         "rolling_days": {
           "minimum": 1,
@@ -4624,6 +4672,30 @@
           ],
           "default": null,
           "title": "Columns Right"
+        },
+        "left_accessor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Left Accessor"
+        },
+        "right_accessor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Right Accessor"
         }
       },
       "required": [

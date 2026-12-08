@@ -33,6 +33,7 @@ check_bundles:
 | `difference` | no | `relative` (default): `(right - left) / left`; `absolute`: `right - left` |
 | `filters_left`, `filters_right` | no | filters of one table only, each merged into the shared filter of its name, as in a [`MatchRateCheck`](matchrate.md#pitfalls) |
 | `columns_left`, `columns_right` | no | with a `database_accessor`, the columns each table's aggregate reads, which koality fetches with the filters' columns; all columns by default |
+| `left_accessor`, `right_accessor` | no | the attached database a table is read from, if not the configuration's `database_accessor` ([below](#tables-in-two-databases)); `""` for a table in DuckDB itself |
 | `check_column` | no | only shown in the results (`COLUMN`, otherwise `*`); the aggregates don't use it |
 
 Plus the [options every check has](index.md#options-of-every-check). `name`, `aggregate`, `aggregate_right` and
@@ -88,10 +89,42 @@ FROM
     lefty, righty
 ```
 
+## Tables in two databases
+
+To compare a load's target with its source in another system, attach both in `database_setup` and name the other
+table's database in `left_accessor` or `right_accessor`. Its aggregate is computed there, in that database's SQL (e.g.
+BigQuery's), and its rows are never fetched; the table in the configuration's `database_accessor` is read as usual.
+
+```yaml
+database_setup: |
+  ATTACH 'host=pg dbname=shop user=koality' AS pg (TYPE postgres, READ_ONLY);
+  ATTACH 'project=my-project' AS bq (TYPE bigquery, READ_ONLY);
+database_accessor: bq
+check_bundles:
+  - name: loads
+    checks:
+      - check_type: ReconciliationCheck
+        left_table: public.orders   # the source, in Postgres
+        left_accessor: pg
+        right_table: mart.orders    # the target, in BigQuery
+        name: orders_amount_difference
+        aggregate: SUM(amount)
+        filters_left:
+          day: {column: order_date, value: "2024-01-31", type: date}
+        filters_right:
+          day: {column: _PARTITIONDATE, value: "2024-01-31", type: date}
+        lower_threshold: -0.001
+        upper_threshold: 0.001
+```
+
+`COUNT(*)`, `SUM(x)` and `COUNT(DISTINCT x)` are written alike in most databases; use `aggregate_right` where the
+right table's needs another. An aggregate that database can't run (e.g. a function it lacks) is the check's error
+(`ERROR`); a table missing there stops the run, as for a table whose rows are fetched. `koality explain` shows the
+query, and `koality validate --connect` looks the table's columns up in its database
+([#370](https://github.com/ottogroup/koality/issues/370)).
+
 ## Pitfalls
 
-- **One source:** both tables are read through the configuration's `database_accessor`; comparing tables in
-  different attached databases is [#370](https://github.com/ottogroup/koality/issues/370).
 - **All columns are fetched without `columns_left`/`columns_right`:** with a `database_accessor`, a table is fetched
   once for all its checks, so name the columns the aggregates read.
 - **A sign:** the difference is the right table's from the left one's; a target with fewer rows than its source gives

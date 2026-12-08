@@ -1168,6 +1168,51 @@ def test_bigquery_plans_a_query_with_a_dry_run(bigquery_service: Service) -> Non
 
 @pytest.mark.services
 @pytest.mark.usefixtures("registry")
+@pytest.mark.parametrize(("aggregate", "value"), [("SUM(amount)", 0.0), ("COUNT(*)", 0.0)])
+def test_reconciliation_across_postgres_and_bigquery(
+    postgres_service: Service,
+    bigquery_service: Service,
+    make_executor: Callable[[Config], CheckExecutor],
+    aggregate: str,
+    value: float,
+) -> None:
+    """A Postgres source against a BigQuery target: BigQuery's side is computed there, in its SQL.
+
+    https://github.com/ottogroup/koality/issues/370
+    """
+    assert bigquery_service.backend is not None
+    register_backend(bigquery_service.backend)
+    check = {
+        "check_type": "ReconciliationCheck",
+        "left_table": "ShopOrders",
+        "right_table": "contract.ShopOrders",
+        "right_accessor": "bq",
+        "name": "orders_difference",
+        "aggregate": aggregate,
+        "filters": DATE_FILTER,
+        "lower_threshold": -0.001,
+        "upper_threshold": 0.001,
+    }
+    config = Config.model_validate(
+        {
+            "name": "across",
+            "database_setup": f"{postgres_service.database_setup}; {bigquery_service.database_setup}",
+            "database_accessor": "src",
+            "defaults": {},
+            "check_bundles": [{"name": "bundle", "checks": [check]}],
+        },
+    )
+    executor = make_executor(config)
+
+    (result,) = executor.run()
+
+    assert not executor.check_errored, executor.result_dicts
+    assert (result["VALUE"], result["RESULT"]) == (pytest.approx(value), "SUCCESS")
+    assert executor.checks[0].remote_staged.keys() == {"right"}
+
+
+@pytest.mark.services
+@pytest.mark.usefixtures("registry")
 def test_failing_keys_persist_to_bigquery(
     bigquery_service: Service,
     make_executor: Callable[[Config], CheckExecutor],

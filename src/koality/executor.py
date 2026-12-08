@@ -11,7 +11,7 @@ import uuid
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import duckdb
 from tqdm import tqdm
@@ -26,6 +26,7 @@ from koality.checks import (
     DuplicateCheck,
     FreshnessCheck,
     IqrOutlierCheck,
+    ReconciliationCheck,
     RelCountChangeCheck,
     RollingValuesInSetCheck,
     SchemaCheck,
@@ -219,9 +220,12 @@ def _required_columns(check: DataQualityCheck, *, fetched: bool = True, keys: bo
         left, right = (set(columns) for columns in check.side_columns(fetched=fetched))
         left.update(_filter_columns(check.filters_left, fetched=fetched))
         right.update(_filter_columns(check.filters_right, fetched=fetched))
-        if check.left_table == check.right_table:
-            return {check.left_table: left | right}
-        return {check.left_table: left, check.right_table: right}
+        # Not a side read from another database, computed at its source (https://github.com/ottogroup/koality/issues/370)
+        required: dict[str, set[str]] = {}
+        for table, columns, side in ((check.left_table, left, "left"), (check.right_table, right, "right")):
+            if side not in check.remote_sides:
+                required.setdefault(table, set()).update(columns)
+        return required
 
     if isinstance(check, (FreshnessCheck, SchemaCheck)):
         return {check.table: _staged_check_columns(check)}
@@ -334,10 +338,12 @@ def data_requirements(checks: Iterable[DataQualityCheck]) -> defaultdict[str, de
         # Not the label `table` of a two-table check: its left and right tables, each with its own filters
         if isinstance(check, TwoTableCheck):
             # Store unique filter configurations for both tables
-            filter_key_left = _filter_key(check.filters_left)
-            filter_key_right = _filter_key(check.filters_right)
-            data_requirements[check.left_table]["filters"].add(filter_key_left)
-            data_requirements[check.right_table]["filters"].add(filter_key_right)
+            for side, table, filters in (
+                ("left", check.left_table, check.filters_left),
+                ("right", check.right_table, check.filters_right),
+            ):
+                if side not in check.remote_sides:
+                    data_requirements[table]["filters"].add(_filter_key(filters))
             continue
 
         # fetch_query ORs the groups, so each check gets exactly its rows (and the others' too)
@@ -426,6 +432,22 @@ def schema_staging(checks: Iterable[DataQualityCheck]) -> dict[str, SchemaCheck]
             name = names.setdefault(check.table, f"koality_schema_{len(names)}")
             staging.setdefault(name, check)
             check.staged_table = name
+    return staging
+
+
+def remote_staging(
+    checks: Iterable[DataQualityCheck],
+) -> list[tuple[ReconciliationCheck, Literal["left", "right"], str]]:
+    """Return each ReconciliationCheck side in another database with the name of its staged aggregate.
+
+    The executor stages the side's `remote_query` under that name, and `koality explain` shows the checks reading it
+    (https://github.com/ottogroup/koality/issues/370).
+    """
+    staging: list[tuple[ReconciliationCheck, Literal["left", "right"], str]] = []
+    for check in checks:
+        if isinstance(check, ReconciliationCheck):
+            for side in check.remote_sides:
+                staging.append((check, side, f"koality_reconciliation_{len(staging)}"))
     return staging
 
 
@@ -663,6 +685,8 @@ class CheckExecutor:
                 self.duckdb_client.close()
             raise
         self._backend: Backend | None = None
+        # The backends of other attached databases a ReconciliationCheck reads (see `backend_of`)
+        self._accessor_backends: dict[str, Backend] = {}
         self._backend_key: tuple = ()
         self._backend_assigned = False
 
@@ -748,6 +772,57 @@ class CheckExecutor:
     def backend(self, backend: Backend) -> None:
         self._backend = backend
         self._backend_assigned = True
+
+    def backend_of(self, accessor: str) -> Backend:
+        """Return the backend of the attached database `accessor`: `backend` for the config's `database_accessor`.
+
+        For a ReconciliationCheck's table in another database (https://github.com/ottogroup/koality/issues/370).
+
+        Raises:
+            DatabaseError: If no database of that name is attached.
+
+        """
+        if accessor == self.config.database_accessor:
+            return self.backend
+        backend = self._accessor_backends.get(accessor)
+        # Rebuilt for another connection, as `backend` is
+        if backend is None or backend.duckdb_client is not self.duckdb_client:
+            provider = identify_database_provider(self.duckdb_client, accessor) if accessor else None
+            backend = self._accessor_backends[accessor] = backend_for(self.duckdb_client, accessor, provider)
+        return backend
+
+    def _stage_remote_sides(self) -> None:
+        """Compute the aggregate of each ReconciliationCheck side in another database at that source, and stage it.
+
+        One row per side (`ReconciliationCheck.remote_query`); its rows are never fetched. A missing table stops the
+        run, as when fetching rows; another error (e.g. a function that source lacks) is the check's own error
+        (https://github.com/ottogroup/koality/issues/370).
+        """
+        for check, side, name in remote_staging(self.checks):
+            self._attach_staging_catalog()
+            check.remote_catalog = self.staging_catalog
+            accessor = check.accessors[side]
+            table = check.left_table if side == "left" else check.right_table
+            # A database that isn't attached stops the run, as a config error
+            backend = self.backend_of(accessor)
+            try:
+                query = check.remote_query(side, backend, backend.table_ref(table))
+                if self.verbose:
+                    log.debug("Computing %s's aggregate at %s\nQuery:\n%s", table, accessor, format_sql(query))
+                relation = backend.query(query)  # noqa: F841
+                staged = staged_table_ref(self.staging_catalog, name)
+                self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {staged} AS SELECT * FROM relation")  # noqa: S608
+                check.remote_staged[side] = name
+            except duckdb.InterruptException:
+                # An interruption stops the run, not only this check
+                raise
+            except (duckdb.Error, DatabaseError) as e:
+                if isinstance(e, duckdb.Error) and _is_missing_table(e):
+                    msg = f"Failed to compute the aggregate of {table} at {accessor or 'DuckDB'}"
+                    log.exception(msg)
+                    raise DatabaseError(msg) from e
+                log.warning("Could not compute the aggregate of %s at %s: %s", table, accessor or "DuckDB", e)
+                check.remote_error = e
 
     @staticmethod
     def aggregate_values(value_list: list[str]) -> str:
@@ -1111,27 +1186,47 @@ class CheckExecutor:
             for bundle in self.config.check_bundles
             for index, check in enumerate(bundle.checks)
         ]
-        tables: dict[str, set[str] | str] = {}
+        tables: dict[tuple[str, str], set[str] | str] = {}
         problems = []
         fetched = bool(self.config.database_accessor)
         for label, check in zip(labels, self._instantiate_checks(), strict=True):
-            for table, columns in _required_columns(check, fetched=fetched).items():
-                if table not in tables:
+            for (accessor, table), columns in self._read_columns(check, fetched=fetched).items():
+                if (accessor, table) not in tables:
                     try:
-                        tables[table] = {column.lower() for column in self.backend.columns(table)}
+                        found = self.backend_of(accessor).columns(table)
+                        tables[accessor, table] = {column.lower() for column in found}
                     except (duckdb.Error, DatabaseError) as e:
                         cause = f": {e.__cause__}" if isinstance(e, DatabaseError) and e.__cause__ else ""
-                        tables[table] = (f"{e}{cause}".splitlines() or [type(e).__name__])[0]
-                available = tables[table]
+                        tables[accessor, table] = (f"{e}{cause}".splitlines() or [type(e).__name__])[0]
+                available = tables[accessor, table]
+                # A table in another database than database_accessor's (https://github.com/ottogroup/koality/issues/370)
+                where = "" if accessor == self.config.database_accessor else f" (in '{accessor or 'DuckDB'}')"
                 if isinstance(available, str):
-                    problems.append(f"{label}: table '{table}' can't be read: {available}")
+                    problems.append(f"{label}: table '{table}'{where} can't be read: {available}")
                     continue
                 problems.extend(
-                    f"{label}: column '{column}' not found in table '{table}'"
+                    f"{label}: column '{column}' not found in table '{table}'{where}"
                     for column in sorted(columns)
                     if column != "*" and _top_level_column(column) not in available
                 )
         return problems
+
+    def _read_columns(self, check: DataQualityCheck, *, fetched: bool) -> dict[tuple[str, str], set[str]]:
+        """Return the columns `check` reads per (accessor, table), also of a table in another database.
+
+        A ReconciliationCheck's side in another database (https://github.com/ottogroup/koality/issues/370) reads its
+        filters' columns, its `columns_left`/`columns_right` and its aggregate's `{column:...}` columns there.
+        """
+        accessor = self.config.database_accessor
+        read = {(accessor, table): columns for table, columns in _required_columns(check, fetched=fetched).items()}
+        if isinstance(check, ReconciliationCheck):
+            for side in check.remote_sides:
+                table = check.left_table if side == "left" else check.right_table
+                filters = check.filters_left if side == "left" else check.filters_right
+                side_columns = check.side_columns(fetched=False)[0 if side == "left" else 1]
+                columns = _filter_columns(filters, fetched=False) | set(side_columns)
+                read.setdefault((check.accessors[side], table), set()).update(columns)
+        return read
 
     def execute_checks(self) -> None:
         """Instantiate and execute all checks.
@@ -1161,6 +1256,7 @@ class CheckExecutor:
         # this is required so that we can run all checks against the in-memory data and rely solely on
         # DuckDB functionality like regexp_matches and others
         try:
+            self._stage_remote_sides()
             if self.config.database_accessor:
                 if self.config.defaults.aggregate_at_source:
                     self._stage_aggregates(self.backend)
