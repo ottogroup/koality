@@ -2,9 +2,10 @@
 """Backends: how koality reads source tables from, and writes results to, the database behind `database_accessor`.
 
 Koality picks the backend registered for the attached database's type in `duckdb_databases()`, and falls back
-to `DuckDBBackend`, which handles every database DuckDB attaches as a catalog. Third-party packages can add
-backends with `register_backend` or through the `koality.backends` entry point group, whose entries load a
-`Backend` subclass.
+to the one registered for "duckdb" (`DuckDBBackend` unless replaced), which handles every database DuckDB attaches as
+a catalog; types with their own backend (e.g. "athena") keep it when the "duckdb" one is replaced. Third-party
+packages can add backends with `register_backend` or through the `koality.backends` entry point group, whose entries
+load a `Backend` subclass.
 """
 
 import inspect
@@ -109,6 +110,11 @@ def backend_for(
 
     Without an attached database, or for a type without its own backend, the backend registered for "duckdb"
     is used (`DuckDBBackend` unless replaced), since DuckDB attaches those databases as catalogs.
+
+    The built-in types with their own backend are "bigquery" (`BigQueryBackend`) and "athena" (`AthenaBackend`, a
+    `DuckDBBackend` that refuses writes into Athena). A backend registered for "duckdb" therefore doesn't apply to
+    them; to replace one, register a backend for its type, e.g. one for "athena" (which may subclass
+    `AthenaBackend`) (https://github.com/ottogroup/koality/issues/401).
     """
     _load_entry_points()
     default = _BACKENDS.get(DuckDBBackend.type, DuckDBBackend)
