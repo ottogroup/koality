@@ -1502,7 +1502,7 @@ class Config(BaseModel):
 
         That is a check without a `lower_threshold` and an `upper_threshold` (both open), unless it records its
         value on purpose (`monitor_only`), takes them from its history (`adaptive_thresholds`) or computes them
-        (IqrOutlierCheck). Deprecated: a later release rejects such checks
+        (IqrOutlierCheck). Deprecated: koality 2.0 rejects such checks
         (https://github.com/ottogroup/koality/issues/233).
         """
         labels = [
@@ -1520,7 +1520,7 @@ class Config(BaseModel):
         return (
             f"{len(labels)} check(s) without thresholds pass on every non-NULL value: {'; '.join(labels)}. "
             "Set lower_threshold and/or upper_threshold, or monitor_only: true to only record the value. "
-            "Deprecated: a later release rejects such checks (https://github.com/ottogroup/koality/issues/233)"
+            "Deprecated: koality 2.0 rejects such checks (https://github.com/ottogroup/koality/issues/233)"
         )
 
 

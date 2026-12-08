@@ -60,6 +60,7 @@ Purpose: Guide Copilot to produce accurate, minimal, and maintainable changes fo
 
 ## CLI behavior
 - Primary command: `koality --config_path <file>`
+- `koality --version` shows koality's and DuckDB's versions
 - `koality setup --config_path <file>` installs the config's DuckDB extensions without running checks
 - `koality extensions install NAME[@REPOSITORY]... [--extension_directory] [--force]` installs extensions by name, without a config; `koality extensions list` lists the installed ones
 - `koality validate --config_path <file> [--connect]` validates the config as `run` loads it; `--connect` also checks tables and columns via `Backend.columns`
