@@ -80,22 +80,87 @@ def test_only_the_other_checks_rows_are_fetched() -> None:
     assert requirements["orders"]["columns"] == {"amount", "d"}
 
 
-def test_a_run_gives_the_same_results_and_no_diagnostics() -> None:
-    """The values and results equal those from fetched rows; a failed aggregated check has no diagnostics."""
+def test_a_failed_check_gets_its_diagnostics_from_its_rows_fetched_afterwards() -> None:
+    """The results and diagnostics equal those from fetched rows; a passing run fetches no rows at all."""
     failing = {"check_type": "ValuesInSetCheck", "check_column": "status", "value_set": ["x"], "lower_threshold": 1}
-    fetched = _executor(_config(failing, ROWS, MEDIAN, aggregate_at_source=False)).run()
+    fetched = _executor(_config(failing, ROWS, aggregate_at_source=False)).run()
 
-    executor = _executor(_config(failing, ROWS, MEDIAN))
+    executor = _executor(_config(failing, ROWS))
+    queries: list[str] = []
+    original = executor.backend.query
+
+    def recording(sql: str) -> duckdb.DuckDBPyRelation:
+        queries.append(sql)
+        return original(sql)
+
+    executor.backend.query = recording  # ty: ignore[invalid-assignment]
     aggregated = executor.run()
 
-    assert [(r["VALUE"], r["RESULT"]) for r in aggregated] == [(r["VALUE"], r["RESULT"]) for r in fetched]
-    assert "DIAGNOSTICS" in fetched[0]
-    assert "DIAGNOSTICS" not in aggregated[0]
-    assert [check.aggregate_table for check in executor.checks] == [
-        "koality_aggregates_0",
-        "koality_aggregates_0",
-        None,
-    ]
+    assert aggregated == fetched
+    assert aggregated[0]["DIAGNOSTICS"]["rows"] == [{"value": None, "count": 1}, {"value": "y", "count": 1}]
+    # The aggregates, then the failed check's rows: only its column and the date filter's
+    assert len(queries) == 2
+    assert "koality_rows" in queries[0]
+    assert queries[1].split("FROM")[0].split() == ["SELECT", "d,", "status"]
+
+    passing = _executor(_config({**failing, "lower_threshold": 0}, ROWS))
+    passing_queries: list[str] = []
+    original_passing = passing.backend.query
+    passing.backend.query = lambda sql: passing_queries.append(sql) or original_passing(sql)  # ty: ignore[invalid-assignment]
+    passing.run()
+    assert len(passing_queries) == 1
+
+
+def test_a_failed_check_without_diagnostics_to_show_fetches_no_rows() -> None:
+    """A failed CountCheck's rows explain nothing, so they aren't fetched: its result is the source's."""
+    executor = _executor(_config({**ROWS, "lower_threshold": 10}))
+    queries: list[str] = []
+    original = executor.backend.query
+    executor.backend.query = lambda sql: queries.append(sql) or original(sql)  # ty: ignore[invalid-assignment]
+
+    (result,) = executor.run()
+
+    assert (result["RESULT"], result["VALUE"], "DIAGNOSTICS" in result) == ("FAIL", 3, False)
+    assert len(queries) == 1
+    assert executor.checks[0].aggregate_table == "koality_aggregates_0"
+
+
+def test_a_failed_check_s_keys_reach_keys_table() -> None:
+    """With key columns, they're fetched with its rows, and keys_table gets them as from fetched rows."""
+    check = {**NULLS, "upper_threshold": 0, "diagnostics": {"key_columns": ["k"]}}
+    config = Config.model_validate(
+        {
+            **_config(check).model_dump(mode="json", exclude_unset=True),
+            "defaults": {"table": "orders", "filters": DAY, "aggregate_at_source": True, "keys_table": "keys"},
+        },
+    )
+    executor = _executor(config)
+
+    executor.run()
+
+    rows = executor.duckdb_client.execute('SELECT "KEYS" FROM src.keys ORDER BY 1').fetchall()
+    assert rows == [('{"k": "a"}',)]
+
+
+def test_rows_that_can_t_be_fetched_leave_the_result_without_diagnostics(caplog: pytest.LogCaptureFixture) -> None:
+    """The check's result stands; a warning says why it has no diagnostics."""
+    failing = {"check_type": "ValuesInSetCheck", "check_column": "status", "value_set": ["x"], "lower_threshold": 1}
+    executor = _executor(_config(failing))
+    original = executor.backend.query
+
+    def failing_fetch(sql: str) -> duckdb.DuckDBPyRelation:
+        if "koality_rows" not in sql:
+            msg = "IO Error: connection lost"
+            raise duckdb.IOException(msg)
+        return original(sql)
+
+    executor.backend.query = failing_fetch  # ty: ignore[invalid-assignment]
+    with caplog.at_level("WARNING"):
+        (result,) = executor.run()
+
+    assert (result["RESULT"], "DIAGNOSTICS" in result) == ("FAIL", False)
+    assert executor.checks[0].aggregate_table == "koality_aggregates_0"
+    assert "Could not fetch rows for the diagnostics" in caplog.text
 
 
 def test_missing_data_from_the_row_count() -> None:
@@ -211,3 +276,42 @@ def test_explain_shows_the_aggregate_queries() -> None:
     assert fetch["table"] == "orders (aggregates, as koality_aggregates_0)"
     assert "COUNT(*) AS koality_rows" in fetch["query"]
     assert "koality_value_0 AS status_null_ratio" in explanation["checks"][0]["query"]
+
+
+def test_the_source_s_value_and_result_stand_when_the_rows_differ() -> None:
+    """E.g. rows changed between the two queries, or NaN handled otherwise (#385): the rows only give diagnostics."""
+    failing = {"check_type": "ValuesInSetCheck", "check_column": "status", "value_set": ["x"], "lower_threshold": 1}
+    executor = _executor(_config(failing))
+    original = executor.backend.query
+
+    def changed_rows(sql: str) -> duckdb.DuckDBPyRelation:
+        if "koality_rows" not in sql:
+            # The rows fetched afterwards all meet the check
+            sql = sql.replace('FROM "src"."orders"', """FROM (SELECT * FROM "src"."orders" WHERE status = 'x') AS o""")
+        return original(sql)
+
+    executor.backend.query = changed_rows  # ty: ignore[invalid-assignment]
+    (result,) = executor.run()
+
+    assert (result["VALUE"], result["RESULT"]) == (pytest.approx(1 / 3), "FAIL")
+    assert "DIAGNOSTICS" not in result
+    assert executor.checks[0].aggregate_table == "koality_aggregates_0"
+
+
+def test_the_message_lists_the_diagnostics_before_extra_info() -> None:
+    """As for a check on fetched rows."""
+    failing = {
+        "check_type": "ValuesInSetCheck",
+        "check_column": "status",
+        "value_set": ["x"],
+        "lower_threshold": 1,
+        "extra_info": "See the runbook.",
+    }
+    fetched = _executor(_config(failing, aggregate_at_source=False))
+    fetched.run()
+    aggregated = _executor(_config(failing))
+
+    aggregated.run()
+
+    assert aggregated.checks[0].message == fetched.checks[0].message
+    assert aggregated.checks[0].message.endswith("Values not in the set: NULL (1), 'y' (1). See the runbook.")

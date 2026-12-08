@@ -838,22 +838,9 @@ class CheckExecutor:
         self._attach_staging_catalog()
         backend = self.backend
         names_by_table: dict[str, dict[str, str]] = {}
-        for table, all_requirements in data_requirements.items():
-            requirements = self._with_existing_key_columns(table, all_requirements, backend)
+        for table, requirements in data_requirements.items():
             try:
-                try:
-                    names_by_table[table] = self._fetch_table(table, requirements, backend)
-                except duckdb.Error as e:
-                    if not requirements.get("key_columns"):
-                        raise
-                    # e.g. a struct field `info.nope` of a column `info` the table has: the key columns' failure is
-                    # their checks' `keys_error`, not the run's (https://github.com/ottogroup/koality/issues/236)
-                    log.warning(
-                        "Failed to fetch %s with the diagnostics' key columns, fetching it without: %s",
-                        table,
-                        e,
-                    )
-                    names_by_table[table] = self._fetch_table(table, {**requirements, "key_columns": set()}, backend)
+                names_by_table[table] = self._fetch_rows(table, requirements, backend)
             except duckdb.Error as e:
                 msg = f"Failed to load data for table {table}"
                 log.exception(msg)
@@ -867,6 +854,69 @@ class CheckExecutor:
             check.staging_catalog = self.staging_catalog
             # The names its struct fields were fetched under (https://github.com/ottogroup/koality/issues/225)
             check.fetched_names = {table: names_by_table.get(table, {}) for table in check.source_tables()}
+
+    def _fetch_rows(self, table: str, all_requirements: Mapping[str, set], backend: Backend) -> dict[str, str]:
+        """Fetch `table`'s required rows (see `_fetch_table`), without the diagnostics' key columns if they fail it."""
+        requirements = self._with_existing_key_columns(table, all_requirements, backend)
+        try:
+            return self._fetch_table(table, requirements, backend)
+        except (duckdb.Error, DatabaseError) as e:
+            if not requirements.get("key_columns"):
+                raise
+            # e.g. a struct field `info.nope` of a column `info` the table has: the key columns' failure is their
+            # checks' `keys_error`, not the run's (https://github.com/ottogroup/koality/issues/236)
+            log.warning("Failed to fetch %s with the diagnostics' key columns, fetching it without: %s", table, e)
+            return self._fetch_table(table, {**requirements, "key_columns": set()}, backend)
+
+    def _diagnose_aggregated(self, results: list[dict]) -> list[dict]:
+        """Add diagnostics, from their fetched rows, to the checks computed at the source that failed or warned.
+
+        Only their rows are fetched, after all checks ran, so a run whose checks pass fetches none. The value and
+        result stay the source's; the rows only give the diagnostics and failing rows' keys, which the message lists
+        as without the setting. If the rows can't be fetched, the results stay without diagnostics
+        (https://github.com/ottogroup/koality/issues/238).
+        """
+        positions = [
+            position
+            for position, check in enumerate(self.checks)
+            # A value that crossed its thresholds, not missing data (which has no RESULT)
+            if check.aggregate_table is not None
+            and results[position].get("RESULT") in ("FAIL", "WARN")
+            and check.diagnostics_sample_size is not None
+            # Rows that explain it (e.g. none for a CountCheck), so rows aren't fetched for nothing
+            and (check.diagnostics_query() is not None or check.keys_query() is not None)
+        ]
+        if not positions:
+            return results
+        checks = [self.checks[position] for position in positions]
+        aggregated = [(check.aggregate_table, check.aggregate_column) for check in checks]
+        for check in checks:
+            check.aggregate_table, check.aggregate_column = None, ""
+        try:
+            names = {
+                table: self._fetch_rows(table, requirements, self.backend)
+                for table, requirements in data_requirements(checks).items()
+            }
+        except (duckdb.Error, DatabaseError) as e:
+            log.warning("Could not fetch rows for the diagnostics of checks computed at the source: %s", e)
+            for check, (table, column) in zip(checks, aggregated, strict=True):
+                check.aggregate_table, check.aggregate_column = table, column
+            return results
+        results = list(results)
+        for position, check, (table, column) in zip(positions, checks, aggregated, strict=True):
+            check.fetched_names = {source: names.get(source, {}) for source in check.source_tables()}
+            # On the side of the threshold the source's value crossed (`crossed`, set by its check)
+            check.diagnostics = check.diagnose(self.duckdb_client)
+            check.aggregate_table, check.aggregate_column = table, column
+            if check.diagnostics is None:
+                continue
+            results[position] = {**results[position], "DIAGNOSTICS": check.diagnostics}
+            if check.message:
+                # The diagnostics go before extra_info, as in a message of a check on fetched rows
+                extra = check.extra_info_string
+                base = check.message.removesuffix(extra) if extra else check.message
+                check.message = f"{base}{check._diagnostics_string()}{extra}"  # noqa: SLF001
+        return results
 
     def _stage_aggregates(self, backend: Backend) -> None:
         """Compute the aggregate checks' values at the source and stage them, a row per table and filters.
@@ -1116,6 +1166,8 @@ class CheckExecutor:
 
             # Then, execute the checks against the in-memory data
             results = self._run_checks()
+            if self.config.database_accessor and self.config.defaults.aggregate_at_source:
+                results = self._diagnose_aggregated(results)
         finally:
             self._detach_staging_catalog()
 
