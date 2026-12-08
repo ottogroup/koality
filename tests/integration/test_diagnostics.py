@@ -370,7 +370,12 @@ def test_diagnostics_run_on_the_staged_data_and_stay_out_of_the_result_table(tmp
                     "defaults": {"table": "t"},
                     "checks": [
                         {"check_type": "NullRatioCheck", "check_column": "k", "upper_threshold": 0},
-                        {"check_type": "ValuesInSetCheck", "check_column": "status", "value_set": ["open"]},
+                        {
+                            "check_type": "ValuesInSetCheck",
+                            "check_column": "status",
+                            "value_set": ["open"],
+                            "lower_threshold": 0.5,
+                        },
                     ],
                 },
             ],

@@ -77,7 +77,9 @@ def _executor(result_table: str) -> CheckExecutor:
             "database_setup": "",
             "database_accessor": "ath",
             "defaults": {"table": "orders", "result_table": result_table},
-            "check_bundles": [{"name": "b", "checks": [{"check_type": "CountCheck", "check_column": "*"}]}],
+            "check_bundles": [
+                {"name": "b", "checks": [{"check_type": "CountCheck", "check_column": "*", "lower_threshold": 1}]},
+            ],
         },
     )
     executor = CheckExecutor(config, duckdb_client=client, send_alerts=False)

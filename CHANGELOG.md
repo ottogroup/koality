@@ -16,6 +16,14 @@ Types of changes:
 
 ## [Unreleased]
 
+### Removed
+
+- A check without thresholds (neither `lower_threshold` nor `upper_threshold`, from the check or the defaults), which
+  would pass on every non-NULL value, is now a configuration error naming each such check by its bundle and index,
+  instead of a warning: set a threshold, or `monitor_only: true` to only record the value. It doesn't apply to a check
+  with `adaptive_thresholds`, nor to `IqrOutlierCheck`. `Config.thresholds_warning()` is removed with the warning
+  ([#409](https://github.com/ottogroup/koality/issues/409))
+
 ## [1.0.0] - 2026-12-08
 
 koality 1.0 is the first stable release: from here on, the configuration format, the CLI and the documented Python

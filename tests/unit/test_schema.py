@@ -60,11 +60,11 @@ def test_the_schema_is_a_valid_json_schema() -> None:
         yaml.safe_load(TEMPLATE),
         # A check's table and other fields may come from the bundle's defaults, as koality merges them in
         _config(
-            defaults={"table": "orders", "check_column": "amount"},
+            defaults={"table": "orders", "check_column": "amount", "upper_threshold": 0.1},
             checks=[{"check_type": "NullRatioCheck"}, {"check_type": "RelCountChangeCheck", "rolling_days": 7}],
         ),
         _config(
-            defaults={"left_table": "a", "right_table": "b", "check_column": "id"},
+            defaults={"left_table": "a", "right_table": "b", "check_column": "id", "lower_threshold": 0.9},
             checks=[{"check_type": "MatchRateCheck", "join_columns": ["id"]}],
         ),
         {**_config(defaults={"table": "t"}, checks=[]), "extensions": ["httpfs", {"name": "bigquery"}]},
@@ -72,13 +72,25 @@ def test_the_schema_is_a_valid_json_schema() -> None:
         # A check's filter may be just its value
         _config(
             defaults={"table": "t", "filters": {"day": {"column": "d", "value": "today", "type": "date"}}},
-            checks=[{"check_type": "CountCheck", "check_column": "*", "filters": {"day": "yesterday"}}],
+            checks=[
+                {
+                    "check_type": "CountCheck",
+                    "check_column": "*",
+                    "filters": {"day": "yesterday"},
+                    "lower_threshold": 1,
+                },
+            ],
         ),
         # An empty `filters:`
-        _config(defaults={"table": "t"}, checks=[{"check_type": "CountCheck", "check_column": "*", "filters": None}]),
         _config(
             defaults={"table": "t"},
-            checks=[{"check_type": "ValuesInSetCheck", "check_column": "s", "value_set": ["a", "a"]}],
+            checks=[{"check_type": "CountCheck", "check_column": "*", "filters": None, "lower_threshold": 1}],
+        ),
+        _config(
+            defaults={"table": "t"},
+            checks=[
+                {"check_type": "ValuesInSetCheck", "check_column": "s", "value_set": ["a", "a"], "lower_threshold": 1},
+            ],
         ),
     ],
     ids=[

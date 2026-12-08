@@ -1497,13 +1497,14 @@ class Config(BaseModel):
                         raise ValueError(msg)
         return self
 
-    def thresholds_warning(self) -> str | None:
-        """Return a warning naming the checks that pass on every non-NULL value, or None if there are none.
+    @model_validator(mode="after")
+    def validate_checks_have_thresholds(self) -> Self:
+        """Reject the checks that would pass on every non-NULL value, naming each by its bundle and index.
 
         That is a check without a `lower_threshold` and an `upper_threshold` (both open), unless it records its
         value on purpose (`monitor_only`), takes them from its history (`adaptive_thresholds`) or computes them
-        (IqrOutlierCheck). Deprecated: koality 2.0 rejects such checks
-        (https://github.com/ottogroup/koality/issues/233).
+        (IqrOutlierCheck); deprecated in 1.0 (https://github.com/ottogroup/koality/issues/233), rejected since
+        https://github.com/ottogroup/koality/issues/409.
         """
         labels = [
             f"bundle '{bundle.name}', check {index} ({check.check_type})"
@@ -1515,13 +1516,14 @@ class Config(BaseModel):
             and not check.monitor_only
             and check.adaptive_thresholds is None
         ]
-        if not labels:
-            return None
-        return (
-            f"{len(labels)} check(s) without thresholds pass on every non-NULL value: {'; '.join(labels)}. "
-            "Set lower_threshold and/or upper_threshold, or monitor_only: true to only record the value. "
-            "Deprecated: koality 2.0 rejects such checks (https://github.com/ottogroup/koality/issues/233)"
-        )
+        if labels:
+            msg = (
+                f"{len(labels)} check(s) without thresholds would pass on every non-NULL value: "
+                f"{'; '.join(labels)}. Set lower_threshold and/or upper_threshold, or monitor_only: true to only "
+                "record the value"
+            )
+            raise ValueError(msg)
+        return self
 
 
 #: Where the docs publish the configuration's JSON Schema (`koality schema` writes it)

@@ -53,7 +53,14 @@ def _config(accessor: str, *checks: dict[str, Any], day: str = "2024-01-10") -> 
 
 
 def _drift(**options: Any) -> dict[str, Any]:  # noqa: ANN401
-    return {"check_type": "DriftCheck", "check_column": "cat", "reference_days": 3, "method": "psi", **options}
+    return {
+        "check_type": "DriftCheck",
+        "check_column": "cat",
+        "reference_days": 3,
+        "method": "psi",
+        "upper_threshold": 0.1,
+        **options,
+    }
 
 
 @pytest.fixture(params=["", "src"], ids=["direct", "fetched"])

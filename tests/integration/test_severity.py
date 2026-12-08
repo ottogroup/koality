@@ -85,7 +85,7 @@ def test_severity_comes_from_the_defaults_and_an_error_check_still_fails() -> No
     [
         # Missing data and errors keep failing the run
         ({**CROSSING, "filters": {"day": {"value": "2024-02-01"}}}, "FAIL"),
-        ({"check_type": "AverageCheck", "check_column": "missing_column"}, "ERROR"),
+        ({"check_type": "AverageCheck", "check_column": "missing_column", "lower_threshold": 0}, "ERROR"),
     ],
     ids=["missing data", "error"],
 )

@@ -30,7 +30,7 @@ def _config(tmp_path: Path, checks: list[dict], *, empty_bundle: bool = False) -
         bundles.append(
             {
                 "name": "late",
-                "defaults": {"table": "empty_table", "check_column": "status"},
+                "defaults": {"table": "empty_table", "check_column": "status", "upper_threshold": 0},
                 "checks": [{"check_type": "NullRatioCheck"}, {"check_type": "DuplicateCheck"}],
             },
         )
@@ -53,7 +53,7 @@ CHECKS = [
     {"check_type": "CountCheck", "check_column": "*", "lower_threshold": 1},
     {"check_type": "ValuesInSetCheck", "check_column": "status", "value_set": ["open"], "lower_threshold": 1},
     {"check_type": "NullRatioCheck", "check_column": "status", "monitor_only": True},
-    {"check_type": "AverageCheck", "check_column": "missing_column"},
+    {"check_type": "AverageCheck", "check_column": "missing_column", "lower_threshold": 0},
 ]
 
 

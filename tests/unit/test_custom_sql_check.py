@@ -22,7 +22,7 @@ def _config(check: dict[str, Any], defaults: dict[str, Any] | None = None) -> di
         "name": "custom",
         "database_setup": "",
         "database_accessor": "",
-        "defaults": {"table": "orders", **(defaults or {})},
+        "defaults": {"table": "orders", "lower_threshold": 0, **(defaults or {})},
         "check_bundles": [{"name": "b", "checks": [check]}],
     }
 

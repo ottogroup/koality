@@ -265,7 +265,7 @@ def propose_config(
         "defaults": defaults,
         "check_bundles": [{"name": bundle, "defaults": {"table": table}, "checks": candidates}],
     }
-    # monitor_only: the candidates have no thresholds yet, they only measure (and the executor doesn't warn of them)
+    # monitor_only: the candidates have no thresholds yet, they only measure (and aren't rejected for it)
     profiling = {**config, "defaults": {**defaults, "monitor_only": True}}
     executor = CheckExecutor(Config.model_validate(profiling), duckdb_client=duckdb_client)
     executor.run()

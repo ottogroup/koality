@@ -71,9 +71,9 @@ def _run(conn: duckdb.DuckDBPyConnection, day: dt.date, adaptive: dict[str, Any]
 
 
 def _history(conn: duckdb.DuckDBPyConnection, days: int) -> None:
-    """Run the plain check for the `days` days before DAY, which writes their results to dqm_results."""
+    """Run the plain check (any count passes) for the `days` days before DAY, writing their results to dqm_results."""
     for offset in range(days, 0, -1):
-        _run(conn, DAY - dt.timedelta(days=offset), None)
+        _run(conn, DAY - dt.timedelta(days=offset), None, lower_threshold=0)
 
 
 def test_thresholds_from_history_fail_an_outlier(conn: duckdb.DuckDBPyConnection) -> None:

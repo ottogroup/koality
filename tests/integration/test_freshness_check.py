@@ -36,6 +36,8 @@ def _config(accessor: str, *checks: dict[str, Any], day: str = "2024-01-10") -> 
             "defaults": {
                 "table": "events",
                 "filters": {"day": {"column": "d", "value": day, "type": "date"}},
+                # An age isn't negative: a threshold every check passes, as a check needs one
+                "lower_threshold": 0,
             },
             "check_bundles": [{"name": "b", "checks": list(checks)}],
         },
@@ -302,7 +304,7 @@ def test_the_unit_may_come_from_the_defaults() -> None:
             "name": "freshness",
             "database_setup": "",
             "database_accessor": "",
-            "defaults": {"table": "events", "unit": "days"},
+            "defaults": {"table": "events", "unit": "days", "lower_threshold": 0},
             "check_bundles": [{"name": "b", "checks": [{"check_type": "FreshnessCheck", "check_column": "ts"}]}],
         },
     )

@@ -954,12 +954,6 @@ def test_every_check_type_is_covered() -> None:
     assert {case.check["check_type"] for case in CASES} == set(CHECK_MAP)
 
 
-@pytest.mark.parametrize("case", CASES, ids=lambda case: case.id)
-def test_every_case_has_thresholds(case: Case) -> None:
-    """No case configures a check without thresholds (deprecated, https://github.com/ottogroup/koality/issues/233)."""
-    assert _config(BACKENDS[0], "", case.check).thresholds_warning() is None
-
-
 SNAPSHOTS = Path(__file__).parent / "snapshots" / "check_sql"
 
 

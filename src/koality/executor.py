@@ -606,12 +606,10 @@ def fetch_query(
 
 
 def _check_settings(config: Config) -> None:
-    """Validate the tables the run writes and warn about checks without thresholds, before connecting."""
+    """Validate the tables the run writes, before connecting."""
     for name in ("result_table", "keys_table"):
         if (table := getattr(config.defaults, name)) is not None:
             validate_table_name(table, name)
-    if warning := config.thresholds_warning():
-        log.warning(warning)
 
 
 class CheckExecutor:

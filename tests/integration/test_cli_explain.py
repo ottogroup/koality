@@ -226,7 +226,7 @@ def test_a_query_that_cannot_be_planned_is_reported_and_the_rest_still_explained
         "check_bundles": [
             {
                 "name": "orders",
-                "defaults": {"table": "orders"},
+                "defaults": {"table": "orders", "upper_threshold": 0.1},
                 "checks": [
                     {"check_type": "NullRatioCheck", "check_column": "amount"},
                     {"check_type": "NullRatioCheck", "table": "shops", "check_column": "missing_column"},
@@ -309,7 +309,7 @@ def test_an_unquoted_no_stays_text_in_the_cli(tmp_path: Path) -> None:
         "check_bundles:\n"
         "  - name: b\n"
         "    checks:\n"
-        "      - {check_type: NullRatioCheck, table: t, check_column: c}\n",
+        "      - {check_type: NullRatioCheck, table: t, check_column: c, upper_threshold: 0.1}\n",
     )
 
     explanation = _json(config_path)
@@ -337,7 +337,9 @@ def test_a_fetch_querys_conditions_are_in_the_same_order_every_run(tmp_path: Pat
         "database_setup": "",
         "database_accessor": "src",
         "defaults": {"table": "orders", "filters": filters},
-        "check_bundles": [{"name": "b", "checks": [{"check_type": "CountCheck", "check_column": "*"}]}],
+        "check_bundles": [
+            {"name": "b", "checks": [{"check_type": "CountCheck", "check_column": "*", "lower_threshold": 1}]},
+        ],
     }
     config_path.write_text(yaml.safe_dump(config))
     command = [sys.executable, "-c", "from koality.cli import cli; cli()", "explain", "--config_path", str(config_path)]

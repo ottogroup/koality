@@ -37,6 +37,8 @@ def _config(accessor: str, *checks: dict[str, Any], defaults: dict[str, Any] | N
                     "day": {"column": "d", "value": "2024-01-10", "type": "date"},
                     "shop": {"column": "shop", "value": "A", "type": "identifier"},
                 },
+                # A check needs a threshold (https://github.com/ottogroup/koality/issues/409); every value here is >= 0
+                "lower_threshold": 0,
                 **(defaults or {}),
             },
             "check_bundles": [{"name": "b", "checks": list(checks)}],
@@ -224,7 +226,11 @@ def test_column_placeholder_reads_a_struct_field_next_to_a_column_of_its_flatten
             "name": "custom",
             "database_setup": "",
             "database_accessor": accessor,
-            "defaults": {"table": "t", "filters": {"day": {"column": "d", "value": "2024-01-10", "type": "date"}}},
+            "defaults": {
+                "table": "t",
+                "filters": {"day": {"column": "d", "value": "2024-01-10", "type": "date"}},
+                "lower_threshold": 0,
+            },
             "check_bundles": [{"name": "b", "checks": [_custom(sql, **({"columns": columns} if columns else {}))]}],
         },
     )
