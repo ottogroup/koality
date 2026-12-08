@@ -29,24 +29,36 @@ pytestmark = pytest.mark.unit
 
 
 @pytest.mark.parametrize(
-    ("input_date", "expected"),
+    ("input_date", "days"),
     [
-        ("today", dt.datetime.now(tz=dt.UTC).date().isoformat()),
-        ("yesterday", (dt.datetime.now(tz=dt.UTC).date() - dt.timedelta(days=1)).isoformat()),
-        ("tomorrow", (dt.datetime.now(tz=dt.UTC).date() + dt.timedelta(days=1)).isoformat()),
-        ("today+1", (dt.datetime.now(tz=dt.UTC).date() + dt.timedelta(days=1)).isoformat()),
-        ("yesterday+1", dt.datetime.now(tz=dt.UTC).date().isoformat()),
-        ("tomorrow+1", (dt.datetime.now(tz=dt.UTC).date() + dt.timedelta(days=2)).isoformat()),
-        ("today-2", (dt.datetime.now(tz=dt.UTC).date() - dt.timedelta(days=2)).isoformat()),
-        ("yesterday-2", (dt.datetime.now(tz=dt.UTC).date() - dt.timedelta(days=3)).isoformat()),
-        ("tomorrow-2", (dt.datetime.now(tz=dt.UTC).date() - dt.timedelta(days=1)).isoformat()),
-        ("19901003", "1990-10-03"),
-        ("1990-10-03", "1990-10-03"),
+        ("today", 0),
+        ("yesterday", -1),
+        ("tomorrow", 1),
+        ("today+1", 1),
+        ("yesterday+1", 0),
+        ("tomorrow+1", 2),
+        ("today-2", -2),
+        ("yesterday-2", -3),
+        ("tomorrow-2", -1),
     ],
 )
-def test_parse_date(input_date: str, expected: str) -> None:
-    """Test parse_date function with various date inputs including inline offsets."""
-    assert expected == parse_date(input_date)
+def test_parse_date_relative(input_date: str, days: int) -> None:
+    """A relative date is today's (UTC) plus its offset in days.
+
+    Today is taken just before and just after the call, so a test that crosses midnight passes with either day
+    (https://github.com/ottogroup/koality/issues/380).
+    """
+    before = dt.datetime.now(tz=dt.UTC).date()
+    parsed = parse_date(input_date)
+    after = dt.datetime.now(tz=dt.UTC).date()
+
+    assert parsed in {(today + dt.timedelta(days=days)).isoformat() for today in (before, after)}
+
+
+@pytest.mark.parametrize("input_date", ["19901003", "1990-10-03"])
+def test_parse_date_absolute(input_date: str) -> None:
+    """A date, with or without dashes, is that day."""
+    assert parse_date(input_date) == "1990-10-03"
 
 
 @pytest.mark.parametrize(
