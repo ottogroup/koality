@@ -11,7 +11,14 @@ import pytest
 
 import koality.backends
 import koality.exceptions
-from koality.backends import Backend, BigQueryBackend, DuckDBBackend, backend_for, register_backend
+from koality.backends import (
+    AthenaBackend,
+    Backend,
+    BigQueryBackend,
+    DuckDBBackend,
+    backend_for,
+    register_backend,
+)
 from koality.executor import CheckExecutor
 from koality.models import Config, DatabaseProvider
 
@@ -41,6 +48,8 @@ def _provider(type_: str) -> DatabaseProvider:
         (_provider("postgres"), DuckDBBackend),
         (_provider("bigquery"), BigQueryBackend),
         (_provider("BigQuery"), BigQueryBackend),
+        (_provider("athena"), AthenaBackend),
+        (_provider("Athena"), AthenaBackend),
     ],
 )
 def test_backend_for_attached_database_type(provider: DatabaseProvider | None, expected: type[Backend]) -> None:
@@ -314,6 +323,25 @@ def test_backend_registered_for_duckdb_is_the_default(registry: None, provider: 
         type: ClassVar[str] = "duckdb"
 
     assert type(backend_for(duckdb.connect(), "", provider)) is AuditedDuckDBBackend
+
+
+def test_athena_keeps_its_backend_unless_one_is_registered_for_athena(registry: None) -> None:  # noqa: ARG001
+    """A backend registered for "duckdb" doesn't apply to Athena, one registered for "athena" does.
+
+    https://github.com/ottogroup/koality/issues/401
+    """
+
+    @register_backend
+    class AuditedDuckDBBackend(DuckDBBackend):
+        type: ClassVar[str] = "duckdb"
+
+    assert type(backend_for(duckdb.connect(), "ath", _provider("athena"))) is AthenaBackend
+
+    @register_backend
+    class AuditedAthenaBackend(AthenaBackend):
+        type: ClassVar[str] = "athena"
+
+    assert type(backend_for(duckdb.connect(), "ath", _provider("athena"))) is AuditedAthenaBackend
 
 
 def test_executor_keeps_an_assigned_backend() -> None:

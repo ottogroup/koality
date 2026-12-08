@@ -23,6 +23,12 @@
     options:
       heading_level: 3
 
+## Amazon Athena (`koality.backends.athena`)
+
+::: koality.backends.athena
+    options:
+      heading_level: 3
+
 ## BigQuery (`koality.backends.bigquery`)
 
 ::: koality.backends.bigquery

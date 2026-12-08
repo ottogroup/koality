@@ -58,8 +58,8 @@ For comprehensive documentation, visit the [Koality Documentation](https://ottog
 | AWS: S3 files, Iceberg | ✅ Supported ([setup](https://ottogroup.github.io/koality/databases/aws/)) |
 
 Koality uses DuckDB as its query engine. External databases are accessed through DuckDB extensions (e.g., the BigQuery extension for Google Cloud).
-Databases DuckDB attaches as a catalog (DuckDB files, Postgres, MySQL, SQLite, …) use the default backend; others can be
-added as a backend (see [`koality.backends`](src/koality/backends/__init__.py)).
+Databases DuckDB attaches as a catalog (DuckDB files, Postgres, MySQL, SQLite, …) use the default backend, except Amazon
+Athena, which has its own; others can be added as a backend (see [`koality.backends`](src/koality/backends/__init__.py)).
 
 Note on missing tables/datasets
 
