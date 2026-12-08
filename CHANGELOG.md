@@ -16,8 +16,24 @@ Types of changes:
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-08
+
+koality 1.0 is the first stable release: from here on, the configuration format, the CLI and the documented Python
+API follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html), so a breaking change waits for 2.0. Since
+0.14.0, it gained 11 check types (24 in all), `koality init`, `validate --connect`, `explain` (with BigQuery's cost
+estimate), `extensions` and `schema`, reports in Markdown, JSON and JUnit, alerts to Slack, Teams and webhooks,
+adaptive thresholds, diagnostics and the keys of failing rows, computing aggregates at the source, tested support for
+PostgreSQL, S3 and Iceberg, and an Athena backend.
+
+**Upgrading from 0.14:** read the entries marked **BREAKING** below, and `koality validate` your configurations:
+unknown keys, duplicate bundle names and other mistakes 0.14 ignored are now errors; YAML is read as YAML 1.2 (an
+unquoted `yes`/`no`/`on`/`off` is text); dots in `table` always separate name parts, and a name without a catalog or
+schema is read from the `database_accessor`'s; `koality run` exits with `1` if a check fails and `2` on an error;
+koality needs DuckDB 2 (`duckdb>=2.0.1,<3`).
+
 ### Added
 
+- `koality --version` shows koality's version and the DuckDB version it runs on, e.g. `koality 1.0.0 (DuckDB 2.0.1)`
 - `koality explain --connect` adds up the bytes of BigQuery's dry runs to the run's estimate: the bytes processed and
   billed (at least 10 MiB per query), with `--price-per-tib` their cost, and with `--compare-aggregate-at-source` the
   same with `defaults.aggregate_at_source` the other way; in JSON, `cost` and each query's `bytes_processed` and
@@ -153,7 +169,7 @@ Types of changes:
   shows the configuration with a secret, the types of a `result_table` written to Postgres, and what Postgres runs
   (DuckDB pushes the columns and filters down). The contract suite tests writing results to Postgres, in its
   default and in a named schema ([#112](https://github.com/ottogroup/koality/issues/112))
-- The docs show the version they were built from: a release's docs show it in the header (e.g. "Koality 0.15.0"),
+- The docs show the version they were built from: a release's docs show it in the header (e.g. "Koality 1.0.0"),
   and docs built from another ref, e.g. by a manual run of the release workflow from `main`, say in a banner
   that they describe the development version (e.g. `main @ 8fa1db6`), which may differ from the latest release
   ([#176](https://github.com/ottogroup/koality/issues/176))
@@ -245,30 +261,31 @@ Types of changes:
   (or `DATABASE_SETUP_VARIABLES`), and reports an undefined `${VAR_NAME}` in `database_setup`. It now exits with `2`
   (was `1`) for an invalid configuration, matching `koality run`
   ([#110](https://github.com/ottogroup/koality/issues/110))
-- Require `duckdb>=2.0.1,<3` (was `>=1.4.2,<2`). DuckDB 2.0 ships stable-ABI (`abi3`) wheels, so koality installs on
-  Python 3.15 without building DuckDB from source; 2.0.1 also contains a security fix for remote path traversal.
+- **BREAKING**: Require `duckdb>=2.0.1,<3` (was `>=1.4.2,<2`). DuckDB 2.0 ships stable-ABI (`abi3`) wheels, so
+  koality installs on Python 3.15 without building DuckDB from source; 2.0.1 also contains a security fix for remote
+  path traversal.
   Relation `fetchone()` calls, removed in DuckDB 2.0, were replaced
   ([#103](https://github.com/ottogroup/koality/issues/103))
 - Raise minimum versions that did not work: `click>=8.2.0` (8.1.x exits 0 instead of 2 when called without a
   command), `pydantic>=2.14.0` (first release whose `pydantic-core` has Python 3.15 wheels) and `pyyaml>=6.0.1`
   (6.0 cannot be installed on Python 3.12). CI now tests the lowest allowed runtime dependencies on Python 3.12
   and 3.15.
-- Table names follow SQL rules ([#97](https://github.com/ottogroup/koality/issues/97)). These can break configs
-  that relied on the old lookup:
+- **BREAKING**: Table names follow SQL rules ([#97](https://github.com/ottogroup/koality/issues/97)). These can break
+  configs that relied on the old lookup:
   - Dots in `table` always separate name parts, also without a `database_accessor`; double-quote a name that
     contains a dot, e.g. `table: '"my.orders"'`. Names with more than three parts are rejected.
   - With a non-BigQuery `database_accessor`, a name without a catalog is read from the accessor's database, and a
     name without a schema from its default schema, regardless of `USE` or `SET search_path` in `database_setup`.
     Write `schema.table` or `catalog.schema.table` to read elsewhere.
-- `koality run` now exits with `1` if a check fails and `2` if a check errors or the configuration or database
-  setup is invalid (previously `0`, or a traceback with `1`). Monitor-only checks never fail a run because of their
-  thresholds; missing data and errors still count, as in `CheckExecutor.check_failed`. The new
+- **BREAKING**: `koality run` now exits with `1` if a check fails and `2` if a check errors or the configuration or
+  database setup is invalid (previously `0`, or a traceback with `1`). Monitor-only checks never fail a run because of
+  their thresholds; missing data and errors still count, as in `CheckExecutor.check_failed`. The new
   `CheckExecutor.check_errored` tells errors apart. Pass `--exit-zero` to keep exiting with `0` on failed or
   errored checks. An interrupted run exits with `130`; an empty config file is reported as a validation error
   ([#98](https://github.com/ottogroup/koality/issues/98))
-- Unknown configuration keys are now rejected instead of silently ignored, with the location and check type in the
-  error (e.g. `check_bundles.0.checks.0.CountCheck.uper_threshold`). This applies to checks, filters, bundles and
-  the root. A typo in `defaults` or a bundle's `defaults` is reported once where it is written, with a "did you
+- **BREAKING**: Unknown configuration keys are now rejected instead of silently ignored, with the location and check
+  type in the error (e.g. `check_bundles.0.checks.0.CountCheck.uper_threshold`). This applies to checks, filters,
+  bundles and the root. A typo in `defaults` or a bundle's `defaults` is reported once where it is written, with a "did you
   mean" hint. A default applies to the checks whose type has that argument (e.g. `table` is not applied to
   `MatchRateCheck`), and must apply to at least one of them (`join_columns` in a bundle of `CountCheck`s is an
   error). Run-level settings (`result_table`, `log_path`, `verbose`, ...) are only allowed in the
@@ -315,7 +332,7 @@ Types of changes:
 
 - A check without thresholds (neither `lower_threshold` nor `upper_threshold`, from the check or the defaults) passes
   on every non-NULL value. `koality validate` (on stderr) and `koality run` (every `CheckExecutor`, as a logged
-  warning) now warn about it, naming each such check by its bundle and index, and a later release will reject it. It
+  warning) now warn about it, naming each such check by its bundle and index, and koality 2.0 will reject it. It
   doesn't apply to a check with `monitor_only: true` or `adaptive_thresholds`, nor to `IqrOutlierCheck`; the new
   `Config.thresholds_warning()` returns the warning ([#233](https://github.com/ottogroup/koality/issues/233))
 
@@ -882,7 +899,8 @@ Types of changes:
 - GitHub Actions workflows for CI/CD and releases
 - Use common `defaults` key instead of `global_defaults` and `default_args`
 
-[Unreleased]: https://github.com/ottogroup/koality/compare/v0.14.0...HEAD
+[Unreleased]: https://github.com/ottogroup/koality/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/ottogroup/koality/compare/v0.14.0...v1.0.0
 [0.14.0]: https://github.com/ottogroup/koality/compare/v0.13.3...v0.14.0
 [0.13.3]: https://github.com/ottogroup/koality/compare/v0.13.2...v0.13.3
 [0.13.2]: https://github.com/ottogroup/koality/compare/v0.13.1...v0.13.2

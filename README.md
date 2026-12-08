@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo/lockup-dark.svg">
-    <img src="docs/assets/logo/lockup.svg" alt="Koality Logo" width="400">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ottogroup/koality/main/docs/assets/logo/lockup-dark.svg">
+    <img src="https://raw.githubusercontent.com/ottogroup/koality/main/docs/assets/logo/lockup.svg" alt="Koality Logo" width="400">
   </picture>
 </p>
 
@@ -15,6 +15,7 @@
   <a href="https://github.com/ottogroup/koality/actions/workflows/docs.yml"><img src="https://github.com/ottogroup/koality/actions/workflows/docs.yml/badge.svg" alt="Docs"></a>
   <a href="https://codecov.io/gh/ottogroup/koality"><img src="https://codecov.io/gh/ottogroup/koality/branch/main/graph/badge.svg" alt="Codecov"></a>
   <a href="https://pypi.org/project/koality/"><img src="https://img.shields.io/pypi/v/koality.svg" alt="PyPI version"></a>
+  <a href="https://pypi.org/project/koality/"><img src="https://img.shields.io/pypi/status/koality.svg" alt="PyPI status"></a>
   <a href="https://pypi.org/project/koality/"><img src="https://img.shields.io/pypi/pyversions/koality.svg" alt="Python versions"></a>
   <a href="https://pepy.tech/project/koality"><img src="https://static.pepy.tech/personalized-badge/koality?period=month&units=international_system&left_color=grey&right_color=blue&left_text=PyPI%20downloads/month" alt="PyPI downloads"></a>
   <a href="https://github.com/ottogroup/koality/blob/main/LICENSE.md"><img src="https://img.shields.io/github/license/ottogroup/koality" alt="License"></a>
@@ -32,7 +33,7 @@ DuckDB file and more, without a server to operate.
 [Quickstart](https://ottogroup.github.io/koality/quickstart/) ·
 [Checks](https://ottogroup.github.io/koality/checks/) ·
 [Configuration](https://ottogroup.github.io/koality/configuration/) ·
-[Changelog](CHANGELOG.md)
+[Changelog](https://github.com/ottogroup/koality/blob/main/CHANGELOG.md)
 
 ## Why koality
 
@@ -56,6 +57,11 @@ pip install koality
 ```
 
 Or run it without installing: `uvx koality …`. koality needs Python 3.12 or newer.
+
+koality follows [Semantic Versioning](https://semver.org/) since 1.0: the configuration format, the CLI (commands,
+options, exit codes) and the documented Python API change incompatibly only in a new major version, which the
+[changelog](https://github.com/ottogroup/koality/blob/main/CHANGELOG.md) marks **BREAKING**. Pin the major version,
+e.g. `koality>=1,<2`.
 
 ## Example
 
@@ -156,6 +162,7 @@ Setup, credentials and secrets: [Databases](https://ottogroup.github.io/koality/
 | `koality explain` | Shows each check's filters, thresholds and SQL; with `--connect`, the plans (and BigQuery's cost) |
 | `koality setup`, `koality extensions install` | Installs DuckDB extensions ahead of a run, e.g. in a container image |
 | `koality schema` | Prints the config's JSON Schema |
+| `koality --version` | Shows koality's version and the DuckDB version it runs on |
 
 Recipes: [GitHub Actions](https://ottogroup.github.io/koality/recipes/github-actions/),
 [Airflow](https://ottogroup.github.io/koality/recipes/airflow/).
@@ -176,10 +183,10 @@ if executor.check_failed:
 
 ## Contributing
 
-Issues and pull requests are welcome; [CONTRIBUTING.md](CONTRIBUTING.md) explains the setup (`uv sync --all-groups`),
+Issues and pull requests are welcome; [CONTRIBUTING.md](https://github.com/ottogroup/koality/blob/main/CONTRIBUTING.md) explains the setup (`uv sync --all-groups`),
 the tests (`poe test`) and the checks a pull request needs.
 
 ## License
 
-MIT, see [LICENSE.md](LICENSE.md). We would like to thank [Norbert Maager](https://github.com/norbertmaager), the
+MIT, see [LICENSE.md](https://github.com/ottogroup/koality/blob/main/LICENSE.md). We would like to thank [Norbert Maager](https://github.com/norbertmaager), the
 original inventor of koality.

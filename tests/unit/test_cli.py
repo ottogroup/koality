@@ -2,6 +2,7 @@
 """Unit tests for CLI commands."""
 
 import contextlib
+import importlib.metadata
 import json
 import os
 import subprocess
@@ -10,6 +11,7 @@ from pathlib import Path
 from textwrap import dedent
 
 import click
+import duckdb
 import pytest
 import yaml
 from click.testing import CliRunner
@@ -83,6 +85,12 @@ class TestCliGroup:
         assert "run" in result.output
         assert "validate" in result.output
         assert "print" in result.output
+
+    def test_cli_version(self, runner: CliRunner) -> None:
+        """--version shows koality's version and DuckDB's."""
+        result = runner.invoke(cli, ["--version"])
+        assert result.exit_code == 0
+        assert result.output == f"koality {importlib.metadata.version('koality')} (DuckDB {duckdb.__version__})\n"
 
     def test_cli_no_command(self, runner: CliRunner) -> None:
         """Test that CLI without command shows usage error."""

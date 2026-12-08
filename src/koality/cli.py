@@ -189,6 +189,11 @@ class _Group(click.Group):
 
 
 @click.group(cls=_Group)
+@click.version_option(
+    package_name="koality",
+    message=f"koality %(version)s (DuckDB {duckdb.__version__})",
+    help="Show koality's version and the DuckDB version it runs on, and exit.",
+)
 def cli() -> None:
     """Koality - Data quality monitoring CLI.
 
