@@ -318,6 +318,9 @@ class BigQueryBackend(Backend):
         """Return `query_options` and `extra` as named arguments of `bigquery_query`, e.g. ", use_rest_api := true"."""
         return "".join(f", {name} := {sql_literal(value)}" for name, value in {**self.query_options, **extra}.items())
 
+    # MIN returns NaN if any value is NaN, and a comparison with NaN is false
+    nan_is_largest = False
+
     def regex_match(self, value: str, pattern: str) -> str:
         """Return BigQuery's `REGEXP_CONTAINS`, which matches anywhere in `value` as DuckDB's `regexp_matches`."""
         return f"REGEXP_CONTAINS({value}, {pattern})"

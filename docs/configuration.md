@@ -147,8 +147,9 @@ diagnostics to show (not e.g. a `CountCheck`, whose rows explain nothing) has it
 only its columns and its filters', for its [diagnostics](results.md#diagnostics) and failing rows' keys (for
 [`keys_table`](results.md#the-keys-table)); its value and result stay the source's. So a run whose checks pass fetches
 no rows; if they can't be fetched, the result stands without diagnostics
-([#238](https://github.com/ottogroup/koality/issues/238)). In BigQuery,
-`MinCheck`, `MaxCheck` and a `RangeRatioCheck` with one bound can differ from fetched rows on a column with NaN values
+([#238](https://github.com/ottogroup/koality/issues/238)). In BigQuery, `MinCheck` and a `RangeRatioCheck` without
+`max_value` aren't computed at the source but on fetched rows: BigQuery's `MIN` returns NaN if any value is NaN, and a
+comparison with NaN is false, while koality's values follow DuckDB, where NaN is larger than every number
 ([#385](https://github.com/ottogroup/koality/issues/385)). If a source can't run a query (e.g. a function it lacks),
 koality logs a warning and fetches those checks' rows instead.
 `koality explain` shows the queries. Without a `database_accessor`, the checks read the source directly, so the

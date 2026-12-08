@@ -279,7 +279,7 @@ def test_explain_shows_the_aggregate_queries() -> None:
 
 
 def test_the_source_s_value_and_result_stand_when_the_rows_differ() -> None:
-    """E.g. rows changed between the two queries, or NaN handled otherwise (#385): the rows only give diagnostics."""
+    """E.g. rows changed between the two queries: the rows only give diagnostics."""
     failing = {"check_type": "ValuesInSetCheck", "check_column": "status", "value_set": ["x"], "lower_threshold": 1}
     executor = _executor(_config(failing))
     original = executor.backend.query

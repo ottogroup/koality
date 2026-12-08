@@ -426,6 +426,11 @@ class SqlDialect:
     filter values, date columns and date literals are written for its database.
     """
 
+    #: Whether NaN orders above every number, as in DuckDB (so MIN skips it and `NaN >= x` is true). A source where
+    #: it doesn't (e.g. BigQuery, whose MIN returns NaN if any value is NaN) computes no check at the source
+    #: whose value depends on it (https://github.com/ottogroup/koality/issues/385)
+    nan_is_largest: bool = True
+
     def format_filter_value(self, value: object, operator: str) -> str:
         """Format a filter value (or the parenthesized list for IN / NOT IN) as an SQL literal."""
         return format_filter_value(value, operator)

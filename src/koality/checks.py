@@ -1697,7 +1697,7 @@ class MaxCheck(ColumnTransformationCheck):
         return f"MAX({self.in_memory_column}) AS {self.name}"
 
     def source_aggregate(self, dialect: SqlDialect) -> str:
-        """Return the MAX in `dialect`'s SQL."""
+        """Return the MAX in `dialect`'s SQL (NaN if any value is NaN, also where NaN isn't the largest value)."""
         return f"MAX({self.source_column(dialect)})"
 
     def diagnostics_query(self) -> tuple[str, str] | None:
@@ -1721,9 +1721,9 @@ class MinCheck(ColumnTransformationCheck):
         """Return the SQL statement for computing the minimum."""
         return f"MIN({self.in_memory_column}) AS {self.name}"
 
-    def source_aggregate(self, dialect: SqlDialect) -> str:
-        """Return the MIN in `dialect`'s SQL."""
-        return f"MIN({self.source_column(dialect)})"
+    def source_aggregate(self, dialect: SqlDialect) -> str | None:
+        """Return the MIN in `dialect`'s SQL; None where NaN orders otherwise than in DuckDB (`nan_is_largest`)."""
+        return f"MIN({self.source_column(dialect)})" if dialect.nan_is_largest else None
 
     def diagnostics_query(self) -> tuple[str, str] | None:
         """Return the smallest values below the lower threshold."""
@@ -1989,8 +1989,14 @@ class RangeRatioCheck(ColumnTransformationCheck):
         """Return the SQL statement for the share of values within the range."""
         return f"AVG(IF({self.in_range()}, 1, 0)) AS {self.name}"
 
-    def source_aggregate(self, dialect: SqlDialect) -> str:
-        """Return the share of values within the range in `dialect`'s SQL (its literals)."""
+    def source_aggregate(self, dialect: SqlDialect) -> str | None:
+        """Return the share of values within the range in `dialect`'s SQL (its literals).
+
+        None for a range without a maximum where NaN orders otherwise than in DuckDB (`nan_is_largest`), in which a
+        NaN is within it; with a maximum, NaN is outside the range in either.
+        """
+        if self.max_value is None and not dialect.nan_is_largest:
+            return None
         column = self.source_column(dialect)
         bounds = [
             f"{column} {operator} {dialect.format_filter_value(bound, '=')}"
