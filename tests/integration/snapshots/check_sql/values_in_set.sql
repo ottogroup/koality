@@ -15,3 +15,9 @@ SELECT
 
 WHERE
     CAST(d AS DATE) = DATE '2024-01-10'
+
+-- source aggregate (duckdb)
+AVG(IF(status IN ('ok'), 1, 0))
+
+-- source aggregate (bigquery)
+AVG(IF(status IN ('ok'), 1, 0))

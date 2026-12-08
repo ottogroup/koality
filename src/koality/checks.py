@@ -325,6 +325,10 @@ class DataQualityCheck(abc.ABC):
         #: those it collected (https://github.com/ottogroup/koality/issues/368)
         self.keys_limit: int | None = None
         self.failing_keys: list[dict[str, Any]] = []
+        #: With `aggregate_at_source`, set by the executor: the staged table holding the check's value as computed at
+        #: the source (`source_aggregate`), and its column there (https://github.com/ottogroup/koality/issues/238)
+        self.aggregate_table: str | None = None
+        self.aggregate_column = ""
         #: The threshold a failed check's value crossed, so that its diagnostics explain that side (None otherwise)
         self.crossed: Literal["lower", "upper"] | None = None
         # Set into lower_threshold and upper_threshold by the executor (see `koality.adaptive`)
@@ -481,6 +485,20 @@ class DataQualityCheck(abc.ABC):
         """Return the WHERE statement selecting the rows the check's value is computed from."""
         return self._where(self.filters)
 
+    def source_aggregate(self, dialect: SqlDialect) -> str | None:  # noqa: ARG002
+        """Return the check's value as an aggregate of its rows in `dialect`'s SQL, or None if it isn't one.
+
+        With `aggregate_at_source`, the executor computes it at the source, next to the other checks' of the same
+        table and filters, instead of fetching their rows (https://github.com/ottogroup/koality/issues/238).
+        """
+        return None
+
+    def _aggregated(self) -> str | None:
+        """Return the staged relation of the check's aggregate computed at the source, if it was."""
+        if self.aggregate_table and self.staging_catalog:
+            return staged_table_ref(self.staging_catalog, self.aggregate_table)
+        return None
+
     def failing_row_condition(self) -> str | None:
         """Return the condition of a row that makes the failed check fail, or None if its rows don't fail one by one.
 
@@ -541,6 +559,9 @@ class DataQualityCheck(abc.ABC):
         if error is not None:
             description = "The check's query failed" if query_failed else "The check errored"
             return {"description": description, "query": format_sql(self.query), "error": error}
+        if self._aggregated():
+            # Computed at the source: its rows weren't fetched (https://github.com/ottogroup/koality/issues/238)
+            return None
         found = self._diagnostics_rows(duckdb_client)
         sample_size = self.diagnostics_sample_size
         keys_query = self.keys_query(max(sample_size, self.keys_limit or 0))
@@ -1028,6 +1049,10 @@ class ColumnTransformationCheck(DataQualityCheck, abc.ABC):
     def transformation_statement(self) -> str:
         """Return the SQL transformation statement for this check."""
 
+    def source_column(self, dialect: SqlDialect) -> str:
+        """Return the check column as the source names it in `dialect`'s SQL (`*` for rows)."""
+        return "*" if self.check_column == "*" else dialect.column(self.check_column)
+
     def query_boilerplate(self, metric_statement: str) -> str:
         """Return the base SQL query structure with the given metric statement."""
         return f"""
@@ -1039,6 +1064,13 @@ class ColumnTransformationCheck(DataQualityCheck, abc.ABC):
 
     def assemble_query(self) -> str:
         """Assemble the complete SQL query for this check."""
+        if aggregated := self._aggregated():
+            return f"""
+        SELECT
+            {self.aggregate_column} AS {self.name}
+        FROM
+            {aggregated}
+        """
         main_query = self.query_boilerplate(self.transformation_statement())
 
         if where_statement := self._where(self.filters):
@@ -1078,6 +1110,13 @@ class ColumnTransformationCheck(DataQualityCheck, abc.ABC):
 
     def assemble_data_exists_query(self) -> str:
         """Assemble the SQL query to check if data exists in the table."""
+        if aggregated := self._aggregated():
+            return f"""
+        SELECT
+            IF(koality_rows > 0, '', {sql_literal(self.table)}) AS empty_table
+        FROM
+            {aggregated}
+        """
         data_exists_query = f"""
         SELECT
             IF(COUNT(*) > 0, '', {sql_literal(self.table)}) AS empty_table
@@ -1127,6 +1166,11 @@ class NullRatioCheck(ColumnTransformationCheck):
                 ELSE ROUND(COUNTIF({self.in_memory_column} IS NULL) / COUNT(*), 3)
             END AS {self.name}
         """
+
+    def source_aggregate(self, dialect: SqlDialect) -> str:
+        """Return the share of NULLs, as `transformation_statement`, in `dialect`'s SQL."""
+        column = self.source_column(dialect)
+        return f"CASE WHEN COUNT(*) = 0 THEN 0.0 ELSE ROUND(COUNTIF({column} IS NULL) / COUNT(*), 3) END"
 
     def diagnostics_query(self) -> tuple[str, str] | None:
         """Return the NULL rows per identifier, if an identifier filter names a column but no value (all of them).
@@ -1209,6 +1253,11 @@ class RegexMatchCheck(ColumnTransformationCheck):
         """Return the SQL statement for calculating regex match ratio."""
         regex = sql_literal(self.regex_to_match)
         return f"""AVG(IF(regexp_matches({self.in_memory_column}, {regex}), 1, 0)) AS {self.name}"""
+
+    def source_aggregate(self, dialect: SqlDialect) -> str:
+        """Return the share of values matching the pattern in `dialect`'s SQL (its regex function and literal)."""
+        regex = dialect.format_filter_value(self.regex_to_match, "=")
+        return f"AVG(IF({dialect.regex_match(self.source_column(dialect), regex)}, 1, 0))"
 
     def diagnostics_query(self) -> tuple[str, str]:
         """Return the most frequent values that don't match the pattern (NULL included); if too many match, those."""
@@ -1294,6 +1343,11 @@ class ValuesInSetCheck(ColumnTransformationCheck):
         """Return the SQL statement for calculating values in set ratio."""
         return f"""AVG(IF({self.in_memory_column} IN {self.value_set_string}, 1, 0)) AS {self.name}"""
 
+    def source_aggregate(self, dialect: SqlDialect) -> str | None:
+        """Return the share of values in the set, in `dialect`'s SQL (its literals)."""
+        values = dialect.format_filter_value(self.value_set, "IN")
+        return f"AVG(IF({self.source_column(dialect)} IN {values}, 1, 0))"
+
     def diagnostics_query(self) -> tuple[str, str]:
         """Return the most frequent values that aren't in the set (NULL included); those that are if too many are."""
         description = "Values in the set" if self.crossed == "upper" else "Values not in the set"
@@ -1367,6 +1421,10 @@ class RollingValuesInSetCheck(ValuesInSetCheck):
 
         # Remove date filter from WHERE clause (it's used in the rolling window SQL, not WHERE)
         self.filters = {name: cfg for name, cfg in self.filters.items() if cfg.get("type") != "date"}
+
+    def source_aggregate(self, dialect: SqlDialect) -> None:  # noqa: ARG002
+        """Return None: its window isn't the rows of its filters (not computed at the source yet)."""
+        return
 
     def assemble_query(self) -> str:
         """Assemble query with rolling date range for values in set check."""
@@ -1482,6 +1540,12 @@ class DuplicateCheck(ColumnTransformationCheck):
         # A row of the key's values: NULLs in it compare as equal, as in GROUP BY
         return f"COUNT(*) - COUNT(DISTINCT ({', '.join(self.key_columns)})) AS {self.name}"
 
+    def source_aggregate(self, dialect: SqlDialect) -> str:
+        """Return the number of duplicates in `dialect`'s SQL (a composite key as its `row_value`)."""
+        if self.check_columns is None:
+            return f"COUNT(*) - COUNT(DISTINCT {self.source_column(dialect)})"
+        return f"COUNT(*) - COUNT(DISTINCT {dialect.row_value([dialect.column(c) for c in self.check_columns])})"
+
     def failing_row_condition(self) -> str | None:
         """Return a row whose value (or combination) is repeated, or NULL; None below the lower threshold."""
         if self.crossed == "lower":
@@ -1589,6 +1653,10 @@ class CountCheck(ColumnTransformationCheck):
 
         return f"COUNT({self.in_memory_column}) AS {self.name}"
 
+    def source_aggregate(self, dialect: SqlDialect) -> str:
+        """Return the count in `dialect`'s SQL."""
+        return f"COUNT({'DISTINCT ' if self.distinct else ''}{self.source_column(dialect)})"
+
     def assemble_name(self) -> str:
         """Return the check name, using 'row_' prefix for wildcard columns."""
         if self.check_column == "*":
@@ -1610,6 +1678,10 @@ class AverageCheck(ColumnTransformationCheck):
         """Return the SQL statement for computing the average."""
         return f"AVG({self.in_memory_column}) AS {self.name}"
 
+    def source_aggregate(self, dialect: SqlDialect) -> str:
+        """Return the AVG in `dialect`'s SQL."""
+        return f"AVG({self.source_column(dialect)})"
+
 
 class MaxCheck(ColumnTransformationCheck):
     """Compute the maximum (MAX) of a column for the filtered rows.
@@ -1623,6 +1695,10 @@ class MaxCheck(ColumnTransformationCheck):
     def transformation_statement(self) -> str:
         """Return the SQL statement for computing the maximum."""
         return f"MAX({self.in_memory_column}) AS {self.name}"
+
+    def source_aggregate(self, dialect: SqlDialect) -> str:
+        """Return the MAX in `dialect`'s SQL."""
+        return f"MAX({self.source_column(dialect)})"
 
     def diagnostics_query(self) -> tuple[str, str] | None:
         """Return the largest values above the upper threshold."""
@@ -1645,6 +1721,10 @@ class MinCheck(ColumnTransformationCheck):
         """Return the SQL statement for computing the minimum."""
         return f"MIN({self.in_memory_column}) AS {self.name}"
 
+    def source_aggregate(self, dialect: SqlDialect) -> str:
+        """Return the MIN in `dialect`'s SQL."""
+        return f"MIN({self.source_column(dialect)})"
+
     def diagnostics_query(self) -> tuple[str, str] | None:
         """Return the smallest values below the lower threshold."""
         if not math.isfinite(self.lower_threshold):
@@ -1666,6 +1746,10 @@ class SumCheck(ColumnTransformationCheck):
     def transformation_statement(self) -> str:
         """Return the SQL statement for computing the sum."""
         return f"SUM({self.in_memory_column}) AS {self.name}"
+
+    def source_aggregate(self, dialect: SqlDialect) -> str:
+        """Return the SUM in `dialect`'s SQL."""
+        return f"SUM({self.source_column(dialect)})"
 
 
 class StddevCheck(ColumnTransformationCheck):
@@ -1904,6 +1988,16 @@ class RangeRatioCheck(ColumnTransformationCheck):
     def transformation_statement(self) -> str:
         """Return the SQL statement for the share of values within the range."""
         return f"AVG(IF({self.in_range()}, 1, 0)) AS {self.name}"
+
+    def source_aggregate(self, dialect: SqlDialect) -> str:
+        """Return the share of values within the range in `dialect`'s SQL (its literals)."""
+        column = self.source_column(dialect)
+        bounds = [
+            f"{column} {operator} {dialect.format_filter_value(bound, '=')}"
+            for operator, bound in ((">=", self.min_value), ("<=", self.max_value))
+            if bound is not None
+        ]
+        return f"AVG(IF({' AND '.join(bounds)}, 1, 0))"
 
     def diagnostics_query(self) -> tuple[str, str]:
         """Return the most frequent values outside the range (NULL included); those in it if too many are."""

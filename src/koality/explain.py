@@ -18,6 +18,7 @@ from koality.executor import (
     CheckExecutor,
     _date_window_days,
     _required_columns,
+    aggregate_staging,
     create_checks,
     data_requirements,
     fetch_query,
@@ -139,6 +140,8 @@ def _explain(
 ) -> dict[str, Any]:
     # With a database_accessor, a run fetches the source rows into a staging catalog and the checks read them there
     fetched = bool(config.database_accessor)
+    # With aggregate_at_source, the aggregate checks' values are computed at the source instead of fetching their rows
+    aggregates = aggregate_staging(checks, backend) if fetched and config.defaults.aggregate_at_source else {}
     requirements = data_requirements(checks) if fetched else {}
     if connected:
         # As a run fetches them: only the diagnostics' key columns the table has
@@ -178,6 +181,8 @@ def _explain(
         check_tables = list(_required_columns(check, fetched=fetched))
         if isinstance(check, FreshnessCheck):
             staged.add(check.staged_table)
+        elif check.aggregate_table is not None:
+            staged.add(check.aggregate_table)
         elif not isinstance(check, SchemaCheck):
             tables.update(dict.fromkeys(check_tables))
         entry: dict[str, Any] = {
@@ -207,18 +212,26 @@ def _explain(
         explained.append(entry)
 
     # The rows of each table, and the latest value of each FreshnessCheck
-    sources: list[tuple[str, Callable[[], str]]] = [
-        (table, functools.partial(fetch_query, table, requirements[table], backend, table_columns.get(table, [])))
-        for table in tables
-        if fetched
-    ] + [
-        (
-            f"{check.table} (latest {check.check_column}, as {name})",
-            functools.partial(_freshness_query, check, backend),
-        )
-        for name, check in freshness.items()
-        if name in staged
-    ]
+    sources: list[tuple[str, Callable[[], str]]] = (
+        [
+            (table, functools.partial(fetch_query, table, requirements[table], backend, table_columns.get(table, [])))
+            for table in tables
+            if fetched
+        ]
+        + [
+            (
+                f"{check.table} (latest {check.check_column}, as {name})",
+                functools.partial(_freshness_query, check, backend),
+            )
+            for name, check in freshness.items()
+            if name in staged
+        ]
+        + [
+            (f"{checks_of[0].table} (aggregates, as {name})", query)
+            for name, (query, checks_of) in aggregates.items()
+            if name in staged
+        ]
+    )
     fetch_queries = (
         [_fetch_entry(table, query, backend, connected=connected) for table, query in sources] if fetched else []
     )

@@ -15,3 +15,9 @@ SELECT
 
 WHERE
     CAST(d AS DATE) = DATE '2024-01-10'
+
+-- source aggregate (duckdb)
+SUM(amount)
+
+-- source aggregate (bigquery)
+SUM(amount)

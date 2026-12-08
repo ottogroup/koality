@@ -1802,6 +1802,11 @@
           "title": "Keys Limit",
           "type": "integer"
         },
+        "aggregate_at_source": {
+          "default": false,
+          "title": "Aggregate At Source",
+          "type": "boolean"
+        },
         "identifier_format": {
           "default": "identifier",
           "enum": [

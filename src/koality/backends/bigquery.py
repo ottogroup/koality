@@ -318,6 +318,14 @@ class BigQueryBackend(Backend):
         """Return `query_options` and `extra` as named arguments of `bigquery_query`, e.g. ", use_rest_api := true"."""
         return "".join(f", {name} := {sql_literal(value)}" for name, value in {**self.query_options, **extra}.items())
 
+    def regex_match(self, value: str, pattern: str) -> str:
+        """Return BigQuery's `REGEXP_CONTAINS`, which matches anywhere in `value` as DuckDB's `regexp_matches`."""
+        return f"REGEXP_CONTAINS({value}, {pattern})"
+
+    def row_value(self, columns: list[str]) -> str:
+        """Return `columns` as JSON text: BigQuery can't count distinct STRUCTs, and the text keeps NULLs equal."""
+        return f"TO_JSON_STRING(STRUCT({', '.join(columns)}))"
+
     def plan(self, sql: str) -> str:
         """Return BigQuery's dry run of `sql`: the bytes it would process (what a run is billed for) and where.
 

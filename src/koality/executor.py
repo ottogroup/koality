@@ -3,12 +3,13 @@
 
 import copy
 import datetime as dt
+import functools
 import json
 import logging
 import re
 import uuid
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -319,6 +320,9 @@ def data_requirements(checks: Iterable[DataQualityCheck]) -> defaultdict[str, de
     """
     data_requirements = defaultdict(lambda: defaultdict(set))
     for check in checks:
+        if check.aggregate_table is not None:
+            # Computed at the source (see `aggregate_staging`), so its rows aren't fetched
+            continue
         if isinstance(check, (FreshnessCheck, SchemaCheck)):
             # Fetches only its latest value (see `freshness_staging`) or its column types (`schema_staging`), not the
             # rows of its table
@@ -344,6 +348,48 @@ def data_requirements(checks: Iterable[DataQualityCheck]) -> defaultdict[str, de
             group["__date_range__"] = window
         data_requirements[check.table]["filters"].add(_filter_key(group))
     return data_requirements
+
+
+def aggregate_staging(
+    checks: Iterable[DataQualityCheck],
+    backend: Backend,
+) -> dict[str, tuple[Callable[[], str], list[DataQualityCheck]]]:
+    """Return a staged table name per table and filters whose checks' values are computed at the source.
+
+    Each name has a function returning the query, in `backend`'s SQL, that computes the aggregates
+    (`source_aggregate`) of those checks, one column each (the same aggregate once), and the rows as `koality_rows`,
+    and the checks that read it; their `aggregate_table` and `aggregate_column` are set
+    (https://github.com/ottogroup/koality/issues/238). The query is written when called: a connected backend looks the
+    table up (`table_ref`), which can fail, e.g. on a broken view.
+    """
+    groups: dict[tuple[str, frozenset], list[tuple[DataQualityCheck, str]]] = {}
+    for check in checks:
+        if (aggregate := check.source_aggregate(backend)) is not None:
+            groups.setdefault((check.table, _filter_key(check.filters)), []).append((check, aggregate))
+    staging: dict[str, tuple[Callable[[], str], list[DataQualityCheck]]] = {}
+    for index, ((table, filters), members) in enumerate(groups.items()):
+        name = f"koality_aggregates_{index}"
+        columns: dict[str, str] = {}
+        for check, aggregate in members:
+            check.aggregate_table = name
+            check.aggregate_column = columns.setdefault(aggregate, f"koality_value_{len(columns)}")
+        selected = ",\n                ".join(
+            ["COUNT(*) AS koality_rows", *(f"{aggregate} AS {column}" for aggregate, column in columns.items())],
+        )
+        query = functools.partial(_aggregate_query, table, filters, selected, backend)
+        staging[name] = (query, [check for check, _ in members])
+    return staging
+
+
+def _aggregate_query(table: str, filters: frozenset, selected: str, backend: Backend) -> str:
+    """Return the query of `selected` (the aggregates of `aggregate_staging`) on the rows of `table` and `filters`."""
+    condition, _ = _group_condition(filters, backend)
+    return f"""
+            SELECT
+                {selected}
+            FROM {backend.table_ref(table)}
+            {f"WHERE {condition}" if condition else ""}
+            """  # noqa: S608
 
 
 def freshness_staging(checks: Iterable[DataQualityCheck]) -> dict[str, FreshnessCheck]:
@@ -789,12 +835,7 @@ class CheckExecutor:
         Data is written to this executor's own in-memory staging catalog, never to
         the session's default catalog, so source tables are not modified.
         """
-        try:
-            # READ_WRITE allows staging even when the session itself is read-only
-            self.duckdb_client.sql(f"ATTACH IF NOT EXISTS ':memory:' AS \"{self.staging_catalog}\" (READ_WRITE)")
-        except duckdb.Error as e:
-            msg = f"Could not attach staging catalog {self.staging_catalog}"
-            raise DatabaseError(msg) from e
+        self._attach_staging_catalog()
         backend = self.backend
         names_by_table: dict[str, dict[str, str]] = {}
         for table, all_requirements in data_requirements.items():
@@ -826,6 +867,40 @@ class CheckExecutor:
             check.staging_catalog = self.staging_catalog
             # The names its struct fields were fetched under (https://github.com/ottogroup/koality/issues/225)
             check.fetched_names = {table: names_by_table.get(table, {}) for table in check.source_tables()}
+
+    def _stage_aggregates(self, backend: Backend) -> None:
+        """Compute the aggregate checks' values at the source and stage them, a row per table and filters.
+
+        A query that fails other than for a missing table (e.g. a function the source lacks) has its checks' rows
+        fetched instead, as without `aggregate_at_source` (https://github.com/ottogroup/koality/issues/238).
+        """
+        self._attach_staging_catalog()
+        for staged, (make_query, members) in aggregate_staging(self.checks, backend).items():
+            try:
+                query = make_query()
+                if self.verbose:
+                    log.debug("Computing aggregates at the source for %s\nQuery:\n%s", staged, format_sql(query))
+                relation = backend.query(query)  # noqa: F841
+                staged_table = staged_table_ref(self.staging_catalog, staged)
+                self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {staged_table} AS SELECT * FROM relation")  # noqa: S608
+            except (duckdb.Error, DatabaseError) as e:
+                # A backend may raise a DatabaseError too (see `Backend`); a missing table is then its fetch's error
+                if _is_missing_table(e):
+                    msg = f"Failed to compute aggregates at the source for {members[0].table}"
+                    log.exception(msg)
+                    raise DatabaseError(msg) from e
+                log.warning("Could not compute aggregates at the source for %s, fetching rows: %s", members[0].table, e)
+                for check in members:
+                    check.aggregate_table, check.aggregate_column = None, ""
+
+    def _attach_staging_catalog(self) -> None:
+        """Attach this executor's in-memory staging catalog, if it isn't yet."""
+        try:
+            # READ_WRITE allows staging even when the session itself is read-only
+            self.duckdb_client.sql(f"ATTACH IF NOT EXISTS ':memory:' AS \"{self.staging_catalog}\" (READ_WRITE)")
+        except duckdb.Error as e:
+            msg = f"Could not attach staging catalog {self.staging_catalog}"
+            raise DatabaseError(msg) from e
 
     def _fetch_table(self, table: str, requirements: Mapping[str, set], backend: Backend) -> dict[str, str]:
         """Fetch `table`'s required rows into the staging catalog; return the names its struct fields got there."""
@@ -1032,6 +1107,8 @@ class CheckExecutor:
         # DuckDB functionality like regexp_matches and others
         try:
             if self.config.database_accessor:
+                if self.config.defaults.aggregate_at_source:
+                    self._stage_aggregates(self.backend)
                 data_requirements = self.get_data_requirements()
                 self.fetch_data_into_memory(data_requirements)
             else:

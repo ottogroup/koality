@@ -24,3 +24,9 @@ WHERE
     CAST("select" AS DATE) = DATE '2024-01-10'
 AND
     "order" = 'A'
+
+-- source aggregate (duckdb)
+CASE WHEN COUNT(*) = 0 THEN 0.0 ELSE ROUND(COUNTIF("group" IS NULL) / COUNT(*), 3) END
+
+-- source aggregate (bigquery)
+CASE WHEN COUNT(*) = 0 THEN 0.0 ELSE ROUND(COUNTIF(`group` IS NULL) / COUNT(*), 3) END

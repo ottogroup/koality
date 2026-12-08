@@ -19,3 +19,9 @@ WHERE
     CAST(d AS DATE) = DATE '2024-01-10'
 AND
     active = TRUE
+
+-- source aggregate (duckdb)
+COUNT(*)
+
+-- source aggregate (bigquery)
+COUNT(*)

@@ -15,3 +15,9 @@ SELECT
 
 WHERE
     CAST(d AS DATE) = DATE '2024-01-10'
+
+-- source aggregate (duckdb)
+AVG(IF(amount >= 0 AND amount <= 30, 1, 0))
+
+-- source aggregate (bigquery)
+AVG(IF(amount >= 0 AND amount <= 30, 1, 0))
