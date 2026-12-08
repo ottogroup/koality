@@ -350,3 +350,44 @@ def test_an_interrupted_latest_value_stops_a_run_without_a_database_accessor(mon
 
     with pytest.raises(duckdb.InterruptException):
         executor.run()
+
+
+@pytest.mark.parametrize(
+    ("cause", "stops"),
+    [
+        (None, False),
+        (duckdb.CatalogException("Catalog Error: Table with name events does not exist!"), True),
+        (duckdb.InterruptException("INTERRUPT Error: Interrupted!"), True),
+    ],
+    ids=["another error", "a missing table", "an interruption"],
+)
+def test_a_backend_s_database_error_from_the_latest_value(cause: duckdb.Error | None, stops: bool) -> None:  # noqa: FBT001
+    """It's the check's error, as a duckdb.Error is, unless its cause is a missing table or an interruption.
+
+    Both stop the run (https://github.com/ottogroup/koality/issues/396, https://github.com/ottogroup/koality/issues/393).
+    """
+    error = DatabaseError("Could not read the latest value")
+    error.__cause__ = cause
+    interrupted = isinstance(cause, duckdb.InterruptException)
+    conn = duckdb.connect()
+    conn.execute("ATTACH ':memory:' AS src")
+    conn.execute(EVENTS.format(p="src."))
+    executor = CheckExecutor(
+        _config("src", {"check_type": "FreshnessCheck", "check_column": "ts", "unit": "hours", "upper_threshold": 48}),
+        duckdb_client=conn,
+        send_alerts=False,
+    )
+
+    def failing(sql: str) -> duckdb.DuckDBPyRelation:  # noqa: ARG001
+        raise error
+
+    executor.backend.query = failing  # ty: ignore[invalid-assignment]
+
+    if stops:
+        # An interruption is raised as it is, a missing table as the run's error
+        with pytest.raises(DatabaseError, match="Could not read" if interrupted else "Failed to load the latest value"):
+            executor.run()
+    else:
+        (result,) = executor.run()
+        assert result["RESULT"] == "ERROR"
+        assert "its latest value couldn't be fetched" in result["DIAGNOSTICS"]["error"]
