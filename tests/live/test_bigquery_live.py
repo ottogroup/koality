@@ -6,6 +6,7 @@ tests/live/conftest.py and CONTRIBUTING.md for required environment
 variables and authentication setup).
 """
 
+import time
 from textwrap import dedent
 
 import duckdb
@@ -84,3 +85,35 @@ def test_backend_columns_of_real_table(
     assert bigquery_column.lower() in {column.lower() for column in columns}
     with pytest.raises(DatabaseError, match="not found in BigQuery"):
         backend.columns(f"{dataset}.koality_no_such_table")
+
+
+def test_a_query_over_bq_query_timeout_ms_raises_and_isnt_retried(
+    duckdb_bigquery_client: duckdb.DuckDBPyConnection,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A read that BigQuery doesn't complete in `bq_query_timeout_ms` fails the read, as an error not retried.
+
+    So a stuck or queued job ends the run with an error instead of hanging it
+    (https://github.com/ottogroup/koality/issues/374). The query reads no table, so it processes no bytes.
+    """
+    client = duckdb_bigquery_client
+    client.execute("SET bq_query_timeout_ms = 1000")
+    backend = BigQueryBackend(client, "bq", None)
+    # Seconds of work: a count over a cross join of generated arrays; CURRENT_TIMESTAMP() keeps BigQuery from
+    # answering from its cache, which the job the timeout doesn't cancel fills
+    slow = (
+        "SELECT COUNT(*) AS n, CURRENT_TIMESTAMP() AS started_at FROM UNNEST(GENERATE_ARRAY(1, 100000)) AS a "
+        "CROSS JOIN UNNEST(GENERATE_ARRAY(1, 100000)) AS b"
+    )
+    started = time.monotonic()
+
+    try:
+        with caplog.at_level("WARNING", logger="koality.backends.bigquery"), pytest.raises(duckdb.Error) as raised:
+            backend.query(slow)
+    finally:
+        # The extension keeps the setting for the whole process, also for other connections (e.g. the next tests')
+        client.execute("SET bq_query_timeout_ms = 0")
+
+    # Not before the timeout, so not another error
+    assert 1 <= time.monotonic() - started < 60, raised.value
+    assert "retrying" not in caplog.text, raised.value
