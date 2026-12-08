@@ -23,14 +23,17 @@ def _config(
     defaults: dict | None = None,
     **root: object,
 ) -> dict:
-    """Return a valid config dict with one CountCheck, patched at the check, bundle, defaults or root level."""
+    """Return a valid config dict with one CountCheck, patched at the check, bundle, defaults or root level.
+
+    The defaults give every check a lower_threshold: a check without thresholds is rejected.
+    """
     check_dict = {"check_type": "CountCheck", "table": "orders", "check_column": "*"} | (check or {})
     bundle_dict = {"name": "orders", "checks": [check_dict]} | (bundle or {})
     return {
         "name": "strict",
         "database_setup": "",
         "database_accessor": "",
-        "defaults": defaults or {},
+        "defaults": {"lower_threshold": 0} | (defaults or {}),
         "check_bundles": [bundle_dict],
         **root,
     }
@@ -393,7 +396,7 @@ defaults:
 check_bundles:
   - name: b
     checks:
-      - {check_type: NullRatioCheck, table: t, check_column: c}
+      - {check_type: NullRatioCheck, table: t, check_column: c, upper_threshold: 0.1}
 """
     assert Config.from_yaml(text).check_bundles[0].checks[0].filters["country"].value == "NO"
 
@@ -449,7 +452,7 @@ defaults:
 check_bundles:
   - name: b
     checks:
-      - {{check_type: CountCheck, table: t, check_column: "*"}}
+      - {{check_type: CountCheck, table: t, check_column: "*", lower_threshold: 1}}
 """,
     )
     value = config.check_bundles[0].checks[0].filters["active"].value
@@ -461,7 +464,7 @@ check_bundles:
 
 def _diagnostics_config(**levels: object) -> dict:
     """Return a config with one NullRatioCheck, with `diagnostics` set at the given levels (global, bundle, check)."""
-    check = {"check_type": "NullRatioCheck", "check_column": "c"}
+    check = {"check_type": "NullRatioCheck", "check_column": "c", "upper_threshold": 0.1}
     bundle_defaults: dict = {"table": "t"}
     defaults: dict = {}
     if "global_" in levels:
@@ -529,7 +532,8 @@ def test_bundles_need_their_own_names() -> None:
 
     https://github.com/ottogroup/koality/issues/213
     """
-    bundle = {"name": "orders", "checks": [{"check_type": "CountCheck", "table": "orders", "check_column": "*"}]}
+    check = {"check_type": "CountCheck", "table": "orders", "check_column": "*", "lower_threshold": 1}
+    bundle = {"name": "orders", "checks": [check]}
     config = {
         "name": "bundles",
         "database_setup": "",

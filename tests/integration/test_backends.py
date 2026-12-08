@@ -281,7 +281,12 @@ def test_custom_backend_runs_checks_end_to_end(registry: None) -> None:  # noqa:
                 "filters": {"d": {"column": "d", "value": "2024-01-01", "type": "date"}},
             },
             "check_bundles": [
-                {"name": "b", "checks": [{"check_type": "CountCheck", "table": "orders", "check_column": "*"}]},
+                {
+                    "name": "b",
+                    "checks": [
+                        {"check_type": "CountCheck", "table": "orders", "check_column": "*", "lower_threshold": 1},
+                    ],
+                },
             ],
         },
     )

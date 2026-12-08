@@ -109,7 +109,8 @@ def test_a_struct_field_by_placeholder_is_fetched_and_shown_as_configured(access
 
 def test_fetches_the_named_columns() -> None:
     """With an accessor, `columns`, the placeholders' and the filters' columns are fetched."""
-    config = _config("src", _condition("{column:info.shop} = 'A' AND delivered_at > ordered_at", columns=["shop"]))
+    condition = "{column:info.shop} = 'A' AND delivered_at > ordered_at"
+    config = _config("src", _condition(condition, columns=["shop"], lower_threshold=0.9))
 
     query = explain(config)["fetch_queries"][0]["query"]
 

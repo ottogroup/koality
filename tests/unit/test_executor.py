@@ -152,10 +152,6 @@ def test_yaml_parsing_infinite_thresholds(tmp_path: Path) -> None:
               check_column: "*"
             checks:
               - filters:
-                  shop_id: TEST001
-                lower_threshold: -.inf
-                upper_threshold: .inf
-              - filters:
                   shop_id: TEST002
                 lower_threshold: 0
                 upper_threshold: .inf
@@ -172,20 +168,16 @@ def test_yaml_parsing_infinite_thresholds(tmp_path: Path) -> None:
     assert config.name == "test-infinite-thresholds"
     assert len(config.check_bundles) == 1
     bundle = config.check_bundles[0]
-    assert len(bundle.checks) == 3
+    # Both infinite would be a check without thresholds, which is rejected
+    assert len(bundle.checks) == 2
 
-    # Verify first check has both infinite thresholds
-    check1 = bundle.checks[0]
-    assert check1.lower_threshold == -math.inf
-    assert check1.upper_threshold == math.inf
-
-    # Verify second check has infinite upper threshold
-    check2 = bundle.checks[1]
+    # Verify the first check has an infinite upper threshold
+    check2 = bundle.checks[0]
     assert check2.lower_threshold == 0
     assert check2.upper_threshold == math.inf
 
-    # Verify third check has infinite lower threshold
-    check3 = bundle.checks[2]
+    # Verify the second check has an infinite lower threshold
+    check3 = bundle.checks[1]
     assert check3.lower_threshold == -math.inf
 
 

@@ -25,7 +25,7 @@ def _record(index: int, result: str = "FAIL", message: str | None = "ALL: Metric
 
 
 def _config(alerts_: list[dict], bundles: list[dict]) -> Config:
-    check = {"check_type": "CountCheck", "table": "t", "check_column": "*"}
+    check = {"check_type": "CountCheck", "table": "t", "check_column": "*", "lower_threshold": 1}
     return Config.model_validate(
         {
             "name": "c",

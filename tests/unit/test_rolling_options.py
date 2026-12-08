@@ -24,7 +24,7 @@ def _config(*checks: dict[str, Any], defaults: dict[str, Any] | None = None) -> 
             "name": "rolling",
             "database_setup": "",
             "database_accessor": "src",
-            "defaults": {"table": "orders", "filters": DATE_FILTER, **(defaults or {})},
+            "defaults": {"table": "orders", "filters": DATE_FILTER, "lower_threshold": 0, **(defaults or {})},
             "check_bundles": [{"name": "b", "checks": list(checks)}],
         },
     )

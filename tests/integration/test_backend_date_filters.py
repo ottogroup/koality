@@ -117,7 +117,10 @@ def test_backend_writes_date_filters_in_the_fetch_query(registry: None) -> None:
         database_accessor="src",
         defaults={"filters": {"d": {"column": "d", "value": "2024-01-08", "type": "date"}}},
         check_bundles=[
-            {"name": "b", "checks": [{"check_type": "CountCheck", "table": "orders", "check_column": "*"}]},
+            {
+                "name": "b",
+                "checks": [{"check_type": "CountCheck", "table": "orders", "check_column": "*", "lower_threshold": 1}],
+            },
         ],
     )
 

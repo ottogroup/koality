@@ -150,12 +150,12 @@ def test_shared_filters_and_the_same_table(accessor: str) -> None:
 
 def test_fetches_the_named_columns_or_all() -> None:
     """With an accessor, each table's `columns_left`/`columns_right` (and filter columns), or all of them."""
-    named = explain(_config("src", _check(columns_left=["amount"], columns_right=["revenue"])))
+    named = explain(_config("src", _check(columns_left=["amount"], columns_right=["revenue"], upper_threshold=0)))
     queries = {entry["table"]: entry["query"] for entry in named["fetch_queries"]}
     assert "SELECT amount, d\n" in queries["staging"]
     assert "SELECT day, revenue\n" in queries["mart"]
 
-    every = explain(_config("src", _check()))
+    every = explain(_config("src", _check(upper_threshold=0)))
     assert all("SELECT *\n" in entry["query"] for entry in every["fetch_queries"])
 
 

@@ -38,6 +38,8 @@ def _config(accessor: str, *checks: dict[str, Any], defaults: dict[str, Any] | N
             "defaults": {
                 "table": "orders",
                 "filters": {"day": {"column": "d", "value": "2024-01-10", "type": "date"}},
+                # A check needs a threshold (https://github.com/ottogroup/koality/issues/409); every value here is >= 0
+                "lower_threshold": 0,
                 **(defaults or {}),
             },
             "check_bundles": [{"name": "b", "checks": list(checks)}],

@@ -65,7 +65,7 @@ def _run_config(tmp_path: Path, checks: str, database_setup: str = RUN_SETUP, ac
 PASSING = "      - {check_type: CountCheck, check_column: '*', lower_threshold: 1}\n"
 FAILING = "      - {check_type: CountCheck, check_column: '*', lower_threshold: 100}\n"
 MONITOR_ONLY_FAILING = "      - {check_type: CountCheck, check_column: '*', lower_threshold: 100, monitor_only: true}\n"
-ERRORING = "      - {check_type: AverageCheck, check_column: name}\n"
+ERRORING = "      - {check_type: AverageCheck, check_column: name, lower_threshold: 0}\n"
 MONITOR_ONLY_ERRORING = "      - {check_type: AverageCheck, check_column: name, monitor_only: true}\n"
 
 
@@ -105,7 +105,7 @@ class TestRunExitCodes:
     @pytest.mark.parametrize("accessor", ["memory", ""])
     def test_misspelled_column_is_an_error(self, runner: CliRunner, tmp_path: Path, accessor: str) -> None:
         """Test that a misspelled column exits with 2, not as a missing table, with or without an accessor."""
-        checks = "      - {check_type: NullRatioCheck, check_column: typo_col}\n"
+        checks = "      - {check_type: NullRatioCheck, check_column: typo_col, upper_threshold: 0}\n"
         config_path = _run_config(tmp_path, checks, accessor=accessor)
         result = runner.invoke(cli, ["run", "--config_path", str(config_path)])
         assert result.exit_code == EXIT_ERROR, result.output

@@ -143,8 +143,8 @@ def test_no_threshold_is_nan(check: dict[str, Any], defaults: dict[str, Any] | N
     """A NaN threshold, which no value passes, is an error; infinity is an open side."""
     with pytest.raises(ValidationError, match=r"not NaN"):
         _config(check, defaults)
-    (count,) = _config({**COUNT, "lower_threshold": "-inf", "upper_threshold": math.inf}).check_bundles[0].checks
-    assert (count.lower_threshold, count.upper_threshold) == (-math.inf, math.inf)
+    (count,) = _config({**COUNT, "lower_threshold": "-inf", "upper_threshold": 5}).check_bundles[0].checks
+    assert (count.lower_threshold, count.upper_threshold) == (-math.inf, 5)
 
 
 @pytest.mark.parametrize(

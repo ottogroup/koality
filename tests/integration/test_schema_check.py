@@ -117,7 +117,7 @@ def test_checks_of_a_table_share_its_column_types() -> None:
 
 def test_a_missing_table() -> None:
     """In DuckDB itself, a missing table fails as table_exists; fetched, it fails the run, as for other checks."""
-    check = {"check_type": "SchemaCheck", "table": "returns", "expected": {"a": "INTEGER"}}
+    check = {"check_type": "SchemaCheck", "table": "returns", "expected": {"a": "INTEGER"}, "upper_threshold": 0}
 
     (result,) = _run("", check)
     assert (result["METRIC_NAME"], result["RESULT"]) == ("table_exists", "FAIL")
@@ -129,7 +129,9 @@ def test_a_missing_table() -> None:
 
 def test_explain_fetches_no_rows() -> None:
     """With a database_accessor, explain lists no fetch query for the table, and the check reads the staged types."""
-    explanation = explain(_config("src", {"check_type": "SchemaCheck", "expected": {"a": "INTEGER"}}))
+    explanation = explain(
+        _config("src", {"check_type": "SchemaCheck", "expected": {"a": "INTEGER"}, "upper_threshold": 0}),
+    )
 
     assert explanation["fetch_queries"] == []
     assert "koality_schema_0" in explanation["checks"][0]["query"]

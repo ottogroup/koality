@@ -40,6 +40,7 @@ check_bundles:
     checks:
       - check_type: CountCheck
         check_column: "*"
+        lower_threshold: 1
 """
     return Config.from_yaml(content)
 

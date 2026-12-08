@@ -42,6 +42,7 @@ check_bundles:
     checks:
       - check_type: CountCheck
         check_column: "*"
+        lower_threshold: 1
 """
     config = Config.from_yaml(content)
     config.database_setup = database_setup

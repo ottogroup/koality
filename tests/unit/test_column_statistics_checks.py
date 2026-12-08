@@ -22,7 +22,7 @@ def _config(check: dict[str, Any]) -> Config:
             "name": "statistics",
             "database_setup": "",
             "database_accessor": "",
-            "defaults": {"table": "orders"},
+            "defaults": {"table": "orders", "lower_threshold": 0},
             "check_bundles": [{"name": "b", "checks": [check]}],
         },
     )
@@ -161,7 +161,7 @@ def test_a_checks_own_check_column_overrides_default_check_columns() -> None:
             "name": "statistics",
             "database_setup": "",
             "database_accessor": "",
-            "defaults": {"table": "orders", "check_columns": ["a", "b"]},
+            "defaults": {"table": "orders", "check_columns": ["a", "b"], "upper_threshold": 0},
             "check_bundles": [
                 {
                     "name": "b",
@@ -182,7 +182,7 @@ def test_a_bundles_check_column_overrides_global_check_columns() -> None:
             "name": "statistics",
             "database_setup": "",
             "database_accessor": "",
-            "defaults": {"table": "orders", "check_columns": ["a", "b"]},
+            "defaults": {"table": "orders", "check_columns": ["a", "b"], "upper_threshold": 0},
             "check_bundles": [
                 {"name": "b", "defaults": {"check_column": "c"}, "checks": [{"check_type": "DuplicateCheck"}]},
             ],

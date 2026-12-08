@@ -663,6 +663,7 @@ name: test
 database_setup: ""
 database_accessor: ""
 defaults:
+  lower_threshold: 1
   identifier_format: identifier
 check_bundles:
   - name: bundle1
@@ -767,6 +768,7 @@ name: test
 database_setup: ""
 database_accessor: ""
 defaults:
+  lower_threshold: 1
   identifier_format: filter_name
 check_bundles:
   - name: bundle1
@@ -838,6 +840,7 @@ name: test
 database_setup: ""
 database_accessor: ""
 defaults:
+  lower_threshold: 1
   identifier_format: column_name
 check_bundles:
   - name: bundle1
@@ -878,6 +881,7 @@ name: test
 database_setup: ""
 database_accessor: ""
 defaults:
+  lower_threshold: 1
   identifier_format: column_name
 check_bundles:
   - name: bundle1
@@ -947,6 +951,7 @@ name: test
 database_setup: ""
 database_accessor: ""
 defaults:
+  lower_threshold: 1
   filters:
     shop_id:
       column: shop_code
@@ -973,6 +978,7 @@ name: test
 database_setup: ""
 database_accessor: ""
 defaults:
+  lower_threshold: 1
   filters:
     shop_id:
       column: shop_code

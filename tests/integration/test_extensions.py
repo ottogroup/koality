@@ -177,7 +177,12 @@ def test_config_reads_over_httpfs_without_install_in_database_setup(
             "database_accessor": "",
             "defaults": {"filters": {"d": {"column": "d", "value": "2024-01-01", "type": "date"}}},
             "check_bundles": [
-                {"name": "orders", "checks": [{"check_type": "CountCheck", "table": "orders", "check_column": "*"}]},
+                {
+                    "name": "orders",
+                    "checks": [
+                        {"check_type": "CountCheck", "table": "orders", "check_column": "*", "lower_threshold": 1},
+                    ],
+                },
             ],
         },
     )

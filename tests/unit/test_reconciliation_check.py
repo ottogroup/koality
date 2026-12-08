@@ -23,6 +23,7 @@ def _check(**options: Any) -> dict[str, Any]:  # noqa: ANN401
         "right_table": "target",
         "name": "count_difference",
         "aggregate": "COUNT(*)",
+        "upper_threshold": 0,
         **options,
     }
 

@@ -944,9 +944,6 @@ def validate(  # noqa: C901, PLR0912
         click.echo(_mask_variables(traceback.format_exc(), variables), err=True)
         raise SystemExit(EXIT_ERROR) from e
     if not connect_database:
-        # With --connect, the CheckExecutor logs it
-        if warning := config.thresholds_warning():
-            click.echo(f"Warning: {warning}", err=True)
         click.echo(f"Configuration '{config_path}' is valid.")
         return
 

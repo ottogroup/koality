@@ -239,7 +239,8 @@ class TestPrintCommand:
         config_path = tmp_path / "checks.yaml"
         config_path.write_text(
             'name: x\ndatabase_setup: "ATTACH \'${TOKEN}\' ${MISSING}"\ndatabase_accessor: ""\ndefaults: {}\n'
-            "check_bundles:\n  - name: b\n    checks:\n      - {check_type: CountCheck, table: t, check_column: '*'}\n",
+            "check_bundles:\n  - name: b\n    checks:\n"
+            "      - {check_type: CountCheck, table: t, check_column: '*', lower_threshold: 1}\n",
         )
 
         result = runner.invoke(cli, ["print", "--config_path", str(config_path), "-dsv", "TOKEN=value"])

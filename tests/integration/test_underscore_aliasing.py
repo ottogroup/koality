@@ -486,7 +486,12 @@ def test_struct_fields_in_backticks_or_with_spaces_around_dots(accessor: str, da
             "database_setup": "",
             "database_accessor": accessor,
             "defaults": {"table": "events", "filters": filters},
-            "check_bundles": [{"name": "b", "checks": [{"check_type": "NullRatioCheck", "check_column": column}]}],
+            "check_bundles": [
+                {
+                    "name": "b",
+                    "checks": [{"check_type": "NullRatioCheck", "check_column": column, "upper_threshold": 0.5}],
+                },
+            ],
         },
     )
     executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
@@ -613,7 +618,14 @@ def test_match_rate_joins_on_struct_fields_and_quoted_names(accessor: str, colum
         pytest.param([], id="the checks' columns"),
         # All columns fetched (SELECT *): the real info_shop comes with them, as fetch_query looks up
         pytest.param(
-            [{"check_type": "CustomSqlCheck", "name": "rows", "sql": "SELECT COUNT(*) FROM {table}"}],
+            [
+                {
+                    "check_type": "CustomSqlCheck",
+                    "name": "rows",
+                    "sql": "SELECT COUNT(*) FROM {table}",
+                    "lower_threshold": 1,
+                },
+            ],
             id="all",
         ),
     ],
@@ -672,7 +684,12 @@ def test_explain_reads_a_struct_field_under_the_name_it_is_fetched_under() -> No
                 {
                     "name": "b",
                     "checks": [
-                        {"check_type": "NullRatioCheck", "check_column": column, "metric_name": f"m{index}"}
+                        {
+                            "check_type": "NullRatioCheck",
+                            "check_column": column,
+                            "metric_name": f"m{index}",
+                            "upper_threshold": 0.1,
+                        }
                         for index, column in enumerate(["info.shop", "info_shop"])
                     ],
                 },

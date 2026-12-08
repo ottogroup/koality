@@ -35,17 +35,22 @@ def _config(shop: str, accessor: str) -> Config:
         "shop": {"column": "shop", "value": shop, "type": "identifier"},
     }
     checks = [
-        {"check_type": "CountCheck", "check_column": "*"},
-        {"check_type": "NullRatioCheck", "check_column": "name"},
-        {"check_type": "DuplicateCheck", "check_column": "id"},
-        {"check_type": "AverageCheck", "check_column": "amount"},
-        {"check_type": "MaxCheck", "check_column": "amount"},
-        {"check_type": "MinCheck", "check_column": "amount"},
-        {"check_type": "OccurrenceCheck", "check_column": "id", "max_or_min": "max"},
-        {"check_type": "RegexMatchCheck", "check_column": "name", "regex_to_match": "^O'Brien"},
-        {"check_type": "ValuesInSetCheck", "check_column": "shop", "value_set": [shop, "x'y"]},
-        {"check_type": "RollingValuesInSetCheck", "check_column": "shop", "value_set": [shop, "x'y"]},
-        {"check_type": "RelCountChangeCheck", "check_column": "id", "rolling_days": 2},
+        {"check_type": "CountCheck", "check_column": "*", "lower_threshold": 1},
+        {"check_type": "NullRatioCheck", "check_column": "name", "upper_threshold": 0},
+        {"check_type": "DuplicateCheck", "check_column": "id", "upper_threshold": 0},
+        {"check_type": "AverageCheck", "check_column": "amount", "lower_threshold": 0},
+        {"check_type": "MaxCheck", "check_column": "amount", "lower_threshold": 0},
+        {"check_type": "MinCheck", "check_column": "amount", "lower_threshold": 0},
+        {"check_type": "OccurrenceCheck", "check_column": "id", "max_or_min": "max", "upper_threshold": 1},
+        {"check_type": "RegexMatchCheck", "check_column": "name", "regex_to_match": "^O'Brien", "lower_threshold": 0},
+        {"check_type": "ValuesInSetCheck", "check_column": "shop", "value_set": [shop, "x'y"], "lower_threshold": 1},
+        {
+            "check_type": "RollingValuesInSetCheck",
+            "check_column": "shop",
+            "value_set": [shop, "x'y"],
+            "lower_threshold": 1,
+        },
+        {"check_type": "RelCountChangeCheck", "check_column": "id", "rolling_days": 2, "upper_threshold": 0.5},
         {
             "check_type": "IqrOutlierCheck",
             "check_column": "amount",
@@ -60,6 +65,7 @@ def _config(shop: str, accessor: str) -> Config:
             "right_table": "orders",
             "check_column": "id",
             "join_columns": ["id"],
+            "lower_threshold": 1,
         },
     ]
     return Config.model_validate(
@@ -103,7 +109,12 @@ def test_table_name_with_quote(duckdb_client: duckdb.DuckDBPyConnection) -> None
             "database_accessor": "",
             "defaults": {},
             "check_bundles": [
-                {"name": "b", "checks": [{"check_type": "CountCheck", "table": "o'rders", "check_column": "*"}]},
+                {
+                    "name": "b",
+                    "checks": [
+                        {"check_type": "CountCheck", "table": "o'rders", "check_column": "*", "lower_threshold": 1},
+                    ],
+                },
             ],
         },
     )

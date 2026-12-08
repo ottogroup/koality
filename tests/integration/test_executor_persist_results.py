@@ -179,8 +179,8 @@ def test_missing_data_is_persisted_as_one_row_per_table_and_date(duckdb_client: 
                 "filters": {"shop": {"column": "shop", "value": shop, "type": "identifier"}},
             },
             "checks": [
-                {"check_type": "CountCheck", "check_column": "*"},
-                {"check_type": "NullRatioCheck", "check_column": "i"},
+                {"check_type": "CountCheck", "check_column": "*", "lower_threshold": 1},
+                {"check_type": "NullRatioCheck", "check_column": "i", "upper_threshold": 0},
             ],
         }
 

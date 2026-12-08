@@ -29,8 +29,8 @@ def test_rolling_checks_show_their_date_filter() -> None:
     """A rolling check moves its date filter out of `filters`, but the explanation still shows it."""
     explanation = explain(
         _config(
-            {"check_type": "RelCountChangeCheck", "check_column": "x", "rolling_days": 3},
-            {"check_type": "RollingValuesInSetCheck", "check_column": "x", "value_set": ["a"]},
+            {"check_type": "RelCountChangeCheck", "check_column": "x", "rolling_days": 3, "lower_threshold": -0.5},
+            {"check_type": "RollingValuesInSetCheck", "check_column": "x", "value_set": ["a"], "lower_threshold": 1},
         ),
     )
 
@@ -51,6 +51,7 @@ def test_a_boolean_filter_value_is_shown_as_in_sql() -> None:
                 "check_type": "CountCheck",
                 "check_column": "*",
                 "filters": {"active": {"column": "active", "value": True}},
+                "lower_threshold": 1,
             },
         ),
     )
@@ -86,12 +87,15 @@ def test_unbounded_thresholds_are_null_and_iqr_thresholds_come_from_the_data() -
 def test_unknown_check_type_is_an_error() -> None:
     """A check type that doesn't exist is an error, not an empty explanation."""
     with pytest.raises(KoalityError, match="No check type 'NullRatio'"):
-        explain(_config({"check_type": "NullRatioCheck", "check_column": "x"}), check_types=["NullRatio"])
+        explain(
+            _config({"check_type": "NullRatioCheck", "check_column": "x", "upper_threshold": 0.1}),
+            check_types=["NullRatio"],
+        )
 
 
 def test_an_executor_from_another_config_is_rejected() -> None:
     """explain() writes the SQL with the executor's backend, so the executor must belong to the explained config."""
-    config = _config({"check_type": "NullRatioCheck", "check_column": "x"})
+    config = _config({"check_type": "NullRatioCheck", "check_column": "x", "upper_threshold": 0.1})
     other = config.model_copy()
     executor = CheckExecutor(config=other)
     try:

@@ -55,8 +55,8 @@ def test_the_check_class_validates_too(expected: dict[str, str], message: str) -
 def test_a_default_check_column_does_not_apply() -> None:
     """A check_column from the defaults (for the other checks) isn't the schema check's, which reads no column."""
     config = _config(
-        {"check_type": "SchemaCheck", "expected": {"a": "INTEGER"}},
-        {"check_type": "NullRatioCheck"},
+        {"check_type": "SchemaCheck", "expected": {"a": "INTEGER"}, "upper_threshold": 0},
+        {"check_type": "NullRatioCheck", "upper_threshold": 0.1},
         defaults={"check_column": "shop"},
     )
 

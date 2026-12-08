@@ -99,9 +99,9 @@ a `metric_name`. Checks measuring the same value may share it, e.g. once with `m
 or two `CustomSqlCheck`s or `ConditionCheck`s that differ only in `columns`.
 
 A check needs a `lower_threshold`, an `upper_threshold` or both (except an `IqrOutlierCheck`, which computes them):
-without, it passes on every non-NULL value. `koality validate` and `koality run` warn about such a check, and koality
-2.0 will reject it ([#233](https://github.com/ottogroup/koality/issues/233)); `monitor_only: true` records the
-value on purpose, and [`adaptive_thresholds`](#adaptive-thresholds) set them from the check's history.
+without, it would pass on every non-NULL value, so the configuration is rejected
+([#409](https://github.com/ottogroup/koality/issues/409)); `monitor_only: true` records the value on purpose, and
+[`adaptive_thresholds`](#adaptive-thresholds) set them from the check's history.
 
 ## Adaptive thresholds
 

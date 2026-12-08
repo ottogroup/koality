@@ -27,7 +27,7 @@ def _config(*checks: dict[str, Any], defaults: dict[str, Any] | None = None) -> 
             "name": "metric-names",
             "database_setup": "",
             "database_accessor": "",
-            "defaults": {"table": "orders", "filters": DAY, **(defaults or {})},
+            "defaults": {"table": "orders", "filters": DAY, "lower_threshold": 0, **(defaults or {})},
             "check_bundles": [{"name": "b", "checks": list(checks)}],
         },
     )
@@ -140,7 +140,7 @@ def _match_rate_config(*checks: dict[str, Any]) -> Config:
             "name": "match-rates",
             "database_setup": "",
             "database_accessor": "",
-            "defaults": {},
+            "defaults": {"lower_threshold": 0},
             "check_bundles": [{"name": "b", "checks": list(checks)}],
         },
     )

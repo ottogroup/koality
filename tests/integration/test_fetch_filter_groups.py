@@ -23,7 +23,11 @@ def _config(*checks: dict[str, Any], defaults: dict[str, Any] | None = None) -> 
             "name": "groups",
             "database_setup": "",
             "database_accessor": "src",
-            "defaults": {"table": "t", **(defaults if defaults is not None else {"filters": DAY})},
+            "defaults": {
+                "table": "t",
+                "upper_threshold": 1000,
+                **(defaults if defaults is not None else {"filters": DAY}),
+            },
             "check_bundles": [{"name": "b", "checks": list(checks)}],
         },
     )

@@ -508,7 +508,7 @@ def test_executor_infinite_thresholds(tmp_path: Path, duckdb_client: duckdb.Duck
                     value: SHOP001
                     type: identifier
                 lower_threshold: -.inf
-                upper_threshold: .inf
+                upper_threshold: 1000
               - filters:
                   shop:
                     column: shop_code
@@ -652,8 +652,8 @@ def test_cached_missing_data_marks_every_check_failed(duckdb_client: duckdb.Duck
                     "name": "b",
                     "defaults": {"table": "t"},
                     "checks": [
-                        {"check_type": "CountCheck", "check_column": "*"},
-                        {"check_type": "NullRatioCheck", "check_column": "id"},
+                        {"check_type": "CountCheck", "check_column": "*", "lower_threshold": 1},
+                        {"check_type": "NullRatioCheck", "check_column": "id", "upper_threshold": 0},
                     ],
                 },
             ],

@@ -30,7 +30,7 @@ CREATE TABLE orders AS SELECT * FROM (VALUES
 
 PASSING = {"check_type": "CountCheck", "check_column": "*", "lower_threshold": 1}
 FAILING = {"check_type": "ValuesInSetCheck", "check_column": "status", "value_set": ["open"], "lower_threshold": 1}
-ERRORING = {"check_type": "AverageCheck", "check_column": "missing_column"}
+ERRORING = {"check_type": "AverageCheck", "check_column": "missing_column", "lower_threshold": 0}
 
 
 class Webhook:
