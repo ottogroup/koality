@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <strong>Data Quality Monitoring powered by DuckDB</strong>
+  <strong>Data quality checks in YAML, run by DuckDB, against the database you already have</strong>
 </p>
 
 <p align="center">
@@ -15,7 +15,6 @@
   <a href="https://github.com/ottogroup/koality/actions/workflows/docs.yml"><img src="https://github.com/ottogroup/koality/actions/workflows/docs.yml/badge.svg" alt="Docs"></a>
   <a href="https://codecov.io/gh/ottogroup/koality"><img src="https://codecov.io/gh/ottogroup/koality/branch/main/graph/badge.svg" alt="Codecov"></a>
   <a href="https://pypi.org/project/koality/"><img src="https://img.shields.io/pypi/v/koality.svg" alt="PyPI version"></a>
-  <a href="https://pypi.org/project/koality/"><img src="https://img.shields.io/pypi/status/koality.svg" alt="PyPI status"></a>
   <a href="https://pypi.org/project/koality/"><img src="https://img.shields.io/pypi/pyversions/koality.svg" alt="Python versions"></a>
   <a href="https://pepy.tech/project/koality"><img src="https://static.pepy.tech/personalized-badge/koality?period=month&units=international_system&left_color=grey&right_color=blue&left_text=PyPI%20downloads/month" alt="PyPI downloads"></a>
   <a href="https://github.com/ottogroup/koality/blob/main/LICENSE.md"><img src="https://img.shields.io/github/license/ottogroup/koality" alt="License"></a>
@@ -23,213 +22,164 @@
 
 ---
 
-**Koality** is a Python library for data quality monitoring (DQM) using [DuckDB](https://duckdb.org/). It provides configurable checks that validate data in tables and can persist results to database tables for monitoring and alerting.
+**koality** checks the quality of your data every day: you describe the checks in a YAML file (no NULL customer IDs,
+no duplicate order IDs, at least 50 rows a day, a load that matches its source), and `koality run` computes them for
+the day's rows, compares each value with its thresholds, reports the failures and keeps the results for monitoring.
+The checks run in [DuckDB](https://duckdb.org/), which reads your tables in BigQuery, PostgreSQL, S3, Iceberg, a
+DuckDB file and more, without a server to operate.
 
-We would like to thank [Norbert Maager](https://github.com/norbertmaager) who is the original inventor of Koality.
+**[Documentation](https://ottogroup.github.io/koality/)** ·
+[Quickstart](https://ottogroup.github.io/koality/quickstart/) ·
+[Checks](https://ottogroup.github.io/koality/checks/) ·
+[Configuration](https://ottogroup.github.io/koality/configuration/) ·
+[Changelog](CHANGELOG.md)
 
-**Warning**
+## Why koality
 
-This library is a work in progress!
+- **A config, not code:** checks, thresholds and filters are YAML with defaults per run and per bundle, validated
+  against a [JSON Schema](https://ottogroup.github.io/koality/schema.json) your editor can use.
+- **24 check types:** from NULL ratios, duplicates and allowed values to drift, freshness, outliers, reconciliation
+  between two tables, schema changes and your own SQL ([all checks](https://ottogroup.github.io/koality/checks/)).
+- **Starts from your data:** `koality init --table orders` profiles a table and proposes checks with thresholds
+  around the latest day's values.
+- **Know before you run:** `koality validate --connect` checks the tables and columns, `koality explain` shows every
+  query, and for BigQuery estimates its cost from free dry runs.
+- **Results you can act on:** reports in Markdown, JSON or JUnit, alerts to Slack, Teams or a webhook, results and
+  failing rows' keys appended to a table, and thresholds that adapt to a check's history.
+- **Cheap on the source:** each table's rows are fetched once for all of its checks, or the aggregates computed at
+  the source.
 
-Breaking changes should be expected until a 1.0 release, so version pinning is recommended.
-
-## Documentation
-
-For comprehensive documentation, visit the [Koality Documentation](https://ottogroup.github.io/koality/).
-
-## Core Features
-
-- **Configurable Checks**: Define data quality checks via simple YAML configuration files
-- **DuckDB-Powered**: Fast, in-process analytics with DuckDB's in-memory engine
-- **External Database Support**: Currently supports Google Cloud BigQuery via DuckDB extensions
-- **Multiple Check Types**: Null ratios, regex matching, value sets, duplicates, counts, match rates, outlier detection, and more
-- **Flexible Filtering**: Dynamic filtering system with column/value pairs for targeted checks
-- **Result Persistence**: Store check results in database tables for historical tracking
-- **CLI Tool**: Easy-to-use command-line interface for running checks
-- **Threshold Validation**: Compare check results against configurable lower/upper bounds
-
-## Supported Databases
-
-| Database              | Status            |
-|-----------------------|-------------------|
-| DuckDB (in-memory)    | ✅ Fully supported |
-| Google Cloud BigQuery | ✅ Fully supported |
-| PostgreSQL            | ✅ Fully supported ([setup](https://ottogroup.github.io/koality/databases/postgres/)) |
-| AWS: S3 files, Iceberg | ✅ Supported ([setup](https://ottogroup.github.io/koality/databases/aws/)) |
-
-Koality uses DuckDB as its query engine. External databases are accessed through DuckDB extensions (e.g., the BigQuery extension for Google Cloud).
-Databases DuckDB attaches as a catalog (DuckDB files, Postgres, MySQL, SQLite, …) use the default backend, except Amazon
-Athena, which has its own; others can be added as a backend (see [`koality.backends`](src/koality/backends/__init__.py)).
-
-Note on missing tables/datasets
-
-Koality maps a missing table's error, judged by its type (DuckDB's catalog error "Table with name ... does not exist", also of a missing schema or attached database, or the BigQuery extension's "Not found: Table/Dataset ..."), to a unified `table_exists` metric; other errors that mention "not found" or "does not exist" (e.g. a missing function) are the check's `ERROR`. When a check's query fails because the target table or dataset is missing, Koality records a `table_exists` failure for the affected table instead of a generic error to make missing-data diagnostics consistent across providers.
-
-## Available Checks
-
-| Check Type                | Description                                  |
-|---------------------------|----------------------------------------------|
-| `NullRatioCheck`          | Share of NULL values in a column             |
-| `RegexMatchCheck`         | Share of values matching a regex pattern     |
-| `ValuesInSetCheck`        | Share of values matching a predefined set    |
-| `RollingValuesInSetCheck` | Values in set over a rolling time window     |
-| `DuplicateCheck`          | Number of duplicate values in a column       |
-| `CountCheck`              | Row count or distinct value count            |
-| `AverageCheck`            | Average of a column                          |
-| `MaxCheck`                | Maximum of a column                          |
-| `MinCheck`                | Minimum of a column                          |
-| `MatchRateCheck`          | Match rate between two tables after joining  |
-| `RelCountChangeCheck`     | Relative count change vs. historical average |
-| `IqrOutlierCheck`         | Detect outliers using interquartile range    |
-| `OccurrenceCheck`         | Check value occurrence frequency             |
-
-## Installation
+## Install
 
 ```bash
 pip install koality
 ```
 
-Or add to your `pyproject.toml`:
+Or run it without installing: `uvx koality …`. koality needs Python 3.12 or newer.
 
-```toml
-[project]
-dependencies = [
-    "koality>=0.1.0",
-]
-```
+## Example
 
-## Quick Start
-
-### 1. Create a configuration file
+`checks.yaml` checks a day of orders. Here `database_setup` creates the table in memory, so the example runs as is;
+usually it attaches your database.
 
 ```yaml
-# koality_config.yaml
-name: My Data Quality Checks
+name: orders
+database_setup: |
+  CREATE TABLE orders AS
+    SELECT DATE '2024-01-01' + CAST(i % 10 AS INTEGER) AS order_date,
+           i AS order_id,
+           ['open', 'shipped', 'cancelled'][i % 3 + 1] AS status,
+           IF(i % 7 = 0, NULL, i % 50) AS customer_id
+    FROM range(1000) t(i)
+database_accessor: ""
+defaults:
+  filters:
+    partition_date:
+      column: order_date
+      value: "2024-01-10"   # or e.g. yesterday, for a daily run
+      type: date
+check_bundles:
+  - name: orders
+    defaults:
+      table: orders
+    checks:
+      - check_type: CountCheck
+        check_column: "*"
+        lower_threshold: 50
+      - check_type: DuplicateCheck
+        check_column: order_id
+        upper_threshold: 0
+      - check_type: ValuesInSetCheck
+        check_column: status
+        value_set: [open, shipped, cancelled]
+        lower_threshold: 1
+      - check_type: NullRatioCheck
+        check_column: customer_id
+        upper_threshold: 0.05
+```
 
-# DuckDB extensions - installed if missing (or beforehand with `koality setup`) and loaded
+```bash
+koality run --config_path checks.yaml --format markdown
+```
+
+prints this report (abridged: it also has the bundle, table, identifier and date, and lists the failures):
+
+> ## ❌ koality: orders
+>
+> 4 checks: 3 passed, 1 failed, 0 errored.
+>
+> | | Check | Metric | Value | Thresholds |
+> |---|---|---|---|---|
+> | ✅ | 0: CountCheck | row_count | 100 | ≥ 50 |
+> | ✅ | 1: DuplicateCheck | order_id_duplicates | 0 | ≤ 0 |
+> | ✅ | 2: ValuesInSetCheck | status_values_in_set_ratio | 1 | ≥ 1 |
+> | ❌ | 3: NullRatioCheck | customer_id_null_ratio | 0.14 | ≤ 0.05 |
+
+The run exits with `1` because a check failed (`0` if all pass, `2` on an error), so a scheduler or CI job sees it.
+The [Quickstart](https://ottogroup.github.io/koality/quickstart/) goes from a table to daily checks in ten minutes.
+
+## Your database
+
+`database_setup` attaches the database through a DuckDB extension, and `database_accessor` names it. For BigQuery:
+
+```yaml
 extensions:
   - name: bigquery
     repository: community
-
-# Database connection setup - executed before running checks
 database_setup: |
-  ATTACH 'project=${PROJECT_ID}' AS bq (TYPE bigquery);  -- not READ_ONLY: result_table is written
-
-# Prefix for table references (use attached database name)
+  ATTACH 'project=${PROJECT_ID}' AS bq (TYPE bigquery);
 database_accessor: bq
-
 defaults:
-  result_table: dqm.results           # BigQuery dataset.table
-  log_path: dqm_failures.txt
-  filters:
-    partition_date:
-      column: date
-      value: yesterday
-      type: date
-
-check_bundles:
-  - name: null_ratio_checks
-    defaults:
-      check_type: NullRatioCheck
-      table: dataset.orders
-      lower_threshold: 0
-      upper_threshold: 0.05
-    checks:
-      - check_column: customer_id
-      - check_column: order_date
-      - check_column: total_amount
+  result_table: dqm.results   # where each run appends its results
 ```
-
-For in-memory DuckDB (local testing or CSV/Parquet files):
-
-```yaml
-database_setup: |
-  CREATE TABLE orders AS SELECT * FROM 'data/orders.parquet';
-  CREATE TABLE results (check_name VARCHAR, result DOUBLE, timestamp TIMESTAMP);
-database_accessor: ""
-```
-
-### 2. Run checks via CLI
 
 ```bash
-# Pass database setup variables via CLI
-koality run --config_path koality_config.yaml -dsv PROJECT_ID=my-gcp-project
-
-# Or via environment variable
-DATABASE_SETUP_VARIABLES="PROJECT_ID=my-gcp-project" koality run --config_path koality_config.yaml
+koality run --config_path checks.yaml -dsv PROJECT_ID=my-gcp-project
 ```
 
-### 3. Review results
+| Database | Tested |
+|---|---|
+| DuckDB (in memory or a file), SQLite | in every CI run |
+| PostgreSQL, files on S3, Iceberg via a REST catalog | in CI, against containers |
+| Google BigQuery | in CI, against an emulator and live |
+| Amazon Athena, Iceberg in AWS Glue / S3 Tables, MySQL and other databases DuckDB attaches | not tested live |
 
-Results are persisted to your configured result table and failures are logged to the specified log path.
+Setup, credentials and secrets: [Databases](https://ottogroup.github.io/koality/databases/).
 
-## Configuration Hierarchy
+## Commands
 
-Koality uses a hierarchical configuration system where more specific settings override general ones:
+| Command | What it does |
+|---|---|
+| `koality run` | Runs the checks, writes a report (`--format markdown\|json\|junit`) and sends the configured alerts |
+| `koality init` | Writes a starter config, or with `--table` proposes checks and thresholds from a table's data |
+| `koality validate` | Validates a config; with `--connect`, also that its tables and columns exist |
+| `koality explain` | Shows each check's filters, thresholds and SQL; with `--connect`, the plans (and BigQuery's cost) |
+| `koality setup`, `koality extensions install` | Installs DuckDB extensions ahead of a run, e.g. in a container image |
+| `koality schema` | Prints the config's JSON Schema |
 
-1. **`defaults`**: Base settings for all checks (result table, persistence, filters)
-2. **`check_bundles.defaults`**: Bundle-level defaults (check type, table, thresholds)
-3. **`checks`**: Individual check configurations (specific columns, custom thresholds)
+Recipes: [GitHub Actions](https://ottogroup.github.io/koality/recipes/github-actions/),
+[Airflow](https://ottogroup.github.io/koality/recipes/airflow/).
 
-## Filter System
+## From Python
 
-Apply dynamic filters to check specific data subsets using the structured `filters` syntax:
+```python
+from pathlib import Path
 
-```yaml
-defaults:
-  filters:
-    partition_date:
-      column: created_at
-      value: yesterday
-      type: date           # Required for rolling checks; auto-parses date values
-    shop_id:
-      column: shop_id
-      value: SHOP01
-      type: identifier     # Marks this as the identifier filter for result grouping
-    revenue:
-      column: total_revenue
-      value: 1000
-      operator: ">="       # Supports =, !=, >, >=, <, <=, IN, NOT IN, LIKE, NOT LIKE
+from koality import CheckExecutor
+from koality.models import Config
+
+executor = CheckExecutor(Config.from_yaml(Path("checks.yaml").read_text()))
+results = executor.run()
+if executor.check_failed:
+    print(executor.get_failed_checks_msg())
 ```
-
-Identifier filters and naming
-
-Koality supports an `identifier` filter type which can be used to mark the field that identifies data partitions (e.g., shop, tenant). Use the global `identifier_format` setting in `defaults` to control how the identifier appears in result rows:
-
-- `identifier` (default): result column `IDENTIFIER` contains `column=value` (e.g., `shop_code=EC0601`).
-- `filter_name`: result column uses the filter name (e.g., `SHOP_ID`) and contains the value only.
-- `column_name`: result column uses the database column name (e.g., `SHOP_CODE`) and contains the value only.
-
-If an identifier-type filter is defined without a concrete `column` or `value` (for example in global `defaults`), it is treated as a naming-only hint and will not be turned into a WHERE clause; this is useful when you only want to control the result identifier column name (e.g., `SHOP_ID`) across checks.
-
-Behavior for missing identifier values
-
-When an identifier-type filter is present but its `value` is missing or explicitly `null`, Koality substitutes a configurable placeholder for logging and naming (`defaults.identifier_placeholder`, default: `ALL`) to avoid `None` appearing in metric messages. You can override the placeholder at bundle or check level by setting `identifier_placeholder` in the corresponding defaults.
-
-Additional docs: see docs/identifier_placeholder.md for usage examples and configuration details.
-
-### Filter Properties
-
-| Property        | Description                                                                    |
-|-----------------|--------------------------------------------------------------------------------|
-| `column`        | Database column name to filter on (optional in defaults, required after merge) |
-| `value`         | Filter value (optional in defaults, required after merge)                      |
-| `type`          | `date`, `identifier`, or `other` (default). Only one of each type allowed      |
-| `operator`      | SQL operator: `=`, `!=`, `>`, `>=`, `<`, `<=`, `IN`, `NOT IN`, `LIKE`          |
-| `parse_as_date` | If `true`, parse value as date (for non-date-type filters)                     |
-
-## Date Parsing
-
-Koality automatically parses date values when `type: date` is set:
-
-- **Relative dates**: `today`, `yesterday`, `tomorrow`
-- **ISO dates**: `2024-01-15`, `20240115`
-- **With inline offset**: `yesterday-2` (2 days before yesterday), `today+1` (tomorrow)
 
 ## Contributing
 
-Contributions are welcome! Please feel free to submit issues and pull requests on [GitHub](https://github.com/ottogroup/koality).
+Issues and pull requests are welcome; [CONTRIBUTING.md](CONTRIBUTING.md) explains the setup (`uv sync --all-groups`),
+the tests (`poe test`) and the checks a pull request needs.
 
 ## License
 
-This project is licensed under the MIT License - see the [LICENSE.md](LICENSE.md) file for details.
+MIT, see [LICENSE.md](LICENSE.md). We would like to thank [Norbert Maager](https://github.com/norbertmaager), the
+original inventor of koality.
