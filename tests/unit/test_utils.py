@@ -499,6 +499,7 @@ def test_bigquery_plan_is_a_dry_run_of_the_query(row: tuple, plan: str) -> None:
             "SELECT * FROM bigquery_query('bq', $bq_$SELECT 'it''s' AS $bq$bq_$, dry_run := TRUE)"
         ),
     ]
+    assert backend.plan_estimate("SELECT 1") == (plan, row[0])
 
 
 def test_checks_depending_on_nan_aren_t_computed_at_bigquery() -> None:

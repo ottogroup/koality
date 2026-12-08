@@ -29,7 +29,7 @@ from koality.executor import (
     schema_staging,
 )
 from koality.models import Config
-from koality.utils import format_sql
+from koality.utils import format_bytes, format_sql
 
 #: The staging catalog named in the checks' queries; a run's catalog adds a unique suffix
 STAGING_CATALOG = "koality_stage"
@@ -57,14 +57,44 @@ def _filters(check: DataQualityCheck, configured: Collection[str]) -> dict[str, 
     return check.filters
 
 
-def _plan(backend: Backend, query: str) -> dict[str, str | None]:
-    """Return the backend's plan of `query` (see `Backend.plan`), or why it can't be planned, e.g. a missing column."""
+def _plan(backend: Backend, query: str) -> dict[str, Any]:
+    """Return the backend's plan of `query` (see `Backend.plan`), or why it can't be planned, e.g. a missing column.
+
+    With the bytes the query would process and is billed for, if the source says (see `Backend.plan_estimate`).
+    """
     try:
-        return {"plan": backend.plan(query)}
+        plan, processed = backend.plan_estimate(query)
     except duckdb.InterruptException:
         raise
     except (duckdb.Error, DatabaseError) as e:
         return {"plan": None, "plan_error": str(e)}
+    if processed is None:
+        return {"plan": plan}
+    # A query that processes nothing (e.g. answered from BigQuery's cache) isn't billed the minimum
+    billed = max(processed, backend.min_billed_bytes) if processed else 0
+    return {"plan": plan, "bytes_processed": processed, "bytes_billed": billed}
+
+
+def _cost(explanation: dict[str, Any], price_per_tib: float | None) -> dict[str, Any] | None:
+    """Return the bytes the planned queries would process and be billed for, and their cost at `price_per_tib`.
+
+    None if no plan says its bytes (e.g. DuckDB's); `unestimated_queries` are those planned without bytes or that
+    couldn't be planned (https://github.com/ottogroup/koality/issues/405).
+    """
+    planned = [entry for entry in [*explanation["checks"], *explanation["fetch_queries"]] if "plan" in entry]
+    sized = [entry for entry in planned if "bytes_processed" in entry]
+    if not sized:
+        return None
+    billed = sum(entry["bytes_billed"] for entry in sized)
+    return {
+        "aggregate_at_source": explanation["aggregate_at_source"],
+        "queries": len(sized),
+        "unestimated_queries": len(planned) - len(sized),
+        "bytes_processed": sum(entry["bytes_processed"] for entry in sized),
+        "bytes_billed": billed,
+        "price_per_tib": price_per_tib,
+        "estimated_cost": None if price_per_tib is None else billed / 2**40 * price_per_tib,
+    }
 
 
 def failed_plans(explanation: dict[str, Any]) -> int:
@@ -87,6 +117,8 @@ def explain(
     *,
     bundles: Collection[str] = (),
     check_types: Collection[str] = (),
+    price_per_tib: float | None = None,
+    compare_aggregate_at_source: bool = False,
 ) -> dict[str, Any]:
     """Return what a run of `config` does, per check and per source table, without reading data.
 
@@ -101,6 +133,10 @@ def explain(
             its database.
         bundles: Only explain the checks of these bundles (all if empty).
         check_types: Only explain checks of these types (all if empty).
+        price_per_tib: With a connected `executor` whose plans say the bytes a query processes (BigQuery's dry
+            runs), the price per TiB billed, to estimate the run's cost (`cost`).
+        compare_aggregate_at_source: Also estimate the cost with `defaults.aggregate_at_source` the other way
+            (`cost["compared"]`).
 
     Raises:
         KoalityError: If a bundle in `bundles` or a type in `check_types` doesn't exist, or a check's settings
@@ -118,16 +154,15 @@ def explain(
         )
         raise KoalityError(msg)
     if executor is not None:
-        checks = create_checks(config, executor.database_provider)
-        return _explain(
-            config,
-            checks,
-            executor.backend,
-            connected=True,
-            bundles=bundles,
-            types=check_types,
-            backend_of=executor.backend_of,
-        )
+        explanation = _explain_connected(config, executor, bundles, check_types, price_per_tib)
+        if compare_aggregate_at_source and explanation["cost"] is not None:
+            config.defaults.aggregate_at_source = not config.defaults.aggregate_at_source
+            try:
+                compared = _explain_connected(config, executor, bundles, check_types, price_per_tib)
+            finally:
+                config.defaults.aggregate_at_source = not config.defaults.aggregate_at_source
+            explanation["cost"]["compared"] = compared["cost"]
+        return explanation
     # Only to write SQL in DuckDB's dialect: the in-memory database has no tables and nothing is read
     client = duckdb.connect()
     try:
@@ -144,6 +179,28 @@ def explain(
         )
     finally:
         client.close()
+
+
+def _explain_connected(
+    config: Config,
+    executor: CheckExecutor,
+    bundles: Collection[str],
+    check_types: Collection[str],
+    price_per_tib: float | None,
+) -> dict[str, Any]:
+    """Return the explanation of `config` with `executor`'s database, and the estimate of its cost."""
+    checks = create_checks(config, executor.database_provider)
+    explanation = _explain(
+        config,
+        checks,
+        executor.backend,
+        connected=True,
+        bundles=bundles,
+        types=check_types,
+        backend_of=executor.backend_of,
+    )
+    explanation["cost"] = _cost(explanation, price_per_tib)
+    return explanation
 
 
 def _explain(
@@ -268,6 +325,8 @@ def _explain(
         "connected": connected,
         "database_accessor": config.database_accessor,
         "staging_catalog": STAGING_CATALOG if fetched else None,
+        "aggregate_at_source": config.defaults.aggregate_at_source,
+        "cost": None,
         "checks": explained,
         "fetch_queries": fetch_queries,
     }
@@ -466,4 +525,39 @@ def to_text(explanation: dict[str, Any]) -> str:
             if fetch["query"] is not None:
                 lines.append(format_sql(fetch["query"], margin="    "))
             lines += _plan_lines(fetch, backend, connected=explanation["connected"])
+    if explanation.get("cost"):
+        lines += ["", *_cost_lines(explanation["cost"])]
     return "\n".join(lines)
+
+
+def _cost_line(cost: dict[str, Any], *, compared: bool = False) -> str:
+    queries = f"{cost['queries']} quer{'y' if cost['queries'] == 1 else 'ies'}"
+    line = (
+        f"  With aggregate_at_source: {str(cost['aggregate_at_source']).lower()}: {queries}, "
+        f"{format_bytes(cost['bytes_processed'])} processed, {format_bytes(cost['bytes_billed'])} billed"
+    )
+    if cost["estimated_cost"] is not None:
+        estimate = cost["estimated_cost"]
+        shown = "< 0.0001" if 0 < estimate < 0.0001 else f"{estimate:.4f}"  # noqa: PLR2004
+        line += f", about {shown} at {cost['price_per_tib']:g} per TiB"
+    if cost["unestimated_queries"]:
+        # The compared setting's queries aren't shown, so neither are their plans
+        see = "" if compared else ", see their plans"
+        line += f" (and {cost['unestimated_queries']} without an estimate{see})"
+    return line
+
+
+def _cost_lines(cost: dict[str, Any]) -> list[str]:
+    """Return the run's estimated bytes and cost, and with aggregate_at_source the other way if compared."""
+    lines = [
+        "Estimated cost (from the dry runs; each query billed for at least the source's minimum):",
+        _cost_line(cost),
+    ]
+    if cost.get("compared"):
+        lines.append(_cost_line(cost["compared"], compared=True))
+    lines.append(
+        "  Not included: the transfer of the fetched rows (BigQuery's Storage Read API), the rows a check "
+        "computed at the source fetches when it fails, for its diagnostics, and the metadata (INFORMATION_SCHEMA) "
+        "and result_table queries of a run (e.g. a SchemaCheck's column types, adaptive thresholds' history).",
+    )
+    return lines

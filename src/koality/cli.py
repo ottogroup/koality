@@ -29,6 +29,7 @@ Commands:
 import contextlib
 import inspect
 import json
+import math
 import os
 import traceback
 from collections.abc import Iterable
@@ -1024,9 +1025,22 @@ def _find_missing_columns(config: Config) -> list[str]:
     default=False,
     help="Also run database_setup, write the SQL for the attached database's backend, and add DuckDB's plan "
     "(EXPLAIN, which doesn't run the query) of each fetch query (or, without a database_accessor, each check's query); "
-    "for BigQuery, a dry run with the bytes it would process.",
+    "for BigQuery, a dry run with the bytes it would process, and their total.",
 )
-def explain(  # noqa: C901, PLR0912
+@click.option(
+    "--price-per-tib",
+    type=click.FloatRange(min=0),
+    default=None,
+    help="With --connect, estimate the run's cost from the bytes its BigQuery dry runs would bill, at this price per "
+    "TiB (e.g. 6.25; see your region's on-demand price).",
+)
+@click.option(
+    "--compare-aggregate-at-source",
+    is_flag=True,
+    default=False,
+    help="With --connect, also estimate the bytes (and cost) with defaults.aggregate_at_source the other way.",
+)
+def explain(  # noqa: C901, PLR0912, PLR0915
     config_path: Path,
     overwrites: tuple[str, ...],
     database_setup_variable: tuple[str, ...],
@@ -1034,6 +1048,8 @@ def explain(  # noqa: C901, PLR0912
     check_types: tuple[str, ...],
     output_format: str,
     connect_database: bool,  # noqa: FBT001
+    price_per_tib: float | None,
+    compare_aggregate_at_source: bool,  # noqa: FBT001
 ) -> None:
     """Show what `koality run` would do, without reading data.
 
@@ -1046,7 +1062,11 @@ def explain(  # noqa: C901, PLR0912
     backend (e.g. BigQuery) gets its own SQL in a run. With --connect, database_setup runs (as for `koality run`),
     the SQL is written by the attached database's backend, and each fetch query (or, without a database_accessor,
     each check's query) gets DuckDB's plan where DuckDB reads the source itself, and BigQuery's dry run (free, the
-    bytes the query would process) for BigQuery.
+    bytes the query would process) for BigQuery, followed by the run's total (of the selected checks): the bytes
+    processed and billed (at least 10 MiB per query that processes any), with --price-per-tib their cost, and with
+    --compare-aggregate-at-source the same with defaults.aggregate_at_source the other way. It's an estimate of the
+    queries' processing only: the transfer of fetched rows, the rows a failing check fetches for its diagnostics,
+    and a run's metadata and result_table queries aren't included.
 
     Exit codes:
 
@@ -1066,8 +1086,16 @@ def explain(  # noqa: C901, PLR0912
         koality explain --config_path checks.yaml -o partition_date=2023-01-01 --format json
 
         koality explain --config_path checks.yaml --connect -dsv PROJECT_ID=my-gcp-project
+        koality explain --config_path checks.yaml --connect --price-per-tib 6.25 --compare-aggregate-at-source
 
     """
+    if (price_per_tib is not None or compare_aggregate_at_source) and not connect_database:
+        msg = "--price-per-tib and --compare-aggregate-at-source need --connect: the estimate comes from dry runs"
+        raise click.UsageError(msg)
+    # FloatRange lets nan and inf through, which would be NaN or Infinity in the JSON
+    if price_per_tib is not None and not math.isfinite(price_per_tib):
+        msg = f"--price-per-tib must be a finite number, not {price_per_tib}"
+        raise click.UsageError(msg)
     variables: dict[str, str] = {}
     executor = None
     try:
@@ -1077,7 +1105,14 @@ def explain(  # noqa: C901, PLR0912
         check_bundle_names(config, bundles)
         if connect_database:
             executor = CheckExecutor(config=config, writes_log=False)
-        explanation = explain_config(config, executor, bundles=bundles, check_types=check_types)
+        explanation = explain_config(
+            config,
+            executor,
+            bundles=bundles,
+            check_types=check_types,
+            price_per_tib=price_per_tib,
+            compare_aggregate_at_source=compare_aggregate_at_source,
+        )
     except click.UsageError:
         raise
     except click.ClickException as e:
@@ -1113,6 +1148,15 @@ def explain(  # noqa: C901, PLR0912
             if entry.get(key):
                 entry[key] = _mask_variables(entry[key], variables)
     click.echo(to_json(explanation) if output_format == "json" else to_text(explanation))
+    if (price_per_tib is not None or compare_aggregate_at_source) and explanation["cost"] is None:
+        entries = [*explanation["checks"], *explanation["fetch_queries"]]
+        reason = (
+            f"the {explanation['backend']} backend's plans don't say the bytes a query processes "
+            "(BigQuery's dry runs do)"
+            if any("plan" in entry and "plan_error" not in entry for entry in entries)
+            else "no query of the selected checks could be planned"
+        )
+        click.echo(f"No cost estimate: {reason}", err=True)
     if failed := failed_plans(explanation):
         msg = (
             f"{failed} quer{'y' if failed == 1 else 'ies'} of '{config_path}' could not be planned (see 'Plan failed')"

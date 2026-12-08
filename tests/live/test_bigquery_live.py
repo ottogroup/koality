@@ -87,6 +87,26 @@ def test_backend_columns_of_real_table(
         backend.columns(f"{dataset}.koality_no_such_table")
 
 
+def test_explain_estimates_the_bytes_of_a_real_query(
+    duckdb_bigquery_client: duckdb.DuckDBPyConnection,
+    bigquery_table_ref: tuple[str, str],
+    bigquery_column: str,
+) -> None:
+    """A dry run says the bytes a query would process, billed at least 10 MiB.
+
+    https://github.com/ottogroup/koality/issues/405
+    """
+    dataset, table = bigquery_table_ref
+    backend = BigQueryBackend(duckdb_bigquery_client, "bq", None)
+
+    plan, processed = backend.plan_estimate(f"SELECT {bigquery_column} FROM `{dataset}.{table}`")  # noqa: S608
+
+    assert plan.startswith("BigQuery dry run: ")
+    assert isinstance(processed, int)
+    assert processed >= 0
+    assert BigQueryBackend.min_billed_bytes == 10 * 2**20
+
+
 def test_a_query_over_bq_query_timeout_ms_raises_and_isnt_retried(
     duckdb_bigquery_client: duckdb.DuckDBPyConnection,
     caplog: pytest.LogCaptureFixture,

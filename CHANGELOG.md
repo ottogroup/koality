@@ -18,6 +18,11 @@ Types of changes:
 
 ### Added
 
+- `koality explain --connect` adds up the bytes of BigQuery's dry runs to the run's estimate: the bytes processed and
+  billed (at least 10 MiB per query), with `--price-per-tib` their cost, and with `--compare-aggregate-at-source` the
+  same with `defaults.aggregate_at_source` the other way; in JSON, `cost` and each query's `bytes_processed` and
+  `bytes_billed`. A backend says a query's bytes with `Backend.plan_estimate` and its minimum with
+  `min_billed_bytes` ([#405](https://github.com/ottogroup/koality/issues/405))
 - `AthenaBackend` for an Amazon Athena catalog attached by AWS's `athena` extension: it reads as the default backend
   and refuses a `result_table` or `keys_table` in Athena's catalog, which is read-only, before any check queries it
   (`Backend.write_problem`, also reported by `validate --connect`, [#400](https://github.com/ottogroup/koality/issues/400)); a
