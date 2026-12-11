@@ -1092,8 +1092,7 @@ def test_a_run_has_the_day_it_started(monkeypatch: pytest.MonkeyPatch) -> None:
     # From the history of the days before the run's day
     assert (records[0]["lower_threshold"], records[0]["upper_threshold"]) == (3, 3)
     assert records[2]["message"].startswith("No data in orders on 2024-01-10 for:")
-    persisted = client.execute(
-        "SELECT CAST(DATE AS VARCHAR) FROM dqm_results WHERE INSERT_TIMESTAMP = "
-        "(SELECT max(INSERT_TIMESTAMP) FROM dqm_results) ORDER BY METRIC_NAME",
-    ).fetchall()
-    assert persisted == [("2024-01-10",), ("2024-01-10",), ("2024-01-09",)]
+    # Each run's rows (a check without data as data_exists), also if two runs got the same INSERT_TIMESTAMP
+    persisted = client.execute("SELECT CAST(DATE AS VARCHAR) FROM dqm_results").fetchall()
+    expected = [(f"2024-01-{run - offset:02}",) for run in (7, 8, 9, 10) for offset in (0, 1, 0)]
+    assert sorted(persisted) == sorted(expected)
