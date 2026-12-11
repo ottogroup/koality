@@ -147,7 +147,7 @@ koality run --config_path checks.yaml -dsv PROJECT_ID=my-gcp-project
 | Database | Tested |
 |---|---|
 | DuckDB (in memory or a file), SQLite | in every CI run |
-| PostgreSQL, MySQL, MariaDB, files on S3, Iceberg via a REST catalog | in CI, against containers |
+| PostgreSQL, MySQL, MariaDB, SQL Server, files on S3, Iceberg via a REST catalog | in CI, against containers |
 | Google BigQuery | in CI, against an emulator and live |
 | Amazon Athena, Iceberg in AWS Glue / S3 Tables and other databases DuckDB attaches | not tested live |
 | Snowflake (community `snowflake` extension) | not tested against Snowflake |

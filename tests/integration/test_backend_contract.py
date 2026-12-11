@@ -3,17 +3,19 @@
 
 The same fixture data and check configs run through `CheckExecutor` once per backend: the session's in-memory
 DuckDB database, an attached DuckDB file, an attached SQLite file and a DuckLake, and (marked `services`, opt-in with
-KOALITY_SERVICES=1) emulated services started with testcontainers: Postgres, MySQL, MariaDB, Parquet and CSV files on
-S3 (moto), Iceberg through a REST catalog, BigQuery (goccy/bigquery-emulator) and Delta tables in Unity Catalog OSS.
-The data is adversarial on purpose: quotes in values and filter values, NULLs, a mixed-case table and column, an empty
-table and (where the backend has structs) a dotted struct column.
+KOALITY_SERVICES=1) emulated services started with testcontainers: Postgres, MySQL, MariaDB, SQL Server, Parquet and
+CSV files on S3 (moto), Iceberg through a REST catalog, BigQuery (goccy/bigquery-emulator) and Delta tables in Unity
+Catalog OSS. The data is adversarial on purpose: quotes in values and filter values, NULLs, a mixed-case table and
+column, an empty table and (where the backend has structs) a dotted struct column.
 """
 
+import datetime as dt
 import difflib
 import functools
 import json
 import math
 import os
+import platform
 import statistics
 import time
 import urllib.request
@@ -156,6 +158,14 @@ SERVICES_ENV = "KOALITY_SERVICES"
 POSTGRES_IMAGE = "postgres:17-alpine"
 MYSQL_IMAGE = "mysql:8.4"
 MARIADB_IMAGE = "mariadb:11.4"
+# SQL Server's image is amd64-only and doesn't run emulated on arm64, where Azure SQL Edge (T-SQL as well) stands in
+SQLSERVER_IMAGE = (
+    "mcr.microsoft.com/azure-sql-edge:1.0.7"
+    if platform.machine().lower() in {"arm64", "aarch64"}
+    else "mcr.microsoft.com/mssql/server:2022-CU28-GDR1-ubuntu-22.04"
+)
+# The container's throwaway sa password, which SQL Server requires to be complex
+SQLSERVER_PASSWORD = "Koality-1234"  # noqa: S105
 MOTO_IMAGE = "motoserver/moto:5.2.6"
 ICEBERG_REST_IMAGE = "apache/iceberg-rest-fixture:1.10.1"
 BIGQUERY_EMULATOR_IMAGE = "ghcr.io/goccy/bigquery-emulator:0.8.1"
@@ -166,6 +176,7 @@ SERVICE_BACKENDS = [
     Backend("postgres", accessor="src", has_structs=False, service="postgres_service"),
     Backend("mysql", accessor="src", has_structs=False, service="mysql_service"),
     Backend("mariadb", accessor="src", has_structs=False, service="mariadb_service"),
+    Backend("sqlserver", accessor="src", has_structs=False, service="sqlserver_service"),
     Backend("s3_parquet", accessor="", has_structs=True, service="s3_parquet_service"),
     Backend("s3_csv", accessor="", has_structs=False, service="s3_csv_service"),
     Backend("iceberg_rest", accessor="src", has_structs=True, service="iceberg_service", table_prefix="contract."),
@@ -208,13 +219,17 @@ def _fixture_tables(*, structs: bool) -> duckdb.DuckDBPyConnection:
     return conn
 
 
-def _connect(setup: str, attempts: int = 30) -> duckdb.DuckDBPyConnection:
+def _connect(
+    setup: str,
+    attempts: int = 30,
+    retry_on: type[duckdb.Error] | tuple[type[duckdb.Error], ...] = duckdb.IOException,
+) -> duckdb.DuckDBPyConnection:
     """Return a connection that ran `setup`, retrying while a just-started service refuses connections."""
     for _ in range(attempts - 1):
         conn = duckdb.connect()
         try:
             return conn.execute(setup)
-        except duckdb.IOException:
+        except retry_on:
             conn.close()
             time.sleep(1)
     return duckdb.connect().execute(setup)
@@ -302,6 +317,47 @@ def mysql_service(services_enabled: None) -> Iterator[Service]:  # noqa: ARG001
 def mariadb_service(services_enabled: None) -> Iterator[Service]:  # noqa: ARG001
     """Start MariaDB with the fixture tables, which DuckDB's mysql extension attaches too."""
     yield from _mysql_service(MARIADB_IMAGE, "MARIADB", "port: 3306  mariadb.org binary distribution")
+
+
+@pytest.fixture(scope="session")
+def sqlserver_service(services_enabled: None) -> Iterator[Service]:  # noqa: ARG001
+    """Start SQL Server with the fixture tables, attached through the community mssql extension.
+
+    https://github.com/ottogroup/koality/issues/450
+    """
+    from testcontainers.core.container import DockerContainer  # noqa: PLC0415
+    from testcontainers.core.wait_strategies import LogMessageWaitStrategy  # noqa: PLC0415
+
+    container = (
+        DockerContainer(SQLSERVER_IMAGE)
+        .with_envs(ACCEPT_EULA="Y", MSSQL_SA_PASSWORD=SQLSERVER_PASSWORD)
+        .with_exposed_ports(1433)
+        .waiting_for(LogMessageWaitStrategy("SQL Server is now ready for client connections"))
+    )
+    with container:
+        host, port = container.get_container_host_ip(), container.get_exposed_port(1433)
+        login = f"Server={host},{port};User Id=sa;Password={SQLSERVER_PASSWORD};Encrypt=no"
+        # The server logs that it's ready before it accepts the login, which the extension raises as invalid input
+        not_ready = (duckdb.IOException, duckdb.InvalidInputException)
+        conn = _connect(
+            f"INSTALL mssql FROM community; LOAD mssql; ATTACH '{login};Database=master' AS master (TYPE mssql)",
+            retry_on=not_ready,
+        )
+        try:
+            conn.execute("SELECT mssql_exec('master', 'CREATE DATABASE koality')")
+        finally:
+            conn.close()
+        # Text columns as VARCHAR, as the docs recommend (https://github.com/ottogroup/koality/issues/477)
+        setup = (
+            "INSTALL mssql FROM community; LOAD mssql; SET mssql_catalog_native_types = false; "
+            f"ATTACH '{login};Database=koality' AS src (TYPE mssql)"
+        )
+        conn = _connect(setup, retry_on=not_ready)
+        try:
+            _execute_each(conn, _fixture_sql("src.", structs=False))
+        finally:
+            conn.close()
+        yield Service(setup)
 
 
 @pytest.fixture(scope="session")
@@ -1889,3 +1945,82 @@ def test_open_threshold_is_null_in_a_catalog_without_infinity_without_accessor(
         rows = conn.execute('SELECT "LOWER_THRESHOLD", "UPPER_THRESHOLD" FROM lite.results').fetchall()
 
     assert rows == [(None, 1.0)]
+
+
+@pytest.mark.services
+def test_results_and_keys_persist_to_sqlserver(
+    sqlserver_service: Service,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """Results and failing keys are written to SQL Server, appended, and read back as adaptive thresholds' history.
+
+    https://github.com/ottogroup/koality/issues/450
+    """
+    setup = sqlserver_service.database_setup
+    conn = _connect(setup)
+    try:
+        for table in ("results", "failing_keys"):
+            conn.execute(f"DROP TABLE IF EXISTS src.{table}")
+    finally:
+        conn.close()
+    config = Config.model_validate(
+        {
+            "name": "sqlserver-results",
+            "database_setup": setup,
+            "database_accessor": "src",
+            "defaults": {"result_table": "results", "keys_table": "failing_keys", "filters": DATE_FILTER},
+            "check_bundles": [
+                {
+                    "name": "bundle",
+                    "checks": [
+                        {"check_type": "CountCheck", "table": "ShopOrders", "check_column": "*", "lower_threshold": 1},
+                        # Its open lower threshold is -inf; it fails, writing its failing row's key
+                        {
+                            "check_type": "NullRatioCheck",
+                            "table": "ShopOrders",
+                            "check_column": "amount",
+                            "upper_threshold": 0,
+                            "diagnostics": {"key_columns": ["skuCode"]},
+                        },
+                    ],
+                },
+            ],
+        },
+    )
+
+    for _ in range(2):
+        executor = make_executor(config)
+        executor.run()
+        assert not executor.check_errored, executor.result_dicts
+    history = executor.backend.read_results(
+        "results",
+        "IDENTIFIER",
+        ["row_count"],
+        (dt.date(2024, 1, 1), dt.date(2024, 1, 11)),
+    )
+
+    conn = _connect(setup)
+    try:
+        rows = conn.execute(
+            'SELECT "METRIC_NAME", "VALUE", "LOWER_THRESHOLD", "UPPER_THRESHOLD", "RESULT" FROM src.results',
+        ).fetchall()
+        keys = conn.execute('SELECT "METRIC_NAME", "KEYS" FROM src.failing_keys').fetchall()
+        types = dict(
+            conn.execute(
+                "SELECT * FROM mssql_scan('src', 'SELECT name, TYPE_NAME(system_type_id) FROM sys.columns "
+                "WHERE object_id = OBJECT_ID(''results'')')",
+            ).fetchall(),
+        )
+    finally:
+        conn.close()
+
+    # SQL Server has no infinity: an unbounded threshold is stored as NULL
+    assert sorted(rows) == [
+        ("amount_null_ratio", 0.25, None, 0.0, "FAIL"),
+        ("amount_null_ratio", 0.25, None, 0.0, "FAIL"),
+        ("row_count", 4.0, 1.0, None, "SUCCESS"),
+        ("row_count", 4.0, 1.0, None, "SUCCESS"),
+    ]
+    assert keys == [("amount_null_ratio", '{"skuCode": "X 1"}')] * 2
+    assert [(row["DATE"], row["VALUE"]) for row in history] == [(dt.date(2024, 1, 10), 4.0)] * 2
+    assert (types["DATE"], types["VALUE"], types["INSERT_TIMESTAMP"]) == ("date", "float", "datetime2")
