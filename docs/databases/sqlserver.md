@@ -1,0 +1,95 @@
+# SQL Server
+
+Koality checks tables in Microsoft SQL Server through the community
+[`mssql` extension](https://duckdb.org/community_extensions/extensions/mssql), which attaches a database as a DuckDB
+catalog. It reads them as koality's default backend does, and CI runs every check type against SQL Server 2022 (the
+contract suite against emulated services), including writing results and failing keys to it. Azure SQL Database,
+which the extension attaches too, isn't tested.
+
+## Configuration
+
+```yaml
+name: orders-dqm
+extensions:
+  - name: mssql           # installed and loaded before database_setup (`koality setup` installs it ahead of a run)
+    repository: community
+database_setup: |
+  CREATE SECRET shop_db (
+      TYPE mssql,
+      HOST 'db.example.com',
+      PORT 1433,
+      DATABASE 'shop',
+      USER 'koality',
+      PASSWORD '${MSSQL_PASSWORD}'
+  );
+  SET mssql_catalog_native_types = false;  -- text columns as VARCHAR (see Column types below)
+  ATTACH '' AS shop (TYPE mssql, SECRET shop_db);
+database_accessor: shop   # the name the database is attached as
+defaults:
+  result_table: dqm.results
+  filters:
+    partition_date:
+      column: order_date
+      value: yesterday
+      type: date
+check_bundles:
+  - name: orders
+    defaults:
+      table: sales.orders # schema.table; a table in the `dbo` schema can be named without it
+    checks:
+      - check_type: NullRatioCheck
+        check_column: amount
+        upper_threshold: 0.01
+      - check_type: CountCheck
+        check_column: "*"
+        lower_threshold: 1
+```
+
+Pass the password as a variable, so it isn't stored in the configuration; koality masks variable values in its
+messages:
+
+```bash
+koality validate --config_path checks.yaml --connect -dsv MSSQL_PASSWORD="$MSSQL_PASSWORD"
+koality run --config_path checks.yaml -dsv MSSQL_PASSWORD="$MSSQL_PASSWORD"
+```
+
+Instead of a secret, `ATTACH` also takes an ADO.NET connection string
+(`ATTACH 'Server=db.example.com,1433;Database=shop;User Id=koality;Password=${MSSQL_PASSWORD}' AS shop (TYPE mssql)`).
+The connection is encrypted by default; a server with a self-signed certificate needs `TrustServerCertificate=yes` in
+the connection string. See the extension's documentation for its other options, e.g. Azure AD authentication.
+
+## Results
+
+With `result_table` set, koality creates the table if it doesn't exist yet (on the first run) and appends a row per
+check. The table name is relative to `database_accessor`, as the checks' tables are; its schema (`dqm` above) must
+exist, and without one the table is created in `dbo`. SQL Server's `FLOAT` has no infinity or NaN, so an open
+threshold (`lower_threshold` or `upper_threshold` not set) is stored as `NULL`, as is a NaN value (which adaptive
+thresholds then leave out of the history); a missing-data row's thresholds are `NULL` too. The user needs `SELECT` on
+the checked tables and, for results, `SELECT` and `INSERT` on the result table (and, to create the table on the first
+run, `CREATE TABLE` in the database and `ALTER` on its schema). To check without writing, leave `result_table` out and
+attach the database read-only: `ATTACH '' AS shop (TYPE mssql, SECRET shop_db, READ_ONLY)`.
+
+## Column types
+
+By default the extension gives a `VARCHAR(n)` or `NVARCHAR(n)` column the type `MSSQL_VARCHAR(n)` or
+`MSSQL_NVARCHAR(n)`, which koality doesn't take for text yet: a `FreshnessCheck` on a text column fails, and
+`koality init` doesn't treat them as text ([#477](https://github.com/ottogroup/koality/issues/477)).
+`SET mssql_catalog_native_types = false;` before the `ATTACH`, as above, makes them `VARCHAR`. A `SchemaCheck` compares the types DuckDB gives the columns: e.g. `VARCHAR`,
+`INTEGER`, `DECIMAL(18,3)`, `TIMESTAMP_NS` for a `DATETIME2` and `BOOLEAN` for a `BIT`.
+
+## What SQL Server runs
+
+Koality reads each table once per run, with one query for all checks on it (see `koality explain`), and with
+`aggregate_at_source` it asks for the checks' values instead. Koality writes these queries in DuckDB's SQL, not
+T-SQL: the extension pushes their filters down to SQL Server, so only the rows they select leave the database, and
+sends a query it can translate as a whole (e.g. a plain count) as one T-SQL statement. `koality explain --connect`
+shows each query's plan: a `Mssql Scan` with the T-SQL sent, or a `Mssql Catalog Scan` of the filtered rows.
+
+SQL Server compares text by the column's collation, by default case-insensitive and ignoring trailing spaces (e.g.
+`SQL_Latin1_General_CP1_CI_AS`), where DuckDB compares exactly. Without `aggregate_at_source` that doesn't change a
+check's value: the rows a filter fetches are filtered again in DuckDB, where the checks run (only a `FreshnessCheck`'s
+latest value is found by SQL Server). With `aggregate_at_source`, a value computed at the source follows the
+collation: a filter on `'ok'` also counts the rows with `'OK'` and `'ok '`, and so does a comparison or grouping that
+SQL Server runs, e.g. a `DuplicateCheck`'s. Keep `aggregate_at_source` off for such columns, or give them a
+case-sensitive (`_CS_`) or binary (`_BIN2`) collation
+([#476](https://github.com/ottogroup/koality/issues/476)).

@@ -104,8 +104,8 @@ jobs:
         run: uv run poe test_bigquery_live
 
   tests-services:
-    # The contract suite against emulated services (Postgres, S3, Iceberg REST, BigQuery, Unity Catalog), started by
-    # testcontainers on the runner's Docker
+    # The contract suite against emulated services (Postgres, MySQL, MariaDB, SQL Server, S3, Iceberg REST, BigQuery,
+    # Unity Catalog), started by testcontainers on the runner's Docker
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.tests == 'true') }}
     runs-on: ubuntu-latest

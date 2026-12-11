@@ -19,6 +19,7 @@ koality's contract suite runs every check type against each tested database belo
 | DuckLake (metadata in a DuckDB file, data in a directory) | the `ducklake` extension | every run | [DuckLake](ducklake.md) |
 | PostgreSQL | the `postgres` extension | CI, emulated (Postgres 17) | [PostgreSQL](postgres.md) |
 | MySQL, MariaDB | the `mysql` extension | CI, emulated (MySQL 8.4, MariaDB 11.4) | [MySQL and MariaDB](mysql.md) |
+| SQL Server | the community `mssql` extension | CI, emulated (SQL Server 2022) | [SQL Server](sqlserver.md) |
 | Files on S3 (Parquet, CSV, JSON) | the `httpfs` extension | CI, emulated (moto) | [AWS](aws.md) |
 | Iceberg tables via a REST catalog | the `iceberg` extension | CI, emulated (Iceberg REST fixture) | [AWS](aws.md) |
 | Iceberg tables in AWS Glue, S3 Tables | the `iceberg` extension | not tested; follows DuckDB's docs | [AWS](aws.md) |

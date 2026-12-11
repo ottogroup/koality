@@ -16,7 +16,7 @@ log = logging.getLogger(__name__)
 
 _CATALOG_TABLE_PARTS = 2
 # Types of attached databases whose floating-point columns can't store infinity or NaN
-_WITHOUT_INFINITY = frozenset({"mysql"})
+_WITHOUT_INFINITY = frozenset({"mysql", "mssql"})
 
 
 def _finite(value: object) -> object:
@@ -119,8 +119,8 @@ class DuckDBBackend(Backend):
         insert_timestamp = now.replace(tzinfo=None)
         try:
             # One multi-row INSERT, so a failing row persists nothing and attached databases get a single statement
-            # A database without infinity (MySQL's DOUBLE) stores an open threshold as NULL
-            # (https://github.com/ottogroup/koality/issues/447)
+            # A database without infinity (MySQL's DOUBLE, SQL Server's FLOAT) stores an open threshold as NULL
+            # (https://github.com/ottogroup/koality/issues/447, https://github.com/ottogroup/koality/issues/450)
             database = self._database_of(table)
             _, catalog_type = database
             finite_only = catalog_type in _WITHOUT_INFINITY

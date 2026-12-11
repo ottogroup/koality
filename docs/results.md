@@ -33,8 +33,9 @@ defaults:
   result_table: dqm_results    # -> warehouse.main.dqm_results
 ```
 
-Outside BigQuery, `VALUE`, `LOWER_THRESHOLD` and `UPPER_THRESHOLD` are `DOUBLE` (open thresholds are `±inf`, so
-the database must support infinite doubles, as DuckDB and PostgreSQL do), `DATE` is a `DATE`, `INSERT_TIMESTAMP` is a
+Outside BigQuery, `VALUE`, `LOWER_THRESHOLD` and `UPPER_THRESHOLD` are `DOUBLE` (open thresholds are `±inf`, as
+DuckDB and PostgreSQL store them; MySQL, MariaDB and SQL Server, which have no infinity, store them and a NaN value as
+`NULL`), `DATE` is a `DATE`, `INSERT_TIMESTAMP` is a
 UTC `TIMESTAMP`, and the other fields are `VARCHAR`. The identifier column is named as in the result dictionary
 (`IDENTIFIER`, or per `identifier_format`).
 

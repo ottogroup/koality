@@ -59,6 +59,9 @@ Types of changes:
   ([#453](https://github.com/ottogroup/koality/issues/453))
 - MySQL and MariaDB are tested: the services suite runs every check type against MySQL 8.4 and MariaDB 11.4 and
   writes results to them; the docs have a setup page ([#447](https://github.com/ottogroup/koality/issues/447))
+- SQL Server is tested: the services suite runs every check type against SQL Server 2022 through the community `mssql`
+  extension, and writes results and failing keys to it; the docs have a setup page
+  ([#450](https://github.com/ottogroup/koality/issues/450))
 
 ### Changed
 
@@ -176,6 +179,8 @@ Types of changes:
 - Writing a `result_table` to MySQL or MariaDB failed on an open threshold (infinity, which MySQL's `DOUBLE` can't
   store); it's stored as `NULL` in a table in MySQL or MariaDB, wherever the run's `database_accessor` is
   ([#447](https://github.com/ottogroup/koality/issues/447))
+- Writing a `result_table` to SQL Server failed on an open threshold, as in MySQL (SQL Server's `FLOAT` can't store
+  infinity); it's stored as `NULL` there too ([#450](https://github.com/ottogroup/koality/issues/450))
 
 ### Security
 
