@@ -44,6 +44,7 @@ nav = [
     { "Overview" = "databases/index.md" },
     { "PostgreSQL" = "databases/postgres.md" },
     { "AWS (S3, Iceberg)" = "databases/aws.md" },
+    { "Databricks and Unity Catalog" = "databases/unity-catalog.md" },
   ] },
   { "Recipes" = [
     { "GitHub Actions" = "recipes/github-actions.md" },

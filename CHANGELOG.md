@@ -16,6 +16,14 @@ Types of changes:
 
 ## [Unreleased]
 
+### Added
+
+- Delta tables in a Unity Catalog (Databricks or Unity Catalog OSS), attached through DuckDB's `unity_catalog` and
+  `delta` extensions, are documented (secrets, `DEFAULT_SCHEMA`, platforms) and tested: the contract suite against
+  emulated services (`poe test_services`) runs every check type against Unity Catalog OSS 0.7.0 and writes
+  `result_table` and `keys_table` to it as managed Delta tables. They work through the default backend; Databricks
+  itself isn't tested ([#449](https://github.com/ottogroup/koality/issues/449))
+
 ### Security
 
 - An alert URL that Python's `urlsplit` rejects (e.g. an unclosed `[`, a character NFKC changes in a
