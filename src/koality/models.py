@@ -347,6 +347,59 @@ def _all_alert_results() -> list[AlertResult]:
     return ["fail", "error", "warn"]
 
 
+def alert_url_problem(url: str, *, guess: bool = True) -> str | None:
+    """Return why an alert can't be sent to `url`, without repeating it (it holds a secret), or None.
+
+    With `guess`, also an @ that looks like the end of a user or password with an unencoded ?, # or /, which a valid
+    URL may have too; the config's validation leaves that guess to sending, so that it fails only that alert.
+
+    Examples:
+        >>> alert_url_problem("https://hooks.example/T0/SECRET") is None
+        True
+        >>> alert_url_problem("https://hooks.example/x?to=ops@example.com") is None
+        True
+        >>> alert_url_problem("https://ci:12?SECRET@hooks.example/x") is None
+        False
+
+    """
+    import urllib.parse  # noqa: PLC0415
+
+    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in url):  # noqa: PLR2004
+        # urlsplit drops \t, \r and \n, so it couldn't be masked (https://github.com/ottogroup/koality/issues/418)
+        return "its URL contains a control character (e.g. a line break)"
+    try:
+        parts = urllib.parse.urlsplit(url)
+        # Raises for a port that isn't a number, e.g. of a password with an unencoded ? (https://ci:pa?ss@host)
+        parts.port  # noqa: B018
+    except ValueError:
+        # urlsplit's error may repeat the netloc, e.g. a user:password@ (https://github.com/ottogroup/koality/issues/417)
+        return "its URL isn't a valid URL"
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return "its URL isn't an http(s) URL"
+    # A guess: https://ci:12?SECRET@host/x is valid, sent to host ci; a host with a dot is taken for a host
+    # (https://github.com/ottogroup/koality/issues/461)
+    # Also the fragment: it isn't sent, but the request goes to the user's name as its host
+    if guess and "@" in parts.path + parts.query + parts.fragment and not _a_host_name(parts.hostname):
+        return (
+            "its URL has an @ after a host without a dot, as of a user or password with an unencoded ?, # or /: "
+            "percent-encode them (%3F, %23, %2F), or an @ after the host (%40)"
+        )
+    return None
+
+
+def _a_host_name(host: str) -> bool:
+    """Return whether `host` (of a URL) is a host's name, with a dot, localhost or an IP, rather than e.g. a user's."""
+    import ipaddress  # noqa: PLC0415
+
+    if "." in host or host == "localhost":
+        return True
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
+
+
 class AlertConfig(BaseModel):
     """Where to send an alert when checks of a run fail or error: a Slack or Microsoft Teams channel, or a webhook.
 
@@ -372,9 +425,12 @@ class AlertConfig(BaseModel):
     @classmethod
     def validate_url(cls, value: str) -> str:
         """Accept an http(s) URL, or one with ${VAR} placeholders, which is checked when the alert is sent."""
-        if "${" not in value and not re.match(r"^https?://[^/\s]+", value, re.IGNORECASE):
+        if "${" not in value and not re.match(r"^https?://[^/\s]+", value.strip(), re.IGNORECASE):
             msg = "expected an http(s) URL or ${VAR} (an environment variable)"
             raise ValueError(msg)
+        # Reported by koality validate already, not only when the alert can't be sent after the run
+        if "${" not in value and (problem := alert_url_problem(value.strip(), guess=False)):
+            raise ValueError(problem)
         return value
 
 

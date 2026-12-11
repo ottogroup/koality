@@ -40,6 +40,28 @@ Types of changes:
 - A report's check that shared an earlier check's missing table read "No data in <table> on <date>"; it reads
   "Table <table> not found", as the earlier check's
 
+### Security
+
+- An alert URL that Python's `urlsplit` rejects (e.g. an unclosed `[`, a character NFKC changes in a
+  `user:password@`, or a password with an unencoded `?` or `#`) no longer raises out of sending, which skipped the
+  other destinations and logged the URL's netloc with its password: that destination's failure is logged without the
+  URL. A server's error repeating the URL's path or query (of 8 or more characters), a path segment or a query
+  value alone (of 16 or more), also percent-decoded, or a `user:password@`'s password (of 4 or more) is masked too
+  ([#417](https://github.com/ottogroup/koality/issues/417))
+- An alert URL whose user or password has an unencoded `?`, `#` or `/` after a number or nothing (e.g.
+  `https://ci:12?SECRET@hooks.example/x`) was sent to the wrong host (`ci`, port 12) with the rest of the secret in
+  its query. An `@` after a host without a dot (not `localhost` or an IP), as of such a user or password, is now a
+  failure to send that alert; an `@` after a host's name, e.g. in a query, is still accepted. Such a URL is valid as
+  written, so this is a guess: a user name with a dot (`first.last:12?…`) isn't caught, and an alert to a service's
+  dotless host (`http://relay/x?to=a@b.example`) isn't sent; percent-encode `?`, `#` and `/` in a user or password
+  ([#461](https://github.com/ottogroup/koality/issues/461))
+- An alert URL these entries reject, written in the configuration (not `${VAR}`), is a configuration error, so
+  `koality validate` reports it and `koality run` stops before its checks, instead of only that alert failing after
+  them; but for the guess of a user above, which fails only that alert
+- An alert URL with a control character inside (e.g. a secret wrapped across lines in an environment variable) is no
+  longer sent and its path logged unmasked: it's a failure to send, logged without the URL; whitespace around it (e.g.
+  a trailing line break) is dropped ([#418](https://github.com/ottogroup/koality/issues/418))
+
 ## [1.1.0] - 2026-12-08
 
 ### Removed
