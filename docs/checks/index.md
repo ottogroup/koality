@@ -33,9 +33,11 @@ generates for the example and the pitfalls to know.
 | Check | Value |
 |---|---|
 | [`RelCountChangeCheck`](rel_count_change.md) | the change of the day's count from the average of the days before |
+| [`RelChangeCheck`](rel_change.md) | the change of the day's aggregate (e.g. a sum) from the average of the days before, optionally of the same weekday |
 | [`IqrOutlierCheck`](iqr_outlier.md) | the day's value, with thresholds from the interquartile range of the days before |
 | [`DriftCheck`](drift.md) | how much the day's distribution of a column differs from the days before (PSI or KS) |
 | [`FreshnessCheck`](freshness.md) | the time since the latest value of a timestamp column, e.g. hours since the last load |
+| [`LagCheck`](lag.md) | a quantile of the time between two timestamps of a row, e.g. from an event to its load |
 
 **Tables**
 

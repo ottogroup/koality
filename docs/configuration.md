@@ -44,7 +44,7 @@ check_bundles:                  # List of check bundles
       # ... other defaults
     checks:                     # List of checks
       - check_type: string      # Type of check (required)
-        check_column: string    # Column to check (required, here or in defaults); "*" counts rows (CountCheck, RelCountChangeCheck)
+        check_column: string    # Column to check (required, here or in defaults); "*" counts rows (CountCheck, RelCountChangeCheck, RelChangeCheck)
         filters: {...}          # Check-level filters (merged with defaults)
         extra_info: string      # Appended to the failure message (optional)
         date_info: string       # Shown after the date in the failure message (optional)
@@ -516,7 +516,7 @@ filters:
     type: date
 ```
 
-**Important**: Only one filter with `type: date` is allowed per check. This is the filter used by rolling checks (`RollingValuesInSetCheck`, `RelCountChangeCheck`, `IqrOutlierCheck`, `DriftCheck`) for their date-based calculations.
+**Important**: Only one filter with `type: date` is allowed per check. This is the filter used by rolling checks (`RollingValuesInSetCheck`, `RelCountChangeCheck`, `RelChangeCheck`, `IqrOutlierCheck`, `DriftCheck`) for their date-based calculations.
 
 If you need to parse multiple date values, use `parse_as_date: true` for additional filters:
 
