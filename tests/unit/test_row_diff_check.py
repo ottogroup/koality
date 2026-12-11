@@ -154,3 +154,10 @@ def test_the_differences_aren_t_named_like_a_join_column() -> None:
     check = RowDiffCheck("", None, "a", "b", ["differences", "Differences_1"], ["s"])
 
     assert "END AS differences_2" in check.diagnostics_query()[1]  # ty: ignore[not-subscriptable]
+
+
+def test_the_differences_aren_t_named_like_a_quoted_join_column() -> None:
+    """A quoted join column is named alike."""
+    check = RowDiffCheck("", None, "a", "b", ['"differences"'], ["s"])
+
+    assert "END AS differences_1" in check.diagnostics_query()[1]  # ty: ignore[not-subscriptable]

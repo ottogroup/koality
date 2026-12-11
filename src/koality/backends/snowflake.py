@@ -256,20 +256,20 @@ class SnowflakeBackend(Backend):
     casts_like_duckdb = False
 
     def try_cast(self, value: str, type_: str) -> str:
-        """Return Snowflake's TRY_CAST of the text `value` to the DuckDB type `type_`, as Snowflake names it.
+        """Return Snowflake's TRY_CAST of `value` as text to the DuckDB type `type_`, as Snowflake names it.
 
-        TIMESTAMP_NTZ for a TIMESTAMP and TIMESTAMP_TZ for a TIMESTAMPTZ; others (e.g. DATE, DECIMAL(18, 2)) as
-        written, which Snowflake names alike.
+        Snowflake's TRY_CAST takes only text, so `value` is TO_VARCHAR'd first. TIMESTAMP_NTZ for a TIMESTAMP and
+        TIMESTAMP_TZ for a TIMESTAMPTZ; others (e.g. DATE, DECIMAL(18, 2)) as written, which Snowflake names alike.
         """
         try:
             duckdb_type = duckdb.sqltype(type_).id
         except duckdb.Error:
             duckdb_type = ""
-        snowflake_type = {"timestamp": "TIMESTAMP_NTZ", "timestamp with time zone": "TIMESTAMP_TZ"}.get(
-            duckdb_type,
-            type_,
-        )
-        return f"TRY_CAST({value} AS {snowflake_type})"
+        snowflake_types = {
+            **dict.fromkeys(("timestamp", "timestamp_s", "timestamp_ms", "timestamp_ns"), "TIMESTAMP_NTZ"),
+            "timestamp with time zone": "TIMESTAMP_TZ",
+        }
+        return f"TRY_CAST(TO_VARCHAR({value}) AS {snowflake_types.get(duckdb_type, type_)})"
 
     def row_value(self, columns: list[str]) -> str:
         """Return `columns` as one text, equal for equal values (NULLs too), e.g. `n` + `v3:abc` for NULL and 'abc'.

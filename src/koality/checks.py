@@ -3697,7 +3697,7 @@ class RowDiffCheck(TwoTableCheck):
             for index, column in enumerate(self.compare_columns)
         )
         # Not a join column's name
-        taken = {column.lower() for column in self.join_columns}
+        taken = {_column_key(column) for column in _diagnostics_names(self.join_columns)}
         name, index = "differences", 1
         while name in taken:
             name, index = f"differences_{index}", index + 1
@@ -4691,6 +4691,10 @@ class LagCheck(ColumnTransformationCheck):
     def cast_columns(self) -> list[str]:
         """Return its start and end columns, which a `cast` converts."""
         return [self.start_column, self.end_column]
+
+    def plain_cast_columns(self) -> list[str]:
+        """Return no columns: it has no checked column, so a `cast` names the columns it converts (as the config)."""
+        return []
 
     def transformation_statement(self) -> str:
         """Return the SQL statement of the quantile of the lags in `unit`."""
