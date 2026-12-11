@@ -377,7 +377,8 @@ def alert_url_problem(url: str, *, guess: bool = True) -> str | None:
         return "its URL isn't an http(s) URL"
     # A guess: https://ci:12?SECRET@host/x is valid, sent to host ci; a host with a dot is taken for a host
     # (https://github.com/ottogroup/koality/issues/461)
-    if guess and "@" in parts.path + parts.query + parts.fragment and not _a_host_name(parts.hostname):
+    # Not the fragment, which isn't sent
+    if guess and "@" in parts.path + parts.query and not _a_host_name(parts.hostname):
         return (
             "its URL has an @ after a host without a dot, as of a user or password with an unencoded ?, # or /: "
             "percent-encode them (%3F, %23, %2F), or an @ after the host (%40)"
@@ -423,7 +424,7 @@ class AlertConfig(BaseModel):
     @classmethod
     def validate_url(cls, value: str) -> str:
         """Accept an http(s) URL, or one with ${VAR} placeholders, which is checked when the alert is sent."""
-        if "${" not in value and not re.match(r"^https?://[^/\s]+", value, re.IGNORECASE):
+        if "${" not in value and not re.match(r"^https?://[^/\s]+", value.strip(), re.IGNORECASE):
             msg = "expected an http(s) URL or ${VAR} (an environment variable)"
             raise ValueError(msg)
         # Reported by koality validate already, not only when the alert can't be sent after the run

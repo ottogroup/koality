@@ -44,8 +44,9 @@ _MAX_MESSAGE_LENGTH = 500
 # A path segment or query value is masked alone from this length: a secret (Slack's 24 characters), not a word
 _MIN_MASKED_PART = 16
 _MIN_MASKED_PATH = 8
+_MIN_MASKED_PASSWORD = 4
 # An HTTP error's body: read, masked, then cut to what's logged
-_MAX_ERROR_READ = 64 * 1024
+_MAX_ERROR_READ = 8 * 1024
 _MAX_ERROR_BODY = 200
 _VARIABLE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _RESULTS = {"fail": "FAIL", "error": "ERROR", "warn": "WARN"}
@@ -205,9 +206,8 @@ def _send(alert: AlertConfig, body: dict[str, Any]) -> None:
             user = urllib.parse.unquote(parts.username or "")
             password = urllib.parse.unquote(parts.password or "")
             headers["Authorization"] = "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode("ascii")
-            url = urllib.parse.urlunsplit(parts._replace(netloc=parts.netloc.rpartition("@")[2]))
         request = urllib.request.Request(  # noqa: S310 - http(s) only, checked above
-            url,
+            urllib.parse.urlunsplit(parts._replace(netloc=parts.netloc.rpartition("@")[2])),
             data=json.dumps(body).encode("utf-8"),
             headers=headers,
             method="POST",
@@ -223,6 +223,9 @@ def _send(alert: AlertConfig, body: dict[str, Any]) -> None:
             detail = _mask_url(response, url)[:_MAX_ERROR_BODY]
         e.close()
         _log_failure(alert, host, f"HTTP {e.code} {e.reason}" + (f": {detail}" if detail else ""))
+    except _UrlError as e:
+        # Its own message, which doesn't repeat the URL
+        _log_failure(alert, host, str(e))
     except Exception as e:  # noqa: BLE001 - an alert never fails the run
         _log_failure(alert, host, _mask_url(str(e) or type(e).__name__, url))
     else:
@@ -247,9 +250,12 @@ def _mask_url(text: str, url: str) -> str:
         # Not split, so not knowing what of it the text repeats (https://github.com/ottogroup/koality/issues/417)
         return "<url>"
     selector = parts.path + (f"?{parts.query}" if parts.query else "")
-    alone = {*parts.path.split("/"), *(pair.partition("=")[2] for pair in parts.query.split("&"))}
+    # A query's values, or a parameter without one (?SECRET)
+    alone = {*parts.path.split("/"), *(value if sep else key for key, sep, value in map(_pair, parts.query.split("&")))}
+    if parts.password and len(parts.password) >= _MIN_MASKED_PASSWORD:
+        alone |= {parts.password}
     pieces = {piece for piece in (parts.path, parts.query) if len(piece) >= _MIN_MASKED_PATH}
-    pieces |= {piece for piece in alone if len(piece) >= _MIN_MASKED_PART}
+    pieces |= {piece for piece in alone if len(piece) >= _MIN_MASKED_PART or piece == parts.password}
     secrets = {url, selector, repr(selector)[1:-1], *pieces}
     secrets |= {
         decoded
@@ -263,10 +269,18 @@ def _mask_url(text: str, url: str) -> str:
     return text
 
 
+def _pair(parameter: str) -> tuple[str, str, str]:
+    return parameter.partition("=")
+
+
+class _UrlError(ValueError):
+    """Why an alert's URL can't be sent to (`alert_url_problem`), without repeating it."""
+
+
 def _http_host(url: str) -> str:
-    """Return the host of `url`; a ValueError if it can't be sent to (`alert_url_problem`)."""
+    """Return the host of `url`; a _UrlError if it can't be sent to (`alert_url_problem`)."""
     if problem := alert_url_problem(url):
-        raise ValueError(problem)
+        raise _UrlError(problem)
     return urllib.parse.urlsplit(url).hostname or ""
 
 

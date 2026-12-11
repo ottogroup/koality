@@ -184,7 +184,6 @@ def test_a_url_that_cant_be_sent_is_not_logged(
         "https://ci:?SECRET@127.0.0.1:9/x",
         "https://TOKEN?SECRET@127.0.0.1:9/x",
         "https://ci:12/SECRET@127.0.0.1:9/x",
-        "https://ci:12#SECRET@127.0.0.1:9/x",
     ],
 )
 def test_a_url_that_urlsplit_rejects_or_alters_is_logged_masked_and_others_are_sent(
@@ -363,3 +362,36 @@ def test_text_about_a_url_urlsplit_rejects_is_masked_whole() -> None:
     """Not knowing what of it the text repeats, e.g. urlsplit's own error with the netloc."""
     url = "https://ci:SECRET\u2100PASS@hooks.example/x"
     assert alerts._mask_url("netloc 'ci:SECRET\u2100PASS@hooks.example' is invalid", url) == "<url>"  # noqa: SLF001
+
+
+@pytest.mark.parametrize("url", ["http://[hooks.example/SECRET", "https://ci:12?SECRET@hooks.example/x"])
+def test_why_a_url_cant_be_sent_is_logged(
+    url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Its own message, not masked away."""
+    monkeypatch.setenv("KOALITY_TEST_URL", url)
+    with caplog.at_level(logging.ERROR, logger="koality.alerts"):
+        alerts._send(AlertConfig(type="webhook", url="${KOALITY_TEST_URL}"), {"text": ""})  # noqa: SLF001
+    assert "its URL" in caplog.text
+    assert "SECRET" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("url", "text"),
+    [
+        ("https://hooks.example/h?v=1&SECRETTOKEN0123456789", "unknown key SECRETTOKEN0123456789"),
+        ("https://ci:S3cretPw@hooks.example/x", "invalid credentials ci:S3cretPw"),
+    ],
+)
+def test_a_parameter_without_a_value_and_a_password_are_masked(url: str, text: str) -> None:
+    """E.g. ?SECRET, or the password a server repeats from its basic authentication."""
+    masked = alerts._mask_url(text, url)  # noqa: SLF001
+    assert "SECRET" not in masked
+    assert "S3cretPw" not in masked
+
+
+def test_validate_takes_a_url_with_whitespace_around_it() -> None:
+    """As sending does, which drops it."""
+    assert AlertConfig(type="webhook", url=" https://hooks.example/x ").url
