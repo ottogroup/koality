@@ -20,6 +20,9 @@ jobs:
     # A manual run publishes only from a tag; the docs deploy in docs.yml
     if: ${{ (github.event_name == 'workflow_dispatch' && inputs.publish && startsWith(github.ref, 'refs/tags/v')) || github.event_name == 'release' }}
     runs-on: ubuntu-latest
+    # PyPI's trusted publisher accepts only this environment, which needs a reviewer's approval and a v* tag
+    # (https://github.com/ottogroup/koality/issues/462)
+    environment: pypi
     permissions:
       contents: read
       id-token: write

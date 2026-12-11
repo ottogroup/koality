@@ -231,6 +231,8 @@ Types of changes:
   version in a comment, kept up to date by Dependabot) instead of by tag; zizmor requires SHA pins and runs its
   `cache-poisoning` audit again (it flags an `enable-cache: true` there, not a missing `enable-cache: false`)
   ([#462](https://github.com/ottogroup/koality/issues/462))
+- The release job publishes to PyPI only in the `pypi` environment, which needs a maintainer's approval and a `v*`
+  tag; PyPI's trusted publisher accepts only that environment ([#462](https://github.com/ottogroup/koality/issues/462))
 
 ## [1.1.0] - 2026-12-08
 
