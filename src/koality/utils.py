@@ -7,7 +7,8 @@ import functools
 import math
 import re
 from ast import literal_eval
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Callable, Collection, Generator, Iterable
+from contextvars import ContextVar
 from logging import getLogger
 from typing import Any
 
@@ -275,10 +276,39 @@ def execute_query(
     return backend_for(duckdb_client, database_accessor or "", database_provider).query(query)
 
 
+#: The day of the run being set up, see `fixed_run_day`
+_RUN_DAY: ContextVar[dt.date | None] = ContextVar("run_day", default=None)
+
+
+def run_day() -> dt.date:
+    """Return the day the checks run for: the one `fixed_run_day` set, otherwise today (UTC)."""
+    return _RUN_DAY.get() or dt.datetime.now(tz=dt.UTC).date()
+
+
+@contextlib.contextmanager
+def fixed_run_day(day: dt.date) -> Generator[dt.date]:
+    """Within this context, `run_day` (and so `today` in `parse_date`) is `day`.
+
+    A run's checks are created within it, so that a run across midnight UTC has one day: the relative dates of its
+    filters, its results' DATE and its adaptive thresholds' history (https://github.com/ottogroup/koality/issues/464).
+
+    Examples:
+        >>> with fixed_run_day(dt.date(2024, 1, 10)):
+        ...     parse_date("yesterday")
+        '2024-01-09'
+
+    """
+    token = _RUN_DAY.set(day)
+    try:
+        yield day
+    finally:
+        _RUN_DAY.reset(token)
+
+
 def parse_date(date: str) -> str:
     """Parse a date string to an ISO format date.
 
-    Supports relative terms like "today", "yesterday", or "tomorrow",
+    Supports relative terms like "today", "yesterday", or "tomorrow" (of `run_day`),
     actual dates, or relative dates with offsets like "today-2", "yesterday+1".
 
     Args:
@@ -303,7 +333,7 @@ def parse_date(date: str) -> str:
         elif base == "tomorrow":
             offset_days += 1
 
-        return (dt.datetime.now(tz=dt.UTC) + dt.timedelta(days=offset_days)).date().isoformat()
+        return (run_day() + dt.timedelta(days=offset_days)).isoformat()
 
     # Handle ISO format dates, upper-cased: fromisoformat rejects a "z", e.g. of 2024-01-10t00:00:00z
     # (https://github.com/ottogroup/koality/issues/424)
