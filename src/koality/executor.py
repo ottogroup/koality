@@ -147,9 +147,9 @@ def create_checks(config: Config, database_provider: DatabaseProvider | None = N
             check_kwargs["identifier_format"] = config.defaults.identifier_format
             check_kwargs["identifier_placeholder"] = config.defaults.identifier_placeholder
             check = check_factory(**check_kwargs)
-            # With the day of its results' DATE: results of another day have their own (e.g. a MatchRateCheck's of
-            # filters_left); today for a date filter without a value
-            day = str(check.result_date)
+            # With the checked day: results of another day have their own DATE (e.g. a MatchRateCheck's of
+            # filters_left); a date filter without a value has today's, a check without a date filter none of its own
+            day = str(check.result_date) if check.date_filter else ""
             key = (check.name, check.table, check.check_column, check.identifier, day)
             measured = _measured(check_config)
             first = seen.setdefault(key, (check_bundle.name, index, measured))

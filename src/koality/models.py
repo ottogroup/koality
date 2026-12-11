@@ -684,8 +684,9 @@ class _RegexMatchCheck(_SingleTableCheck):
 class _BaseValuesInSetCheck(_SingleTableCheck):
     """Shared fields for values-in-set check configurations."""
 
-    # float, or 0.0 and 1.0 became booleans and 0.5 was rejected (https://github.com/ottogroup/koality/issues/445)
-    value_set: set[str | bool | int | float]
+    # float, or 0.0 and 1.0 became booleans and 0.5 was rejected (https://github.com/ottogroup/koality/issues/445);
+    # date for an unquoted YAML date, as of a filter (https://github.com/ottogroup/koality/issues/432)
+    value_set: set[str | bool | int | float | date]
 
     @field_validator("value_set", mode="before")
     @classmethod
@@ -702,7 +703,10 @@ class _BaseValuesInSetCheck(_SingleTableCheck):
         return value_set
 
     @field_serializer("value_set", when_used="json")
-    def _sorted_value_set(self, value_set: set[str | bool | int | float]) -> list[str | bool | int | float]:
+    def _sorted_value_set(
+        self,
+        value_set: set[str | bool | int | float | date],
+    ) -> list[str | bool | int | float | date]:
         """Write the set as a sorted list, the same each run (https://github.com/ottogroup/koality/issues/204)."""
         # Imported here: koality.utils imports this module
         from koality.utils import sorted_values  # noqa: PLC0415
@@ -1546,6 +1550,17 @@ class Config(BaseModel):
                                 f"Set value in {where}."
                             )
                             raise ValueError(msg)
+                    elif (
+                        config.type == "date"
+                        and config.value is None
+                        and "value" in config.model_fields_set
+                        and (config.operator == "=")
+                    ):
+                        msg = (
+                            f"Filter '{name}'{of_field} in check '{check.check_type}' (bundle '{bundle.name}') is the "
+                            "date filter, whose value is its results' DATE: it takes a date, not null (IS NULL)"
+                        )
+                        raise ValueError(msg)
                     # Require a value for non-identifier filters, unless the operator allows None or the check's
                     # own `value: null` asks for IS NULL (https://github.com/ottogroup/koality/issues/430)
                     elif (
@@ -1554,7 +1569,6 @@ class Config(BaseModel):
                         # Not the date filter's, whose value is the results' DATE
                         and ("value" not in config.model_fields_set or config.type == "date")
                     ):
-                        # The date filter's value is the results' DATE, so it has no IS NULL
                         is_null = "" if config.type == "date" else ", or `value: null` in the check itself for IS NULL"
                         msg = (
                             f"Filter '{name}'{of_field} in check '{check.check_type}' "

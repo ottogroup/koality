@@ -839,7 +839,7 @@ class DataQualityCheck(abc.ABC):
             # Auto-parse date values when type is "date" or parse_as_date is True
             should_parse = filter_type == "date" or config_dict.get("parse_as_date", False)
             if isinstance(value, tuple | set | frozenset) and (
-                should_parse or config_dict.get("operator") in ("IN", "NOT IN")
+                filter_type == "date" or config_dict.get("operator") in ("IN", "NOT IN")
             ):
                 # As format_filter_value takes them, e.g. from Python
                 value = sorted_values(value) if isinstance(value, set | frozenset) else list(value)

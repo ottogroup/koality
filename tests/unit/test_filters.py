@@ -1098,8 +1098,11 @@ def test_value_set_rejects_booleans_with_numbers(value_set: str) -> None:
 
 def test_the_date_filter_rejects_an_explicit_null_with_equals() -> None:
     """Its value is the results' DATE: IS NULL would label the rows without a date with today's."""
-    with pytest.raises(ValueError, match=r"Filter 'day' .* is missing a value"):
-        _filter_config("{day: {column: d, value: null, type: date}}")
+    with pytest.raises(ValueError, match=r"Filter 'day' .* is the date filter, .* not null"):
+        _filter_config(
+            "{day: {column: d, type: date}}",
+            "{check_type: CountCheck, table: t1, check_column: '*', filters: {day: {value: null}}}",
+        )
 
 
 def test_a_checks_date_filter_rejects_a_list() -> None:
@@ -1172,3 +1175,29 @@ check_bundles:
     )
     with pytest.raises(KoalityError, match="couldn't be told apart"):
         create_checks(config)
+
+
+def test_a_check_without_a_date_filter_isnt_keyed_by_today() -> None:
+    """Its results aren't a date filter's of today, also on the day a fixed date is today."""
+    from koality.executor import create_checks  # noqa: PLC0415
+
+    config = Config.from_yaml(
+        """
+name: test
+database_setup: ""
+database_accessor: ""
+defaults: {lower_threshold: 1}
+check_bundles:
+  - name: b
+    checks:
+      - {check_type: CountCheck, table: t, check_column: x}
+      - {check_type: CountCheck, table: t, check_column: x, filters: {day: {column: d, type: date, value: today}}}
+""",
+    )
+    assert len(create_checks(config)) == 2
+
+
+def test_value_set_keeps_an_unquoted_yaml_date() -> None:
+    """As a filter's value does, instead of rejecting it."""
+    config = _filter_config("{}", "{check_type: ValuesInSetCheck, table: t1, check_column: d, value_set: [2024-01-10]}")
+    assert config.check_bundles[0].checks[0].value_set == {dt.date(2024, 1, 10)}

@@ -2367,6 +2367,10 @@
               },
               {
                 "type": "number"
+              },
+              {
+                "format": "date",
+                "type": "string"
               }
             ]
           },
@@ -3089,6 +3093,10 @@
               },
               {
                 "type": "number"
+              },
+              {
+                "format": "date",
+                "type": "string"
               }
             ]
           },
@@ -5417,6 +5425,10 @@
               },
               {
                 "type": "number"
+              },
+              {
+                "format": "date",
+                "type": "string"
               }
             ]
           },
@@ -6385,6 +6397,10 @@
               },
               {
                 "type": "number"
+              },
+              {
+                "format": "date",
+                "type": "string"
               }
             ]
           },
