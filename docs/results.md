@@ -50,7 +50,8 @@ so an account that may insert into an existing table needn't be allowed to creat
 ### The keys table
 
 Set `defaults.keys_table` to also append the keys of failed checks' failing rows to a table, a row each: those of the
-checks with [`diagnostics.key_columns`](#the-failing-rows-keys) whose value crossed its thresholds (`FAIL` or `WARN`),
+checks with [`diagnostics.key_columns`](#the-failing-rows-keys), and a [`RowDiffCheck`](checks/row_diff.md)'s
+differing keys (its join columns), whose value crossed its thresholds (`FAIL` or `WARN`),
 at most `defaults.keys_limit` (10,000 by default) per check, the first by key. The diagnostics still list only
 `sample_size` of them.
 
@@ -253,6 +254,7 @@ Values not in the set: 'lost' (8), NULL (6).
 | `DriftCheck` | `psi` without `bins`: the values whose share changed the most, with their share and reference share |
 | `SchemaCheck` | the expected columns missing or of another type, with their expected and actual type |
 | `ReconciliationCheck` | both aggregates, `left` and `right` |
+| `RowDiffCheck` | the differing keys (NULL first) with the compared columns that differ, or the table a key is only in (with `count_missing`); none below `lower_threshold` |
 | `ConditionCheck` | with `columns`, the most frequent combinations of their values among the rows not meeting the condition; above `upper_threshold`, among those meeting it |
 | every check, on an error | the check's query and the error (in the result, not in the message), described as `The check's query failed`, or `The check errored` if the query ran but its result can't be checked (e.g. a value that isn't a number) |
 

@@ -57,6 +57,7 @@ POSITIONAL_PARAMETERS = {
     "SchemaCheck": [*COMMON, "table", "expected", *THRESHOLDS],
     "DistinctRatioCheck": [*COMMON, "table", "check_column", *THRESHOLDS],
     "DateGapCheck": [*COMMON, "table", "window_days", *THRESHOLDS],
+    "RowDiffCheck": [*COMMON, "left_table", "right_table", "join_columns", "compare_columns", *THRESHOLDS],
 }
 
 
