@@ -3,6 +3,7 @@
 
 import abc
 import datetime as dt
+import hashlib
 import math
 import re
 from collections.abc import Iterable
@@ -48,7 +49,13 @@ MAX_TABLE_NAME_PARTS = 3
 
 
 def staged_table_ref(staging_catalog: str, table: str) -> str:
-    """Return the fully qualified reference of `table` in a staging catalog."""
+    """Return the fully qualified reference of `table` in a staging catalog.
+
+    A name that isn't lower-case gets a suffix of its own: DuckDB folds names differing only in case (orders, Orders)
+    into one table, so their fetches would replace each other (https://github.com/ottogroup/koality/issues/427).
+    """
+    if table != table.lower():
+        table = f"{table}_{hashlib.sha256(table.encode()).hexdigest()[:8]}"
     return f"{quote_identifier(staging_catalog)}.main.{quote_identifier(table)}"
 
 
@@ -637,6 +644,11 @@ class DataQualityCheck(abc.ABC):
             # Not the check's error: the run stops (https://github.com/ottogroup/koality/issues/395)
             raise
         except duckdb.Error as e:
+            if not _is_missing_table(e):
+                # Of the check's filters or column (e.g. one misspelled, or a value that can't be cast): its own query
+                # errors too, which is then the check's error, not the run's
+                # (https://github.com/ottogroup/koality/issues/428)
+                return {}
             msg = f"Error while executing data check query on {self.table}"
             raise DatabaseError(msg) from e
         else:

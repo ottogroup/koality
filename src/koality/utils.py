@@ -38,7 +38,8 @@ def identify_database_provider(
     """
     # Check if the database accessor is of type bigquery
     result = duckdb_client.query(
-        f"SELECT * FROM duckdb_databases() WHERE database_name = {sql_literal(database_accessor)}",  # noqa: S608
+        # As DuckDB resolves a catalog's name, in any case (https://github.com/ottogroup/koality/issues/431)
+        f"SELECT * FROM duckdb_databases() WHERE lower(database_name) = lower({sql_literal(database_accessor)})",  # noqa: S608
     )
     column_names = [desc[0] for desc in result.description]
     rows = result.fetchall()
