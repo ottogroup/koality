@@ -121,7 +121,8 @@ class DuckDBBackend(Backend):
             # One multi-row INSERT, so a failing row persists nothing and attached databases get a single statement
             # A database without infinity (MySQL's DOUBLE) stores an open threshold as NULL
             # (https://github.com/ottogroup/koality/issues/447)
-            _, catalog_type = self._database_of(table)
+            database = self._database_of(table)
+            _, catalog_type = database
             finite_only = catalog_type in _WITHOUT_INFINITY
             values = [
                 insert_timestamp
@@ -144,7 +145,8 @@ class DuckDBBackend(Backend):
             msg = f"Could not persist {what} to {target}"
             raise DatabaseError(msg) from e
 
-        if self.owns_connection and self._is_in_memory(table):
+        # A path-less DuckDB database is in memory
+        if self.owns_connection and database == (None, "duckdb"):
             log.warning(
                 "The %s were persisted to %s in an in-memory database and are lost when koality exits. "
                 "Attach a database file in database_setup and point the table at it.",
@@ -193,7 +195,3 @@ class DuckDBBackend(Backend):
         except duckdb.CatalogException:
             return False
         return True
-
-    def _is_in_memory(self, table: str) -> bool:
-        """Return whether `table` (resolved like a check's table) lives in an in-memory DuckDB database."""
-        return self._database_of(table) == (None, "duckdb")

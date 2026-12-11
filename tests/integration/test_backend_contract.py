@@ -1801,9 +1801,6 @@ def test_open_threshold_is_null_in_a_catalog_without_infinity_without_accessor(
     if reason := _extension_unavailable("sqlite"):
         pytest.skip(f"DuckDB's sqlite extension is not available: {reason}")
     monkeypatch.setattr(duckdb_catalog, "_WITHOUT_INFINITY", frozenset({"sqlite"}))
-    conn = duckdb.connect()
-    conn.execute(f"LOAD sqlite; ATTACH '{tmp_path / 'lite.db'}' AS lite (TYPE sqlite)")
-    _execute_each(conn, _fixture_sql("", structs=False))
     config = Config.model_validate(
         {
             "name": "no-infinity",
@@ -1827,7 +1824,10 @@ def test_open_threshold_is_null_in_a_catalog_without_infinity_without_accessor(
         },
     )
 
-    CheckExecutor(config, duckdb_client=conn).run()
+    with duckdb.connect() as conn:
+        conn.execute(f"LOAD sqlite; ATTACH '{tmp_path / 'lite.db'}' AS lite (TYPE sqlite)")
+        _execute_each(conn, _fixture_sql("", structs=False))
+        CheckExecutor(config, duckdb_client=conn).run()
+        rows = conn.execute('SELECT "LOWER_THRESHOLD", "UPPER_THRESHOLD" FROM lite.results').fetchall()
 
-    rows = conn.execute('SELECT "LOWER_THRESHOLD", "UPPER_THRESHOLD" FROM lite.results').fetchall()
     assert rows == [(None, 1.0)]
