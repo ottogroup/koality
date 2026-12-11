@@ -519,7 +519,7 @@ def test_checks_depending_on_nan_aren_t_computed_at_bigquery() -> None:
     # Their MAX is NaN and a NaN is outside a range with a maximum in both
     assert MaxCheck("", None, "t", "x").source_aggregate(bigquery) == "MAX(x)"
     assert RangeRatioCheck("", None, "t", "x", min_value=0, max_value=1).source_aggregate(bigquery) is not None
-    assert AverageCheck("", None, "t", "x").source_aggregate(bigquery) == "AVG(x)"
+    assert AverageCheck("", None, "t", "x").source_aggregate(bigquery) == "AVG(x * 1e0)"
 
 
 def test_a_backend_bounds_a_day_by_its_date_duckdb_also_text_with_an_offset() -> None:

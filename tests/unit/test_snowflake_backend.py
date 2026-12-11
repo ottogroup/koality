@@ -1,0 +1,394 @@
+# Copyright (c) 2026 koality maintainers
+"""The Snowflake backend's SQL, without Snowflake: what it sends through `snowflake_query`, and how it reads the answer.
+
+https://github.com/ottogroup/koality/issues/448 (not tested against Snowflake yet)
+"""
+
+import datetime as dt
+import math
+
+import duckdb
+import pytest
+
+from koality.backends import DuckDBBackend, SnowflakeBackend, backend_for, snowflake_literal
+from koality.exceptions import DatabaseError
+from koality.executor import aggregate_staging, create_checks, data_requirements, fetch_query
+from koality.models import Config, DatabaseProvider
+
+pytestmark = pytest.mark.unit
+
+NOW = dt.datetime(2024, 1, 10, 12, 30, tzinfo=dt.UTC)
+NOT_FOUND = "SQL compilation error:\nTable 'DQ.RESULTS' does not exist or not authorized."
+
+
+def _provider(options: dict[str, str] | None = None) -> DatabaseProvider:
+    return DatabaseProvider(
+        database_name="sf",
+        database_oid=1,
+        path="myaccount.ANALYTICS",
+        comment=None,
+        tags={},
+        internal=False,
+        type="snowflake",
+        readonly=True,
+        encrypted=False,
+        cipher=None,
+        options={"secret": "my_secret"} if options is None else options,
+    )
+
+
+class _Recording(SnowflakeBackend):
+    """Records the SQL sent to Snowflake; answers with `answer`'s rows, or raises the next of `errors`."""
+
+    def __init__(
+        self,
+        answer: str = "SELECT 1 AS n WHERE FALSE",
+        errors: list[str | duckdb.Error] | None = None,
+    ) -> None:
+        super().__init__(duckdb.connect(), "sf", _provider())
+        self.sent: list[str] = []
+        self.answer = answer
+        self.errors = errors or []
+
+    def query(self, sql: str) -> duckdb.DuckDBPyRelation:
+        self.sent.append(sql)
+        if self.errors:
+            error = self.errors.pop(0)
+            raise error if isinstance(error, duckdb.Error) else duckdb.Error(error)
+        return self.duckdb_client.query(self.answer)
+
+
+def test_a_snowflake_catalog_gets_the_snowflake_backend() -> None:
+    """By the attached database's type, as the community `snowflake` extension attaches it."""
+    client = duckdb.connect()
+
+    assert type(backend_for(client, "sf", _provider())) is SnowflakeBackend
+    assert type(backend_for(client, "src", None)) is DuckDBBackend
+
+
+@pytest.mark.parametrize("options", [{"secret": "my_secret"}, {"SECRET": "my_secret"}])
+def test_the_secret_is_the_one_the_database_was_attached_with(options: dict[str, str]) -> None:
+    """`snowflake_query` takes a secret's name, which `duckdb_databases().options` keeps from the ATTACH."""
+    assert SnowflakeBackend(duckdb.connect(), "sf", _provider(options)).secret == "my_secret"  # noqa: S105
+
+
+def test_a_database_attached_without_a_secret_is_refused_with_how_to_attach_it() -> None:
+    """Attached with a connection string, there's no secret to pass to `snowflake_query`."""
+    backend = SnowflakeBackend(duckdb.connect(), "sf", _provider({}))
+
+    with pytest.raises(DatabaseError, match=r"must be attached with a secret, e\.g\. ATTACH '' AS sf"):
+        backend.query("SELECT 1")
+
+
+def test_query_sends_the_sql_through_snowflake_query_with_the_secret() -> None:
+    """The SQL and secret reach `snowflake_query` as DuckDB literals; a stand-in macro returns what it got."""
+    client = duckdb.connect()
+    client.execute("CREATE MACRO snowflake_query(sql, profile) AS TABLE SELECT sql, profile")
+    backend = SnowflakeBackend(client, "sf", _provider())
+
+    relation = backend.query("SELECT 'O''Brien' AS name")
+
+    assert relation.fetchall() == [("SELECT 'O''Brien' AS name", "my_secret")]
+
+
+@pytest.mark.parametrize(
+    ("value", "literal"),
+    [
+        ("O'Brien", "'O''Brien'"),
+        ("a\\b", "'a\\\\b'"),
+        (None, "NULL"),
+        (True, "TRUE"),
+        (3, "3"),
+        (0.5, "0.5"),
+        (math.inf, "CAST('inf' AS FLOAT)"),
+        (-math.inf, "CAST('-inf' AS FLOAT)"),
+        (math.nan, "CAST('NaN' AS FLOAT)"),
+        (dt.date(2024, 1, 10), "'2024-01-10'"),
+    ],
+)
+def test_snowflake_literals(value: object, literal: str) -> None:
+    """A backslash is escaped (it starts an escape sequence in Snowflake); special floats as Snowflake reads them."""
+    assert snowflake_literal(value) == literal
+
+
+@pytest.mark.parametrize(
+    ("column", "written"),
+    [
+        ("amount", "amount"),
+        ("order", '"ORDER"'),
+        ("info.group", 'info."GROUP"'),
+        ('"order"', '"order"'),
+        ("`order`", '"order"'),
+        ("Shop_Code", "Shop_Code"),
+    ],
+)
+def test_a_keyword_column_is_quoted_as_snowflake_stores_it(column: str, written: str) -> None:
+    """Snowflake upper-cases a plain name, so a keyword is quoted upper-cased; a quoted name keeps its case."""
+    assert SnowflakeBackend(duckdb.connect(), "sf", None).column(column) == written
+
+
+@pytest.mark.parametrize(
+    ("table", "ref"),
+    [
+        ("sales.orders", "sales.orders"),
+        ('SALES."Orders"', 'SALES."Orders"'),
+        ("`sales`.`my``orders`", '"sales"."my`orders"'),
+    ],
+)
+def test_a_table_is_passed_as_written_with_backticks_double_quoted(table: str, ref: str) -> None:
+    """Snowflake resolves it; it doesn't read backticks, which koality takes for quotes elsewhere."""
+    assert SnowflakeBackend(duckdb.connect(), "sf", None).table_ref(table) == ref
+
+
+def test_the_fetch_query_is_in_snowflake_sql() -> None:
+    """The columns, the table as written, the date filter and Snowflake literals."""
+    config = Config.model_validate(
+        {
+            "name": "sf",
+            "database_setup": "",
+            "database_accessor": "sf",
+            "defaults": {
+                "table": "sales.orders",
+                "filters": {
+                    "day": {"column": "order_date", "value": "2024-01-10", "type": "date"},
+                    "shop": {"column": "shop", "value": "O'Brien\\s"},
+                },
+            },
+            "check_bundles": [
+                {
+                    "name": "b",
+                    "checks": [{"check_type": "NullRatioCheck", "check_column": "order", "upper_threshold": 1}],
+                },
+            ],
+        },
+    )
+    (check,) = create_checks(config)
+    backend = SnowflakeBackend(duckdb.connect(), "sf", None)
+
+    query = fetch_query("sales.orders", data_requirements([check])["sales.orders"], backend)
+
+    assert " ".join(query.split()) == (
+        'SELECT "ORDER", order_date, shop FROM sales.orders '
+        "WHERE (CAST(order_date AS DATE) = DATE '2024-01-10' AND shop = 'O''Brien\\\\s')"
+    )
+
+
+def test_aggregates_computed_at_the_source_are_in_snowflake_sql() -> None:
+    """No IF or COUNTIF (which Snowflake lacks); a regex matches anywhere; NULLs count in composite duplicates."""
+    config = Config.model_validate(
+        {
+            "name": "sf",
+            "database_setup": "",
+            "database_accessor": "sf",
+            "defaults": {"table": "orders", "aggregate_at_source": True},
+            "check_bundles": [
+                {
+                    "name": "b",
+                    "checks": [
+                        {"check_type": "NullRatioCheck", "check_column": "amount", "upper_threshold": 1},
+                        {
+                            "check_type": "RegexMatchCheck",
+                            "check_column": "sku",
+                            "regex_to_match": "\\d+",
+                            "lower_threshold": 0,
+                        },
+                        {"check_type": "DuplicateCheck", "check_columns": ["sku", "shop"], "upper_threshold": 0},
+                        {"check_type": "AverageCheck", "check_column": "amount", "lower_threshold": 0},
+                    ],
+                },
+            ],
+        },
+    )
+    backend = SnowflakeBackend(duckdb.connect(), "sf", None)
+
+    ((make_query, _),) = aggregate_staging(create_checks(config), backend).values()
+
+    query = " ".join(make_query().split())
+    assert "IF(" not in query
+    # Floats: Snowflake would divide and average integers to 6 decimals
+    assert "ROUND((COUNT(*) - COUNT(amount)) * 1e0 / COUNT(*), 3)" in query
+    assert "AVG(amount * 1e0)" in query
+    assert "AVG(CASE WHEN REGEXP_INSTR(sku, '\\\\d+') > 0 THEN 1e0 ELSE 0e0 END)" in query
+    assert (
+        "COUNT(*) - COUNT(DISTINCT COALESCE('v' || LENGTH(TO_VARCHAR(sku)) || ':' || TO_VARCHAR(sku), 'n') "
+        "|| COALESCE('v' || LENGTH(TO_VARCHAR(shop)) || ':' || TO_VARCHAR(shop), 'n'))"
+    ) in query
+    assert query.endswith("FROM orders")
+
+
+@pytest.mark.parametrize(
+    ("table", "source", "schema", "name"),
+    [
+        ("orders", "INFORMATION_SCHEMA.COLUMNS", "CURRENT_SCHEMA()", "'ORDERS'"),
+        ("sales.orders", "INFORMATION_SCHEMA.COLUMNS", "'SALES'", "'ORDERS'"),
+        ("analytics.sales.orders", '"ANALYTICS".INFORMATION_SCHEMA.COLUMNS', "'SALES'", "'ORDERS'"),
+        ('sales."Orders"', "INFORMATION_SCHEMA.COLUMNS", "'SALES'", "'Orders'"),
+        ('"my db".sales . "o\'s"', '"my db".INFORMATION_SCHEMA.COLUMNS', "'SALES'", "'o''s'"),
+    ],
+)
+def test_column_types_come_from_information_schema(table: str, source: str, schema: str, name: str) -> None:
+    """Without reading the table; its name parts as Snowflake stores them (plain ones upper-cased)."""
+    backend = _Recording("SELECT * FROM (VALUES ('ID', 'NUMBER'), ('SHOP', 'TEXT')) t(column_name, data_type)")
+
+    assert backend.column_types(table) == {"ID": "NUMBER", "SHOP": "TEXT"}
+    assert backend.columns(table) == ["ID", "SHOP"]
+    assert backend.sent[0] == (
+        f"SELECT column_name, data_type FROM {source} WHERE table_schema = {schema} AND table_name = {name} "  # noqa: S608
+        "ORDER BY ordinal_position"
+    )
+
+
+@pytest.mark.parametrize("table", ["a.b.c.d", 'sales."orders', ""])
+def test_column_types_of_a_name_snowflake_cannot_resolve(table: str) -> None:
+    """At most database.schema.table, and a valid dotted name."""
+    with pytest.raises(DatabaseError, match=r"must be written as table, schema\.table or database\.schema\.table"):
+        _Recording().column_types(table)
+
+
+def test_column_types_of_a_missing_table() -> None:
+    """INFORMATION_SCHEMA has no rows for it."""
+    with pytest.raises(DatabaseError, match=r"'sales\.returns' not found in Snowflake"):
+        _Recording().column_types("sales.returns")
+
+
+ROW = {
+    "DATE": dt.date(2024, 1, 10),
+    "METRIC_NAME": "row_count",
+    "TABLE": "orders",
+    "IDENTIFIER": "O'Brien",
+    "COLUMN": "*",
+    "VALUE": math.inf,
+    "LOWER_THRESHOLD": 1,
+    "UPPER_THRESHOLD": None,
+    "RESULT": "SUCCESS",
+}
+
+
+def test_results_are_inserted_through_snowflake() -> None:
+    """One INSERT with Snowflake literals; the insert timestamp as naive UTC, as TIMESTAMP_NTZ stores it."""
+    backend = _Recording()
+
+    target = backend.write_results("dq.results", [ROW], "IDENTIFIER", NOW)
+
+    # As Snowflake names it: sf.dq.results would be in a database SF
+    assert target == "dq.results"
+    assert backend.sent == [
+        (
+            'INSERT INTO dq.results ("DATE", "METRIC_NAME", "TABLE", "IDENTIFIER", "COLUMN", "VALUE", '
+            '"LOWER_THRESHOLD", "UPPER_THRESHOLD", "RESULT", "INSERT_TIMESTAMP") VALUES (\'2024-01-10\', '
+            "'row_count', 'orders', 'O''Brien', '*', CAST('inf' AS FLOAT), 1, NULL, 'SUCCESS', '2024-01-10 12:30:00')"
+        ),
+    ]
+
+
+def test_a_missing_result_table_is_created_and_the_rows_inserted_again() -> None:
+    """Only when Snowflake doesn't find it, so a role that may only insert needs no privilege to create tables."""
+    backend = _Recording(errors=[NOT_FOUND])
+
+    backend.write_results("dq.results", [ROW], "IDENTIFIER", NOW)
+
+    assert [sql.split(" (")[0] for sql in backend.sent] == [
+        "INSERT INTO dq.results",
+        "CREATE TABLE IF NOT EXISTS dq.results",
+        "INSERT INTO dq.results",
+    ]
+    assert backend.sent[1] == (
+        'CREATE TABLE IF NOT EXISTS dq.results ("DATE" DATE, "METRIC_NAME" VARCHAR, "TABLE" VARCHAR, '
+        '"IDENTIFIER" VARCHAR, "COLUMN" VARCHAR, "VALUE" FLOAT, "LOWER_THRESHOLD" FLOAT, "UPPER_THRESHOLD" FLOAT, '
+        '"RESULT" VARCHAR, "INSERT_TIMESTAMP" TIMESTAMP_NTZ)'
+    )
+
+
+def test_another_insert_error_is_raised_without_creating_the_table() -> None:
+    """E.g. missing privileges: no CREATE TABLE is attempted."""
+    backend = _Recording(errors=["Insufficient privileges to operate on table 'RESULTS'"])
+
+    with pytest.raises(DatabaseError, match=r"Could not insert rows into table dq\.results"):
+        backend.write_results("dq.results", [ROW], "IDENTIFIER", NOW)
+    assert len(backend.sent) == 1
+
+
+def test_keys_are_inserted_in_batches(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Snowflake takes at most 16,384 rows in one VALUES clause."""
+    monkeypatch.setattr(SnowflakeBackend, "INSERT_BATCH_SIZE", 2)
+    backend = _Recording()
+    rows = [{"DATE": "2024-01-10", "KEYS": f'{{"id": {index}}}'} for index in range(5)]
+
+    backend.write_keys("dq.keys", rows, "IDENTIFIER", NOW)
+
+    assert [sql.count("), (") + 1 for sql in backend.sent] == [2, 2, 1]
+    assert "'{\"id\": 4}'" in backend.sent[-1]
+
+
+def test_the_history_is_read_through_snowflake() -> None:
+    """The result_table columns adaptive thresholds learn from, of the metrics and dates."""
+    backend = _Recording(
+        "SELECT DATE '2024-01-09', 'row_count', 'orders', '*', 'ALL', 5.0, TIMESTAMP '2024-01-09 06:00:00'",
+    )
+
+    rows = backend.read_results("dq.results", "IDENTIFIER", ["row_count"], (dt.date(2024, 1, 1), dt.date(2024, 1, 10)))
+
+    assert rows == [
+        {
+            "DATE": dt.date(2024, 1, 9),
+            "METRIC_NAME": "row_count",
+            "TABLE": "orders",
+            "COLUMN": "*",
+            "IDENTIFIER": "ALL",
+            "VALUE": 5.0,
+            "INSERT_TIMESTAMP": dt.datetime(2024, 1, 9, 6),  # noqa: DTZ001 (stored as naive UTC)
+        },
+    ]
+    assert backend.sent == [
+        (
+            'SELECT "DATE", "METRIC_NAME", "TABLE", "COLUMN", "IDENTIFIER" AS IDENTIFIER, "VALUE", "INSERT_TIMESTAMP" '
+            "FROM dq.results WHERE \"DATE\" >= DATE '2024-01-01' AND \"DATE\" < DATE '2024-01-10' "
+            'AND "METRIC_NAME" IN (\'row_count\') AND "RESULT" <> \'ERROR\' AND "VALUE" IS NOT NULL'
+        ),
+    ]
+
+
+@pytest.mark.parametrize("error", [NOT_FOUND, NOT_FOUND.replace("Table", "Object")])
+def test_no_history_before_the_result_table_exists(error: str, caplog: pytest.LogCaptureFixture) -> None:
+    """Snowflake doesn't find it ("Object ..." when it's read): no run wrote results yet, or the role can't read them.
+
+    Snowflake doesn't tell the two apart, so it's logged as a warning.
+    """
+    assert _Recording(errors=[error]).read_results("dq.results", "IDENTIFIER", ["x"], (NOW.date(), NOW.date())) == []
+    assert "or the role may not read it: adaptive thresholds have no history" in caplog.text
+
+
+def test_another_error_reading_the_history_is_raised() -> None:
+    """E.g. a missing column: adaptive thresholds can't be computed."""
+    with pytest.raises(DatabaseError, match=r"Could not read the history of adaptive thresholds from dq\.results"):
+        _Recording(errors=["SQL compilation error: invalid identifier 'X'"]).read_results(
+            "dq.results",
+            "X",
+            ["x"],
+            (NOW.date(), NOW.date()),
+        )
+
+
+def test_composite_values_are_equal_only_for_equal_values() -> None:
+    """The text of a combination tells its values apart, also NULL from a text 'n' and where one value ends."""
+    backend = SnowflakeBackend(duckdb.connect(), "sf", None)
+    backend.duckdb_client.execute("CREATE MACRO TO_VARCHAR(x) AS CAST(x AS VARCHAR)")
+    value = backend.row_value(["a", "b"])
+
+    [(distinct,)] = backend.duckdb_client.execute(
+        f"SELECT COUNT(DISTINCT {value}) FROM (VALUES ('a', 'bc'), ('ab', 'c'), (NULL, 'x'), ('n', 'x'), (NULL, 'x')) "  # noqa: S608
+        "t(a, b)",
+    ).fetchall()
+
+    assert distinct == 4
+
+
+def test_an_error_repeating_a_value_is_no_missing_table() -> None:
+    """Told by the exception's type too (https://github.com/ottogroup/koality/issues/226): no table is created."""
+    backend = _Recording(
+        errors=[duckdb.ConversionException("Could not convert 'Table 'X' does not exist or not authorized'")],
+    )
+
+    with pytest.raises(DatabaseError, match="Could not insert rows"):
+        backend.write_results("dq.results", [ROW], "IDENTIFIER", NOW)
+    assert len(backend.sent) == 1

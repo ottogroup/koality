@@ -17,7 +17,10 @@ WHERE
     CAST(d AS DATE) = DATE '2024-01-10'
 
 -- source aggregate (duckdb)
-STDDEV_SAMP(amount)
+STDDEV_SAMP(amount * 1e0)
 
 -- source aggregate (bigquery)
-STDDEV_SAMP(amount)
+STDDEV_SAMP(amount * 1e0)
+
+-- source aggregate (snowflake)
+STDDEV_SAMP(amount * 1e0)

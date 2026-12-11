@@ -21,3 +21,6 @@ SUM(amount)
 
 -- source aggregate (bigquery)
 SUM(amount)
+
+-- source aggregate (snowflake)
+SUM(amount)

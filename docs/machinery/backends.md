@@ -29,6 +29,12 @@
     options:
       heading_level: 3
 
+## Snowflake (`koality.backends.snowflake`)
+
+::: koality.backends.snowflake
+    options:
+      heading_level: 3
+
 ## BigQuery (`koality.backends.bigquery`)
 
 ::: koality.backends.bigquery

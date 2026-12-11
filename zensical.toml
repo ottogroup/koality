@@ -48,6 +48,7 @@ nav = [
     { "DuckLake" = "databases/ducklake.md" },
     { "AWS (S3, Iceberg)" = "databases/aws.md" },
     { "Databricks and Unity Catalog" = "databases/unity-catalog.md" },
+    { "Snowflake" = "databases/snowflake.md" },
   ] },
   { "Recipes" = [
     { "GitHub Actions" = "recipes/github-actions.md" },

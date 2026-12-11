@@ -18,3 +18,6 @@ WHERE
 
 -- source aggregate (duckdb)
 MIN(amount)
+
+-- source aggregate (snowflake)
+MIN(amount)

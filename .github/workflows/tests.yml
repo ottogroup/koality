@@ -165,4 +165,4 @@ jobs:
           uv pip install --requirements "$RUNNER_TEMP/lowest.txt" --editable . pytest pytest-xdist
 
       - name: Run tests
-        run: uv run --no-sync pytest -m "not bigquery_live and not athena_live and not services" -n auto
+        run: uv run --no-sync pytest -m "not bigquery_live and not athena_live and not snowflake_live and not services" -n auto

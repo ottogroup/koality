@@ -17,7 +17,10 @@ WHERE
     CAST(d AS DATE) = DATE '2024-01-10'
 
 -- source aggregate (duckdb)
-AVG(amount)
+AVG(amount * 1e0)
 
 -- source aggregate (bigquery)
-AVG(amount)
+AVG(amount * 1e0)
+
+-- source aggregate (snowflake)
+AVG(amount * 1e0)

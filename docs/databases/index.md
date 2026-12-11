@@ -26,6 +26,7 @@ koality's contract suite runs every check type against each tested database belo
 | Google BigQuery | the community `bigquery` extension | CI, emulated and live | [Configuration examples](../configuration.md#examples) |
 | Other databases DuckDB attaches (e.g. MySQL, MotherDuck) | their extension | not tested | as a DuckDB file |
 | Amazon Athena | AWS's `athena` extension (repository `aws.amazon.com`) | not tested live: opt-in live tests exist, never run ([#189](https://github.com/ottogroup/koality/issues/189)) | [AWS](aws.md#amazon-athena) |
+| Snowflake | the community `snowflake` extension (needs the ADBC Snowflake driver) | not tested against Snowflake: opt-in live tests exist, never run ([#448](https://github.com/ottogroup/koality/issues/448)) | [Snowflake](snowflake.md) |
 
 A database DuckDB attaches as a catalog works through the default backend, so an untested one is likely to work: try
 it with `koality validate --connect` and `koality explain --connect`. One that needs its own SQL can get its own

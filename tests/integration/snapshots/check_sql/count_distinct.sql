@@ -21,3 +21,6 @@ COUNT(DISTINCT shop)
 
 -- source aggregate (bigquery)
 COUNT(DISTINCT shop)
+
+-- source aggregate (snowflake)
+COUNT(DISTINCT shop)

@@ -315,8 +315,9 @@ def _is_missing_table(error: object) -> bool:
 
     Judged by the exception's type, not its text alone, which may repeat a value of the data (e.g. a failed cast of
     the text 'not found', https://github.com/ottogroup/koality/issues/226): DuckDB's catalog error for a table or
-    view (also of a missing schema or attached database), or the bigquery extension's "Not found: Table" or
-    "Not found: Dataset" (as `BigQueryBackend` reads it). A misspelled column (a binder error) or function isn't.
+    view (also of a missing schema or attached database), the bigquery extension's "Not found: Table" or
+    "Not found: Dataset" (as `BigQueryBackend` reads it), or Snowflake's "Object '...' does not exist or not authorized"
+    (also of a table, schema or database). A misspelled column (a binder error) or function isn't.
     """
     lowered = str(error).lower()
     if isinstance(error, duckdb.CatalogException):
@@ -324,7 +325,13 @@ def _is_missing_table(error: object) -> bool:
     # Not of an error that may repeat a value of the data (e.g. a ConversionException); an extension may raise the
     # base class itself
     if isinstance(error, duckdb.BinderException | duckdb.IOException) or type(error) is duckdb.Error:
-        return re.search(r"not found: (table|dataset)", lowered) is not None
+        return (
+            re.search(
+                r"not found: (table|dataset)|(object|table|schema|database) '.*?' does not exist or not authorized",
+                lowered,
+            )
+            is not None
+        )
     return False
 
 
@@ -675,7 +682,11 @@ class DataQualityCheck(abc.ABC):
         """Return the check's value as an aggregate of its rows in `dialect`'s SQL, or None if it isn't one.
 
         With `aggregate_at_source`, the executor computes it at the source, next to the other checks' of the same
-        table and filters, instead of fetching their rows (https://github.com/ottogroup/koality/issues/238).
+        table and filters, instead of fetching their rows (https://github.com/ottogroup/koality/issues/238). Written in
+        SQL every source understands, e.g. `CASE` rather than `IF` or `COUNTIF`, which Snowflake lacks, and shares of
+        floats (`1e0`), as Snowflake divides and averages integers to a scale of 6 digits (an average or a standard
+        deviation too)
+        (https://github.com/ottogroup/koality/issues/448); what differs goes through `dialect`.
         """
         return None
 
@@ -1416,7 +1427,7 @@ class NullRatioCheck(ColumnTransformationCheck):
     def source_aggregate(self, dialect: SqlDialect) -> str:
         """Return the share of NULLs, as `transformation_statement`, in `dialect`'s SQL."""
         column = self.source_column(dialect)
-        return f"CASE WHEN COUNT(*) = 0 THEN 0.0 ELSE ROUND(COUNTIF({column} IS NULL) / COUNT(*), 3) END"
+        return f"CASE WHEN COUNT(*) = 0 THEN 0.0 ELSE ROUND((COUNT(*) - COUNT({column})) * 1e0 / COUNT(*), 3) END"
 
     def diagnostics_query(self) -> tuple[str, str] | None:
         """Return the NULL rows per identifier, if an identifier filter names a column but no value (all of them).
@@ -1503,7 +1514,7 @@ class RegexMatchCheck(ColumnTransformationCheck):
     def source_aggregate(self, dialect: SqlDialect) -> str:
         """Return the share of values matching the pattern in `dialect`'s SQL (its regex function and literal)."""
         regex = dialect.format_filter_value(self.regex_to_match, "=")
-        return f"AVG(IF({dialect.regex_match(self.source_column(dialect), regex)}, 1, 0))"
+        return f"AVG(CASE WHEN {dialect.regex_match(self.source_column(dialect), regex)} THEN 1e0 ELSE 0e0 END)"
 
     def diagnostics_query(self) -> tuple[str, str]:
         """Return the most frequent values that don't match the pattern (NULL included); if too many match, those."""
@@ -1592,7 +1603,7 @@ class ValuesInSetCheck(ColumnTransformationCheck):
     def source_aggregate(self, dialect: SqlDialect) -> str | None:
         """Return the share of values in the set, in `dialect`'s SQL (its literals)."""
         values = dialect.format_filter_value(self.value_set, "IN")
-        return f"AVG(IF({self.source_column(dialect)} IN {values}, 1, 0))"
+        return f"AVG(CASE WHEN {self.source_column(dialect)} IN {values} THEN 1e0 ELSE 0e0 END)"
 
     def diagnostics_query(self) -> tuple[str, str]:
         """Return the most frequent values that aren't in the set (NULL included); those that are if too many are."""
@@ -1940,7 +1951,7 @@ class AverageCheck(ColumnTransformationCheck):
 
     def source_aggregate(self, dialect: SqlDialect) -> str:
         """Return the AVG in `dialect`'s SQL."""
-        return f"AVG({self.source_column(dialect)})"
+        return f"AVG({self.source_column(dialect)} * 1e0)"
 
 
 class MaxCheck(ColumnTransformationCheck):
@@ -2028,7 +2039,7 @@ class StddevCheck(ColumnTransformationCheck):
 
     def source_aggregate(self, dialect: SqlDialect) -> str:
         """Return the sample standard deviation in `dialect`'s SQL."""
-        return f"STDDEV_SAMP({self.source_column(dialect)})"
+        return f"STDDEV_SAMP({self.source_column(dialect)} * 1e0)"
 
 
 class QuantileCheck(ColumnTransformationCheck):
@@ -2147,8 +2158,9 @@ class StringLengthCheck(ColumnTransformationCheck):
         return f"{self.aggregate.upper()}(LENGTH({self.in_memory_column})) AS {self.name}"
 
     def source_aggregate(self, dialect: SqlDialect) -> str:
-        """Return the aggregate of the values' lengths (in characters) in `dialect`'s SQL."""
-        return f"{self.aggregate.upper()}(LENGTH({self.source_column(dialect)}))"
+        """Return the aggregate of the values' lengths (in characters) in `dialect`'s SQL; an average of floats."""
+        length = f"LENGTH({self.source_column(dialect)})"
+        return f"{self.aggregate.upper()}({length}{' * 1e0' if self.aggregate == 'avg' else ''})"
 
     def diagnostics_query(self) -> tuple[str, str] | None:
         """Return the longest values above the upper threshold (max) or the shortest below the lower one (min)."""
@@ -2267,7 +2279,7 @@ class RangeRatioCheck(ColumnTransformationCheck):
             for operator, bound in ((">=", self.min_value), ("<=", self.max_value))
             if bound is not None
         ]
-        return f"AVG(IF({' AND '.join(bounds)}, 1, 0))"
+        return f"AVG(CASE WHEN {' AND '.join(bounds)} THEN 1e0 ELSE 0e0 END)"
 
     def diagnostics_query(self) -> tuple[str, str]:
         """Return the most frequent values outside the range (NULL included); those in it if too many are."""
