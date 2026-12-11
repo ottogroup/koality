@@ -18,6 +18,9 @@ Types of changes:
 
 ### Added
 
+- DuckLake is tested: every test run runs every check type against a DuckLake (metadata in a DuckDB file, data in a
+  local directory) and writes `result_table` and `keys_table` to it; the docs have a DuckLake setup page
+  ([#446](https://github.com/ottogroup/koality/issues/446))
 - Delta tables in a Unity Catalog (Databricks or Unity Catalog OSS), attached through DuckDB's `unity_catalog` and
   `delta` extensions, are documented (secrets, `DEFAULT_SCHEMA`, platforms) and tested: the contract suite against
   emulated services (`poe test_services`) runs every check type against Unity Catalog OSS 0.7.0 and writes
