@@ -1600,7 +1600,7 @@ def test_a_boolean_overwrite_is_read_as_the_config_reads_it(
 @pytest.mark.parametrize("path", ["monitor_only", "filters.day.parse_as_date"])
 def test_a_typo_in_a_boolean_overwrite_is_an_error(runner: CliRunner, valid_config_file: Path, path: str) -> None:
     """Not false, which for a trial run makes the checks fail it (https://github.com/ottogroup/koality/issues/437)."""
-    day = ("-o", "filters.day.column=d", "-o", "filters.day.value=x")
+    day = ("-o", "filters.day.column=d", "-o", "filters.day.value=2024-01-10")
     assert _print(runner, valid_config_file, *day, "-o", f"{path}=true").exit_code == 0
 
     result = _print(runner, valid_config_file, *day, "-o", f"{path}=treu")

@@ -37,8 +37,8 @@ Types of changes:
   boolean with the number it equals (`true` and `1`, `false` and `0`), of which the set kept the first, is a
   configuration error ([#445](https://github.com/ottogroup/koality/issues/445))
 - The docs leave out no filter operator: `NOT LIKE` is listed ([#421](https://github.com/ottogroup/koality/issues/421))
-- A report's check that shared an earlier check's missing table read "No data in <table> on <date>"; it reads
-  "Table <table> not found", as the earlier check's
+- A report's check that shared an earlier check's missing table read `No data in <table> on <date>`; it reads
+  `Table <table> not found`, as the earlier check's ([#459](https://github.com/ottogroup/koality/pull/459))
 - A check's error (e.g. DuckDB's `Could not convert string '…'`) carried `database_setup` variable values (`-dsv`)
   unmasked into the log, the report, the alerts and `result_table`'s diagnostics; `koality run` now masks them in an
   errored check's message and diagnostics and in the executor's warnings about failed queries, and `CheckExecutor`
@@ -84,6 +84,7 @@ Types of changes:
 - An alert URL these entries reject, written in the configuration (not `${VAR}`), is a configuration error, so
   `koality validate` reports it and `koality run` stops before its checks, instead of only that alert failing after
   them; but for the guess of a user above, which fails only that alert
+  ([#417](https://github.com/ottogroup/koality/issues/417))
 - An alert URL with a control character inside (e.g. a secret wrapped across lines in an environment variable) is no
   longer sent and its path logged unmasked: it's a failure to send, logged without the URL; whitespace around it (e.g.
   a trailing line break) is dropped ([#418](https://github.com/ottogroup/koality/issues/418))
