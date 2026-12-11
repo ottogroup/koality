@@ -179,3 +179,26 @@ def test_a_checks_data_exists_error_isnt_kept_for_its_next_run() -> None:
     assert check(conn)["RESULT"] == "ERROR"
     conn.execute("ALTER TABLE orders ADD COLUMN shop VARCHAR DEFAULT 'A'")
     assert check(conn)["RESULT"] == "SUCCESS"
+
+
+def test_a_check_overriding_its_query_still_gets_the_data_exists_error() -> None:
+    """Also one whose `_check` doesn't call the base class's: the error comes from `check`."""
+    from koality.checks import CountCheck  # noqa: PLC0415
+
+    class Everything(CountCheck):
+        def _check(self, duckdb_client: duckdb.DuckDBPyConnection, query: str) -> tuple[list[dict], None]:  # noqa: ARG002
+            return [{self.name: 1}], None
+
+    conn = duckdb.connect()
+    conn.execute("CREATE TABLE orders AS SELECT 1 AS id")
+    check = Everything(
+        database_accessor="",
+        database_provider=None,
+        table="orders",
+        check_column="*",
+        lower_threshold=0,
+        filters={"s": {"column": "shop", "value": "A"}},
+    )
+    result = check(conn)
+    assert result["RESULT"] == "ERROR"
+    assert "query errored with Binder Error" in check.message

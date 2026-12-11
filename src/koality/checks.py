@@ -673,18 +673,20 @@ class DataQualityCheck(abc.ABC):
             "TABLE": empty_table,
         }
 
+    def _query_result(self, duckdb_client: duckdb.DuckDBPyConnection) -> tuple[list[dict], QueryError]:
+        """Return the check query's rows and error; the data-exists query's error, if it couldn't read the filters."""
+        if self.data_check_error is not None:
+            # The same filters' or column's error, which the check's own query may not read (e.g. a CustomSqlCheck
+            # without {where})
+            return [], self.data_check_error
+        return self._check(duckdb_client, self.query)
+
     def _check(self, duckdb_client: duckdb.DuckDBPyConnection, query: str) -> tuple[list[dict], QueryError]:
         """Run `query`, returning its rows and its error (None if it ran), e.g. a `duckdb.Error`.
 
         A subclass (e.g. of an extension) may return the error as text; only a `duckdb.Error` can be a missing table.
 
-        Raises:
-            CheckError: If the data-exists query couldn't read the check's filters or column (`data_check_error`).
-
         """
-        if self.data_check_error is not None:
-            msg = f"its data-exists query failed: {self.data_check_error}"
-            raise CheckError(msg)
         data = []
         error: QueryError = None
         try:
@@ -722,7 +724,7 @@ class DataQualityCheck(abc.ABC):
         self.failing_keys = []
         self.crossed = None
         try:
-            result, error = self._check(duckdb_client, self.query)
+            result, error = self._query_result(duckdb_client)
         except CheckError as e:
             result, error = [], e
 
