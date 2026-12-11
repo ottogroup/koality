@@ -18,6 +18,11 @@ Types of changes:
 
 ### Changed
 
+- koality's own DuckDB connection runs in UTC (`SET TimeZone = 'UTC'`): a date filter on a TIMESTAMPTZ column selects
+  its rows of the UTC day, not of the machine's time zone's day, as koality's dates (e.g. `today`) are UTC, and so
+  do your own SQL's time functions (`current_date`, `date_trunc('day', …)` of a TIMESTAMPTZ) in a `CustomSqlCheck` or
+  `database_setup`. Set another time zone in `database_setup` to keep the old behaviour; a connection passed to
+  `CheckExecutor` keeps its own time zone ([#422](https://github.com/ottogroup/koality/issues/422))
 - **BREAKING:** `IqrOutlierCheck`'s `iqr_factor` is at most 3, Tukey's far-out factor; a larger one, which flags
   hardly any row, is a configuration error (a factor of 1e16 or more gave a metric name that was invalid SQL)
   ([#444](https://github.com/ottogroup/koality/issues/444))
@@ -84,6 +89,12 @@ Types of changes:
   date column without dates (e.g. an all-NULL `deleted_at`); it takes the first date column with a date that isn't
   more than a year ahead (not a sentinel such as `valid_to = 9999-12-31`) and whose dates can be read
   ([#440](https://github.com/ottogroup/koality/issues/440))
+- A `FreshnessCheck` on a TIMESTAMPTZ column cut the checked day in the machine's time zone but measured to the end
+  of the day in UTC, so its value was off by the zone's offset (negative west of UTC); it now cuts a TIMESTAMPTZ by
+  its UTC instant, in any session time zone ([#422](https://github.com/ottogroup/koality/issues/422))
+- A `FreshnessCheck` on a text timestamp (e.g. from SQLite) dropped a UTC offset written in it
+  (`2024-01-01T12:00:00+02:00`); read through DuckDB, it counts it, for the age and for which rows are of the
+  checked day, and text without one is read as UTC ([#423](https://github.com/ottogroup/koality/issues/423))
 - **BREAKING:** with `identifier_format: column_name`, a quoted identifier column (`'"shop id"'`) named the results'
   identifier field and `result_table` column with its quotes (`"SHOP ID"`, which BigQuery rejects); its quoted parts
   are unquoted (`SHOP_ID`), as in a metric name, while an unquoted one stays as it was (`meta.shop` is `META.SHOP`).

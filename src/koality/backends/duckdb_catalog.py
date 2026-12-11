@@ -9,7 +9,7 @@ import duckdb
 
 from koality.backends.base import HISTORY_COLUMNS, Backend, keys_columns, result_columns
 from koality.exceptions import DatabaseError
-from koality.utils import qualify_table_name, quote_identifier, split_catalog
+from koality.utils import SqlDialect, qualify_table_name, quote_identifier, split_catalog
 
 log = logging.getLogger(__name__)
 
@@ -24,6 +24,12 @@ class DuckDBBackend(Backend):
     """
 
     type: ClassVar[str] = "duckdb"
+
+    reads_text_offsets = True
+
+    def through_day(self, column: str, day: str) -> str:
+        """Return whether `column` is on or before `day`, also text with a UTC offset (see `SqlDialect.through_day`)."""
+        return SqlDialect.through_day(self, column, day)
 
     def table_ref(self, table: str) -> str:
         """Return `table` qualified with the accessor catalog, or a TEMP table of that name if only that exists."""
