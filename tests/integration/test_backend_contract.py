@@ -284,6 +284,9 @@ def _mysql_service(image: str, env_prefix: str, ready: str) -> Iterator[Service]
             f"ATTACH 'host={host} port={port} user=root password=koality database=koality' AS src (TYPE mysql)"
         )
         conn = _connect(setup)
+        # The extension writes a TIMESTAMPTZ as the session time zone's local time, without its offset, and koality
+        # reads in UTC: write in UTC too, so the fixture's instants don't depend on the machine's time zone
+        conn.execute("SET TimeZone = 'UTC'")
         _execute_each(conn, _fixture_sql("src.", structs=False))
         conn.close()
         yield Service(setup)
