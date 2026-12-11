@@ -268,11 +268,11 @@ def parse_date(date: str) -> str:
             - ISO format dates like "2023-01-15"
 
     """
-    date = str(date).lower()
+    date = str(date).strip()
 
     # Handle relative dates with optional offset: today, yesterday, tomorrow with +/- N
-    if regex_match := re.match(r"(today|yesterday|tomorrow)([+-]\d+)?$", date):
-        base = regex_match[1]
+    if regex_match := re.match(r"(today|yesterday|tomorrow)([+-]\d+)?$", date, re.IGNORECASE):
+        base = regex_match[1].lower()
         offset_str = regex_match[2]
         offset_days = int(offset_str) if offset_str else 0
 
@@ -283,8 +283,14 @@ def parse_date(date: str) -> str:
 
         return (dt.datetime.now(tz=dt.UTC) + dt.timedelta(days=offset_days)).date().isoformat()
 
-    # Handle ISO format dates
-    return dt.datetime.fromisoformat(date).date().isoformat()
+    # Handle ISO format dates, upper-cased: fromisoformat rejects a "z", e.g. of 2024-01-10t00:00:00z
+    # (https://github.com/ottogroup/koality/issues/424)
+    try:
+        return dt.datetime.fromisoformat(date.upper()).date().isoformat()
+    except ValueError:
+        # The value as written, not upper-cased
+        msg = f"Invalid isoformat string: {date!r}"
+        raise ValueError(msg) from None
 
 
 def sorted_values(values: Iterable[Any]) -> list[Any]:

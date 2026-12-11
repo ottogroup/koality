@@ -16,6 +16,30 @@ Types of changes:
 
 ## [Unreleased]
 
+### Fixed
+
+- A filter's `value: null` with the `=` operator, documented as IS NULL, was rejected as missing a value; a check's
+  own explicit `null` is now IS NULL. A value left out, or a `null` in the defaults (a value left for each check to
+  set), is still an error ([#430](https://github.com/ottogroup/koality/issues/430))
+- An unquoted YAML date as a filter value (e.g. `value: 2024-01-10`) was compared as a midnight timestamp
+  (`'2024-01-10 00:00:00'`), which matches nothing on a text column; it's now the date, as when quoted. An identifier
+  filter's such value is now written as the date in the results' identifier too (`snapshot=2024-01-10`, before
+  `snapshot=2024-01-10 00:00:00`), so adaptive thresholds start a new history for it; and `value_set` takes an
+  unquoted date, which it rejected ([#432](https://github.com/ottogroup/koality/issues/432))
+- A list of dates with `parse_as_date` (`IN`/`NOT IN`) and a timestamp ending in `Z` made every check raise a
+  `ValueError` when created; each date of a list is now parsed, and `Z` is accepted. A value parsed as a date that
+  isn't one, and a list or an explicit `null` with `=` as the date filter's value (the results' `DATE` is one date),
+  are configuration errors naming the filter ([#424](https://github.com/ottogroup/koality/issues/424))
+- A date filter without a value (e.g. `operator: "!="`) gave results a NULL `DATE`, so adaptive thresholds never found
+  their history; their `DATE` is now the day the check runs, as without a date filter
+  ([#429](https://github.com/ottogroup/koality/issues/429))
+- `value_set`'s `0.0` and `1.0` became booleans and fractional numbers were rejected; numbers now stay numbers. A
+  boolean with the number it equals (`true` and `1`, `false` and `0`), of which the set kept the first, is a
+  configuration error ([#445](https://github.com/ottogroup/koality/issues/445))
+- The docs leave out no filter operator: `NOT LIKE` is listed ([#421](https://github.com/ottogroup/koality/issues/421))
+- A report's check that shared an earlier check's missing table read "No data in <table> on <date>"; it reads
+  "Table <table> not found", as the earlier check's
+
 ### Security
 
 - An alert URL that Python's `urlsplit` rejects (e.g. an unclosed `[`, a character NFKC changes in a

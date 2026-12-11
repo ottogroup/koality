@@ -71,7 +71,11 @@ def check_records(executor: CheckExecutor) -> list[dict[str, Any]]:
         message = check.message
         if missing_data and message is None:
             # A check whose missing data the executor found for an earlier check with the same data
-            message = f"No data in {result['TABLE']} on {result['DATE']} for: {check.identifier}"
+            message = (
+                f"Table {result['TABLE']} not found for: {check.identifier}"
+                if result.get("METRIC_NAME") == "table_exists"
+                else check.missing_data_message(result["TABLE"], str(result["DATE"]))
+            )
         records.append(
             {
                 "bundle": bundle,
