@@ -1048,6 +1048,9 @@ def validate(  # noqa: C901, PLR0912
         # Keep the traceback, but exit with 2 like `koality run` instead of Click's 1
         click.echo(_mask_variables(traceback.format_exc(), variables), err=True)
         raise SystemExit(EXIT_ERROR) from e
+    # A valid configuration that uses e.g. a deprecated check type (https://github.com/ottogroup/koality/issues/452)
+    for deprecation in config.deprecations():
+        click.echo(f"Deprecated: {deprecation}", err=True)
     if not connect_database:
         click.echo(f"Configuration '{config_path}' is valid.")
         return
@@ -1337,7 +1340,7 @@ def init(  # noqa: C901, PLR0912, PLR0915
 
     With --table, database_setup runs (with -dsv variables) and the table's data is profiled: with a date column, the
     rows of its latest date, which the configuration's date filter then selects; otherwise all rows. koality proposes
-    a CountCheck, a RelCountChangeCheck (with a date column), a NullRatioCheck per column, a ValuesInSetCheck per text
+    a CountCheck, a RelCountChangeCheck (with a date column), a NullRatioCheck per column, a ValueSetCheck per text
     column with few values and a DuplicateCheck per unique key-like column, runs them on those rows and sets each
     threshold around its result, so the configuration validates and passes on the data it was generated from. Review
     the checks and thresholds, and set the date filter's value to e.g. `yesterday` for daily runs.

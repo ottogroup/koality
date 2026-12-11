@@ -40,6 +40,23 @@ Types of changes:
   there, and column types come from `INFORMATION_SCHEMA`. Not tested against Snowflake: opt-in live tests
   (`tests/live_snowflake/`, `poe test_snowflake_live`) need an account
   ([#448](https://github.com/ottogroup/koality/issues/448))
+- `ValueSetCheck`: a column against a set of values, with a required `direction` and one of two sets: a fixed
+  `value_set` or the column's values of the `reference_days` days before the checked day. `values_in_set` is the
+  share of the day's rows whose value is in the set (with a `value_set`, what `ValuesInSetCheck` checks, under the
+  same metric name; with `reference_days`, the rows whose value isn't new, `<column>_known_values_ratio`);
+  `set_in_values` the share of the set's distinct values that occur on the day (`<column>_expected_values_ratio`; with
+  `reference_days`, `<column>_reference_values_ratio`), so a shop, country or source system that stops arriving fails
+  it, with `reference_days` without a list of them. A failed check lists the values that are missing or not in the
+  set. All but `reference_days` with `values_in_set` are computed at the source with `aggregate_at_source`.
+  `koality init` proposes a `ValueSetCheck` ([#452](https://github.com/ottogroup/koality/issues/452))
+- `DistinctRatioCheck`: a column's distinct values divided by its values (NULLs left out), e.g. 1 for a key; unlike a
+  distinct count, its thresholds don't follow the day's volume. Computed at the source with `aggregate_at_source`
+  ([#457](https://github.com/ottogroup/koality/issues/457))
+- `DateGapCheck`: the number of days without rows (or with fewer than `min_rows`) in a window of `window_days` up to
+  the checked day, e.g. from a failed backfill or a dropped partition, which the checks of a day don't notice once its
+  day has passed. A failed check lists the days. Like a `FreshnessCheck`'s latest value, only the rows per day are
+  read, fetched from the source with a `database_accessor`, not the window's rows
+  ([#453](https://github.com/ottogroup/koality/issues/453))
 
 ### Changed
 
@@ -55,6 +72,13 @@ Types of changes:
   Snowflake lacks, and their shares, averages and standard deviations of floats (`1e0`), which Snowflake doesn't
   round to 6 decimals as it does integers'; their values are unchanged
   ([#448](https://github.com/ottogroup/koality/issues/448))
+
+### Deprecated
+
+- `ValuesInSetCheck`, removed in koality 2.0: use `ValueSetCheck` with `direction: values_in_set`, whose metric name
+  is the same, so a check's history in `result_table` (e.g. of its `adaptive_thresholds`) carries over. `koality
+  validate` shows, `koality run` logs a warning per check of a deprecated type (`Config.deprecations()`)
+  ([#452](https://github.com/ottogroup/koality/issues/452))
 
 ### Removed
 

@@ -1519,7 +1519,7 @@ class RegexMatchCheck(ColumnTransformationCheck):
     def diagnostics_query(self) -> tuple[str, str]:
         """Return the most frequent values that don't match the pattern (NULL included); if too many match, those."""
         description = "Values matching the pattern" if self.crossed == "upper" else "Values not matching the pattern"
-        return description, self.values_query(self.failing_row_condition())
+        return description, self.values_query(self.failing_row_condition() or "")
 
     def failing_row_condition(self) -> str:
         """Return a value not matching the pattern (NULL included), or matching it if too many do."""
@@ -1528,19 +1528,367 @@ class RegexMatchCheck(ColumnTransformationCheck):
         return matches if self.crossed == "upper" else f"NOT {matches}"
 
 
-class ValuesInSetCheck(ColumnTransformationCheck):
-    """Check the share of values that match any value of a value set in a column.
+def _value_kind(value: object) -> str:
+    """Return the kind of a set's value whose values one SQL type holds: a number, a date or timestamp, or its type."""
+    if isinstance(value, Real) and not isinstance(value, bool):
+        return "number"
+    if isinstance(value, dt.date):
+        return "date"
+    return type(value).__name__
 
-    Takes the arguments of [`ColumnTransformationCheck`][koality.checks.ColumnTransformationCheck] and the options in
-    [`CheckOptions`][koality.checks.CheckOptions].
+
+class ValueSetCheck(ColumnTransformationCheck):
+    """Check a column against a set of values: the share of its values in the set, or of the set's values that occur.
+
+    The set is either fixed (`value_set`) or the column's values in the `reference_days` days before the date filter's
+    day (https://github.com/ottogroup/koality/issues/452). Takes the arguments of
+    [`ColumnTransformationCheck`][koality.checks.ColumnTransformationCheck] and the options in
+    [`CheckOptions`][koality.checks.CheckOptions]; with `reference_days`, `filters` must include a filter with
+    `type: date`, with column and value.
+
+    The value, by direction and set:
+
+    - "values_in_set", `value_set`: the share of the day's rows whose value is in the set,
+      `<column>_values_in_set_ratio`
+    - "values_in_set", `reference_days`: the share of the day's rows whose value occurred in the days before,
+      `<column>_known_values_ratio`
+    - "set_in_values", `value_set`: the share of the set's values that occur on the day,
+      `<column>_expected_values_ratio`
+    - "set_in_values", `reference_days`: the share of the days before's values that occur on the day,
+      `<column>_reference_values_ratio`
 
     Args:
-        value_set: A list of values (or a string representation of such a list) to be checked.
-            Single values are also allowed. Examples for valid inputs:
+        value_set: The set's values, as a list (or a string representation of one), or a single value, e.g.
+            ["shoes", "clothing"], "clothing" or '("shoes", "toys")'; or None with `reference_days`.
+        direction: "values_in_set" or "set_in_values" (see above).
+        reference_days: The days before the date filter's day whose values are the set, instead of `value_set`.
+            Without values in them, "set_in_values" expects nothing: its value is 1.
 
-            - ["shoes", "clothing"]
-            - "clothing"
-            - '("shoes", "toys")'
+    Example:
+        ```python
+        from koality.checks import ValueSetCheck
+
+        ValueSetCheck(
+            database_accessor="",
+            database_provider=None,
+            table="orders",
+            check_column="shop",
+            value_set=["DE", "AT", "CH"],
+            direction="set_in_values",
+            filters={"date": {"column": "date", "value": "2023-01-01", "type": "date"}},
+            lower_threshold=1.0,
+        )
+        ```
+
+    """
+
+    transformation_name = "values_in_set_ratio"
+    #: The name of the metric by direction and whether the set is the days before's (`reference_days`)
+    TRANSFORMATION_NAMES: ClassVar[dict[tuple[str, bool], str]] = {
+        ("values_in_set", False): "values_in_set_ratio",
+        ("set_in_values", False): "expected_values_ratio",
+        ("values_in_set", True): "known_values_ratio",
+        ("set_in_values", True): "reference_values_ratio",
+    }
+
+    def __init__(
+        self,
+        database_accessor: str,
+        database_provider: DatabaseProvider | None,
+        table: str,
+        check_column: str,
+        value_set: str | bytes | Iterable | None = None,
+        lower_threshold: float = -math.inf,
+        upper_threshold: float = math.inf,
+        *,
+        direction: Literal["values_in_set", "set_in_values"],
+        reference_days: int | None = None,
+        transformation_name: str | None = None,
+        **options: Unpack[CheckOptions],
+    ) -> None:
+        """Initialize the value set check."""
+        if direction not in ("values_in_set", "set_in_values"):
+            msg = f'direction must be "values_in_set" or "set_in_values", not {direction!r}'
+            raise KoalityError(msg)
+        if (value_set is None) == (reference_days is None):
+            msg = (
+                "ValueSetCheck takes exactly one of value_set (a fixed set) and reference_days (the days before's "
+                "values)"
+            )
+            raise KoalityError(msg)
+        self.direction = direction
+        self.reference_days = _whole_number(reference_days, "reference_days") if reference_days is not None else None
+        self.value_set = to_set(value_set) if value_set is not None else set()
+        if value_set is not None and not self.value_set:
+            msg = "'value_set' must not be empty"
+            raise KoalityError(msg)
+        self.value_set_string = format_filter_value(self.value_set, "IN") if self.value_set else ""
+        # The direction's and set's name, unless a subclass names its metric (e.g. RollingValuesInSetCheck)
+        own_name = type(self).transformation_name != ValueSetCheck.transformation_name
+        name = None if own_name else self.TRANSFORMATION_NAMES[direction, self.reference_days is not None]
+
+        super().__init__(
+            database_accessor=database_accessor,
+            database_provider=database_provider,
+            transformation_name=transformation_name or name,
+            table=table,
+            check_column=check_column,
+            lower_threshold=lower_threshold,
+            upper_threshold=upper_threshold,
+            **options,
+        )
+        #: The filters of the date filter's day, also where the check reads a window of days
+        self.day_filters = self.filters
+        if self.window_days:
+            self._require_date_filter(type(self).__name__)
+            # The window's days replace the date filter's day (see `diagnostics_where`)
+            self.filters = {name: cfg for name, cfg in self.filters.items() if cfg.get("type") != "date"}
+
+    @property
+    def window_days(self) -> int:
+        """Return how many days before the date filter's day the check reads rows of (0: the day's only)."""
+        return self.reference_days or 0
+
+    @property
+    def _known(self) -> bool:
+        """Return whether the value is the share of the day's rows whose value occurred in the days before."""
+        return self.reference_days is not None and self.direction == "values_in_set"
+
+    @property
+    def date_filter_value(self) -> str:
+        """Return the date filter's day (as an ISO date)."""
+        return str((self.date_filter or {}).get("value"))
+
+    def _day(self) -> tuple[str, str]:
+        """Return a row's day and the date filter's day, as in-memory SQL dates."""
+        return f"CAST({self.in_memory_date_column} AS DATE)", f"DATE '{self.date_filter_value}'"
+
+    def transformation_statement(self) -> str:
+        """Return the SQL statement of the check's value (see the class's docstring)."""
+        if self.reference_days is not None and self.direction == "set_in_values":
+            day, date = self._day()
+            return f"{self._history_share(self.in_memory_column, day, date)} AS {self.name}"
+        if self.direction == "set_in_values":
+            return f"{self._set_share(self.in_memory_column, DUCKDB_DIALECT)} AS {self.name}"
+        return f"""AVG(IF({self.in_memory_column} IN {self.value_set_string}, 1, 0)) AS {self.name}"""
+
+    def _occurrences(self, column: str, dialect: SqlDialect) -> list[str]:
+        """Return per value of the set (in its order) whether `column` has it, 1 or 0, as an aggregate in `dialect`.
+
+        Each value is compared with the column as the IN of values_in_set compares it, so that values SQL compares as
+        equal (e.g. a date and its midnight timestamp, or 1 and "1") each occur: their share can reach 1.
+        """
+        return [
+            f"MAX(CASE WHEN {column} = {dialect.format_filter_value(value, '=')} THEN 1 ELSE 0 END)"
+            for value in sorted_values(self.value_set)
+        ]
+
+    def _set_share(self, column: str, dialect: SqlDialect) -> str:
+        """Return the share of the set's values that `column` has, in `dialect`'s SQL."""
+        return f"({' + '.join(self._occurrences(column, dialect))}) * 1e0 / {len(self.value_set)}"
+
+    @staticmethod
+    def _history_share(column: str, day: str, date: str) -> str:
+        """Return the share of the distinct values of the days before `date` that occur on it, 1 without any.
+
+        `day` is a row's day, `date` the date filter's day (both as dates). On the window's rows, the values of both
+        the days before and the day are those of the days before plus those of the day minus those of the window: one
+        aggregate, also at the source.
+        """
+        before = f"COUNT(DISTINCT CASE WHEN {day} < {date} THEN {column} END)"
+        on_day = f"COUNT(DISTINCT CASE WHEN {day} = {date} THEN {column} END)"
+        both = f"({before} + {on_day} - COUNT(DISTINCT {column}))"
+        return f"CASE WHEN {before} = 0 THEN 1e0 ELSE {both} * 1e0 / {before} END"
+
+    def source_aggregate(self, dialect: SqlDialect) -> str | None:
+        """Return the check's value in `dialect`'s SQL; None for the known values, which aren't one aggregate."""
+        column = self.source_column(dialect)
+        if self.reference_days is not None:
+            if self._known:
+                return None
+            date_column = str((self.date_filter or {}).get("column"))
+            day = dialect.date_column(dialect.column(date_column))
+            return self._history_share(column, day, dialect.date_literal(self.date_filter_value))
+        if self.direction == "set_in_values":
+            return self._set_share(column, dialect)
+        values = dialect.format_filter_value(self.value_set, "IN")
+        return f"AVG(CASE WHEN {column} IN {values} THEN 1e0 ELSE 0e0 END)"
+
+    def _known_rows(self) -> str:
+        """Return the window's rows' value and day, and the first day of their value in the window."""
+        day, _ = self._day()
+        return f"""(
+            SELECT
+                {self.in_memory_column} AS koality_value,
+                {day} AS koality_day,
+                MIN({day}) OVER (PARTITION BY {self.in_memory_column}) AS koality_first_day
+            FROM
+                {self.table_ref(self.table)}
+            {self.diagnostics_where()}
+        ) AS known_rows"""
+
+    def _known_failing(self) -> str:
+        """Return a row of the day whose value didn't occur before (NULL included), or did if too many did."""
+        _, date = self._day()
+        if self.crossed == "upper":
+            return f"koality_value IS NOT NULL AND koality_first_day < {date}"
+        return f"koality_value IS NULL OR koality_first_day = {date}"
+
+    def assemble_query(self) -> str:
+        """Assemble the check's query, on the window's rows with `reference_days`."""
+        if self._aggregated():
+            # Computed at the source, on its rows (https://github.com/ottogroup/koality/issues/238)
+            return super().assemble_query()
+        if self._known:
+            _, date = self._day()
+            return f"""
+        SELECT
+            AVG(IF(koality_value IS NOT NULL AND koality_first_day < {date}, 1, 0)) AS {self.name}
+        FROM
+            {self._known_rows()}
+        WHERE
+            koality_day = {date}
+        """
+        if self.window_days:
+            return self.query_boilerplate(self.transformation_statement()) + self.diagnostics_where()
+        return super().assemble_query()
+
+    def diagnostics_query(self) -> tuple[str, str]:
+        """Return what made the check fail, on the side of the threshold it crossed.
+
+        With a fixed set: the most frequent values that aren't in the set (NULL included), or the set's values that
+        don't occur; with `reference_days`, the day's values that didn't occur before (NULL included), or the days
+        before's values that don't occur on the day, with their rows before. If too many are or occur, the others.
+        """
+        upper = self.crossed == "upper"
+        if self._known:
+            _, date = self._day()
+            description = "Values that occurred before" if upper else "Values that didn't occur before"
+            return (
+                description,
+                f"""
+        SELECT
+            koality_value AS value,
+            COUNT(*) AS count
+        FROM
+            {self._known_rows()}
+        WHERE
+            koality_day = {date}
+            AND ({self._known_failing()})
+        GROUP BY 1
+        ORDER BY count DESC, value NULLS FIRST
+        LIMIT {self.diagnostics_sample_size}
+        """,
+            )
+        if self.reference_days is not None:
+            day, date = self._day()
+            if upper:
+                description = "Values of the days before that occur on the day (their rows)"
+                having = f"MIN({day}) < {date} AND MAX({day}) = {date}"
+            else:
+                description = "Values of the days before that don't occur on the day (their rows)"
+                having = f"MAX({day}) < {date}"
+            return description, self.values_query(f"{self.in_memory_column} IS NOT NULL", having=having)
+        if self.direction == "set_in_values":
+            description = "Values of the set that occur" if upper else "Values of the set that don't occur"
+            return description, self._set_values_query(occur=upper)
+        description = "Values in the set" if upper else "Values not in the set"
+        return description, self.values_query(self.failing_row_condition() or "")
+
+    def _set_values_query(self, *, occur: bool) -> str:
+        """Return the query of the set's values that the check's rows have (`occur`) or don't, in the set's order."""
+        values = sorted_values(self.value_set)
+        # A set of several kinds (e.g. 1 and "a") is listed as text; numbers (1 and 2.5), or dates and timestamps,
+        # are of one type
+        mixed = len({_value_kind(value) for value in values}) > 1
+        occurrences = ",\n                ".join(
+            f"{occurrence} AS koality_occurs_{ordinal}"
+            for ordinal, occurrence in enumerate(self._occurrences(self.in_memory_column, DUCKDB_DIALECT))
+        )
+        listed = "\n            UNION ALL\n            ".join(
+            f"SELECT {ordinal} AS ordinal, {f'CAST({literal} AS VARCHAR)' if mixed else literal} AS value, "
+            f"koality_occurs_{ordinal} AS occurs FROM occurrences"
+            for ordinal, literal in enumerate(format_filter_value(value, "=") for value in values)
+        )
+        return f"""
+        WITH occurrences AS (
+            SELECT
+                {occurrences}
+            FROM
+                {self.table_ref(self.table)}
+            {self.diagnostics_where()}
+        )
+        SELECT
+            value
+        FROM (
+            {listed}
+        )
+        WHERE
+            occurs = {1 if occur else 0}
+        ORDER BY ordinal
+        LIMIT {self.diagnostics_sample_size}
+        """
+
+    def failing_row_condition(self) -> str | None:
+        """Return a row whose value makes the check fail, on the side of the threshold it crossed; None if none does.
+
+        With values_in_set: a value not in the set, or (`reference_days`) a row of the day whose value didn't occur
+        before (NULL included); if too many are or did, those that are. With set_in_values, a value that doesn't occur
+        has no row.
+        """
+        if self.direction == "set_in_values":
+            return None
+        if self._known:
+            day, date = self._day()
+            first_day = f"MIN({day}) OVER (PARTITION BY {self.in_memory_column})"
+            if self.crossed == "upper":
+                return f"{day} = {date} AND {self.in_memory_column} IS NOT NULL AND {first_day} < {date}"
+            return f"{day} = {date} AND ({self.in_memory_column} IS NULL OR {first_day} = {date})"
+        in_set = f"COALESCE({self.in_memory_column} IN {self.value_set_string}, FALSE)"
+        return in_set if self.crossed == "upper" else f"NOT {in_set}"
+
+    def diagnostics_where(self) -> str:
+        """Return the WHERE statement of the check's rows: with a window, its days (the day and the days before)."""
+        if not self.window_days:
+            return super().diagnostics_where()
+        if not self.date_filter:
+            msg = f"{type(self).__name__} requires a filter with type='date'"
+            raise KoalityError(msg)
+        date_col = self.in_memory_date_column
+        date_val = self.date_filter_value
+        where = (
+            "WHERE\n    "
+            f"CAST({date_col} AS DATE) BETWEEN (DATE '{date_val}' - INTERVAL {self.window_days} DAY) "
+            f"AND DATE '{date_val}'"
+        )
+        if where_statement := self._where(self.filters):
+            return where + "\nAND\n" + where_statement.removeprefix("WHERE\n")
+        return where
+
+    def assemble_data_exists_query(self) -> str:
+        """Find missing data: the day without rows, or with a window, a window without rows.
+
+        Only its days, not the whole table (https://github.com/ottogroup/koality/issues/390), so it reports missing
+        data as when computed at the source, where its rows are its window's. The known values are the day's rows'.
+        """
+        if self._aggregated() or not self.window_days:
+            return super().assemble_data_exists_query()
+        where = self._where(self.day_filters) if self._known else self.diagnostics_where()
+        return f"""
+        SELECT
+            IF(COUNT(*) > 0, '', {sql_literal(self.table)}) AS empty_table
+        FROM
+            {self.table_ref(self.table)}
+        {where}
+        """
+
+
+class ValuesInSetCheck(ValueSetCheck):
+    """Deprecated: a [`ValueSetCheck`][koality.checks.ValueSetCheck] with `direction="values_in_set"`.
+
+    The share of values that match any value of a value set in a column, named `<column>_values_in_set_ratio` as the
+    ValueSetCheck's, so that its results' history carries over. Removed in koality 2.0
+    (https://github.com/ottogroup/koality/issues/452).
 
     Example:
         ```python
@@ -1563,8 +1911,6 @@ class ValuesInSetCheck(ColumnTransformationCheck):
 
     """
 
-    transformation_name = "values_in_set_ratio"
-
     def __init__(
         self,
         database_accessor: str,
@@ -1579,51 +1925,28 @@ class ValuesInSetCheck(ColumnTransformationCheck):
         **options: Unpack[CheckOptions],
     ) -> None:
         """Initialize the values in set check."""
-        self.value_set = to_set(value_set)
-        if not self.value_set:
-            msg = "'value_set' must not be empty"
-            raise KoalityError(msg)
-        self.value_set_string = format_filter_value(self.value_set, "IN")
-
         super().__init__(
-            database_accessor=database_accessor,
-            database_provider=database_provider,
-            transformation_name=transformation_name or None,
-            table=table,
-            check_column=check_column,
-            lower_threshold=lower_threshold,
-            upper_threshold=upper_threshold,
+            database_accessor,
+            database_provider,
+            table,
+            check_column,
+            value_set,
+            lower_threshold,
+            upper_threshold,
+            direction="values_in_set",
+            transformation_name=transformation_name,
             **options,
         )
 
-    def transformation_statement(self) -> str:
-        """Return the SQL statement for calculating values in set ratio."""
-        return f"""AVG(IF({self.in_memory_column} IN {self.value_set_string}, 1, 0)) AS {self.name}"""
 
-    def source_aggregate(self, dialect: SqlDialect) -> str | None:
-        """Return the share of values in the set, in `dialect`'s SQL (its literals)."""
-        values = dialect.format_filter_value(self.value_set, "IN")
-        return f"AVG(CASE WHEN {self.source_column(dialect)} IN {values} THEN 1e0 ELSE 0e0 END)"
-
-    def diagnostics_query(self) -> tuple[str, str]:
-        """Return the most frequent values that aren't in the set (NULL included); those that are if too many are."""
-        description = "Values in the set" if self.crossed == "upper" else "Values not in the set"
-        return description, self.values_query(self.failing_row_condition())
-
-    def failing_row_condition(self) -> str:
-        """Return a value not in the set (NULL included), or in it if too many are."""
-        in_set = f"COALESCE({self.in_memory_column} IN {self.value_set_string}, FALSE)"
-        return in_set if self.crossed == "upper" else f"NOT {in_set}"
-
-
-class RollingValuesInSetCheck(ValuesInSetCheck):
+class RollingValuesInSetCheck(ValueSetCheck):
     """Check share of values matching a value set over a rolling time period.
 
-    Similar to `ValuesInSetCheck`, but the share is computed for a longer time period: the date filter's day and the
-    `rolling_days` days before it (14 by default).
-    Takes the arguments of [`ValuesInSetCheck`][koality.checks.ValuesInSetCheck] (except `transformation_name`) and
-    the options in [`CheckOptions`][koality.checks.CheckOptions]; `filters` must include a filter with `type: date`,
-    with column and value.
+    Similar to a [`ValueSetCheck`][koality.checks.ValueSetCheck] with a `value_set` and `direction="values_in_set"`,
+    but the share is computed for a longer time period: the date filter's day and the `rolling_days` days before it
+    (14 by default). Takes its arguments (but `direction` and `reference_days`) and the options in
+    [`CheckOptions`][koality.checks.CheckOptions]; `filters` must include a filter with `type: date`, with column and
+    value.
 
     Example:
         ```python
@@ -1665,61 +1988,21 @@ class RollingValuesInSetCheck(ValuesInSetCheck):
         """Initialize the rolling values in set check."""
         self.rolling_days = _whole_number(rolling_days, "rolling_days")
         super().__init__(
-            database_accessor=database_accessor,
-            database_provider=database_provider,
-            table=table,
-            value_set=value_set,
-            check_column=check_column,
-            lower_threshold=lower_threshold,
-            upper_threshold=upper_threshold,
+            database_accessor,
+            database_provider,
+            table,
+            check_column,
+            value_set,
+            lower_threshold,
+            upper_threshold,
+            direction="values_in_set",
             **options,
         )
-        self._require_date_filter("RollingValuesInSetCheck")
 
-        # Remove date filter from WHERE clause (it's used in the rolling window SQL, not WHERE)
-        self.filters = {name: cfg for name, cfg in self.filters.items() if cfg.get("type") != "date"}
-
-    def assemble_query(self) -> str:
-        """Assemble query with rolling date range for values in set check."""
-        if self._aggregated():
-            # Computed at the source, on its window's rows (https://github.com/ottogroup/koality/issues/238)
-            return super().assemble_query()
-        return self.query_boilerplate(self.transformation_statement()) + self.diagnostics_where()
-
-    def diagnostics_where(self) -> str:
-        """Return the WHERE statement of the window: the date filter's day and the `rolling_days` days before it."""
-        if not self.date_filter:
-            msg = "RollingValuesInSetCheck requires a filter with type='date'"
-            raise KoalityError(msg)
-
-        date_col = self.in_memory_date_column
-        date_val = self.date_filter["value"]
-
-        where = (
-            "WHERE\n    "
-            f"CAST({date_col} AS DATE) BETWEEN (DATE '{date_val}' - INTERVAL {self.rolling_days} DAY) "
-            f"AND DATE '{date_val}'"
-        )
-
-        if where_statement := self._where(self.filters):
-            return where + "\nAND\n" + where_statement.removeprefix("WHERE\n")
-
-        return where
-
-    def assemble_data_exists_query(self) -> str:
-        """Find a window without rows: its days, not the whole table (https://github.com/ottogroup/koality/issues/390).
-
-        So it reports missing data as when computed at the source, where its rows are its window's.
-        """
-        if self._aggregated():
-            return super().assemble_data_exists_query()
-        return f"""
-        SELECT
-            IF(COUNT(*) > 0, '', {sql_literal(self.table)}) AS empty_table
-        FROM
-            {self.table_ref(self.table)}
-        {self.diagnostics_where()}
-        """
+    @property
+    def window_days(self) -> int:
+        """Return the `rolling_days` days before the date filter's day, whose rows count too."""
+        return self.rolling_days
 
 
 class DuplicateCheck(ColumnTransformationCheck):
@@ -1852,6 +2135,53 @@ class DuplicateCheck(ColumnTransformationCheck):
         LIMIT {self.diagnostics_sample_size}
         """,
         )
+
+
+class DistinctRatioCheck(ColumnTransformationCheck):
+    """Check a column's distinct values divided by its values (NULLs left out), e.g. 1 for a key.
+
+    Unlike a distinct count, it doesn't follow the day's volume; it drops when a column collapses to a default value or
+    a join fans out rows (https://github.com/ottogroup/koality/issues/457). A day whose values are all NULL has no
+    ratio (NULL), which fails the check. Takes the arguments of
+    [`ColumnTransformationCheck`][koality.checks.ColumnTransformationCheck] and the options in
+    [`CheckOptions`][koality.checks.CheckOptions].
+
+    Example:
+        ```python
+        from koality.checks import DistinctRatioCheck
+
+        DistinctRatioCheck(
+            database_accessor="",
+            database_provider=None,
+            table="orders",
+            check_column="customer_id",
+            filters={"date": {"column": "date", "value": "2023-01-01", "type": "date"}},
+            lower_threshold=0.6,
+        )
+        ```
+
+    """
+
+    transformation_name = "distinct_ratio"
+
+    def transformation_statement(self) -> str:
+        """Return the SQL statement for the distinct values divided by the values."""
+        return f"{self._ratio(self.in_memory_column)} AS {self.name}"
+
+    def source_aggregate(self, dialect: SqlDialect) -> str:
+        """Return the distinct values divided by the values in `dialect`'s SQL."""
+        return self._ratio(self.source_column(dialect))
+
+    @staticmethod
+    def _ratio(column: str) -> str:
+        """Return the distinct values of `column` divided by its values, NULL without values."""
+        return f"COUNT(DISTINCT {column}) * 1e0 / NULLIF(COUNT({column}), 0)"
+
+    def diagnostics_query(self) -> tuple[str, str] | None:
+        """Return the most repeated values; None if there are too many distinct values, which no rows explain."""
+        if self.crossed == "upper":
+            return None
+        return "Repeated values", self.values_query(f"{self.in_memory_column} IS NOT NULL", having="COUNT(*) > 1")
 
 
 class CountCheck(ColumnTransformationCheck):
@@ -2284,7 +2614,7 @@ class RangeRatioCheck(ColumnTransformationCheck):
     def diagnostics_query(self) -> tuple[str, str]:
         """Return the most frequent values outside the range (NULL included); those in it if too many are."""
         description = "Values in the range" if self.crossed == "upper" else "Values outside the range"
-        return description, self.values_query(self.failing_row_condition())
+        return description, self.values_query(self.failing_row_condition() or "")
 
     def failing_row_condition(self) -> str:
         """Return a value outside the range (NULL included), or in it if too many are."""
@@ -3560,7 +3890,69 @@ class IqrOutlierCheck(ColumnTransformationCheck):
         return f"{data_exists_query}\n{where_statement}"
 
 
-class FreshnessCheck(DataQualityCheck):
+class SourceQueryCheck(DataQualityCheck, abc.ABC):
+    """A check computed from the result of its own query on the source (`source_query`), not from its table's rows.
+
+    The executor stages that result once per distinct query (see `executor.source_query_staging`): with a
+    database_accessor fetched from the source, without one computed in DuckDB itself.
+    """
+
+    #: The staged table's name (`koality_<staged_name>_<n>`), and what the staged result is, for an error message
+    staged_name: ClassVar[str]
+    staged_description: ClassVar[str]
+    #: Set by the executor to the staged table holding the result of `source_query`
+    staged_table: str | None = None
+    #: The error of fetching that result (with a database_accessor), which is then the check's own error
+    source_error: Exception | None = None
+
+    @abc.abstractmethod
+    def source_query(self, dialect: SqlDialect = DUCKDB_DIALECT, table_ref: str | None = None) -> str:
+        """Return the query whose result the check reads, in `dialect`'s SQL; `table_ref` names the table there."""
+
+    @property
+    @abc.abstractmethod
+    def date_column(self) -> str | None:
+        """Return the date filter's column that `source_query` bounds the rows by, if any."""
+
+    @property
+    @abc.abstractmethod
+    def source_label(self) -> str:
+        """Return what `source_query` reads, e.g. `latest updated_at`, as `koality explain` names its fetch."""
+
+    def _staged(self) -> str | None:
+        """Return the staged relation with the result of `source_query`, if it was staged."""
+        if self.staging_catalog and self.staged_table:
+            return staged_table_ref(self.staging_catalog, self.staged_table)
+        return None
+
+    def data_check(self, duckdb_client: duckdb.DuckDBPyConnection) -> dict:
+        """Check for missing data; an error of its columns is the check's own error, as for other checks.
+
+        Unlike other checks' data-exists queries, this one reads the source query's columns (e.g. a FreshnessCheck's
+        check column): one the table lacks, or that isn't a date or timestamp (a conversion error), is the check's
+        error, not the run's (https://github.com/ottogroup/koality/issues/327). So is a result that couldn't be
+        fetched; a missing table stops the run, as for other checks.
+        """
+        if self.source_error is not None:
+            return {}
+        try:
+            return super().data_check(duckdb_client)
+        except DatabaseError as e:
+            if isinstance(e.__cause__, duckdb.BinderException | duckdb.ConversionException) and not _is_missing_table(
+                e.__cause__,
+            ):
+                return {}
+            raise
+
+    def _check(self, duckdb_client: duckdb.DuckDBPyConnection, query: str) -> tuple[list[dict], QueryError]:
+        """Run the check's query, unless its source query's result couldn't be fetched: then that is its error."""
+        if self.source_error is not None:
+            msg = f"{self.staged_description} couldn't be fetched: {self.source_error}"
+            raise CheckError(msg)
+        return super()._check(duckdb_client, query)
+
+
+class FreshnessCheck(SourceQueryCheck):
     """Check how long ago a table's latest data arrived: the time since the newest value of a timestamp column.
 
     The value is the time, in `unit`, from the latest value of `check_column` to the reference time: the end of the
@@ -3602,6 +3994,8 @@ class FreshnessCheck(DataQualityCheck):
 
     #: Seconds per unit
     UNITS: ClassVar[dict[str, int]] = {"minutes": 60, "hours": 3600, "days": 86400}
+    staged_name = "freshness"
+    staged_description = "its latest value"
 
     def __init__(
         self,
@@ -3628,10 +4022,6 @@ class FreshnessCheck(DataQualityCheck):
             raise KoalityError(msg)
         self.unit = unit
         self.reference = reference
-        #: Set by the executor to the staged table holding the latest value, fetched by `source_query`
-        self.staged_table: str | None = None
-        # The error of fetching the latest value (with a database_accessor), which is then the check's own error
-        self.latest_error: Exception | None = None
         self._latest_is_text = False
         #: Whether a text latest value with a UTC offset is read as its instant, as DuckDB cuts the rows; the executor
         #: sets it from the backend that fetches the value (`Backend.reads_text_offsets`)
@@ -3690,11 +4080,14 @@ class FreshnessCheck(DataQualityCheck):
         {where}
         """
 
+    @property
+    def source_label(self) -> str:
+        """Return what `source_query` reads, e.g. `latest updated_at`."""
+        return f"latest {self.check_column}"
+
     def _latest(self) -> str:
         """Return the relation with the latest value: the staged one, or the source query in DuckDB itself."""
-        if self.staging_catalog and self.staged_table:
-            return staged_table_ref(self.staging_catalog, self.staged_table)
-        return f"({self.source_query()}) AS latest_value"
+        return self._staged() or f"({self.source_query()}) AS latest_value"
 
     def assemble_query(self) -> str:
         """Assemble the query of the time from the latest value to the reference time, in `unit`."""
@@ -3720,7 +4113,7 @@ class FreshnessCheck(DataQualityCheck):
     def check(self, duckdb_client: duckdb.DuckDBPyConnection) -> dict:
         """Look up the latest value's type (a source without date types, e.g. SQLite, gives text), then check it."""
         rows = []
-        if self.latest_error is None:
+        if self.source_error is None:
             try:
                 rows = duckdb_client.sql(f"SELECT typeof(latest) FROM {self._latest()} LIMIT 1").fetchall()
             except duckdb.InterruptException:
@@ -3730,31 +4123,6 @@ class FreshnessCheck(DataQualityCheck):
                 rows = []
         self._latest_is_text = bool(rows) and rows[0][0] == "VARCHAR"
         return super().check(duckdb_client)
-
-    def _check(self, duckdb_client: duckdb.DuckDBPyConnection, query: str) -> tuple[list[dict], QueryError]:
-        """Run the check's query, unless its latest value couldn't be fetched: then that is its error."""
-        if self.latest_error is not None:
-            msg = f"its latest value couldn't be fetched: {self.latest_error}"
-            raise CheckError(msg)
-        return super()._check(duckdb_client, query)
-
-    def data_check(self, duckdb_client: duckdb.DuckDBPyConnection) -> dict:
-        """Check that the column has a value; an error of its column is the check's own error, as for other checks.
-
-        Unlike other checks' data-exists queries, this one reads the check column: one the table lacks, or that isn't
-        a date or timestamp (a conversion error), is the check's error, not the run's
-        (https://github.com/ottogroup/koality/issues/327). So is a latest value that couldn't be fetched.
-        """
-        if self.latest_error is not None:
-            return {}
-        try:
-            return super().data_check(duckdb_client)
-        except DatabaseError as e:
-            if isinstance(e.__cause__, duckdb.BinderException | duckdb.ConversionException) and not _is_missing_table(
-                e.__cause__,
-            ):
-                return {}
-            raise
 
     def assemble_data_exists_query(self) -> str:
         """Assemble the query that finds a table without any value of the column (up to the date filter's day)."""
@@ -3856,6 +4224,178 @@ class LagCheck(ColumnTransformationCheck):
         end = _epoch_utc(self.in_memory_name(self.end_column))
         lag = f"(\n{end}\n-\n{start}\n) / {FreshnessCheck.UNITS[self.unit]}"
         return f"ROUND(QUANTILE_CONT({lag}, {self.quantile!r}), 3) AS {self.name}"
+
+
+class DateGapCheck(SourceQueryCheck):
+    """Check the days of a window without rows: a hole that the checks of a day don't notice once its day has passed.
+
+    The value is the number of days in the window (the date filter's day and the `window_days` - 1 days before it)
+    without rows, or with fewer than `min_rows`, e.g. from a failed backfill, a reload that dropped a partition or a day
+    that was never loaded (https://github.com/ottogroup/koality/issues/453). The date filter's column is the checked
+    column; the other filters (e.g. an identifier filter) select the rows. A window without rows isn't missing data:
+    each of its days is a gap.
+
+    Args:
+        table: The table to check (e.g. "orders", or "dataset.orders" in BigQuery).
+        window_days: The days of the window, the date filter's day included (e.g. 90).
+        lower_threshold: The check fails if its result is below this.
+        upper_threshold: The check fails if its result is above this, e.g. 0 for no day without rows.
+        min_rows: The rows a day needs not to be a gap (1 by default: a day without rows is one).
+
+    `database_accessor` and `database_provider` are as in [`DataQualityCheck`][koality.checks.DataQualityCheck].
+    Further keyword options: see [`CheckOptions`][koality.checks.CheckOptions]; `filters` must include a filter with
+    `type: date`, with column and value. The executor reads only the rows per day (`source_query`), computed at the
+    source with a `database_accessor`, not the window's rows.
+
+    Example:
+        ```python
+        from koality.checks import DateGapCheck
+
+        DateGapCheck(
+            database_accessor="",
+            database_provider=None,
+            table="orders",
+            window_days=90,
+            upper_threshold=0,
+            filters={"partition_date": {"column": "order_date", "value": "2023-01-01", "type": "date"}},
+        )
+        ```
+
+    """
+
+    staged_name = "date_gaps"
+    staged_description = "its rows per day"
+    #: The longest window, ten years
+    MAX_WINDOW_DAYS: ClassVar[int] = 3660
+
+    def __init__(
+        self,
+        database_accessor: str,
+        database_provider: DatabaseProvider | None,
+        table: str,
+        window_days: int,
+        lower_threshold: float = -math.inf,
+        upper_threshold: float = math.inf,
+        *,
+        min_rows: int = 1,
+        **options: Unpack[CheckOptions],
+    ) -> None:
+        """Initialize the date gap check."""
+        self.window_days = _whole_number(window_days, "window_days", maximum=self.MAX_WINDOW_DAYS)
+        self.min_rows = _whole_number(min_rows, "min_rows")
+        # The date filter's column is the checked one, which names the check
+        date_filter = self.get_date_filter(self.get_filters(options.get("filters") or {}))
+        super().__init__(
+            database_accessor=database_accessor,
+            database_provider=database_provider,
+            table=table,
+            check_column=date_filter[1].get("column") if date_filter else None,
+            lower_threshold=lower_threshold,
+            upper_threshold=upper_threshold,
+            **options,
+        )
+        self._require_date_filter("DateGapCheck")
+        # Parsed as a date by `get_filters`
+        self.last_day = dt.date.fromisoformat(parse_date(str((self.date_filter or {}).get("value"))))
+        self.first_day = self.last_day - dt.timedelta(days=self.window_days - 1)
+
+    @property
+    def date_column(self) -> str:
+        """Return the date filter's column, whose days are checked."""
+        return self.check_column
+
+    @property
+    def source_label(self) -> str:
+        """Return what `source_query` reads, e.g. `rows per day of order_date`."""
+        return f"rows per day of {self.check_column}"
+
+    def assemble_name(self) -> str:
+        """Return the check name, e.g. `order_date_gap_days`."""
+        return f"{column_name_part(self.check_column)}_gap_days"
+
+    def source_query(self, dialect: SqlDialect = DUCKDB_DIALECT, table_ref: str | None = None) -> str:
+        """Return the query of the rows per day of the window (`koality_day`, `koality_rows`), in `dialect`'s SQL.
+
+        It applies the check's filters, with the window's days instead of the date filter's day. `table_ref` is how the
+        source names the table (by default as in DuckDB itself).
+        """
+        filters = {name: cfg for name, cfg in self.filters.items() if cfg.get("type") != "date"}
+        where = self.assemble_where_statement(filters, strip_dotted_columns=False, dialect=dialect)
+        day = dialect.date_column(dialect.column(self.check_column))
+        first, last = (dialect.date_literal(date.isoformat()) for date in (self.first_day, self.last_day))
+        window = f"{day} BETWEEN {first} AND {last}"
+        where = f"{where}\n    AND {window}" if where else f"WHERE\n    {window}"
+        return f"""
+        SELECT
+            {day} AS koality_day,
+            COUNT(*) AS koality_rows
+        FROM
+            {table_ref or qualify_table_name("", self.table)}
+        {where}
+        GROUP BY
+            {day}
+        """
+
+    def _counts(self) -> str:
+        """Return the relation of the rows per day: the staged one, or the source query in DuckDB itself."""
+        return self._staged() or f"({self.source_query()})"
+
+    def _gaps(self) -> str:
+        """Return the relation of the window's days (`day`) with fewer than `min_rows` rows (`count`)."""
+        counts = self._counts()
+        return f"""(
+            SELECT
+                CAST(window_days.day AS DATE) AS day,
+                COALESCE(counts.koality_rows, 0) AS count
+            FROM
+                generate_series(DATE '{self.first_day}', DATE '{self.last_day}', INTERVAL 1 DAY) AS window_days(day)
+                LEFT JOIN {counts} AS counts ON CAST(counts.koality_day AS DATE) = CAST(window_days.day AS DATE)
+            WHERE
+                COALESCE(counts.koality_rows, 0) < {self.min_rows}
+        ) AS gaps"""
+
+    def assemble_query(self) -> str:
+        """Assemble the query that counts the window's days with fewer than `min_rows` rows."""
+        return f"""
+        SELECT
+            COUNT(*) AS {self.name}
+        FROM
+            {self._gaps()}
+        """
+
+    def diagnostics_query(self) -> tuple[str, str] | None:
+        """Return the window's days without rows (with fewer than `min_rows`: with their rows), the earliest first.
+
+        None if there are too few gaps (the lower threshold crossed), which no days explain.
+        """
+        if self.crossed == "lower":
+            return None
+        if self.min_rows == 1:
+            description, columns = "Days without rows", "day"
+        else:
+            description, columns = f"Days with fewer than {self.min_rows} rows (their rows)", "day, count"
+        query = f"""
+        SELECT
+            {columns}
+        FROM
+            {self._gaps()}
+        ORDER BY
+            day
+        LIMIT {self.diagnostics_sample_size}
+        """
+        return description, query
+
+    def assemble_data_exists_query(self) -> str:
+        """Return a query that finds no missing data, a window without rows has only gaps, but reads the rows per day.
+
+        So that a missing table stops the run, as for other checks.
+        """
+        return f"""
+        SELECT
+            '' AS empty_table
+        FROM
+            (SELECT COUNT(*) FROM {self._counts()} AS counts) AS rows_per_day
+        """
 
 
 class CustomSqlCheck(DataQualityCheck):

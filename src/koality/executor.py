@@ -23,6 +23,7 @@ from koality.backends import Backend, backend_for
 from koality.checks import (
     CustomSqlCheck,
     DataQualityCheck,
+    DateGapCheck,
     DriftCheck,
     DuplicateCheck,
     FreshnessCheck,
@@ -31,9 +32,10 @@ from koality.checks import (
     ReconciliationCheck,
     RelChangeCheck,
     RelCountChangeCheck,
-    RollingValuesInSetCheck,
     SchemaCheck,
+    SourceQueryCheck,
     TwoTableCheck,
+    ValueSetCheck,
     _is_missing_table,
     staged_schema,
     staged_table_ref,
@@ -41,7 +43,7 @@ from koality.checks import (
 )
 from koality.exceptions import DatabaseError, KoalityError
 from koality.extensions import connect, load_extensions
-from koality.models import _CHECK_FIELDS_BY_TYPE, CHECK, Config, DatabaseProvider
+from koality.models import _CHECK_FIELDS_BY_TYPE, CHECK, DEPRECATED_CHECK_TYPES, Config, DatabaseProvider
 from koality.utils import (
     flat_column,
     format_sql,
@@ -222,7 +224,8 @@ def _measured(check_config: CHECK) -> dict[str, Any]:
     """Return what a check measures: its options but the thresholds and how it reports.
 
     Compared as a dict, so filters in another order are the same. Checks of another day aren't compared: the result's
-    key has its day.
+    key has its day. A deprecated check measures what its replacement does with direction values_in_set
+    (https://github.com/ottogroup/koality/issues/452).
     """
     # A date as its text, as the SQL writes it, so that an unquoted and a quoted YAML date are the same; a timestamp
     # stays one (its SQL isn't its ISO text's), unless the filter parses it as a date
@@ -234,6 +237,8 @@ def _measured(check_config: CHECK) -> dict[str, Any]:
                 config["value"] = (
                     [parse_date(str(item)) for item in value] if isinstance(value, list) else parse_date(str(value))
                 )
+    if replacement := DEPRECATED_CHECK_TYPES.get(check_config.check_type):
+        measured.update(check_type=replacement, direction="values_in_set", reference_days=None)
     return measured
 
 
@@ -278,7 +283,7 @@ def _required_columns(check: DataQualityCheck, *, fetched: bool = True, keys: bo
                 required.setdefault(table, set()).update(columns)
         return required
 
-    if isinstance(check, (FreshnessCheck, SchemaCheck)):
+    if isinstance(check, (SourceQueryCheck, SchemaCheck)):
         return {check.table: _staged_check_columns(check)}
 
     columns: set[str] = set()
@@ -307,14 +312,15 @@ def _key_columns(check: DataQualityCheck) -> set[str]:
 
     Only of a check whose rows fail one by one (see `DataQualityCheck.failing_row_condition`).
     """
-    # A monitor_only check never fails, so it never lists keys
-    if check.monitor_only or type(check).failing_row_condition is DataQualityCheck.failing_row_condition:
+    # A monitor_only check never fails, so it never lists keys; nor a check whose rows don't fail one by one (e.g. a
+    # ValueSetCheck with set_in_values)
+    if check.monitor_only or check.failing_row_condition() is None:
         return set()
     return set(check.diagnostics_key_columns)
 
 
-def _staged_check_columns(check: FreshnessCheck | SchemaCheck) -> set[str]:
-    """Return the columns a check whose source query is staged on its own reads (see `freshness_staging`)."""
+def _staged_check_columns(check: SourceQueryCheck | SchemaCheck) -> set[str]:
+    """Return the columns a check whose source query is staged on its own reads (see `source_query_staging`)."""
     if isinstance(check, SchemaCheck):
         # Reads the table's column types (see `schema_staging`), no column; its filters only name the result
         return set()
@@ -343,8 +349,11 @@ def _date_window_days(check: DataQualityCheck) -> int:
         return int(check.interval_days)
     if isinstance(check, DriftCheck):
         return check.reference_days
-    if isinstance(check, RollingValuesInSetCheck):
-        return check.rolling_days
+    if isinstance(check, ValueSetCheck):
+        # Also a RollingValuesInSetCheck
+        return check.window_days
+    if isinstance(check, DateGapCheck):
+        return check.window_days - 1
     return 0
 
 
@@ -381,9 +390,9 @@ def data_requirements(checks: Iterable[DataQualityCheck]) -> defaultdict[str, de
         if check.aggregate_table is not None:
             # Computed at the source (see `aggregate_staging`), so its rows aren't fetched
             continue
-        if isinstance(check, (FreshnessCheck, SchemaCheck)):
-            # Fetches only its latest value (see `freshness_staging`) or its column types (`schema_staging`), not the
-            # rows of its table
+        if isinstance(check, (SourceQueryCheck, SchemaCheck)):
+            # Fetches only its source query's result, e.g. its latest value (see `source_query_staging`), or its column
+            # types (`schema_staging`), not the rows of its table
             continue
         for table, columns in _required_columns(check, keys=False).items():
             data_requirements[table]["columns"].update(columns)
@@ -457,20 +466,25 @@ def _aggregate_query(table: str, filters: frozenset, selected: str, backend: Bac
             """  # noqa: S608
 
 
-def freshness_staging(checks: Iterable[DataQualityCheck]) -> dict[str, FreshnessCheck]:
-    """Return a staged table name per distinct latest value the FreshnessChecks read, with a check that reads it.
+def source_query_staging(checks: Iterable[DataQualityCheck]) -> dict[str, SourceQueryCheck]:
+    """Return a staged table name per distinct source query the checks read, with a check that reads it.
 
-    Each check's `staged_table` is set to its name; checks with the same query (table, column, filters and day) share
-    one. The executor stages `check.source_query` of each, in the backend's SQL (DuckDB's without a database_accessor).
+    That is a FreshnessCheck's latest value or a DateGapCheck's rows per day (a `SourceQueryCheck`'s). Each check's
+    `staged_table` is set to its name; checks with the same query (table, column, filters and day) share one. The
+    executor stages `check.source_query` of each, in the backend's SQL (DuckDB's without a database_accessor).
     """
-    staging: dict[str, FreshnessCheck] = {}
+    staging: dict[str, SourceQueryCheck] = {}
     names: dict[str, str] = {}
     for check in checks:
-        if isinstance(check, FreshnessCheck):
-            name = names.setdefault(check.source_query(), f"koality_freshness_{len(names)}")
+        if isinstance(check, SourceQueryCheck):
+            name = names.setdefault(check.source_query(), f"koality_{check.staged_name}_{len(names)}")
             staging.setdefault(name, check)
             check.staged_table = name
     return staging
+
+
+#: Its name before DateGapCheck's rows per day were staged too, kept so that existing code keeps working
+freshness_staging = source_query_staging
 
 
 def schema_staging(checks: Iterable[DataQualityCheck]) -> dict[str, SchemaCheck]:
@@ -992,7 +1006,7 @@ class CheckExecutor:
                 # Decide if we should raise the error or continue
                 raise DatabaseError(msg) from e
 
-        self._fetch_latest_values(backend)
+        self._fetch_source_queries(backend)
         self._stage_column_types(backend)
 
         for check in self.checks:
@@ -1182,21 +1196,21 @@ class CheckExecutor:
             log.warning("Could not look up the columns of %s, which a struct field fetched mustn't be named", table)
             return []
 
-    def _fetch_latest_values(self, backend: Backend) -> None:
-        """Stage the latest value each FreshnessCheck reads, fetched from the source (see `freshness_staging`).
+    def _fetch_source_queries(self, backend: Backend) -> None:
+        """Stage the result of each check's source query, e.g. a latest value, fetched from the source.
 
-        A fetch that fails other than for a missing table (e.g. a column that isn't a date) is the error of the checks
-        that read it, not the run's (https://github.com/ottogroup/koality/issues/327).
+        See `source_query_staging`. A fetch that fails other than for a missing table (e.g. a column that isn't a date)
+        is the error of the checks that read it, not the run's (https://github.com/ottogroup/koality/issues/327).
         """
         for check in self.checks:
             if isinstance(check, FreshnessCheck):
                 # Its latest value is read as the backend cut its rows (also a check sharing another's staged value)
                 check.text_as_instant = backend.reads_text_offsets
-        for staged, check in freshness_staging(self.checks).items():
+        for staged, check in source_query_staging(self.checks).items():
             try:
                 select_query = check.source_query(backend, backend.table_ref(check.table))
                 if self.verbose:
-                    log.debug("Fetching the latest value for %s\nQuery:\n%s", staged, format_sql(select_query))
+                    log.debug("Fetching %s for %s\nQuery:\n%s", check.source_label, staged, format_sql(select_query))
                 relation = backend.query(select_query)  # noqa: F841
                 staged_table = self._staged_table(staged)
                 self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {staged_table} AS SELECT * FROM relation")  # noqa: S608
@@ -1207,14 +1221,15 @@ class CheckExecutor:
                     raise
                 # A backend may raise a DatabaseError too (see `Backend`), a missing table's then its cause
                 # (https://github.com/ottogroup/koality/issues/396)
-                msg = f"Failed to load the latest value for {staged}"
+                # e.g. "the latest value" (a check's "its latest value")
+                msg = f"Failed to load the {check.staged_description.removeprefix('its ')} for {staged}"
                 if _is_missing_table(e) or _is_missing_table(e.__cause__):
                     self._log_fatal(msg, e)
                     raise DatabaseError(msg) from e
                 log.warning("%s: %s", msg, self._error_text(e))
                 for other in self.checks:
-                    if isinstance(other, FreshnessCheck) and other.staged_table == staged:
-                        other.latest_error = e
+                    if isinstance(other, SourceQueryCheck) and other.staged_table == staged:
+                        other.source_error = e
 
     def _stage_column_types(self, backend: Backend) -> None:
         """Stage the column types of each table the SchemaChecks read (see `schema_staging`)."""
@@ -1233,14 +1248,14 @@ class CheckExecutor:
                 self._log_fatal(msg, e)
                 raise DatabaseError(msg) from e
 
-    def _stage_latest_values(self) -> None:
-        """Without a database_accessor, compute each FreshnessCheck's latest value once, into the staging catalog.
+    def _stage_source_queries(self) -> None:
+        """Without a database_accessor, compute each check's source query (e.g. a latest value) once, into staging.
 
-        Its data-exists query, type lookup and own query read it, instead of each scanning the table's history
-        (https://github.com/ottogroup/koality/issues/223). A query that fails isn't staged: the check's own queries
-        report the error, as for other checks without an accessor.
+        Its data-exists query, a FreshnessCheck's type lookup and its own query read it, instead of each scanning the
+        table's history (https://github.com/ottogroup/koality/issues/223). A query that fails isn't staged: the check's
+        own queries report the error, as for other checks without an accessor.
         """
-        staging = freshness_staging(self.checks)
+        staging = source_query_staging(self.checks)
         if not staging:
             return
         try:
@@ -1253,7 +1268,7 @@ class CheckExecutor:
             try:
                 select_query = check.source_query()
                 if self.verbose:
-                    log.debug("Computing the latest value for %s\nQuery:\n%s", name, format_sql(select_query))
+                    log.debug("Computing %s for %s\nQuery:\n%s", check.source_label, name, format_sql(select_query))
                 self.duckdb_client.sql(
                     f"CREATE OR REPLACE TABLE {self._staged_table(name)} AS {select_query}",
                 )
@@ -1263,9 +1278,9 @@ class CheckExecutor:
                 # (https://github.com/ottogroup/koality/issues/393)
                 raise
             except duckdb.Error as e:
-                self._log_debug(f"Could not stage the latest value for {name}", e)
+                self._log_debug(f"Could not stage the source query for {name}", e)
         for check in self.checks:
-            if isinstance(check, FreshnessCheck):
+            if isinstance(check, SourceQueryCheck):
                 if check.staged_table in staged:
                     check.staging_catalog = self.staging_catalog
                 else:
@@ -1395,7 +1410,7 @@ class CheckExecutor:
                 data_requirements = self.get_data_requirements()
                 self.fetch_data_into_memory(data_requirements)
             else:
-                self._stage_latest_values()
+                self._stage_source_queries()
 
             # Then, execute the checks against the in-memory data
             results = self._run_checks()
@@ -1657,6 +1672,11 @@ class CheckExecutor:
         """Run the checks: the same as `run()`, which reads better; kept so that existing code keeps working."""
         return self.run()
 
+    def _warn_deprecations(self) -> None:
+        """Log what the config uses that is deprecated, e.g. a ValuesInSetCheck (see `Config.deprecations`)."""
+        for deprecation in self.config.deprecations():
+            log.warning("Deprecated: %s", deprecation)
+
     def run(self) -> list[dict]:
         """Execute all checks, send the config's alerts, persist the results and write the log; return the results.
 
@@ -1667,6 +1687,7 @@ class CheckExecutor:
         # Imported here: koality.alerts uses koality.report, which imports this module
         from koality.alerts import send_alerts  # noqa: PLC0415
 
+        self._warn_deprecations()
         try:
             self.execute_checks()
         except (Exception, KeyboardInterrupt) as e:

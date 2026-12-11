@@ -1,6 +1,7 @@
 # RollingValuesInSetCheck
 
-Like the [`ValuesInSetCheck`](values_in_set.md), over the checked day and the `rolling_days` days before it (14 by default).
+Like the [`ValueSetCheck`](value_set.md) with a `value_set` and `direction: values_in_set`, over the checked day and
+the `rolling_days` days before it (14 by default). For the checked day alone, use the `ValueSetCheck`.
 
 ```yaml
 defaults:

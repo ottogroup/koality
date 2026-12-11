@@ -48,5 +48,5 @@ WHERE
 
 ## Pitfalls
 
-- Empty strings aren't NULL: to treat them as missing, check them with a `ValuesInSetCheck` or `RegexMatchCheck`.
+- Empty strings aren't NULL: to treat them as missing, check them with a `ValueSetCheck` or `RegexMatchCheck`.
 - The ratio is rounded to 3 decimals, so a threshold finer than 0.001 can't be told apart.

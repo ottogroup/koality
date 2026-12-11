@@ -674,6 +674,64 @@ CASES = [
         },
         20 / 22,
     ),
+    # A and O'Brien of the set occur on the day, Z doesn't (https://github.com/ottogroup/koality/issues/452)
+    Case(
+        "value_set_expected",
+        {
+            "check_type": "ValueSetCheck",
+            "lower_threshold": 0.5,
+            "table": "ShopOrders",
+            "check_column": "shop",
+            "value_set": ["A", "O'Brien", "Z"],
+            "direction": "set_in_values",
+        },
+        2 / 3,
+    ),
+    # The 3 days before have A-1 and B-1; the day has A-1 (twice), X 1 and O-2, not B-1
+    Case(
+        "value_set_reference",
+        {
+            "check_type": "ValueSetCheck",
+            "lower_threshold": 0.5,
+            "table": "ShopOrders",
+            "check_column": "skuCode",
+            "reference_days": 3,
+            "direction": "set_in_values",
+        },
+        0.5,
+    ),
+    # Of the day's A-1 (twice), X 1 and O-2, A-1 occurred in the 3 days before
+    Case(
+        "value_set_known",
+        {
+            "check_type": "ValueSetCheck",
+            "lower_threshold": 0.5,
+            "table": "ShopOrders",
+            "check_column": "skuCode",
+            "reference_days": 3,
+            "direction": "values_in_set",
+        },
+        0.5,
+    ),
+    # The day's shops A, O'Brien (twice) and B (https://github.com/ottogroup/koality/issues/457)
+    Case(
+        "distinct_ratio",
+        {"check_type": "DistinctRatioCheck", "lower_threshold": 0.5, "table": "ShopOrders", "check_column": "shop"},
+        0.75,
+    ),
+    # The 12 days up to 2024-01-10 start on 2023-12-30: no rows on it and 2023-12-31
+    # (https://github.com/ottogroup/koality/issues/453)
+    Case(
+        "date_gaps",
+        {"check_type": "DateGapCheck", "upper_threshold": 2, "table": "ShopOrders", "window_days": 12},
+        2,
+    ),
+    # 2 rows on 2024-01-08 and 2024-01-09, 4 on 2024-01-10
+    Case(
+        "date_gaps_min_rows",
+        {"check_type": "DateGapCheck", "upper_threshold": 2, "table": "ShopOrders", "window_days": 3, "min_rows": 3},
+        2,
+    ),
     Case(
         "duplicates",
         {"check_type": "DuplicateCheck", "upper_threshold": 1, "table": "ShopOrders", "check_column": "skuCode"},

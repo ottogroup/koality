@@ -271,7 +271,9 @@ type CHECK = (
     | _RegexMatchCheck
     | _ValuesInSetCheck
     | _RollingValuesInSetCheck
+    | _ValueSetCheck
     | _DuplicateCheck
+    | _DistinctRatioCheck
     | _CountCheck
     | _AverageCheck
     | _MaxCheck
@@ -288,6 +290,7 @@ type CHECK = (
     | _IqrOutlierCheck
     | _FreshnessCheck
     | _LagCheck
+    | _DateGapCheck
     | _CustomSqlCheck
     | _ConditionCheck
     | _ReconciliationCheck
@@ -488,6 +491,7 @@ class AdaptiveThresholdsConfig(BaseModel):
 # How a check that crosses its thresholds counts: `error` fails the run, `warning` is a WARN result that doesn't
 # (https://github.com/ottogroup/koality/issues/239)
 Severity = Literal["error", "warning"]
+ValuesInSetDirection = Literal["values_in_set", "set_in_values"]
 
 
 class _CheckDefaults(_Defaults):
@@ -742,12 +746,16 @@ class _RegexMatchCheck(_SingleTableCheck):
     regex_to_match: str
 
 
+# A value_set's values: float, or 0.0 and 1.0 became booleans and 0.5 was rejected
+# (https://github.com/ottogroup/koality/issues/445); date for an unquoted YAML date, as of a filter
+# (https://github.com/ottogroup/koality/issues/432)
+ValueSetValues = set[str | bool | int | float | date | datetime]
+
+
 class _BaseValuesInSetCheck(_SingleTableCheck):
     """Shared fields for values-in-set check configurations."""
 
-    # float, or 0.0 and 1.0 became booleans and 0.5 was rejected (https://github.com/ottogroup/koality/issues/445);
-    # date for an unquoted YAML date, as of a filter (https://github.com/ottogroup/koality/issues/432)
-    value_set: set[str | bool | int | float | date | datetime]
+    value_set: ValueSetValues
 
     @field_validator("value_set", mode="before")
     @classmethod
@@ -764,10 +772,7 @@ class _BaseValuesInSetCheck(_SingleTableCheck):
         return value_set
 
     @field_serializer("value_set", when_used="json")
-    def _sorted_value_set(
-        self,
-        value_set: set[str | bool | int | float | date | datetime],
-    ) -> list[str | bool | int | float | date | datetime]:
+    def _sorted_value_set(self, value_set: ValueSetValues) -> list[str | bool | int | float | date | datetime]:
         """Write the set as a sorted list, the same each run (https://github.com/ottogroup/koality/issues/204)."""
         # Imported here: koality.utils imports this module
         from koality.utils import sorted_values  # noqa: PLC0415
@@ -776,7 +781,7 @@ class _BaseValuesInSetCheck(_SingleTableCheck):
 
 
 class _ValuesInSetCheck(_BaseValuesInSetCheck):
-    """Config model for ValuesInSetCheck."""
+    """Config model for ValuesInSetCheck, deprecated: a ValueSetCheck with direction values_in_set and a value_set."""
 
     check_type: Literal["ValuesInSetCheck"]
 
@@ -789,6 +794,38 @@ class _RollingValuesInSetCheck(_BaseValuesInSetCheck):
     rolling_days: NumberOfDays = 14
     # Not from the defaults, where rolling_days (a RelCountChangeCheck's) didn't apply to this check before
     not_from_defaults: ClassVar[frozenset[str]] = frozenset({"rolling_days"})
+
+
+class _ValueSetCheck(_BaseValuesInSetCheck):
+    """Config model for ValueSetCheck (https://github.com/ottogroup/koality/issues/452)."""
+
+    check_type: Literal["ValueSetCheck"]
+    # The set: fixed (value_set), or the values of the reference_days days before the date filter's day; one of them
+    value_set: ValueSetValues | None = None  # ty: ignore[incompatible-attribute-override]
+    reference_days: NumberOfDays | None = None
+    # Required, on the check itself: the share of rows whose value is in the set, or of the set's values that occur
+    direction: ValuesInSetDirection
+    # Each check's own, as RollingValuesInSetCheck's rolling_days
+    not_from_defaults: ClassVar[frozenset[str]] = frozenset({"direction", "reference_days"})
+
+    @field_serializer("value_set", when_used="json-unless-none")
+    def _sorted_value_set(self, value_set: ValueSetValues) -> list[str | bool | int | float | date | datetime]:
+        """Write the set as the base does, and None (no set) as null."""
+        return super()._sorted_value_set(value_set)
+
+    @model_validator(mode="after")
+    def validate_one_set(self) -> Self:
+        """Require exactly one of value_set and reference_days, and a value_set with values."""
+        if (self.value_set is None) == (self.reference_days is None):
+            msg = (
+                "ValueSetCheck takes exactly one of value_set (a fixed set) and reference_days (the days before's "
+                "values)"
+            )
+            raise ValueError(msg)
+        if self.value_set is not None and not self.value_set:
+            msg = "value_set must not be empty"
+            raise ValueError(msg)
+        return self
 
 
 class _DuplicateCheck(_SingleTableCheck):
@@ -805,6 +842,12 @@ class _DuplicateCheck(_SingleTableCheck):
         if isinstance(data, dict) and isinstance(data.get("check_columns"), list) and data["check_columns"]:
             data = {**data, "check_column": ", ".join(str(column) for column in data["check_columns"])}
         return data
+
+
+class _DistinctRatioCheck(_SingleTableCheck):
+    """Config model for DistinctRatioCheck."""
+
+    check_type: Literal["DistinctRatioCheck"]
 
 
 class _CountCheck(_SingleTableCheck):
@@ -1039,6 +1082,28 @@ class _LagCheck(_SingleTableCheck):
         return value
 
 
+class _DateGapCheck(_SingleTableCheck):
+    """Config model for DateGapCheck."""
+
+    check_type: Literal["DateGapCheck"]
+    # The days of the window, the date filter's day included
+    window_days: Annotated[int, Field(ge=1, le=3660), NotABool]
+    # The rows a day needs not to be a gap
+    min_rows: Annotated[int, Field(ge=1), NotABool] = 1
+    # It checks the date filter's column
+    reads_check_column: ClassVar[bool] = False
+    not_from_defaults: ClassVar[frozenset[str]] = frozenset({"check_column"})
+
+    @field_validator("check_column")
+    @classmethod
+    def reject_check_column(cls, value: str | None) -> str | None:
+        """Reject a check_column: the check checks the date filter's column."""
+        if value is not None:
+            msg = "DateGapCheck checks the column of the filter with type 'date', so it takes no check_column"
+            raise ValueError(msg)
+        return value
+
+
 class _DriftCheck(_SingleTableCheck):
     """Config model for DriftCheck."""
 
@@ -1235,6 +1300,18 @@ def _overrides_composite_key(*levels: dict) -> bool:
     """
     level = next((level for level in levels if "check_column" in level or "check_columns" in level), {})
     return "check_column" in level and "check_columns" not in level
+
+
+def _drop_replaced_defaults(merged: dict, check: dict, bundle_defaults: dict) -> None:
+    """Drop from a check's `merged` defaults what its own options replace.
+
+    A check_column of its own replaces check_columns (a composite key), and a ValueSetCheck's own reference_days a
+    value_set, its other set (https://github.com/ottogroup/koality/issues/452).
+    """
+    if _overrides_composite_key(check, bundle_defaults):
+        merged.pop("check_columns", None)
+    if "reference_days" in check and "value_set" not in check:
+        merged.pop("value_set", None)
 
 
 def merge_table_filters(shared: object, own: Mapping[str, object]) -> dict[str, object]:
@@ -1472,8 +1549,7 @@ class Config(BaseModel):
                     )
                     # Merge order: defaults -> check_bundle.defaults -> check
                     merged = {**{key: value for key, value in inherited.items() if key in accepted}, **check}
-                    if _overrides_composite_key(check, bundle_defaults):
-                        merged.pop("check_columns", None)
+                    _drop_replaced_defaults(merged, check, bundle_defaults)
 
                     # Deep merge for 'filters' dict
                     merged["filters"] = cls._merge_filters(global_filters, bundle_filters, check.get("filters", {}))
@@ -1750,19 +1826,44 @@ class Config(BaseModel):
             raise ValueError(msg)
         return self
 
+    def deprecations(self) -> list[str]:
+        """Return a warning per check of a deprecated type, naming it and what replaces it.
+
+        `koality validate` shows them and `koality run` logs them; ValuesInSetCheck is removed in koality 2.0
+        (https://github.com/ottogroup/koality/issues/452).
+        """
+        return [
+            f"bundle '{bundle.name}', check {index}: {check.check_type} is deprecated and removed in koality 2.0; use "
+            f"{replacement} with `direction: values_in_set`, whose metric name is the same, so that the check's "
+            "history (e.g. of its adaptive_thresholds) carries over (https://github.com/ottogroup/koality/issues/452)"
+            for bundle in self.check_bundles
+            for index, check in enumerate(bundle.checks)
+            if (replacement := DEPRECATED_CHECK_TYPES.get(check.check_type))
+        ]
+
+
+#: Each deprecated check type with the type replacing it
+DEPRECATED_CHECK_TYPES = {"ValuesInSetCheck": "ValueSetCheck"}
 
 #: Where the docs publish the configuration's JSON Schema (`koality schema` writes it)
 SCHEMA_URL = "https://ottogroup.github.io/koality/schema.json"
+
+
+def _allow_repeated_items(schema: dict[str, Any]) -> None:
+    """Drop `uniqueItems` from the array `schema`, also where it may be null (one of its `anyOf`)."""
+    for variant in (schema, *schema.get("anyOf", ())):
+        variant.pop("uniqueItems", None)
 
 
 def config_json_schema() -> dict[str, Any]:
     """Return the JSON Schema of a koality configuration, e.g. for editors' completion and validation.
 
     It's `Config`'s pydantic schema, changed to accept what koality accepts before validation: a check requires only
-    its `check_type`, as its other fields (e.g. `table`) may come from the bundle's or the global defaults, which are
-    merged in before validation; a check's filter may be just its value; the defaults take any check's fields (and
-    no other keys). A `check_type` set in the (global or a bundle's) defaults isn't understood by the schema, though
-    koality accepts it. The infinite threshold defaults are left out, as JSON has no infinity.
+    its `check_type` (and a ValueSetCheck's its `direction`), as its other fields (e.g. `table`) may come from the
+    bundle's or the global defaults, which are merged in before validation; a check's filter may be just its value;
+    the defaults take any check's fields (and no other keys). A `check_type` set in the (global or a bundle's)
+    defaults isn't understood by the schema, though koality accepts it. The infinite threshold defaults are left out,
+    as JSON has no infinity.
     """
     schema = Config.model_json_schema()
     defs = schema["$defs"]
@@ -1774,19 +1875,22 @@ def config_json_schema() -> dict[str, Any]:
     check_properties: dict[str, Any] = {"check_type": {"enum": sorted(_CHECK_FIELDS_BY_TYPE)}}
     for name, definition in defs.items():
         if name.startswith("_") and name.endswith("Check"):
-            definition["required"] = ["check_type"]
+            # A ValueSetCheck's direction is required, and never from the defaults
+            definition["required"] = ["check_type", *(["direction"] if "direction" in definition["required"] else [])]
             properties = definition["properties"]
             properties["filters"]["additionalProperties"] = {"anyOf": [{"$ref": "#/$defs/FilterConfig"}, filter_value]}
             # An empty `filters:` is null, which the defaults' filters replace
             properties["filters"] = {"anyOf": [properties["filters"], {"type": "null"}]}
             # A list with repeated values is read as the set of its values
-            properties.get("value_set", {}).pop("uniqueItems", None)
+            _allow_repeated_items(properties.get("value_set", {}))
             for key, value in properties.items():
                 check_properties.setdefault(key, value)
     # IqrOutlierCheck computes its thresholds itself and rejects adaptive_thresholds
     defs["_IqrOutlierCheck"]["properties"]["adaptive_thresholds"] = {"type": "null"}
     # LagCheck reads start_column and end_column, and rejects check_column
     defs["_LagCheck"]["properties"]["check_column"] = {"type": "null"}
+    # DateGapCheck checks the date filter's column and rejects a check_column
+    defs["_DateGapCheck"]["properties"]["check_column"] = {"type": "null"}
     for name, extra in (("_GlobalDefaults", {"persist_results": {"type": "boolean"}}), ("_LocalDefaults", {})):
         properties = defs[name]["properties"]
         for key, value in {**{key: check_properties[key] for key in sorted(_CHECK_FIELDS)}, **extra}.items():

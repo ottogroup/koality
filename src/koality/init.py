@@ -60,7 +60,8 @@ check_bundles:
       - check_type: DuplicateCheck
         check_column: order_id
         upper_threshold: 0      # no duplicate order IDs
-      - check_type: ValuesInSetCheck
+      - check_type: ValueSetCheck
+        direction: values_in_set   # the share of rows whose status is one of these
         check_column: status
         value_set: [open, shipped, cancelled]
         lower_threshold: 1.0    # every status is one of these
@@ -73,7 +74,7 @@ check_bundles:
 
 # A column koality can name in a check as it is (no quoting, no dots for struct fields)
 _PLAIN_COLUMN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-# A text column with at most this many distinct values gets a ValuesInSetCheck
+# A text column with at most this many distinct values gets a ValueSetCheck
 _MAX_SET_VALUES = 10
 _KEY_TYPES = ("VARCHAR", "BIGINT", "INTEGER", "HUGEINT", "SMALLINT", "UBIGINT", "UINTEGER", "UUID")
 _PROFILE_TABLE = "koality_init_profile"
@@ -159,7 +160,8 @@ def _candidates(duckdb_client: duckdb.DuckDBPyConnection, stats: list[dict[str, 
             if len(values) <= _MAX_SET_VALUES:
                 checks.append(
                     {
-                        "check_type": "ValuesInSetCheck",
+                        "check_type": "ValueSetCheck",
+                        "direction": "values_in_set",
                         "check_column": name,
                         "value_set": [value for (value,) in values],
                     },
@@ -186,7 +188,7 @@ def _thresholds(check_type: str, value: float) -> dict[str, float]:
     """Return thresholds around `value`, the check's result on the profiled rows, so the check passes on them."""
     if check_type == "NullRatioCheck":
         return {"upper_threshold": min(1.0, _round_up(value + 0.05)) if value > 0 else 0.0}
-    if check_type == "ValuesInSetCheck":
+    if check_type == "ValueSetCheck":
         return {"lower_threshold": max(0.0, _round_down(value - 0.05)) if value < 1 else 1.0}
     if check_type == "DuplicateCheck":
         return {"upper_threshold": value}
@@ -261,7 +263,7 @@ def propose_config(
     with a date),
     the rows of its latest date are profiled, and the configuration's date filter selects that date; without one, the
     whole table. The proposed checks
-    (a `CountCheck`, a `RelCountChangeCheck` with a date column, a `NullRatioCheck` per column, a `ValuesInSetCheck`
+    (a `CountCheck`, a `RelCountChangeCheck` with a date column, a `NullRatioCheck` per column, a `ValueSetCheck`
     per text column with few values, a `DuplicateCheck` per unique key-like column) are run with koality on those
     rows, and each gets thresholds around its result, so the configuration passes on the data it was generated from.
 
