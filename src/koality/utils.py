@@ -328,6 +328,32 @@ def to_set(value: object) -> set[Any]:
     return set(value)
 
 
+# Shorter database_setup variable values are not masked: they rarely are secrets, and masking them would garble
+# messages
+MIN_MASKED_LENGTH = 4
+
+
+def mask_values(text: str, values: Iterable[str]) -> str:
+    """Replace each of `values` (database_setup variable values) in `text` with ***.
+
+    Messages may truncate a value next to "..." (e.g. DuckDB's parser errors), so such fragments are masked too.
+
+    Examples:
+        >>> mask_values("Could not convert string 's3cr3t' to INT32", ["s3cr3t", "id"])
+        "Could not convert string '***' to INT32"
+
+    """
+    for value in sorted(values, key=len, reverse=True):
+        if len(value) < MIN_MASKED_LENGTH:
+            continue
+        text = text.replace(value, "***")
+        if "..." not in text:
+            continue
+        for length in range(len(value) - 1, MIN_MASKED_LENGTH - 1, -1):
+            text = text.replace(f"...{value[-length:]}", "...***").replace(f"{value[:length]}...", "***...")
+    return text
+
+
 def substitute_variables(text: str, variables: dict[str, str]) -> str:
     """Substitute ${VAR} placeholders in text with variable values.
 

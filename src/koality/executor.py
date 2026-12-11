@@ -42,6 +42,7 @@ from koality.utils import (
     flat_column,
     format_sql,
     identify_database_provider,
+    mask_values,
     split_table_name,
 )
 
@@ -641,10 +642,16 @@ class CheckExecutor:
         *,
         send_alerts: bool = True,
         writes_log: bool = True,
+        masked_values: Iterable[str] = (),
         **kwargs: object,
     ) -> None:
-        """Initialize the check executor with configuration and optional DuckDB client."""
+        """Initialize the check executor with configuration and optional DuckDB client.
+
+        `masked_values` (database_setup's variable values, e.g. from `-dsv`) are masked in the checks' messages and
+        diagnostics, which may repeat them in a query's error (https://github.com/ottogroup/koality/issues/434).
+        """
         self.send_alerts = send_alerts
+        self.masked_values = tuple(masked_values)
         self.verbose = config.defaults.verbose if verbose is None else verbose
         if self.verbose:
             log.setLevel(logging.DEBUG)
@@ -1309,11 +1316,34 @@ class CheckExecutor:
         finally:
             self._detach_staging_catalog()
 
+        if self.masked_values:
+            self._mask_checks(results)
         self.check_errored = any(check.status == "ERROR" for check in self.checks)
         self.check_failed = self.check_errored or any(check.status == "FAIL" for check in self.checks)
         self.check_warned = any(check.status == "WARN" for check in self.checks)
 
         self.result_dicts = results
+
+    def _mask_checks(self, results: list[dict]) -> None:
+        """Mask `masked_values` in the checks' messages and diagnostics and in `results`' DIAGNOSTICS."""
+
+        def masked(value: Any) -> Any:  # noqa: ANN401
+            if isinstance(value, str):
+                return mask_values(value, self.masked_values)
+            if isinstance(value, dict):
+                return {key: masked(item) for key, item in value.items()}
+            if isinstance(value, list | tuple):
+                return [masked(item) for item in value]
+            return value
+
+        for check in self.checks:
+            if check.message:
+                check.message = mask_values(check.message, self.masked_values)
+            if check.diagnostics is not None:
+                check.diagnostics = masked(check.diagnostics)
+        for result in results:
+            if result.get("DIAGNOSTICS") is not None:
+                result["DIAGNOSTICS"] = masked(result["DIAGNOSTICS"])
 
     def _run_checks(self) -> list[dict]:
         """Run all instantiated checks against the in-memory data and return their results."""

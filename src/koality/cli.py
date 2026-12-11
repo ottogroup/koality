@@ -32,6 +32,7 @@ import json
 import math
 import os
 import traceback
+import uuid
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, NoReturn, get_args
@@ -61,7 +62,7 @@ from koality.models import (
     load_yaml,
 )
 from koality.report import REPORT_FORMATS, ReportFormat, render
-from koality.utils import sorted_values, substitute_variables
+from koality.utils import mask_values, sorted_values, substitute_variables
 
 DATABASE_SETUP_VARIABLES_ENV = "DATABASE_SETUP_VARIABLES"
 
@@ -70,10 +71,6 @@ EXIT_OK = 0
 EXIT_CHECKS_FAILED = 1
 EXIT_ERROR = 2
 EXIT_INTERRUPTED = 130
-
-# Shorter database_setup variable values are not masked: they rarely are secrets, and masking them would garble
-# messages
-_MIN_MASKED_LENGTH = 4
 
 
 class RunError(click.ClickException):
@@ -303,7 +300,8 @@ def run(
 
     A report (--format) has every check's result, value, thresholds and, for a failed check, its message and
     diagnostics. It's written after the checks ran, also when they failed; not if the run stopped with an error
-    before (exit code 2 from the configuration, database setup or data loading).
+    before (exit code 2 from the configuration, database setup or data loading), and then a file at --output from
+    an earlier run is removed.
 
     Exit codes:
 
@@ -319,12 +317,18 @@ def run(
     if output is not None and report_format is None:
         msg = "--output needs --format: the report's format (json, junit or markdown)"
         raise click.UsageError(msg)
+    _remove_earlier_report(output)
     # Error messages may repeat database_setup (e.g. a DuckDB syntax error), so variable values are masked
     variables: dict[str, str] = {}
     try:
         variables = _get_variables_with_env(database_setup_variable)
-        config = _load_config_with_overwrites(config_path, overwrites, variables)
-        check_executor = CheckExecutor(config=config, verbose=verbose, send_alerts=not no_alerts)
+        config = _read_config(config_path, overwrites, variables)
+        check_executor = CheckExecutor(
+            config=config,
+            verbose=verbose,
+            send_alerts=not no_alerts,
+            masked_values=variables.values(),
+        )
         _run_and_report(check_executor, report_format, output)
     except click.UsageError:
         raise
@@ -356,6 +360,17 @@ def run(
         raise SystemExit(exit_code)
 
 
+def _remove_earlier_report(output: Path | None) -> None:
+    """Remove the file at `output`, so that an earlier run's report doesn't pass for this run's.
+
+    A run that stops before its checks writes no report (https://github.com/ottogroup/koality/issues/442). If the file
+    can't be removed, writing the report fails later.
+    """
+    if output is not None:
+        with contextlib.suppress(OSError):
+            output.unlink(missing_ok=True)
+
+
 def _run_and_report(check_executor: CheckExecutor, report_format: ReportFormat | None, output: Path | None) -> None:
     """Run the checks, then write the report if `report_format` is given."""
     try:
@@ -385,19 +400,8 @@ def _write_report(check_executor: CheckExecutor, report_format: ReportFormat, ou
 
 
 def _mask_variables(text: str, variables: dict[str, str]) -> str:
-    """Replace database_setup variable values in `text` with ***.
-
-    Messages may truncate a value next to "..." (e.g. DuckDB's parser errors), so such fragments are masked too.
-    """
-    for value in sorted(variables.values(), key=len, reverse=True):
-        if len(value) < _MIN_MASKED_LENGTH:
-            continue
-        text = text.replace(value, "***")
-        if "..." not in text:
-            continue
-        for length in range(len(value) - 1, _MIN_MASKED_LENGTH - 1, -1):
-            text = text.replace(f"...{value[-length:]}", "...***").replace(f"{value[:length]}...", "***...")
-    return text
+    """Replace database_setup variable values in `text` with *** (`mask_values`)."""
+    return mask_values(text, variables.values())
 
 
 def _exit_interrupted() -> NoReturn:
@@ -566,15 +570,21 @@ def _apply_single_overwrite(
 
     # Handle explicit check_bundles prefix
     if parts[0] == "check_bundles" and len(parts) >= min_bundle_path_len:
-        bundle_name = parts[1]
-        if bundle_name not in bundle_lookup:
+        # The longest bundle name the path starts with, as a name may contain dots
+        # (https://github.com/ottogroup/koality/issues/441)
+        end = next(
+            (end for end in range(len(parts), 1, -1) if ".".join(parts[1:end]) in bundle_lookup),
+            None,
+        )
+        if end is None:
             available = ", ".join(bundle_lookup.keys()) if bundle_lookup else "none"
-            msg = f"Bundle '{bundle_name}' not found. Available bundles: {available}"
+            msg = f"Bundle '{parts[1]}' not found. Available bundles: {available}"
             raise click.BadParameter(msg)
 
+        bundle_name = ".".join(parts[1:end])
         bundle_idx = bundle_lookup[bundle_name]
         bundle = config_dict["check_bundles"][bundle_idx]
-        remaining = parts[2:]
+        remaining = parts[end:]
 
         # Check if next part is a check index
         if remaining and remaining[0].isdecimal():
@@ -667,7 +677,9 @@ def _set_value_at_path(
         # Its type, not its value: that may be a secret, e.g. an alert's URL
         msg = f"Can't set {path}: {parts[0]} is a {type(target[parts[0]]).__name__}, not a mapping"
         raise click.BadParameter(msg)
-    _set_value_at_path(target[parts[0]], parts[1:], value, is_check_level=is_check_level, path=path)
+    # Inside a check's mapping (e.g. diagnostics), an unknown field isn't a filter's name
+    # (https://github.com/ottogroup/koality/issues/438)
+    _set_value_at_path(target[parts[0]], parts[1:], value, is_check_level=False, path=path)
 
 
 def _set_filter_field(target: dict[str, Any], filter_name: str, field_name: str, value: str) -> None:
@@ -691,35 +703,18 @@ def _set_filter_field(target: dict[str, Any], filter_name: str, field_name: str,
         # Filter doesn't exist - create it with the specified field
         # This handles cases where the filter is inherited from defaults
         # and we need to override it at check/bundle level
-        filters[filter_name] = {field_name: _convert_filter_field_value(field_name, value)}
+        filters[filter_name] = {field_name: value}
         return
 
     filter_config = filters[filter_name]
     if isinstance(filter_config, dict):
-        filter_config[field_name] = _convert_filter_field_value(field_name, value)
+        filter_config[field_name] = value
     elif field_name == "value":
         # Shorthand filter - replace directly (only for value field)
         filters[filter_name] = value
     else:
         # Shorthand filter but trying to set non-value field - convert to dict
-        filters[filter_name] = {"value": filter_config, field_name: _convert_filter_field_value(field_name, value)}
-
-
-def _convert_filter_field_value(field_name: str, value: str) -> str | bool:
-    """Convert filter field value to appropriate type.
-
-    Args:
-        field_name: Name of the filter field.
-        value: The string value to convert.
-
-    Returns:
-        Converted value.
-
-    """
-    # Boolean fields in filter config
-    if field_name == "parse_as_date":
-        return value.lower() in ("true", "1", "yes")
-    return value
+        filters[filter_name] = {"value": filter_config, field_name: value}
 
 
 def _set_single_field(target: dict[str, Any], field_name: str, value: str, *, is_check_level: bool) -> None:
@@ -793,15 +788,14 @@ def _convert_value(field_name: str, value: str) -> str | bool | int | float:
         Converted value (bool, int, float, or original string).
 
     """
-    # Boolean fields
-    if field_name in ("monitor_only", "verbose"):
-        return value.lower() in ("true", "1", "yes")
-
+    # Booleans (e.g. monitor_only=on) are left to the config's validation, which rejects a typo instead of taking it
+    # for false (https://github.com/ottogroup/koality/issues/437)
     if field_name in _STRING_FIELDS:
         return value
 
-    # Try numeric conversion
-    if value.isdigit():
+    # Try numeric conversion; ASCII digits only, as int() rejects e.g. "²", which isdigit() accepts
+    # (https://github.com/ottogroup/koality/issues/435)
+    if value.isascii() and value.isdigit():
         return int(value)
     try:
         return float(value)
@@ -809,6 +803,24 @@ def _convert_value(field_name: str, value: str) -> str | bool | int | float:
         pass
 
     return value
+
+
+def _read_config(config_path: Path, overwrites: tuple[str, ...], variables: dict[str, str]) -> Config:
+    """Return the config as `_load_config_with_overwrites` does, reporting what the other commands do as a RunError.
+
+    That is a file it can't read or decode, or a value such as a YAML date that doesn't exist (2023-02-30)
+    (https://github.com/ottogroup/koality/issues/435).
+    """
+    try:
+        return _load_config_with_overwrites(config_path, overwrites, variables)
+    except (OSError, UnicodeDecodeError) as e:
+        msg = f"Configuration '{config_path}' could not be read: {e}"
+        raise RunError(msg) from e
+    except ValidationError:
+        raise
+    except ValueError as e:
+        msg = f"Configuration '{config_path}' is invalid: {e}"
+        raise RunError(msg) from e
 
 
 def _load_config_with_overwrites(
@@ -1651,9 +1663,30 @@ def print_config(
     if output_format == "model":
         click.echo(config)
     elif output_format == "json":
-        click.echo(config.model_dump_json(indent=indent))
+        click.echo(_config_json(config, indent))
     else:  # yaml
         click.echo(_dump_yaml(config.model_dump(), indent=indent))
+
+
+def _config_json(config: Config, indent: int) -> str:
+    """Return `config` as JSON that koality reads back: an infinite number (an open threshold) as 1e999.
+
+    Pydantic writes infinity as null, which a threshold rejects, and JSON has no literal for it; 1e999 overflows to
+    infinity in IEEE 754 readers, koality's YAML loader too (https://github.com/ottogroup/koality/issues/436).
+    """
+    marker = f"koality-infinity-{uuid.uuid4().hex}"
+
+    def mark(python: object, dumped: object) -> object:
+        if isinstance(python, float) and math.isinf(python):
+            return f"{'-' if python < 0 else ''}{marker}"
+        if isinstance(python, dict) and isinstance(dumped, dict):
+            return {key: mark(python.get(key), value) for key, value in dumped.items()}
+        if isinstance(python, list | tuple) and isinstance(dumped, list) and len(python) == len(dumped):
+            return [mark(item, value) for item, value in zip(python, dumped, strict=True)]
+        return dumped
+
+    text = json.dumps(mark(config.model_dump(), config.model_dump(mode="json")), indent=indent, ensure_ascii=False)
+    return text.replace(f'"-{marker}"', "-1e999").replace(f'"{marker}"', "1e999")
 
 
 class _LiteralBlockDumper(yaml.SafeDumper):

@@ -510,8 +510,8 @@ class TestOverwrites:
         # Apply overwrite for monitor_only
         _apply_overwrites_to_dict(config_dict, [("monitor_only", "false")])
 
-        # Verify overwritten value (should be converted to bool)
-        assert config_dict["defaults"]["monitor_only"] is False
+        # Left for the config's validation to convert (https://github.com/ottogroup/koality/issues/437)
+        assert config_dict["defaults"]["monitor_only"] == "false"
 
     def test_apply_overwrites_bundle_level(self) -> None:
         """Test applying overwrite at bundle level."""
@@ -534,7 +534,7 @@ class TestOverwrites:
         _apply_overwrites_to_dict(config_dict, [("check_bundles.my_bundle.monitor_only", "true")])
 
         # Verify bundle-level override
-        assert config_dict["check_bundles"][0]["defaults"]["monitor_only"] is True
+        assert config_dict["check_bundles"][0]["defaults"]["monitor_only"] == "true"
         # Global default should be unchanged
         assert config_dict["defaults"]["identifier_format"] == "filter_name"
 
@@ -1577,3 +1577,148 @@ def test_an_overwrite_that_cant_be_set_fails_the_command(runner: CliRunner, vali
 
     assert result.exit_code == EXIT_ERROR
     assert "Can't set defaults.monitor_only.x: monitor_only is a bool, not a mapping" in result.output
+
+
+def _print(runner: CliRunner, config_path: Path, *args: str) -> click.testing.Result:
+    return runner.invoke(cli, ["print", "--config_path", str(config_path), *args])
+
+
+@pytest.mark.parametrize(("value", "expected"), [("on", True), ("off", False), ("yes", True), ("0", False)])
+def test_a_boolean_overwrite_is_read_as_the_config_reads_it(
+    runner: CliRunner,
+    valid_config_file: Path,
+    value: str,
+    expected: bool,  # noqa: FBT001
+) -> None:
+    """Also monitor_only and parse_as_date, which were false for anything but true, 1 or yes."""
+    result = _print(runner, valid_config_file, "--format", "json", "-o", f"monitor_only={value}")
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)["defaults"]["monitor_only"] is expected
+
+
+@pytest.mark.parametrize("path", ["monitor_only", "filters.day.parse_as_date"])
+def test_a_typo_in_a_boolean_overwrite_is_an_error(runner: CliRunner, valid_config_file: Path, path: str) -> None:
+    """Not false, which for a trial run makes the checks fail it (https://github.com/ottogroup/koality/issues/437)."""
+    day = ("-o", "filters.day.column=d", "-o", "filters.day.value=x")
+    assert _print(runner, valid_config_file, *day, "-o", f"{path}=true").exit_code == 0
+
+    result = _print(runner, valid_config_file, *day, "-o", f"{path}=treu")
+
+    assert result.exit_code == EXIT_ERROR
+    assert f"{path.rpartition('.')[2]}\n  Input should be a valid boolean" in result.output
+
+
+def test_a_superscript_digit_overwrite_is_a_validation_error(runner: CliRunner, valid_config_file: Path) -> None:
+    """isdigit() is true for "²", int() rejects it (https://github.com/ottogroup/koality/issues/435)."""
+    result = _print(runner, valid_config_file, "-o", "check_bundles.test_bundle.0.lower_threshold=²")
+
+    assert result.exit_code == EXIT_ERROR
+    assert "Traceback" not in result.output
+    assert "lower_threshold" in result.output
+
+
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        (VALID_CONFIG.replace("monitor_only: true", "filters: {d: {column: d, value: 2023-02-30}}"), "is invalid"),
+        (VALID_CONFIG.encode() + "# caf\xe9\n".encode("latin-1"), "could not be read"),
+    ],
+    ids=["nonexistent date", "not UTF-8"],
+)
+def test_run_reports_a_config_it_cant_read_without_a_traceback(
+    runner: CliRunner,
+    tmp_path: Path,
+    content: str | bytes,
+    message: str,
+) -> None:
+    """As validate does (https://github.com/ottogroup/koality/issues/435)."""
+    config_path = tmp_path / "checks.yaml"
+    if isinstance(content, bytes):
+        config_path.write_bytes(content)
+    else:
+        config_path.write_text(content)
+
+    result = runner.invoke(cli, ["run", "--config_path", str(config_path)])
+
+    assert result.exit_code == EXIT_ERROR
+    assert message in result.output
+    assert "Traceback" not in result.output
+
+
+def test_print_json_reads_back_with_open_thresholds(runner: CliRunner, tmp_path: Path) -> None:
+    """An open threshold is 1e999, not null, which koality rejects (https://github.com/ottogroup/koality/issues/436).
+
+    Also a check's open threshold overriding a finite default, which leaving it out would lose.
+    """
+    config_path = tmp_path / "checks.yaml"
+    config_path.write_text(
+        VALID_CONFIG.replace("monitor_only: true", "lower_threshold: 1").replace(
+            "lower_threshold: 0",
+            "lower_threshold: -.inf",
+        ),
+    )
+
+    result = _print(runner, config_path, "--format", "json")
+    assert result.exit_code == 0, result.output
+    printed = tmp_path / "printed.json"
+    printed.write_text(result.output)
+    check = json.loads(result.output)["check_bundles"][0]["checks"][0]
+
+    assert (check["lower_threshold"], check["upper_threshold"]) == (float("-inf"), 100)
+    reread = _print(runner, printed, "--format", "json")
+    assert reread.exit_code == 0, reread.output
+    assert reread.output == result.output
+
+
+def test_a_check_level_overwrite_sets_a_field_of_a_nested_mapping() -> None:
+    """Not a filter named like the field (https://github.com/ottogroup/koality/issues/438)."""
+    config = {"check_bundles": [{"name": "b", "checks": [{"check_type": "CountCheck"}]}]}
+
+    _apply_overwrites_to_dict(
+        config,
+        [
+            ("check_bundles.b.0.diagnostics.sample_size", "5"),
+            ("check_bundles.b.0.adaptive_thresholds.min_history", "3"),
+        ],
+    )
+
+    assert config["check_bundles"][0]["checks"][0] == {
+        "check_type": "CountCheck",
+        "diagnostics": {"sample_size": 5},
+        "adaptive_thresholds": {"min_history": 3},
+    }
+
+
+def test_an_overwrite_addresses_a_bundle_whose_name_has_dots() -> None:
+    """The longest bundle name the path starts with (https://github.com/ottogroup/koality/issues/441)."""
+    config = {"check_bundles": [{"name": "sales", "checks": [{}]}, {"name": "sales.orders", "checks": [{}]}]}
+
+    _apply_overwrites_to_dict(
+        config,
+        [("check_bundles.sales.orders.0.lower_threshold", "1"), ("check_bundles.sales.0.lower_threshold", "2")],
+    )
+
+    assert [bundle["checks"][0] for bundle in config["check_bundles"]] == [
+        {"lower_threshold": 2},
+        {"lower_threshold": 1},
+    ]
+
+
+def test_a_run_that_stops_before_its_checks_removes_an_earlier_report(
+    runner: CliRunner,
+    tmp_path: Path,
+) -> None:
+    """A CI step publishing it "always" mustn't show the old one (https://github.com/ottogroup/koality/issues/442)."""
+    config_path = tmp_path / "checks.yaml"
+    config_path.write_text(VALID_CONFIG.replace("CREATE TABLE", "CREATE TABLE OOPS"))
+    report = tmp_path / "report.xml"
+    report.write_text("<testsuites/>")
+
+    result = runner.invoke(
+        cli,
+        ["run", "--config_path", str(config_path), "--format", "junit", "--output", str(report)],
+    )
+
+    assert result.exit_code == EXIT_ERROR
+    assert not report.exists()

@@ -134,3 +134,29 @@ def test_invalid_environment_variables_are_not_shown(config_path: Path) -> None:
     assert result.exit_code == 2
     assert "Invalid variable format" in result.output
     assert "secret-part" not in result.output
+
+
+def test_run_masks_variable_values_in_a_checks_error(tmp_path: Path) -> None:
+    """A query's error repeating a value, in the log and the report (https://github.com/ottogroup/koality/issues/434)."""
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        dedent("""\
+        name: secrets
+        database_setup: "CREATE TABLE t AS SELECT '${TOKEN}' AS n"
+        database_accessor: ""
+        defaults: {lower_threshold: 0}
+        check_bundles:
+          - name: b
+            checks:
+              - {check_type: CustomSqlCheck, table: t, name: v, sql: "SELECT CAST(n AS INT) AS v FROM {table}"}
+        """),
+    )
+
+    result = CliRunner().invoke(
+        cli,
+        ["run", "--config_path", str(config_path), "--format", "json", "-dsv", f"TOKEN={SECRET}"],
+    )
+
+    assert result.exit_code == 2
+    assert "Could not convert string '***'" in result.output
+    assert SECRET not in result.output

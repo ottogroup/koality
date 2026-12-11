@@ -16,6 +16,29 @@ Types of changes:
 
 ## [Unreleased]
 
+### Fixed
+
+- A check's error (e.g. DuckDB's `Could not convert string '…'`) carried `database_setup` variable values (`-dsv`)
+  unmasked into the log, the report, the alerts and `result_table`'s diagnostics; `koality run` now masks them there
+  too, and `CheckExecutor` takes the values to mask (`masked_values`)
+  ([#434](https://github.com/ottogroup/koality/issues/434))
+- `koality run` printed a traceback for a YAML date that doesn't exist (`2023-02-30`) and a config that isn't UTF-8,
+  which the other commands report in one line; and every command for `-o lower_threshold=²`
+  ([#435](https://github.com/ottogroup/koality/issues/435))
+- `koality print --format json` wrote an open threshold as `null`, which koality rejects; it's now `1e999`, which
+  JSON readers, koality's too, read as infinity ([#436](https://github.com/ottogroup/koality/issues/436))
+- `-o monitor_only=…` and `-o filters.<name>.parse_as_date=…` were false for anything but `true`, `1` or `yes`, a typo
+  too; they're now read as the configuration reads booleans (`on` is true, a typo an error)
+  ([#437](https://github.com/ottogroup/koality/issues/437))
+- A check-level `-o` into a nested mapping (e.g. `check_bundles.b.0.diagnostics.sample_size=5`) was turned into a
+  filter and rejected; it sets the field ([#438](https://github.com/ottogroup/koality/issues/438))
+- `koality explain --format json` wrote `Infinity`/`NaN`, which strict JSON parsers reject, for a non-finite filter
+  value; it writes them as strings ([#439](https://github.com/ottogroup/koality/issues/439))
+- `-o check_bundles.<name>…` couldn't address a bundle whose name contains a dot
+  ([#441](https://github.com/ottogroup/koality/issues/441))
+- `koality run --output` left an earlier run's report when the run stopped before its checks; it's removed
+  ([#442](https://github.com/ottogroup/koality/issues/442))
+
 ## [1.1.0] - 2026-12-08
 
 ### Removed
