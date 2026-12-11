@@ -256,6 +256,11 @@ after merging the release's pull request), or the release's own deployment won't
 the release's docs with `-f tag=<tag>` once `main` has a newer commit (each run deploys as the commit it runs on). A
 manual run of `Release` publishes to PyPI only when its `publish` input is checked and it runs from a release tag.
 
+`Release` attests the wheel and sdist it builds: a build-provenance attestation stored in the repository
+(`actions/attest`) and PEP 740 attestations (`pypi-attestations sign`, from the `release` dependency group), which
+`uv publish` uploads with them to PyPI. Both are signed with the job's GitHub OIDC identity; the docs' "Verifying a
+release" (`docs/getting-started.md`) shows how users check them.
+
 ## Pull Request Guidelines
 
 - Follow the existing code style

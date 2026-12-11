@@ -58,6 +58,10 @@ pip install koality
 
 Or run it without installing: `uvx koality …`. koality needs Python 3.12 or newer.
 
+Releases after 1.1.0 carry attestations (PEP 740 on PyPI, build provenance on GitHub) that they were built from this
+repository by its release workflow; [Verifying a release](https://ottogroup.github.io/koality/getting-started/#verifying-a-release)
+shows how to check them.
+
 koality follows [Semantic Versioning](https://semver.org/) since 1.0: the configuration format, the CLI (commands,
 options, exit codes) and the documented Python API change incompatibly only in a new major version, which the
 [changelog](https://github.com/ottogroup/koality/blob/main/CHANGELOG.md) marks **BREAKING**. Pin the major version,

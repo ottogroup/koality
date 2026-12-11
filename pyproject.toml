@@ -84,6 +84,9 @@ docs = [
     "mkdocstrings-python>=2.0,<3",
     "zensical>=0.1.5,<1",
 ]
+release = [
+    "pypi-attestations>=0.0.32,<0.1",
+]
 services = [
     "testcontainers>=4.15.0,<5",
 ]
