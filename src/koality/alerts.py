@@ -241,9 +241,15 @@ def _mask_url(text: str, url: str) -> str:
         # Masking must not raise out of _send (https://github.com/ottogroup/koality/issues/417)
         return text.replace(url, "<url>") if len(url) > 1 else text
     selector = parts.path + (f"?{parts.query}" if parts.query else "")
-    # Also percent-decoded, as a server may repeat it (e.g. "Cannot POST /hooks/SEC+RET" for SEC%2BRET)
-    decoded = urllib.parse.unquote(selector)
-    for secret in sorted({url, selector, repr(selector)[1:-1], decoded}, key=len, reverse=True):
+    # Also the path alone and both percent-decoded, as a server may repeat them (e.g. "Cannot POST /hooks/SEC+RET"
+    # for /hooks/SEC%2BRET?x=1, or "SEC RET" for ?token=SEC+RET)
+    secrets = {url, selector, repr(selector)[1:-1], parts.path}
+    secrets |= {
+        decode(secret)
+        for secret in (selector, parts.path)
+        for decode in (urllib.parse.unquote, urllib.parse.unquote_plus)
+    }
+    for secret in sorted(secrets, key=len, reverse=True):
         if len(secret) > 1:
             text = text.replace(secret, "<url>")
     return text
@@ -262,6 +268,14 @@ def _http_host(url: str) -> str:
         raise ValueError(msg) from None
     if parts.scheme not in ("http", "https") or not parts.hostname:
         msg = "its URL isn't an http(s) URL"
+        raise ValueError(msg)
+    # A user or password with an unencoded ? or # ends the host early: https://ci:12?SECRET@host/x would go to host
+    # ci, port 12 (https://github.com/ottogroup/koality/issues/461)
+    if "@" in url.partition("//")[2].split("/", 1)[0] and "@" not in parts.netloc:
+        msg = (
+            "its URL has an @ after its host: "
+            "percent-encode a ?, #, / or @ in its user or password (%3F, %23, %2F, %40)"
+        )
         raise ValueError(msg)
     return parts.hostname
 

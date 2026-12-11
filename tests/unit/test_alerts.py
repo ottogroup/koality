@@ -179,6 +179,10 @@ def test_a_url_that_cant_be_sent_is_not_logged(
         # A password with an unencoded ? or #: urlsplit takes "ci:pa" for host and port
         "https://ci:pa?SECRET@127.0.0.1:9/x",
         "https://ci:pa#SECRET@127.0.0.1:9/x",
+        # ... also a number, or nothing, before it: a valid port (https://github.com/ottogroup/koality/issues/461)
+        "https://ci:12?SECRET@127.0.0.1:9/x",
+        "https://ci:?SECRET@127.0.0.1:9/x",
+        "https://TOKEN?SECRET@127.0.0.1:9/x",
     ],
 )
 def test_a_url_that_urlsplit_rejects_or_alters_is_logged_masked_and_others_are_sent(
@@ -230,10 +234,23 @@ def test_a_trailing_line_break_of_a_url_is_dropped(
     assert "Sent the slack alert to hooks.example" in caplog.text
 
 
-def test_a_path_a_server_repeats_percent_decoded_is_masked() -> None:
-    """E.g. "Cannot POST /hooks/SEC+RET" for a URL with SEC%2BRET."""
-    url = "https://hooks.example/hooks/SEC%2BRET"
-    assert alerts._mask_url("Cannot POST /hooks/SEC+RET", url) == "Cannot POST <url>"  # noqa: SLF001
+@pytest.mark.parametrize(
+    ("url", "text"),
+    [
+        ("https://hooks.example/hooks/SEC%2BRET", "Cannot POST /hooks/SEC+RET"),
+        ("https://hooks.example/hooks/SECRET?x=1", "Cannot POST /hooks/SECRET"),
+        ("https://hooks.example/h?token=SEC+RET", "invalid token in /h?token=SEC RET"),
+    ],
+)
+def test_what_a_server_repeats_of_the_path_is_masked(url: str, text: str) -> None:
+    """The path alone or percent-decoded (also + as a space), as servers repeat it."""
+    assert "SEC" not in alerts._mask_url(text, url)  # noqa: SLF001
+
+
+def test_a_url_with_an_at_in_its_query_is_sent() -> None:
+    """Only an @ before the path, which a user or password with an unencoded ? or # leaves, is rejected."""
+    assert alerts._http_host("https://hooks.example/x?to=a@b.example") == "hooks.example"  # noqa: SLF001
+    assert alerts._http_host("https://user:pass@hooks.example/x") == "hooks.example"  # noqa: SLF001
 
 
 def test_alerts_with_the_same_on_in_another_order_share_a_message() -> None:
