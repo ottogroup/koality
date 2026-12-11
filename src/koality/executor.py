@@ -197,8 +197,21 @@ def _measured(check_config: CHECK) -> dict[str, Any]:
     Compared as a dict, so filters in another order are the same. Checks of another day aren't compared: the result's
     key has its day.
     """
-    # As JSON, so that a date and its text (an unquoted and a quoted YAML date) are the same
-    return check_config.model_dump(mode="json", exclude=set(_REPORTING_OPTIONS))
+    # A date as its text, as the SQL writes it, so that an unquoted and a quoted YAML date are the same; a timestamp
+    # stays one, as its SQL ('2024-01-10 08:00:00') isn't its ISO text's ('2024-01-10T08:00:00')
+    return _dates_as_text(check_config.model_dump(exclude=set(_REPORTING_OPTIONS)))
+
+
+def _dates_as_text(value: Any) -> Any:  # noqa: ANN401
+    """Return `value` (a dump) with each `datetime.date`, not a `datetime`, as its ISO text."""
+    if isinstance(value, dt.date) and not isinstance(value, dt.datetime):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return {key: _dates_as_text(item) for key, item in value.items()}
+    if isinstance(value, list | tuple | set | frozenset):
+        items = [_dates_as_text(item) for item in value]
+        return items if isinstance(value, list | tuple) else frozenset(items)
+    return value
 
 
 def _filter_columns(filters: dict[str, dict[str, Any]], *, fetched: bool) -> set[str]:

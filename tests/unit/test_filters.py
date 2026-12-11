@@ -1065,18 +1065,20 @@ class TestFilterValues:
         from koality.adaptive import check_date  # noqa: PLC0415
         from koality.checks import CountCheck  # noqa: PLC0415
 
-        check, today = _on_one_day(
-            lambda: CountCheck(
+        def dates() -> tuple[str, dt.date]:
+            check = CountCheck(
                 database_accessor="",
                 database_provider=None,
                 table="t",
                 check_column="*",
                 lower_threshold=1,
                 filters={"d": {"column": "d", "type": "date", "operator": "!=", "value": None}},
-            ),
-        )
-        assert check.result_date == today.isoformat()
-        assert check_date(check) == today
+            )
+            return check.result_date, check_date(check)
+
+        (result_date, adaptive_date), today = _on_one_day(dates)
+        assert result_date == today.isoformat()
+        assert adaptive_date == today
 
     def test_value_set_keeps_numbers(self) -> None:
         """0.0 and 1.0 aren't booleans, 0.5 is accepted (https://github.com/ottogroup/koality/issues/445)."""
@@ -1235,3 +1237,27 @@ def test_value_set_keeps_an_unquoted_yaml_timestamp() -> None:
         "{check_type: ValuesInSetCheck, table: t1, check_column: d, value_set: [2024-01-10 08:00:00]}",
     )
     assert config.check_bundles[0].checks[0].value_set == {dt.datetime(2024, 1, 10, 8)}  # noqa: DTZ001
+
+
+def test_a_timestamp_and_its_iso_text_measure_other_values() -> None:
+    """Their SQL differs ('2024-01-10 08:00:00' and '2024-01-10T08:00:00'), so do the rows of a text column."""
+    from koality.exceptions import KoalityError  # noqa: PLC0415
+    from koality.executor import create_checks  # noqa: PLC0415
+
+    config = Config.from_yaml(
+        """
+name: test
+database_setup: ""
+database_accessor: ""
+defaults: {lower_threshold: 1}
+check_bundles:
+  - name: a
+    defaults: {filters: {s: {column: s, value: 2024-01-10 08:00:00}}}
+    checks: [{check_type: CountCheck, table: t, check_column: x}]
+  - name: b
+    defaults: {filters: {s: {column: s, value: '2024-01-10T08:00:00'}}}
+    checks: [{check_type: CountCheck, table: t, check_column: x}]
+""",
+    )
+    with pytest.raises(KoalityError, match="measures another value"):
+        create_checks(config)
