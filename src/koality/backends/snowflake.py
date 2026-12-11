@@ -124,8 +124,9 @@ _RESERVED_KEYWORDS = frozenset(
 )
 # A part of a dotted name: quoted (its case kept) or plain (folded to upper case by Snowflake), or a dot
 _NAME_TOKEN = re.compile(r'"(?:[^"]|"")*"|`(?:[^`]|``)*`|\.|[^."`]+')
-# Snowflake's error for a table that doesn't exist, e.g. "Table 'DQ.RESULTS' does not exist or not authorized."
-_TABLE_NOT_FOUND = re.compile(r"\btable '[^']*' does not exist or not authorized", re.IGNORECASE)
+# Snowflake's error for a table that doesn't exist: "Object 'DQ.RESULTS' does not exist or not authorized." when read,
+# "Table '...' ..." when inserted into
+_TABLE_NOT_FOUND = re.compile(r"\b(object|table) '[^']*' does not exist or not authorized", re.IGNORECASE)
 _MAX_NAME_PARTS = 3
 
 

@@ -106,8 +106,9 @@ the user's role decides.
 ## Names, SQL and types
 
 - **Tables** are written as Snowflake names them: `table`, `schema.table` or `database.schema.table`, resolved in the
-  secret's database (and schema). Snowflake upper-cases a plain name; a double-quoted part (`SALES."Orders"`) keeps its
-  case.
+  secret's database (and schema), without the attachment's name (`sf.SALES.ORDERS` would be a database `SF`).
+  Snowflake upper-cases a plain name; a double-quoted part (`SALES."Orders"`) keeps its case. A missing table is
+  reported as `table_exists`, as for other databases.
 - **Columns** likewise: `customer_id` is `CUSTOMER_ID` in Snowflake. A column named like a Snowflake reserved keyword
   (e.g. `order`) is quoted upper-cased (`"ORDER"`); a quoted one (`'"order"'`) keeps its case. Struct fields
   (`info.shop`) are DuckDB's syntax, not Snowflake's for a `VARIANT` path (`info:shop`), so they can't be checked.

@@ -281,6 +281,10 @@ def test_an_error_repeating_not_found_from_the_data_is_an_error() -> None:
         (duckdb.IOException("IO Error: Not found: Table p:d.t was not found in location EU"), True),
         (duckdb.BinderException("Binder Error: Not found: Dataset p:d"), True),
         (duckdb.Error("Not found: Table p:d.t"), True),
+        # Snowflake's, through the snowflake extension (https://github.com/ottogroup/koality/issues/448)
+        (duckdb.IOException("SQL compilation error:\nObject 'SALES.ORDERS' does not exist or not authorized."), True),
+        (duckdb.BinderException("SQL compilation error:\nSchema 'DB.SALES' does not exist or not authorized."), True),
+        (duckdb.Error("SQL compilation error:\nTable 'DQ.RESULTS' does not exist or not authorized."), True),
         # Errors that may repeat a value of the data
         (duckdb.ConversionException("Conversion Error: Could not convert string 'Not found: Table x' to INT32"), False),
         (duckdb.InvalidInputException("Invalid Input Error: table with name x does not exist"), False),

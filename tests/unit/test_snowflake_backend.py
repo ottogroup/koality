@@ -322,8 +322,18 @@ def test_the_history_is_read_through_snowflake() -> None:
     ]
 
 
-def test_no_history_before_the_result_table_exists() -> None:
-    """Snowflake doesn't find it: no run has written results yet."""
-    assert (
-        _Recording(errors=[NOT_FOUND]).read_results("dq.results", "IDENTIFIER", ["x"], (NOW.date(), NOW.date())) == []
-    )
+@pytest.mark.parametrize("error", [NOT_FOUND, NOT_FOUND.replace("Table", "Object")])
+def test_no_history_before_the_result_table_exists(error: str) -> None:
+    """Snowflake doesn't find it ("Object ..." when it's read): no run has written results yet."""
+    assert _Recording(errors=[error]).read_results("dq.results", "IDENTIFIER", ["x"], (NOW.date(), NOW.date())) == []
+
+
+def test_another_error_reading_the_history_is_raised() -> None:
+    """E.g. a missing column: adaptive thresholds can't be computed."""
+    with pytest.raises(DatabaseError, match=r"Could not read the history of adaptive thresholds from dq\.results"):
+        _Recording(errors=["SQL compilation error: invalid identifier 'X'"]).read_results(
+            "dq.results",
+            "X",
+            ["x"],
+            (NOW.date(), NOW.date()),
+        )
