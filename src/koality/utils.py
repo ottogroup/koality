@@ -461,6 +461,10 @@ def format_filter_value(
     return literal(value)
 
 
+#: A time with a UTC offset at the end of a text timestamp (Z, +02, +02:00, -0500, +05:30:00)
+TEXT_UTC_OFFSET = r"[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?([zZ]|[+-][0-9]{2}(:?[0-9]{2}){0,2})$"
+
+
 class SqlDialect:
     """How filter conditions are written in SQL; DuckDB's by default.
 
@@ -468,6 +472,10 @@ class SqlDialect:
     source's backend instead (`koality.backends.Backend` subclasses this), so a backend can override how
     filter values, date columns and date literals are written for its database.
     """
+
+    #: Whether `through_day` reads text with a UTC offset as its instant (DuckDB's), so a FreshnessCheck reads its
+    #: latest value so too; a backend sending SQL to its source compares by date
+    reads_text_offsets: bool = True
 
     #: Whether NaN orders above every number, as in DuckDB (so MIN skips it and `NaN >= x` is true). A source where
     #: it doesn't (e.g. BigQuery, whose MIN returns NaN if any value is NaN) computes no check at the source
@@ -493,6 +501,24 @@ class SqlDialect:
     def date_literal(self, value: object) -> str:
         """Return the date `value` (an ISO date string) as a date literal."""
         return f"DATE {self.format_filter_value(value, '=')}"
+
+    def through_day(self, column: str, day: str) -> str:
+        """Return whether the timestamp or date `column` is on or before `day` (an ISO date).
+
+        In DuckDB, text (e.g. from SQLite) with a UTC offset is compared as the instant it is, as a FreshnessCheck
+        reads its latest value (https://github.com/ottogroup/koality/issues/423); other values by their date.
+        """
+        next_day = (dt.date.fromisoformat(day) + dt.timedelta(days=1)).isoformat()
+        end = f"TIMESTAMPTZ '{next_day} 00:00:00+00'"
+        by_date = f"{self.date_column(column)} <= {self.date_literal(day)}"
+        # As text, which binds for any type, though only text takes that branch; upper-cased for a z
+        text = f"upper(trim(CAST({column} AS VARCHAR)))"
+        # A TIMESTAMPTZ as its instant too, whatever the session's time zone (https://github.com/ottogroup/koality/issues/422)
+        return (
+            f"CASE WHEN typeof({column}) = 'TIMESTAMP WITH TIME ZONE' THEN TRY_CAST({column} AS TIMESTAMPTZ) < {end} "
+            f"WHEN typeof({column}) = 'VARCHAR' AND regexp_matches({text}, '{TEXT_UTC_OFFSET}') "
+            f"THEN COALESCE(TRY_CAST({text} AS TIMESTAMPTZ) < {end}, {by_date}) ELSE {by_date} END"
+        )
 
     def regex_match(self, value: str, pattern: str) -> str:
         """Return whether `value` matches the regular expression `pattern` (a literal) anywhere, NULL for NULL."""

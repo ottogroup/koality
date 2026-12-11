@@ -1172,6 +1172,10 @@ class CheckExecutor:
         A fetch that fails other than for a missing table (e.g. a column that isn't a date) is the error of the checks
         that read it, not the run's (https://github.com/ottogroup/koality/issues/327).
         """
+        for check in self.checks:
+            if isinstance(check, FreshnessCheck):
+                # Its latest value is read as the backend cut its rows (also a check sharing another's staged value)
+                check.text_as_instant = backend.reads_text_offsets
         for staged, check in freshness_staging(self.checks).items():
             try:
                 select_query = check.source_query(backend, backend.table_ref(check.table))
