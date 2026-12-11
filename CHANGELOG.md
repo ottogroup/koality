@@ -26,6 +26,13 @@ Types of changes:
   emulated services (`poe test_services`) runs every check type against Unity Catalog OSS 0.7.0 and writes
   `result_table` and `keys_table` to it as managed Delta tables. They work through the default backend; Databricks
   itself isn't tested ([#449](https://github.com/ottogroup/koality/issues/449))
+- `RelChangeCheck`: the relative change of a day's aggregate (`count`, `distinct_count`, `sum`, `avg`, `min` or
+  `max`) of a column from the average of the `rolling_days` days before, optionally of every `period`th day only
+  (e.g. 7, the same weekday); from an average of 0, a change to anything but 0 is infinite
+  ([#451](https://github.com/ottogroup/koality/issues/451))
+- `LagCheck`: a quantile of the time from `start_column` to `end_column` of each row (e.g. from an event to its
+  load), in `minutes`, `hours` or `days`; a timestamp without a time zone is read as UTC, a `TIMESTAMPTZ` as its
+  instant, in any session time zone ([#456](https://github.com/ottogroup/koality/issues/456))
 
 ### Changed
 

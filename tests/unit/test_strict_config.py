@@ -356,7 +356,7 @@ def test_an_empty_check_column_is_a_validation_error() -> None:
 
 def test_check_column_star_is_rejected_for_a_check_reading_column_values() -> None:
     """Only the checks that count rows accept "*"; for any other check it would build invalid SQL."""
-    with pytest.raises(ValidationError, match=r"only supported by CountCheck and RelCountChangeCheck"):
+    with pytest.raises(ValidationError, match=r"only supported by CountCheck, RelCountChangeCheck and RelChangeCheck"):
         Config.model_validate(
             _config(bundle={"checks": [{"check_type": "NullRatioCheck", "table": "orders", "check_column": "*"}]}),
         )

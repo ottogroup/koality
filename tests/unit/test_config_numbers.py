@@ -9,7 +9,14 @@ from pydantic import BaseModel, ValidationError
 
 from koality.checks import DriftCheck
 from koality.exceptions import KoalityError
-from koality.models import Config, _DriftCheck, _IqrOutlierCheck, _RelCountChangeCheck, _RollingValuesInSetCheck
+from koality.models import (
+    Config,
+    _DriftCheck,
+    _IqrOutlierCheck,
+    _RelChangeCheck,
+    _RelCountChangeCheck,
+    _RollingValuesInSetCheck,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -19,6 +26,7 @@ BASE = {"table": "t", "check_column": "x", "filters": DATE_FILTER}
 DAYS = [
     pytest.param(_RollingValuesInSetCheck, "rolling_days", {"value_set": ["a"]}, id="RollingValuesInSetCheck"),
     pytest.param(_RelCountChangeCheck, "rolling_days", {}, id="RelCountChangeCheck"),
+    pytest.param(_RelChangeCheck, "rolling_days", {"aggregate": "sum"}, id="RelChangeCheck"),
     pytest.param(
         _IqrOutlierCheck,
         "interval_days",

@@ -27,7 +27,9 @@ from koality.checks import (
     DuplicateCheck,
     FreshnessCheck,
     IqrOutlierCheck,
+    LagCheck,
     ReconciliationCheck,
+    RelChangeCheck,
     RelCountChangeCheck,
     RollingValuesInSetCheck,
     SchemaCheck,
@@ -257,7 +259,7 @@ def _filter_columns(filters: dict[str, dict[str, Any]], *, fetched: bool) -> set
     }
 
 
-def _required_columns(check: DataQualityCheck, *, fetched: bool = True, keys: bool = True) -> dict[str, set[str]]:
+def _required_columns(check: DataQualityCheck, *, fetched: bool = True, keys: bool = True) -> dict[str, set[str]]:  # noqa: C901
     """Return the columns `check` reads from each of its source tables (check, filter, join and date columns).
 
     With `fetched`, the columns the executor fetches into memory (with a database_accessor); otherwise the
@@ -286,6 +288,9 @@ def _required_columns(check: DataQualityCheck, *, fetched: bool = True, keys: bo
     elif isinstance(check, DuplicateCheck) and check.check_columns:
         # Its check_column names the key's columns for the results
         columns.update(check.check_columns)
+    elif isinstance(check, LagCheck):
+        # Its check_column names both columns for the results
+        columns.update((check.start_column, check.end_column))
     elif check.check_column and check.check_column != "*":
         columns.add(check.check_column)
     columns.update(_filter_columns(check.filters, fetched=fetched))
@@ -332,7 +337,7 @@ def _top_level_column(column: str) -> str:
 
 def _date_window_days(check: DataQualityCheck) -> int:
     """Return how many days before its date a check also reads (its rolling window), 0 for a single day."""
-    if isinstance(check, RelCountChangeCheck):
+    if isinstance(check, (RelCountChangeCheck, RelChangeCheck)):
         return int(check.rolling_days)
     if isinstance(check, IqrOutlierCheck):
         return int(check.interval_days)

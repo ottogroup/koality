@@ -474,6 +474,7 @@
                 "DuplicateCheck": "#/$defs/_DuplicateCheck",
                 "FreshnessCheck": "#/$defs/_FreshnessCheck",
                 "IqrOutlierCheck": "#/$defs/_IqrOutlierCheck",
+                "LagCheck": "#/$defs/_LagCheck",
                 "MatchRateCheck": "#/$defs/_MatchRateCheck",
                 "MaxCheck": "#/$defs/_MaxCheck",
                 "MinCheck": "#/$defs/_MinCheck",
@@ -483,6 +484,7 @@
                 "RangeRatioCheck": "#/$defs/_RangeRatioCheck",
                 "ReconciliationCheck": "#/$defs/_ReconciliationCheck",
                 "RegexMatchCheck": "#/$defs/_RegexMatchCheck",
+                "RelChangeCheck": "#/$defs/_RelChangeCheck",
                 "RelCountChangeCheck": "#/$defs/_RelCountChangeCheck",
                 "RollingValuesInSetCheck": "#/$defs/_RollingValuesInSetCheck",
                 "SchemaCheck": "#/$defs/_SchemaCheck",
@@ -546,10 +548,16 @@
                 "$ref": "#/$defs/_RelCountChangeCheck"
               },
               {
+                "$ref": "#/$defs/_RelChangeCheck"
+              },
+              {
                 "$ref": "#/$defs/_IqrOutlierCheck"
               },
               {
                 "$ref": "#/$defs/_FreshnessCheck"
+              },
+              {
+                "$ref": "#/$defs/_LagCheck"
               },
               {
                 "$ref": "#/$defs/_CustomSqlCheck"
@@ -1926,6 +1934,7 @@
                 "DuplicateCheck",
                 "FreshnessCheck",
                 "IqrOutlierCheck",
+                "LagCheck",
                 "MatchRateCheck",
                 "MaxCheck",
                 "MinCheck",
@@ -1935,6 +1944,7 @@
                 "RangeRatioCheck",
                 "ReconciliationCheck",
                 "RegexMatchCheck",
+                "RelChangeCheck",
                 "RelCountChangeCheck",
                 "RollingValuesInSetCheck",
                 "SchemaCheck",
@@ -2091,6 +2101,11 @@
           "default": false,
           "title": "Distinct",
           "type": "boolean"
+        },
+        "end_column": {
+          "pattern": "\\S",
+          "title": "End Column",
+          "type": "string"
         },
         "extra_info": {
           "anyOf": [
@@ -2292,6 +2307,12 @@
           "default": null,
           "title": "Min Value"
         },
+        "period": {
+          "default": 1,
+          "minimum": 1,
+          "title": "Period",
+          "type": "integer"
+        },
         "quantile": {
           "maximum": 1,
           "minimum": 0,
@@ -2336,6 +2357,11 @@
           "minimum": 1,
           "title": "Rolling Days",
           "type": "integer"
+        },
+        "start_column": {
+          "pattern": "\\S",
+          "title": "Start Column",
+          "type": "string"
         },
         "table": {
           "title": "Table",
@@ -2591,6 +2617,207 @@
       "title": "_IqrOutlierCheck",
       "type": "object"
     },
+    "_LagCheck": {
+      "additionalProperties": false,
+      "description": "Config model for LagCheck.",
+      "properties": {
+        "filters": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/FilterConfig"
+                  },
+                  {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "format": "date",
+                        "type": "string"
+                      },
+                      {
+                        "format": "date-time",
+                        "type": "string"
+                      },
+                      {
+                        "items": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "boolean"
+                            },
+                            {
+                              "type": "integer"
+                            },
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "format": "date",
+                              "type": "string"
+                            },
+                            {
+                              "format": "date-time",
+                              "type": "string"
+                            }
+                          ]
+                        },
+                        "type": "array"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                ]
+              },
+              "title": "Filters",
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "monitor_only": {
+          "default": false,
+          "title": "Monitor Only",
+          "type": "boolean"
+        },
+        "severity": {
+          "default": "error",
+          "enum": [
+            "error",
+            "warning"
+          ],
+          "title": "Severity",
+          "type": "string"
+        },
+        "adaptive_thresholds": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AdaptiveThresholdsConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "diagnostics": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/DiagnosticsConfig"
+            }
+          ],
+          "title": "Diagnostics"
+        },
+        "check_column": {
+          "type": "null"
+        },
+        "lower_threshold": {
+          "title": "Lower Threshold",
+          "type": "number"
+        },
+        "upper_threshold": {
+          "title": "Upper Threshold",
+          "type": "number"
+        },
+        "extra_info": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Extra Info"
+        },
+        "date_info": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Date Info"
+        },
+        "metric_name": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Metric Name"
+        },
+        "table": {
+          "title": "Table",
+          "type": "string"
+        },
+        "check_type": {
+          "const": "LagCheck",
+          "title": "Check Type",
+          "type": "string"
+        },
+        "start_column": {
+          "pattern": "\\S",
+          "title": "Start Column",
+          "type": "string"
+        },
+        "end_column": {
+          "pattern": "\\S",
+          "title": "End Column",
+          "type": "string"
+        },
+        "quantile": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Quantile",
+          "type": "number"
+        },
+        "unit": {
+          "enum": [
+            "minutes",
+            "hours",
+            "days"
+          ],
+          "title": "Unit",
+          "type": "string"
+        }
+      },
+      "required": [
+        "check_type"
+      ],
+      "title": "_LagCheck",
+      "type": "object"
+    },
     "_LocalDefaults": {
       "additionalProperties": false,
       "properties": {
@@ -2693,6 +2920,7 @@
                 "DuplicateCheck",
                 "FreshnessCheck",
                 "IqrOutlierCheck",
+                "LagCheck",
                 "MatchRateCheck",
                 "MaxCheck",
                 "MinCheck",
@@ -2702,6 +2930,7 @@
                 "RangeRatioCheck",
                 "ReconciliationCheck",
                 "RegexMatchCheck",
+                "RelChangeCheck",
                 "RelCountChangeCheck",
                 "RollingValuesInSetCheck",
                 "SchemaCheck",
@@ -2851,6 +3080,11 @@
           "default": false,
           "title": "Distinct",
           "type": "boolean"
+        },
+        "end_column": {
+          "pattern": "\\S",
+          "title": "End Column",
+          "type": "string"
         },
         "filters_left": {
           "anyOf": [
@@ -3032,6 +3266,12 @@
           "default": null,
           "title": "Min Value"
         },
+        "period": {
+          "default": 1,
+          "minimum": 1,
+          "title": "Period",
+          "type": "integer"
+        },
         "quantile": {
           "maximum": 1,
           "minimum": 0,
@@ -3072,6 +3312,11 @@
           "minimum": 1,
           "title": "Rolling Days",
           "type": "integer"
+        },
+        "start_column": {
+          "pattern": "\\S",
+          "title": "Start Column",
+          "type": "string"
         },
         "table": {
           "title": "Table",
@@ -5052,6 +5297,214 @@
         "check_type"
       ],
       "title": "_RegexMatchCheck",
+      "type": "object"
+    },
+    "_RelChangeCheck": {
+      "additionalProperties": false,
+      "description": "Config model for RelChangeCheck.",
+      "properties": {
+        "filters": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/FilterConfig"
+                  },
+                  {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "format": "date",
+                        "type": "string"
+                      },
+                      {
+                        "format": "date-time",
+                        "type": "string"
+                      },
+                      {
+                        "items": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "boolean"
+                            },
+                            {
+                              "type": "integer"
+                            },
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "format": "date",
+                              "type": "string"
+                            },
+                            {
+                              "format": "date-time",
+                              "type": "string"
+                            }
+                          ]
+                        },
+                        "type": "array"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                ]
+              },
+              "title": "Filters",
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "monitor_only": {
+          "default": false,
+          "title": "Monitor Only",
+          "type": "boolean"
+        },
+        "severity": {
+          "default": "error",
+          "enum": [
+            "error",
+            "warning"
+          ],
+          "title": "Severity",
+          "type": "string"
+        },
+        "adaptive_thresholds": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AdaptiveThresholdsConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "diagnostics": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/DiagnosticsConfig"
+            }
+          ],
+          "title": "Diagnostics"
+        },
+        "check_column": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Check Column"
+        },
+        "lower_threshold": {
+          "title": "Lower Threshold",
+          "type": "number"
+        },
+        "upper_threshold": {
+          "title": "Upper Threshold",
+          "type": "number"
+        },
+        "extra_info": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Extra Info"
+        },
+        "date_info": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Date Info"
+        },
+        "metric_name": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Metric Name"
+        },
+        "table": {
+          "title": "Table",
+          "type": "string"
+        },
+        "check_type": {
+          "const": "RelChangeCheck",
+          "title": "Check Type",
+          "type": "string"
+        },
+        "rolling_days": {
+          "minimum": 1,
+          "title": "Rolling Days",
+          "type": "integer"
+        },
+        "aggregate": {
+          "enum": [
+            "count",
+            "distinct_count",
+            "sum",
+            "avg",
+            "min",
+            "max"
+          ],
+          "title": "Aggregate",
+          "type": "string"
+        },
+        "period": {
+          "default": 1,
+          "minimum": 1,
+          "title": "Period",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "check_type"
+      ],
+      "title": "_RelChangeCheck",
       "type": "object"
     },
     "_RelCountChangeCheck": {
