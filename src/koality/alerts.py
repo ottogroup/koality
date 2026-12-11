@@ -105,7 +105,8 @@ def destinations(config: Config) -> list[tuple[AlertConfig, set[int]]]:
     for position, bundle in enumerate(config.check_bundles):
         alerts = config.defaults.alerts if bundle.defaults.alerts is None else bundle.defaults.alerts
         for alert in alerts:
-            key = (alert.type, alert.url, frozenset(alert.on))
+            # Stripped, as it's sent
+            key = (alert.type, alert.url.strip(), frozenset(alert.on))
             found.setdefault(key, (alert, set()))[1].add(position)
     return list(found.values())
 
@@ -257,6 +258,9 @@ def _mask_url(text: str, url: str) -> str:
     pieces = {piece for piece in (parts.path, parts.query) if len(piece) >= _MIN_MASKED_PATH}
     pieces |= {piece for piece in alone if len(piece) >= _MIN_MASKED_PART or piece == parts.password}
     secrets = {url, selector, repr(selector)[1:-1], *pieces}
+    if parts.password and len(parts.password) >= _MIN_MASKED_PASSWORD:
+        # Also decoded, whatever its length (p%40ss as p@ss)
+        secrets |= {decode(parts.password) for decode in (urllib.parse.unquote, urllib.parse.unquote_plus)}
     secrets |= {
         decoded
         for piece in pieces | {selector}

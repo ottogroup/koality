@@ -383,15 +383,26 @@ def test_why_a_url_cant_be_sent_is_logged(
     [
         ("https://hooks.example/h?v=1&SECRETTOKEN0123456789", "unknown key SECRETTOKEN0123456789"),
         ("https://ci:S3cretPw@hooks.example/x", "invalid credentials ci:S3cretPw"),
+        ("https://ci:S3c%40t@hooks.example/x", "invalid credentials S3c@t"),
     ],
 )
 def test_a_parameter_without_a_value_and_a_password_are_masked(url: str, text: str) -> None:
     """E.g. ?SECRET, or the password a server repeats from its basic authentication."""
     masked = alerts._mask_url(text, url)  # noqa: SLF001
     assert "SECRET" not in masked
-    assert "S3cretPw" not in masked
+    assert "S3c" not in masked
 
 
 def test_validate_takes_a_url_with_whitespace_around_it() -> None:
     """As sending does, which drops it."""
     assert AlertConfig(type="webhook", url=" https://hooks.example/x ").url
+
+
+def test_a_url_with_whitespace_around_it_is_the_same_destination() -> None:
+    """It's sent stripped, so it shares the message."""
+    config = _config(
+        [{"type": "slack", "url": "https://a.example/x"}],
+        [{"name": "a"}, {"name": "b", "defaults": {"alerts": [{"type": "slack", "url": " https://a.example/x "}]}}],
+    )
+    ((_, bundles),) = alerts.destinations(config)
+    assert bundles == {0, 1}
