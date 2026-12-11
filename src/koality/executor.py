@@ -7,6 +7,7 @@ import functools
 import json
 import logging
 import re
+import traceback
 import uuid
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping
@@ -42,6 +43,8 @@ from koality.utils import (
     flat_column,
     format_sql,
     identify_database_provider,
+    mask_values,
+    parse_date,
     split_table_name,
 )
 
@@ -103,6 +106,26 @@ def _write_run_error(config: Config, log_path: str, error: BaseException, *, int
         log.exception("Could not write the log file %s", log_path)
 
 
+def _masked(value: Any, values: tuple[str, ...]) -> Any:  # noqa: ANN401
+    """Return `value` (text, or a mapping or list of them, e.g. diagnostics) with `values` masked (`mask_values`)."""
+    if isinstance(value, str):
+        return mask_values(value, values)
+    if isinstance(value, dict):
+        return {key: _masked(item, values) for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return [_masked(item, values) for item in value]
+    return value
+
+
+def _masked_errors(diagnostics: Any, values: tuple[str, ...]) -> Any:  # noqa: ANN401
+    """Return a failed check's `diagnostics` with `values` masked in its queries' errors (`error`, `keys_error`)."""
+    if not isinstance(diagnostics, dict):
+        return diagnostics
+    return {
+        key: _masked(value, values) if key in ("error", "keys_error") else value for key, value in diagnostics.items()
+    }
+
+
 # Check classes by check_type: every config model in `models.CHECK` names a class in `koality.checks`
 CHECK_MAP: dict[str, type[DataQualityCheck]] = {name: getattr(checks, name) for name in _CHECK_FIELDS_BY_TYPE}
 
@@ -147,8 +170,10 @@ def create_checks(config: Config, database_provider: DatabaseProvider | None = N
             check_kwargs["identifier_format"] = config.defaults.identifier_format
             check_kwargs["identifier_placeholder"] = config.defaults.identifier_placeholder
             check = check_factory(**check_kwargs)
-            # With the checked day: results of another day have their own DATE (e.g. a MatchRateCheck's of filters_left)
-            day = str((check.date_filter or {}).get("value"))
+            # With the checked day: results of another day have their own DATE (e.g. a MatchRateCheck's of
+            # filters_left); a date filter without a value is keyed as no date filter, whose DATE is today's too
+            date_value = (check.date_filter or {}).get("value")
+            day = "" if date_value is None else str(date_value)
             key = (check.name, check.table, check.check_column, check.identifier, day)
             measured = _measured(check_config)
             first = seen.setdefault(key, (check_bundle.name, index, measured))
@@ -195,7 +220,29 @@ def _measured(check_config: CHECK) -> dict[str, Any]:
     Compared as a dict, so filters in another order are the same. Checks of another day aren't compared: the result's
     key has its day.
     """
-    return check_config.model_dump(exclude=set(_REPORTING_OPTIONS))
+    # A date as its text, as the SQL writes it, so that an unquoted and a quoted YAML date are the same; a timestamp
+    # stays one (its SQL isn't its ISO text's), unless the filter parses it as a date
+    measured = _dates_as_text(check_config.model_dump(exclude=set(_REPORTING_OPTIONS)))
+    for side in ("filters", "filters_left", "filters_right"):
+        for config in (measured.get(side) or {}).values():
+            if config.get("value") is not None and (config.get("type") == "date" or config.get("parse_as_date")):
+                value = config["value"]
+                config["value"] = (
+                    [parse_date(str(item)) for item in value] if isinstance(value, list) else parse_date(str(value))
+                )
+    return measured
+
+
+def _dates_as_text(value: Any) -> Any:  # noqa: ANN401
+    """Return `value` (a dump) with each `datetime.date`, not a `datetime`, as its ISO text."""
+    if isinstance(value, dt.date) and not isinstance(value, dt.datetime):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return {key: _dates_as_text(item) for key, item in value.items()}
+    if isinstance(value, list | tuple | set | frozenset):
+        items = [_dates_as_text(item) for item in value]
+        return items if isinstance(value, list | tuple) else frozenset(items)
+    return value
 
 
 def _filter_columns(filters: dict[str, dict[str, Any]], *, fetched: bool) -> set[str]:
@@ -641,10 +688,17 @@ class CheckExecutor:
         *,
         send_alerts: bool = True,
         writes_log: bool = True,
+        masked_values: Iterable[str] = (),
         **kwargs: object,
     ) -> None:
-        """Initialize the check executor with configuration and optional DuckDB client."""
+        """Initialize the check executor with configuration and optional DuckDB client.
+
+        `masked_values` (database_setup's variable values, e.g. from `-dsv`) are masked in the checks' messages and
+        diagnostics, which may repeat them in a query's error (https://github.com/ottogroup/koality/issues/434).
+        """
         self.send_alerts = send_alerts
+        # A single value is one, not its characters
+        self.masked_values = (masked_values,) if isinstance(masked_values, str) else tuple(masked_values)
         self.verbose = config.defaults.verbose if verbose is None else verbose
         if self.verbose:
             log.setLevel(logging.DEBUG)
@@ -817,9 +871,14 @@ class CheckExecutor:
                     raise
                 if isinstance(e, duckdb.Error) and _is_missing_table(e):
                     msg = f"Failed to compute the aggregate of {table} at {accessor or 'DuckDB'}"
-                    log.exception(msg)
+                    self._log_fatal(msg, e)
                     raise DatabaseError(msg) from e
-                log.warning("Could not compute the aggregate of %s at %s: %s", table, accessor or "DuckDB", e)
+                log.warning(
+                    "Could not compute the aggregate of %s at %s: %s",
+                    table,
+                    accessor or "DuckDB",
+                    self._error_text(e),
+                )
                 check.remote_error = e
 
     @staticmethod
@@ -921,7 +980,7 @@ class CheckExecutor:
                 names_by_table[table] = self._fetch_rows(table, requirements, backend)
             except duckdb.Error as e:
                 msg = f"Failed to load data for table {table}"
-                log.exception(msg)
+                self._log_fatal(msg, e)
                 # Decide if we should raise the error or continue
                 raise DatabaseError(msg) from e
 
@@ -945,7 +1004,11 @@ class CheckExecutor:
                 raise
             # e.g. a struct field `info.nope` of a column `info` the table has: the key columns' failure is their
             # checks' `keys_error`, not the run's (https://github.com/ottogroup/koality/issues/236)
-            log.warning("Failed to fetch %s with the diagnostics' key columns, fetching it without: %s", table, e)
+            log.warning(
+                "Failed to fetch %s with the diagnostics' key columns, fetching it without: %s",
+                table,
+                self._error_text(e),
+            )
             return self._fetch_table(table, {**requirements, "key_columns": set()}, backend)
 
     def _diagnose_aggregated(self, results: list[dict]) -> list[dict]:
@@ -984,7 +1047,10 @@ class CheckExecutor:
             # (https://github.com/ottogroup/koality/issues/393)
             if _is_interruption(e):
                 raise
-            log.warning("Could not fetch rows for the diagnostics of checks computed at the source: %s", e)
+            log.warning(
+                "Could not fetch rows for the diagnostics of checks computed at the source: %s",
+                self._error_text(e),
+            )
             return results
         results = list(results)
         for position, check, (table, column) in zip(positions, checks, aggregated, strict=True):
@@ -1025,9 +1091,13 @@ class CheckExecutor:
                 # A backend may raise a DatabaseError too (see `Backend`); a missing table is then its fetch's error
                 if _is_missing_table(e):
                     msg = f"Failed to compute aggregates at the source for {members[0].table}"
-                    log.exception(msg)
+                    self._log_fatal(msg, e)
                     raise DatabaseError(msg) from e
-                log.warning("Could not compute aggregates at the source for %s, fetching rows: %s", members[0].table, e)
+                log.warning(
+                    "Could not compute aggregates at the source for %s, fetching rows: %s",
+                    members[0].table,
+                    self._error_text(e),
+                )
                 for check in members:
                     check.aggregate_table, check.aggregate_column = None, ""
 
@@ -1123,9 +1193,9 @@ class CheckExecutor:
                 # (https://github.com/ottogroup/koality/issues/396)
                 msg = f"Failed to load the latest value for {staged}"
                 if _is_missing_table(e) or _is_missing_table(e.__cause__):
-                    log.exception(msg)
+                    self._log_fatal(msg, e)
                     raise DatabaseError(msg) from e
-                log.warning("%s: %s", msg, e)
+                log.warning("%s: %s", msg, self._error_text(e))
                 for other in self.checks:
                     if isinstance(other, FreshnessCheck) and other.staged_table == staged:
                         other.latest_error = e
@@ -1144,7 +1214,7 @@ class CheckExecutor:
                     self.duckdb_client.executemany(f"INSERT INTO {staged_table} VALUES (?, ?)", list(types.items()))  # noqa: S608
             except (duckdb.Error, DatabaseError) as e:
                 msg = f"Failed to load the column types of {check.table}"
-                log.exception(msg)
+                self._log_fatal(msg, e)
                 raise DatabaseError(msg) from e
 
     def _stage_latest_values(self) -> None:
@@ -1176,8 +1246,8 @@ class CheckExecutor:
                 # Not a failure to leave to the check's own queries: the run stops
                 # (https://github.com/ottogroup/koality/issues/393)
                 raise
-            except duckdb.Error:
-                log.debug("Could not stage the latest value for %s", name, exc_info=True)
+            except duckdb.Error as e:
+                self._log_debug(f"Could not stage the latest value for {name}", e)
         for check in self.checks:
             if isinstance(check, FreshnessCheck):
                 if check.staged_table in staged:
@@ -1313,11 +1383,59 @@ class CheckExecutor:
         finally:
             self._detach_staging_catalog()
 
+        if self.masked_values:
+            self._mask_checks(results)
         self.check_errored = any(check.status == "ERROR" for check in self.checks)
         self.check_failed = self.check_errored or any(check.status == "FAIL" for check in self.checks)
         self.check_warned = any(check.status == "WARN" for check in self.checks)
 
         self.result_dicts = results
+
+    def _mask_checks(self, results: list[dict]) -> None:
+        """Mask `masked_values` in the errored checks' messages and diagnostics and in `results`' DIAGNOSTICS.
+
+        Only an error, which may repeat a value from the data or the SQL; other messages would be garbled by a common
+        value (e.g. a variable `data` in "No data in ...").
+        """
+
+        def masked(value: Any) -> Any:  # noqa: ANN401
+            return _masked(value, self.masked_values)
+
+        for check in self.checks:
+            if check.status == "ERROR":
+                if check.message:
+                    check.message = mask_values(check.message, self.masked_values)
+                if check.diagnostics is not None:
+                    check.diagnostics = masked(check.diagnostics)
+            elif check.diagnostics is not None:
+                # A failed check's diagnostics may hold their own query's error
+                check.diagnostics = _masked_errors(check.diagnostics, self.masked_values)
+        for result in results:
+            if (diagnostics := result.get("DIAGNOSTICS")) is not None:
+                result["DIAGNOSTICS"] = (
+                    masked(diagnostics)
+                    if result.get("RESULT") == "ERROR"
+                    else _masked_errors(diagnostics, self.masked_values)
+                )
+
+    def _log_fatal(self, msg: str, error: BaseException) -> None:
+        """Log `msg` about `error`, which stops the run, with its traceback, masked_values masked."""
+        if self.masked_values:
+            text = "".join(traceback.format_exception(error))
+            log.error("%s\n%s", msg, mask_values(text, self.masked_values))
+        else:
+            log.error(msg, exc_info=error)
+
+    def _log_debug(self, msg: str, error: BaseException) -> None:
+        """Log `msg` about `error` at debug level, with its traceback, unless that may repeat masked_values."""
+        if self.masked_values:
+            log.debug("%s: %s", msg, self._error_text(error))
+        else:
+            log.debug(msg, exc_info=error)
+
+    def _error_text(self, error: BaseException) -> str:
+        """Return `error`'s text with `masked_values` masked, for the log: a query's error may repeat them."""
+        return mask_values(str(error), self.masked_values)
 
     def _run_checks(self) -> list[dict]:
         """Run all instantiated checks against the in-memory data and return their results."""

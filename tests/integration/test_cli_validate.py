@@ -229,7 +229,10 @@ def test_unparsable_date_filter_is_invalid(tmp_path: Path) -> None:
     exit_code, output = _validate(config_path)
 
     assert exit_code == EXIT_ERROR
-    assert f"Configuration '{config_path}' is invalid: Invalid isoformat string: 'notadate'" in output
+    assert f"Configuration '{config_path}' is invalid" in output
+    assert (
+        "Filter 'd' in check 'NullRatioCheck' (bundle 'orders') has the value 'notadate', which isn't a date" in output
+    )
 
 
 def test_invalid_result_table_is_invalid(tmp_path: Path) -> None:

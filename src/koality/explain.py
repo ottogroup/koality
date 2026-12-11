@@ -400,8 +400,22 @@ def _remote_entry(
 
 
 def to_json(explanation: dict[str, Any], *, indent: int = 2) -> str:
-    """Return `explanation` as JSON; values JSON lacks (e.g. dates in filters) are written as strings."""
-    return json.dumps(explanation, indent=indent, default=str)
+    """Return `explanation` as JSON; values JSON lacks (e.g. dates in filters) are written as strings.
+
+    Also an infinite or NaN number (e.g. a filter's `.inf`), as "Infinity", "-Infinity" or "NaN": JSON has no literal
+    for them, and strict parsers reject Python's (https://github.com/ottogroup/koality/issues/439).
+    """
+
+    def finite(value: Any) -> Any:  # noqa: ANN401
+        if isinstance(value, float) and not math.isfinite(value):
+            return "NaN" if math.isnan(value) else ("Infinity" if value > 0 else "-Infinity")
+        if isinstance(value, dict):
+            return {key: finite(item) for key, item in value.items()}
+        if isinstance(value, list | tuple):
+            return [finite(item) for item in value]
+        return value
+
+    return json.dumps(finite(explanation), indent=indent, default=str, allow_nan=False)
 
 
 def _block(title: str, text: str) -> list[str]:
