@@ -62,6 +62,19 @@ Types of changes:
 - SQL Server is tested: the services suite runs every check type against SQL Server 2022 through the community `mssql`
   extension, and writes results and failing keys to it; the docs have a setup page
   ([#450](https://github.com/ottogroup/koality/issues/450))
+- `RowDiffCheck`: the share of keys whose rows differ between two tables in their `compare_columns` (NULL-safe),
+  joined on `join_columns`, e.g. a migrated or loaded table against its source; `count_missing` counts the keys in
+  only one table too. A failed check lists the differing keys with the columns that differ, and appends them to
+  `keys_table`. Like a `ReconciliationCheck`, it takes per-table filters and a table in another database
+  (`left_accessor`/`right_accessor`), whose rows are read there
+  ([#454](https://github.com/ottogroup/koality/issues/454))
+- A `cast` option for checks of one table: `TRY_CAST(column AS type)` wherever the check reads a column, e.g. text
+  dates or numbers in a staging table; a type alone (`cast: DATE`) for the checked column, or a mapping of columns to
+  types, merged key by key from the defaults. Filter columns aren't cast, and a cast column's metric name says its
+  type (e.g. `amount_as_decimal_18_2_range_ratio`). With `aggregate_at_source`, a cast check is computed at a source
+  DuckDB reads, but from fetched rows for BigQuery, whose `SAFE_CAST` converts some text otherwise; a
+  `FreshnessCheck`'s latest value is read with it there
+  ([#455](https://github.com/ottogroup/koality/issues/455))
 
 ### Changed
 
@@ -219,6 +232,13 @@ Types of changes:
   ([#462](https://github.com/ottogroup/koality/issues/462))
 - The release job publishes to PyPI only in the `pypi` environment, which needs a maintainer's approval and a `v*`
   tag; PyPI's trusted publisher accepts only that environment ([#462](https://github.com/ottogroup/koality/issues/462))
+- The Tests and Coverage jobs, which can get Google Cloud credentials, restore no uv cache either
+  ([#488](https://github.com/ottogroup/koality/issues/488))
+- The GitHub Actions recipe pins its actions by commit SHA, as the repository's workflows do; a test keeps the pins of
+  the actions both use the same ([#489](https://github.com/ottogroup/koality/issues/489))
+- zizmor runs in CI with the workflow's read-only token, so its online audits check the SHA pins too (that a commit
+  belongs to the action's repository and matches its version comment)
+  ([#490](https://github.com/ottogroup/koality/issues/490))
 - Releases carry attestations that their wheel and sdist were built from this repository by its release workflow: PEP
   740 attestations uploaded with them to PyPI, and a build-provenance attestation on GitHub; "Verifying a release" in
   the docs shows how to check them with `pypi-attestations verify pypi` and `gh attestation verify`

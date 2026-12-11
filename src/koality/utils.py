@@ -536,6 +536,10 @@ class SqlDialect:
     #: it doesn't (e.g. BigQuery, whose MIN returns NaN if any value is NaN) computes no check at the source
     #: whose value depends on it (https://github.com/ottogroup/koality/issues/385)
     nan_is_largest: bool = True
+    #: Whether `try_cast` converts text as DuckDB's TRY_CAST does. A source where it doesn't (e.g. BigQuery, whose
+    #: SAFE_CAST of '2024-01-10 08:00' to a DATE is NULL) computes no check with a `cast` at the source
+    #: (https://github.com/ottogroup/koality/issues/455)
+    casts_like_duckdb: bool = True
 
     def format_filter_value(self, value: object, operator: str) -> str:
         """Format a filter value (or the parenthesized list for IN / NOT IN) as an SQL literal."""
@@ -582,6 +586,10 @@ class SqlDialect:
     def row_value(self, columns: list[str]) -> str:
         """Return `columns` as one value, equal for equal values (NULLs too), e.g. to count distinct combinations."""
         return f"({', '.join(columns)})"
+
+    def try_cast(self, value: str, type_: str) -> str:
+        """Return `value` converted to the DuckDB type `type_` (e.g. `DATE`), NULL where it can't be converted."""
+        return f"TRY_CAST({value} AS {type_})"
 
 
 DUCKDB_DIALECT = SqlDialect()
