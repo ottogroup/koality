@@ -217,8 +217,8 @@ def _send(alert: AlertConfig, body: dict[str, Any]) -> None:
         detail = ""
         with contextlib.suppress(Exception):  # only for the log
             # A server may repeat the requested path (e.g. "Cannot POST /hooks/<secret>")
-            body = e.read(_MAX_ERROR_BODY * 10).decode("utf-8", errors="replace").strip()
-            detail = _mask_url(body, url)[:_MAX_ERROR_BODY]
+            response = e.read(_MAX_ERROR_BODY * 10).decode("utf-8", errors="replace").strip()
+            detail = _mask_url(response, url)[:_MAX_ERROR_BODY]
         e.close()
         _log_failure(alert, host, f"HTTP {e.code} {e.reason}" + (f": {detail}" if detail else ""))
     except Exception as e:  # noqa: BLE001 - an alert never fails the run
@@ -253,7 +253,12 @@ def _mask_url(text: str, url: str) -> str:
     pieces = {piece for piece in pieces if len(piece) >= _MIN_MASKED_PART}
     pieces |= {selector}
     secrets = {url, repr(selector)[1:-1], *pieces}
-    secrets |= {decode(piece) for piece in pieces for decode in (urllib.parse.unquote, urllib.parse.unquote_plus)}
+    secrets |= {
+        decoded
+        for piece in pieces
+        for decode in (urllib.parse.unquote, urllib.parse.unquote_plus)
+        if len(decoded := decode(piece)) >= _MIN_MASKED_PART
+    }
     for secret in sorted(secrets, key=len, reverse=True):
         if len(secret) > 1:
             text = text.replace(secret, "<url>")

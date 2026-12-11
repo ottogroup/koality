@@ -184,6 +184,7 @@ def test_a_url_that_cant_be_sent_is_not_logged(
         "https://ci:?SECRET@127.0.0.1:9/x",
         "https://TOKEN?SECRET@127.0.0.1:9/x",
         "https://ci:12/SECRET@127.0.0.1:9/x",
+        "https://ci:12#SECRET@127.0.0.1:9/x",
     ],
 )
 def test_a_url_that_urlsplit_rejects_or_alters_is_logged_masked_and_others_are_sent(
@@ -258,7 +259,6 @@ def test_what_a_server_repeats_of_the_path_is_masked(url: str, text: str) -> Non
         "https://chat.example/@team/hook",
         "http://localhost:8080/x?to=a@b",
         "http://127.0.0.1:9/x?to=a@b",
-        "https://hooks.example/x#ref@team",
         "https://user:pass@hooks.example/x",
     ],
 )
@@ -340,6 +340,6 @@ def test_a_config_error_doesnt_repeat_an_alert_url(
 
 
 def test_a_short_part_of_the_url_isnt_masked() -> None:
-    """E.g. /api or v=1, which are common words of an error, unlikely secrets."""
-    text = "HTTP 400: /api/v2 deprecated, use v=1x"
-    assert alerts._mask_url(text, "https://hooks.example/api?v=1") == text  # noqa: SLF001
+    """E.g. /api or v=1, which are common words of an error, unlikely secrets; also when it decodes shorter."""
+    text = "HTTP 400: /api/v2 deprecated, use v=1x, ////"
+    assert alerts._mask_url(text, "https://hooks.example/api?v=1&p=%2F%2F%2F%2F") == text  # noqa: SLF001

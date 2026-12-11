@@ -375,9 +375,11 @@ def alert_url_problem(url: str) -> str | None:
     if parts.scheme not in ("http", "https") or not parts.hostname:
         return "its URL isn't an http(s) URL"
     # A user or password with an unencoded ?, # or / ends the host early: https://ci:12?SECRET@host/x would be sent to
-    # host ci, port 12, with the rest in its query. Such a host is the user's name, without a dot, while an @ in the
-    # query of a webhook's host (with a dot, or localhost or an IP) is accepted (https://github.com/ottogroup/koality/issues/461)
-    if "@" in parts.path + parts.query and not _a_host_name(parts.hostname):
+    # host ci, port 12, with the rest in its query or fragment. The URL is valid as written, so this guesses: such a
+    # host is a user's name, without a dot, while an @ after a webhook's host (with a dot, or localhost or an IP) is
+    # accepted. A dotted user name (first.last:12?...) isn't caught, and a dotless host (relay) with an @ in its path
+    # or query is rejected (https://github.com/ottogroup/koality/issues/461)
+    if "@" in parts.path + parts.query + parts.fragment and not _a_host_name(parts.hostname):
         return (
             "its URL has an @ after a host without a dot, as of a user or password with an unencoded ?, # or /: "
             "percent-encode them (%3F, %23, %2F), or an @ after the host (%40)"
