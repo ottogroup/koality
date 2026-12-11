@@ -346,8 +346,11 @@ def _all_alert_results() -> list[AlertResult]:
     return ["fail", "error", "warn"]
 
 
-def alert_url_problem(url: str) -> str | None:
+def alert_url_problem(url: str, *, guess: bool = True) -> str | None:
     """Return why an alert can't be sent to `url`, without repeating it (it holds a secret), or None.
+
+    With `guess`, also an @ that looks like the end of a user or password with an unencoded ?, # or /, which a valid
+    URL may have too; the config's validation leaves that guess to sending, so that it fails only that alert.
 
     Examples:
         >>> alert_url_problem("https://hooks.example/T0/SECRET") is None
@@ -379,7 +382,7 @@ def alert_url_problem(url: str) -> str | None:
     # host is a user's name, without a dot, while an @ after a webhook's host (with a dot, or localhost or an IP) is
     # accepted. A dotted user name (first.last:12?...) isn't caught, and a dotless host (relay) with an @ in its path
     # or query is rejected (https://github.com/ottogroup/koality/issues/461)
-    if "@" in parts.path + parts.query + parts.fragment and not _a_host_name(parts.hostname):
+    if guess and "@" in parts.path + parts.query + parts.fragment and not _a_host_name(parts.hostname):
         return (
             "its URL has an @ after a host without a dot, as of a user or password with an unencoded ?, # or /: "
             "percent-encode them (%3F, %23, %2F), or an @ after the host (%40)"
@@ -430,7 +433,7 @@ class AlertConfig(BaseModel):
             msg = "expected an http(s) URL or ${VAR} (an environment variable)"
             raise ValueError(msg)
         # Reported by koality validate already, not only when the alert can't be sent after the run
-        if "${" not in value and (problem := alert_url_problem(value.strip())):
+        if "${" not in value and (problem := alert_url_problem(value.strip(), guess=False)):
             raise ValueError(problem)
         return value
 

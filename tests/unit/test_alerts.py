@@ -243,8 +243,8 @@ def test_a_trailing_line_break_of_a_url_is_dropped(
         ("https://hooks.example/hooks/SECRET?x=1", "Cannot POST /hooks/SECRET"),
         ("https://hooks.example/h?token=SEC+RET", "invalid token in /h?token=SEC RET"),
         ("https://hooks.example/h?token=SECRET", "bad request: token=SECRET"),
-        ("https://hooks.example/h?a=1&token=SECRETTOKEN", "bad request: token=SECRETTOKEN"),
-        ("https://hooks.example/hooks/SECRETTOKEN", "unknown hook SECRETTOKEN"),
+        ("https://hooks.example/h?a=1&token=SECRET0123456789AB", "bad request: token=SECRET0123456789AB"),
+        ("https://hooks.example/hooks/SECRET0123456789AB", "unknown hook SECRET0123456789AB"),
     ],
 )
 def test_what_a_server_repeats_of_the_path_is_masked(url: str, text: str) -> None:
@@ -267,9 +267,15 @@ def test_an_at_after_a_host_name_is_accepted(url: str) -> None:
     assert alerts.alert_url_problem(url) is None
 
 
+def test_validate_leaves_the_guess_of_a_user_to_sending() -> None:
+    """A dotless host with an @ after it may be a service's (relay): only its alert fails, not the config."""
+    assert AlertConfig(type="webhook", url="http://relay:8080/notify?to=team@corp.example").url
+    assert alerts.alert_url_problem("http://relay:8080/notify?to=team@corp.example") is not None
+
+
 @pytest.mark.parametrize(
     "url",
-    ["https://ci:12?SECRET@hooks.example/x", "https://ci:pa?SECRET@hooks.example/x", "https://hooks.example/a\nSECRET"],
+    ["https://ci:pa?SECRET@hooks.example/x", "https://hooks.example/a\nSECRET", "https://[hooks.example/SECRET"],
 )
 def test_validate_rejects_a_literal_url_that_cant_be_sent(url: str) -> None:
     """Not only after the run, when sending fails; without repeating the URL."""
@@ -340,6 +346,7 @@ def test_a_config_error_doesnt_repeat_an_alert_url(
 
 
 def test_a_short_part_of_the_url_isnt_masked() -> None:
-    """E.g. /api or v=1, which are common words of an error, unlikely secrets; also when it decodes shorter."""
-    text = "HTTP 400: /api/v2 deprecated, use v=1x, ////"
-    assert alerts._mask_url(text, "https://hooks.example/api?v=1&p=%2F%2F%2F%2F") == text  # noqa: SLF001
+    """E.g. services or v=1, which are common words of an error, unlikely secrets; also when it decodes shorter."""
+    text = "HTTP 400: services unavailable, /api/v2 deprecated, use v=1x, ////"
+    url = "https://hooks.example/services/api?v=1&p=%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F"
+    assert alerts._mask_url(text, url) == text  # noqa: SLF001

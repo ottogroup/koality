@@ -41,10 +41,15 @@ TIMEOUT = 10
 # A message lists this many checks, then how many more there are
 _MAX_LISTED = 20
 _MAX_MESSAGE_LENGTH = 500
-# A part of an alert URL (e.g. a path segment) at least this long is masked where a server repeats it
-_MIN_MASKED_PART = 8
+# A part of an alert URL (a path segment, a query value) at least this long is masked where a server repeats it alone:
+# a secret (Slack's 24 characters, Teams' 43), not a word such as services, webhooks or 2016-06-01
+_MIN_MASKED_PART = 16
+# ... the whole path or query at least this long
+_MIN_MASKED_PATH = 8
 # Of an HTTP error's body, at most this much is logged, masked before it's cut, so that a cut doesn't split a secret
 _MAX_ERROR_BODY = 200
+# ... of at most this much read, which masked can't shrink to _MAX_ERROR_BODY
+_MAX_ERROR_READ = 64 * 1024
 _VARIABLE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _RESULTS = {"fail": "FAIL", "error": "ERROR", "warn": "WARN"}
 
@@ -217,7 +222,7 @@ def _send(alert: AlertConfig, body: dict[str, Any]) -> None:
         detail = ""
         with contextlib.suppress(Exception):  # only for the log
             # A server may repeat the requested path (e.g. "Cannot POST /hooks/<secret>")
-            response = e.read(_MAX_ERROR_BODY * 10).decode("utf-8", errors="replace").strip()
+            response = e.read(_MAX_ERROR_READ).decode("utf-8", errors="replace").strip()
             detail = _mask_url(response, url)[:_MAX_ERROR_BODY]
         e.close()
         _log_failure(alert, host, f"HTTP {e.code} {e.reason}" + (f": {detail}" if detail else ""))
@@ -244,20 +249,20 @@ def _mask_url(text: str, url: str) -> str:
     # Also its parts, which servers repeat (e.g. "Cannot POST /hooks/SECRET" of /hooks/SECRET?x=1, "invalid token
     # SECRET"), also percent-decoded ("SEC+RET" of SEC%2BRET, "SEC RET" of ?token=SEC+RET); a short part (e.g. /api)
     # is too common, and unlikely a secret
-    pieces = {
-        parts.path,
-        parts.query,
+    parts_alone = {
         *parts.path.split("/"),
         *(piece for pair in parts.query.split("&") for piece in (pair, pair.partition("=")[2])),
     }
-    pieces = {piece for piece in pieces if len(piece) >= _MIN_MASKED_PART}
-    pieces |= {selector}
-    secrets = {url, repr(selector)[1:-1], *pieces}
+    # The whole path or query from 8 characters (e.g. not /api), a part alone from _MIN_MASKED_PART
+    pieces = {piece for piece in (parts.path, parts.query) if len(piece) >= _MIN_MASKED_PATH} | {
+        piece for piece in parts_alone if len(piece) >= _MIN_MASKED_PART
+    }
+    secrets = {url, selector, repr(selector)[1:-1], *pieces}
     secrets |= {
         decoded
-        for piece in pieces
+        for piece in pieces | {selector}
         for decode in (urllib.parse.unquote, urllib.parse.unquote_plus)
-        if len(decoded := decode(piece)) >= _MIN_MASKED_PART
+        if len(decoded := decode(piece)) >= _MIN_MASKED_PATH
     }
     for secret in sorted(secrets, key=len, reverse=True):
         if len(secret) > 1:
