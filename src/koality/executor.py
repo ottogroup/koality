@@ -33,6 +33,7 @@ from koality.checks import (
     SchemaCheck,
     TwoTableCheck,
     _is_missing_table,
+    staged_schema,
     staged_table_ref,
     validate_table_name,
 )
@@ -45,6 +46,7 @@ from koality.utils import (
     identify_database_provider,
     mask_values,
     parse_date,
+    quote_identifier,
     split_table_name,
 )
 
@@ -756,6 +758,7 @@ class CheckExecutor:
         self.persist_results = self.config.defaults.persist_results
 
         self._data_existence_cache: dict[tuple, dict] = {}
+        self._data_check_errors: dict[tuple, duckdb.Error | None] = {}
         # Unique per executor, so it never collides with user catalogs or concurrent executors
         self.staging_catalog = f"koality_stage_{uuid.uuid4().hex}"
 
@@ -834,7 +837,7 @@ class CheckExecutor:
             DatabaseError: If no database of that name is attached.
 
         """
-        if accessor == self.config.database_accessor:
+        if accessor.lower() == self.config.database_accessor.lower():
             return self.backend
         backend = self._accessor_backends.get(accessor)
         # Rebuilt for another connection, as `backend` is
@@ -862,7 +865,7 @@ class CheckExecutor:
                 if self.verbose:
                     log.debug("Computing %s's aggregate at %s\nQuery:\n%s", table, accessor, format_sql(query))
                 relation = backend.query(query)  # noqa: F841
-                staged = staged_table_ref(self.staging_catalog, name)
+                staged = self._staged_table(name)
                 self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {staged} AS SELECT * FROM relation")  # noqa: S608
                 check.remote_staged[side] = name
             except (duckdb.Error, DatabaseError) as e:
@@ -1081,7 +1084,7 @@ class CheckExecutor:
                 if self.verbose:
                     log.debug("Computing aggregates at the source for %s\nQuery:\n%s", staged, format_sql(query))
                 relation = backend.query(query)  # noqa: F841
-                staged_table = staged_table_ref(self.staging_catalog, staged)
+                staged_table = self._staged_table(staged)
                 self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {staged_table} AS SELECT * FROM relation")  # noqa: S608
             except (duckdb.Error, DatabaseError) as e:
                 # An interruption, also one a backend wraps, isn't a failure to fall back from: the run stops
@@ -1101,6 +1104,14 @@ class CheckExecutor:
                 for check in members:
                     check.aggregate_table, check.aggregate_column = None, ""
 
+    def _staged_table(self, name: str) -> str:
+        """Return the reference of the staged table `name`, creating its schema if it has one of its own."""
+        schema = staged_schema(name)
+        if schema != "main":
+            catalog = quote_identifier(self.staging_catalog)
+            self.duckdb_client.sql(f"CREATE SCHEMA IF NOT EXISTS {catalog}.{quote_identifier(schema)}")
+        return staged_table_ref(self.staging_catalog, name)
+
     def _attach_staging_catalog(self) -> None:
         """Attach this executor's in-memory staging catalog, if it isn't yet."""
         try:
@@ -1119,7 +1130,7 @@ class CheckExecutor:
         # Execute the query to get the data as a DuckDB relation (read by name in the SQL below)
         relation = backend.query(select_query)  # noqa: F841
         # Create a table in the staging catalog from the relation
-        staged_table = staged_table_ref(self.staging_catalog, table)
+        staged_table = self._staged_table(table)
         self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {staged_table} AS SELECT * FROM relation")  # noqa: S608
         log.info("Successfully loaded data for table %s into memory.", table)
         return fetched_names(fetched_columns(requirements), table_columns)
@@ -1182,7 +1193,7 @@ class CheckExecutor:
                 if self.verbose:
                     log.debug("Fetching the latest value for %s\nQuery:\n%s", staged, format_sql(select_query))
                 relation = backend.query(select_query)  # noqa: F841
-                staged_table = staged_table_ref(self.staging_catalog, staged)
+                staged_table = self._staged_table(staged)
                 self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {staged_table} AS SELECT * FROM relation")  # noqa: S608
             except (duckdb.Error, DatabaseError) as e:
                 # Not the checks' error: an interruption, also one a backend wraps, stops the run
@@ -1203,8 +1214,8 @@ class CheckExecutor:
     def _stage_column_types(self, backend: Backend) -> None:
         """Stage the column types of each table the SchemaChecks read (see `schema_staging`)."""
         for staged, check in schema_staging(self.checks).items():
-            staged_table = staged_table_ref(self.staging_catalog, staged)
             try:
+                staged_table = self._staged_table(staged)
                 types = backend.column_types(check.table)
                 self.duckdb_client.execute(
                     f"CREATE OR REPLACE TABLE {staged_table} (column_name VARCHAR, column_type VARCHAR)",
@@ -1239,7 +1250,7 @@ class CheckExecutor:
                 if self.verbose:
                     log.debug("Computing the latest value for %s\nQuery:\n%s", name, format_sql(select_query))
                 self.duckdb_client.sql(
-                    f"CREATE OR REPLACE TABLE {staged_table_ref(self.staging_catalog, name)} AS {select_query}",
+                    f"CREATE OR REPLACE TABLE {self._staged_table(name)} AS {select_query}",
                 )
                 staged.add(name)
             except duckdb.InterruptException:
@@ -1299,7 +1310,11 @@ class CheckExecutor:
                         tables[accessor, table] = (f"{e}{cause}".splitlines() or [type(e).__name__])[0]
                 available = tables[accessor, table]
                 # A table in another database than database_accessor's (https://github.com/ottogroup/koality/issues/370)
-                where = "" if accessor == self.config.database_accessor else f" (in '{accessor or 'DuckDB'}')"
+                where = (
+                    ""
+                    if accessor.lower() == self.config.database_accessor.lower()
+                    else f" (in '{accessor or 'DuckDB'}')"
+                )
                 if isinstance(available, str):
                     problems.append(f"{label}: table '{table}'{where} can't be read: {available}")
                     continue
@@ -1352,6 +1367,7 @@ class CheckExecutor:
         self.check_failed = self.check_errored = True
         self.check_warned = False
         self._data_existence_cache = {}
+        self._data_check_errors = {}
         self.checks = self._instantiate_checks()
         # Before the checks query the source, e.g. a result_table in a read-only Athena catalog
         # (https://github.com/ottogroup/koality/issues/400)
@@ -1446,8 +1462,11 @@ class CheckExecutor:
             if cache_key not in self._data_existence_cache:
                 data_check_result = check_instance.data_check(self.duckdb_client)
                 self._data_existence_cache[cache_key] = data_check_result
+                self._data_check_errors[cache_key] = check_instance.data_check_error
             else:
                 data_check_result = self._data_existence_cache[cache_key]
+                # Its filters' or column's error too, which its own query may not read
+                check_instance.data_check_error = self._data_check_errors.get(cache_key)
                 if data_check_result:
                     # Same missing data as the check that filled the cache
                     check_instance.status = "FAIL"
