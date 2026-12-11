@@ -1,11 +1,13 @@
 # Copyright (c) 2026 koality maintainers
 """Unit tests for `koality.explain`: the resolved filters and thresholds of each check, without a database."""
 
+import json
+
 import pytest
 
 from koality.exceptions import KoalityError
 from koality.executor import CheckExecutor
-from koality.explain import _cost, _cost_lines, _plan, explain, to_text
+from koality.explain import _cost, _cost_lines, _plan, explain, to_json, to_text
 from koality.models import Config
 
 pytestmark = pytest.mark.unit
@@ -172,4 +174,13 @@ def test_a_query_that_processes_no_bytes_isnt_billed_the_minimum() -> None:
         "plan": "dry run (cached)",
         "bytes_processed": 0,
         "bytes_billed": 0,
+    }
+
+
+def test_json_writes_non_finite_numbers_as_strings() -> None:
+    """Strict JSON parsers reject Infinity and NaN (https://github.com/ottogroup/koality/issues/439)."""
+    explanation = {"filters": [{"value": float("inf")}, {"value": [float("-inf"), float("nan"), 1.5]}]}
+
+    assert json.loads(to_json(explanation, indent=0).replace("\n", "")) == {
+        "filters": [{"value": "Infinity"}, {"value": ["-Infinity", "NaN", 1.5]}],
     }
