@@ -706,7 +706,7 @@ class _BaseValuesInSetCheck(_SingleTableCheck):
     def _sorted_value_set(
         self,
         value_set: set[str | bool | int | float | date | datetime],
-    ) -> list[str | bool | int | float | date]:
+    ) -> list[str | bool | int | float | date | datetime]:
         """Write the set as a sorted list, the same each run (https://github.com/ottogroup/koality/issues/204)."""
         # Imported here: koality.utils imports this module
         from koality.utils import sorted_values  # noqa: PLC0415
@@ -1163,6 +1163,17 @@ def _drop_inherited_nulls(merged: dict, own: object) -> None:
             del config["value"]
 
 
+def _drop_inherited_table_nulls(merged: dict, check: dict) -> None:
+    """Drop the nulls of a MatchRateCheck's table filters from the defaults (copied: other checks share them)."""
+    for side in ("filters_left", "filters_right"):
+        filters = merged.get(side)
+        if side in check or not isinstance(filters, dict):
+            continue
+        copied = {name: dict(config) if isinstance(config, dict) else config for name, config in filters.items()}
+        _drop_inherited_nulls(copied, None)
+        merged[side] = copied
+
+
 def _validate_date_value(config: FilterConfig, label: str) -> None:
     """Raise a ValueError naming the filter (`label`) if its value is parsed as a date but isn't one.
 
@@ -1347,6 +1358,7 @@ class Config(BaseModel):
                     # Deep merge for 'filters' dict
                     merged["filters"] = cls._merge_filters(global_filters, bundle_filters, check.get("filters", {}))
                     _drop_inherited_nulls(merged["filters"], check.get("filters"))
+                    _drop_inherited_table_nulls(merged, check)
                     # Key by key too, so that a check's `how: upper` keeps a default's `method`
                     if "adaptive_thresholds" in merged:
                         defaults_sources = (global_check_defaults, _check_defaults(bundle_defaults))

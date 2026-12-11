@@ -1261,3 +1261,42 @@ check_bundles:
     )
     with pytest.raises(KoalityError, match="measures another value"):
         create_checks(config)
+
+
+def test_a_null_in_the_defaults_table_filters_is_a_value_left_to_set() -> None:
+    """As in the shared filters: a MatchRateCheck that doesn't set it is missing a value, not IS NULL."""
+    with pytest.raises(ValueError, match=r"Filter 'gone' of filters_left .*is missing a value"):
+        Config.from_yaml(
+            """
+name: test
+database_setup: ""
+database_accessor: ""
+defaults: {lower_threshold: 1, filters_left: {gone: {column: deleted_at, value: null}}}
+check_bundles:
+  - name: b
+    checks:
+      - {check_type: MatchRateCheck, left_table: l, right_table: r, check_column: id, join_columns: [id]}
+""",
+        )
+
+
+def test_a_date_filters_timestamp_and_text_of_one_day_measure_the_same() -> None:
+    """Both are parsed to the date, so their SQL is the same."""
+    from koality.executor import create_checks  # noqa: PLC0415
+
+    config = Config.from_yaml(
+        """
+name: test
+database_setup: ""
+database_accessor: ""
+defaults: {lower_threshold: 1}
+check_bundles:
+  - name: a
+    defaults: {filters: {d: {column: d, type: date, value: 2024-01-10 00:00:00}}}
+    checks: [{check_type: CountCheck, table: t, check_column: x}]
+  - name: b
+    defaults: {filters: {d: {column: d, type: date, value: '2024-01-10'}}}
+    checks: [{check_type: CountCheck, table: t, check_column: x, monitor_only: true}]
+""",
+    )
+    assert len(create_checks(config)) == 2

@@ -892,13 +892,15 @@ class DataQualityCheck(abc.ABC):
                 return name, config
         return None
 
-    def missing_data_message(self, table: str) -> str:
-        """Return the message that `table` has no data for the check (`_MISSING_DATA_MESSAGE` groups them by "on ...").
+    def missing_data_message(self, table: str, date: str | None = None) -> str:
+        """Return the message that `table` has no data on `date` (the result's DATE, by default `result_date`).
 
         A date filter without a value (e.g. `operator: "!="`) read any date, though its result's DATE is today's.
+        `_MISSING_DATA_MESSAGE` groups the messages by "on ...".
         """
-        day = "any date" if self.date_filter and self.date_filter.get("value") is None else self.result_date
-        return f"No data in {table} on {day} for: {self.identifier}"
+        if self.date_filter and self.date_filter.get("value") is None:
+            date = "any date"
+        return f"No data in {table} on {date or self.result_date} for: {self.identifier}"
 
     @property
     def result_date(self) -> str:

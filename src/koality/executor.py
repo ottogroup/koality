@@ -42,6 +42,7 @@ from koality.utils import (
     flat_column,
     format_sql,
     identify_database_provider,
+    parse_date,
     split_table_name,
 )
 
@@ -198,8 +199,16 @@ def _measured(check_config: CHECK) -> dict[str, Any]:
     key has its day.
     """
     # A date as its text, as the SQL writes it, so that an unquoted and a quoted YAML date are the same; a timestamp
-    # stays one, as its SQL ('2024-01-10 08:00:00') isn't its ISO text's ('2024-01-10T08:00:00')
-    return _dates_as_text(check_config.model_dump(exclude=set(_REPORTING_OPTIONS)))
+    # stays one (its SQL isn't its ISO text's), unless the filter parses it as a date
+    measured = _dates_as_text(check_config.model_dump(exclude=set(_REPORTING_OPTIONS)))
+    for side in ("filters", "filters_left", "filters_right"):
+        for config in (measured.get(side) or {}).values():
+            if config.get("value") is not None and (config.get("type") == "date" or config.get("parse_as_date")):
+                value = config["value"]
+                config["value"] = (
+                    [parse_date(str(item)) for item in value] if isinstance(value, list) else parse_date(str(value))
+                )
+    return measured
 
 
 def _dates_as_text(value: Any) -> Any:  # noqa: ANN401
