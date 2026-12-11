@@ -190,7 +190,12 @@ def _send(alert: AlertConfig, body: dict[str, Any]) -> None:
     """POST `body` to `alert`'s URL; log, but don't raise, if that fails. The URL, a secret, is never logged."""
     url, host = "", "?"
     try:
-        url = resolve_url(alert.url)
+        url = resolve_url(alert.url).strip()
+        if any(ord(char) < 0x20 or ord(char) == 0x7F for char in url):  # noqa: PLR2004
+            # e.g. a secret wrapped across lines: urlsplit drops \t, \r and \n, so _mask_url wouldn't find what
+            # http.client repeats (https://github.com/ottogroup/koality/issues/418)
+            msg = "its URL contains a control character (e.g. a line break)"
+            raise ValueError(msg)  # noqa: TRY301
         host = _http_host(url)
         headers = {"Content-Type": "application/json", "User-Agent": "koality"}
         parts = urllib.parse.urlsplit(url)
@@ -230,7 +235,11 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def _mask_url(text: str, url: str) -> str:
     """Return `text` with `url` and its path and query (which http.client repeats, e.g. quoted) as `<url>`."""
-    parts = urllib.parse.urlsplit(url)
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        # Masking must not raise out of _send (https://github.com/ottogroup/koality/issues/417)
+        return text.replace(url, "<url>") if len(url) > 1 else text
     selector = parts.path + (f"?{parts.query}" if parts.query else "")
     for secret in sorted({url, selector, repr(selector)[1:-1]}, key=len, reverse=True):
         if len(secret) > 1:
@@ -240,7 +249,13 @@ def _mask_url(text: str, url: str) -> str:
 
 def _http_host(url: str) -> str:
     """Return the host of `url`; a ValueError if it isn't an http(s) URL (urllib would also open e.g. a file)."""
-    parts = urllib.parse.urlsplit(url)
+    try:
+        parts = urllib.parse.urlsplit(url)
+        parts.hostname  # noqa: B018 - raises for e.g. an unclosed [ in the host
+    except ValueError:
+        # urlsplit's error may repeat the netloc, e.g. a user:password@ (https://github.com/ottogroup/koality/issues/417)
+        msg = "its URL isn't a valid URL"
+        raise ValueError(msg) from None
     if parts.scheme not in ("http", "https") or not parts.hostname:
         msg = "its URL isn't an http(s) URL"
         raise ValueError(msg)

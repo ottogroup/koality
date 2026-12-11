@@ -165,6 +165,50 @@ def test_a_url_that_cant_be_sent_is_not_logged(
     assert "SECRET" not in caplog.text
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://[hooks.example/services/T/B/SECRET",
+        # urlsplit's error repeats the netloc (https://github.com/ottogroup/koality/issues/417)
+        "https://ci:SECRET℀PASS@hooks.example/notify",
+        # urlsplit drops \t, \r and \n, http.client repeats them (https://github.com/ottogroup/koality/issues/418)
+        "http://127.0.0.1:9/h?token=SECRET\nTOKEN",
+        "http://127.0.0.1:9/h?token=SECRET\tTOKEN",
+    ],
+)
+def test_a_url_that_urlsplit_rejects_or_alters_is_logged_masked_and_others_are_sent(
+    url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Sending to such a URL fails without raising or logging it, so the next destination still gets its alert."""
+    monkeypatch.setenv("KOALITY_TEST_URL", url)
+    sent = []
+    config = _config(
+        [{"type": "webhook", "url": "${KOALITY_TEST_URL}"}, {"type": "slack", "url": "https://next.example/x"}],
+        [{"name": "b"}],
+    )
+    monkeypatch.setattr(alerts.urllib.request.OpenerDirector, "open", lambda _, request, **__: sent.append(request))
+
+    with caplog.at_level(logging.ERROR, logger="koality.alerts"):
+        alerts.send_run_error_alerts(config, RuntimeError("x"))
+
+    assert [request.full_url for request in sent] == ["https://next.example/x"]
+    assert "Could not send the webhook alert" in caplog.text
+    assert "SECRET" not in caplog.text
+
+
+def test_a_trailing_line_break_of_a_url_is_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A variable ending in a line break (e.g. read from a file) is still sent to."""
+    monkeypatch.setenv("KOALITY_TEST_URL", "https://hooks.example/x\n")
+    sent = []
+    monkeypatch.setattr(alerts.urllib.request.OpenerDirector, "open", lambda _, request, **__: sent.append(request))
+
+    alerts._send(AlertConfig(type="slack", url="${KOALITY_TEST_URL}"), {"text": ""})  # noqa: SLF001
+
+    assert [request.full_url for request in sent] == ["https://hooks.example/x"]
+
+
 def test_alerts_with_the_same_on_in_another_order_share_a_message() -> None:
     """`on` is a set: the same destination with [fail, error] and [error, fail] gets one message."""
     config = _config(
