@@ -241,7 +241,9 @@ def _mask_url(text: str, url: str) -> str:
         # Masking must not raise out of _send (https://github.com/ottogroup/koality/issues/417)
         return text.replace(url, "<url>") if len(url) > 1 else text
     selector = parts.path + (f"?{parts.query}" if parts.query else "")
-    for secret in sorted({url, selector, repr(selector)[1:-1]}, key=len, reverse=True):
+    # Also percent-decoded, as a server may repeat it (e.g. "Cannot POST /hooks/SEC+RET" for SEC%2BRET)
+    decoded = urllib.parse.unquote(selector)
+    for secret in sorted({url, selector, repr(selector)[1:-1], decoded}, key=len, reverse=True):
         if len(secret) > 1:
             text = text.replace(secret, "<url>")
     return text

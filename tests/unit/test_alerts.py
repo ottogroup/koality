@@ -209,15 +209,31 @@ def test_a_url_that_urlsplit_rejects_or_alters_is_logged_masked_and_others_are_s
     assert "SECRET" not in caplog.text
 
 
-def test_a_trailing_line_break_of_a_url_is_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_trailing_line_break_of_a_url_is_dropped(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     """A variable ending in a line break (e.g. read from a file) is still sent to."""
     monkeypatch.setenv("KOALITY_TEST_URL", "https://hooks.example/x\n")
     sent = []
-    monkeypatch.setattr(alerts.urllib.request.OpenerDirector, "open", lambda _, request, **__: sent.append(request))
 
-    alerts._send(AlertConfig(type="slack", url="${KOALITY_TEST_URL}"), {"text": ""})  # noqa: SLF001
+    def open_(_: object, request: urllib.request.Request, **__: object) -> io.BytesIO:
+        sent.append(request)
+        return io.BytesIO(b"")
+
+    monkeypatch.setattr(alerts.urllib.request.OpenerDirector, "open", open_)
+
+    with caplog.at_level(logging.INFO, logger="koality.alerts"):
+        alerts._send(AlertConfig(type="slack", url="${KOALITY_TEST_URL}"), {"text": ""})  # noqa: SLF001
 
     assert [request.full_url for request in sent] == ["https://hooks.example/x"]
+    assert "Sent the slack alert to hooks.example" in caplog.text
+
+
+def test_a_path_a_server_repeats_percent_decoded_is_masked() -> None:
+    """E.g. "Cannot POST /hooks/SEC+RET" for a URL with SEC%2BRET."""
+    url = "https://hooks.example/hooks/SEC%2BRET"
+    assert alerts._mask_url("Cannot POST /hooks/SEC+RET", url) == "Cannot POST <url>"  # noqa: SLF001
 
 
 def test_alerts_with_the_same_on_in_another_order_share_a_message() -> None:
