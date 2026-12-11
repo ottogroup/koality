@@ -125,6 +125,9 @@ query, and `koality validate --connect` looks the table's columns up in its data
 
 ## Pitfalls
 
+- **Large integers:** both aggregates are compared as DOUBLEs, which hold integers exactly only up to 2^53
+  (9007199254740992): two sums above it that differ by less than their precision (e.g. of large keys or hashes) have
+  a difference of 0. Reconcile such checksums with a `CustomSqlCheck` that compares them in their own type.
 - **All columns are fetched without `columns_left`/`columns_right`:** with a `database_accessor`, a table is fetched
   once for all its checks, so name the columns the aggregates read.
 - **A sign:** the difference is the right table's from the left one's; a target with fewer rows than its source gives

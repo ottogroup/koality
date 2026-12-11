@@ -28,7 +28,7 @@ check_bundles:
 | `check_column` | yes | a numeric column, e.g. a daily aggregate |
 | `interval_days` | yes | how many days before the checked day the quartiles cover |
 | `how` | yes | `both`, `upper` or `lower`: which outliers fail the check |
-| `iqr_factor` | yes | the IQR multiplier, at least 1.5 |
+| `iqr_factor` | yes | the IQR multiplier, from 1.5 (Tukey's outliers) to 3 (far out) |
 | `min_history` | yes | the values (not NULL) the days before need at least, or the check is an `ERROR`, e.g. 7 for daily data (quartiles of a few values swing widely) |
 | a filter with `type: date` | yes | the checked day |
 

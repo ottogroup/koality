@@ -5,7 +5,7 @@ WITH
                     CAST(d AS DATE) AS date_col_cast,
                     COUNT(*) AS dist_cnt
                 FROM
-                    "koality_stage".main."ShopOrders"
+                    "koality_stage"."koality_23c44ce3"."ShopOrders"
                 WHERE
                     CAST(d AS DATE) BETWEEN (DATE '2024-01-10' - INTERVAL 7 DAY)
                     AND DATE '2024-01-10'
@@ -38,7 +38,7 @@ WITH
 
             SELECT
                 CASE
-                    WHEN rolling_avg = 0 THEN 0.0
+                    WHEN rolling_avg = 0 THEN IF(dist_cnt = 0, 0.0, CAST('Infinity' AS DOUBLE))
                     ELSE ROUND((dist_cnt - rolling_avg) / rolling_avg, 3)
                 END AS row_count_change
             FROM
@@ -51,7 +51,7 @@ WITH
 SELECT
             IF(COUNT(*) > 0, '', 'ShopOrders') AS empty_table
         FROM
-            "koality_stage".main."ShopOrders"
+            "koality_stage"."koality_23c44ce3"."ShopOrders"
 
 WHERE
     CAST(d AS DATE) = DATE '2024-01-10'

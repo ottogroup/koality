@@ -38,7 +38,8 @@ def identify_database_provider(
     """
     # Check if the database accessor is of type bigquery
     result = duckdb_client.query(
-        f"SELECT * FROM duckdb_databases() WHERE database_name = {sql_literal(database_accessor)}",  # noqa: S608
+        # As DuckDB resolves a catalog's name, in any case (https://github.com/ottogroup/koality/issues/431)
+        f"SELECT * FROM duckdb_databases() WHERE lower(database_name) = lower({sql_literal(database_accessor)})",  # noqa: S608
     )
     column_names = [desc[0] for desc in result.description]
     rows = result.fetchall()
@@ -190,6 +191,27 @@ def column_name_part(column: str) -> str:
         return last
     name = re.sub(r"\W", "_", last)
     return f"_{name}" if name[:1].isdigit() else name
+
+
+def identifier_column_name(column: str) -> str:
+    """Return the result field an identifier filter's `column` names (identifier_format: column_name), upper-cased.
+
+    As written (`meta.shop` is `META.SHOP`), but quoted parts unquoted, as in a metric name (`column_name_part`)
+    (https://github.com/ottogroup/koality/issues/420).
+
+    Examples:
+        >>> identifier_column_name('"shop id"'), identifier_column_name("meta.shop")
+        ('SHOP_ID', 'META.SHOP')
+
+    """
+    if not any(quote in column for quote in '"`'):
+        return column.upper()
+    try:
+        parts = split_table_name(column)
+    except ValueError:
+        return column.upper()
+    names = (re.sub(r"\W", "_", part) for part in parts)
+    return ".".join(f"_{name}" if name[:1].isdigit() else name for name in names).upper()
 
 
 def qualify_table_name(database_accessor: str, table: str) -> str:
@@ -472,6 +494,9 @@ class SqlDialect:
     source's backend instead (`koality.backends.Backend` subclasses this), so a backend can override how
     filter values, date columns and date literals are written for its database.
     """
+
+    #: Whether a backslash escapes a quote in a string literal (e.g. BigQuery's 'it\\'s'), as a user's SQL is read
+    backslash_escapes: bool = False
 
     #: Whether `through_day` reads text with a UTC offset as its instant (DuckDB's), so a FreshnessCheck reads its
     #: latest value so too; a backend sending SQL to its source compares by date

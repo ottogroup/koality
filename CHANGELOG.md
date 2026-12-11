@@ -29,6 +29,15 @@ Types of changes:
   do your own SQL's time functions (`current_date`, `date_trunc('day', …)` of a TIMESTAMPTZ) in a `CustomSqlCheck` or
   `database_setup`. Set another time zone in `database_setup` to keep the old behaviour; a connection passed to
   `CheckExecutor` keeps its own time zone ([#422](https://github.com/ottogroup/koality/issues/422))
+- **BREAKING:** `IqrOutlierCheck`'s `iqr_factor` is at most 3, Tukey's far-out factor; a larger one, which flags
+  hardly any row, is a configuration error (a factor of 1e16 or more gave a metric name that was invalid SQL)
+  ([#444](https://github.com/ottogroup/koality/issues/444))
+
+### Removed
+
+- `CustomSqlCheck.TRAILING_SEMICOLONS`, a regular expression that also cut at a semicolon in a string literal:
+  `koality.checks.strip_trailing_semicolons(sql)` strips the trailing ones
+  ([#426](https://github.com/ottogroup/koality/issues/426))
 
 ### Fixed
 
@@ -92,6 +101,29 @@ Types of changes:
 - A `FreshnessCheck` on a text timestamp (e.g. from SQLite) dropped a UTC offset written in it
   (`2024-01-01T12:00:00+02:00`); read through DuckDB, it counts it, for the age and for which rows are of the
   checked day, and text without one is read as UTC ([#423](https://github.com/ottogroup/koality/issues/423))
+- **BREAKING:** with `identifier_format: column_name`, a quoted identifier column (`'"shop id"'`) named the results'
+  identifier field and `result_table` column with its quotes (`"SHOP ID"`, which BigQuery rejects); its quoted parts
+  are unquoted (`SHOP_ID`), as in a metric name, while an unquoted one stays as it was (`meta.shop` is `META.SHOP`).
+  An existing `result_table` or `keys_table` with such a column needs it renamed
+  (in DuckDB `ALTER TABLE results RENAME COLUMN """SHOP ID""" TO SHOP_ID`)
+  ([#420](https://github.com/ottogroup/koality/issues/420))
+- A `CustomSqlCheck`'s, `ConditionCheck`'s or `ReconciliationCheck`'s SQL was cut at a semicolon in a string literal,
+  and its placeholders (`{table}`, `{where}`, `{column:...}`) were replaced in literals and comments too; both now
+  leave literals and comments alone ([#426](https://github.com/ottogroup/koality/issues/426))
+- `RelCountChangeCheck` reported no change (0.0, passing) from no count on the days before to some on the checked
+  day; it's infinity, which an `upper_threshold` fails ([#443](https://github.com/ottogroup/koality/issues/443))
+- The `ReconciliationCheck` page documents that its aggregates are compared as DOUBLEs, so integers above 2^53 that
+  differ may compare equal ([#425](https://github.com/ottogroup/koality/issues/425))
+- Without a `database_accessor`, a filter that failed in a check's data-exists query (a misspelled column, a value
+  that can't be cast, one malformed date in the data), or an `IqrOutlierCheck`'s or `DriftCheck`'s misspelled check
+  column, stopped the whole run; it's that check's `ERROR`, and the other checks run. A missing table still stops
+  the run ([#428](https://github.com/ottogroup/koality/issues/428))
+- With a `database_accessor`, two checks naming a table in different case (`orders`, `Orders`) staged their rows
+  into one DuckDB table, so one ran on the other's rows; each fetch now has its own (a mixed-case name in a staging
+  schema of its own, so it keeps its name)
+  ([#427](https://github.com/ottogroup/koality/issues/427))
+- A `database_accessor` in another case than the attached database's name wasn't found
+  ([#431](https://github.com/ottogroup/koality/issues/431))
 
 ### Security
 
