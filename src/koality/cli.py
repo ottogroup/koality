@@ -645,11 +645,12 @@ def _inherit_mapping(check: object, parts: list[str], bundle: dict[str, Any], co
     key = parts[0]
     if key not in _MAPPING_FIELDS or key == "filters" or key in check:
         return
+    # The first level that sets it, also to something else (e.g. a bundle's `diagnostics: false`) than a mapping
     for level in (bundle, config_dict):
         defaults = level.get("defaults")
-        inherited = defaults.get(key) if isinstance(defaults, dict) else None
-        if isinstance(inherited, dict):
-            check[key] = copy.deepcopy(inherited)
+        if isinstance(defaults, dict) and key in defaults:
+            if isinstance(defaults[key], dict):
+                check[key] = copy.deepcopy(defaults[key])
             return
 
 

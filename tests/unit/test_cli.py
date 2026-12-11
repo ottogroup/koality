@@ -1867,3 +1867,15 @@ def test_a_check_level_overwrite_keeps_the_rest_of_an_inherited_mapping(
     own = config["check_bundles"][0]["checks"][0][key]
     assert own == (expected or {"key_columns": ["id"], "sample_size": 5})
     assert config["check_bundles"][0]["defaults"][key] == inherited
+
+
+def test_a_check_level_overwrite_doesnt_bring_back_what_its_bundle_turned_off() -> None:
+    """The bundle's `diagnostics: false` is what the check inherits, not the global defaults' mapping."""
+    config = {
+        "defaults": {"diagnostics": {"key_columns": ["id"], "sample_size": 3}},
+        "check_bundles": [{"name": "b", "defaults": {"diagnostics": False}, "checks": [{}]}],
+    }
+
+    _apply_overwrites_to_dict(config, [("check_bundles.b.0.diagnostics.sample_size", "5")])
+
+    assert config["check_bundles"][0]["checks"][0] == {"diagnostics": {"sample_size": 5}}

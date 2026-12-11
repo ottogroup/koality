@@ -1217,7 +1217,10 @@ class CheckExecutor:
                 # (https://github.com/ottogroup/koality/issues/393)
                 raise
             except duckdb.Error as e:
-                log.debug("Could not stage the latest value for %s: %s", name, self._error_text(e))
+                if self.masked_values:
+                    log.debug("Could not stage the latest value for %s: %s", name, self._error_text(e))
+                else:
+                    log.debug("Could not stage the latest value for %s", name, exc_info=True)
         for check in self.checks:
             if isinstance(check, FreshnessCheck):
                 if check.staged_table in staged:
