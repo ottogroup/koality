@@ -20,7 +20,7 @@ database_setup: |
       USER 'koality',
       PASSWORD '${MYSQL_PASSWORD}'
   );
-  SET mysql_session_time_zone = 'UTC';  -- TIMESTAMP columns in UTC (see Time zones below)
+  SET mysql_session_time_zone = '+00:00';  -- TIMESTAMP columns in UTC (see Time zones below)
   ATTACH '' AS shop (TYPE mysql, SECRET shop_db);
 database_accessor: shop   # the name the database is attached as
 defaults:
@@ -69,10 +69,10 @@ MySQL and MariaDB store a `TIMESTAMP` as an instant and return it in the connect
 default the server's), and the extension reads that as a timestamp without a time zone, which koality takes as UTC. On a
 server whose time zone isn't UTC, a `TIMESTAMP` is then off by its offset: e.g. on a server in `Europe/Berlin`,
 `2024-01-10 12:00:00` in Berlin (11:00 UTC) is read as 12:00 UTC, and a `FreshnessCheck` or `LagCheck` on it is an hour
-off. `SET mysql_session_time_zone = 'UTC';` before the `ATTACH`, as above, has the extension's connections read in UTC
-([#485](https://github.com/ottogroup/koality/issues/485)); a server without the time zone tables takes `'+00:00'`. A
-`DATETIME` has no time zone and is read as it is, which koality takes as UTC too; the time zone of DuckDB's session
-(`TimeZone`) changes neither. A date filter on a `TIMESTAMP` column then selects the rows of the UTC day.
+off. `SET mysql_session_time_zone = '+00:00';` before the `ATTACH`, as above, has the extension's connections read
+in UTC ([#485](https://github.com/ottogroup/koality/issues/485)); `'UTC'` works too on a server with the time zone
+tables. A `DATETIME` has no time zone and is read as it is, which koality takes as UTC too; the time zone of DuckDB's
+session (`TimeZone`) changes neither. A date filter on a `TIMESTAMP` column then selects the rows of the UTC day.
 
 ## What MySQL runs
 

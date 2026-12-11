@@ -63,7 +63,7 @@ Types of changes:
   extension, and writes results and failing keys to it; the docs have a setup page
   ([#450](https://github.com/ottogroup/koality/issues/450))
 - The MySQL docs say how a `TIMESTAMP` is read on a server whose time zone isn't UTC (as the connection's local time)
-  and recommend `SET mysql_session_time_zone = 'UTC'` before the `ATTACH`, which the services suite tests
+  and recommend `SET mysql_session_time_zone = '+00:00'` before the `ATTACH`, which the services suite tests
   ([#485](https://github.com/ottogroup/koality/issues/485))
 
 ### Changed
