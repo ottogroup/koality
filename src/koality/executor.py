@@ -1216,8 +1216,8 @@ class CheckExecutor:
                 # Not a failure to leave to the check's own queries: the run stops
                 # (https://github.com/ottogroup/koality/issues/393)
                 raise
-            except duckdb.Error:
-                log.debug("Could not stage the latest value for %s", name, exc_info=True)
+            except duckdb.Error as e:
+                log.debug("Could not stage the latest value for %s: %s", name, self._error_text(e))
         for check in self.checks:
             if isinstance(check, FreshnessCheck):
                 if check.staged_table in staged:

@@ -27,6 +27,7 @@ Commands:
 """
 
 import contextlib
+import copy
 import inspect
 import json
 import math
@@ -611,6 +612,7 @@ def _apply_single_overwrite(
                 msg = f"Check index {check_idx} out of range for bundle '{bundle_name}' (has {num_checks} checks)"
                 raise click.BadParameter(msg)
             check = bundle["checks"][check_idx]
+            _inherit_mapping(check, remaining[1:], bundle, config_dict)
             _set_value_at_path(check, remaining[1:], value, is_check_level=True, path=path)
         else:
             # Bundle-level defaults
@@ -632,6 +634,25 @@ def _apply_single_overwrite(
     _set_value_at_path(config_dict["defaults"], parts, value, is_check_level=False, path=path)
 
 
+def _inherit_mapping(check: object, parts: list[str], bundle: dict[str, Any], config_dict: dict[str, Any]) -> None:
+    """Give `check` its own copy of the mapping it inherits that `parts` set a key of (e.g. diagnostics.sample_size).
+
+    The defaults merge such a mapping (e.g. filters_left, diagnostics) whole, not key by key: a check's own one
+    replaces it, so setting one of its keys on the check would drop the others.
+    """
+    if not isinstance(check, dict) or len(parts) < 2:  # noqa: PLR2004 - the mapping and its key
+        return
+    key = parts[0]
+    if key not in _MAPPING_FIELDS or key == "filters" or key in check:
+        return
+    for level in (bundle, config_dict):
+        defaults = level.get("defaults")
+        inherited = defaults.get(key) if isinstance(defaults, dict) else None
+        if isinstance(inherited, dict):
+            check[key] = copy.deepcopy(inherited)
+            return
+
+
 def _bundle_end(config_dict: dict[str, Any], parts: list[str], bundle_lookup: dict[str, int], path: str) -> int | None:
     """Return where the bundle's name ends in `parts` (check_bundles.<name>...), as a name may contain dots.
 
@@ -651,11 +672,11 @@ def _bundle_end(config_dict: dict[str, Any], parts: list[str], bundle_lookup: di
             checks = bundle.get("checks")
             in_range = isinstance(checks, list) and int(remaining[0]) < len(checks)
             return in_range and len(remaining) > 1 and not remaining[1].isdecimal()
-        # A field, followed by more parts only if it's a mapping; or a filter's name (the bundle's or the global
-        # defaults'), which sets its value
+        # A field, followed by more parts only if it's a mapping; or the name of a filter of the bundle's defaults,
+        # which sets its value
         if remaining[0] in _KNOWN_CHECK_FIELDS:
             return len(remaining) == 1 or remaining[0] in _MAPPING_FIELDS
-        return len(remaining) == 1 and remaining[0] in _filter_names(bundle) | _filter_names(config_dict)
+        return len(remaining) == 1 and remaining[0] in _filter_names(bundle)
 
     candidates = [end for end in ends if settable(end)]
     if len(candidates) > 1:
@@ -669,7 +690,7 @@ def _bundle_end(config_dict: dict[str, Any], parts: list[str], bundle_lookup: di
 
 
 def _filter_names(level: object) -> set[str]:
-    """Return the names of the filters in `level`'s defaults (a bundle's, or the config's)."""
+    """Return the names of the filters in `level`'s defaults."""
     defaults = level.get("defaults") if isinstance(level, dict) else None
     filters = defaults.get("filters") if isinstance(defaults, dict) else None
     return set(filters) if isinstance(filters, dict) else set()

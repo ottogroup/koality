@@ -34,8 +34,9 @@ Types of changes:
   too; they're now read as the configuration reads booleans (`on` is true, a typo an error)
   ([#437](https://github.com/ottogroup/koality/issues/437))
 - A check-level `-o` into a nested mapping (e.g. `check_bundles.b.0.diagnostics.sample_size=5`) was turned into a
-  filter and rejected; it sets the field, and `filters_left.<name>`/`filters_right.<name>` set a table filter's value
-  as `filters.<name>` does ([#438](https://github.com/ottogroup/koality/issues/438))
+  filter and rejected; it sets the field, keeping the rest of the mapping the check inherits, and
+  `filters_left.<name>`/`filters_right.<name>` set a table filter's value as `filters.<name>` does
+  ([#438](https://github.com/ottogroup/koality/issues/438))
 - `koality explain --format json` wrote `Infinity`/`NaN`, which strict JSON parsers reject, for a non-finite filter
   value; it writes them as strings ([#439](https://github.com/ottogroup/koality/issues/439))
 - `-o check_bundles.<name>…` couldn't address a bundle whose name contains a dot; a path two bundles' names could

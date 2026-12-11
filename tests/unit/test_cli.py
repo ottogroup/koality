@@ -1820,24 +1820,50 @@ def test_a_defaults_filter_named_like_the_next_part_isnt_a_reading() -> None:
     assert config["check_bundles"][1]["checks"][0] == {"lower_threshold": 1}
 
 
-def test_a_global_defaults_filter_counts_for_a_bundle_path() -> None:
-    """Bundles v1 (3 checks) and v1.2, a filter shop in the global defaults: v1.2.shop is v1.2's filter."""
+def test_a_global_defaults_filter_isnt_a_bundles_field() -> None:
+    """Bundles v1 (3 checks) and v1.2, a filter shop in the global defaults: only v1's check 2 can take v1.2.shop."""
     config = {
         "defaults": {"filters": {"shop": {"column": "s"}}},
         "check_bundles": [{"name": "v1", "checks": [{}, {}, {}]}, {"name": "v1.2", "checks": [{}]}],
     }
 
-    with pytest.raises(click.BadParameter, match="read with the bundles"):
-        _apply_overwrites_to_dict(config, [("check_bundles.v1.2.shop", "X")])
+    _apply_overwrites_to_dict(config, [("check_bundles.v1.2.shop", "X")])
+
+    assert config["check_bundles"][0]["checks"][2] == {"filters": {"shop": {"value": "X"}}}
 
 
 def test_a_bundle_path_without_a_settable_reading_leaves_something_to_set() -> None:
-    """Bundles a and a.b, filter b in the global defaults: a.b=x is a's filter b, not a.b with nothing to set."""
-    config = {
-        "defaults": {"filters": {"b": {"column": "c"}}},
-        "check_bundles": [{"name": "a", "checks": [{}]}, {"name": "a.b", "checks": [{}]}],
-    }
+    """Bundles a and a.b: a.b.x (x no field) is read with a, which reports it, not with a.b and nothing to set."""
+    config = {"check_bundles": [{"name": "a", "checks": [{}]}, {"name": "a.b", "checks": [{}]}]}
 
     _apply_overwrites_to_dict(config, [("check_bundles.a.b", "2024-01-01")])
 
     assert config["check_bundles"][0]["defaults"] == {"b": "2024-01-01"}
+
+
+@pytest.mark.parametrize(
+    ("key", "inherited", "path", "expected"),
+    [
+        (
+            "filters_left",
+            {"day": {"column": "d", "type": "date"}, "shop": {"column": "s", "value": "A"}},
+            "filters_left.shop",
+            {"day": {"column": "d", "type": "date"}, "shop": {"column": "s", "value": "X"}},
+        ),
+        ("diagnostics", {"key_columns": ["id"], "sample_size": 3}, "diagnostics.sample_size", None),
+    ],
+)
+def test_a_check_level_overwrite_keeps_the_rest_of_an_inherited_mapping(
+    key: str,
+    inherited: dict,
+    path: str,
+    expected: dict | None,
+) -> None:
+    """The defaults merge such a mapping whole, so the check gets the inherited one with the field set."""
+    config = {"check_bundles": [{"name": "b", "defaults": {key: inherited}, "checks": [{}]}]}
+
+    _apply_overwrites_to_dict(config, [(f"check_bundles.b.0.{path}", "5" if key == "diagnostics" else "X")])
+
+    own = config["check_bundles"][0]["checks"][0][key]
+    assert own == (expected or {"key_columns": ["id"], "sample_size": 5})
+    assert config["check_bundles"][0]["defaults"][key] == inherited
