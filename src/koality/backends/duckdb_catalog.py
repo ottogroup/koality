@@ -10,6 +10,7 @@ import duckdb
 
 from koality.backends.base import HISTORY_COLUMNS, Backend, keys_columns, result_columns
 from koality.exceptions import DatabaseError
+from koality.models import DatabaseProvider
 from koality.utils import SqlDialect, qualify_table_name, quote_identifier, split_catalog
 
 log = logging.getLogger(__name__)
@@ -17,6 +18,11 @@ log = logging.getLogger(__name__)
 _CATALOG_TABLE_PARTS = 2
 # Types of attached databases whose floating-point columns can't store infinity or NaN
 _WITHOUT_INFINITY = frozenset({"mysql", "mssql"})
+# Types of attached databases that compare text by a collation, by default case-insensitively: their extension sends
+# a comparison with a literal as it is (mssql) or with a binary collation (mysql, also MariaDB), and COUNT(DISTINCT) as
+# it is (https://github.com/ottogroup/koality/issues/476)
+_COLLATED_LITERALS = frozenset({"mssql"})
+_COLLATED_DISTINCT = frozenset({"mssql", "mysql"})
 
 
 def _finite(value: object) -> object:
@@ -34,6 +40,20 @@ class DuckDBBackend(Backend):
     type: ClassVar[str] = "duckdb"
 
     reads_text_offsets = True
+
+    def __init__(
+        self,
+        duckdb_client: duckdb.DuckDBPyConnection,
+        database_accessor: str,
+        database_provider: DatabaseProvider | None,
+        *,
+        owns_connection: bool = False,
+    ) -> None:
+        """Bind the backend (see `Backend`); how the source compares text follows the attached database's type."""
+        super().__init__(duckdb_client, database_accessor, database_provider, owns_connection=owns_connection)
+        catalog_type = str(database_provider.type).lower() if database_provider is not None else ""
+        self.compares_text_exactly = catalog_type not in _COLLATED_LITERALS
+        self.counts_distinct_exactly = catalog_type not in _COLLATED_DISTINCT
 
     def through_day(self, column: str, day: str) -> str:
         """Return whether `column` is on or before `day`, also text with a UTC offset (see `SqlDialect.through_day`)."""

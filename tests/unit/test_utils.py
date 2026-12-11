@@ -532,3 +532,49 @@ def test_a_backend_bounds_a_day_by_its_date_duckdb_also_text_with_an_offset() ->
     duckdb_sql = DuckDBBackend.through_day(object.__new__(DuckDBBackend), "d", "2024-01-10")
     assert "TIMESTAMPTZ '2024-01-11 00:00:00+00'" in duckdb_sql
     assert duckdb_sql.endswith("ELSE CAST(d AS DATE) <= DATE '2024-01-10' END")
+
+
+def test_bigquery_names_a_dotted_identifier_column_with_an_underscore() -> None:
+    """BigQuery column names can't have a dot: META.SHOP is META_SHOP (https://github.com/ottogroup/koality/issues/472)."""
+    client = _CapturingClient()
+    backend = BigQueryBackend(client, "bq", None)  # ty: ignore[invalid-argument-type]
+    now = dt.datetime(2024, 1, 11, tzinfo=dt.UTC)
+
+    backend.write_results("dq.results", [{"DATE": "2024-01-10", "META.SHOP": "s1"}], "META.SHOP", now)
+    backend.write_keys("dq.keys", [{"DATE": "2024-01-10", "META.SHOP": "s1"}], "META.SHOP", now)
+    # The stand-in returns no relation to read rows from
+    with pytest.raises(AttributeError):
+        backend.read_results("dq.results", "META.SHOP", ["m"], (dt.date(2024, 1, 1), dt.date(2024, 1, 10)))
+
+    results, keys, history = client.bigquery
+    assert "`META_SHOP`" in results
+    assert "'s1'" in results
+    assert "`META_SHOP`" in keys
+    assert "'s1'" in keys
+    assert "`META_SHOP` AS IDENTIFIER" in history
+    assert "META.SHOP" not in results + keys + history
+
+
+def test_a_remote_bigquery_aggregate_loses_a_semicolon_before_a_hash_comment() -> None:
+    """Read as BigQuery reads it, where `#` starts a comment (https://github.com/ottogroup/koality/issues/472)."""
+    from koality.checks import ReconciliationCheck  # noqa: PLC0415
+    from koality.utils import DUCKDB_DIALECT  # noqa: PLC0415
+
+    check = ReconciliationCheck(
+        "pg",
+        None,
+        "mart.orders",
+        "public.orders",
+        "n",
+        "SUM({column:amount}); # total",
+        left_accessor="bq",
+        right_accessor="pg",
+    )
+    bigquery = BigQueryBackend(duckdb.connect(), "bq", None)
+
+    query = check.remote_query("left", bigquery, "`mart.orders`")
+
+    assert "SUM(amount)\n" in query
+    assert ";" not in query
+    # DuckDB has no # comments: as DuckDB reads it, the semicolon isn't trailing
+    assert ";" in check.remote_query("left", DUCKDB_DIALECT, "orders")

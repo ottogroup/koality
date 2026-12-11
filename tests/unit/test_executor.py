@@ -14,7 +14,7 @@ from koality.backends import DuckDBBackend
 from koality.checks import CountCheck, NullRatioCheck
 from koality.exceptions import DatabaseError
 from koality.executor import CheckExecutor, _filter_key, aggregate_staging, create_checks
-from koality.models import Config
+from koality.models import Config, DatabaseProvider
 
 
 @pytest.fixture
@@ -451,6 +451,70 @@ def test_aggregate_staging_groups_the_aggregate_checks_by_table_and_filters() ->
         "koality_aggregates_1": [checks[1]],
     }
     assert [check.aggregate_table for check in checks] == ["koality_aggregates_0", "koality_aggregates_1", None]
+
+
+def _provider(catalog_type: str) -> DatabaseProvider:
+    return DatabaseProvider("src", 1, "", None, {}, False, catalog_type, False, False, None)  # noqa: FBT003
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("catalog_type", "computed"),
+    [
+        ("duckdb", ["count", "shop_count", "values", "duplicates", "number_values", "number_duplicates"]),
+        ("postgres", ["count", "shop_count", "values", "duplicates", "number_values", "number_duplicates"]),
+        # The extension compares with literals in a binary collation, but counts distinct values by the column's
+        ("mysql", ["count", "shop_count", "values", "number_values"]),
+        # Neither: only checks without a text filter, text values or distinct values
+        ("mssql", ["count", "number_values"]),
+    ],
+)
+def test_a_source_comparing_text_by_a_collation_computes_only_exact_checks(
+    catalog_type: str,
+    computed: list[str],
+) -> None:
+    """Values computed at the source equal DuckDB's, also where it compares text case-insensitively.
+
+    https://github.com/ottogroup/koality/issues/476
+    """
+    day = {"day": {"column": "d", "value": "2024-01-10", "type": "date"}}
+    shop = {**day, "shop": {"column": "shop", "value": "ok", "type": "identifier"}}
+    # An identifier filter of every value compares nothing
+    every_shop = {**day, "shop": {"column": "shop", "value": "*", "type": "identifier"}}
+    checks_config = {
+        "count": {"check_type": "CountCheck", "check_column": "*", "filters": every_shop},
+        "shop_count": {"check_type": "CountCheck", "check_column": "*", "filters": shop},
+        "values": {
+            "check_type": "ValueSetCheck",
+            "check_column": "v",
+            "value_set": ["a"],
+            "direction": "values_in_set",
+        },
+        "duplicates": {"check_type": "DuplicateCheck", "check_column": "v"},
+        "number_values": {
+            "check_type": "ValueSetCheck",
+            "check_column": "n",
+            "value_set": [1, 2],
+            "direction": "set_in_values",
+        },
+        "number_duplicates": {"check_type": "DistinctRatioCheck", "check_column": "n"},
+    }
+    config = Config.model_validate(
+        {
+            "name": "collation",
+            "database_setup": "",
+            "database_accessor": "src",
+            "defaults": {"table": "t", "filters": day, "aggregate_at_source": True},
+            "check_bundles": [
+                {"name": "b", "checks": [{**check, "lower_threshold": 0} for check in checks_config.values()]},
+            ],
+        },
+    )
+    checks = dict(zip(checks_config, create_checks(config), strict=True))
+
+    aggregate_staging(checks.values(), DuckDBBackend(duckdb.connect(), "src", _provider(catalog_type)))
+
+    assert [name for name, check in checks.items() if check.aggregate_table is not None] == computed
 
 
 class _FailingColumns:

@@ -132,10 +132,16 @@ def _profile(
     duckdb_client.register(f"{_PROFILE_TABLE}_rows", rows)
     duckdb_client.execute(f"CREATE OR REPLACE TEMP TABLE {_PROFILE_TABLE} AS SELECT * FROM {_PROFILE_TABLE}_rows")  # noqa: S608
     # A DATE column as a TIMESTAMP: DuckDB's SUMMARIZE raises for a date far from today (e.g. 9999-12-31 as valid_to)
-    # (https://github.com/ottogroup/koality/issues/433)
+    # (https://github.com/ottogroup/koality/issues/433); an extension's alias of VARCHAR (e.g. the mssql extension's
+    # MSSQL_VARCHAR(30)) as VARCHAR, which SUMMARIZE then names it, so it's text (https://github.com/ottogroup/koality/issues/477)
+    profile = duckdb_client.sql(f"SELECT * FROM {_PROFILE_TABLE}")  # noqa: S608
     columns = ", ".join(
-        f"TRY_CAST({quoted} AS TIMESTAMP) AS {quoted}" if type_ == "DATE" else quoted
-        for name, type_, *_ in duckdb_client.sql(f"DESCRIBE {_PROFILE_TABLE}").fetchall()
+        f"TRY_CAST({quoted} AS TIMESTAMP) AS {quoted}"
+        if str(type_) == "DATE"
+        else f"CAST({quoted} AS VARCHAR) AS {quoted}"
+        if type_.id == "varchar" and str(type_) != "VARCHAR"
+        else quoted
+        for name, type_ in zip(profile.columns, profile.types, strict=True)
         for quoted in ['"' + name.replace('"', '""') + '"']
     )
     summary = duckdb_client.sql(f"SUMMARIZE SELECT {columns} FROM {_PROFILE_TABLE}")  # noqa: S608

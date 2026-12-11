@@ -33,6 +33,7 @@ from koality.utils import (
     format_filter_value,
     format_sql,
     identifier_column_name,
+    is_text_sql,
     parse_date,
     qualify_table_name,
     quote_identifier,
@@ -258,7 +259,7 @@ def _epoch_utc(column: str) -> str:
     text = f"upper(trim(CAST({column} AS VARCHAR)))"
     # DuckDB reads an offset only right after the time (`10:00:00+02:00`, not `10:00:00 +02:00`)
     zoned = rf"regexp_replace({text}, '\s+([+-][0-9]|Z$)', '\1')"
-    has_zone = f"typeof({column}) = 'VARCHAR' AND regexp_matches({text}, '{_TEXT_TIME_ZONE}')"
+    has_zone = f"{is_text_sql(column)} AND regexp_matches({text}, '{_TEXT_TIME_ZONE}')"
     branches = [
         f"WHEN typeof({column}) = 'TIMESTAMP WITH TIME ZONE' THEN epoch(CAST({column} AS TIMESTAMPTZ))",
         f"WHEN {has_zone} THEN epoch(CAST({zoned} AS TIMESTAMPTZ))",
@@ -1701,14 +1702,20 @@ class ValueSetCheck(ColumnTransformationCheck):
         return f"CASE WHEN {before} = 0 THEN 1e0 ELSE {both} * 1e0 / {before} END"
 
     def source_aggregate(self, dialect: SqlDialect) -> str | None:
-        """Return the check's value in `dialect`'s SQL; None for the known values, which aren't one aggregate."""
+        """Return the check's value in `dialect`'s SQL; None for the known values, which aren't one aggregate.
+
+        None too where the source compares text otherwise than DuckDB: with `reference_days`, distinct values
+        (`counts_distinct_exactly`), else a text value of the set (`compares_text_exactly`).
+        """
         column = self.source_column(dialect)
         if self.reference_days is not None:
-            if self._known:
+            if self._known or not dialect.counts_distinct_exactly:
                 return None
             date_column = str((self.date_filter or {}).get("column"))
             day = dialect.date_column(dialect.column(date_column))
             return self._history_share(column, day, dialect.date_literal(self.date_filter_value))
+        if not dialect.compares_text_exactly and any(isinstance(value, str) for value in self.value_set):
+            return None
         if self.direction == "set_in_values":
             return self._set_share(column, dialect)
         values = dialect.format_filter_value(self.value_set, "IN")
@@ -2094,8 +2101,13 @@ class DuplicateCheck(ColumnTransformationCheck):
         # A row of the key's values: NULLs in it compare as equal, as in GROUP BY
         return f"COUNT(*) - COUNT(DISTINCT ({', '.join(self.key_columns)})) AS {self.name}"
 
-    def source_aggregate(self, dialect: SqlDialect) -> str:
-        """Return the number of duplicates in `dialect`'s SQL (a composite key as its `row_value`)."""
+    def source_aggregate(self, dialect: SqlDialect) -> str | None:
+        """Return the number of duplicates in `dialect`'s SQL (a composite key as its `row_value`).
+
+        None where distinct values are counted otherwise than in DuckDB (`counts_distinct_exactly`).
+        """
+        if not dialect.counts_distinct_exactly:
+            return None
         if self.check_columns is None:
             return f"COUNT(*) - COUNT(DISTINCT {self.source_column(dialect)})"
         return f"COUNT(*) - COUNT(DISTINCT {dialect.row_value([dialect.column(c) for c in self.check_columns])})"
@@ -2168,9 +2180,9 @@ class DistinctRatioCheck(ColumnTransformationCheck):
         """Return the SQL statement for the distinct values divided by the values."""
         return f"{self._ratio(self.in_memory_column)} AS {self.name}"
 
-    def source_aggregate(self, dialect: SqlDialect) -> str:
-        """Return the distinct values divided by the values in `dialect`'s SQL."""
-        return self._ratio(self.source_column(dialect))
+    def source_aggregate(self, dialect: SqlDialect) -> str | None:
+        """Return the distinct values divided by the values in `dialect`'s SQL; None as in `DuplicateCheck`'s."""
+        return self._ratio(self.source_column(dialect)) if dialect.counts_distinct_exactly else None
 
     @staticmethod
     def _ratio(column: str) -> str:
@@ -2254,8 +2266,10 @@ class CountCheck(ColumnTransformationCheck):
 
         return f"COUNT({self.in_memory_column}) AS {self.name}"
 
-    def source_aggregate(self, dialect: SqlDialect) -> str:
-        """Return the count in `dialect`'s SQL."""
+    def source_aggregate(self, dialect: SqlDialect) -> str | None:
+        """Return the count in `dialect`'s SQL; a distinct one None as in `DuplicateCheck`'s."""
+        if self.distinct and not dialect.counts_distinct_exactly:
+            return None
         return f"COUNT({'DISTINCT ' if self.distinct else ''}{self.source_column(dialect)})"
 
     def assemble_name(self) -> str:
@@ -3116,6 +3130,9 @@ class ReconciliationCheck(TwoTableCheck):
         In `dialect`'s SQL (its source's), with its filters; `table_ref` is how that source names the table.
         """
         aggregate = self.aggregate if side == "left" else self.aggregate_right or self.aggregate
+        # Also a semicolon only the source's reading finds trailing, e.g. before BigQuery's `# comment`
+        # (https://github.com/ottogroup/koality/issues/472)
+        aggregate = strip_trailing_semicolons(aggregate, backslash_escapes=dialect.backslash_escapes)
         aggregate = in_sql_code(
             aggregate,
             lambda code: CustomSqlCheck.COLUMN_PLACEHOLDER.sub(
@@ -4112,16 +4129,18 @@ class FreshnessCheck(SourceQueryCheck):
 
     def check(self, duckdb_client: duckdb.DuckDBPyConnection) -> dict:
         """Look up the latest value's type (a source without date types, e.g. SQLite, gives text), then check it."""
-        rows = []
+        types = []
         if self.source_error is None:
             try:
-                rows = duckdb_client.sql(f"SELECT typeof(latest) FROM {self._latest()} LIMIT 1").fetchall()
+                types = duckdb_client.sql(f"SELECT latest FROM {self._latest()} LIMIT 0").types
             except duckdb.InterruptException:
                 raise
             except duckdb.Error:
                 # The check's own query reports it
-                rows = []
-        self._latest_is_text = bool(rows) and rows[0][0] == "VARCHAR"
+                types = []
+        # By the type's id, as an alias of VARCHAR is text too, e.g. the mssql extension's MSSQL_VARCHAR(30)
+        # (https://github.com/ottogroup/koality/issues/477)
+        self._latest_is_text = bool(types) and types[0].id == "varchar"
         return super().check(duckdb_client)
 
     def assemble_data_exists_query(self) -> str:

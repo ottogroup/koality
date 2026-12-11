@@ -20,6 +20,7 @@ database_setup: |
       USER 'koality',
       PASSWORD '${MYSQL_PASSWORD}'
   );
+  SET mysql_session_time_zone = 'UTC';  -- TIMESTAMP columns in UTC (see Time zones below)
   ATTACH '' AS shop (TYPE mysql, SECRET shop_db);
 database_accessor: shop   # the name the database is attached as
 defaults:
@@ -62,8 +63,26 @@ thresholds are `NULL` too. The user needs `SELECT` on the checked tables and, fo
 the result table (and `CREATE` on its database, to create the table on the first run). To check without writing,
 leave `result_table` out and attach the database read-only: `ATTACH '' AS shop (TYPE mysql, SECRET shop_db, READ_ONLY)`.
 
+## Time zones
+
+MySQL and MariaDB store a `TIMESTAMP` as an instant and return it in the connection's time zone (`time_zone`, by
+default the server's), and the extension reads that as a timestamp without a time zone, which koality takes as UTC. On a
+server whose time zone isn't UTC, a `TIMESTAMP` is then off by its offset: e.g. on a server in `Europe/Berlin`,
+`2024-01-10 12:00:00` in Berlin (11:00 UTC) is read as 12:00 UTC, and a `FreshnessCheck` or `LagCheck` on it is an hour
+off. `SET mysql_session_time_zone = 'UTC';` before the `ATTACH`, as above, has the extension's connections read in UTC
+([#485](https://github.com/ottogroup/koality/issues/485)); a server without the time zone tables takes `'+00:00'`. A
+`DATETIME` has no time zone and is read as it is, which koality takes as UTC too; the time zone of DuckDB's session
+(`TimeZone`) changes neither. A date filter on a `TIMESTAMP` column then selects the rows of the UTC day.
+
 ## What MySQL runs
 
 Koality reads each table once per run, with one query for all checks on it (see `koality explain`); the extension
 pushes its filters down to MySQL, so only the rows they select leave the database. To see the statements sent to
 MySQL, add `SET mysql_debug_show_queries = true;` to `database_setup`.
+
+MySQL and MariaDB compare text by a collation, by default case-insensitively (e.g. MySQL's `utf8mb4_0900_ai_ci`). The
+extension compares a filter's value with a binary collation, as exactly as DuckDB, but would count distinct values by
+the column's: `'ok'` and `'OK'` as one value (in MariaDB, `'ok '` too). So with `aggregate_at_source`, koality doesn't
+compute a check counting distinct values (`DuplicateCheck`, `DistinctRatioCheck`, a distinct `CountCheck`, a
+`ValueSetCheck` with `reference_days`) at the source; their rows are fetched, and the values are DuckDB's
+([#476](https://github.com/ottogroup/koality/issues/476)).

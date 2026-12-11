@@ -62,6 +62,9 @@ Types of changes:
 - SQL Server is tested: the services suite runs every check type against SQL Server 2022 through the community `mssql`
   extension, and writes results and failing keys to it; the docs have a setup page
   ([#450](https://github.com/ottogroup/koality/issues/450))
+- The MySQL docs say how a `TIMESTAMP` is read on a server whose time zone isn't UTC (as the connection's local time)
+  and recommend `SET mysql_session_time_zone = 'UTC'` before the `ATTACH`, which the services suite tests
+  ([#485](https://github.com/ottogroup/koality/issues/485))
 
 ### Changed
 
@@ -93,6 +96,17 @@ Types of changes:
 
 ### Fixed
 
+- With `aggregate_at_source`, a value computed at a source comparing text by a case-insensitive collation differed
+  from DuckDB's (a filter on `'ok'` also counted `'OK'` and `'ok '`). Now a check isn't computed in SQL Server if it
+  has a filter on a text value or a `ValueSetCheck`'s text values, nor in SQL Server, MySQL or MariaDB if it counts
+  distinct values; their rows are fetched ([#476](https://github.com/ottogroup/koality/issues/476))
+- A text column the `mssql` extension types as `MSSQL_VARCHAR(n)` or `MSSQL_NVARCHAR(n)` (its default) is text: a
+  `FreshnessCheck` on it failed, and `koality init` proposed no `ValueSetCheck` or `DuplicateCheck` for it
+  ([#477](https://github.com/ottogroup/koality/issues/477))
+- With `identifier_format: column_name`, an identifier filter on a struct's field (`META.SHOP`) named a column BigQuery
+  rejects in a BigQuery `result_table` or `keys_table`: there it is `META_SHOP`. A `ReconciliationCheck`'s aggregate
+  computed in BigQuery kept a trailing semicolon before a `#` comment
+  ([#472](https://github.com/ottogroup/koality/issues/472))
 - A filter's `value: null` with the `=` operator, documented as IS NULL, was rejected as missing a value; a check's
   own explicit `null` is now IS NULL. A value left out, or a `null` in the defaults (a value left for each check to
   set), is still an error ([#430](https://github.com/ottogroup/koality/issues/430))

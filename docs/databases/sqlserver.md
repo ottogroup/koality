@@ -22,7 +22,6 @@ database_setup: |
       USER 'koality',
       PASSWORD '${MSSQL_PASSWORD}'
   );
-  SET mssql_catalog_native_types = false;  -- text columns as VARCHAR (see Column types below)
   ATTACH '' AS shop (TYPE mssql, SECRET shop_db);
 database_accessor: shop   # the name the database is attached as
 defaults:
@@ -72,10 +71,11 @@ attach the database read-only: `ATTACH '' AS shop (TYPE mssql, SECRET shop_db, R
 ## Column types
 
 By default the extension gives a `VARCHAR(n)` or `NVARCHAR(n)` column the type `MSSQL_VARCHAR(n)` or
-`MSSQL_NVARCHAR(n)`, which koality doesn't take for text yet: a `FreshnessCheck` on a text column fails, and
-`koality init` doesn't treat them as text ([#477](https://github.com/ottogroup/koality/issues/477)).
-`SET mssql_catalog_native_types = false;` before the `ATTACH`, as above, makes them `VARCHAR`. A `SchemaCheck` compares the types DuckDB gives the columns: e.g. `VARCHAR`,
-`INTEGER`, `DECIMAL(18,3)`, `TIMESTAMP_NS` for a `DATETIME2` and `BOOLEAN` for a `BIT`.
+`MSSQL_NVARCHAR(n)`, an alias of `VARCHAR` that koality takes for text, e.g. in a `FreshnessCheck` on a text column and
+in `koality init` ([#477](https://github.com/ottogroup/koality/issues/477)). `SET mssql_catalog_native_types = false;`
+before the `ATTACH` makes them plain `VARCHAR`. A `SchemaCheck` compares the types DuckDB gives the columns: e.g.
+`MSSQL_VARCHAR(30)` (`VARCHAR` with that setting), `INTEGER`, `DECIMAL(18,3)`, `TIMESTAMP_NS` for a `DATETIME2` and
+`BOOLEAN` for a `BIT`.
 
 ## What SQL Server runs
 
@@ -88,8 +88,10 @@ shows each query's plan: a `Mssql Scan` with the T-SQL sent, or a `Mssql Catalog
 SQL Server compares text by the column's collation, by default case-insensitive and ignoring trailing spaces (e.g.
 `SQL_Latin1_General_CP1_CI_AS`), where DuckDB compares exactly. Without `aggregate_at_source` that doesn't change a
 check's value: the rows a filter fetches are filtered again in DuckDB, where the checks run (only a `FreshnessCheck`'s
-latest value is found by SQL Server). With `aggregate_at_source`, a value computed at the source follows the
-collation: a filter on `'ok'` also counts the rows with `'OK'` and `'ok '`, and so does a comparison or grouping that
-SQL Server runs, e.g. a `DuplicateCheck`'s. Keep `aggregate_at_source` off for such columns, or give them a
-case-sensitive (`_CS_`) or binary (`_BIN2`) collation
-([#476](https://github.com/ottogroup/koality/issues/476)).
+latest value is found by SQL Server). A value computed at the source would follow the collation: a filter on `'ok'`
+would also count the rows with `'OK'` and `'ok '`, and a `DuplicateCheck` would count them as one value. So with
+`aggregate_at_source`, koality doesn't compute a check at SQL Server that has a filter on a text value (a date filter
+is fine), compares text with a `ValueSetCheck`'s values or counts distinct values; their rows are fetched, and the
+values are DuckDB's ([#476](https://github.com/ottogroup/koality/issues/476)). A `ReconciliationCheck`'s side in
+SQL Server (`left_accessor` or `right_accessor`) is always computed there, so its filters and aggregate follow the
+collation.

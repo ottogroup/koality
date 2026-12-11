@@ -36,9 +36,9 @@ from koality.backends import (
     duckdb_catalog,
     register_backend,
 )
-from koality.executor import CHECK_MAP, CheckExecutor, create_checks
+from koality.executor import CHECK_MAP, CheckExecutor, create_checks, source_aggregate
 from koality.models import Config
-from koality.utils import DUCKDB_DIALECT
+from koality.utils import DUCKDB_DIALECT, sql_literal
 
 if TYPE_CHECKING:
     from testcontainers.core.network import Network
@@ -1211,7 +1211,7 @@ def test_check_computed_at_the_source_gives_the_same_result(
     # Computed at the source where its dialect computes it (not e.g. a MinCheck in BigQuery, whose NaN differs:
     # https://github.com/ottogroup/koality/issues/385), not fallen back to fetching rows; the value is the source's,
     # also for a failed check, whose diagnostics come from its rows fetched afterwards
-    computed = executor.checks[0].source_aggregate(executor.backend) is not None
+    computed = source_aggregate(executor.checks[0], executor.backend) is not None
     assert (executor.checks[0].aggregate_table is not None) == computed
 
 
@@ -2024,3 +2024,195 @@ def test_results_and_keys_persist_to_sqlserver(
     assert keys == [("amount_null_ratio", '{"skuCode": "X 1"}')] * 2
     assert [(row["DATE"], row["VALUE"]) for row in history] == [(dt.date(2024, 1, 10), 4.0)] * 2
     assert (types["DATE"], types["VALUE"], types["INSERT_TIMESTAMP"]) == ("date", "float", "datetime2")
+
+
+# Text a case-insensitive collation (SQL Server's, MySQL's and MariaDB's defaults) compares otherwise than DuckDB
+COLLATION_ROWS = "('2024-01-10', 'ok', 'a'), ('2024-01-10', 'OK', 'A'), ('2024-01-10', 'ok ', 'b')"
+# DuckDB's values: one row with s = 'ok', two with s LIKE 'o%', three distinct s, one v of three in the set
+COLLATION_VALUES = {
+    "row_count": 1.0,
+    "s_count": 2.0,
+    "s_duplicates": 0.0,
+    "s_distinct_ratio": 1.0,
+    "s_distinct_count": 3.0,
+    "v_values_in_set_ratio": 1 / 3,
+}
+
+
+def _collation_values(setup: str, make_executor: Callable[[Config], CheckExecutor], *, at_source: bool) -> dict:
+    """Return the values of checks on the table `coll` (`COLLATION_ROWS`), with aggregate_at_source or without."""
+    text_filter = {**DATE_FILTER, "s": {"column": "s", "value": "ok"}}
+    like_filter = {**DATE_FILTER, "s": {"column": "s", "operator": "LIKE", "value": "o%"}}
+    checks = [
+        {"check_type": "CountCheck", "check_column": "*", "filters": text_filter},
+        {"check_type": "CountCheck", "check_column": "s", "filters": like_filter},
+        {"check_type": "DuplicateCheck", "check_column": "s"},
+        {"check_type": "DistinctRatioCheck", "check_column": "s"},
+        {"check_type": "CountCheck", "check_column": "s", "distinct": True},
+        {"check_type": "ValueSetCheck", "check_column": "v", "value_set": ["a"], "direction": "values_in_set"},
+    ]
+    config = Config.model_validate(
+        {
+            "name": "collation",
+            "database_setup": setup,
+            "database_accessor": "src",
+            "defaults": {"table": "coll", "filters": DATE_FILTER, "aggregate_at_source": at_source},
+            "check_bundles": [{"name": "bundle", "checks": [{**check, "lower_threshold": 0} for check in checks]}],
+        },
+    )
+    executor = make_executor(config)
+    executor.run()
+    assert not executor.check_errored, executor.result_dicts
+    return {result["METRIC_NAME"]: result["VALUE"] for result in executor.result_dicts}
+
+
+@pytest.mark.services
+@pytest.mark.parametrize("service", ["mysql_service", "mariadb_service", "sqlserver_service"])
+def test_values_at_a_case_insensitive_source_are_duckdb_s(
+    service: str,
+    request: pytest.FixtureRequest,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """With aggregate_at_source, a source's collation doesn't change a value.
+
+    https://github.com/ottogroup/koality/issues/476
+    """
+    setup = request.getfixturevalue(service).database_setup
+    conn = _connect(setup)
+    try:
+        if service == "sqlserver_service":
+            for statement in (
+                "DROP TABLE IF EXISTS dbo.coll",
+                "CREATE TABLE dbo.coll (d DATE, s NVARCHAR(10), v VARCHAR(10))",
+                f"INSERT INTO dbo.coll VALUES {COLLATION_ROWS}",  # noqa: S608
+            ):
+                conn.execute("SELECT mssql_exec('src', ?)", [statement]).fetchall()
+        else:
+            for statement in (
+                "DROP TABLE IF EXISTS coll",
+                "CREATE TABLE coll (d DATE, s VARCHAR(10), v VARCHAR(10))",
+                f"INSERT INTO coll VALUES {COLLATION_ROWS}",  # noqa: S608
+            ):
+                conn.execute(f"CALL mysql_execute('src', {sql_literal(statement)})")
+    finally:
+        conn.close()
+
+    fetched = _collation_values(setup, make_executor, at_source=False)
+    at_source = _collation_values(setup, make_executor, at_source=True)
+
+    assert fetched == pytest.approx(COLLATION_VALUES)
+    assert at_source == pytest.approx(COLLATION_VALUES)
+
+
+@pytest.mark.services
+def test_sql_server_s_own_text_types_are_text(
+    sqlserver_service: Service,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """VARCHAR(n) as the extension types it by default, MSSQL_VARCHAR(n), is text to a FreshnessCheck and to init.
+
+    https://github.com/ottogroup/koality/issues/477
+    """
+    from koality.init import propose_config  # noqa: PLC0415
+
+    native = sqlserver_service.database_setup.replace("SET mssql_catalog_native_types = false; ", "")
+    assert native != sqlserver_service.database_setup
+    conn = _connect(native)
+    try:
+        for statement in (
+            "DROP TABLE IF EXISTS dbo.texts",
+            "CREATE TABLE dbo.texts (d DATE, status NVARCHAR(10), ts VARCHAR(30))",
+            (
+                "INSERT INTO dbo.texts VALUES ('2024-01-10', N'ok', '2024-01-10 10:00:00'), "
+                "('2024-01-10', N'cancelled', '2024-01-10 11:00:00+01:00')"
+            ),
+        ):
+            conn.execute("SELECT mssql_exec('src', ?)", [statement]).fetchall()
+    finally:
+        conn.close()
+    conn = _connect(native)
+    try:
+        types = conn.execute("SELECT typeof(status), typeof(ts) FROM src.texts LIMIT 1").fetchall()
+        config, _ = propose_config(conn, table="texts", database_setup=native, database_accessor="src")
+    finally:
+        conn.close()
+    checks = [
+        {"check_type": "FreshnessCheck", "check_column": "ts", "unit": "hours", "upper_threshold": 24},
+        {
+            "check_type": "LagCheck",
+            "start_column": "ts",
+            "end_column": "ts",
+            "quantile": 0.5,
+            "unit": "minutes",
+            "upper_threshold": 1,
+        },
+    ]
+    executor = make_executor(
+        Config.model_validate(
+            {
+                "name": "native-text",
+                "database_setup": native,
+                "database_accessor": "src",
+                "defaults": {"table": "texts", "filters": DATE_FILTER},
+                "check_bundles": [{"name": "bundle", "checks": checks}],
+            },
+        ),
+    )
+    executor.run()
+
+    assert types == [("MSSQL_NVARCHAR(10)", "MSSQL_VARCHAR(30)")]
+    assert not executor.check_errored, executor.result_dicts
+    # The latest is 10:00 UTC (11:00+01:00), 14 hours before the day's end
+    assert [result["VALUE"] for result in executor.result_dicts] == [14.0, 0.0]
+    proposed = config["check_bundles"][0]["checks"]
+    value_sets = {
+        check["check_column"]: check["value_set"] for check in proposed if check["check_type"] == "ValueSetCheck"
+    }
+    assert value_sets["status"] == ["cancelled", "ok"]
+
+
+@pytest.mark.services
+@pytest.mark.parametrize("service", ["mysql_service", "mariadb_service"])
+# The connection's time zone, the server's by default: +01:00 stands in for a server in e.g. Europe/Berlin
+@pytest.mark.parametrize(("time_zone", "hours"), [("+01:00", 12.0), ("UTC", 13.0), ("+00:00", 13.0)])
+def test_a_mysql_timestamp_is_read_in_the_connection_s_time_zone(
+    service: str,
+    time_zone: str,
+    hours: float,
+    request: pytest.FixtureRequest,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """A TIMESTAMP is read as the connection's local time: in UTC with mysql_session_time_zone = 'UTC'.
+
+    https://github.com/ottogroup/koality/issues/485
+    """
+    setup = request.getfixturevalue(service).database_setup
+    conn = _connect(setup)
+    try:
+        for statement in (
+            "DROP TABLE IF EXISTS stamps",
+            "CREATE TABLE stamps (d DATE, ts TIMESTAMP)",
+            # 11:00 UTC, whatever the connection's time zone
+            "INSERT INTO stamps VALUES ('2024-01-10', FROM_UNIXTIME(1704884400))",
+        ):
+            conn.execute(f"CALL mysql_execute('src', {sql_literal(statement)})")
+    finally:
+        conn.close()
+    zoned = setup.replace("ATTACH", f"SET mysql_session_time_zone = '{time_zone}'; ATTACH")
+    check = {"check_type": "FreshnessCheck", "check_column": "ts", "unit": "hours", "upper_threshold": 24}
+    executor = make_executor(
+        Config.model_validate(
+            {
+                "name": "mysql-time-zone",
+                "database_setup": zoned,
+                "database_accessor": "src",
+                "defaults": {"table": "stamps", "filters": DATE_FILTER},
+                "check_bundles": [{"name": "bundle", "checks": [check]}],
+            },
+        ),
+    )
+    executor.run()
+
+    assert not executor.check_errored, executor.result_dicts
+    # From the latest value to the day's end: 13 hours from 11:00 UTC, 12 from 12:00 (11:00 UTC read in +01:00)
+    assert [result["VALUE"] for result in executor.result_dicts] == [hours]

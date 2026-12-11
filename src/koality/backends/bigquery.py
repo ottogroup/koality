@@ -179,6 +179,15 @@ def bigquery_literal(value: object) -> str:
     return literal_with(value, _bigquery_quote, "FLOAT64")
 
 
+def _column_name(name: str) -> str:
+    """Return the name of a result or keys table column in BigQuery, whose column names can't have a dot.
+
+    An identifier field of a struct's field (`META.SHOP`, see `identifier_column_name`) is `META_SHOP`. Only in
+    BigQuery: elsewhere existing tables have the column as it is (https://github.com/ottogroup/koality/issues/472).
+    """
+    return name.replace(".", "_")
+
+
 def _dollar_quoted(sql: str) -> str:
     """Return `sql` dollar-quoted, with a tag that cannot occur in it (e.g. inside a filter value).
 
@@ -387,7 +396,8 @@ class BigQueryBackend(Backend):
     ) -> list[dict]:
         """Read `result_table` through BigQuery, as `write_results` writes it; see `Backend.read_results`."""
         selected = ", ".join(
-            f"`{identifier_column}` AS IDENTIFIER" if name == "IDENTIFIER" else f"`{name}`" for name in HISTORY_COLUMNS
+            f"`{_column_name(identifier_column)}` AS IDENTIFIER" if name == "IDENTIFIER" else f"`{name}`"
+            for name in HISTORY_COLUMNS
         )
         metrics = ", ".join(bigquery_literal(name) for name in metric_names)
         sql = (
@@ -431,8 +441,8 @@ class BigQueryBackend(Backend):
 
     def _append(self, result_table: str, rows: list[dict], columns: dict[str, str], now: dt.datetime) -> str:
         """Append `rows` (their values of `columns`, `now` as INSERT_TIMESTAMP) to a table, creating it if needed."""
-        column_definitions = ", ".join(f"`{name}` {type_}" for name, type_ in columns.items())
-        column_list = ", ".join(f"`{name}`" for name in columns)
+        column_definitions = ", ".join(f"`{_column_name(name)}` {type_}" for name, type_ in columns.items())
+        column_list = ", ".join(f"`{_column_name(name)}`" for name in columns)
         values = ", ".join(
             "("
             + ", ".join(bigquery_literal(str(now) if name == "INSERT_TIMESTAMP" else row.get(name)) for name in columns)

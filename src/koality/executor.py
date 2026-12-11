@@ -423,6 +423,17 @@ def _row_group(check: DataQualityCheck) -> frozenset:
     return _filter_key(group)
 
 
+def source_aggregate(check: DataQualityCheck, backend: Backend) -> str | None:
+    """Return the check's aggregate in `backend`'s SQL, None if its value isn't computed at the source.
+
+    Not where the source compares text by a collation (`compares_text_exactly`) and the check has a text filter, which
+    would select other rows than in DuckDB (https://github.com/ottogroup/koality/issues/476).
+    """
+    if not backend.compares_text_exactly and _has_text_filter(_row_group(check)):
+        return None
+    return check.source_aggregate(backend)
+
+
 def aggregate_staging(
     checks: Iterable[DataQualityCheck],
     backend: Backend,
@@ -437,7 +448,7 @@ def aggregate_staging(
     """
     groups: dict[tuple[str, frozenset], list[tuple[DataQualityCheck, str]]] = {}
     for check in checks:
-        if (aggregate := check.source_aggregate(backend)) is not None:
+        if (aggregate := source_aggregate(check, backend)) is not None:
             # Its own rows, e.g. a rolling window's days
             groups.setdefault((check.table, _row_group(check)), []).append((check, aggregate))
     staging: dict[str, tuple[Callable[[], str], list[DataQualityCheck]]] = {}
@@ -453,6 +464,19 @@ def aggregate_staging(
         query = functools.partial(_aggregate_query, table, filters, selected, backend)
         staging[name] = (query, [check for check, _ in members])
     return staging
+
+
+def _has_text_filter(filter_group: frozenset) -> bool:
+    """Return whether a filter of `filter_group` (see `_row_group`) compares with text, other than a date filter's."""
+    for _, cfg_items in filter_group:
+        cfg = dict(cfg_items)
+        value = cfg.get("value")
+        # A date filter compares dates; an identifier filter without a value (or "*") selects every row
+        if cfg.get("type") == "date" or (cfg.get("type") == "identifier" and value in (None, "*")):
+            continue
+        if any(isinstance(item, str) for item in (value if isinstance(value, (tuple, list)) else [value])):
+            return True
+    return False
 
 
 def _aggregate_query(table: str, filters: frozenset, selected: str, backend: Backend) -> str:
