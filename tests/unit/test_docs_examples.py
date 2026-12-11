@@ -1,5 +1,5 @@
 # Copyright (c) 2026 koality maintainers
-"""The configurations in the docs are valid, and each check page shows the SQL its example generates."""
+"""The docs' configurations are valid, check pages show their SQL, the Actions recipe pins as the workflows do."""
 
 import re
 from pathlib import Path
@@ -70,3 +70,29 @@ def test_a_check_page_shows_the_sql_its_example_generates(page: Path) -> None:
     shown = _SQL.search(text).group(1)
 
     assert " ".join(shown.split()) == " ".join(format_sql(create_checks(config)[0].query).split())
+
+
+_USES = re.compile(r"uses: ([\w./-]+)@(\S+)(?: # (\S+))?")
+
+
+def test_the_github_actions_recipe_pins_its_actions_as_the_workflows_do() -> None:
+    """The recipe pins each action by commit SHA, an action the workflows use at their SHA and version.
+
+    Dependabot updates only the workflows' pins, so its pull request bumping such an action fails here until the
+    recipe is updated alike (https://github.com/ottogroup/koality/issues/489). The recipe's other actions
+    (actions/cache, actions/upload-artifact) are only checked to be pinned.
+    """
+    recipe = _USES.findall((DOCS / "recipes" / "github-actions.md").read_text())
+    workflows: dict[str, set[tuple[str, str]]] = {}
+    for path in sorted((DOCS.parent / ".github" / "workflows").glob("*.y*ml")):
+        for action, ref, version in _USES.findall(path.read_text()):
+            workflows.setdefault(action, set()).add((ref, version))
+
+    assert recipe, "no `uses:` found in the recipe"
+    for action, ref, version in recipe:
+        assert re.fullmatch(r"[0-9a-f]{40}", ref), f"{action}@{ref}: pin it by commit SHA"
+        assert re.fullmatch(r"v\d+\.\d+\.\d+", version), f"{action}@{ref}: no # vX.Y.Z comment"
+        if action in workflows:
+            assert workflows[action] == {(ref, version)}, (
+                f"{action}: pin it in docs/recipes/github-actions.md as .github/workflows do"
+            )

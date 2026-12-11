@@ -16,10 +16,12 @@ from pydantic import ValidationError
 
 from koality.exceptions import CheckError, DatabaseError, KoalityError
 from koality.models import (
+    CAST_TYPE_PATTERN,
     AdaptiveThresholdsConfig,
     DatabaseProvider,
     DiagnosticsConfig,
     FilterConfig,
+    _column_key,
     is_nan_bound,
     merge_table_filters,
 )
@@ -206,6 +208,17 @@ def validate_table_name(name: str, label: str = "table name") -> None:
     if len(parts) > MAX_TABLE_NAME_PARTS:
         msg = f"Invalid {label}: {name!r} has more than {MAX_TABLE_NAME_PARTS} parts (catalog.schema.table)"
         raise KoalityError(msg)
+
+
+def cast_type_name(type_: str) -> str:
+    """Return DuckDB's name of the type `type_` of a `cast`, the same for its aliases (e.g. INTEGER for INT).
+
+    As written if DuckDB doesn't know it (e.g. an extension's type that isn't loaded).
+    """
+    try:
+        return str(duckdb.sqltype(type_))
+    except duckdb.Error:
+        return type_
 
 
 def _whole_number(value: object, name: str, minimum: int = 1, maximum: int | None = None) -> int:
@@ -430,6 +443,11 @@ class CheckOptions(TypedDict, total=False):
             `koality.adaptive`), e.g. `{"method": "iqr", "window_days": 28}`.
         metric_name: The check's metric name instead of the generated one (e.g. `price_range_ratio`), to tell apart
             two checks that would share it (https://github.com/ottogroup/koality/issues/240).
+        cast: The types the check reads columns as, `TRY_CAST(column AS type)` (NULL where a value can't be
+            converted), e.g. `{"amount": "DECIMAL(18, 2)"}`; a type alone (e.g. `"DATE"`) is that of the checked
+            column(s). A column the check doesn't read is ignored, and filters' columns aren't cast. A cast column's
+            part of the generated metric name says its type, e.g. `amount_as_decimal_18_2_range_ratio`
+            (https://github.com/ottogroup/koality/issues/455).
 
     """
 
@@ -443,6 +461,7 @@ class CheckOptions(TypedDict, total=False):
     diagnostics: dict[str, Any] | bool | None
     adaptive_thresholds: dict[str, Any] | AdaptiveThresholdsConfig | None
     metric_name: str | None
+    cast: dict[str, str] | str | None
 
 
 class DataQualityCheck(abc.ABC):
@@ -488,6 +507,7 @@ class DataQualityCheck(abc.ABC):
         diagnostics: dict[str, Any] | bool | None = None,
         adaptive_thresholds: dict[str, Any] | AdaptiveThresholdsConfig | None = None,
         metric_name: str | None = None,
+        cast: dict[str, str] | str | None = None,
     ) -> None:
         """Initialize the data quality check with configuration parameters."""
         if severity not in ("error", "warning"):
@@ -558,8 +578,71 @@ class DataQualityCheck(abc.ABC):
         else:
             self.check_column = check_column
 
+        #: The type each column the check reads is cast to (see `CheckOptions`), by its name as the check names it
+        self.cast = self._read_cast(cast)
         self.name = _metric_name(metric_name) or self.assemble_name()
         self.result: dict[str, Any] | None = None
+
+    def cast_columns(self) -> list[str]:
+        """Return the columns the check reads that a `cast` converts: its check_column (none for rows, `*`)."""
+        return [] if self.check_column == "*" else [self.check_column]
+
+    def plain_cast_columns(self) -> list[str]:
+        """Return the columns a `cast` written as a type alone converts: the checked column(s)."""
+        return self.cast_columns()
+
+    def _read_cast(self, cast: dict[str, str] | str | None) -> dict[str, str]:
+        """Return `cast` as a type per column the check reads (see `cast_columns`), others left out.
+
+        Raises:
+            KoalityError: If a type isn't one (e.g. blank or with a semicolon), or a type alone is given to a check
+                without a checked column (e.g. a CustomSqlCheck).
+
+        """
+        if not cast:
+            return {}
+        if isinstance(cast, str):
+            if not (columns := self.plain_cast_columns()):
+                msg = (
+                    f"cast as a type ({cast!r}) is that of the checked column, which a {type(self).__name__} doesn't "
+                    "have; map the columns it reads to their types, e.g. {amount: DOUBLE}"
+                )
+                raise KoalityError(msg)
+            cast = dict.fromkeys(columns, cast)
+        for column, type_ in cast.items():
+            if not str(column).strip() or not isinstance(type_, str) or not CAST_TYPE_PATTERN.fullmatch(type_.strip()):
+                msg = f"cast maps a column to a type, e.g. {{amount: DECIMAL(18, 2)}}, not {column!r} to {type_!r}"
+                raise KoalityError(msg)
+        # Each spelling the check reads a column in (e.g. `{column:Id}` and `{column:id}`), the last type of it winning
+        types = {_column_key(column): type_.strip() for column, type_ in cast.items()}
+        return {column: types[_column_key(column)] for column in self.cast_columns() if _column_key(column) in types}
+
+    def read_name(self, column: str, table: str | None = None) -> str:
+        """Return `column` as the check reads it in memory: its `in_memory_name`, TRY_CAST if `cast` names it."""
+        name = self.in_memory_name(column, table)
+        # Also in another spelling, e.g. a ConditionCheck's `columns` of a `{column:...}` it casts
+        types = {_column_key(cast_column): type_ for cast_column, type_ in self.cast.items()}
+        type_ = types.get(_column_key(column))
+        return DUCKDB_DIALECT.try_cast(name, type_) if type_ else name
+
+    def source_name(self, column: str, dialect: SqlDialect, *, exact: bool = True) -> str | None:
+        """Return `column` as the source reads it in `dialect`'s SQL, cast with its `try_cast` if `cast` names it.
+
+        None for a cast column if `exact` and the dialect doesn't cast as DuckDB does (`casts_like_duckdb`): its
+        check is then computed in DuckDB, not at the source.
+        """
+        name = dialect.column(column)
+        if column not in self.cast:
+            return name
+        return dialect.try_cast(name, self.cast[column]) if dialect.casts_like_duckdb or not exact else None
+
+    def name_part(self, column: str) -> str:
+        """Return `column`'s part of a metric name, with its cast type if any (e.g. `amount_as_decimal_18_2`)."""
+        part = column_name_part(column)
+        if column in self.cast:
+            type_ = cast_type_name(self.cast[column])
+            part += "_as_" + "_".join(re.findall(r"[a-z0-9]+", type_.lower().replace("[]", " list ")))
+        return part
 
     @property
     def in_memory_column(self) -> str:
@@ -572,10 +655,11 @@ class DataQualityCheck(abc.ABC):
           to support native DuckDB struct column syntax
 
         This property provides the appropriate name without modifying the original
-        configured `self.check_column` which is still used for result writing.
+        configured `self.check_column` which is still used for result writing. A column with a `cast` is read
+        converted (see `read_name`).
         """
         if isinstance(self.check_column, str):
-            return self.in_memory_name(self.check_column)
+            return self.read_name(self.check_column)
         return self.check_column
 
     def in_memory_name(self, column: str, table: str | None = None) -> str:
@@ -1304,15 +1388,15 @@ class ColumnTransformationCheck(DataQualityCheck, abc.ABC):
 
     def assemble_name(self) -> str:
         """Return the check name combining column and transformation."""
-        return f"{column_name_part(self.check_column)}_{self.transformation_name}"
+        return f"{self.name_part(self.check_column)}_{self.transformation_name}"
 
     @abc.abstractmethod
     def transformation_statement(self) -> str:
         """Return the SQL transformation statement for this check."""
 
-    def source_column(self, dialect: SqlDialect) -> str:
-        """Return the check column as the source names it in `dialect`'s SQL (`*` for rows)."""
-        return "*" if self.check_column == "*" else dialect.column(self.check_column)
+    def source_column(self, dialect: SqlDialect) -> str | None:
+        """Return the check column as the source reads it in `dialect`'s SQL (`*` for rows; see `source_name`)."""
+        return "*" if self.check_column == "*" else self.source_name(self.check_column, dialect)
 
     def query_boilerplate(self, metric_statement: str) -> str:
         """Return the base SQL query structure with the given metric statement."""
@@ -1428,9 +1512,10 @@ class NullRatioCheck(ColumnTransformationCheck):
             END AS {self.name}
         """
 
-    def source_aggregate(self, dialect: SqlDialect) -> str:
+    def source_aggregate(self, dialect: SqlDialect) -> str | None:
         """Return the share of NULLs, as `transformation_statement`, in `dialect`'s SQL."""
-        column = self.source_column(dialect)
+        if (column := self.source_column(dialect)) is None:
+            return None
         return f"CASE WHEN COUNT(*) = 0 THEN 0.0 ELSE ROUND((COUNT(*) - COUNT({column})) * 1e0 / COUNT(*), 3) END"
 
     def diagnostics_query(self) -> tuple[str, str] | None:
@@ -1515,10 +1600,12 @@ class RegexMatchCheck(ColumnTransformationCheck):
         regex = sql_literal(self.regex_to_match)
         return f"""AVG(IF(regexp_matches({self.in_memory_column}, {regex}), 1, 0)) AS {self.name}"""
 
-    def source_aggregate(self, dialect: SqlDialect) -> str:
+    def source_aggregate(self, dialect: SqlDialect) -> str | None:
         """Return the share of values matching the pattern in `dialect`'s SQL (its regex function and literal)."""
+        if (column := self.source_column(dialect)) is None:
+            return None
         regex = dialect.format_filter_value(self.regex_to_match, "=")
-        return f"AVG(CASE WHEN {dialect.regex_match(self.source_column(dialect), regex)} THEN 1e0 ELSE 0e0 END)"
+        return f"AVG(CASE WHEN {dialect.regex_match(column, regex)} THEN 1e0 ELSE 0e0 END)"
 
     def diagnostics_query(self) -> tuple[str, str]:
         """Return the most frequent values that don't match the pattern (NULL included); if too many match, those."""
@@ -1706,7 +1793,8 @@ class ValueSetCheck(ColumnTransformationCheck):
 
     def source_aggregate(self, dialect: SqlDialect) -> str | None:
         """Return the check's value in `dialect`'s SQL; None for the known values, which aren't one aggregate."""
-        column = self.source_column(dialect)
+        if (column := self.source_column(dialect)) is None:
+            return None
         if self.reference_days is not None:
             if self._known:
                 return None
@@ -2083,13 +2171,13 @@ class DuplicateCheck(ColumnTransformationCheck):
         if self.check_columns is None:
             return [self.in_memory_column]
         # The executor flattens struct fields when it fetches them (see `in_memory_column`)
-        return [self.in_memory_name(column) for column in self.check_columns]
+        return [self.read_name(column) for column in self.check_columns]
 
     def assemble_name(self) -> str:
         """Return the check name, e.g. `sku_id_duplicates`, or `order_id_line_duplicates` for a composite key."""
         if self.check_columns is None:
             return super().assemble_name()
-        return "_".join(column_name_part(column) for column in self.check_columns) + f"_{self.transformation_name}"
+        return "_".join(self.name_part(column) for column in self.check_columns) + f"_{self.transformation_name}"
 
     def transformation_statement(self) -> str:
         """Return the SQL statement for counting duplicates."""
@@ -2098,11 +2186,18 @@ class DuplicateCheck(ColumnTransformationCheck):
         # A row of the key's values: NULLs in it compare as equal, as in GROUP BY
         return f"COUNT(*) - COUNT(DISTINCT ({', '.join(self.key_columns)})) AS {self.name}"
 
-    def source_aggregate(self, dialect: SqlDialect) -> str:
+    def source_aggregate(self, dialect: SqlDialect) -> str | None:
         """Return the number of duplicates in `dialect`'s SQL (a composite key as its `row_value`)."""
+        columns = [self.source_name(column, dialect) for column in self.check_columns or [self.check_column]]
+        if any(column is None for column in columns):
+            return None
         if self.check_columns is None:
-            return f"COUNT(*) - COUNT(DISTINCT {self.source_column(dialect)})"
-        return f"COUNT(*) - COUNT(DISTINCT {dialect.row_value([dialect.column(c) for c in self.check_columns])})"
+            return f"COUNT(*) - COUNT(DISTINCT {columns[0]})"
+        return f"COUNT(*) - COUNT(DISTINCT {dialect.row_value([str(column) for column in columns])})"
+
+    def cast_columns(self) -> list[str]:
+        """Return the key's columns, which a `cast` converts."""
+        return list(self.check_columns) if self.check_columns is not None else super().cast_columns()
 
     def failing_row_condition(self) -> str | None:
         """Return a row whose value (or combination) is repeated, or NULL; None below the lower threshold."""
@@ -2172,9 +2267,10 @@ class DistinctRatioCheck(ColumnTransformationCheck):
         """Return the SQL statement for the distinct values divided by the values."""
         return f"{self._ratio(self.in_memory_column)} AS {self.name}"
 
-    def source_aggregate(self, dialect: SqlDialect) -> str:
+    def source_aggregate(self, dialect: SqlDialect) -> str | None:
         """Return the distinct values divided by the values in `dialect`'s SQL."""
-        return self._ratio(self.source_column(dialect))
+        column = self.source_column(dialect)
+        return None if column is None else self._ratio(column)
 
     @staticmethod
     def _ratio(column: str) -> str:
@@ -2258,9 +2354,11 @@ class CountCheck(ColumnTransformationCheck):
 
         return f"COUNT({self.in_memory_column}) AS {self.name}"
 
-    def source_aggregate(self, dialect: SqlDialect) -> str:
+    def source_aggregate(self, dialect: SqlDialect) -> str | None:
         """Return the count in `dialect`'s SQL."""
-        return f"COUNT({'DISTINCT ' if self.distinct else ''}{self.source_column(dialect)})"
+        if (column := self.source_column(dialect)) is None:
+            return None
+        return f"COUNT({'DISTINCT ' if self.distinct else ''}{column})"
 
     def assemble_name(self) -> str:
         """Return the check name, using 'row_' prefix for wildcard columns."""
@@ -2283,9 +2381,10 @@ class AverageCheck(ColumnTransformationCheck):
         """Return the SQL statement for computing the average."""
         return f"AVG({self.in_memory_column}) AS {self.name}"
 
-    def source_aggregate(self, dialect: SqlDialect) -> str:
+    def source_aggregate(self, dialect: SqlDialect) -> str | None:
         """Return the AVG in `dialect`'s SQL."""
-        return f"AVG({self.source_column(dialect)} * 1e0)"
+        column = self.source_column(dialect)
+        return None if column is None else f"AVG({column} * 1e0)"
 
 
 class MaxCheck(ColumnTransformationCheck):
@@ -2301,9 +2400,10 @@ class MaxCheck(ColumnTransformationCheck):
         """Return the SQL statement for computing the maximum."""
         return f"MAX({self.in_memory_column}) AS {self.name}"
 
-    def source_aggregate(self, dialect: SqlDialect) -> str:
+    def source_aggregate(self, dialect: SqlDialect) -> str | None:
         """Return the MAX in `dialect`'s SQL (NaN if any value is NaN, also where NaN isn't the largest value)."""
-        return f"MAX({self.source_column(dialect)})"
+        column = self.source_column(dialect)
+        return None if column is None else f"MAX({column})"
 
     def diagnostics_query(self) -> tuple[str, str] | None:
         """Return the largest values above the upper threshold."""
@@ -2328,7 +2428,8 @@ class MinCheck(ColumnTransformationCheck):
 
     def source_aggregate(self, dialect: SqlDialect) -> str | None:
         """Return the MIN in `dialect`'s SQL; None where NaN orders otherwise than in DuckDB (`nan_is_largest`)."""
-        return f"MIN({self.source_column(dialect)})" if dialect.nan_is_largest else None
+        column = self.source_column(dialect)
+        return f"MIN({column})" if dialect.nan_is_largest and column is not None else None
 
     def diagnostics_query(self) -> tuple[str, str] | None:
         """Return the smallest values below the lower threshold."""
@@ -2352,9 +2453,10 @@ class SumCheck(ColumnTransformationCheck):
         """Return the SQL statement for computing the sum."""
         return f"SUM({self.in_memory_column}) AS {self.name}"
 
-    def source_aggregate(self, dialect: SqlDialect) -> str:
+    def source_aggregate(self, dialect: SqlDialect) -> str | None:
         """Return the SUM in `dialect`'s SQL."""
-        return f"SUM({self.source_column(dialect)})"
+        column = self.source_column(dialect)
+        return None if column is None else f"SUM({column})"
 
 
 class StddevCheck(ColumnTransformationCheck):
@@ -2371,9 +2473,10 @@ class StddevCheck(ColumnTransformationCheck):
         """Return the SQL statement for computing the sample standard deviation."""
         return f"STDDEV_SAMP({self.in_memory_column}) AS {self.name}"
 
-    def source_aggregate(self, dialect: SqlDialect) -> str:
+    def source_aggregate(self, dialect: SqlDialect) -> str | None:
         """Return the sample standard deviation in `dialect`'s SQL."""
-        return f"STDDEV_SAMP({self.source_column(dialect)} * 1e0)"
+        column = self.source_column(dialect)
+        return None if column is None else f"STDDEV_SAMP({column} * 1e0)"
 
 
 class QuantileCheck(ColumnTransformationCheck):
@@ -2491,9 +2594,11 @@ class StringLengthCheck(ColumnTransformationCheck):
         """Return the SQL statement for the aggregate of the values' lengths."""
         return f"{self.aggregate.upper()}(LENGTH({self.in_memory_column})) AS {self.name}"
 
-    def source_aggregate(self, dialect: SqlDialect) -> str:
+    def source_aggregate(self, dialect: SqlDialect) -> str | None:
         """Return the aggregate of the values' lengths (in characters) in `dialect`'s SQL; an average of floats."""
-        length = f"LENGTH({self.source_column(dialect)})"
+        if (column := self.source_column(dialect)) is None:
+            return None
+        length = f"LENGTH({column})"
         return f"{self.aggregate.upper()}({length}{' * 1e0' if self.aggregate == 'avg' else ''})"
 
     def diagnostics_query(self) -> tuple[str, str] | None:
@@ -2605,9 +2710,9 @@ class RangeRatioCheck(ColumnTransformationCheck):
         None for a range without a maximum where NaN orders otherwise than in DuckDB (`nan_is_largest`), in which a
         NaN is within it; with a maximum, NaN is outside the range in either.
         """
-        if self.max_value is None and not dialect.nan_is_largest:
-            return None
         column = self.source_column(dialect)
+        if column is None or (self.max_value is None and not dialect.nan_is_largest):
+            return None
         bounds = [
             f"{column} {operator} {dialect.format_filter_value(bound, '=')}"
             for operator, bound in ((">=", self.min_value), ("<=", self.max_value))
@@ -2727,10 +2832,19 @@ class TwoTableCheck(DataQualityCheck, abc.ABC):
         table: A label of both in the results (`TABLE`), e.g. "pdp_views_JOIN_skufeed_latest".
         filters_left: Filters for the left table only, merged into `filters` (the shared ones) by name.
         filters_right: Filters for the right table only, merged into `filters` by name.
+        left_accessor: The attached database the left table is read from, if not `database_accessor`: what the check
+            reads of it (`remote_query`) is then read there, in its SQL, and staged (by a subclass that supports it,
+            https://github.com/ottogroup/koality/issues/370).
+        right_accessor: Likewise for the right table.
 
     The checked day (the result's DATE) and identifier are the left table's, else the right table's.
 
     """
+
+    #: What a table in another database is read for (see `remote_query`), in messages: the action and its result
+    remote_action: ClassVar[str] = "read the rows of"
+    remote_result: ClassVar[str] = "rows"
+    remote_failure: ClassVar[str] = "a table's rows couldn't be read at its source"
 
     def __init__(
         self,
@@ -2745,13 +2859,35 @@ class TwoTableCheck(DataQualityCheck, abc.ABC):
         *,
         filters_left: dict[str, Any] | None = None,
         filters_right: dict[str, Any] | None = None,
+        left_accessor: str | None = None,
+        right_accessor: str | None = None,
         **options: Unpack[CheckOptions],
     ) -> None:
         """Initialize the two-table check."""
+        if options.get("cast"):
+            msg = f"A {type(self).__name__} takes no cast: compare a view that casts its tables' columns"
+            raise KoalityError(msg)
         self.left_table = left_table
         self.right_table = right_table
-        #: The sides ("left", "right") read from another database, whose rows aren't fetched (see ReconciliationCheck)
-        self.remote_sides: list[Literal["left", "right"]] = []
+        #: The attached database each side's table is read from
+        self.accessors: dict[str, str] = {
+            "left": database_accessor if left_accessor is None else left_accessor,
+            "right": database_accessor if right_accessor is None else right_accessor,
+        }
+        #: The sides ("left", "right") read from another database than `database_accessor`, whose rows aren't fetched:
+        #: their `remote_query` is read there
+        sides: tuple[Literal["left", "right"], ...] = ("left", "right")
+        self.remote_sides: list[Literal["left", "right"]] = [
+            side for side in sides if self.accessors[side].lower() != database_accessor.lower()
+        ]
+        #: Set by the executor: the staged table of each remote side's `remote_query`, the catalog it's staged in, and
+        #: the error of reading one, which is then the check's own error
+        self.remote_staged: dict[str, str] = {}
+        self.remote_catalog: str | None = None
+        self.remote_error: Exception | None = None
+        if self.remote_sides and type(self).remote_query is TwoTableCheck.remote_query:
+            msg = f"A {type(self).__name__} doesn't read a table in another database (left_accessor, right_accessor)"
+            raise KoalityError(msg)
         super().__init__(
             database_accessor=database_accessor,
             database_provider=database_provider,
@@ -2789,6 +2925,10 @@ class TwoTableCheck(DataQualityCheck, abc.ABC):
         """Return the left and right tables; `table` is only a label for both."""
         return [self.left_table, self.right_table]
 
+    def cast_columns(self) -> list[str]:
+        """Return no columns: a `cast` doesn't apply to the columns of two tables."""
+        return []
+
     @abc.abstractmethod
     def side_columns(self, *, fetched: bool) -> tuple[list[str], list[str]]:
         """Return the columns the check reads from the left and the right table, but its filters' columns.
@@ -2796,12 +2936,65 @@ class TwoTableCheck(DataQualityCheck, abc.ABC):
         With `fetched`, those the executor fetches, where `*` stands for all columns.
         """
 
+    def remote_query(self, side: Literal["left", "right"], dialect: SqlDialect, table_ref: str) -> str:
+        """Return the query of what the check reads of a side's table in another database, run there.
+
+        In `dialect`'s SQL (its source's), with its filters; `table_ref` is how that source names the table.
+
+        Raises:
+            KoalityError: If the check type doesn't read tables in other databases.
+
+        """
+        msg = f"A {type(self).__name__} doesn't read a table in another database ({side}: {table_ref}, {dialect})"
+        raise KoalityError(msg)
+
+    def _remote(self, side: str) -> str | None:
+        """Return the staged relation of a remote side's `remote_query`, if it was staged."""
+        if side in self.remote_staged and self.remote_catalog:
+            return staged_table_ref(self.remote_catalog, self.remote_staged[side])
+        return None
+
+    def _remote_rows(self, remote: str) -> str:
+        """Return the number of rows of a remote side's table, from its staged `remote_query` (`remote`)."""
+        return f"(SELECT COUNT(*) FROM {remote})"
+
+    def _check(self, duckdb_client: duckdb.DuckDBPyConnection, query: str) -> tuple[list[dict], QueryError]:
+        """Run the check's query, unless a side couldn't be read at its source (then its error)."""
+        if self.remote_error is not None:
+            msg = f"{self.remote_failure}: {self.remote_error}"
+            raise CheckError(msg)
+        return super()._check(duckdb_client, query)
+
+    def data_check(self, duckdb_client: duckdb.DuckDBPyConnection) -> dict:
+        """Check that both tables have rows, unless a side couldn't be read at its source: then that's its error."""
+        if self.remote_error is not None:
+            return {}
+        return super().data_check(duckdb_client)
+
     def assemble_data_exists_query(self) -> str:
-        """First checks left, then right table for data.
+        """First checks left, then right table for data; a remote side's from its staged `remote_query`.
 
         Returns:
             Empty table name or empty string
 
+        """
+        if self.remote_sides:
+            counts = {}
+            for side, table in (("left", self.left_table), ("right", self.right_table)):
+                filters = self.filters_left if side == "left" else self.filters_right
+                remote = self._remote(side)
+                counts[side] = (
+                    self._remote_rows(remote)
+                    if remote
+                    else f"(SELECT COUNT(*) FROM {self.table_ref(table)} {self._where(filters, table)})"
+                )
+            return f"""
+        SELECT
+            IF(
+                COALESCE({counts["left"]}, 0) > 0,
+                IF(COALESCE({counts["right"]}, 0) > 0, '', {sql_literal(self.right_table)}),
+                {sql_literal(self.left_table)}
+            ) AS empty_table
         """
         return f"""
         WITH
@@ -3043,6 +3236,9 @@ class ReconciliationCheck(TwoTableCheck):
     """
 
     DIFFERENCES: ClassVar[tuple[str, ...]] = ("relative", "absolute")
+    remote_action: ClassVar[str] = "compute the aggregate of"
+    remote_result: ClassVar[str] = "aggregate"
+    remote_failure: ClassVar[str] = "an aggregate couldn't be computed at its source"
 
     def __init__(
         self,
@@ -3098,21 +3294,10 @@ class ReconciliationCheck(TwoTableCheck):
             upper_threshold=upper_threshold,
             filters_left=filters_left,
             filters_right=filters_right,
+            left_accessor=left_accessor,
+            right_accessor=right_accessor,
             **options,
         )
-        #: The attached database each side's table is read from
-        self.accessors: dict[str, str] = {
-            "left": database_accessor if left_accessor is None else left_accessor,
-            "right": database_accessor if right_accessor is None else right_accessor,
-        }
-        #: The sides read from another database than `database_accessor`: their aggregate is computed there
-        sides: tuple[Literal["left", "right"], ...] = ("left", "right")
-        self.remote_sides = [side for side in sides if self.accessors[side].lower() != database_accessor.lower()]
-        #: Set by the executor: the staged table of each remote side's aggregate and rows (`remote_query`), the
-        #: catalog it's staged in, and the error of computing one, which is then the check's own error
-        self.remote_staged: dict[str, str] = {}
-        self.remote_catalog: str | None = None
-        self.remote_error: Exception | None = None
 
     def remote_query(self, side: Literal["left", "right"], dialect: SqlDialect, table_ref: str) -> str:
         """Return the query of a side's rows (`koality_rows`) and aggregate (`koality_value`) at its own source.
@@ -3142,46 +3327,9 @@ class ReconciliationCheck(TwoTableCheck):
         {where}
         """
 
-    def _remote(self, side: str) -> str | None:
-        """Return the staged relation of a remote side's aggregate, if it was staged."""
-        if side in self.remote_staged and self.remote_catalog:
-            return staged_table_ref(self.remote_catalog, self.remote_staged[side])
-        return None
-
-    def _check(self, duckdb_client: duckdb.DuckDBPyConnection, query: str) -> tuple[list[dict], QueryError]:
-        """Run the check's query, unless a side's aggregate couldn't be computed at its source (then its error)."""
-        if self.remote_error is not None:
-            msg = f"an aggregate couldn't be computed at its source: {self.remote_error}"
-            raise CheckError(msg)
-        return super()._check(duckdb_client, query)
-
-    def data_check(self, duckdb_client: duckdb.DuckDBPyConnection) -> dict:
-        """Check that both tables have rows, unless a side's aggregate couldn't be computed: then that's its error."""
-        if self.remote_error is not None:
-            return {}
-        return super().data_check(duckdb_client)
-
-    def assemble_data_exists_query(self) -> str:
-        """Find a table without rows for its filters, a remote side's from its staged row count."""
-        if not self.remote_sides:
-            return super().assemble_data_exists_query()
-        counts = {}
-        for side, table in (("left", self.left_table), ("right", self.right_table)):
-            filters = self.filters_left if side == "left" else self.filters_right
-            remote = self._remote(side)
-            counts[side] = (
-                f"(SELECT koality_rows FROM {remote})"
-                if remote
-                else f"(SELECT COUNT(*) FROM {self.table_ref(table)} {self._where(filters, table)})"
-            )
-        return f"""
-        SELECT
-            IF(
-                COALESCE({counts["left"]}, 0) > 0,
-                IF(COALESCE({counts["right"]}, 0) > 0, '', {sql_literal(self.right_table)}),
-                {sql_literal(self.left_table)}
-            ) AS empty_table
-        """
+    def _remote_rows(self, remote: str) -> str:
+        """Return the number of rows of a remote side's table, staged with its aggregate (`koality_rows`)."""
+        return f"(SELECT koality_rows FROM {remote})"
 
     @staticmethod
     def _aggregate(aggregate: str, option: str) -> str:
@@ -3282,6 +3430,309 @@ class ReconciliationCheck(TwoTableCheck):
         )
 
 
+def _unique_columns(columns: list[str]) -> list[str]:
+    """Return `columns` without a repeated one, each as first written, compared as DuckDB compares names."""
+    unique: dict[str, str] = {}
+    for column in columns:
+        unique.setdefault(_column_key(str(column)), column)
+    return list(unique.values())
+
+
+class RowDiffCheck(TwoTableCheck):
+    """Check the share of keys whose rows differ between two tables, e.g. a migrated or loaded table and its source.
+
+    Each table's rows (those of its filters) are joined on `join_columns`, and a key whose rows differ in a column of
+    `compare_columns` differs; values are compared NULL-safe (`IS DISTINCT FROM`, so a NULL equals a NULL). The value
+    is the share of the differing keys among the keys in both tables, or with `count_missing`, among the keys of
+    either table, of which one in only one table differs too; NULL without such a key, which fails. It isn't rounded,
+    so that a single differing key of many crosses an `upper_threshold` of 0. A key with several rows in a table
+    differs unless each of them equals each of the other table's (a DuplicateCheck finds such keys), and a key with a
+    NULL matches none: each of its rows is a key of its own, in one table (https://github.com/ottogroup/koality/issues/454).
+
+    Args:
+        left_table: The table compared against, e.g. the source (e.g. "staging.orders").
+        right_table: The table compared, e.g. the target (e.g. "mart.orders").
+        join_columns: The columns identifying a row, in both tables (e.g. `["order_id"]`).
+        compare_columns: The columns compared, in both tables (e.g. `["status", "amount"]`).
+        lower_threshold: The check fails if its result is below this.
+        upper_threshold: The check fails if its result is above this, e.g. 0 for no differing key.
+        count_missing: Whether the keys in only one of the tables count, as differing (by default, a
+            [`MatchRateCheck`][koality.checks.MatchRateCheck] counts them).
+        check_column: The column the results show (optional; the check doesn't use it).
+        filters_left: Filters for the left table only, merged into `filters` (the shared ones) by name.
+        filters_right: Filters for the right table only.
+        left_accessor: The attached database the left table is read from, if not `database_accessor` (e.g. "pg" for a
+            Postgres source): its rows' join and compared columns are then read there, with its filters, and staged.
+        right_accessor: Likewise for the right table.
+
+    `database_accessor` and `database_provider` are as in [`DataQualityCheck`][koality.checks.DataQualityCheck].
+    Further keyword options: see [`CheckOptions`][koality.checks.CheckOptions].
+
+    Example:
+        ```python
+        from koality.checks import RowDiffCheck
+
+        RowDiffCheck(
+            database_accessor="",
+            database_provider=None,
+            left_table="staging_orders",
+            right_table="orders",
+            join_columns=["order_id"],
+            compare_columns=["status", "amount"],
+            upper_threshold=0,
+            filters={"date": {"column": "order_date", "value": "2024-01-31", "type": "date"}},
+        )
+        ```
+
+    """
+
+    def __init__(
+        self,
+        database_accessor: str,
+        database_provider: DatabaseProvider | None,
+        left_table: str,
+        right_table: str,
+        join_columns: list[str],
+        compare_columns: list[str],
+        lower_threshold: float = -math.inf,
+        upper_threshold: float = math.inf,
+        *,
+        count_missing: bool = False,
+        check_column: str | None = None,
+        filters_left: dict[str, Any] | None = None,
+        filters_right: dict[str, Any] | None = None,
+        left_accessor: str | None = None,
+        right_accessor: str | None = None,
+        **options: Unpack[CheckOptions],
+    ) -> None:
+        """Initialize the row diff check."""
+        # Each column once, as DuckDB names it (`Id` and `id` are one)
+        self.join_columns = _unique_columns(join_columns or [])
+        self.compare_columns = _unique_columns(compare_columns or [])
+        if any(not str(column).strip() for column in [*self.join_columns, *self.compare_columns]):
+            msg = "RowDiffCheck's join_columns and compare_columns can't be blank"
+            raise KoalityError(msg)
+        if not self.join_columns or not self.compare_columns:
+            msg = "RowDiffCheck needs join_columns (identifying a row) and compare_columns (compared)"
+            raise KoalityError(msg)
+        if joined := sorted(
+            {_column_key(c) for c in self.join_columns} & {_column_key(c) for c in self.compare_columns},
+        ):
+            msg = f"compare_columns can't name a join column, which is equal in the rows it joins: {joined}"
+            raise KoalityError(msg)
+        self.count_missing = count_missing
+        super().__init__(
+            database_accessor=database_accessor,
+            database_provider=database_provider,
+            left_table=left_table,
+            right_table=right_table,
+            table=f"{left_table}_VS_{right_table}",
+            check_column=check_column,
+            lower_threshold=lower_threshold,
+            upper_threshold=upper_threshold,
+            filters_left=filters_left,
+            filters_right=filters_right,
+            left_accessor=left_accessor,
+            right_accessor=right_accessor,
+            **options,
+        )
+
+    def assemble_name(self) -> str:
+        """Return the check name, `row_diff_ratio`."""
+        return "row_diff_ratio"
+
+    def side_columns(self, *, fetched: bool) -> tuple[list[str], list[str]]:  # noqa: ARG002
+        """Return the join and compared columns, of each table."""
+        columns = [*self.join_columns, *self.compare_columns]
+        return columns, list(columns)
+
+    def _selected(self, name: Callable[[str], str], indent: int) -> str:
+        """Return the join and compared columns, each named by `name`, as `koality_key_<i>` and `koality_value_<i>`."""
+        return (",\n" + " " * indent).join(
+            [
+                *(f"{name(column)} AS koality_key_{index}" for index, column in enumerate(self.join_columns)),
+                *(f"{name(column)} AS koality_value_{index}" for index, column in enumerate(self.compare_columns)),
+            ],
+        )
+
+    def remote_query(self, side: Literal["left", "right"], dialect: SqlDialect, table_ref: str) -> str:
+        """Return the query of a side's join and compared columns (see `_selected`) at its own source.
+
+        In `dialect`'s SQL (its source's), with its filters; `table_ref` is how that source names the table.
+        """
+        filters = self.filters_left if side == "left" else self.filters_right
+        where = self.assemble_where_statement(filters, strip_dotted_columns=False, dialect=dialect)
+        return f"""
+        SELECT
+            {self._selected(dialect.column, 12)}
+        FROM
+            {table_ref}
+        {where}
+        """
+
+    def _side(self, side: Literal["left", "right"]) -> str:
+        """Return the query of a side's rows: its join and compared columns, and `koality_in_<side>`."""
+        if remote := self._remote(side):
+            selected, source, where = "*", remote, ""
+        else:
+            table = self.left_table if side == "left" else self.right_table
+            filters = self.filters_left if side == "left" else self.filters_right
+            selected = self._selected(lambda column: self.in_memory_name(column, table), 20)
+            source, where = self.table_ref(table), self._where(filters, table)
+        # A row number, so that the rows whose key has a NULL, which match none, stay keys of their own
+        return f"""
+                SELECT
+                    {selected},
+                    TRUE AS koality_in_{side},
+                    ROW_NUMBER() OVER () AS koality_row
+                FROM
+                    {source}
+                {where}"""
+
+    def _keys(self) -> str:
+        """Return the CTEs up to `keys`: each key with whether it's in each table, in both, and differs per column."""
+        keys = [f"koality_key_{index}" for index in range(len(self.join_columns))]
+        values = range(len(self.compare_columns))
+        on = "\n                    AND ".join(f"lefty.{key} = righty.{key}" for key in keys)
+        pairs = ",\n                    ".join(
+            [
+                *(f"COALESCE(lefty.{key}, righty.{key}) AS {key}" for key in keys),
+                # A row whose key has a NULL is a key of its own (the left table's rows numbered up, the right's down)
+                (
+                    f"IF({' OR '.join(f'COALESCE(lefty.{key}, righty.{key}) IS NULL' for key in keys)}, "
+                    "COALESCE(lefty.koality_row, -righty.koality_row), NULL) AS koality_null_key"
+                ),
+                "lefty.koality_in_left IS NOT NULL AS koality_in_left",
+                "righty.koality_in_right IS NOT NULL AS koality_in_right",
+                # A pair of rows, one of each table; a key with a NULL matches none
+                "lefty.koality_in_left IS NOT NULL AND righty.koality_in_right IS NOT NULL AS koality_matched",
+                *(
+                    f"koality_matched AND lefty.koality_value_{index} IS DISTINCT FROM righty.koality_value_{index} "
+                    f"AS koality_differs_{index}"
+                    for index in values
+                ),
+            ],
+        )
+        per_key = ",\n                    ".join(
+            [
+                *keys,
+                "koality_null_key",
+                "BOOL_OR(koality_in_left) AS koality_in_left",
+                "BOOL_OR(koality_in_right) AS koality_in_right",
+                "BOOL_OR(koality_matched) AS koality_in_both",
+                *(f"BOOL_OR(koality_differs_{index}) AS koality_differs_{index}" for index in values),
+            ],
+        )
+        return f"""
+        WITH
+            lefty AS ({self._side("left")}
+            ),
+            righty AS ({self._side("right")}
+            ),
+            pairs AS (
+                SELECT
+                    {pairs}
+                FROM
+                    lefty
+                FULL OUTER JOIN
+                    righty
+                ON
+                    {on}
+            ),
+            keys AS (
+                SELECT
+                    {per_key}
+                FROM
+                    pairs
+                GROUP BY
+                    {", ".join(keys)}, koality_null_key
+            )"""
+
+    def _differs(self) -> str:
+        """Return whether a key of `keys` differs in a compared column."""
+        return " OR ".join(f"koality_differs_{index}" for index in range(len(self.compare_columns)))
+
+    def failing_key_condition(self) -> str:
+        """Return whether a key of `keys` fails: it differs, or with `count_missing`, is in only one table."""
+        missing = "NOT koality_in_both OR " if self.count_missing else ""
+        return f"{missing}{self._differs()}"
+
+    def assemble_query(self) -> str:
+        """Return the share of the differing keys among those in both tables (with `count_missing`, in either)."""
+        keys = "COUNT(*)" if self.count_missing else "COUNTIF(koality_in_both)"
+        return f"""
+        {self._keys()}
+        SELECT
+            COUNTIF({self.failing_key_condition()}) / NULLIF({keys}, 0) AS {self.name}
+        FROM
+            keys
+        """
+
+    def _failing_keys(self, columns: list[str], limit: int) -> str:
+        """Return the query of the first `limit` failing keys, with `columns` (expressions with their names)."""
+        keys = [f"koality_key_{index} NULLS FIRST" for index in range(len(self.join_columns))]
+        order = ", ".join([*keys, "koality_null_key"])
+        return f"""
+        {self._keys()}
+        SELECT
+            {", ".join(columns)}
+        FROM
+            keys
+        WHERE
+            {self.failing_key_condition()}
+        ORDER BY {order}
+        LIMIT {limit}
+        """
+
+    def _key_names(self) -> list[str]:
+        """Return the join columns as named in the diagnostics' rows and keys: as configured, a `count` suffixed."""
+        names = _diagnostics_names(self.join_columns)
+        return [f"koality_key_{index} AS {quote_identifier(name)}" for index, name in enumerate(names)]
+
+    def diagnostics_query(self) -> tuple[str, str] | None:
+        """Return the first failing keys with the compared columns that differ (or the table a key is missing in).
+
+        None if too few keys differ (the lower threshold crossed), which no key explains.
+        """
+        if self.crossed == "lower":
+            return None
+        differing = ", ".join(
+            f"IF(koality_differs_{index}, {sql_literal(column)}, NULL)"
+            for index, column in enumerate(self.compare_columns)
+        )
+        # Not a join column's name
+        taken = {_column_key(column) for column in _diagnostics_names(self.join_columns)}
+        name, index = "differences", 1
+        while name in taken:
+            name, index = f"differences_{index}", index + 1
+        differences = f"""CASE
+                WHEN koality_in_both THEN concat_ws(', ', {differing})
+                WHEN koality_in_left THEN 'only in the left table'
+                ELSE 'only in the right table'
+            END AS {name}"""
+        query = self._failing_keys([*self._key_names(), differences], self.diagnostics_sample_size or 0)
+        return "Keys whose rows differ (the columns that differ)", query
+
+    def diagnose(
+        self,
+        duckdb_client: duckdb.DuckDBPyConnection,
+        error: str | None = None,
+        *,
+        query_failed: bool = True,
+    ) -> dict[str, Any] | None:
+        """Return the diagnostics (see `DataQualityCheck.diagnose`), without keys_table's keys, which they list."""
+        found = super().diagnose(duckdb_client, error, query_failed=query_failed)
+        if found is not None and "rows" in found:
+            found.pop("keys", None)
+        return found
+
+    def keys_query(self, limit: int | None = None) -> str | None:
+        """Return the failing keys' join columns, for `keys_table` (only with it, as the diagnostics list them)."""
+        if not self.keys_limit or self.crossed == "lower":
+            return None
+        return self._failing_keys(self._key_names(), limit or self.keys_limit)
+
+
 class RelCountChangeCheck(DataQualityCheck):
     """Check the relative change of a count compared to historic average.
 
@@ -3358,7 +3809,7 @@ class RelCountChangeCheck(DataQualityCheck):
         """Return the check name: `row_count_change` for rows ("*"), `<column>_value_count_change` without distinct."""
         if self.check_column == "*":
             return "row_count_change"
-        return f"{column_name_part(self.check_column)}_{'' if self.distinct else 'value_'}count_change"
+        return f"{self.name_part(self.check_column)}_{'' if self.distinct else 'value_'}count_change"
 
     def count_statement(self) -> str:
         """Return the count per day: of rows, of the column's distinct values, or of its non-NULL values."""
@@ -3549,7 +4000,7 @@ class RelChangeCheck(DataQualityCheck):
         """Return the check name, e.g. `revenue_sum_rel_change`, or `row_count_rel_change` for rows ("*")."""
         if self.check_column == "*":
             return "row_count_rel_change"
-        return f"{column_name_part(self.check_column)}_{self.aggregate}_rel_change"
+        return f"{self.name_part(self.check_column)}_{self.aggregate}_rel_change"
 
     @property
     def _day(self) -> str:
@@ -3875,9 +4326,11 @@ class IqrOutlierCheck(ColumnTransformationCheck):
 
     def assemble_data_exists_query(self) -> str:
         """Assemble the query to check if data exists for IQR outlier detection."""
+        # The values as they are: one that can't be cast is the check's failure, not missing data
+        column = self.in_memory_name(self.check_column)
         data_exists_query = f"""
         SELECT
-            IF(COUNTIF({self.in_memory_column} IS NOT NULL) > 0, '', {sql_literal(self.table)}) AS empty_table
+            IF(COUNTIF({column} IS NOT NULL) > 0, '', {sql_literal(self.table)}) AS empty_table
         FROM
             {self.table_ref(self.table)}
         """
@@ -4055,7 +4508,7 @@ class FreshnessCheck(SourceQueryCheck):
 
     def assemble_name(self) -> str:
         """Return the check name, e.g. `updated_at_freshness_hours`."""
-        return f"{column_name_part(self.check_column)}_freshness_{self.unit}"
+        return f"{self.name_part(self.check_column)}_freshness_{self.unit}"
 
     def source_query(self, dialect: SqlDialect = DUCKDB_DIALECT, table_ref: str | None = None) -> str:
         """Return the query of the latest value (`latest`) in the source table, in `dialect`'s SQL.
@@ -4066,19 +4519,32 @@ class FreshnessCheck(SourceQueryCheck):
         """
         filters = {name: cfg for name, cfg in self.filters.items() if cfg.get("type") != "date"}
         where = self.assemble_where_statement(filters, strip_dotted_columns=False, dialect=dialect)
+        # Cast with the source's own safe cast, which may parse some text otherwise than DuckDB's: there are no rows
+        # to compute it from in DuckDB (https://github.com/ottogroup/koality/issues/455)
+        latest = str(self.source_name(self.check_column, dialect, exact=False))
+        raw = dialect.column(self.check_column)
         if self.last_day is not None:
             day = self.last_day.isoformat()
-            columns = [self.check_column]
-            if self.date_column not in (None, self.check_column):
-                # Also on the date filter's column: rows of later days don't count, and a partitioned source (e.g.
-                # BigQuery with require_partition_filter) gets a filter on its partition column
-                columns.append(self.date_column)
+            other_date_column = self.date_column is not None and _column_key(self.date_column) != _column_key(
+                self.check_column,
+            )
             # Read as the latest value is (a text timestamp with its UTC offset)
-            for condition in (dialect.through_day(dialect.column(column), day) for column in columns):
+            bound = dialect.through_day(latest, day)
+            # A cast value that can't be converted is kept, so its rows count as data (`koality_values`), if another
+            # column bounds them to the day: otherwise rows of any day would count
+            conditions = [f"({bound} OR {latest} IS NULL)" if latest != raw and other_date_column else bound]
+            # Not on its check column as it is, if cast: a value that isn't a date would fail a conversion to a date
+            if other_date_column:
+                # Also on the date filter's column: rows of later days don't count, and a partitioned source (e.g.
+                # BigQuery with require_partition_filter) gets a filter on its partition column; not cast
+                conditions.append(dialect.through_day(dialect.column(str(self.date_column)), day))
+            for condition in conditions:
                 where = f"{where}\n    AND {condition}" if where else f"WHERE\n    {condition}"
+        # With a cast, also its values as they are: values that can't be converted are its failure, not missing data
+        values = f",\n            COUNT({raw}) AS koality_values" if latest != raw else ""
         return f"""
         SELECT
-            MAX({dialect.column(self.check_column)}) AS latest
+            MAX({latest}) AS latest{values}
         FROM
             {table_ref or qualify_table_name("", self.table)}
         {where}
@@ -4129,10 +4595,14 @@ class FreshnessCheck(SourceQueryCheck):
         return super().check(duckdb_client)
 
     def assemble_data_exists_query(self) -> str:
-        """Assemble the query that finds a table without any value of the column (up to the date filter's day)."""
+        """Assemble the query that finds a table without any value of the column (up to the date filter's day).
+
+        With a `cast`, of its values as they are: if none can be converted, its latest value is NULL, which fails.
+        """
+        empty = "COALESCE(MAX(koality_values), 0) = 0" if self.cast else "MAX(latest) IS NULL"
         return f"""
         SELECT
-            IF(MAX(latest) IS NULL, {sql_literal(self.table)}, '') AS empty_table
+            IF({empty}, {sql_literal(self.table)}, '') AS empty_table
         FROM
             {self._latest()}
         """
@@ -4219,13 +4689,21 @@ class LagCheck(ColumnTransformationCheck):
 
     def assemble_name(self) -> str:
         """Return the check name, e.g. `event_time_loaded_at_lag_quantile_0_95_minutes`."""
-        columns = (column_name_part(self.start_column), column_name_part(self.end_column))
+        columns = (self.name_part(self.start_column), self.name_part(self.end_column))
         return f"{'_'.join(columns)}_{self.transformation_name}"
+
+    def cast_columns(self) -> list[str]:
+        """Return its start and end columns, which a `cast` converts."""
+        return [self.start_column, self.end_column]
+
+    def plain_cast_columns(self) -> list[str]:
+        """Return no columns: it has no checked column, so a `cast` names the columns it converts (as the config)."""
+        return []
 
     def transformation_statement(self) -> str:
         """Return the SQL statement of the quantile of the lags in `unit`."""
-        start = _epoch_utc(self.in_memory_name(self.start_column))
-        end = _epoch_utc(self.in_memory_name(self.end_column))
+        start = _epoch_utc(self.read_name(self.start_column))
+        end = _epoch_utc(self.read_name(self.end_column))
         lag = f"(\n{end}\n-\n{start}\n) / {FreshnessCheck.UNITS[self.unit]}"
         return f"ROUND(QUANTILE_CONT({lag}, {self.quantile!r}), 3) AS {self.name}"
 
@@ -4307,6 +4785,10 @@ class DateGapCheck(SourceQueryCheck):
     def date_column(self) -> str:
         """Return the date filter's column, whose days are checked."""
         return self.check_column
+
+    def cast_columns(self) -> list[str]:
+        """Return no columns: its column is the date filter's, which isn't cast."""
+        return []
 
     @property
     def source_label(self) -> str:
@@ -4515,11 +4997,19 @@ class CustomSqlCheck(DataQualityCheck):
         """Return the WHERE clause of the check's filters, which `{where}` stands for ("" without filters)."""
         return self._where(self.filters)
 
+    def cast_columns(self) -> list[str]:
+        """Return the columns its SQL names as `{column:...}`, which a `cast` converts."""
+        return self.sql_columns
+
+    def plain_cast_columns(self) -> list[str]:
+        """Return no columns: its check_column is only shown, so a `cast` must name the columns it converts."""
+        return []
+
     def with_placeholders(self, sql: str) -> str:
-        """Return `sql` with `{column:...}` (the column's name in the data), `{table}` and `{where}` replaced."""
+        """Return `sql` with `{column:...}` (the column as read, see `read_name`), `{table}` and `{where}` replaced."""
 
         def replace(code: str) -> str:
-            code = self.COLUMN_PLACEHOLDER.sub(lambda match: self.in_memory_name(match.group(1).strip()), code)
+            code = self.COLUMN_PLACEHOLDER.sub(lambda match: self.read_name(match.group(1).strip()), code)
             # str.replace, not str.format: the SQL may contain other braces, e.g. a struct literal
             return code.replace("{table}", self.table_ref(self.table)).replace("{where}", self.where_statement())
 
@@ -4644,7 +5134,7 @@ class ConditionCheck(CustomSqlCheck):
         # Named as configured (a column `count` suffixed), so struct fields `a.id` and `b.id` stay apart in the rows
         names = [quote_identifier(name) for name in _diagnostics_names(self.columns)]
         columns = ", ".join(
-            f"{self.in_memory_name(column)} AS {name}" for column, name in zip(self.columns, names, strict=True)
+            f"{self.read_name(column)} AS {name}" for column, name in zip(self.columns, names, strict=True)
         )
         return (
             description,
@@ -4758,7 +5248,7 @@ class DriftCheck(DataQualityCheck):
         """Return the check name, e.g. `category_psi`, `revenue_psi_10_bins` or `revenue_ks`."""
         # The bins in the name: a binned PSI's values (and their history in result_table) aren't a categorical one's
         bins = f"_{self.bins}_bins" if self.bins else ""
-        return f"{column_name_part(self.check_column)}_{self.method}{bins}"
+        return f"{self.name_part(self.check_column)}_{self.method}{bins}"
 
     def _day(self) -> str:
         """Return the checked day as a DuckDB date literal."""
@@ -4941,7 +5431,7 @@ class DriftCheck(DataQualityCheck):
         where = "AND " + where.removeprefix("WHERE\n") if where else ""
         return f"""
         SELECT
-            IF(COUNT({self.in_memory_column}) > 0, '', {sql_literal(self.table)}) AS empty_table
+            IF(COUNT({self.in_memory_name(self.check_column)}) > 0, '', {sql_literal(self.table)}) AS empty_table
         FROM
             {self.table_ref(self.table)}
         WHERE
@@ -5024,6 +5514,10 @@ class SchemaCheck(DataQualityCheck):
     def assemble_name(self) -> str:
         """Return the check name, `schema_mismatches`."""
         return "schema_mismatches"
+
+    def cast_columns(self) -> list[str]:
+        """Return no columns: the check reads the table's column types, not its values."""
+        return []
 
     def _columns(self) -> str:
         """Return the relation of the table's columns (column_name, column_type): the staged one, or DESCRIBE's."""

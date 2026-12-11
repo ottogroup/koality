@@ -251,6 +251,28 @@ class SnowflakeBackend(Backend):
         """Return a match anywhere in `value`, as DuckDB's `regexp_matches` (Snowflake's REGEXP_LIKE matches whole)."""
         return f"REGEXP_INSTR({value}, {pattern}) > 0"
 
+    # Snowflake's TRY_CAST parses text otherwise than DuckDB's, so a check with a `cast` isn't computed at the source;
+    # only a FreshnessCheck's latest value is (https://github.com/ottogroup/koality/issues/455)
+    casts_like_duckdb = False
+
+    def try_cast(self, value: str, type_: str) -> str:
+        """Return Snowflake's TRY_CAST of the text `value` to the DuckDB type `type_`, as Snowflake names it.
+
+        Snowflake's TRY_CAST takes only text: a column of another type is Snowflake's error, not converted through a
+        text whose format depends on the session (and would drop a TIMESTAMP_TZ's offset). TIMESTAMP_NTZ for a
+        TIMESTAMP and TIMESTAMP_TZ for a TIMESTAMPTZ; others (e.g. DATE, DECIMAL(18, 2)) as written, which Snowflake
+        names alike.
+        """
+        try:
+            duckdb_type = duckdb.sqltype(type_).id
+        except duckdb.Error:
+            duckdb_type = ""
+        snowflake_types = {
+            **dict.fromkeys(("timestamp", "timestamp_s", "timestamp_ms", "timestamp_ns"), "TIMESTAMP_NTZ"),
+            "timestamp with time zone": "TIMESTAMP_TZ",
+        }
+        return f"TRY_CAST({value} AS {snowflake_types.get(duckdb_type, type_)})"
+
     def row_value(self, columns: list[str]) -> str:
         """Return `columns` as one text, equal for equal values (NULLs too), e.g. `n` + `v3:abc` for NULL and 'abc'.
 

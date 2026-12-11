@@ -46,6 +46,7 @@ check_bundles:                  # List of check bundles
       - check_type: string      # Type of check (required)
         check_column: string    # Column to check (required, here or in defaults); "*" counts rows (CountCheck, RelCountChangeCheck, RelChangeCheck)
         filters: {...}          # Check-level filters (merged with defaults)
+        cast: string | {...}    # Read columns as types, TRY_CAST: a type of check_column, or column: type (optional)
         extra_info: string      # Appended to the failure message (optional)
         date_info: string       # Shown after the date in the failure message (optional)
         diagnostics:            # What a failed check reports about its data (optional; or false to turn off)
@@ -151,7 +152,9 @@ no rows; if they can't be fetched, the result stands without diagnostics
 ([#238](https://github.com/ottogroup/koality/issues/238)). In BigQuery, `MinCheck` and a `RangeRatioCheck` without
 `max_value` aren't computed at the source but on fetched rows: BigQuery's `MIN` returns NaN if any value is NaN, and a
 comparison with NaN is false, while koality's values follow DuckDB, where NaN is larger than every number
-([#385](https://github.com/ottogroup/koality/issues/385)). If a source can't run a query (e.g. a function it lacks),
+([#385](https://github.com/ottogroup/koality/issues/385)), and neither is a check with a
+[`cast`](#reading-columns-as-another-type), as BigQuery's `SAFE_CAST` converts some text otherwise than DuckDB's
+`TRY_CAST`. If a source can't run a query (e.g. a function it lacks),
 koality logs a warning and fetches those checks' rows instead.
 `koality explain` shows the queries. Without a `database_accessor`, the checks read the source directly, so the
 setting changes nothing.
@@ -437,6 +440,75 @@ check_bundles:
 ## Check Types
 
 Each check type has [its own page](checks/index.md), with an example, its options, its value and the SQL it runs.
+
+## Reading columns as another type
+
+Raw and staging tables often keep dates, numbers or timestamps as text. `cast` reads a check's columns as a DuckDB
+type, `TRY_CAST(column AS type)`, wherever the check reads them, so that e.g. a `RangeRatioCheck`, `QuantileCheck` or
+`FreshnessCheck` works on them ([#455](https://github.com/ottogroup/koality/issues/455)). A value that can't be
+converted is NULL.
+
+```yaml
+defaults:
+  filters:
+    partition_date:
+      column: order_date
+      value: yesterday
+      type: date
+check_bundles:
+  - name: raw_orders
+    defaults:
+      table: raw_orders
+      cast:                         # the raw table's types, declared once for its checks
+        amount: DECIMAL(18, 2)
+        ordered_at: TIMESTAMP
+    checks:
+      - check_type: RangeRatioCheck
+        check_column: amount        # read as TRY_CAST(amount AS DECIMAL(18, 2))
+        min_value: 0
+        max_value: 10000
+        lower_threshold: 0.99
+      - check_type: FreshnessCheck
+        check_column: ordered_at
+        unit: hours
+        upper_threshold: 24
+      - check_type: NullRatioCheck  # the share of amounts that aren't numbers (or NULL)
+        check_column: amount
+        upper_threshold: 0.01
+      - check_type: NullRatioCheck  # the same column as text, a metric of its own
+        check_column: amount
+        cast: null                  # turns the defaults' off
+        upper_threshold: 0.01
+```
+
+- **A type alone** (`cast: DATE`) is the type of the checked column, `check_column`, or of each of a `DuplicateCheck`'s
+  `check_columns`; a mapping (`cast: {amount: DOUBLE}`) names the columns and their types. Column names are compared
+  as DuckDB compares them, ignoring case.
+- **Where:** a check's `check_column` (also of `DuplicateCheck`'s `check_columns`, `RelCountChangeCheck`,
+  `RelChangeCheck`, `IqrOutlierCheck`, `DriftCheck` and `FreshnessCheck`), a `LagCheck`'s `start_column` and
+  `end_column`, and the `{column:...}` columns of a `CustomSqlCheck`'s `sql` or a `ConditionCheck`'s `condition` (not
+  a column written there by its name). The diagnostics show the values as converted. A check of two tables
+  (`MatchRateCheck`, `ReconciliationCheck`, `RowDiffCheck`) and a `SchemaCheck` take no `cast`; a `DateGapCheck`'s
+  column is its date filter's, which isn't cast.
+- **Not the filters:** filter columns aren't cast (a date filter converts its column to a date itself), so that a
+  source can still prune partitions by them. A `FreshnessCheck` whose date filter is on its own cast column bounds
+  the day by the cast column, as a text that isn't a date would fail a conversion to a date; a value that doesn't
+  convert then has no day, so a day of only such values is missing data.
+- **Values that don't convert** aren't missing data: a check whose values are all NULL as converted fails on its
+  value (e.g. a `FreshnessCheck`'s latest value is NULL), and `data_exists` only fails for a day without rows (or, for
+  a `FreshnessCheck`, `IqrOutlierCheck` or `DriftCheck`, without values as they are).
+- **Defaults:** in `defaults` or a bundle's `defaults`, `cast` merges key by key into a check's, the most specific
+  type of a column winning; a column a check doesn't read is ignored, and `cast: null` turns them off.
+- **Metric names:** a cast column's part of the generated metric name says its type, e.g.
+  `amount_as_decimal_18_2_range_ratio`, so that a check of the text and one of the converted column don't share a
+  result key or `adaptive_thresholds`' history; a `CustomSqlCheck`'s or `ConditionCheck`'s `name` is its own.
+- **At the source:** with a `database_accessor`, the columns are fetched as they are and converted in DuckDB. With
+  [`aggregate_at_source`](#computing-aggregates-at-the-source), a cast check is computed at a source DuckDB reads
+  (e.g. Postgres) with `TRY_CAST`, but not in BigQuery or Snowflake, whose casts convert some text otherwise (e.g. a
+  `DATE` of `2024-01-10 08:00` is NULL in BigQuery): its rows are fetched instead. A `FreshnessCheck` always reads its
+  latest value at the source: in Snowflake with its `TRY_CAST`, which takes a text column only, in BigQuery with
+  `SAFE_CAST` to BigQuery's type (e.g. `INT64` for `BIGINT`; `TIMESTAMP` for a `TIMESTAMP`, whose text without a time
+  zone is read as UTC).
 
 ## Filtering
 
