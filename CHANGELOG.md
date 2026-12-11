@@ -209,6 +209,13 @@ Types of changes:
   version in a comment, kept up to date by Dependabot) instead of by tag; zizmor requires SHA pins and runs its
   `cache-poisoning` audit again (it flags an `enable-cache: true` there, not a missing `enable-cache: false`)
   ([#462](https://github.com/ottogroup/koality/issues/462))
+- The Tests and Coverage jobs, which can get Google Cloud credentials, restore no uv cache either
+  ([#488](https://github.com/ottogroup/koality/issues/488))
+- The GitHub Actions recipe pins its actions by commit SHA, as the repository's workflows do; a test keeps the pins of
+  the actions both use the same ([#489](https://github.com/ottogroup/koality/issues/489))
+- zizmor runs in CI with the workflow's read-only token, so its online audits check the SHA pins too (that a commit
+  belongs to the action's repository and matches its version comment)
+  ([#490](https://github.com/ottogroup/koality/issues/490))
 
 ## [1.1.0] - 2026-12-08
 
