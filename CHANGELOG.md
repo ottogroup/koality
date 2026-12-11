@@ -242,6 +242,10 @@ Types of changes:
 - zizmor runs in CI with the workflow's read-only token, so its online audits check the SHA pins too (that a commit
   belongs to the action's repository and matches its version comment)
   ([#490](https://github.com/ottogroup/koality/issues/490))
+- Releases carry attestations that their wheel and sdist were built from this repository by its release workflow: PEP
+  740 attestations uploaded with them to PyPI, and a build-provenance attestation on GitHub; "Verifying a release" in
+  the docs shows how to check them with `pypi-attestations verify pypi` and `gh attestation verify`
+  ([#496](https://github.com/ottogroup/koality/issues/496))
 - `database_setup` variable values (`-dsv`) are masked in what backends log (BigQuery's warning that it retries a
   failed query, Snowflake's about a `result_table` it can't find; `Backend.masked_values`, set by the executor)
   ([#465](https://github.com/ottogroup/koality/issues/465)), and in what `koality init`, `validate --connect` and
