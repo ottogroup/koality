@@ -40,7 +40,11 @@ def _provider(options: dict[str, str] | None = None) -> DatabaseProvider:
 class _Recording(SnowflakeBackend):
     """Records the SQL sent to Snowflake; answers with `answer`'s rows, or raises the next of `errors`."""
 
-    def __init__(self, answer: str = "SELECT 1 AS n WHERE FALSE", errors: list[str] | None = None) -> None:
+    def __init__(
+        self,
+        answer: str = "SELECT 1 AS n WHERE FALSE",
+        errors: list[str | duckdb.Error] | None = None,
+    ) -> None:
         super().__init__(duckdb.connect(), "sf", _provider())
         self.sent: list[str] = []
         self.answer = answer
@@ -49,7 +53,8 @@ class _Recording(SnowflakeBackend):
     def query(self, sql: str) -> duckdb.DuckDBPyRelation:
         self.sent.append(sql)
         if self.errors:
-            raise duckdb.Error(self.errors.pop(0))
+            error = self.errors.pop(0)
+            raise error if isinstance(error, duckdb.Error) else duckdb.Error(error)
         return self.duckdb_client.query(self.answer)
 
 
@@ -185,9 +190,13 @@ def test_aggregates_computed_at_the_source_are_in_snowflake_sql() -> None:
 
     query = " ".join(make_query().split())
     assert "IF(" not in query
-    assert "ROUND((COUNT(*) - COUNT(amount)) / COUNT(*), 3)" in query
-    assert "AVG(CASE WHEN REGEXP_INSTR(sku, '\\\\d+') > 0 THEN 1 ELSE 0 END)" in query
-    assert "COUNT(*) - COUNT(DISTINCT TO_JSON(OBJECT_CONSTRUCT_KEEP_NULL('0', sku, '1', shop)))" in query
+    # Floats: Snowflake would divide and average integers to 6 decimals
+    assert "ROUND((COUNT(*) - COUNT(amount)) * 1e0 / COUNT(*), 3)" in query
+    assert "AVG(CASE WHEN REGEXP_INSTR(sku, '\\\\d+') > 0 THEN 1e0 ELSE 0e0 END)" in query
+    assert (
+        "COUNT(*) - COUNT(DISTINCT COALESCE('v' || LENGTH(CAST(sku AS VARCHAR)) || ':' || CAST(sku AS VARCHAR), 'n') "
+        "|| COALESCE('v' || LENGTH(CAST(shop AS VARCHAR)) || ':' || CAST(shop AS VARCHAR), 'n'))"
+    ) in query
     assert query.endswith("FROM orders")
 
 
@@ -337,3 +346,27 @@ def test_another_error_reading_the_history_is_raised() -> None:
             ["x"],
             (NOW.date(), NOW.date()),
         )
+
+
+def test_composite_values_are_equal_only_for_equal_values() -> None:
+    """The text of a combination tells its values apart, also NULL from a text 'n' and where one value ends."""
+    backend = SnowflakeBackend(duckdb.connect(), "sf", None)
+    value = backend.row_value(["a", "b"])
+
+    [(distinct,)] = backend.duckdb_client.execute(
+        f"SELECT COUNT(DISTINCT {value}) FROM (VALUES ('a', 'bc'), ('ab', 'c'), (NULL, 'x'), ('n', 'x'), (NULL, 'x')) "  # noqa: S608
+        "t(a, b)",
+    ).fetchall()
+
+    assert distinct == 4
+
+
+def test_an_error_repeating_a_value_is_no_missing_table() -> None:
+    """Told by the exception's type too (https://github.com/ottogroup/koality/issues/226): no table is created."""
+    backend = _Recording(
+        errors=[duckdb.ConversionException("Could not convert 'Table 'X' does not exist or not authorized'")],
+    )
+
+    with pytest.raises(DatabaseError, match="Could not insert rows"):
+        backend.write_results("dq.results", [ROW], "IDENTIFIER", NOW)
+    assert len(backend.sent) == 1

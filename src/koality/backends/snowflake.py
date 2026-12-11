@@ -168,7 +168,13 @@ def _stored_parts(name: str) -> list[str]:
 
 
 def _is_table_not_found(error: duckdb.Error) -> bool:
-    """Return whether `error` is Snowflake's for a table that doesn't exist (or that the role can't see)."""
+    """Return whether `error` is Snowflake's for a table that doesn't exist (or that the role can't see).
+
+    Told also by the exception's type, as in `BigQueryBackend`: an error that may repeat a value of the data (e.g. a
+    ConversionException) isn't one (https://github.com/ottogroup/koality/issues/226).
+    """
+    if not (isinstance(error, duckdb.BinderException | duckdb.IOException) or type(error) is duckdb.Error):
+        return False
     return _TABLE_NOT_FOUND.search(str(error)) is not None
 
 
@@ -233,9 +239,15 @@ class SnowflakeBackend(Backend):
         return f"REGEXP_INSTR({value}, {pattern}) > 0"
 
     def row_value(self, columns: list[str]) -> str:
-        """Return `columns` as JSON text, which keeps NULLs (as JSON nulls), so equal for equal values."""
-        pairs = ", ".join(f"'{index}', {column}" for index, column in enumerate(columns))
-        return f"TO_JSON(OBJECT_CONSTRUCT_KEEP_NULL({pairs}))"
+        """Return `columns` as one text, equal for equal values (NULLs too), e.g. `n` + `v3:abc` for NULL and 'abc'.
+
+        Each value is its length-prefixed text (`n` for NULL), so no two combinations give the same text; not JSON, as
+        Snowflake's TO_JSON doesn't keep an object's key order.
+        """
+        return " || ".join(
+            f"COALESCE('v' || LENGTH(CAST({column} AS VARCHAR)) || ':' || CAST({column} AS VARCHAR), 'n')"
+            for column in columns
+        )
 
     def query(self, sql: str) -> duckdb.DuckDBPyRelation:
         """Run `sql` in Snowflake through `snowflake_query`, once, and return its result.

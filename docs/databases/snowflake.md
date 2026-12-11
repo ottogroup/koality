@@ -120,5 +120,5 @@ the user's role decides.
   `NUMBER`, `FLOAT`, `TEXT`, `BOOLEAN`, `DATE`, `TIMESTAMP_NTZ`, `VARIANT`, ... The rows koality fetches arrive in
   DuckDB with the extension's types (e.g. `NUMBER` as `DECIMAL(38,0)`, `VARIANT` as `JSON`).
 - **Cost:** Snowflake bills the warehouse's running time, not bytes, so `koality explain --connect` shows no plan or
-  estimate for it. A query resumes a suspended warehouse, and the extension runs a one-row probe of each query before
-  it to learn its columns.
+  estimate for it. A query resumes a suspended warehouse, and the extension runs a one-row probe of each `SELECT` before
+  it to learn its columns (a write runs once, when `snowflake_query` is bound).

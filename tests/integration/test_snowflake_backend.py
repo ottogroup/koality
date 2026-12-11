@@ -40,9 +40,6 @@ def client() -> duckdb.DuckDBPyConnection:
     )
     client.execute("CREATE MACRO snowflake_query(sql, profile) AS TABLE SELECT * FROM query(sql)")
     client.execute("CREATE MACRO REGEXP_INSTR(v, p) AS CASE WHEN regexp_matches(v, p) THEN 1 ELSE 0 END")
-    client.execute(
-        "CREATE MACRO OBJECT_CONSTRUCT_KEEP_NULL(k1, v1, k2, v2) AS json_object(k1::VARCHAR, v1, k2::VARCHAR, v2)",
-    )
     return client
 
 

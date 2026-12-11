@@ -17,10 +17,10 @@ WHERE
     CAST(d AS DATE) = DATE '2024-01-10'
 
 -- source aggregate (duckdb)
-AVG(CASE WHEN status IN ('ok') THEN 1 ELSE 0 END)
+AVG(CASE WHEN status IN ('ok') THEN 1e0 ELSE 0e0 END)
 
 -- source aggregate (bigquery)
-AVG(CASE WHEN status IN ('ok') THEN 1 ELSE 0 END)
+AVG(CASE WHEN status IN ('ok') THEN 1e0 ELSE 0e0 END)
 
 -- source aggregate (snowflake)
-AVG(CASE WHEN status IN ('ok') THEN 1 ELSE 0 END)
+AVG(CASE WHEN status IN ('ok') THEN 1e0 ELSE 0e0 END)

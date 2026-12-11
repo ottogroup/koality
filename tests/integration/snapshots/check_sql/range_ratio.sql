@@ -17,10 +17,10 @@ WHERE
     CAST(d AS DATE) = DATE '2024-01-10'
 
 -- source aggregate (duckdb)
-AVG(CASE WHEN amount >= 0 AND amount <= 30 THEN 1 ELSE 0 END)
+AVG(CASE WHEN amount >= 0 AND amount <= 30 THEN 1e0 ELSE 0e0 END)
 
 -- source aggregate (bigquery)
-AVG(CASE WHEN amount >= 0 AND amount <= 30 THEN 1 ELSE 0 END)
+AVG(CASE WHEN amount >= 0 AND amount <= 30 THEN 1e0 ELSE 0e0 END)
 
 -- source aggregate (snowflake)
-AVG(CASE WHEN amount >= 0 AND amount <= 30 THEN 1 ELSE 0 END)
+AVG(CASE WHEN amount >= 0 AND amount <= 30 THEN 1e0 ELSE 0e0 END)
