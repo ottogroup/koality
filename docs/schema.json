@@ -2085,6 +2085,7 @@
           "type": "integer"
         },
         "iqr_factor": {
+          "maximum": 3,
           "minimum": 1.5,
           "title": "Iqr Factor",
           "type": "number"
@@ -2490,6 +2491,7 @@
           "type": "string"
         },
         "iqr_factor": {
+          "maximum": 3,
           "minimum": 1.5,
           "title": "Iqr Factor",
           "type": "number"
@@ -2812,6 +2814,7 @@
           "type": "integer"
         },
         "iqr_factor": {
+          "maximum": 3,
           "minimum": 1.5,
           "title": "Iqr Factor",
           "type": "number"

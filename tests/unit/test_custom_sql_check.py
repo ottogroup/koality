@@ -140,3 +140,34 @@ def test_column_placeholders_name_the_columns_as_the_data_does() -> None:
 
     assert check.sql_columns == ["info.shop", "order"]
     assert 'SELECT MAX(info.shop) + MAX("order") FROM "orders"' in check.query
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        ("SELECT 1 FROM {table};", "SELECT 1 FROM {table}"),
+        ("SELECT 1 FROM {table}; -- done\n;", "SELECT 1 FROM {table}"),
+        ("SELECT COUNT(*) FROM {table} WHERE note = 'a; -- b'", "SELECT COUNT(*) FROM {table} WHERE note = 'a; -- b'"),
+        ("SELECT COUNT(*) FROM {table} /* ; */", "SELECT COUNT(*) FROM {table} /* ; */"),
+    ],
+)
+def test_only_trailing_semicolons_outside_literals_and_comments_are_stripped(sql: str, expected: str) -> None:
+    """A semicolon in a string literal or a comment isn't the SQL's end (https://github.com/ottogroup/koality/issues/426)."""
+    check = CustomSqlCheck(database_accessor="", database_provider=None, table="t", name="n", sql=sql)
+    assert check.sql == expected
+
+
+def test_placeholders_in_literals_and_comments_are_left_as_they_are() -> None:
+    """`{table}` in a literal and `{where}` in a line comment stay (https://github.com/ottogroup/koality/issues/426)."""
+    check = CustomSqlCheck(
+        database_accessor="",
+        database_provider=None,
+        table="t",
+        name="n",
+        sql="SELECT COUNT(*) -- rows of {table} for ({where})\nFROM {table} {where} AND note = '{table}'",
+        filters={"s": {"column": "s", "value": "A"}},
+    )
+    sql = check.with_placeholders(check.sql)
+    assert "-- rows of {table} for ({where})\n" in sql
+    assert "note = '{table}'" in sql
+    assert 'FROM "t"' in sql

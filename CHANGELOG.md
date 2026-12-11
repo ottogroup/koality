@@ -16,6 +16,25 @@ Types of changes:
 
 ## [Unreleased]
 
+### Changed
+
+- `IqrOutlierCheck`'s `iqr_factor` is at most 3, Tukey's far-out factor; a larger one, which flags hardly any row, is
+  a configuration error (a factor of 1e16 or more gave a metric name that was invalid SQL)
+  ([#444](https://github.com/ottogroup/koality/issues/444))
+
+### Fixed
+
+- With `identifier_format: column_name`, a quoted identifier column (`'"shop id"'`) named the results' identifier
+  field and `result_table` column with its quotes; it's named by the column's unquoted last part (`SHOP_ID`), as a
+  metric name is ([#420](https://github.com/ottogroup/koality/issues/420))
+- A `CustomSqlCheck`'s, `ConditionCheck`'s or `ReconciliationCheck`'s SQL was cut at a semicolon in a string literal,
+  and its placeholders (`{table}`, `{where}`, `{column:...}`) were replaced in literals and comments too; both now
+  leave literals and comments alone ([#426](https://github.com/ottogroup/koality/issues/426))
+- `RelCountChangeCheck` reported no change (0.0, passing) from no count on the days before to some on the checked
+  day; it's NULL, which fails ([#443](https://github.com/ottogroup/koality/issues/443))
+- The `ReconciliationCheck` page documents that its aggregates are compared as DOUBLEs, so integers above 2^53 that
+  differ may compare equal ([#425](https://github.com/ottogroup/koality/issues/425))
+
 ## [1.1.0] - 2026-12-08
 
 ### Removed

@@ -996,3 +996,19 @@ check_bundles:
 """
         config = Config.from_yaml(yaml_config)
         assert config.check_bundles[0].checks[0].filters["shop_id"].value == "SHOP001"
+
+
+def test_a_quoted_identifier_column_names_the_result_column_unquoted() -> None:
+    """identifier_format column_name: "shop id" names SHOP_ID, not "SHOP ID" (https://github.com/ottogroup/koality/issues/420)."""
+    from koality.checks import CountCheck  # noqa: PLC0415
+
+    check = CountCheck(
+        database_accessor="",
+        database_provider=None,
+        table="t",
+        check_column="*",
+        lower_threshold=1,
+        identifier_format="column_name",
+        filters={"shop": {"column": '"shop id"', "value": "S1", "type": "identifier"}},
+    )
+    assert check.identifier_column == "SHOP_ID"

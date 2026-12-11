@@ -931,7 +931,8 @@ class _IqrOutlierCheck(_SingleTableCheck):
     interval_days: NumberOfDays
     how: Literal["both", "upper", "lower"]
     # At least IqrOutlierCheck.MIN_IQR_FACTOR, and finite
-    iqr_factor: Annotated[float, Field(ge=1.5, allow_inf_nan=False), NotABool]
+    # Tukey's 1.5 (outliers) to 3 (far out) (https://github.com/ottogroup/koality/issues/444)
+    iqr_factor: Annotated[float, Field(ge=1.5, le=3, allow_inf_nan=False), NotABool]
     # The values the days before need at least (fewer: an ERROR)
     min_history: Annotated[int, Field(ge=1), NotABool]
 
