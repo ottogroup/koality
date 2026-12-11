@@ -346,6 +346,39 @@ def _all_alert_results() -> list[AlertResult]:
     return ["fail", "error", "warn"]
 
 
+def alert_url_problem(url: str) -> str | None:
+    """Return why an alert can't be sent to `url`, without repeating it (it holds a secret), or None.
+
+    Examples:
+        >>> alert_url_problem("https://hooks.example/T0/SECRET") is None
+        True
+        >>> alert_url_problem("https://ci:12?SECRET@hooks.example/x")
+        "its URL has an @ that isn't the one before its host: percent-encode it as %40"
+
+    """
+    # Imported here: only alerts need it
+    import urllib.parse  # noqa: PLC0415
+
+    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in url):  # noqa: PLR2004
+        # e.g. a secret wrapped across lines: urlsplit drops \t, \r and \n, so the URL couldn't be masked in what
+        # http.client repeats (https://github.com/ottogroup/koality/issues/418)
+        return "its URL contains a control character (e.g. a line break)"
+    try:
+        parts = urllib.parse.urlsplit(url)
+        # Raises for a port that isn't a number, e.g. of a password with an unencoded ? (https://ci:pa?ss@host)
+        parts.port  # noqa: B018
+    except ValueError:
+        # urlsplit's error may repeat the netloc, e.g. a user:password@ (https://github.com/ottogroup/koality/issues/417)
+        return "its URL isn't a valid URL"
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return "its URL isn't an http(s) URL"
+    # A user or password with an unencoded ?, # or / ends the host early: https://ci:12?SECRET@host/x would be sent to
+    # host ci, port 12, with the rest in its query (https://github.com/ottogroup/koality/issues/461)
+    if "@" in parts.path + parts.query + parts.fragment:
+        return "its URL has an @ that isn't the one before its host: percent-encode it as %40"
+    return None
+
+
 class AlertConfig(BaseModel):
     """Where to send an alert when checks of a run fail or error: a Slack or Microsoft Teams channel, or a webhook.
 
@@ -374,6 +407,9 @@ class AlertConfig(BaseModel):
         if "${" not in value and not re.match(r"^https?://[^/\s]+", value, re.IGNORECASE):
             msg = "expected an http(s) URL or ${VAR} (an environment variable)"
             raise ValueError(msg)
+        # Reported by koality validate already, not only when the alert can't be sent after the run
+        if "${" not in value and (problem := alert_url_problem(value.strip())):
+            raise ValueError(problem)
         return value
 
 

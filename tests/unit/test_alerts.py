@@ -183,6 +183,7 @@ def test_a_url_that_cant_be_sent_is_not_logged(
         "https://ci:12?SECRET@127.0.0.1:9/x",
         "https://ci:?SECRET@127.0.0.1:9/x",
         "https://TOKEN?SECRET@127.0.0.1:9/x",
+        "https://ci:12/SECRET@127.0.0.1:9/x",
     ],
 )
 def test_a_url_that_urlsplit_rejects_or_alters_is_logged_masked_and_others_are_sent(
@@ -240,6 +241,7 @@ def test_a_trailing_line_break_of_a_url_is_dropped(
         ("https://hooks.example/hooks/SEC%2BRET", "Cannot POST /hooks/SEC+RET"),
         ("https://hooks.example/hooks/SECRET?x=1", "Cannot POST /hooks/SECRET"),
         ("https://hooks.example/h?token=SEC+RET", "invalid token in /h?token=SEC RET"),
+        ("https://hooks.example/h?token=SECRET", "bad request: token=SECRET"),
     ],
 )
 def test_what_a_server_repeats_of_the_path_is_masked(url: str, text: str) -> None:
@@ -247,10 +249,22 @@ def test_what_a_server_repeats_of_the_path_is_masked(url: str, text: str) -> Non
     assert "SEC" not in alerts._mask_url(text, url)  # noqa: SLF001
 
 
-def test_a_url_with_an_at_in_its_query_is_sent() -> None:
-    """Only an @ before the path, which a user or password with an unencoded ? or # leaves, is rejected."""
-    assert alerts._http_host("https://hooks.example/x?to=a@b.example") == "hooks.example"  # noqa: SLF001
-    assert alerts._http_host("https://user:pass@hooks.example/x") == "hooks.example"  # noqa: SLF001
+def test_only_the_at_before_the_host_is_accepted() -> None:
+    """Any other @ may end an unencoded user or password, so it's written %40, which servers read as @."""
+    assert alerts._http_host("https://user:pass@hooks.example/x?to=a%40b.example") == "hooks.example"  # noqa: SLF001
+    with pytest.raises(ValueError, match="percent-encode it as %40"):
+        alerts._http_host("https://hooks.example/x?to=a@b.example")  # noqa: SLF001
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["https://ci:12?SECRET@hooks.example/x", "https://ci:pa?SECRET@hooks.example/x", "https://hooks.example/a\nSECRET"],
+)
+def test_validate_rejects_a_literal_url_that_cant_be_sent(url: str) -> None:
+    """Not only after the run, when sending fails; without repeating the URL."""
+    with pytest.raises(ValidationError) as error:
+        AlertConfig(type="webhook", url=url)
+    assert "SECRET" not in str(error.value)
 
 
 def test_alerts_with_the_same_on_in_another_order_share_a_message() -> None:

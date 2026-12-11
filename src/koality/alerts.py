@@ -28,7 +28,7 @@ import urllib.request
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
-from koality.models import AlertConfig, Config
+from koality.models import AlertConfig, Config, alert_url_problem
 from koality.report import check_records, counts_line, json_report, summary
 
 if TYPE_CHECKING:
@@ -191,11 +191,6 @@ def _send(alert: AlertConfig, body: dict[str, Any]) -> None:
     url, host = "", "?"
     try:
         url = resolve_url(alert.url).strip()
-        if any(ord(char) < 0x20 or ord(char) == 0x7F for char in url):  # noqa: PLR2004
-            # e.g. a secret wrapped across lines: urlsplit drops \t, \r and \n, so _mask_url wouldn't find what
-            # http.client repeats (https://github.com/ottogroup/koality/issues/418)
-            msg = "its URL contains a control character (e.g. a line break)"
-            raise ValueError(msg)  # noqa: TRY301
         host = _http_host(url)
         headers = {"Content-Type": "application/json", "User-Agent": "koality"}
         parts = urllib.parse.urlsplit(url)
@@ -241,14 +236,11 @@ def _mask_url(text: str, url: str) -> str:
         # Masking must not raise out of _send (https://github.com/ottogroup/koality/issues/417)
         return text.replace(url, "<url>") if len(url) > 1 else text
     selector = parts.path + (f"?{parts.query}" if parts.query else "")
-    # Also the path alone and both percent-decoded, as a server may repeat them (e.g. "Cannot POST /hooks/SEC+RET"
+    # The path and the query alone too, and percent-decoded, as servers repeat them (e.g. "Cannot POST /hooks/SEC+RET"
     # for /hooks/SEC%2BRET?x=1, or "SEC RET" for ?token=SEC+RET)
-    secrets = {url, selector, repr(selector)[1:-1], parts.path}
-    secrets |= {
-        decode(secret)
-        for secret in (selector, parts.path)
-        for decode in (urllib.parse.unquote, urllib.parse.unquote_plus)
-    }
+    pieces = (selector, parts.path, parts.query)
+    secrets = {url, repr(selector)[1:-1], *pieces}
+    secrets |= {decode(piece) for piece in pieces for decode in (urllib.parse.unquote, urllib.parse.unquote_plus)}
     for secret in sorted(secrets, key=len, reverse=True):
         if len(secret) > 1:
             text = text.replace(secret, "<url>")
@@ -256,28 +248,10 @@ def _mask_url(text: str, url: str) -> str:
 
 
 def _http_host(url: str) -> str:
-    """Return the host of `url`; a ValueError if it isn't an http(s) URL (urllib would also open e.g. a file)."""
-    try:
-        parts = urllib.parse.urlsplit(url)
-        # Raises for a port that isn't a number, e.g. of a password with an unencoded ? or # (https://ci:pa?ss@host),
-        # which http.client would repeat
-        parts.port  # noqa: B018
-    except ValueError:
-        # urlsplit's error may repeat the netloc, e.g. a user:password@ (https://github.com/ottogroup/koality/issues/417)
-        msg = "its URL isn't a valid URL"
-        raise ValueError(msg) from None
-    if parts.scheme not in ("http", "https") or not parts.hostname:
-        msg = "its URL isn't an http(s) URL"
-        raise ValueError(msg)
-    # A user or password with an unencoded ? or # ends the host early: https://ci:12?SECRET@host/x would go to host
-    # ci, port 12 (https://github.com/ottogroup/koality/issues/461)
-    if "@" in url.partition("//")[2].split("/", 1)[0] and "@" not in parts.netloc:
-        msg = (
-            "its URL has an @ after its host: "
-            "percent-encode a ?, #, / or @ in its user or password (%3F, %23, %2F, %40)"
-        )
-        raise ValueError(msg)
-    return parts.hostname
+    """Return the host of `url`; a ValueError if it can't be sent to (`alert_url_problem`)."""
+    if problem := alert_url_problem(url):
+        raise ValueError(problem)
+    return urllib.parse.urlsplit(url).hostname or ""
 
 
 def _log_failure(alert: AlertConfig, host: str, reason: str) -> None:

@@ -23,10 +23,12 @@ Types of changes:
   other destinations and logged the URL's netloc with its password: that destination's failure is logged without the
   URL. A server's error repeating the URL's path alone, or percent-decoded, is masked too
   ([#417](https://github.com/ottogroup/koality/issues/417))
-- An alert URL whose user or password has an unencoded `?` or `#` after a number or nothing (e.g.
+- An alert URL whose user or password has an unencoded `?`, `#` or `/` after a number or nothing (e.g.
   `https://ci:12?SECRET@hooks.example/x`) was sent to the wrong host (`ci`, port 12) with the rest of the secret in
-  its query; an `@` before the URL's path is now a failure to send, asking to percent-encode them
-  ([#461](https://github.com/ottogroup/koality/issues/461))
+  its query. The only `@` an alert URL may have is now the one before its host: another, also in the query, is
+  written `%40`, which servers read as `@` ([#461](https://github.com/ottogroup/koality/issues/461))
+- An alert URL these entries reject, written in the configuration (not `${VAR}`), is reported by `koality validate`,
+  not only when sending fails after the run
 - An alert URL with a control character inside (e.g. a secret wrapped across lines in an environment variable) is no
   longer sent and its path logged unmasked: it's a failure to send, logged without the URL; whitespace around it (e.g.
   a trailing line break) is dropped ([#418](https://github.com/ottogroup/koality/issues/418))
