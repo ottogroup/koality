@@ -483,8 +483,18 @@ def format_filter_value(
     return literal(value)
 
 
-#: A time with a UTC offset at the end of a text timestamp (Z, +02, +02:00, -0500, +05:30:00)
-TEXT_UTC_OFFSET = r"[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?([zZ]|[+-][0-9]{2}(:?[0-9]{2}){0,2})$"
+#: A time with a time zone at the end of a text timestamp: anything after the time but its fraction of a second, an
+#: offset (Z, +02, +02:00, -0500, also after a space) or a name (Europe/Berlin, UTC, EST)
+TEXT_TIME_ZONE = r"[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?\s*[^0-9:.\s]\S*$"
+
+
+def text_timestamptz(text: str) -> str:
+    """Return the text timestamp `text` (SQL, trimmed and upper-cased) with its time zone as a TIMESTAMPTZ, in DuckDB.
+
+    A zone DuckDB can't read is an error. DuckDB reads an offset only right after the time (`10:00:00+02:00`, not
+    `10:00:00 +02:00`), so a space before it is dropped (https://github.com/ottogroup/koality/issues/481).
+    """
+    return rf"CAST(regexp_replace({text}, '\s+([+-][0-9]|Z$)', '\1') AS TIMESTAMPTZ)"
 
 
 class SqlDialect:
@@ -498,7 +508,7 @@ class SqlDialect:
     #: Whether a backslash escapes a quote in a string literal (e.g. BigQuery's 'it\\'s'), as a user's SQL is read
     backslash_escapes: bool = False
 
-    #: Whether `through_day` reads text with a UTC offset as its instant (DuckDB's), so a FreshnessCheck reads its
+    #: Whether `through_day` reads text with a time zone as its instant (DuckDB's), so a FreshnessCheck reads its
     #: latest value so too; a backend sending SQL to its source compares by date
     reads_text_offsets: bool = True
 
@@ -530,8 +540,10 @@ class SqlDialect:
     def through_day(self, column: str, day: str) -> str:
         """Return whether the timestamp or date `column` is on or before `day` (an ISO date).
 
-        In DuckDB, text (e.g. from SQLite) with a UTC offset is compared as the instant it is, as a FreshnessCheck
-        reads its latest value (https://github.com/ottogroup/koality/issues/423); other values by their date.
+        In DuckDB, text (e.g. from SQLite) with a time zone (`TEXT_TIME_ZONE`) is compared as the instant it is, as a
+        FreshnessCheck reads its latest value (https://github.com/ottogroup/koality/issues/423,
+        https://github.com/ottogroup/koality/issues/481), and a zone DuckDB can't read is an error; other values by
+        their date.
         """
         next_day = (dt.date.fromisoformat(day) + dt.timedelta(days=1)).isoformat()
         end = f"TIMESTAMPTZ '{next_day} 00:00:00+00'"
@@ -541,8 +553,8 @@ class SqlDialect:
         # A TIMESTAMPTZ as its instant too, whatever the session's time zone (https://github.com/ottogroup/koality/issues/422)
         return (
             f"CASE WHEN typeof({column}) = 'TIMESTAMP WITH TIME ZONE' THEN TRY_CAST({column} AS TIMESTAMPTZ) < {end} "
-            f"WHEN typeof({column}) = 'VARCHAR' AND regexp_matches({text}, '{TEXT_UTC_OFFSET}') "
-            f"THEN COALESCE(TRY_CAST({text} AS TIMESTAMPTZ) < {end}, {by_date}) ELSE {by_date} END"
+            f"WHEN typeof({column}) = 'VARCHAR' AND regexp_matches({text}, '{TEXT_TIME_ZONE}') "
+            f"THEN {text_timestamptz(text)} < {end} ELSE {by_date} END"
         )
 
     def regex_match(self, value: str, pattern: str) -> str:

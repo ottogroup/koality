@@ -397,8 +397,45 @@ def test_a_backend_s_database_error_from_the_latest_value(cause: duckdb.Error | 
         assert "its latest value couldn't be fetched" in result["DIAGNOSTICS"]["error"]
 
 
-def _freshness_hours(database_setup: str, column: str, accessor: str = "") -> float | None:
-    """Run a FreshnessCheck (date filter 2024-01-01, hours) in koality's own connection; return its value."""
+@pytest.mark.parametrize(
+    "check",
+    [
+        {"check_type": "FreshnessCheck", "check_column": "ts", "unit": "hours", "upper_threshold": 48},
+        {"check_type": "DateGapCheck", "window_days": 3, "upper_threshold": 3},
+    ],
+    ids=["freshness", "date gap"],
+)
+def test_a_later_fetch_clears_an_earlier_fetch_s_error(check: dict[str, Any]) -> None:
+    """A transient error isn't the check's error once its source query is fetched (https://github.com/ottogroup/koality/issues/483)."""
+    conn = duckdb.connect()
+    conn.execute("ATTACH ':memory:' AS src")
+    conn.execute(EVENTS.format(p="src."))
+    executor = CheckExecutor(_config("src", check), duckdb_client=conn, send_alerts=False)
+    executor.checks = executor._instantiate_checks()  # noqa: SLF001
+    (checked,) = executor.checks
+    query = executor.backend.query
+
+    def failing(sql: str) -> duckdb.DuckDBPyRelation:  # noqa: ARG001
+        msg = "transient"
+        raise DatabaseError(msg)
+
+    executor.backend.query = failing  # ty: ignore[invalid-assignment]
+    executor.fetch_data_into_memory(executor.get_data_requirements())
+    assert checked.source_error is not None
+
+    executor.backend.query = query  # ty: ignore[invalid-assignment]
+    executor.fetch_data_into_memory(executor.get_data_requirements())
+    assert checked.source_error is None
+    assert checked(conn)["RESULT"] == "SUCCESS"
+
+    # Without a database_accessor too
+    checked.source_error = DatabaseError("transient")
+    executor._stage_source_queries()  # noqa: SLF001
+    assert checked.source_error is None
+
+
+def _freshness_result(database_setup: str, column: str, accessor: str = "") -> dict:
+    """Run a FreshnessCheck (date filter 2024-01-01, hours) in koality's own connection; return its result."""
     config = Config.model_validate(
         {
             "name": "freshness",
@@ -422,7 +459,12 @@ def _freshness_hours(database_setup: str, column: str, accessor: str = "") -> fl
         },
     )
     (result,) = CheckExecutor(config, send_alerts=False).run()
-    return result["VALUE"]
+    return result
+
+
+def _freshness_hours(database_setup: str, column: str, accessor: str = "") -> float | None:
+    """Run a FreshnessCheck (date filter 2024-01-01, hours) in koality's own connection; return its value."""
+    return _freshness_result(database_setup, column, accessor)["VALUE"]
 
 
 @pytest.fixture
@@ -462,8 +504,6 @@ def test_a_timestamptz_day_is_cut_in_utc(accessor: str, session: str) -> None:
         "2024-01-01T05:00:00-05:00",
         "2024-01-01 10:00:00",
         "2024-01-01T15:30:00+05:30:00",
-        # A space before the offset, which a cast to TIMESTAMPTZ rejects: read as before, without it
-        "2024-01-01 10:00:00 Z",
         "2024-01-01t10:00:00z",
     ],
 )
@@ -471,6 +511,45 @@ def test_a_text_timestamps_utc_offset_counts(value: str) -> None:
     """The same instant, also with an offset, which a cast to TIMESTAMP dropped (https://github.com/ottogroup/koality/issues/423)."""
     setup = f"CREATE TABLE t AS SELECT '{value}' AS seen"
     assert _freshness_hours(setup, "seen") == 14.0
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        # A space before the offset, which a cast to TIMESTAMPTZ rejects, or a zone's name, as a LagCheck reads them
+        "2024-01-01 12:00:00 +02:00",
+        "2024-01-01 10:00:00 Z",
+        "2024-01-01 05:00:00 -0500",
+        "2024-01-01 11:00:00 Europe/Berlin",
+        "2024-01-01 10:00:00 UTC",
+        " 2024-01-01 05:00:00.000 America/New_York ",
+    ],
+)
+def test_a_text_timestamps_time_zone_counts_after_a_space_or_by_name(value: str, accessor: str) -> None:
+    """Not read as UTC, which was off by the offset (https://github.com/ottogroup/koality/issues/481)."""
+    table = "src.t" if accessor else "t"
+    setup = ("ATTACH ':memory:' AS src; " if accessor else "") + f"CREATE TABLE {table} AS SELECT '{value}' AS seen"
+    assert _freshness_hours(setup, "seen", accessor) == 14.0
+
+
+def test_a_named_zone_cuts_the_day_by_its_instant(accessor: str) -> None:
+    """21:00 in New York on the checked day, the latest text, is of the next UTC day, so it doesn't count."""
+    table = "src.t" if accessor else "t"
+    rows = "('2024-01-01T10:00:00Z'), ('2024-01-01T21:00:00 America/New_York')"
+    create = f"CREATE TABLE {table} AS SELECT * FROM (VALUES {rows}) AS t(seen)"  # noqa: S608
+    setup = ("ATTACH ':memory:' AS src; " if accessor else "") + create
+    assert _freshness_hours(setup, "seen", accessor) == 14.0
+
+
+def test_a_zone_duckdb_cannot_read_errors_the_check(accessor: str) -> None:
+    """As in a LagCheck: e.g. CEST, which a cast to TIMESTAMP dropped, read as UTC."""
+    table = "src.t" if accessor else "t"
+    setup = (
+        "ATTACH ':memory:' AS src; " if accessor else ""
+    ) + f"CREATE TABLE {table} AS SELECT '2024-01-01 12:00:00 CEST' AS seen"
+    result = _freshness_result(setup, "seen", accessor)
+    assert result["RESULT"] == "ERROR"
+    assert "CEST" in result["DIAGNOSTICS"]["error"]
 
 
 @pytest.mark.usefixtures("new_york")

@@ -122,6 +122,37 @@ def test_a_set_of_several_types_is_listed_as_text() -> None:
     assert result["DIAGNOSTICS"]["rows"] == [{"value": "2"}, {"value": "5"}]
 
 
+@pytest.mark.parametrize("check_type", ["ValueSetCheck", "ValuesInSetCheck"])
+def test_a_set_of_text_and_numbers_is_compared_as_text_on_a_text_column(
+    source: tuple[str, bool],
+    check_type: str,
+) -> None:
+    """DuckDB cast the text column to the numbers' type, which failed (https://github.com/ottogroup/koality/issues/484)."""
+    value_set = ["DE", 5, 2.5, True]
+    values_in_set = {"check_type": check_type, "value_set": value_set, "lower_threshold": 0}
+    checks = [values_in_set]
+    if check_type == "ValueSetCheck":
+        values_in_set["direction"] = "values_in_set"
+        checks.append({**values_in_set, "direction": "set_in_values"})
+
+    results = _executor(source, *checks).run()
+
+    # The day's DE of its 3 rows is in the set; DE of the set's 4 values occurs, the others are listed as text
+    assert [(result["RESULT"], result["VALUE"]) for result in results] == [
+        ("SUCCESS", pytest.approx(1 / 3)),
+        ("SUCCESS", 0.25),
+    ][: len(checks)]
+
+
+def test_a_set_of_text_and_numbers_lists_the_numbers_as_text() -> None:
+    """The set's values that don't occur on a text column."""
+    check = {**SET, "value_set": ["DE", 5, 2.5, True], "direction": "set_in_values"}
+
+    (result,) = _executor(("", False), check).run()
+
+    assert result["DIAGNOSTICS"]["rows"] == [{"value": "true"}, {"value": "2.5"}, {"value": "5"}]
+
+
 def test_a_set_of_integers_and_fractions_is_compared_as_numbers() -> None:
     """1 and 2.5 are numbers, not text, so that the day's 1 occurs as 1.0 too, and only 2.5 is missing."""
     check = {**SET, "check_column": "n", "value_set": [1, 2.5], "direction": "set_in_values"}

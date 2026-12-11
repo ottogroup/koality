@@ -181,6 +181,16 @@ Types of changes:
   ([#447](https://github.com/ottogroup/koality/issues/447))
 - Writing a `result_table` to SQL Server failed on an open threshold, as in MySQL (SQL Server's `FLOAT` can't store
   infinity); it's stored as `NULL` there too ([#450](https://github.com/ottogroup/koality/issues/450))
+- `QuantileCheck(quantile=Decimal("NaN"))` raised `decimal.InvalidOperation`; it's a `KoalityError`, as for another
+  quantile outside 0 to 1 ([#478](https://github.com/ottogroup/koality/issues/478))
+- `FreshnessCheck` read a text timestamp with a space before its offset (`10:00:00 +02:00`) or a zone's name
+  (`12:00:00 Europe/Berlin`) as UTC, off by its offset; it reads it in that zone, as `LagCheck` does, and a zone DuckDB
+  can't read (e.g. `CEST`) is the check's error ([#481](https://github.com/ottogroup/koality/issues/481))
+- A `FreshnessCheck`'s or `DateGapCheck`'s error of a failed fetch of its source query stayed for a later fetch of the
+  same checks, which then succeeded ([#483](https://github.com/ottogroup/koality/issues/483))
+- A `ValueSetCheck` or `ValuesInSetCheck` whose `value_set` mixes text with numbers (e.g. `[x, 5]`) errored on a text
+  column; such a set is compared as text, which DuckDB casts to a column's type that isn't text
+  ([#484](https://github.com/ottogroup/koality/issues/484))
 
 ### Security
 

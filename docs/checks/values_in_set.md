@@ -64,3 +64,4 @@ WHERE
 
 - A NULL value isn't in the set, so NULLs lower the ratio.
 - Values are compared as written: `"NO"` and `"no"` differ. Unquoted `yes`, `no`, `on` and `off` stay text, but quote values that look like numbers or dates to keep them text.
+- A set of text and other values (e.g. `[x, 5]`) is compared as text (`IN ('5', 'x')`), which DuckDB casts to the column's type if it isn't text: on a number column, its text must be numbers.

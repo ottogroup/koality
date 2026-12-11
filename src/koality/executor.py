@@ -470,8 +470,9 @@ def source_query_staging(checks: Iterable[DataQualityCheck]) -> dict[str, Source
     """Return a staged table name per distinct source query the checks read, with a check that reads it.
 
     That is a FreshnessCheck's latest value or a DateGapCheck's rows per day (a `SourceQueryCheck`'s). Each check's
-    `staged_table` is set to its name; checks with the same query (table, column, filters and day) share one. The
-    executor stages `check.source_query` of each, in the backend's SQL (DuckDB's without a database_accessor).
+    `staged_table` is set to its name, and an earlier fetch's `source_error` cleared
+    (https://github.com/ottogroup/koality/issues/483); checks with the same query (table, column, filters and day) share
+    one. The executor stages `check.source_query` of each, in the backend's SQL (DuckDB's without a database_accessor).
     """
     staging: dict[str, SourceQueryCheck] = {}
     names: dict[str, str] = {}
@@ -480,6 +481,7 @@ def source_query_staging(checks: Iterable[DataQualityCheck]) -> dict[str, Source
             name = names.setdefault(check.source_query(), f"koality_{check.staged_name}_{len(names)}")
             staging.setdefault(name, check)
             check.staged_table = name
+            check.source_error = None
     return staging
 
 
