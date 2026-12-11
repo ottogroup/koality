@@ -18,6 +18,27 @@ Types of changes:
 
 ### Fixed
 
+- A filter's `value: null` with the `=` operator, documented as IS NULL, was rejected as missing a value; a check's
+  own explicit `null` is now IS NULL. A value left out, or a `null` in the defaults (a value left for each check to
+  set), is still an error ([#430](https://github.com/ottogroup/koality/issues/430))
+- An unquoted YAML date as a filter value (e.g. `value: 2024-01-10`) was compared as a midnight timestamp
+  (`'2024-01-10 00:00:00'`), which matches nothing on a text column; it's now the date, as when quoted. An identifier
+  filter's such value is now written as the date in the results' identifier too (`snapshot=2024-01-10`, before
+  `snapshot=2024-01-10 00:00:00`), so adaptive thresholds start a new history for it; and `value_set` takes an
+  unquoted date, which it rejected ([#432](https://github.com/ottogroup/koality/issues/432))
+- A list of dates with `parse_as_date` (`IN`/`NOT IN`) and a timestamp ending in `Z` made every check raise a
+  `ValueError` when created; each date of a list is now parsed, and `Z` is accepted. A value parsed as a date that
+  isn't one, and a list or an explicit `null` with `=` as the date filter's value (the results' `DATE` is one date),
+  are configuration errors naming the filter ([#424](https://github.com/ottogroup/koality/issues/424))
+- A date filter without a value (e.g. `operator: "!="`) gave results a NULL `DATE`, so adaptive thresholds never found
+  their history; their `DATE` is now the day the check runs, as without a date filter
+  ([#429](https://github.com/ottogroup/koality/issues/429))
+- `value_set`'s `0.0` and `1.0` became booleans and fractional numbers were rejected; numbers now stay numbers. A
+  boolean with the number it equals (`true` and `1`, `false` and `0`), of which the set kept the first, is a
+  configuration error ([#445](https://github.com/ottogroup/koality/issues/445))
+- The docs leave out no filter operator: `NOT LIKE` is listed ([#421](https://github.com/ottogroup/koality/issues/421))
+- A report's check that shared an earlier check's missing table read "No data in <table> on <date>"; it reads
+  "Table <table> not found", as the earlier check's
 - A check's error (e.g. DuckDB's `Could not convert string '…'`) carried `database_setup` variable values (`-dsv`)
   unmasked into the log, the report, the alerts and `result_table`'s diagnostics; `koality run` now masks them in an
   errored check's message and diagnostics and in the executor's warnings about failed queries, and `CheckExecutor`
@@ -44,6 +65,28 @@ Types of changes:
   ([#441](https://github.com/ottogroup/koality/issues/441))
 - `koality run --output` left an earlier run's report when the run stopped before its checks; it's removed, if it's
   a regular file (not e.g. `/dev/stdout` or a link) ([#442](https://github.com/ottogroup/koality/issues/442))
+
+### Security
+
+- An alert URL that Python's `urlsplit` rejects (e.g. an unclosed `[`, a character NFKC changes in a
+  `user:password@`, or a password with an unencoded `?` or `#`) no longer raises out of sending, which skipped the
+  other destinations and logged the URL's netloc with its password: that destination's failure is logged without the
+  URL. A server's error repeating the URL's path or query (of 8 or more characters), a path segment or a query
+  value alone (of 16 or more), also percent-decoded, or a `user:password@`'s password (of 4 or more) is masked too
+  ([#417](https://github.com/ottogroup/koality/issues/417))
+- An alert URL whose user or password has an unencoded `?`, `#` or `/` after a number or nothing (e.g.
+  `https://ci:12?SECRET@hooks.example/x`) was sent to the wrong host (`ci`, port 12) with the rest of the secret in
+  its query. An `@` after a host without a dot (not `localhost` or an IP), as of such a user or password, is now a
+  failure to send that alert; an `@` after a host's name, e.g. in a query, is still accepted. Such a URL is valid as
+  written, so this is a guess: a user name with a dot (`first.last:12?…`) isn't caught, and an alert to a service's
+  dotless host (`http://relay/x?to=a@b.example`) isn't sent; percent-encode `?`, `#` and `/` in a user or password
+  ([#461](https://github.com/ottogroup/koality/issues/461))
+- An alert URL these entries reject, written in the configuration (not `${VAR}`), is a configuration error, so
+  `koality validate` reports it and `koality run` stops before its checks, instead of only that alert failing after
+  them; but for the guess of a user above, which fails only that alert
+- An alert URL with a control character inside (e.g. a secret wrapped across lines in an environment variable) is no
+  longer sent and its path logged unmasked: it's a failure to send, logged without the URL; whitespace around it (e.g.
+  a trailing line break) is dropped ([#418](https://github.com/ottogroup/koality/issues/418))
 
 ## [1.1.0] - 2026-12-08
 

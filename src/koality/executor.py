@@ -44,6 +44,7 @@ from koality.utils import (
     format_sql,
     identify_database_provider,
     mask_values,
+    parse_date,
     split_table_name,
 )
 
@@ -169,8 +170,10 @@ def create_checks(config: Config, database_provider: DatabaseProvider | None = N
             check_kwargs["identifier_format"] = config.defaults.identifier_format
             check_kwargs["identifier_placeholder"] = config.defaults.identifier_placeholder
             check = check_factory(**check_kwargs)
-            # With the checked day: results of another day have their own DATE (e.g. a MatchRateCheck's of filters_left)
-            day = str((check.date_filter or {}).get("value"))
+            # With the checked day: results of another day have their own DATE (e.g. a MatchRateCheck's of
+            # filters_left); a date filter without a value is keyed as no date filter, whose DATE is today's too
+            date_value = (check.date_filter or {}).get("value")
+            day = "" if date_value is None else str(date_value)
             key = (check.name, check.table, check.check_column, check.identifier, day)
             measured = _measured(check_config)
             first = seen.setdefault(key, (check_bundle.name, index, measured))
@@ -217,7 +220,29 @@ def _measured(check_config: CHECK) -> dict[str, Any]:
     Compared as a dict, so filters in another order are the same. Checks of another day aren't compared: the result's
     key has its day.
     """
-    return check_config.model_dump(exclude=set(_REPORTING_OPTIONS))
+    # A date as its text, as the SQL writes it, so that an unquoted and a quoted YAML date are the same; a timestamp
+    # stays one (its SQL isn't its ISO text's), unless the filter parses it as a date
+    measured = _dates_as_text(check_config.model_dump(exclude=set(_REPORTING_OPTIONS)))
+    for side in ("filters", "filters_left", "filters_right"):
+        for config in (measured.get(side) or {}).values():
+            if config.get("value") is not None and (config.get("type") == "date" or config.get("parse_as_date")):
+                value = config["value"]
+                config["value"] = (
+                    [parse_date(str(item)) for item in value] if isinstance(value, list) else parse_date(str(value))
+                )
+    return measured
+
+
+def _dates_as_text(value: Any) -> Any:  # noqa: ANN401
+    """Return `value` (a dump) with each `datetime.date`, not a `datetime`, as its ISO text."""
+    if isinstance(value, dt.date) and not isinstance(value, dt.datetime):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return {key: _dates_as_text(item) for key, item in value.items()}
+    if isinstance(value, list | tuple | set | frozenset):
+        items = [_dates_as_text(item) for item in value]
+        return items if isinstance(value, list | tuple) else frozenset(items)
+    return value
 
 
 def _filter_columns(filters: dict[str, dict[str, Any]], *, fetched: bool) -> set[str]:
