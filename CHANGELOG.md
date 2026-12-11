@@ -23,8 +23,9 @@ Types of changes:
   errored check's message and diagnostics and in the executor's warnings about failed queries, and `CheckExecutor`
   takes the values to mask (`masked_values`)
   ([#434](https://github.com/ottogroup/koality/issues/434))
-- `koality run` printed a traceback for a YAML date that doesn't exist (`2023-02-30`) and a config that isn't UTF-8,
-  which the other commands report in one line; and every command for `-o lower_threshold=²`
+- `koality run` printed a traceback for a YAML date that doesn't exist (`2023-02-30`) and a config that isn't UTF-8
+  (now read as UTF-8 whatever the locale), which the other commands report in one line; and every command for
+  `-o lower_threshold=²`
   ([#435](https://github.com/ottogroup/koality/issues/435))
 - `koality print --format json` wrote an open threshold as `null`, which koality rejects; it's now `1e999`, which
   JSON readers, koality's too, read as infinity ([#436](https://github.com/ottogroup/koality/issues/436))
@@ -32,7 +33,8 @@ Types of changes:
   too; they're now read as the configuration reads booleans (`on` is true, a typo an error)
   ([#437](https://github.com/ottogroup/koality/issues/437))
 - A check-level `-o` into a nested mapping (e.g. `check_bundles.b.0.diagnostics.sample_size=5`) was turned into a
-  filter and rejected; it sets the field ([#438](https://github.com/ottogroup/koality/issues/438))
+  filter and rejected; it sets the field, and `filters_left.<name>`/`filters_right.<name>` set a table filter's value
+  as `filters.<name>` does ([#438](https://github.com/ottogroup/koality/issues/438))
 - `koality explain --format json` wrote `Infinity`/`NaN`, which strict JSON parsers reject, for a non-finite filter
   value; it writes them as strings ([#439](https://github.com/ottogroup/koality/issues/439))
 - `-o check_bundles.<name>…` couldn't address a bundle whose name contains a dot; a path two bundles' names could

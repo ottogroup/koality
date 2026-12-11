@@ -366,13 +366,20 @@ def _remove_earlier_report(output: Path | None, config_path: Path | str) -> None
     A run that stops before its checks writes no report (https://github.com/ottogroup/koality/issues/442). If the file
     can't be removed, writing the report fails later.
     """
-    if output is None or Path(output).resolve() == Path(config_path).resolve():
+    if output is None:
         return
-    # Only a regular file: not e.g. /dev/stdout, /dev/null or a named pipe, nor what a link points to; is_file() raises
-    # e.g. a PermissionError before Python 3.14
+    # Only a regular file: not e.g. /dev/stdout, /dev/null or a named pipe, nor what a link points to, nor the config
+    # (also by another spelling, e.g. in another case on macOS); is_file() raises e.g. a PermissionError before 3.14
     with contextlib.suppress(OSError):
-        if output.is_file() and not output.is_symlink():
+        if output.is_file() and not output.is_symlink() and not _same_file(output, config_path):
             output.unlink()
+
+
+def _same_file(path: Path, other: Path | str) -> bool:
+    try:
+        return path.samefile(other)
+    except OSError:
+        return False
 
 
 def _run_and_report(check_executor: CheckExecutor, report_format: ReportFormat | None, output: Path | None) -> None:
@@ -579,7 +586,12 @@ def _apply_single_overwrite(
         end = _bundle_end(config_dict, parts, bundle_lookup, path)
         if end is None:
             available = ", ".join(bundle_lookup.keys()) if bundle_lookup else "none"
-            msg = f"Bundle '{parts[1]}' not found. Available bundles: {available}"
+            # The name as typed: up to a check's index or a field
+            typed = next(
+                (parts[1:i] for i in range(2, len(parts)) if parts[i].isdecimal() or parts[i] in _KNOWN_CHECK_FIELDS),
+                parts[1:-1] or parts[1:],
+            )
+            msg = f"Bundle '{'.'.join(typed)}' not found. Available bundles: {available}"
             raise click.BadParameter(msg)
 
         bundle_name = ".".join(parts[1:end])
@@ -685,8 +697,9 @@ def _set_value_at_path(
 
     min_filter_path_len = 2
 
-    # Handle explicit filters path (e.g., filters.partition_date or filters.partition_date.column)
-    if parts[0] == "filters" and len(parts) >= min_filter_path_len:
+    # Handle explicit filters path (e.g., filters.partition_date or filters.partition_date.column), also a
+    # MatchRateCheck's table filters (filters_left.shop)
+    if parts[0] in ("filters", "filters_left", "filters_right") and len(parts) >= min_filter_path_len:
         if len(parts) > min_filter_path_len + 1:
             # It would set the field and drop the rest (https://github.com/ottogroup/koality/issues/344)
             msg = f"Can't set {path}: a filter's field ({'.'.join(parts[:3])}) has no parts"
@@ -694,7 +707,7 @@ def _set_value_at_path(
         filter_name = parts[1]
         # Determine which field to set (default to "value" if not specified)
         field_name = parts[2] if len(parts) > min_filter_path_len else "value"
-        _set_filter_field(target, filter_name, field_name, value)
+        _set_filter_field(target, filter_name, field_name, value, key=parts[0])
         return
 
     if len(parts) == 1:
@@ -714,7 +727,14 @@ def _set_value_at_path(
     _set_value_at_path(target[parts[0]], parts[1:], value, is_check_level=False, path=path)
 
 
-def _set_filter_field(target: dict[str, Any], filter_name: str, field_name: str, value: str) -> None:
+def _set_filter_field(
+    target: dict[str, Any],
+    filter_name: str,
+    field_name: str,
+    value: str,
+    *,
+    key: str = "filters",
+) -> None:
     """Set a specific field on a filter within the target dict.
 
     Args:
@@ -722,11 +742,12 @@ def _set_filter_field(target: dict[str, Any], filter_name: str, field_name: str,
         filter_name: Name of the filter to update.
         field_name: Name of the field to set (e.g., "value", "column", "operator").
         value: The new value for the field.
+        key: The target's filters: `filters`, or a MatchRateCheck's `filters_left` or `filters_right`.
 
     """
-    if "filters" not in target:
-        target["filters"] = {}
-    filters = target["filters"]
+    if key not in target:
+        target[key] = {}
+    filters = target[key]
     if not isinstance(filters, dict):
         # Left for the config's validation to report
         return
@@ -876,7 +897,7 @@ def _load_config_with_overwrites(
         Parsed and validated Config object with overwrites and variables applied.
 
     """
-    config_dict = load_yaml(Path(config_path).read_text()) or {}
+    config_dict = load_yaml(Path(config_path).read_text(encoding="utf-8")) or {}
     if not isinstance(config_dict, dict):
         msg = f"Configuration '{config_path}' must be a mapping, got {type(config_dict).__name__}."
         raise click.ClickException(msg)
@@ -1411,7 +1432,7 @@ def setup(config_path: Path, force: bool) -> None:  # noqa: FBT001
 
     """
     try:
-        config_dict = load_yaml(Path(config_path).read_text()) or {}
+        config_dict = load_yaml(Path(config_path).read_text(encoding="utf-8")) or {}
         config = Config.model_validate(config_dict)
     except (ValidationError, yaml.YAMLError) as e:
         msg = f"Configuration '{config_path}' is invalid:\n{e}"

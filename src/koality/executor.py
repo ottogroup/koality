@@ -844,8 +844,7 @@ class CheckExecutor:
                     raise
                 if isinstance(e, duckdb.Error) and _is_missing_table(e):
                     msg = f"Failed to compute the aggregate of {table} at {accessor or 'DuckDB'}"
-                    # Not its traceback: the error may repeat masked_values
-                    log.error("%s: %s", msg, self._error_text(e))  # noqa: TRY400
+                    self._log_fatal(msg, e)
                     raise DatabaseError(msg) from e
                 log.warning(
                     "Could not compute the aggregate of %s at %s: %s",
@@ -954,8 +953,7 @@ class CheckExecutor:
                 names_by_table[table] = self._fetch_rows(table, requirements, backend)
             except duckdb.Error as e:
                 msg = f"Failed to load data for table {table}"
-                # Not its traceback: the error may repeat masked_values
-                log.error("%s: %s", msg, self._error_text(e))  # noqa: TRY400
+                self._log_fatal(msg, e)
                 # Decide if we should raise the error or continue
                 raise DatabaseError(msg) from e
 
@@ -1066,8 +1064,7 @@ class CheckExecutor:
                 # A backend may raise a DatabaseError too (see `Backend`); a missing table is then its fetch's error
                 if _is_missing_table(e):
                     msg = f"Failed to compute aggregates at the source for {members[0].table}"
-                    # Not its traceback: the error may repeat masked_values
-                    log.error("%s: %s", msg, self._error_text(e))  # noqa: TRY400
+                    self._log_fatal(msg, e)
                     raise DatabaseError(msg) from e
                 log.warning(
                     "Could not compute aggregates at the source for %s, fetching rows: %s",
@@ -1165,8 +1162,7 @@ class CheckExecutor:
                 # (https://github.com/ottogroup/koality/issues/396)
                 msg = f"Failed to load the latest value for {staged}"
                 if _is_missing_table(e) or _is_missing_table(e.__cause__):
-                    # Not its traceback: the error may repeat masked_values
-                    log.error("%s: %s", msg, self._error_text(e))  # noqa: TRY400
+                    self._log_fatal(msg, e)
                     raise DatabaseError(msg) from e
                 log.warning("%s: %s", msg, self._error_text(e))
                 for other in self.checks:
@@ -1187,8 +1183,7 @@ class CheckExecutor:
                     self.duckdb_client.executemany(f"INSERT INTO {staged_table} VALUES (?, ?)", list(types.items()))  # noqa: S608
             except (duckdb.Error, DatabaseError) as e:
                 msg = f"Failed to load the column types of {check.table}"
-                # Not its traceback: the error may repeat masked_values
-                log.error("%s: %s", msg, self._error_text(e))  # noqa: TRY400
+                self._log_fatal(msg, e)
                 raise DatabaseError(msg) from e
 
     def _stage_latest_values(self) -> None:
@@ -1391,6 +1386,13 @@ class CheckExecutor:
                     if result.get("RESULT") == "ERROR"
                     else _masked_errors(diagnostics, self.masked_values)
                 )
+
+    def _log_fatal(self, msg: str, error: BaseException) -> None:
+        """Log `msg` about `error`, which stops the run: with its traceback, unless that may repeat masked_values."""
+        if self.masked_values:
+            log.error("%s: %s", msg, self._error_text(error))
+        else:
+            log.error(msg, exc_info=error)
 
     def _error_text(self, error: BaseException) -> str:
         """Return `error`'s text with `masked_values` masked, for the log: a query's error may repeat them."""

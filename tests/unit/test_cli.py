@@ -1776,3 +1776,32 @@ def test_print_json_rejects_a_nan(runner: CliRunner, tmp_path: Path) -> None:
 
     assert result.exit_code == EXIT_ERROR
     assert "NaN" in result.output
+
+
+def test_an_unknown_dotted_bundle_is_named_as_typed() -> None:
+    """Not only its first part."""
+    config = {"check_bundles": [{"name": "sales.orders", "checks": [{}]}]}
+
+    with pytest.raises(click.BadParameter, match=r"Bundle 'sales\.ordrs' not found"):
+        _apply_overwrites_to_dict(config, [("check_bundles.sales.ordrs.0.table", "x")])
+
+
+def test_a_check_level_overwrite_sets_a_table_filter() -> None:
+    """As filters.<name>: the value stays text (0123), the filter a mapping."""
+    config = {"check_bundles": [{"name": "b", "checks": [{"filters_left": {"shop": {"column": "s"}}}]}]}
+
+    _apply_overwrites_to_dict(config, [("check_bundles.b.0.filters_left.shop", "0123")])
+
+    assert config["check_bundles"][0]["checks"][0]["filters_left"] == {"shop": {"column": "s", "value": "0123"}}
+
+
+def test_run_doesnt_remove_its_config_by_another_name(runner: CliRunner, tmp_path: Path) -> None:
+    """E.g. a hard link, or another case on a case-insensitive file system: the same file."""
+    config_path = tmp_path / "checks.yaml"
+    config_path.write_text(VALID_CONFIG.replace("CREATE TABLE", "CREATE TABLE OOPS"))
+    other_name = tmp_path / "report.json"
+    other_name.hardlink_to(config_path)
+
+    runner.invoke(cli, ["run", "--config_path", str(config_path), "--format", "json", "--output", str(other_name)])
+
+    assert config_path.exists()
