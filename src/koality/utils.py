@@ -283,9 +283,9 @@ def parse_date(date: str) -> str:
 
         return (dt.datetime.now(tz=dt.UTC) + dt.timedelta(days=offset_days)).date().isoformat()
 
-    # Handle ISO format dates, not lower-cased: fromisoformat rejects a "t" or "z", e.g. of 2024-01-10T00:00:00Z
+    # Handle ISO format dates, upper-cased: fromisoformat rejects a "z", e.g. of 2024-01-10t00:00:00z
     # (https://github.com/ottogroup/koality/issues/424)
-    return dt.datetime.fromisoformat(date).date().isoformat()
+    return dt.datetime.fromisoformat(date.upper()).date().isoformat()
 
 
 def sorted_values(values: Iterable[Any]) -> list[Any]:

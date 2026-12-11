@@ -687,6 +687,20 @@ class _BaseValuesInSetCheck(_SingleTableCheck):
     # float, or 0.0 and 1.0 became booleans and 0.5 was rejected (https://github.com/ottogroup/koality/issues/445)
     value_set: set[str | bool | int | float]
 
+    @field_validator("value_set", mode="before")
+    @classmethod
+    def _not_booleans_and_numbers(cls, value_set: object) -> object:
+        """Reject a boolean with the number it equals (true and 1, false and 0): the set kept whichever came first."""
+        values = list(value_set) if isinstance(value_set, list | tuple | set | frozenset) else []
+        booleans = {value for value in values if isinstance(value, bool)}
+        if any(value in booleans for value in values if isinstance(value, int | float) and not isinstance(value, bool)):
+            msg = (
+                "value_set has a boolean and the number it equals (true and 1, false and 0), "
+                "which a set can't tell apart"
+            )
+            raise ValueError(msg)
+        return value_set
+
     @field_serializer("value_set", when_used="json")
     def _sorted_value_set(self, value_set: set[str | bool | int | float]) -> list[str | bool | int | float]:
         """Write the set as a sorted list, the same each run (https://github.com/ottogroup/koality/issues/204)."""
@@ -1519,7 +1533,12 @@ class Config(BaseModel):
                             raise ValueError(msg)
                     # Require a value for non-identifier filters, unless the operator allows None or an explicit
                     # `value: null` asks for IS NULL (https://github.com/ottogroup/koality/issues/430)
-                    elif config.value is None and config.operator == "=" and "value" not in config.model_fields_set:
+                    elif (
+                        config.value is None
+                        and config.operator == "="
+                        # Not the date filter's, whose value is the results' DATE
+                        and ("value" not in config.model_fields_set or config.type == "date")
+                    ):
                         msg = (
                             f"Filter '{name}'{of_field} in check '{check.check_type}' "
                             f"(bundle '{bundle.name}') is missing a value. "

@@ -835,6 +835,11 @@ class DataQualityCheck(abc.ABC):
 
             # Auto-parse date values when type is "date" or parse_as_date is True
             should_parse = filter_type == "date" or config_dict.get("parse_as_date", False)
+            if filter_type == "date" and isinstance(value, list):
+                # Its value is the results' DATE, which the config model also checks
+                # (https://github.com/ottogroup/koality/issues/424)
+                msg = f"The date filter '{filter_name}' takes one date, not a list: use parse_as_date for a list"
+                raise KoalityError(msg)
             if should_parse and isinstance(value, list):
                 # Each of an IN list's dates (https://github.com/ottogroup/koality/issues/424)
                 value = [parse_date(str(item)) for item in value]

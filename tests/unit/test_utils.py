@@ -58,7 +58,7 @@ def test_parse_date_relative(input_date: str, days: int) -> None:
 @pytest.mark.parametrize(
     "input_date",
     # A timestamp ending in Z, or with a lower-case t (https://github.com/ottogroup/koality/issues/424)
-    ["19901003", "1990-10-03", " 1990-10-03 ", "1990-10-03T12:00:00Z", "1990-10-03t12:00:00+02:00"],
+    ["19901003", "1990-10-03", " 1990-10-03 ", "1990-10-03T12:00:00Z", "1990-10-03t12:00:00z"],
 )
 def test_parse_date_absolute(input_date: str) -> None:
     """A date, with or without dashes, is that day."""

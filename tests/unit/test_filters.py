@@ -1084,3 +1084,32 @@ class TestFilterValues:
         value_set = config.check_bundles[0].checks[0].value_set
         assert sorted(value_set) == [0.0, 0.5, 1.0, 2]
         assert not any(isinstance(value, bool) for value in value_set)
+
+
+@pytest.mark.parametrize("value_set", ["[true, 1.0]", "[0, false]"])
+def test_value_set_rejects_booleans_with_numbers(value_set: str) -> None:
+    """A set can't tell true from 1: it kept whichever came first."""
+    with pytest.raises(ValueError, match="value_set has a boolean and the number it equals"):
+        _filter_config("{}", f"{{check_type: ValuesInSetCheck, table: t1, check_column: c, value_set: {value_set}}}")
+
+
+def test_the_date_filter_rejects_an_explicit_null_with_equals() -> None:
+    """Its value is the results' DATE: IS NULL would label the rows without a date with today's."""
+    with pytest.raises(ValueError, match=r"Filter 'day' .* is missing a value"):
+        _filter_config("{day: {column: d, value: null, type: date}}")
+
+
+def test_a_checks_date_filter_rejects_a_list() -> None:
+    """Also when the check is created in Python, without the config model."""
+    from koality.checks import CountCheck  # noqa: PLC0415
+    from koality.exceptions import KoalityError  # noqa: PLC0415
+
+    with pytest.raises(KoalityError, match="The date filter 'd' takes one date"):
+        CountCheck(
+            database_accessor="",
+            database_provider=None,
+            table="t",
+            check_column="*",
+            lower_threshold=1,
+            filters={"d": {"column": "d", "type": "date", "operator": "IN", "value": ["2024-01-01"]}},
+        )
