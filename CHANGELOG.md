@@ -77,6 +77,11 @@ Types of changes:
   Snowflake lacks, and their shares, averages and standard deviations of floats (`1e0`), which Snowflake doesn't
   round to 6 decimals as it does integers'; their values are unchanged
   ([#448](https://github.com/ottogroup/koality/issues/448))
+- **BREAKING:** Two checks measuring different values as the same metric of the same table, column and identifier
+  are rejected when their results have the same `DATE`, not only the same date filter value: a check without a date
+  filter (or without a date filter's value) next to one with `value: today` is rejected, as both write the run's day,
+  and so is one next to a fixed date (e.g. `value: 2024-01-10`) on that day only; give one a `metric_name`
+  ([#463](https://github.com/ottogroup/koality/issues/463))
 
 ### Deprecated
 
@@ -181,6 +186,9 @@ Types of changes:
   ([#447](https://github.com/ottogroup/koality/issues/447))
 - Writing a `result_table` to SQL Server failed on an open threshold, as in MySQL (SQL Server's `FLOAT` can't store
   infinity); it's stored as `NULL` there too ([#450](https://github.com/ottogroup/koality/issues/450))
+- A run across midnight UTC mixed two days: today was taken again for each relative date filter, result's `DATE`,
+  missing data message and adaptive thresholds' history. A run now has one day, the one its checks were created on
+  ([#464](https://github.com/ottogroup/koality/issues/464))
 - A bundle-level `-o` into a mapping (e.g. `check_bundles.b.diagnostics.sample_size=5`, or `filters_left`/
   `filters_right`) dropped the rest of the mapping the bundle inherits from the global defaults (e.g. its
   `key_columns`); it keeps it, as a check-level one does ([#469](https://github.com/ottogroup/koality/issues/469))
@@ -207,6 +215,13 @@ Types of changes:
 - An alert URL with a control character inside (e.g. a secret wrapped across lines in an environment variable) is no
   longer sent and its path logged unmasked: it's a failure to send, logged without the URL; whitespace around it (e.g.
   a trailing line break) is dropped ([#418](https://github.com/ottogroup/koality/issues/418))
+- The release and docs workflows restore no uv cache (a manual run of either restored one, possibly from `main`'s
+  scope, before building the package or the docs), and every workflow pins its actions by commit SHA (with the
+  version in a comment, kept up to date by Dependabot) instead of by tag; zizmor requires SHA pins and runs its
+  `cache-poisoning` audit again (it flags an `enable-cache: true` there, not a missing `enable-cache: false`)
+  ([#462](https://github.com/ottogroup/koality/issues/462))
+- The release job publishes to PyPI only in the `pypi` environment, which needs a maintainer's approval and a `v*`
+  tag; PyPI's trusted publisher accepts only that environment ([#462](https://github.com/ottogroup/koality/issues/462))
 - `database_setup` variable values (`-dsv`) are masked in what backends log (BigQuery's warning that it retries a
   failed query, Snowflake's about a `result_table` it can't find; `Backend.masked_values`, set by the executor)
   ([#465](https://github.com/ottogroup/koality/issues/465)), and in what `koality init`, `validate --connect` and

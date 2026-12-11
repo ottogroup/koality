@@ -2,7 +2,4 @@ rules:
   unpinned-uses:
     config:
       policies:
-        "*": ref-pin
-
-  cache-poisoning:
-    disable: true
+        "*": hash-pin
