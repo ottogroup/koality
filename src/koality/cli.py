@@ -363,8 +363,8 @@ def run(
 def _remove_earlier_report(output: Path | None, config_path: Path | str) -> None:
     """Remove the file at `output`, so that an earlier run's report doesn't pass for this run's.
 
-    A run that stops before its checks writes no report (https://github.com/ottogroup/koality/issues/442). If the file
-    can't be removed, writing the report fails later.
+    A run that stops before its checks writes no report (https://github.com/ottogroup/koality/issues/442). A file that
+    can't be removed is kept, and replaced if the run writes its report.
     """
     if output is None:
         return
@@ -651,19 +651,28 @@ def _bundle_end(config_dict: dict[str, Any], parts: list[str], bundle_lookup: di
             checks = bundle.get("checks")
             in_range = isinstance(checks, list) and int(remaining[0]) < len(checks)
             return in_range and len(remaining) > 1 and not remaining[1].isdecimal()
-        # A field, followed by more parts only if it's a mapping; or a defaults filter's name, which sets its value
+        # A field, followed by more parts only if it's a mapping; or a filter's name (the bundle's or the global
+        # defaults'), which sets its value
         if remaining[0] in _KNOWN_CHECK_FIELDS:
             return len(remaining) == 1 or remaining[0] in _MAPPING_FIELDS
-        defaults = bundle.get("defaults")
-        filters = defaults.get("filters") if isinstance(defaults, dict) else None
-        return len(remaining) == 1 and remaining[0] in (filters if isinstance(filters, dict) else {})
+        return len(remaining) == 1 and remaining[0] in _filter_names(bundle) | _filter_names(config_dict)
 
     candidates = [end for end in ends if settable(end)]
     if len(candidates) > 1:
         names = " and ".join(repr(".".join(parts[1:end])) for end in candidates)
         msg = f"Can't set {path}: it can be read with the bundles {names}; rename one of them"
         raise click.BadParameter(msg)
-    return candidates[0] if candidates else (ends[0] if ends else None)
+    if candidates:
+        return candidates[0]
+    # None settable: the longest name that leaves something to set, which reports what's wrong with it
+    return next((end for end in ends if end < len(parts)), ends[0] if ends else None)
+
+
+def _filter_names(level: object) -> set[str]:
+    """Return the names of the filters in `level`'s defaults (a bundle's, or the config's)."""
+    defaults = level.get("defaults") if isinstance(level, dict) else None
+    filters = defaults.get("filters") if isinstance(defaults, dict) else None
+    return set(filters) if isinstance(filters, dict) else set()
 
 
 def _set_value_at_path(
