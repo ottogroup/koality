@@ -1438,44 +1438,62 @@ def test_results_and_keys_persist_to_ducklake(
     if reason := _extension_unavailable("ducklake"):
         pytest.skip(f"DuckDB's ducklake extension is not available: {reason}")
     setup = _setup_attached("ATTACH 'ducklake:{path}' AS src (DATA_PATH '{path}.files')", structs=True)(tmp_path)
-    config = Config.model_validate(
-        {
-            "name": "ducklake-results",
-            "database_setup": setup,
-            "database_accessor": "src",
-            "defaults": {"result_table": "results", "keys_table": "failing_keys", "filters": DATE_FILTER},
-            "check_bundles": [
-                {
-                    "name": "bundle",
-                    "checks": [
-                        {"check_type": "CountCheck", "table": "ShopOrders", "check_column": "*", "lower_threshold": 1},
-                        {
-                            "check_type": "NullRatioCheck",
-                            "table": "ShopOrders",
-                            "check_column": "amount",
-                            "upper_threshold": 0,
-                            "diagnostics": {"key_columns": ["shop"]},
-                            "adaptive_thresholds": {"method": "pct_change", "factor": 0.5, "min_history": 2},
-                        },
-                    ],
-                },
-            ],
-        },
-    )
 
-    for run in range(2):
-        executor = make_executor(config)
+    def config(day: str) -> Config:
+        return Config.model_validate(
+            {
+                "name": "ducklake-results",
+                "database_setup": setup,
+                "database_accessor": "src",
+                "defaults": {
+                    "result_table": "results",
+                    "keys_table": "failing_keys",
+                    "filters": {"d": {"column": "d", "value": day, "type": "date"}},
+                },
+                "check_bundles": [
+                    {
+                        "name": "bundle",
+                        "checks": [
+                            # 2 rows a day before 2024-01-10, 4 on it
+                            {
+                                "check_type": "CountCheck",
+                                "table": "ShopOrders",
+                                "check_column": "*",
+                                "adaptive_thresholds": {"method": "pct_change", "factor": 0.5, "min_history": 2},
+                            },
+                            {
+                                "check_type": "NullRatioCheck",
+                                "table": "ShopOrders",
+                                "check_column": "amount",
+                                "upper_threshold": 0,
+                                "diagnostics": {"key_columns": ["shop"]},
+                            },
+                        ],
+                    },
+                ],
+            },
+        )
+
+    days = ["2024-01-07", "2024-01-08", "2024-01-09", "2024-01-10"]
+    for day in days:
+        executor = make_executor(config(day))
         executor.run()
         assert not executor.check_errored, executor.result_dicts
-        if run == 0:
+        if day != days[-1]:
             # A DuckLake catalog's metadata file is attached by one connection at a time
             executor.duckdb_client.close()
 
-    # Through the last run's connection, which has the DuckLake catalog attached
+    # The last day's count's thresholds come from the three days before, read from the lake: 2 rows ± 50%
+    count = executor.checks[0]
+    assert (count.lower_threshold, count.upper_threshold) == (1.0, 3.0)
     conn = executor.duckdb_client
-    results = conn.execute('SELECT "METRIC_NAME", "RESULT" FROM src.results ORDER BY ALL').fetchall()
-    keys = conn.execute("SELECT COUNT(*) FROM src.failing_keys").fetchall()
+    results = conn.execute('SELECT "DATE", "METRIC_NAME", "RESULT" FROM src.results ORDER BY ALL').fetchall()
+    keys = conn.execute('SELECT "KEYS" FROM src.failing_keys').fetchall()
 
-    # Two runs append; the null ratio's failing rows' keys are written each run
-    assert results == [("amount_null_ratio", "FAIL")] * 2 + [("row_count", "SUCCESS")] * 2
-    assert keys[0][0] >= 2
+    assert [(str(date), metric, result) for date, metric, result in results] == [
+        *((day, metric, "SUCCESS") for day in days[:-1] for metric in ("amount_null_ratio", "row_count")),
+        ("2024-01-10", "amount_null_ratio", "FAIL"),
+        ("2024-01-10", "row_count", "FAIL"),
+    ]
+    # The null amount's row, written once
+    assert len(keys) == 1

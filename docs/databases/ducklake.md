@@ -36,8 +36,9 @@ check_bundles:
         lower_threshold: 1
 ```
 
-With the metadata in Postgres and the data on S3, the attach names both, with their credentials as
-[DuckDB secrets](../configuration.md#secrets) (see [AWS](aws.md) for S3):
+With the metadata in Postgres and the data on S3, the attach names both; S3's credentials come from a
+[DuckDB secret](../configuration.md#secrets) (see [AWS](aws.md)), the Postgres password from a variable passed at run
+time (`-dsv PG_PASSWORD="$PG_PASSWORD"`, see [PostgreSQL](postgres.md)):
 
 ```sql
 CREATE SECRET lake_s3 (TYPE s3, PROVIDER credential_chain);
@@ -48,7 +49,7 @@ ATTACH 'ducklake:postgres:dbname=lake host=db.example.com user=koality password=
 ## Results
 
 With `result_table` (and `keys_table`) set, koality creates the table in the lake if it doesn't exist yet and appends a
-row per check, as in a DuckDB file; the lake writes it as Parquet files and records a snapshot per run. Adaptive
+row per check, as in a DuckDB file; the lake writes it as Parquet files, with a snapshot per write. Adaptive
 thresholds read their history from it.
 
 A DuckLake's metadata file (a DuckDB file) is attached by one DuckDB connection at a time within a process: close a
