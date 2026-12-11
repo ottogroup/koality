@@ -25,7 +25,8 @@ jobs:
     environment: pypi
     permissions:
       contents: read
-      id-token: write
+      id-token: write # trusted publishing; the attestations' Sigstore signing certificates
+      attestations: write # stores the build-provenance attestation in the repository
     steps:
       - name: Acquire sources
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -41,6 +42,20 @@ jobs:
 
       - name: Build
         run: uv build
+
+      # A SLSA build-provenance attestation of the dists, verifiable with `gh attestation verify`
+      # (actions/attest; actions/attest-build-provenance is now only a wrapper of it)
+      - name: Attest build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.whl
+            dist/*.tar.gz
+
+      # PEP 740 attestations, which `uv publish` uploads with the dists it finds them next to but doesn't create
+      # (https://github.com/ottogroup/koality/issues/496)
+      - name: Sign PEP 740 attestations
+        run: uv run --locked --only-group release pypi-attestations sign dist/*.whl dist/*.tar.gz
 
       - name: Publish
         run: uv publish

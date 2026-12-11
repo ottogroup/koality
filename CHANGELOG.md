@@ -62,7 +62,6 @@ Types of changes:
 - SQL Server is tested: the services suite runs every check type against SQL Server 2022 through the community `mssql`
   extension, and writes results and failing keys to it; the docs have a setup page
   ([#450](https://github.com/ottogroup/koality/issues/450))
-
 - `RowDiffCheck`: the share of keys whose rows differ between two tables in their `compare_columns` (NULL-safe),
   joined on `join_columns`, e.g. a migrated or loaded table against its source; `count_missing` counts the keys in
   only one table too. A failed check lists the differing keys with the columns that differ, and appends them to
@@ -240,6 +239,10 @@ Types of changes:
 - zizmor runs in CI with the workflow's read-only token, so its online audits check the SHA pins too (that a commit
   belongs to the action's repository and matches its version comment)
   ([#490](https://github.com/ottogroup/koality/issues/490))
+- Releases carry attestations that their wheel and sdist were built from this repository by its release workflow: PEP
+  740 attestations uploaded with them to PyPI, and a build-provenance attestation on GitHub; "Verifying a release" in
+  the docs shows how to check them with `pypi-attestations verify pypi` and `gh attestation verify`
+  ([#496](https://github.com/ottogroup/koality/issues/496))
 
 ## [1.1.0] - 2026-12-08
 
