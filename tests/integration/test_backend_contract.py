@@ -4,9 +4,8 @@
 The same fixture data and check configs run through `CheckExecutor` once per backend: the session's in-memory
 DuckDB database, an attached DuckDB file and an attached SQLite file, and (marked `services`, opt-in with
 KOALITY_SERVICES=1) emulated services started with testcontainers: Postgres, MySQL, MariaDB, Parquet and CSV files
-on S3 (moto),
-Iceberg through a REST catalog, and BigQuery (goccy/bigquery-emulator). The data is adversarial on purpose:
-quotes in values and filter values, NULLs, a mixed-case table and column, an empty table and (where the backend
+on S3 (moto), Iceberg through a REST catalog, and BigQuery (goccy/bigquery-emulator). The data is adversarial on
+purpose: quotes in values and filter values, NULLs, a mixed-case table and column, an empty table and (where the backend
 has structs) a dotted struct column.
 """
 
@@ -26,7 +25,7 @@ import duckdb
 import pytest
 from duckdb.sqltypes import DuckDBPyType
 
-from koality.backends import BigQueryBackend, DuckDBBackend, bigquery_literal, register_backend
+from koality.backends import BigQueryBackend, DuckDBBackend, bigquery_literal, duckdb_catalog, register_backend
 from koality.executor import CHECK_MAP, CheckExecutor, create_checks
 from koality.models import Config
 from koality.utils import DUCKDB_DIALECT
@@ -1532,3 +1531,46 @@ def test_results_persist_to_mysql(
     ]
     assert types["DATE"] == "date"
     assert types["VALUE"] == "double"
+
+
+def test_open_threshold_is_null_in_a_catalog_without_infinity_without_accessor(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without an accessor, `catalog.table` is written by its catalog's type, e.g. MySQL's open threshold as NULL.
+
+    SQLite stands in for MySQL, which has no infinity (https://github.com/ottogroup/koality/issues/447).
+    """
+    if reason := _sqlite_unavailable():
+        pytest.skip(f"DuckDB's sqlite extension is not available: {reason}")
+    monkeypatch.setattr(duckdb_catalog, "_WITHOUT_INFINITY", frozenset({"sqlite"}))
+    conn = duckdb.connect()
+    conn.execute(f"LOAD sqlite; ATTACH '{tmp_path / 'lite.db'}' AS lite (TYPE sqlite)")
+    _execute_each(conn, _fixture_sql("", structs=False))
+    config = Config.model_validate(
+        {
+            "name": "no-infinity",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {"result_table": "lite.results", "filters": DATE_FILTER},
+            "check_bundles": [
+                {
+                    "name": "bundle",
+                    "checks": [
+                        # Its open lower threshold is -inf
+                        {
+                            "check_type": "NullRatioCheck",
+                            "table": "ShopOrders",
+                            "check_column": "status",
+                            "upper_threshold": 1,
+                        },
+                    ],
+                },
+            ],
+        },
+    )
+
+    CheckExecutor(config, duckdb_client=conn).run()
+
+    rows = conn.execute('SELECT "LOWER_THRESHOLD", "UPPER_THRESHOLD" FROM lite.results').fetchall()
+    assert rows == [(None, 1.0)]
