@@ -38,7 +38,7 @@ WITH
 
             SELECT
                 CASE
-                    WHEN rolling_avg = 0 THEN 0.0
+                    WHEN rolling_avg = 0 THEN IF(dist_cnt = 0, 0.0, CAST('Infinity' AS DOUBLE))
                     ELSE ROUND((dist_cnt - rolling_avg) / rolling_avg, 3)
                 END AS shop_count_change
             FROM

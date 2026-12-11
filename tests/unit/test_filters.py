@@ -998,6 +998,45 @@ check_bundles:
         assert config.check_bundles[0].checks[0].filters["shop_id"].value == "SHOP001"
 
 
+def test_a_quoted_identifier_column_names_the_result_column_unquoted() -> None:
+    """identifier_format column_name: "shop id" names SHOP_ID, not "SHOP ID" (https://github.com/ottogroup/koality/issues/420)."""
+    from koality.checks import CountCheck  # noqa: PLC0415
+
+    check = CountCheck(
+        database_accessor="",
+        database_provider=None,
+        table="t",
+        check_column="*",
+        lower_threshold=1,
+        identifier_format="column_name",
+        filters={"shop": {"column": '"shop id"', "value": "S1", "type": "identifier"}},
+    )
+    assert check.identifier_column == "SHOP_ID"
+
+
+def test_a_dotted_identifier_column_keeps_its_qualifier() -> None:
+    """meta.shop names META.SHOP, as before; only quoted parts are unquoted."""
+    from koality.utils import identifier_column_name  # noqa: PLC0415
+
+    assert identifier_column_name("meta.shop") == "META.SHOP"
+    assert identifier_column_name('meta."shop id"') == "META.SHOP_ID"
+
+
+def test_a_quoted_identifier_column_named_like_a_result_field_is_rejected() -> None:
+    """'"Value"' names VALUE, which it would overwrite."""
+    filters = "{v: {column: '\"Value\"', value: x, type: identifier}}"
+    with pytest.raises(ValueError, match="must not be named like one of"):
+        Config.from_yaml(
+            f"""
+name: test
+database_setup: ""
+database_accessor: ""
+defaults: {{lower_threshold: 1, identifier_format: column_name, filters: {filters}}}
+check_bundles: [{{name: b, checks: [{{check_type: CountCheck, table: t, check_column: '*'}}]}}]
+""",
+        )
+
+
 def _filter_config(filters: str, check: str = "{check_type: CountCheck, table: t1, check_column: '*'}") -> Config:
     return Config.from_yaml(
         f"""

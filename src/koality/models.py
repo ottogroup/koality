@@ -1006,8 +1006,9 @@ class _IqrOutlierCheck(_SingleTableCheck):
     uses_thresholds: ClassVar[bool] = False
     interval_days: NumberOfDays
     how: Literal["both", "upper", "lower"]
-    # At least IqrOutlierCheck.MIN_IQR_FACTOR, and finite
-    iqr_factor: Annotated[float, Field(ge=1.5, allow_inf_nan=False), NotABool]
+    # From IqrOutlierCheck.MIN_IQR_FACTOR to MAX_IQR_FACTOR
+    # Tukey's 1.5 (outliers) to 3 (far out) (https://github.com/ottogroup/koality/issues/444)
+    iqr_factor: Annotated[float, Field(ge=1.5, le=3, allow_inf_nan=False), NotABool]
     # The values the days before need at least (fewer: an ERROR)
     min_history: Annotated[int, Field(ge=1), NotABool]
 
@@ -1570,7 +1571,14 @@ class Config(BaseModel):
             for check in bundle.checks
             for name, config in _identifier_filters(check)
         }
-        if clashes := sorted(name for name in names if name.upper() in RESULT_FIELDS):
+        # As the check names the field (https://github.com/ottogroup/koality/issues/420); imported here: koality.utils
+        # imports this module
+        from koality.utils import identifier_column_name  # noqa: PLC0415
+
+        def field(name: str) -> str:
+            return name.upper() if identifier_format == "filter_name" else identifier_column_name(name)
+
+        if clashes := sorted(name for name in names if field(name) in RESULT_FIELDS):
             msg = (
                 f"When identifier_format='{identifier_format}', the identifier is stored as a result field, "
                 f"so it must not be named like one of {sorted(RESULT_FIELDS)}. Found: {clashes}"
