@@ -204,6 +204,11 @@ Types of changes:
 - An alert URL with a control character inside (e.g. a secret wrapped across lines in an environment variable) is no
   longer sent and its path logged unmasked: it's a failure to send, logged without the URL; whitespace around it (e.g.
   a trailing line break) is dropped ([#418](https://github.com/ottogroup/koality/issues/418))
+- The release and docs workflows restore no uv cache (a manual run of either restored one, possibly from `main`'s
+  scope, before building the package or the docs), and every workflow pins its actions by commit SHA (with the
+  version in a comment, kept up to date by Dependabot) instead of by tag; zizmor requires SHA pins and runs its
+  `cache-poisoning` audit again (it flags an `enable-cache: true` there, not a missing `enable-cache: false`)
+  ([#462](https://github.com/ottogroup/koality/issues/462))
 
 ## [1.1.0] - 2026-12-08
 
