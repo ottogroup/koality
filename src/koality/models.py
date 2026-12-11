@@ -361,12 +361,10 @@ def alert_url_problem(url: str, *, guess: bool = True) -> str | None:
         False
 
     """
-    # Imported here: only alerts need it
     import urllib.parse  # noqa: PLC0415
 
     if any(ord(char) < 0x20 or ord(char) == 0x7F for char in url):  # noqa: PLR2004
-        # e.g. a secret wrapped across lines: urlsplit drops \t, \r and \n, so the URL couldn't be masked in what
-        # http.client repeats (https://github.com/ottogroup/koality/issues/418)
+        # urlsplit drops \t, \r and \n, so it couldn't be masked (https://github.com/ottogroup/koality/issues/418)
         return "its URL contains a control character (e.g. a line break)"
     try:
         parts = urllib.parse.urlsplit(url)
@@ -377,11 +375,8 @@ def alert_url_problem(url: str, *, guess: bool = True) -> str | None:
         return "its URL isn't a valid URL"
     if parts.scheme not in ("http", "https") or not parts.hostname:
         return "its URL isn't an http(s) URL"
-    # A user or password with an unencoded ?, # or / ends the host early: https://ci:12?SECRET@host/x would be sent to
-    # host ci, port 12, with the rest in its query or fragment. The URL is valid as written, so this guesses: such a
-    # host is a user's name, without a dot, while an @ after a webhook's host (with a dot, or localhost or an IP) is
-    # accepted. A dotted user name (first.last:12?...) isn't caught, and a dotless host (relay) with an @ in its path
-    # or query is rejected (https://github.com/ottogroup/koality/issues/461)
+    # A guess: https://ci:12?SECRET@host/x is valid, sent to host ci; a host with a dot is taken for a host
+    # (https://github.com/ottogroup/koality/issues/461)
     if guess and "@" in parts.path + parts.query + parts.fragment and not _a_host_name(parts.hostname):
         return (
             "its URL has an @ after a host without a dot, as of a user or password with an unencoded ?, # or /: "
@@ -392,7 +387,6 @@ def alert_url_problem(url: str, *, guess: bool = True) -> str | None:
 
 def _a_host_name(host: str) -> bool:
     """Return whether `host` (of a URL) is a host's name, with a dot, localhost or an IP, rather than e.g. a user's."""
-    # Imported here: only alerts need it
     import ipaddress  # noqa: PLC0415
 
     if "." in host or host == "localhost":

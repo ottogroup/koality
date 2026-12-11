@@ -41,15 +41,12 @@ TIMEOUT = 10
 # A message lists this many checks, then how many more there are
 _MAX_LISTED = 20
 _MAX_MESSAGE_LENGTH = 500
-# A part of an alert URL (a path segment, a query value) at least this long is masked where a server repeats it alone:
-# a secret (Slack's 24 characters, Teams' 43), not a word such as services, webhooks or 2016-06-01
+# A path segment or query value is masked alone from this length: a secret (Slack's 24 characters), not a word
 _MIN_MASKED_PART = 16
-# ... the whole path or query at least this long
 _MIN_MASKED_PATH = 8
-# Of an HTTP error's body, at most this much is logged, masked before it's cut, so that a cut doesn't split a secret
-_MAX_ERROR_BODY = 200
-# ... of at most this much read, which masked can't shrink to _MAX_ERROR_BODY
+# An HTTP error's body: read, masked, then cut to what's logged
 _MAX_ERROR_READ = 64 * 1024
+_MAX_ERROR_BODY = 200
 _VARIABLE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _RESULTS = {"fail": "FAIL", "error": "ERROR", "warn": "WARN"}
 
@@ -239,24 +236,20 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def _mask_url(text: str, url: str) -> str:
-    """Return `text` with `url` and its path and query (which http.client repeats, e.g. quoted) as `<url>`."""
+    """Return `text` with `url` and the parts of it a server or http.client repeats as `<url>`.
+
+    That's the selector (path and query, also quoted), the path or the query alone, a path segment or a query value
+    alone, also percent-decoded; a short part (e.g. /api, services) only within a longer one.
+    """
     try:
         parts = urllib.parse.urlsplit(url)
     except ValueError:
-        # Masking must not raise out of _send (https://github.com/ottogroup/koality/issues/417)
-        return text.replace(url, "<url>") if len(url) > 1 else text
+        # Not split, so not knowing what of it the text repeats (https://github.com/ottogroup/koality/issues/417)
+        return "<url>"
     selector = parts.path + (f"?{parts.query}" if parts.query else "")
-    # Also its parts, which servers repeat (e.g. "Cannot POST /hooks/SECRET" of /hooks/SECRET?x=1, "invalid token
-    # SECRET"), also percent-decoded ("SEC+RET" of SEC%2BRET, "SEC RET" of ?token=SEC+RET); a short part (e.g. /api)
-    # is too common, and unlikely a secret
-    parts_alone = {
-        *parts.path.split("/"),
-        *(piece for pair in parts.query.split("&") for piece in (pair, pair.partition("=")[2])),
-    }
-    # The whole path or query from 8 characters (e.g. not /api), a part alone from _MIN_MASKED_PART
-    pieces = {piece for piece in (parts.path, parts.query) if len(piece) >= _MIN_MASKED_PATH} | {
-        piece for piece in parts_alone if len(piece) >= _MIN_MASKED_PART
-    }
+    alone = {*parts.path.split("/"), *(pair.partition("=")[2] for pair in parts.query.split("&"))}
+    pieces = {piece for piece in (parts.path, parts.query) if len(piece) >= _MIN_MASKED_PATH}
+    pieces |= {piece for piece in alone if len(piece) >= _MIN_MASKED_PART}
     secrets = {url, selector, repr(selector)[1:-1], *pieces}
     secrets |= {
         decoded

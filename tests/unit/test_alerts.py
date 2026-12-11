@@ -350,3 +350,16 @@ def test_a_short_part_of_the_url_isnt_masked() -> None:
     text = "HTTP 400: services unavailable, /api/v2 deprecated, use v=1x, ////"
     url = "https://hooks.example/services/api?v=1&p=%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F"
     assert alerts._mask_url(text, url) == text  # noqa: SLF001
+
+
+def test_a_query_parameter_of_the_url_is_kept_but_its_value_masked() -> None:
+    """E.g. Teams' api-version=2016-06-01: its value alone is short, so the error stays readable."""
+    url = "https://hooks.example/workflows/x/triggers?api-version=2016-06-01&sig=SECRET0123456789ABCDEF"
+    masked = alerts._mask_url("unsupported api-version=2016-06-01, sig SECRET0123456789ABCDEF", url)  # noqa: SLF001
+    assert masked == "unsupported api-version=2016-06-01, sig <url>"
+
+
+def test_text_about_a_url_urlsplit_rejects_is_masked_whole() -> None:
+    """Not knowing what of it the text repeats, e.g. urlsplit's own error with the netloc."""
+    url = "https://ci:SECRET\u2100PASS@hooks.example/x"
+    assert alerts._mask_url("netloc 'ci:SECRET\u2100PASS@hooks.example' is invalid", url) == "<url>"  # noqa: SLF001

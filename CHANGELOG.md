@@ -21,8 +21,8 @@ Types of changes:
 - An alert URL that Python's `urlsplit` rejects (e.g. an unclosed `[`, a character NFKC changes in a
   `user:password@`, or a password with an unencoded `?` or `#`) no longer raises out of sending, which skipped the
   other destinations and logged the URL's netloc with its password: that destination's failure is logged without the
-  URL. A server's error repeating the URL's path or query, a path segment or a query value (of 16 or more
-  characters), also percent-decoded, is masked too
+  URL. A server's error repeating the URL's path or query (of 8 or more characters), or a path segment or a query
+  value alone (of 16 or more), also percent-decoded, is masked too
   ([#417](https://github.com/ottogroup/koality/issues/417))
 - An alert URL whose user or password has an unencoded `?`, `#` or `/` after a number or nothing (e.g.
   `https://ci:12?SECRET@hooks.example/x`) was sent to the wrong host (`ci`, port 12) with the rest of the secret in
