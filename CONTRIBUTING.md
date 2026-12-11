@@ -88,6 +88,7 @@ starts and removes for the test session:
 | Backend | Emulation |
 |---|---|
 | Postgres | `postgres` image, attached with DuckDB's `postgres` extension; results are also written to it |
+| MySQL, MariaDB | `mysql` and `mariadb` images, attached with DuckDB's `mysql` extension; results are also written to them |
 | Parquet and CSV files on S3 | [moto](https://docs.getmoto.org/) server, read with `httpfs` |
 | Iceberg | `apache/iceberg-rest-fixture` with its warehouse on moto, attached with the `iceberg` extension; results are also written to it |
 | BigQuery | [`goccy/bigquery-emulator`](https://github.com/goccy/bigquery-emulator), attached with the `bigquery` extension |
@@ -111,7 +112,7 @@ export TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/var/run/docker.sock
 
 These are emulators, not the real services: they check the SQL koality writes and
 the DuckDB extensions it goes through, not every behaviour of the service. Only
-Postgres is the real database; moto is a community S3 mock, the Iceberg image is
+Postgres, MySQL and MariaDB are real databases; moto is a community S3 mock, the Iceberg image is
 the Iceberg project's REST catalog test fixture, and the BigQuery emulator is a
 community project (Google has none). For BigQuery, the live tests below remain the
 authoritative check. The images are pinned in the test module. The BigQuery emulator serves the Storage

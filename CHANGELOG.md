@@ -57,6 +57,8 @@ Types of changes:
   day has passed. A failed check lists the days. Like a `FreshnessCheck`'s latest value, only the rows per day are
   read, fetched from the source with a `database_accessor`, not the window's rows
   ([#453](https://github.com/ottogroup/koality/issues/453))
+- MySQL and MariaDB are tested: the services suite runs every check type against MySQL 8.4 and MariaDB 11.4 and
+  writes results to them; the docs have a setup page ([#447](https://github.com/ottogroup/koality/issues/447))
 
 ### Changed
 
@@ -171,6 +173,9 @@ Types of changes:
   ([#427](https://github.com/ottogroup/koality/issues/427))
 - A `database_accessor` in another case than the attached database's name wasn't found
   ([#431](https://github.com/ottogroup/koality/issues/431))
+- Writing a `result_table` to MySQL or MariaDB failed on an open threshold (infinity, which MySQL's `DOUBLE` can't
+  store); it's stored as `NULL` in a table in MySQL or MariaDB, wherever the run's `database_accessor` is
+  ([#447](https://github.com/ottogroup/koality/issues/447))
 
 ### Security
 

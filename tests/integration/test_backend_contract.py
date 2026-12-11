@@ -3,10 +3,10 @@
 
 The same fixture data and check configs run through `CheckExecutor` once per backend: the session's in-memory
 DuckDB database, an attached DuckDB file, an attached SQLite file and a DuckLake, and (marked `services`, opt-in with
-KOALITY_SERVICES=1) emulated services started with testcontainers: Postgres, Parquet and CSV files on S3 (moto),
-Iceberg through a REST catalog, BigQuery (goccy/bigquery-emulator) and Delta tables in Unity Catalog OSS. The data
-is adversarial on purpose: quotes in values and filter values, NULLs, a mixed-case table and column, an empty table
-and (where the backend has structs) a dotted struct column.
+KOALITY_SERVICES=1) emulated services started with testcontainers: Postgres, MySQL, MariaDB, Parquet and CSV files on
+S3 (moto), Iceberg through a REST catalog, BigQuery (goccy/bigquery-emulator) and Delta tables in Unity Catalog OSS.
+The data is adversarial on purpose: quotes in values and filter values, NULLs, a mixed-case table and column, an empty
+table and (where the backend has structs) a dotted struct column.
 """
 
 import difflib
@@ -26,7 +26,14 @@ import duckdb
 import pytest
 from duckdb.sqltypes import DuckDBPyType
 
-from koality.backends import BigQueryBackend, DuckDBBackend, SnowflakeBackend, bigquery_literal, register_backend
+from koality.backends import (
+    BigQueryBackend,
+    DuckDBBackend,
+    SnowflakeBackend,
+    bigquery_literal,
+    duckdb_catalog,
+    register_backend,
+)
 from koality.executor import CHECK_MAP, CheckExecutor, create_checks
 from koality.models import Config
 from koality.utils import DUCKDB_DIALECT
@@ -147,6 +154,8 @@ BACKENDS = [
 # Service backends: containers are started once per session, and only with KOALITY_SERVICES=1 (see CONTRIBUTING.md)
 SERVICES_ENV = "KOALITY_SERVICES"
 POSTGRES_IMAGE = "postgres:17-alpine"
+MYSQL_IMAGE = "mysql:8.4"
+MARIADB_IMAGE = "mariadb:11.4"
 MOTO_IMAGE = "motoserver/moto:5.2.6"
 ICEBERG_REST_IMAGE = "apache/iceberg-rest-fixture:1.10.1"
 BIGQUERY_EMULATOR_IMAGE = "ghcr.io/goccy/bigquery-emulator:0.8.1"
@@ -155,6 +164,8 @@ S3_KEY = "koality"
 
 SERVICE_BACKENDS = [
     Backend("postgres", accessor="src", has_structs=False, service="postgres_service"),
+    Backend("mysql", accessor="src", has_structs=False, service="mysql_service"),
+    Backend("mariadb", accessor="src", has_structs=False, service="mariadb_service"),
     Backend("s3_parquet", accessor="", has_structs=True, service="s3_parquet_service"),
     Backend("s3_csv", accessor="", has_structs=False, service="s3_csv_service"),
     Backend("iceberg_rest", accessor="src", has_structs=True, service="iceberg_service", table_prefix="contract."),
@@ -249,6 +260,48 @@ def postgres_service(services_enabled: None) -> Iterator[Service]:  # noqa: ARG0
         _execute_each(conn, _fixture_sql("src.", structs=False))
         conn.close()
         yield Service(setup)
+
+
+def _mysql_service(image: str, env_prefix: str, ready: str) -> Iterator[Service]:
+    """Start MySQL or MariaDB (`image`) with the fixture tables, attached through DuckDB's mysql extension.
+
+    https://github.com/ottogroup/koality/issues/447
+    """
+    from testcontainers.core.container import DockerContainer  # noqa: PLC0415
+    from testcontainers.core.wait_strategies import LogMessageWaitStrategy  # noqa: PLC0415
+
+    container = (
+        DockerContainer(image)
+        .with_envs(**{f"{env_prefix}_ROOT_PASSWORD": "koality", f"{env_prefix}_DATABASE": "koality"})
+        .with_exposed_ports(3306)
+        # The server starts twice: once to initialize the database, then to serve on 3306
+        .waiting_for(LogMessageWaitStrategy(ready))
+    )
+    with container:
+        host, port = container.get_container_host_ip(), container.get_exposed_port(3306)
+        setup = (
+            "INSTALL mysql; LOAD mysql; "
+            f"ATTACH 'host={host} port={port} user=root password=koality database=koality' AS src (TYPE mysql)"
+        )
+        conn = _connect(setup)
+        # The extension writes a TIMESTAMPTZ as the session time zone's local time, without its offset, and koality
+        # reads in UTC: write in UTC too, so the fixture's instants don't depend on the machine's time zone
+        conn.execute("SET TimeZone = 'UTC'")
+        _execute_each(conn, _fixture_sql("src.", structs=False))
+        conn.close()
+        yield Service(setup)
+
+
+@pytest.fixture(scope="session")
+def mysql_service(services_enabled: None) -> Iterator[Service]:  # noqa: ARG001
+    """Start MySQL with the fixture tables."""
+    yield from _mysql_service(MYSQL_IMAGE, "MYSQL", "port: 3306  MySQL Community Server")
+
+
+@pytest.fixture(scope="session")
+def mariadb_service(services_enabled: None) -> Iterator[Service]:  # noqa: ARG001
+    """Start MariaDB with the fixture tables, which DuckDB's mysql extension attaches too."""
+    yield from _mysql_service(MARIADB_IMAGE, "MARIADB", "port: 3306  mariadb.org binary distribution")
 
 
 @pytest.fixture(scope="session")
@@ -1725,3 +1778,114 @@ def test_results_and_keys_persist_to_ducklake(
     ]
     # The null amount's row, written once
     assert len(keys) == 1
+
+
+@pytest.mark.services
+@pytest.mark.parametrize("service", ["mysql_service", "mariadb_service"])
+def test_results_persist_to_mysql(
+    service: str,
+    request: pytest.FixtureRequest,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """Results are written to a MySQL (MariaDB) table, and appended (https://github.com/ottogroup/koality/issues/447)."""
+    setup = request.getfixturevalue(service).database_setup
+    conn = _connect(setup)
+    try:
+        conn.execute("CALL mysql_execute('src', 'DROP TABLE IF EXISTS results')")
+    finally:
+        conn.close()
+    config = Config.model_validate(
+        {
+            "name": "mysql-results",
+            "database_setup": setup,
+            "database_accessor": "src",
+            "defaults": {"result_table": "results", "filters": DATE_FILTER},
+            "check_bundles": [
+                {
+                    "name": "bundle",
+                    "checks": [
+                        {"check_type": "CountCheck", "table": "ShopOrders", "check_column": "*", "lower_threshold": 1},
+                        # Its open lower threshold is -inf
+                        {
+                            "check_type": "NullRatioCheck",
+                            "table": "ShopOrders",
+                            "check_column": "status",
+                            "upper_threshold": 1,
+                        },
+                    ],
+                },
+            ],
+        },
+    )
+
+    for _ in range(2):
+        executor = make_executor(config)
+        executor.run()
+        assert not executor.check_errored, executor.result_dicts
+
+    conn = _connect(setup)
+    try:
+        rows = conn.execute(
+            'SELECT "METRIC_NAME", "VALUE", "LOWER_THRESHOLD", "UPPER_THRESHOLD", "RESULT" FROM src.results',
+        ).fetchall()
+        types = dict(
+            conn.execute(
+                "SELECT * FROM mysql_query('src', 'SELECT column_name, data_type FROM information_schema.columns "
+                "WHERE table_schema = ''koality'' AND table_name = ''results''')",
+            ).fetchall(),
+        )
+    finally:
+        conn.close()
+
+    # MySQL has no infinity: an unbounded threshold is stored as NULL
+    assert sorted(rows) == [
+        ("row_count", 4.0, 1.0, None, "SUCCESS"),
+        ("row_count", 4.0, 1.0, None, "SUCCESS"),
+        ("status_null_ratio", 0.25, None, 1.0, "SUCCESS"),
+        ("status_null_ratio", 0.25, None, 1.0, "SUCCESS"),
+    ]
+    assert types["DATE"] == "date"
+    assert types["VALUE"] == "double"
+
+
+def test_open_threshold_is_null_in_a_catalog_without_infinity_without_accessor(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without an accessor, `catalog.table` is written by its catalog's type, e.g. MySQL's open threshold as NULL.
+
+    SQLite stands in for MySQL, which has no infinity (https://github.com/ottogroup/koality/issues/447).
+    """
+    if reason := _extension_unavailable("sqlite"):
+        pytest.skip(f"DuckDB's sqlite extension is not available: {reason}")
+    monkeypatch.setattr(duckdb_catalog, "_WITHOUT_INFINITY", frozenset({"sqlite"}))
+    config = Config.model_validate(
+        {
+            "name": "no-infinity",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {"result_table": "lite.results", "filters": DATE_FILTER},
+            "check_bundles": [
+                {
+                    "name": "bundle",
+                    "checks": [
+                        # Its open lower threshold is -inf
+                        {
+                            "check_type": "NullRatioCheck",
+                            "table": "ShopOrders",
+                            "check_column": "status",
+                            "upper_threshold": 1,
+                        },
+                    ],
+                },
+            ],
+        },
+    )
+
+    with duckdb.connect() as conn:
+        conn.execute(f"LOAD sqlite; ATTACH '{tmp_path / 'lite.db'}' AS lite (TYPE sqlite)")
+        _execute_each(conn, _fixture_sql("", structs=False))
+        CheckExecutor(config, duckdb_client=conn).run()
+        rows = conn.execute('SELECT "LOWER_THRESHOLD", "UPPER_THRESHOLD" FROM lite.results').fetchall()
+
+    assert rows == [(None, 1.0)]

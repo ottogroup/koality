@@ -3,6 +3,7 @@
 
 import datetime as dt
 import logging
+import math
 from typing import ClassVar
 
 import duckdb
@@ -14,6 +15,13 @@ from koality.utils import SqlDialect, qualify_table_name, quote_identifier, spli
 log = logging.getLogger(__name__)
 
 _CATALOG_TABLE_PARTS = 2
+# Types of attached databases whose floating-point columns can't store infinity or NaN
+_WITHOUT_INFINITY = frozenset({"mysql"})
+
+
+def _finite(value: object) -> object:
+    """Return `value`, or None for an infinite or NaN number."""
+    return None if isinstance(value, float) and not math.isfinite(value) else value
 
 
 class DuckDBBackend(Backend):
@@ -109,9 +117,22 @@ class DuckDBBackend(Backend):
         row_placeholders = "(" + ", ".join("?" for _ in columns) + ")"
         # Stored as naive UTC
         insert_timestamp = now.replace(tzinfo=None)
-        # One multi-row INSERT, so a failing row persists nothing and attached databases get a single statement
-        values = [insert_timestamp if name == "INSERT_TIMESTAMP" else row.get(name) for row in rows for name in columns]
         try:
+            # One multi-row INSERT, so a failing row persists nothing and attached databases get a single statement
+            # A database without infinity (MySQL's DOUBLE) stores an open threshold as NULL
+            # (https://github.com/ottogroup/koality/issues/447)
+            database = self._database_of(table)
+            _, catalog_type = database
+            finite_only = catalog_type in _WITHOUT_INFINITY
+            values = [
+                insert_timestamp
+                if name == "INSERT_TIMESTAMP"
+                else _finite(row.get(name))
+                if finite_only
+                else row.get(name)
+                for row in rows
+                for name in columns
+            ]
             # Only if it doesn't exist: Postgres checks CREATE on the schema even for CREATE TABLE IF NOT EXISTS, which
             # a user who may only INSERT into the table lacks (https://github.com/ottogroup/koality/issues/187)
             if not self._table_exists(target):
@@ -124,7 +145,8 @@ class DuckDBBackend(Backend):
             msg = f"Could not persist {what} to {target}"
             raise DatabaseError(msg) from e
 
-        if self.owns_connection and self._is_in_memory(table):
+        # A path-less DuckDB database is in memory
+        if self.owns_connection and database == (None, "duckdb"):
             log.warning(
                 "The %s were persisted to %s in an in-memory database and are lost when koality exits. "
                 "Attach a database file in database_setup and point the table at it.",
@@ -132,6 +154,23 @@ class DuckDBBackend(Backend):
                 target,
             )
         return target
+
+    def _database_of(self, table: str) -> tuple[str | None, str | None]:
+        """Return the path and type of the database `table` (resolved like a check's table) is in, if it's attached."""
+        databases = {
+            name.lower(): (path, type_)
+            for name, path, type_ in self.duckdb_client.execute(
+                "SELECT database_name, path, type FROM duckdb_databases()",
+            ).fetchall()
+        }
+        catalog, rest = split_catalog(self.database_accessor, table)
+        catalog = catalog or self.database_accessor
+        # Without an accessor, DuckDB binds `name.table` to an attached catalog `name` as well
+        if not catalog and len(rest) == _CATALOG_TABLE_PARTS and rest[0].lower() in databases:
+            catalog = rest[0]
+        if not catalog:
+            catalog = self.duckdb_client.query("SELECT current_database()").fetchall()[0][0]
+        return databases.get(catalog.lower(), (None, None))
 
     def _temp_table_ref(self, table: str) -> str | None:
         """Return the TEMP table reference for an unqualified `table`, if TEMP tables may be read for it.
@@ -156,20 +195,3 @@ class DuckDBBackend(Backend):
         except duckdb.CatalogException:
             return False
         return True
-
-    def _is_in_memory(self, table: str) -> bool:
-        """Return whether `table` (resolved like a check's table) lives in an in-memory DuckDB database."""
-        databases = {
-            name.lower(): (path, type_)
-            for name, path, type_ in self.duckdb_client.execute(
-                "SELECT database_name, path, type FROM duckdb_databases()",
-            ).fetchall()
-        }
-        catalog, rest = split_catalog(self.database_accessor, table)
-        catalog = catalog or self.database_accessor
-        # Without an accessor, DuckDB binds `name.table` to an attached catalog `name` as well
-        if not catalog and len(rest) == _CATALOG_TABLE_PARTS and rest[0].lower() in databases:
-            catalog = rest[0]
-        if not catalog:
-            catalog = self.duckdb_client.query("SELECT current_database()").fetchall()[0][0]
-        return databases.get(catalog.lower()) == (None, "duckdb")

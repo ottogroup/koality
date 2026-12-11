@@ -48,6 +48,7 @@ nav = [
   { "Databases" = [
     { "Overview" = "databases/index.md" },
     { "PostgreSQL" = "databases/postgres.md" },
+    { "MySQL and MariaDB" = "databases/mysql.md" },
     { "DuckLake" = "databases/ducklake.md" },
     { "AWS (S3, Iceberg)" = "databases/aws.md" },
     { "Databricks and Unity Catalog" = "databases/unity-catalog.md" },
