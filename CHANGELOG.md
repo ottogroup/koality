@@ -24,9 +24,11 @@ Types of changes:
 
 ### Fixed
 
-- With `identifier_format: column_name`, a quoted identifier column (`'"shop id"'`) named the results' identifier
-  field and `result_table` column with its quotes; its quoted parts are unquoted (`SHOP_ID`), as in a metric name,
-  while an unquoted one stays as it was (`meta.shop` is `META.SHOP`) ([#420](https://github.com/ottogroup/koality/issues/420))
+- **BREAKING:** with `identifier_format: column_name`, a quoted identifier column (`'"shop id"'`) named the results'
+  identifier field and `result_table` column with its quotes (`"SHOP ID"`, which BigQuery rejects); its quoted parts
+  are unquoted (`SHOP_ID`), as in a metric name, while an unquoted one stays as it was (`meta.shop` is `META.SHOP`).
+  An existing `result_table` or `keys_table` with such a column needs it renamed
+  (`ALTER TABLE results RENAME COLUMN "\"SHOP ID\"" TO SHOP_ID`) ([#420](https://github.com/ottogroup/koality/issues/420))
 - A `CustomSqlCheck`'s, `ConditionCheck`'s or `ReconciliationCheck`'s SQL was cut at a semicolon in a string literal,
   and its placeholders (`{table}`, `{where}`, `{column:...}`) were replaced in literals and comments too; both now
   leave literals and comments alone ([#426](https://github.com/ottogroup/koality/issues/426))

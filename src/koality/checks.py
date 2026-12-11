@@ -47,32 +47,49 @@ DIAGNOSTICS_SAMPLE_SIZE = DiagnosticsConfig().sample_size
 _MAX_DIAGNOSTIC_VALUE_LENGTH = 40
 MAX_TABLE_NAME_PARTS = 3
 
-# Of a user's SQL: a column placeholder (code, whatever its name holds), a string literal or quoted identifier (also
-# unterminated, to its end), a line or block comment; with backslash escapes as in BigQuery
+# Of a user's SQL, as DuckDB reads it: a column placeholder (code, whatever its name holds), a string (also E'...' with
+# backslash escapes, and $tag$...$tag$) or quoted identifier, a line or block comment; each also unterminated, to the
+# end. With backslash escapes, as BigQuery reads it: triple-quoted strings, \' in a string, `...`, # comments
+_SQL_STRINGS = {
+    False: (
+        r"[eE]'(?:[^'\\]|\\.|'')*'?|\$(?P<tag>[A-Za-z_]*)\$.*?(?:\$(?P=tag)\$|$)"
+        r"|'(?:[^']|'')*'?|\"(?:[^\"]|\"\")*\"?"
+    ),
+    True: r"'''.*?(?:'''|$)|\"\"\".*?(?:\"\"\"|$)|'(?:[^'\\]|\\.)*'?|\"(?:[^\"\\]|\\.)*\"?|`[^`]*`?",
+}
 _SQL_TOKENS = {
     escapes: re.compile(
-        r"(?P<code>\{column:[^{}]*\})"
-        + (
-            r"|(?P<literal>'(?:[^'\\]|\\.|'')*'?|\"(?:[^\"\\]|\\.|\"\")*\"?|`[^`]*`?)"
-            if escapes
-            else r"|(?P<literal>'(?:[^']|'')*'?|\"(?:[^\"]|\"\")*\"?)"
-        )
-        + r"|(?P<comment>--[^\n]*|/\*(?:[^*]|\*(?!/))*(?:\*/)?"
+        rf"(?P<code>\{{column:[^{{}}]*\}})|(?P<literal>{strings})|(?P<comment>--[^\n]*|/\*(?:[^*]|\*(?!/))*(?:\*/)?"
         + (r"|#[^\n]*)" if escapes else ")"),
         re.DOTALL,
     )
-    for escapes in (False, True)
+    for escapes, strings in _SQL_STRINGS.items()
 }
+# A DuckDB string or quoted identifier with its closing quote
+_SQL_CLOSED = re.compile(
+    r"[eE]'(?:[^'\\]|\\.|'')*'|\$(?P<tag>[A-Za-z_]*)\$.*\$(?P=tag)\$|'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"",
+    re.DOTALL,
+)
 
 
-def _sql_parts(sql: str, *, backslash_escapes: bool = False) -> list[tuple[str, str]]:
-    """Return `sql` as its parts: ("code", ...), ("literal", ...) (also a quoted identifier) and ("comment", ...)."""
+def _sql_parts(sql: str, *, backslash_escapes: bool | None = None) -> list[tuple[str, str]]:
+    """Return `sql` as its parts: ("code", ...), ("literal", ...) (also a quoted identifier) and ("comment", ...).
+
+    Without `backslash_escapes` given (the source's SQL unknown), as DuckDB reads it, or with backslash escapes (e.g.
+    BigQuery's) if DuckDB's reading leaves a literal open.
+    """
+    if backslash_escapes is None:
+        parts = _sql_parts(sql, backslash_escapes=False)
+        if parts and parts[-1][0] == "literal" and not _SQL_CLOSED.fullmatch(parts[-1][1]):
+            return _sql_parts(sql, backslash_escapes=True)
+        return parts
     parts: list[tuple[str, str]] = []
     position = 0
     for match in _SQL_TOKENS[backslash_escapes].finditer(sql):
         if match.start() > position:
             parts.append(("code", sql[position : match.start()]))
-        parts.append((match.lastgroup or "code", match.group()))
+        kind = next(kind for kind in ("code", "literal", "comment") if match.group(kind) is not None)
+        parts.append((kind, match.group()))
         position = match.end()
     if position < len(sql):
         parts.append(("code", sql[position:]))
@@ -107,11 +124,12 @@ def strip_trailing_semicolons(sql: str) -> str:
     return sql[:cut].rstrip() if cut is not None else sql
 
 
-def in_sql_code(sql: str, replace: Callable[[str], str], *, backslash_escapes: bool = False) -> str:
+def in_sql_code(sql: str, replace: Callable[[str], str], *, backslash_escapes: bool | None = None) -> str:
     """Return `sql` with `replace` applied to its code, not to its string literals, quoted identifiers and comments.
 
     So a placeholder (e.g. `{table}`) in a literal or a comment stays as it is
-    (https://github.com/ottogroup/koality/issues/426). `backslash_escapes`: as in the SQL of e.g. BigQuery.
+    (https://github.com/ottogroup/koality/issues/426). `backslash_escapes`: as the source's SQL reads them (e.g.
+    BigQuery's), by default guessed (see `_sql_parts`).
     """
     parts = _sql_parts(sql, backslash_escapes=backslash_escapes)
     return "".join(replace(text) if kind == "code" else text for kind, text in parts)

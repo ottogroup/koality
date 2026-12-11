@@ -207,3 +207,31 @@ def test_a_backslash_escaped_quote_is_read_as_bigquery_writes_it() -> None:
     sql = "COUNTIF({column:note} != 'it\\'s') + SUM({column:amount})"
     replaced = in_sql_code(sql, lambda code: code.replace("{column:amount}", "amount"), backslash_escapes=True)
     assert replaced.endswith("SUM(amount)")
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT COUNT(*) FILTER (WHERE note = $$it's$$) FROM {table} {where}",
+        "SELECT COUNT(*) FILTER (WHERE note <> E'it\\'s') FROM {table} {where}",
+    ],
+)
+def test_duckdbs_dollar_and_escape_strings_are_literals(sql: str) -> None:
+    """An apostrophe in them doesn't open a literal that swallows the placeholders after it."""
+    check = CustomSqlCheck(database_accessor="", database_provider=None, table="t", name="n", sql=sql)
+    assert 'FROM "t"' in check.with_placeholders(check.sql)
+
+
+@pytest.mark.parametrize(
+    ("aggregate", "expected"),
+    [
+        ("SUM({column:amount}) + COUNTIF(n = 'it\\'s');", "SUM({column:amount}) + COUNTIF(n = 'it\\'s')"),
+        ("COUNTIF(n = '''it's''') + SUM({column:a})", "COUNTIF(n = '''it's''') + SUM({column:a})"),
+    ],
+)
+def test_a_bigquery_aggregate_is_read_with_its_escapes(aggregate: str, expected: str) -> None:
+    """Read before its backend is known: DuckDB's reading leaves a literal open, so BigQuery's escapes apply."""
+    from koality.checks import sql_code, strip_trailing_semicolons  # noqa: PLC0415
+
+    assert strip_trailing_semicolons(aggregate) == expected
+    assert "{column:" in sql_code(aggregate)
