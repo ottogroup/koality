@@ -4,9 +4,13 @@
 import pytest
 
 from koality.exceptions import KoalityError
-from koality.init import _date_column, _thresholds
+from koality.init import _date_columns, _thresholds
 
 pytestmark = pytest.mark.unit
+
+
+def _date_column(columns: dict[str, str], date_column: str | None) -> str | None:
+    return next(iter(_date_columns(columns, date_column)), None)
 
 
 def test_the_first_plain_date_column_is_chosen() -> None:
@@ -61,3 +65,8 @@ def test_thresholds_include_the_profiled_value(check_type: str, value: float, ex
 
     assert thresholds == expected
     assert thresholds.get("lower_threshold", value) <= value <= thresholds.get("upper_threshold", value)
+
+
+def test_a_list_of_timestamps_isnt_a_date_column() -> None:
+    """Its MAX can't be cast to DATE (https://github.com/ottogroup/koality/issues/440)."""
+    assert _date_columns({"stamps": "TIMESTAMP[]", "day": "DATE", "at": "TIMESTAMP"}, None) == ["day", "at"]
