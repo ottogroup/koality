@@ -65,10 +65,10 @@ def adaptive_bounds(values: list[float], config: AdaptiveThresholdsConfig) -> tu
 
 
 def check_date(check: DataQualityCheck) -> dt.date:
-    """Return the date a check runs for, which its result's DATE has: its date filter's value, or today (UTC)."""
+    """Return the date a check runs for, which its result's DATE has: its date filter's value, or its `run_day`."""
     # A date filter without a value (e.g. `operator: "!="`) gives no date either
     if not check.date_filter or check.date_filter.get("value") is None:
-        return dt.datetime.now(tz=dt.UTC).date()
+        return check.run_day
     value = check.date_filter["value"]
     try:
         return dt.date.fromisoformat(str(value)[:10])
