@@ -332,8 +332,11 @@ def test_the_data_check_query_has_where_on_its_own_line(check: RelCountChangeChe
 
 
 @pytest.mark.parametrize(("today", "expected"), [(3, math.inf), (0, 0.0)])
-def test_from_no_count_before_to_some_isnt_no_change(today: int, expected: float | None) -> None:
-    """An always-NULL column before, values today: NULL, which fails, not 0.0 (https://github.com/ottogroup/koality/issues/443)."""
+def test_from_no_count_before_to_some_isnt_no_change(today: int, expected: float) -> None:
+    """An always-NULL column before, values today: infinity, which an upper threshold fails, not 0.0.
+
+    https://github.com/ottogroup/koality/issues/443
+    """
     conn = duckdb.connect(":memory:")
     conn.execute(
         "CREATE TABLE t AS SELECT DATE '2024-01-09' AS d, CAST(NULL AS VARCHAR) AS c FROM range(5) "

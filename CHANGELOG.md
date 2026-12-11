@@ -22,6 +22,12 @@ Types of changes:
   a configuration error (a factor of 1e16 or more gave a metric name that was invalid SQL)
   ([#444](https://github.com/ottogroup/koality/issues/444))
 
+### Removed
+
+- `CustomSqlCheck.TRAILING_SEMICOLONS`, a regular expression that also cut at a semicolon in a string literal:
+  `koality.checks.strip_trailing_semicolons(sql)` strips the trailing ones
+  ([#426](https://github.com/ottogroup/koality/issues/426))
+
 ### Fixed
 
 - **BREAKING:** with `identifier_format: column_name`, a quoted identifier column (`'"shop id"'`) named the results'
