@@ -1,11 +1,13 @@
 # Copyright (c) 2026 koality maintainers
 """A check's own error doesn't stop the run; tables named in two cases, and accessors in another case, are found."""
 
+from pathlib import Path
 from typing import Any
 
 import duckdb
 import pytest
 
+from koality.exceptions import DatabaseError
 from koality.executor import CheckExecutor
 from koality.models import Config
 
@@ -108,3 +110,53 @@ def test_an_accessor_in_another_case_is_found() -> None:
     conn.execute("ATTACH ':memory:' AS src; CREATE TABLE src.orders AS SELECT 1 AS id")
     results = _run(conn, "SRC", {"check_type": "CountCheck", "table": "orders", "check_column": "*"})
     assert results[0]["VALUE"] == 1
+
+
+def test_a_custom_sql_check_not_reading_its_failing_filter_errors() -> None:
+    """Its SQL without {where} would pass on every row: the data-exists query's error is its error, also when cached."""
+    conn = duckdb.connect()
+    conn.execute("CREATE TABLE orders AS SELECT 1.0 AS amount")
+    broken = {"d": {"column": "order_date", "value": "2024-01-10", "type": "date"}}
+    checks = [
+        {
+            "check_type": "CustomSqlCheck",
+            "table": "orders",
+            "name": name,
+            "sql": "SELECT SUM(amount) FROM {table}",
+            "filters": broken,
+        }
+        for name in ("a", "b")
+    ]
+    results = _run(conn, "", *checks)
+    assert [result["RESULT"] for result in results] == ["ERROR", "ERROR"]
+
+
+def test_an_io_error_of_the_data_exists_query_still_stops_the_run(tmp_path: Path) -> None:
+    """Not a filter's or column's error: the source can't be read."""
+    conn = duckdb.connect()
+    parquet = tmp_path / "x.parquet"
+    conn.execute(f"COPY (SELECT 1 AS id) TO '{parquet}'; CREATE VIEW v AS SELECT * FROM read_parquet('{parquet}')")  # noqa: S608
+    parquet.unlink()
+    with pytest.raises(DatabaseError):
+        _run(conn, "", {"check_type": "CountCheck", "table": "v", "check_column": "*"})
+
+
+def test_a_misspelled_check_column_of_a_drift_check_errors_only_it() -> None:
+    """Its data-exists query reads the check column too."""
+    conn = duckdb.connect()
+    conn.execute("CREATE TABLE orders AS SELECT DATE '2024-01-10' AS d, 1.0 AS amount")
+    date = {"d": {"column": "d", "value": "2024-01-10", "type": "date"}}
+    results = _run(
+        conn,
+        "",
+        {"check_type": "CountCheck", "table": "orders", "check_column": "*"},
+        {
+            "check_type": "DriftCheck",
+            "table": "orders",
+            "check_column": "nope",
+            "filters": date,
+            "reference_days": 7,
+            "method": "psi",
+        },
+    )
+    assert [result["RESULT"] for result in results] == ["SUCCESS", "ERROR"]

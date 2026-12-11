@@ -702,6 +702,7 @@ class CheckExecutor:
         self.persist_results = self.config.defaults.persist_results
 
         self._data_existence_cache: dict[tuple, dict] = {}
+        self._data_check_errors: dict[tuple, duckdb.Error | None] = {}
         # Unique per executor, so it never collides with user catalogs or concurrent executors
         self.staging_catalog = f"koality_stage_{uuid.uuid4().hex}"
 
@@ -780,7 +781,7 @@ class CheckExecutor:
             DatabaseError: If no database of that name is attached.
 
         """
-        if accessor == self.config.database_accessor:
+        if accessor.lower() == self.config.database_accessor.lower():
             return self.backend
         backend = self._accessor_backends.get(accessor)
         # Rebuilt for another connection, as `backend` is
@@ -1225,7 +1226,11 @@ class CheckExecutor:
                         tables[accessor, table] = (f"{e}{cause}".splitlines() or [type(e).__name__])[0]
                 available = tables[accessor, table]
                 # A table in another database than database_accessor's (https://github.com/ottogroup/koality/issues/370)
-                where = "" if accessor == self.config.database_accessor else f" (in '{accessor or 'DuckDB'}')"
+                where = (
+                    ""
+                    if accessor.lower() == self.config.database_accessor.lower()
+                    else f" (in '{accessor or 'DuckDB'}')"
+                )
                 if isinstance(available, str):
                     problems.append(f"{label}: table '{table}'{where} can't be read: {available}")
                     continue
@@ -1278,6 +1283,7 @@ class CheckExecutor:
         self.check_failed = self.check_errored = True
         self.check_warned = False
         self._data_existence_cache = {}
+        self._data_check_errors = {}
         self.checks = self._instantiate_checks()
         # Before the checks query the source, e.g. a result_table in a read-only Athena catalog
         # (https://github.com/ottogroup/koality/issues/400)
@@ -1324,8 +1330,11 @@ class CheckExecutor:
             if cache_key not in self._data_existence_cache:
                 data_check_result = check_instance.data_check(self.duckdb_client)
                 self._data_existence_cache[cache_key] = data_check_result
+                self._data_check_errors[cache_key] = check_instance.data_check_error
             else:
                 data_check_result = self._data_existence_cache[cache_key]
+                # Its filters' or column's error too, which its own query may not read
+                check_instance.data_check_error = self._data_check_errors.get(cache_key)
                 if data_check_result:
                     # Same missing data as the check that filled the cache
                     check_instance.status = "FAIL"

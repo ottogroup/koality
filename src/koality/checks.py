@@ -320,6 +320,8 @@ class DataQualityCheck(abc.ABC):
 
         self.status = "NOT_EXECUTED"
         self.message: str | None = None
+        #: The error of the data-exists query's filters or column, which is then the check's error (see `data_check`)
+        self.data_check_error: duckdb.Error | None = None
         # How many offending values diagnostics list (None: no diagnostics), and what they found (see `diagnose`)
         diagnostics_config = _diagnostics_config(diagnostics=diagnostics)
         self.diagnostics_sample_size = diagnostics_config.sample_size if diagnostics_config else None
@@ -644,10 +646,11 @@ class DataQualityCheck(abc.ABC):
             # Not the check's error: the run stops (https://github.com/ottogroup/koality/issues/395)
             raise
         except duckdb.Error as e:
-            if not _is_missing_table(e):
-                # Of the check's filters or column (e.g. one misspelled, or a value that can't be cast): its own query
-                # errors too, which is then the check's error, not the run's
-                # (https://github.com/ottogroup/koality/issues/428)
+            if isinstance(e, duckdb.BinderException | duckdb.ConversionException) and not _is_missing_table(e):
+                # Of the check's filters or column (e.g. one misspelled, or a value that can't be cast): the check's
+                # error, not the run's (https://github.com/ottogroup/koality/issues/428); kept, as its own query may
+                # not read them (e.g. a CustomSqlCheck without {where})
+                self.data_check_error = e
                 return {}
             msg = f"Error while executing data check query on {self.table}"
             raise DatabaseError(msg) from e
@@ -672,7 +675,14 @@ class DataQualityCheck(abc.ABC):
         """Run `query`, returning its rows and its error (None if it ran), e.g. a `duckdb.Error`.
 
         A subclass (e.g. of an extension) may return the error as text; only a `duckdb.Error` can be a missing table.
+
+        Raises:
+            CheckError: If the data-exists query couldn't read the check's filters or column (`data_check_error`).
+
         """
+        if self.data_check_error is not None:
+            msg = f"its filters or column couldn't be read: {self.data_check_error}"
+            raise CheckError(msg)
         data = []
         error: QueryError = None
         try:
@@ -2537,7 +2547,7 @@ class ReconciliationCheck(TwoTableCheck):
         }
         #: The sides read from another database than `database_accessor`: their aggregate is computed there
         sides: tuple[Literal["left", "right"], ...] = ("left", "right")
-        self.remote_sides = [side for side in sides if self.accessors[side] != database_accessor]
+        self.remote_sides = [side for side in sides if self.accessors[side].lower() != database_accessor.lower()]
         #: Set by the executor: the staged table of each remote side's aggregate and rows (`remote_query`), the
         #: catalog it's staged in, and the error of computing one, which is then the check's own error
         self.remote_staged: dict[str, str] = {}
