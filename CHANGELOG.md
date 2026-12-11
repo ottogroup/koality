@@ -67,7 +67,8 @@ Types of changes:
   joined on `join_columns`, e.g. a migrated or loaded table against its source; `count_missing` counts the keys in
   only one table too. A failed check lists the differing keys with the columns that differ, and appends them to
   `keys_table`. Like a `ReconciliationCheck`, it takes per-table filters and a table in another database
-  (`left_accessor`/`right_accessor`), whose rows are read there ([#454](https://github.com/ottogroup/koality/issues/454))
+  (`left_accessor`/`right_accessor`), whose rows are read there
+  ([#454](https://github.com/ottogroup/koality/issues/454))
 - A `cast` option for checks of one table: `TRY_CAST(column AS type)` wherever the check reads a column, e.g. text
   dates or numbers in a staging table; a type alone (`cast: DATE`) for the checked column, or a mapping of columns to
   types, merged key by key from the defaults. Filter columns aren't cast, and a cast column's metric name says its
