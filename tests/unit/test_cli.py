@@ -1878,4 +1878,4 @@ def test_a_check_level_overwrite_doesnt_bring_back_what_its_bundle_turned_off() 
 
     _apply_overwrites_to_dict(config, [("check_bundles.b.0.diagnostics.sample_size", "5")])
 
-    assert config["check_bundles"][0]["checks"][0] == {"diagnostics": {"sample_size": 5}}
+    assert config["check_bundles"][0]["checks"][0] == {"diagnostics": {"enabled": False, "sample_size": 5}}

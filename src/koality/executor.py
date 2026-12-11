@@ -672,7 +672,8 @@ class CheckExecutor:
         diagnostics, which may repeat them in a query's error (https://github.com/ottogroup/koality/issues/434).
         """
         self.send_alerts = send_alerts
-        self.masked_values = tuple(masked_values)
+        # A single value is one, not its characters
+        self.masked_values = (masked_values,) if isinstance(masked_values, str) else tuple(masked_values)
         self.verbose = config.defaults.verbose if verbose is None else verbose
         if self.verbose:
             log.setLevel(logging.DEBUG)
@@ -1217,10 +1218,7 @@ class CheckExecutor:
                 # (https://github.com/ottogroup/koality/issues/393)
                 raise
             except duckdb.Error as e:
-                if self.masked_values:
-                    log.debug("Could not stage the latest value for %s: %s", name, self._error_text(e))
-                else:
-                    log.debug("Could not stage the latest value for %s", name, exc_info=True)
+                self._log_debug(f"Could not stage the latest value for {name}", e)
         for check in self.checks:
             if isinstance(check, FreshnessCheck):
                 if check.staged_table in staged:
@@ -1398,6 +1396,13 @@ class CheckExecutor:
             log.error("%s\n%s", msg, mask_values(text, self.masked_values))
         else:
             log.error(msg, exc_info=error)
+
+    def _log_debug(self, msg: str, error: BaseException) -> None:
+        """Log `msg` about `error` at debug level, with its traceback, unless that may repeat masked_values."""
+        if self.masked_values:
+            log.debug("%s: %s", msg, self._error_text(error))
+        else:
+            log.debug(msg, exc_info=error)
 
     def _error_text(self, error: BaseException) -> str:
         """Return `error`'s text with `masked_values` masked, for the log: a query's error may repeat them."""

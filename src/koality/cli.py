@@ -649,8 +649,12 @@ def _inherit_mapping(check: object, parts: list[str], bundle: dict[str, Any], co
     for level in (bundle, config_dict):
         defaults = level.get("defaults")
         if isinstance(defaults, dict) and key in defaults:
-            if isinstance(defaults[key], dict):
-                check[key] = copy.deepcopy(defaults[key])
+            inherited = defaults[key]
+            if isinstance(inherited, dict):
+                check[key] = copy.deepcopy(inherited)
+            elif key == "diagnostics" and inherited is False:
+                # The shorthand of diagnostics turned off, which a mapping of its own would turn on again
+                check[key] = {"enabled": False}
             return
 
 
