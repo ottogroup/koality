@@ -21,6 +21,11 @@ Types of changes:
 - DuckLake is tested: every test run runs every check type against a DuckLake (metadata in a DuckDB file, data in a
   local directory) and writes `result_table` and `keys_table` to it; the docs have a DuckLake setup page
   ([#446](https://github.com/ottogroup/koality/issues/446))
+- Delta tables in a Unity Catalog (Databricks or Unity Catalog OSS), attached through DuckDB's `unity_catalog` and
+  `delta` extensions, are documented (secrets, `DEFAULT_SCHEMA`, platforms) and tested: the contract suite against
+  emulated services (`poe test_services`) runs every check type against Unity Catalog OSS 0.7.0 and writes
+  `result_table` and `keys_table` to it as managed Delta tables. They work through the default backend; Databricks
+  itself isn't tested ([#449](https://github.com/ottogroup/koality/issues/449))
 - Snowflake, through the community `snowflake` extension (with the ADBC Snowflake driver, installed separately): a
   `SnowflakeBackend` for a database it attaches with a `SECRET`. The extension's catalog is read-only and fetches whole
   tables, so koality sends its queries to Snowflake through `snowflake_query`, in Snowflake's SQL: only the needed rows
@@ -40,8 +45,9 @@ Types of changes:
   hardly any row, is a configuration error (a factor of 1e16 or more gave a metric name that was invalid SQL)
   ([#444](https://github.com/ottogroup/koality/issues/444))
 - The aggregates computed with `aggregate_at_source` are written with `CASE` instead of `IF` and `COUNTIF`, which
-  Snowflake lacks, and their shares, averages and standard deviations of floats (`1e0`), which Snowflake doesn't round to 6
-  decimals as it does integers'; their values are unchanged ([#448](https://github.com/ottogroup/koality/issues/448))
+  Snowflake lacks, and their shares, averages and standard deviations of floats (`1e0`), which Snowflake doesn't
+  round to 6 decimals as it does integers'; their values are unchanged
+  ([#448](https://github.com/ottogroup/koality/issues/448))
 
 ### Removed
 
