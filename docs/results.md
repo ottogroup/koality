@@ -88,7 +88,7 @@ koality run --config_path checks.yaml --format markdown >> "$GITHUB_STEP_SUMMARY
 The report is written after the checks ran, whether they passed or not, and the exit code stays the same, unless the
 report can't be written (exit code 2, e.g. a missing directory of `--output`). A run that
 stops before (exit code 2, e.g. an invalid configuration or a database that can't be attached) writes none, and
-leaves an existing `--output` file as it is: in a CI workspace kept between runs, remove it before the run. In
+removes an existing `--output` file, so that an earlier run's report doesn't pass for its own. In
 Python, `koality.report.render(executor, "json")` returns the report of an executor that has run.
 
 ## Alerts
