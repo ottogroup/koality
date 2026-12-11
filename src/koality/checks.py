@@ -48,15 +48,21 @@ _MAX_DIAGNOSTIC_VALUE_LENGTH = 40
 MAX_TABLE_NAME_PARTS = 3
 
 
-def staged_table_ref(staging_catalog: str, table: str) -> str:
-    """Return the fully qualified reference of `table` in a staging catalog.
+def staged_schema(table: str) -> str:
+    """Return the staging catalog's schema `table` is staged in: `main`, or one of its own if it isn't lower-case.
 
-    A name that isn't lower-case gets a suffix of its own: DuckDB folds names differing only in case (orders, Orders)
-    into one table, so their fetches would replace each other (https://github.com/ottogroup/koality/issues/427).
+    DuckDB folds names differing only in case (orders, Orders) into one table, so their fetches would replace each
+    other (https://github.com/ottogroup/koality/issues/427); in schemas of their own, they keep their names, which the
+    user's SQL may qualify columns with (Orders.amount).
     """
-    if table != table.lower():
-        table = f"{table}_{hashlib.sha256(table.encode()).hexdigest()[:8]}"
-    return f"{quote_identifier(staging_catalog)}.main.{quote_identifier(table)}"
+    return "main" if table == table.lower() else f"koality_{hashlib.sha256(table.encode()).hexdigest()[:8]}"
+
+
+def staged_table_ref(staging_catalog: str, table: str) -> str:
+    """Return the fully qualified reference of `table` in a staging catalog (in its `staged_schema`)."""
+    schema = staged_schema(table)
+    schema = schema if schema == "main" else quote_identifier(schema)
+    return f"{quote_identifier(staging_catalog)}.{schema}.{quote_identifier(table)}"
 
 
 def validate_table_name(name: str, label: str = "table name") -> None:
@@ -685,7 +691,6 @@ class DataQualityCheck(abc.ABC):
         """Run `query`, returning its rows and its error (None if it ran), e.g. a `duckdb.Error`.
 
         A subclass (e.g. of an extension) may return the error as text; only a `duckdb.Error` can be a missing table.
-
         """
         data = []
         error: QueryError = None
@@ -805,6 +810,7 @@ class DataQualityCheck(abc.ABC):
         """Execute the data quality check and return results."""
         # Nothing of an earlier run's, also when the data is missing and the check doesn't run
         self.diagnostics, self.crossed, self.failing_keys = None, None, []
+        self.data_check_error = None
         data_check_result = self.data_check(duckdb_client)
         if data_check_result:
             return data_check_result

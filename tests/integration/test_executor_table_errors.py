@@ -202,3 +202,20 @@ def test_a_check_overriding_its_query_still_gets_the_data_exists_error() -> None
     result = check(conn)
     assert result["RESULT"] == "ERROR"
     assert "query errored with Binder Error" in check.message
+
+
+def test_a_mixed_case_tables_columns_can_be_qualified_by_its_name() -> None:
+    """Staged in a schema of its own, it keeps its name, which user SQL may qualify columns with."""
+    conn = duckdb.connect()
+    conn.execute("ATTACH ':memory:' AS src; CREATE TABLE src.Orders AS SELECT 2.0 AS amount")
+    results = _run(
+        conn,
+        "src",
+        {
+            "check_type": "CustomSqlCheck",
+            "table": "Orders",
+            "name": "total",
+            "sql": "SELECT SUM(Orders.amount) FROM {table}",
+        },
+    )
+    assert [(result["RESULT"], result["VALUE"]) for result in results] == [("SUCCESS", 2.0)]

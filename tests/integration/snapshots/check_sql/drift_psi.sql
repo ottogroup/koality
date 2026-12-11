@@ -6,7 +6,7 @@ WITH
                 CAST(d AS DATE) = DATE '2024-01-10' AS is_current,
                 shop AS value
             FROM
-                "koality_stage".main."ShopOrders_23c44ce3"
+                "koality_stage"."koality_23c44ce3"."ShopOrders"
             WHERE
                 CAST(d AS DATE) BETWEEN DATE '2024-01-10' - INTERVAL 3 DAY AND DATE '2024-01-10'
                 AND shop IS NOT NULL
@@ -38,6 +38,6 @@ WITH
 SELECT
             IF(COUNT(shop) > 0, '', 'ShopOrders') AS empty_table
         FROM
-            "koality_stage".main."ShopOrders_23c44ce3"
+            "koality_stage"."koality_23c44ce3"."ShopOrders"
         WHERE
             CAST(d AS DATE) = DATE '2024-01-10'

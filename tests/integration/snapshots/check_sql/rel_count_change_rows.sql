@@ -5,7 +5,7 @@ WITH
                     CAST(d AS DATE) AS date_col_cast,
                     COUNT(*) AS dist_cnt
                 FROM
-                    "koality_stage".main."ShopOrders_23c44ce3"
+                    "koality_stage"."koality_23c44ce3"."ShopOrders"
                 WHERE
                     CAST(d AS DATE) BETWEEN (DATE '2024-01-10' - INTERVAL 7 DAY)
                     AND DATE '2024-01-10'
@@ -51,7 +51,7 @@ WITH
 SELECT
             IF(COUNT(*) > 0, '', 'ShopOrders') AS empty_table
         FROM
-            "koality_stage".main."ShopOrders_23c44ce3"
+            "koality_stage"."koality_23c44ce3"."ShopOrders"
 
 WHERE
     CAST(d AS DATE) = DATE '2024-01-10'

@@ -23,7 +23,8 @@ Types of changes:
   column, stopped the whole run; it's that check's `ERROR`, and the other checks run. A missing table still stops
   the run ([#428](https://github.com/ottogroup/koality/issues/428))
 - With a `database_accessor`, two checks naming a table in different case (`orders`, `Orders`) staged their rows
-  into one DuckDB table, so one ran on the other's rows; each fetch now has its own
+  into one DuckDB table, so one ran on the other's rows; each fetch now has its own (a mixed-case name in a staging
+  schema of its own, so it keeps its name)
   ([#427](https://github.com/ottogroup/koality/issues/427))
 - A `database_accessor` in another case than the attached database's name wasn't found
   ([#431](https://github.com/ottogroup/koality/issues/431))
