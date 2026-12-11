@@ -105,7 +105,6 @@ def destinations(config: Config) -> list[tuple[AlertConfig, set[int]]]:
     for position, bundle in enumerate(config.check_bundles):
         alerts = config.defaults.alerts if bundle.defaults.alerts is None else bundle.defaults.alerts
         for alert in alerts:
-            # Stripped, as it's sent
             key = (alert.type, alert.url.strip(), frozenset(alert.on))
             found.setdefault(key, (alert, set()))[1].add(position)
     return list(found.values())
@@ -207,8 +206,12 @@ def _send(alert: AlertConfig, body: dict[str, Any]) -> None:
             user = urllib.parse.unquote(parts.username or "")
             password = urllib.parse.unquote(parts.password or "")
             headers["Authorization"] = "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode("ascii")
+        if "@" in parts.netloc:
+            url_sent = urllib.parse.urlunsplit(parts._replace(netloc=parts.netloc.rpartition("@")[2]))
+        else:
+            url_sent = url
         request = urllib.request.Request(  # noqa: S310 - http(s) only, checked above
-            urllib.parse.urlunsplit(parts._replace(netloc=parts.netloc.rpartition("@")[2])),
+            url_sent,
             data=json.dumps(body).encode("utf-8"),
             headers=headers,
             method="POST",
@@ -225,7 +228,6 @@ def _send(alert: AlertConfig, body: dict[str, Any]) -> None:
         e.close()
         _log_failure(alert, host, f"HTTP {e.code} {e.reason}" + (f": {detail}" if detail else ""))
     except _UrlError as e:
-        # Its own message, which doesn't repeat the URL
         _log_failure(alert, host, str(e))
     except Exception as e:  # noqa: BLE001 - an alert never fails the run
         _log_failure(alert, host, _mask_url(str(e) or type(e).__name__, url))
