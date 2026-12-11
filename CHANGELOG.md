@@ -16,6 +16,16 @@ Types of changes:
 
 ## [Unreleased]
 
+### Fixed
+
+- A `FreshnessCheck` on a TIMESTAMPTZ column cut the checked day in the machine's time zone but measured to the end
+  of the day in UTC, so its value was off by the zone's offset (negative west of UTC). koality's own DuckDB
+  connection now runs in UTC (`SET TimeZone = 'UTC'`, which `database_setup` may change), so a TIMESTAMPTZ's day is
+  its UTC day, for date filters too ([#422](https://github.com/ottogroup/koality/issues/422))
+- A `FreshnessCheck` on a text timestamp (e.g. from SQLite) dropped a UTC offset written in it
+  (`2024-01-01T12:00:00+02:00`); it counts it, and text without one is read as UTC
+  ([#423](https://github.com/ottogroup/koality/issues/423))
+
 ## [1.1.0] - 2026-12-08
 
 ### Removed

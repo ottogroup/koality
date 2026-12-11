@@ -393,3 +393,61 @@ def test_a_backend_s_database_error_from_the_latest_value(cause: duckdb.Error | 
         (result,) = executor.run()
         assert result["RESULT"] == "ERROR"
         assert "its latest value couldn't be fetched" in result["DIAGNOSTICS"]["error"]
+
+
+def _freshness_hours(database_setup: str, column: str, accessor: str = "") -> float | None:
+    """Run a FreshnessCheck (date filter 2024-01-01, hours) in koality's own connection; return its value."""
+    config = Config.model_validate(
+        {
+            "name": "freshness",
+            "database_setup": database_setup,
+            "database_accessor": accessor,
+            "defaults": {"lower_threshold": 0},
+            "check_bundles": [
+                {
+                    "name": "b",
+                    "checks": [
+                        {
+                            "check_type": "FreshnessCheck",
+                            "table": "t",
+                            "check_column": column,
+                            "unit": "hours",
+                            "filters": {"day": {"column": column, "value": "2024-01-01", "type": "date"}},
+                        },
+                    ],
+                },
+            ],
+        },
+    )
+    (result,) = CheckExecutor(config, send_alerts=False).run()
+    return result["VALUE"]
+
+
+@pytest.mark.parametrize("accessor", ["", "src"])
+def test_a_timestamptz_day_is_cut_in_utc(accessor: str) -> None:
+    """Not in the machine's time zone: the next UTC day's row doesn't count (https://github.com/ottogroup/koality/issues/422)."""
+    prefix = "ATTACH ':memory:' AS src; " if accessor else ""
+    table = "src.t" if accessor else "t"
+    rows = ", ".join(
+        f"(TIMESTAMPTZ '{at}+00')" for at in ("2024-01-01 10:00:00", "2024-01-01 20:00:00", "2024-01-02 03:00:00")
+    )
+    setup = f"{prefix}CREATE TABLE {table} AS SELECT * FROM (VALUES {rows}) AS t(seen)"  # noqa: S608
+    assert _freshness_hours(setup, "seen", accessor) == 4.0
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["2024-01-01T10:00:00Z", "2024-01-01T12:00:00+02:00", "2024-01-01T05:00:00-05:00", "2024-01-01 10:00:00"],
+)
+def test_a_text_timestamps_utc_offset_counts(value: str) -> None:
+    """The same instant, also with an offset, which a cast to TIMESTAMP dropped (https://github.com/ottogroup/koality/issues/423)."""
+    setup = f"CREATE TABLE t AS SELECT '{value}' AS seen"
+    assert _freshness_hours(setup, "seen") == 14.0
+
+
+def test_koalitys_connection_is_in_utc() -> None:
+    """Whatever the machine's time zone, so that a TIMESTAMPTZ's day is its UTC day, as koality's dates are."""
+    from koality.extensions import connect  # noqa: PLC0415
+
+    with connect() as conn:
+        assert conn.sql("SELECT current_setting('TimeZone')").fetchall() == [("UTC",)]

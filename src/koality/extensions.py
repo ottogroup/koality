@@ -39,11 +39,19 @@ class ExtensionStatus:
 
 
 def connect(extension_directory: str | None = None) -> duckdb.DuckDBPyConnection:
-    """Return an in-memory DuckDB connection that installs and loads extensions from `extension_directory`."""
-    return duckdb.connect(
+    """Return an in-memory DuckDB connection that installs and loads extensions from `extension_directory`.
+
+    Its session time zone is UTC, as koality's dates are (e.g. today, a FreshnessCheck's day): a TIMESTAMPTZ cast to a
+    DATE is then its day in UTC, not in the machine's time zone (https://github.com/ottogroup/koality/issues/422).
+    `database_setup` may set another (`SET TimeZone = '...'`).
+    """
+    connection = duckdb.connect(
         ":memory:",
         config={"extension_directory": extension_directory} if extension_directory else {},
     )
+    # Set, not a connect option, which writes an ICU extension file into the extension directory
+    connection.execute("SET TimeZone = 'UTC'")
+    return connection
 
 
 def load_extensions(

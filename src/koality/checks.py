@@ -3106,6 +3106,7 @@ class FreshnessCheck(DataQualityCheck):
     (UTC). The date filter doesn't select the rows, so a table whose latest data is older than the checked day gives
     its age instead of missing data; the other filters (e.g. an identifier filter) do. A table without any value
     fails as missing data. Timestamps without a time zone are read as UTC; a DATE counts from the start of its day.
+    The day of a TIMESTAMPTZ is its day in the DuckDB session's time zone, UTC in koality's own connection.
 
     Args:
         table: The table to check (e.g. "orders", or "dataset.orders" in BigQuery).
@@ -3139,6 +3140,8 @@ class FreshnessCheck(DataQualityCheck):
 
     #: Seconds per unit
     UNITS: ClassVar[dict[str, int]] = {"minutes": 60, "hours": 3600, "days": 86400}
+    #: A time with a UTC offset at the end of a text timestamp (Z, +02, +02:00, -0500)
+    UTC_OFFSET: ClassVar[str] = r"[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?\s*([zZ]|[+-][0-9]{2}(:?[0-9]{2})?)$"
 
     def __init__(
         self,
@@ -3234,10 +3237,17 @@ class FreshnessCheck(DataQualityCheck):
         """Assemble the query of the time from the latest value to the reference time, in `unit`."""
         reference = f"TIMESTAMP '{self.reference_time.isoformat(sep=' ')}'"
         # A date or timestamp as it is (a TIMESTAMPTZ keeps its instant); text, e.g. from SQLite, read as a timestamp
-        latest = "CAST(latest AS TIMESTAMP)" if self._latest_is_text else "latest"
+        # in UTC, or with its UTC offset if it has one, which a cast to TIMESTAMP drops
+        # (https://github.com/ottogroup/koality/issues/423)
+        latest = (
+            f"CASE WHEN regexp_matches(latest, '{self.UTC_OFFSET}') THEN epoch(CAST(latest AS TIMESTAMPTZ)) "
+            "ELSE epoch(CAST(latest AS TIMESTAMP)) END"
+            if self._latest_is_text
+            else "epoch(latest)"
+        )
         return f"""
         SELECT
-            ROUND((epoch({reference}) - epoch({latest})) / {self.UNITS[self.unit]}, 3) AS {self.name}
+            ROUND((epoch({reference}) - {latest}) / {self.UNITS[self.unit]}, 3) AS {self.name}
         FROM
             {self._latest()}
         """
