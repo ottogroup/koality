@@ -55,7 +55,11 @@ def test_parse_date_relative(input_date: str, days: int) -> None:
     assert parsed in {(today + dt.timedelta(days=days)).isoformat() for today in (before, after)}
 
 
-@pytest.mark.parametrize("input_date", ["19901003", "1990-10-03"])
+@pytest.mark.parametrize(
+    "input_date",
+    # A timestamp ending in Z, or with a lower-case t (https://github.com/ottogroup/koality/issues/424)
+    ["19901003", "1990-10-03", " 1990-10-03 ", "1990-10-03T12:00:00Z", "1990-10-03t12:00:00+02:00"],
+)
 def test_parse_date_absolute(input_date: str) -> None:
     """A date, with or without dashes, is that day."""
     assert parse_date(input_date) == "1990-10-03"

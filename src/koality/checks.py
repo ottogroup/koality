@@ -646,7 +646,7 @@ class DataQualityCheck(abc.ABC):
         if not is_empty_table:
             return {}
 
-        date = self.date_filter["value"] if self.date_filter else dt.datetime.now(tz=dt.UTC).date().isoformat()
+        date = self.result_date
         self.message = f"No data in {empty_table} on {date} for: {self.identifier}"
         self.status = "FAIL"
         return {
@@ -712,7 +712,7 @@ class DataQualityCheck(abc.ABC):
         # The check's own error (a CheckError), or its query's (DuckDB's exception, or a subclass's text)
         query_failed = not isinstance(error, CheckError)
 
-        date = self.date_filter["value"] if self.date_filter else dt.datetime.now(tz=dt.UTC).date().isoformat()
+        date = self.result_date
 
         if error:
             if query_failed and self.query_error_may_be_missing_table and _is_missing_table(error):
@@ -835,7 +835,10 @@ class DataQualityCheck(abc.ABC):
 
             # Auto-parse date values when type is "date" or parse_as_date is True
             should_parse = filter_type == "date" or config_dict.get("parse_as_date", False)
-            if should_parse and value is not None:
+            if should_parse and isinstance(value, list):
+                # Each of an IN list's dates (https://github.com/ottogroup/koality/issues/424)
+                value = [parse_date(str(item)) for item in value]
+            elif should_parse and value is not None:
                 value = parse_date(str(value))
 
             operator = config_dict.get("operator", "=")
@@ -874,6 +877,17 @@ class DataQualityCheck(abc.ABC):
             if config.get("type") == "date":
                 return name, config
         return None
+
+    @property
+    def result_date(self) -> str:
+        """Return the date of the check's result: its date filter's value, or today (UTC), as `check_date` does.
+
+        Also today for a date filter without a value, e.g. `operator: "!="`
+        (https://github.com/ottogroup/koality/issues/429).
+        """
+        if self.date_filter and self.date_filter.get("value") is not None:
+            return self.date_filter["value"]
+        return dt.datetime.now(tz=dt.UTC).date().isoformat()
 
     def _require_date_filter(self, check_name: str) -> None:
         """Raise unless the date filter has a column and a value (rolling-window checks need it)."""

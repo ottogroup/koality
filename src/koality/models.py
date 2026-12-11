@@ -107,8 +107,9 @@ FilterOperator = Literal["=", "!=", "<", ">", "<=", ">=", "IN", "NOT IN", "LIKE"
 FilterType = Literal["date", "identifier", "other"]
 
 # Filter value types - single values or lists for IN/NOT IN operators, None for IS NULL. bool is listed so that
-# true/false stay booleans (written TRUE/FALSE) rather than becoming 1/0, which BigQuery can't compare with a BOOL
-FilterValue = str | bool | int | float | datetime | list[str | bool | int | float | datetime] | None
+# true/false stay booleans (written TRUE/FALSE) rather than becoming 1/0, which BigQuery can't compare with a BOOL;
+# date so that an unquoted YAML date stays one, not a midnight datetime (https://github.com/ottogroup/koality/issues/432)
+FilterValue = str | bool | int | float | date | datetime | list[str | bool | int | float | date | datetime] | None
 
 # Identifier column naming options for result output
 # - "identifier": outputs "column=value" format (e.g., "shop_code=EC0601")
@@ -683,10 +684,11 @@ class _RegexMatchCheck(_SingleTableCheck):
 class _BaseValuesInSetCheck(_SingleTableCheck):
     """Shared fields for values-in-set check configurations."""
 
-    value_set: set[str | bool | int]
+    # float, or 0.0 and 1.0 became booleans and 0.5 was rejected (https://github.com/ottogroup/koality/issues/445)
+    value_set: set[str | bool | int | float]
 
     @field_serializer("value_set", when_used="json")
-    def _sorted_value_set(self, value_set: set[str | bool | int]) -> list[str | bool | int]:
+    def _sorted_value_set(self, value_set: set[str | bool | int | float]) -> list[str | bool | int | float]:
         """Write the set as a sorted list, the same each run (https://github.com/ottogroup/koality/issues/204)."""
         # Imported here: koality.utils imports this module
         from koality.utils import sorted_values  # noqa: PLC0415
@@ -1129,6 +1131,34 @@ def _identifier_filters(check: _Check) -> list[tuple[str, FilterConfig]]:
     return [(name, config) for _, name, config in _all_filters(check) if config.type == "identifier"]
 
 
+def _validate_date_value(config: FilterConfig, label: str) -> None:
+    """Raise a ValueError naming the filter (`label`) if its value is parsed as a date but isn't one.
+
+    A `type: date` filter takes one date, its results' DATE; a list of dates is a filter with `parse_as_date`
+    (https://github.com/ottogroup/koality/issues/424).
+    """
+    # Imported here: koality.utils imports this module
+    from koality.utils import parse_date  # noqa: PLC0415
+
+    if config.value is None or not (config.type == "date" or config.parse_as_date):
+        return
+    if config.type == "date" and isinstance(config.value, list):
+        msg = (
+            f"{label} is the date filter, which takes one date (its results' DATE), not a list: "
+            "filter on several dates with a filter of `parse_as_date: true` instead"
+        )
+        raise ValueError(msg)
+    for value in config.value if isinstance(config.value, list) else [config.value]:
+        try:
+            parse_date(str(value))
+        except ValueError:
+            msg = (
+                f"{label} has the value {str(value)!r}, which isn't a date: expected an ISO date (e.g. 2024-01-31), "
+                "or today, yesterday or tomorrow with an optional offset in days (e.g. yesterday-2)"
+            )
+            raise ValueError(msg) from None
+
+
 def _check_defaults(values: dict) -> dict:
     """Return the defaults that are check fields; run-level settings stay global, unknown keys are reported."""
     return {key: value for key, value in values.items() if key in _CHECK_FIELDS}
@@ -1487,14 +1517,19 @@ class Config(BaseModel):
                                 f"Set value in {where}."
                             )
                             raise ValueError(msg)
-                    # Require a value for non-identifier filters (unless operator explicitly allows None)
-                    elif config.value is None and config.operator == "=":
+                    # Require a value for non-identifier filters, unless the operator allows None or an explicit
+                    # `value: null` asks for IS NULL (https://github.com/ottogroup/koality/issues/430)
+                    elif config.value is None and config.operator == "=" and "value" not in config.model_fields_set:
                         msg = (
                             f"Filter '{name}'{of_field} in check '{check.check_type}' "
                             f"(bundle '{bundle.name}') is missing a value. "
-                            f"Set value in {where}."
+                            f"Set value in {where}, or `value: null` for IS NULL."
                         )
                         raise ValueError(msg)
+                    _validate_date_value(
+                        config,
+                        f"Filter '{name}'{of_field} in check '{check.check_type}' (bundle '{bundle.name}')",
+                    )
         return self
 
     @model_validator(mode="after")

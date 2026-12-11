@@ -16,6 +16,24 @@ Types of changes:
 
 ## [Unreleased]
 
+### Fixed
+
+- A filter's `value: null` with the `=` operator, documented as IS NULL, was rejected as missing a value; an explicit
+  `null` is now IS NULL, a value left out is still an error ([#430](https://github.com/ottogroup/koality/issues/430))
+- An unquoted YAML date as a filter value (e.g. `value: 2024-01-10`) was compared as a midnight timestamp
+  (`'2024-01-10 00:00:00'`), which matches nothing on a text column; it's now the date, as when quoted
+  ([#432](https://github.com/ottogroup/koality/issues/432))
+- A list of dates with `parse_as_date` (`IN`/`NOT IN`) and a timestamp ending in `Z` made every check raise a
+  `ValueError` when created; each date of a list is now parsed, and `Z` is accepted. A value parsed as a date that
+  isn't one, and a list as the date filter's value (the results' `DATE` is one date), are configuration errors naming
+  the filter ([#424](https://github.com/ottogroup/koality/issues/424))
+- A date filter without a value (e.g. `operator: "!="`) gave results a NULL `DATE`, so adaptive thresholds never found
+  their history; their `DATE` is now the day the check runs, as without a date filter
+  ([#429](https://github.com/ottogroup/koality/issues/429))
+- `value_set`'s `0.0` and `1.0` became booleans and fractional numbers were rejected; numbers now stay numbers
+  ([#445](https://github.com/ottogroup/koality/issues/445))
+- The docs leave out no filter operator: `NOT LIKE` is listed ([#421](https://github.com/ottogroup/koality/issues/421))
+
 ## [1.1.0] - 2026-12-08
 
 ### Removed

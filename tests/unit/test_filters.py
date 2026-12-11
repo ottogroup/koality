@@ -996,3 +996,91 @@ check_bundles:
 """
         config = Config.from_yaml(yaml_config)
         assert config.check_bundles[0].checks[0].filters["shop_id"].value == "SHOP001"
+
+
+def _filter_config(filters: str, check: str = "{check_type: CountCheck, table: t1, check_column: '*'}") -> Config:
+    return Config.from_yaml(
+        f"""
+name: test
+database_setup: ""
+database_accessor: ""
+defaults:
+  lower_threshold: 1
+  filters: {filters}
+check_bundles:
+  - name: b
+    checks:
+      - {check}
+""",
+    )
+
+
+class TestFilterValues:
+    """Filter values as YAML writes them and the SQL they give."""
+
+    @staticmethod
+    def _where(config: Config) -> str:
+        filters = config.check_bundles[0].checks[0].filters
+        return DataQualityCheck.assemble_where_statement(DataQualityCheck.get_filters(filters))
+
+    def test_an_explicit_null_value_is_is_null(self) -> None:
+        """The documented IS NULL filter is accepted (https://github.com/ottogroup/koality/issues/430)."""
+        config = _filter_config("{deleted: {column: deleted_at, value: null}}")
+        assert self._where(config) == "WHERE\n    deleted_at IS NULL"
+
+    def test_an_unquoted_yaml_date_stays_a_date(self) -> None:
+        """Not a midnight timestamp, which matches nothing on text (https://github.com/ottogroup/koality/issues/432)."""
+        config = _filter_config(
+            "{day: {column: ds, value: 2024-01-10}, days: {column: ds, value: [2024-01-10], operator: IN}}",
+        )
+        assert self._where(config) == "WHERE\n    ds = '2024-01-10'\nAND\n    ds IN ('2024-01-10')"
+
+    def test_a_list_of_dates_is_parsed_with_parse_as_date(self) -> None:
+        """Each date of an IN list (https://github.com/ottogroup/koality/issues/424)."""
+        config = _filter_config(
+            "{days: {column: d, value: [2024-01-01, '2024-01-02T00:00:00Z'], operator: IN, parse_as_date: true}}",
+        )
+        assert self._where(config) == "WHERE\n    d IN ('2024-01-01', '2024-01-02')"
+
+    def test_the_date_filter_rejects_a_list(self) -> None:
+        """The date filter's value is its results' DATE (https://github.com/ottogroup/koality/issues/424)."""
+        with pytest.raises(ValueError, match="Filter 'day' in check 'CountCheck' \\(bundle 'b'\\) is the date filter"):
+            _filter_config("{day: {column: d, value: ['2024-01-01', '2024-01-02'], operator: IN, type: date}}")
+
+    @pytest.mark.parametrize("value", ["notadate", "[2024-01-01, notadate]"])
+    def test_a_value_parsed_as_a_date_that_isnt_one_is_a_configuration_error(self, value: str) -> None:
+        """Not a ValueError when the check is created (https://github.com/ottogroup/koality/issues/424)."""
+        with pytest.raises(ValueError, match="has the value 'notadate', which isn't a date"):
+            _filter_config(
+                f"{{d: {{column: d, value: {value}, operator: IN, parse_as_date: true}}}}"
+                if value.startswith("[")
+                else f"{{d: {{column: d, value: {value}, type: date}}}}",
+            )
+
+    def test_a_date_filter_without_a_value_gives_todays_date(self) -> None:
+        """As adaptive thresholds' check_date, not None (https://github.com/ottogroup/koality/issues/429)."""
+        from koality.adaptive import check_date  # noqa: PLC0415
+        from koality.checks import CountCheck  # noqa: PLC0415
+
+        check, today = _on_one_day(
+            lambda: CountCheck(
+                database_accessor="",
+                database_provider=None,
+                table="t",
+                check_column="*",
+                lower_threshold=1,
+                filters={"d": {"column": "d", "type": "date", "operator": "!=", "value": None}},
+            ),
+        )
+        assert check.result_date == today.isoformat()
+        assert check_date(check) == today
+
+    def test_value_set_keeps_numbers(self) -> None:
+        """0.0 and 1.0 aren't booleans, 0.5 is accepted (https://github.com/ottogroup/koality/issues/445)."""
+        config = _filter_config(
+            "{}",
+            "{check_type: ValuesInSetCheck, table: t1, check_column: rate, value_set: [0.0, 1.0, 0.5, 2]}",
+        )
+        value_set = config.check_bundles[0].checks[0].value_set
+        assert sorted(value_set) == [0.0, 0.5, 1.0, 2]
+        assert not any(isinstance(value, bool) for value in value_set)
