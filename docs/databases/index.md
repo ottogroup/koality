@@ -16,6 +16,7 @@ koality's contract suite runs every check type against each tested database belo
 |---|---|---|---|
 | DuckDB, in memory or a file | DuckDB itself | every run | [Database Connection](../configuration.md#database-connection) |
 | SQLite | the `sqlite` extension | every run | as a DuckDB file, `ATTACH 'f.db' AS src (TYPE sqlite)` |
+| DuckLake (metadata in a DuckDB file, data in a directory) | the `ducklake` extension | every run | [DuckLake](ducklake.md) |
 | PostgreSQL | the `postgres` extension | CI, emulated (Postgres 17) | [PostgreSQL](postgres.md) |
 | Files on S3 (Parquet, CSV, JSON) | the `httpfs` extension | CI, emulated (moto) | [AWS](aws.md) |
 | Iceberg tables via a REST catalog | the `iceberg` extension | CI, emulated (Iceberg REST fixture) | [AWS](aws.md) |

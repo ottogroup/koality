@@ -2,7 +2,7 @@
 """Contract suite: every check type gives the same results on every backend.
 
 The same fixture data and check configs run through `CheckExecutor` once per backend: the session's in-memory
-DuckDB database, an attached DuckDB file and an attached SQLite file, and (marked `services`, opt-in with
+DuckDB database, an attached DuckDB file, an attached SQLite file and a DuckLake, and (marked `services`, opt-in with
 KOALITY_SERVICES=1) emulated services started with testcontainers: Postgres, Parquet and CSV files on S3 (moto),
 Iceberg through a REST catalog, and BigQuery (goccy/bigquery-emulator). The data is adversarial on purpose:
 quotes in values and filter values, NULLs, a mixed-case table and column, an empty table and (where the backend
@@ -124,6 +124,14 @@ BACKENDS = [
         accessor="src",
         has_structs=False,
         database_setup=_setup_attached("ATTACH '{path}' AS src (TYPE sqlite)", structs=False),
+    ),
+    # A DuckLake catalog: metadata in a DuckDB file, data as Parquet files in a local directory
+    # (https://github.com/ottogroup/koality/issues/446)
+    Backend(
+        "ducklake",
+        accessor="src",
+        has_structs=True,
+        database_setup=_setup_attached("ATTACH 'ducklake:{path}' AS src (DATA_PATH '{path}.files')", structs=True),
     ),
 ]
 
@@ -815,11 +823,11 @@ def _config(backend: Backend, database_setup: str, check: dict, **defaults: obje
 
 
 @functools.cache
-def _sqlite_unavailable() -> str | None:
-    """Return why DuckDB cannot load its sqlite extension (e.g. offline without it installed), or None."""
+def _extension_unavailable(name: str) -> str | None:
+    """Return why DuckDB cannot load the extension `name` (e.g. offline without it installed), or None."""
     conn = duckdb.connect()
     try:
-        conn.execute("INSTALL sqlite; LOAD sqlite")
+        conn.execute(f"INSTALL {name}; LOAD {name}")
     except duckdb.Error as e:
         return str(e)
     finally:
@@ -837,8 +845,8 @@ def _sqlite_unavailable() -> str | None:
 def backend(request: pytest.FixtureRequest) -> Backend:
     """Each backend, skipped if DuckDB cannot load its extension (a service is skipped by `services_enabled`)."""
     backend: Backend = request.param
-    if backend.name == "sqlite" and (reason := _sqlite_unavailable()):
-        pytest.skip(f"DuckDB's sqlite extension is not available: {reason}")
+    if backend.name in ("sqlite", "ducklake") and (reason := _extension_unavailable(backend.name)):
+        pytest.skip(f"DuckDB's {backend.name} extension is not available: {reason}")
     return backend
 
 
@@ -1420,3 +1428,54 @@ def test_results_persist_to_iceberg(
     finally:
         conn.close()
     assert rows == [("row_count", 4.0, "SUCCESS")] * 2
+
+
+def test_results_and_keys_persist_to_ducklake(
+    tmp_path: Path,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """result_table and keys_table in a DuckLake catalog: created, appended, and read back as adaptive history."""
+    if reason := _extension_unavailable("ducklake"):
+        pytest.skip(f"DuckDB's ducklake extension is not available: {reason}")
+    setup = _setup_attached("ATTACH 'ducklake:{path}' AS src (DATA_PATH '{path}.files')", structs=True)(tmp_path)
+    config = Config.model_validate(
+        {
+            "name": "ducklake-results",
+            "database_setup": setup,
+            "database_accessor": "src",
+            "defaults": {"result_table": "results", "keys_table": "failing_keys", "filters": DATE_FILTER},
+            "check_bundles": [
+                {
+                    "name": "bundle",
+                    "checks": [
+                        {"check_type": "CountCheck", "table": "ShopOrders", "check_column": "*", "lower_threshold": 1},
+                        {
+                            "check_type": "NullRatioCheck",
+                            "table": "ShopOrders",
+                            "check_column": "amount",
+                            "upper_threshold": 0,
+                            "diagnostics": {"key_columns": ["shop"]},
+                            "adaptive_thresholds": {"method": "pct_change", "factor": 0.5, "min_history": 2},
+                        },
+                    ],
+                },
+            ],
+        },
+    )
+
+    for run in range(2):
+        executor = make_executor(config)
+        executor.run()
+        assert not executor.check_errored, executor.result_dicts
+        if run == 0:
+            # A DuckLake catalog's metadata file is attached by one connection at a time
+            executor.duckdb_client.close()
+
+    # Through the last run's connection, which has the DuckLake catalog attached
+    conn = executor.duckdb_client
+    results = conn.execute('SELECT "METRIC_NAME", "RESULT" FROM src.results ORDER BY ALL').fetchall()
+    keys = conn.execute("SELECT COUNT(*) FROM src.failing_keys").fetchall()
+
+    # Two runs append; the null ratio's failing rows' keys are written each run
+    assert results == [("amount_null_ratio", "FAIL")] * 2 + [("row_count", "SUCCESS")] * 2
+    assert keys[0][0] >= 2
