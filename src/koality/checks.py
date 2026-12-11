@@ -3,6 +3,7 @@
 
 import abc
 import datetime as dt
+import hashlib
 import math
 import re
 from collections.abc import Callable, Iterable
@@ -177,9 +178,21 @@ def sql_code(sql: str, *, backslash_escapes: bool | None = None) -> str:
     return " ".join(text for kind, text in _sql_parts(sql, backslash_escapes=backslash_escapes) if kind == "code")
 
 
+def staged_schema(table: str) -> str:
+    """Return the staging catalog's schema `table` is staged in: `main`, or one of its own if it isn't lower-case.
+
+    DuckDB folds names differing only in case (orders, Orders) into one table, so their fetches would replace each
+    other (https://github.com/ottogroup/koality/issues/427); in schemas of their own, they keep their names, which the
+    user's SQL may qualify columns with (Orders.amount).
+    """
+    return "main" if table == table.lower() else f"koality_{hashlib.sha256(table.encode()).hexdigest()[:8]}"
+
+
 def staged_table_ref(staging_catalog: str, table: str) -> str:
-    """Return the fully qualified reference of `table` in a staging catalog."""
-    return f"{quote_identifier(staging_catalog)}.main.{quote_identifier(table)}"
+    """Return the fully qualified reference of `table` in a staging catalog (in its `staged_schema`)."""
+    schema = staged_schema(table)
+    schema = schema if schema == "main" else quote_identifier(schema)
+    return f"{quote_identifier(staging_catalog)}.{schema}.{quote_identifier(table)}"
 
 
 def validate_table_name(name: str, label: str = "table name") -> None:
@@ -443,6 +456,8 @@ class DataQualityCheck(abc.ABC):
 
         self.status = "NOT_EXECUTED"
         self.message: str | None = None
+        #: The error of the data-exists query's filters or column, which is then the check's error (see `data_check`)
+        self.data_check_error: duckdb.Error | None = None
         # How many offending values diagnostics list (None: no diagnostics), and what they found (see `diagnose`)
         diagnostics_config = _diagnostics_config(diagnostics=diagnostics)
         self.diagnostics_sample_size = diagnostics_config.sample_size if diagnostics_config else None
@@ -756,6 +771,8 @@ class DataQualityCheck(abc.ABC):
             data exists.
 
         """
+        # Nothing of an earlier call's
+        self.data_check_error = None
         try:
             rows = execute_query(
                 self.assemble_data_exists_query(),
@@ -767,6 +784,12 @@ class DataQualityCheck(abc.ABC):
             # Not the check's error: the run stops (https://github.com/ottogroup/koality/issues/395)
             raise
         except duckdb.Error as e:
+            if isinstance(e, duckdb.BinderException | duckdb.ConversionException) and not _is_missing_table(e):
+                # Of the check's filters or column (e.g. one misspelled, or a value that can't be cast): the check's
+                # error, not the run's (https://github.com/ottogroup/koality/issues/428); kept, as its own query may
+                # not read them (e.g. a CustomSqlCheck without {where})
+                self.data_check_error = e
+                return {}
             msg = f"Error while executing data check query on {self.table}"
             raise DatabaseError(msg) from e
         else:
@@ -785,6 +808,14 @@ class DataQualityCheck(abc.ABC):
             self.identifier_column: self.identifier,
             "TABLE": empty_table,
         }
+
+    def _query_result(self, duckdb_client: duckdb.DuckDBPyConnection) -> tuple[list[dict], QueryError]:
+        """Return the check query's rows and error; the data-exists query's error, if it couldn't read the filters."""
+        if self.data_check_error is not None:
+            # The same filters' or column's error, which the check's own query may not read (e.g. a CustomSqlCheck
+            # without {where})
+            return [], self.data_check_error
+        return self._check(duckdb_client, self.query)
 
     def _check(self, duckdb_client: duckdb.DuckDBPyConnection, query: str) -> tuple[list[dict], QueryError]:
         """Run `query`, returning its rows and its error (None if it ran), e.g. a `duckdb.Error`.
@@ -828,7 +859,7 @@ class DataQualityCheck(abc.ABC):
         self.failing_keys = []
         self.crossed = None
         try:
-            result, error = self._check(duckdb_client, self.query)
+            result, error = self._query_result(duckdb_client)
         except CheckError as e:
             result, error = [], e
 
@@ -909,6 +940,7 @@ class DataQualityCheck(abc.ABC):
         """Execute the data quality check and return results."""
         # Nothing of an earlier run's, also when the data is missing and the check doesn't run
         self.diagnostics, self.crossed, self.failing_keys = None, None, []
+        self.data_check_error = None
         data_check_result = self.data_check(duckdb_client)
         if data_check_result:
             return data_check_result
@@ -2692,7 +2724,7 @@ class ReconciliationCheck(TwoTableCheck):
         }
         #: The sides read from another database than `database_accessor`: their aggregate is computed there
         sides: tuple[Literal["left", "right"], ...] = ("left", "right")
-        self.remote_sides = [side for side in sides if self.accessors[side] != database_accessor]
+        self.remote_sides = [side for side in sides if self.accessors[side].lower() != database_accessor.lower()]
         #: Set by the executor: the staged table of each remote side's aggregate and rows (`remote_query`), the
         #: catalog it's staged in, and the error of computing one, which is then the check's own error
         self.remote_staged: dict[str, str] = {}

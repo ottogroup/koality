@@ -108,6 +108,16 @@ Types of changes:
   day; it's infinity, which an `upper_threshold` fails ([#443](https://github.com/ottogroup/koality/issues/443))
 - The `ReconciliationCheck` page documents that its aggregates are compared as DOUBLEs, so integers above 2^53 that
   differ may compare equal ([#425](https://github.com/ottogroup/koality/issues/425))
+- Without a `database_accessor`, a filter that failed in a check's data-exists query (a misspelled column, a value
+  that can't be cast, one malformed date in the data), or an `IqrOutlierCheck`'s or `DriftCheck`'s misspelled check
+  column, stopped the whole run; it's that check's `ERROR`, and the other checks run. A missing table still stops
+  the run ([#428](https://github.com/ottogroup/koality/issues/428))
+- With a `database_accessor`, two checks naming a table in different case (`orders`, `Orders`) staged their rows
+  into one DuckDB table, so one ran on the other's rows; each fetch now has its own (a mixed-case name in a staging
+  schema of its own, so it keeps its name)
+  ([#427](https://github.com/ottogroup/koality/issues/427))
+- A `database_accessor` in another case than the attached database's name wasn't found
+  ([#431](https://github.com/ottogroup/koality/issues/431))
 
 ### Security
 
