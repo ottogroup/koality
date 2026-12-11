@@ -29,8 +29,8 @@ check_bundles:
 |---|---|---|
 | `start_column` | yes | a timestamp or date column the lag starts at, e.g. the event's time |
 | `end_column` | yes | a timestamp or date column the lag ends at, e.g. the time the row was loaded |
-| `quantile` | yes | from 0 to 1, e.g. 0.5 for the median or 0.95 for the 95th percentile |
-| `unit` | yes | the unit of the value and the thresholds: `minutes`, `hours` or `days` |
+| `quantile` | yes | from 0 to 1, e.g. 0.5 for the median or 0.95 for the 95th percentile; not taken from the defaults (a `QuantileCheck`'s) |
+| `unit` | yes | the unit of the value and the thresholds: `minutes`, `hours` or `days`; not taken from the defaults (a `FreshnessCheck`'s) |
 
 Plus the [options every check has](index.md#options-of-every-check), except `check_column`: the results show the
 two columns as the check's column (`event_time, loaded_at`).
@@ -74,12 +74,14 @@ WHERE
   from the other column if that one is in UTC (or has a zone); a `TIMESTAMPTZ` is the instant it is, in any session
   time zone. A source without date types (e.g. SQLite) gives text, read as a timestamp in UTC, or in its time zone
   if it has one after the time: an offset (`+02:00`, `-0500`, `Z`) or a name (`Europe/Berlin`, `UTC`). Text that
-  isn't a timestamp, or with a zone DuckDB doesn't know, errors, and so do epoch numbers.
+  isn't a timestamp, or with a zone DuckDB doesn't know (e.g. the abbreviations `CEST` or `PDT`, or a 12-hour time's
+  `PM`), errors, and so do epoch numbers.
 - **Dates:** a `DATE` counts from the start of its day, so a lag from a date to a timestamp includes the time of day.
 - **Negative lags:** an end before its start is a negative lag, which lowers the quantile instead of failing; add a
   `lower_threshold` (e.g. 0 with `quantile: 0`), or a [`ConditionCheck`](condition.md) of
   `loaded_at >= event_time`, to catch them.
-- **No lags:** if every row of the day has a NULL in either column, the quantile is NULL, and the check fails.
+- **No lags:** a row with a NULL or an infinite timestamp (`infinity`, e.g. for "not loaded yet") in either column is
+  left out; if every row of the day is, the quantile is NULL, and the check fails.
 - **Rows not loaded yet** aren't in the table, so the latest ones don't count: with a date filter on the event's day
   (e.g. `event_date`), check a day once its late rows can have arrived (e.g. yesterday's), and a rerun of the day may
   give a larger lag. A [`FreshnessCheck`](freshness.md) catches a load that stopped.

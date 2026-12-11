@@ -6,7 +6,7 @@ WITH
                     CAST(d AS DATE) AS koality_day,
                     CAST(SUM(amount) AS DOUBLE) AS koality_value
                 FROM
-                    "koality_stage".main."ShopOrders"
+                    "koality_stage"."koality_23c44ce3"."ShopOrders"
                 WHERE
                     CAST(d AS DATE) BETWEEN (DATE '2024-01-10' - INTERVAL 7 DAY)
                     AND DATE '2024-01-10'
@@ -46,6 +46,6 @@ WITH
 SELECT
             IF(COUNT(*) > 0, '', 'ShopOrders') AS empty_table
         FROM
-            "koality_stage".main."ShopOrders"
+            "koality_stage"."koality_23c44ce3"."ShopOrders"
         WHERE
     CAST(d AS DATE) = DATE '2024-01-10'

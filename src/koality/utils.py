@@ -483,6 +483,10 @@ def format_filter_value(
     return literal(value)
 
 
+#: A time with a UTC offset at the end of a text timestamp (Z, +02, +02:00, -0500, +05:30:00)
+TEXT_UTC_OFFSET = r"[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?([zZ]|[+-][0-9]{2}(:?[0-9]{2}){0,2})$"
+
+
 class SqlDialect:
     """How filter conditions are written in SQL; DuckDB's by default.
 

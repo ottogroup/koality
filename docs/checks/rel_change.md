@@ -108,4 +108,8 @@ A failed check's diagnostics list the aggregate of the checked day and of each d
 - **`period` and `rolling_days`:** `rolling_days` is the window in days, not the number of days compared with:
   `rolling_days: 28` with `period: 7` compares with 4 days, `rolling_days: 7` with `period: 7` with 1.
 - **Only numbers:** `sum`, `avg`, `min` and `max` of a date or text column error.
+- **The name** has neither `period` nor `rolling_days`: two checks of the same column and aggregate (e.g. against
+  every day and against the same weekday) need a `metric_name` each, or koality rejects the config; and a check
+  whose `period` changes keeps its name, so its history in `result_table` (e.g. for `adaptive_thresholds`) mixes
+  both.
 - Not computed at the source with `aggregate_at_source`: its rows of the checked day and the days before are fetched.

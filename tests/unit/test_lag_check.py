@@ -86,8 +86,8 @@ def test_two_columns_are_needed(start: object, end: object) -> None:
 
 
 def test_the_config_creates_the_check() -> None:
-    """From the config; quantile and unit may come from the defaults (a QuantileCheck's, a FreshnessCheck's)."""
-    (check,) = create_checks(_config({}, quantile=0.9, unit="hours"))
+    """From the config."""
+    (check,) = create_checks(_config({"quantile": 0.9, "unit": "hours"}))
 
     assert isinstance(check, LagCheck)
     assert (check.start_column, check.end_column, check.quantile, check.unit) == (
@@ -96,6 +96,18 @@ def test_the_config_creates_the_check() -> None:
         0.9,
         "hours",
     )
+
+
+@pytest.mark.parametrize("field", ["unit", "quantile"])
+def test_unit_and_quantile_are_not_taken_from_the_defaults(field: str) -> None:
+    """A FreshnessCheck's unit or a QuantileCheck's quantile in the defaults would change what the thresholds mean."""
+    check = {"quantile": 0.5, "unit": "minutes"}
+    others = [
+        {"check_type": "FreshnessCheck", "table": "events", "check_column": "loaded_at", "unit": "hours"},
+        {"check_type": "QuantileCheck", "table": "events", "check_column": "amount", "quantile": 0.5},
+    ]
+    with pytest.raises(ValidationError, match=rf"LagCheck\.{field}\n  Field required"):
+        _config({key: value for key, value in check.items() if key != field}, *others, **{field: check[field]})
 
 
 def test_the_config_rejects_a_check_column() -> None:

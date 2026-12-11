@@ -1010,8 +1010,9 @@ class _LagCheck(_SingleTableCheck):
     """Config model for LagCheck."""
 
     check_type: Literal["LagCheck"]
-    # It reads start_column and end_column, which the results show as its column
-    not_from_defaults: ClassVar[frozenset[str]] = frozenset({"check_column"})
+    # It reads start_column and end_column, which the results show as its column; unit and quantile are the check's
+    # own: a FreshnessCheck's unit or a QuantileCheck's quantile in the defaults would change its thresholds' meaning
+    not_from_defaults: ClassVar[frozenset[str]] = frozenset({"check_column", "unit", "quantile"})
     reads_check_column: ClassVar[bool] = False
     start_column: str = Field(pattern=r"\S")
     end_column: str = Field(pattern=r"\S")

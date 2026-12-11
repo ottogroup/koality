@@ -2644,6 +2644,10 @@
                         "type": "number"
                       },
                       {
+                        "format": "date",
+                        "type": "string"
+                      },
+                      {
                         "format": "date-time",
                         "type": "string"
                       },
@@ -2661,6 +2665,10 @@
                             },
                             {
                               "type": "number"
+                            },
+                            {
+                              "format": "date",
+                              "type": "string"
                             },
                             {
                               "format": "date-time",
@@ -5318,6 +5326,10 @@
                         "type": "number"
                       },
                       {
+                        "format": "date",
+                        "type": "string"
+                      },
+                      {
                         "format": "date-time",
                         "type": "string"
                       },
@@ -5335,6 +5347,10 @@
                             },
                             {
                               "type": "number"
+                            },
+                            {
+                              "format": "date",
+                              "type": "string"
                             },
                             {
                               "format": "date-time",

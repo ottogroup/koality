@@ -25,6 +25,7 @@ from koality.models import (
 )
 from koality.utils import (
     DUCKDB_DIALECT,
+    TEXT_UTC_OFFSET,
     SqlDialect,
     column_name_part,
     execute_query,
