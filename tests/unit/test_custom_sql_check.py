@@ -235,3 +235,30 @@ def test_a_bigquery_aggregate_is_read_with_its_escapes(aggregate: str, expected:
 
     assert strip_trailing_semicolons(aggregate) == expected
     assert "{column:" in sql_code(aggregate)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT COUNT(*) FROM {table} WHERE p LIKE'%\\' AND q = 'x' {where}",
+        "SELECT COUNT(*) FROM {table} WHERE x = $tag1$it's$tag1$ {where}",
+    ],
+)
+def test_a_word_ending_in_e_and_a_dollar_tag_with_digits_dont_hide_placeholders(sql: str) -> None:
+    """LIKE'...' isn't an E-string, $tag1$ is a dollar quote."""
+    check = CustomSqlCheck(
+        database_accessor="",
+        database_provider=None,
+        table="t",
+        name="n",
+        sql=sql,
+        filters={"s": {"column": "s", "value": "A"}},
+    )
+    assert "{where}" not in check.with_placeholders(check.sql)
+
+
+def test_a_bigquery_aggregate_with_two_escaped_quotes_shows_its_placeholder() -> None:
+    """DuckDB's reading pairs the quotes, hiding the placeholder between them; BigQuery's finds it."""
+    from koality.checks import sql_code  # noqa: PLC0415
+
+    assert "{column:a}" in sql_code("COUNTIF(n = 'it\\'s') + SUM({column:a}) + COUNTIF(m = 'don\\'t')")

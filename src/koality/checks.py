@@ -52,7 +52,7 @@ MAX_TABLE_NAME_PARTS = 3
 # end. With backslash escapes, as BigQuery reads it: triple-quoted strings, \' in a string, `...`, # comments
 _SQL_STRINGS = {
     False: (
-        r"[eE]'(?:[^'\\]|\\.|'')*'?|\$(?P<tag>[A-Za-z_]*)\$.*?(?:\$(?P=tag)\$|$)"
+        r"(?<![\w$])[eE]'(?:[^'\\]|\\.|'')*'?|\$(?P<tag>(?:[A-Za-z_][A-Za-z0-9_]*)?)\$.*?(?:\$(?P=tag)\$|$)"
         r"|'(?:[^']|'')*'?|\"(?:[^\"]|\"\")*\"?"
     ),
     True: r"'''.*?(?:'''|$)|\"\"\".*?(?:\"\"\"|$)|'(?:[^'\\]|\\.)*'?|\"(?:[^\"\\]|\\.)*\"?|`[^`]*`?",
@@ -65,24 +65,33 @@ _SQL_TOKENS = {
     )
     for escapes, strings in _SQL_STRINGS.items()
 }
-# A DuckDB string or quoted identifier with its closing quote
-_SQL_CLOSED = re.compile(
-    r"[eE]'(?:[^'\\]|\\.|'')*'|\$(?P<tag>[A-Za-z_]*)\$.*\$(?P=tag)\$|'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"",
-    re.DOTALL,
-)
+# A string or quoted identifier with its closing quote, as DuckDB and (with backslash escapes) BigQuery read it
+_SQL_CLOSED = {
+    False: re.compile(
+        r"[eE]'(?:[^'\\]|\\.|'')*'|\$(?P<tag>(?:[A-Za-z_][A-Za-z0-9_]*)?)\$.*\$(?P=tag)\$|'(?:[^']|'')*'"
+        r"|\"(?:[^\"]|\"\")*\"",
+        re.DOTALL,
+    ),
+    True: re.compile(r"'''.*'''|\"\"\".*\"\"\"|'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"|`[^`]*`", re.DOTALL),
+}
 
 
 def _sql_parts(sql: str, *, backslash_escapes: bool | None = None) -> list[tuple[str, str]]:
     """Return `sql` as its parts: ("code", ...), ("literal", ...) (also a quoted identifier) and ("comment", ...).
 
     Without `backslash_escapes` given (the source's SQL unknown), as DuckDB reads it, or with backslash escapes (e.g.
-    BigQuery's) if DuckDB's reading leaves a literal open.
+    BigQuery's) if that reading closes its literals where DuckDB's doesn't, or finds more placeholders.
     """
     if backslash_escapes is None:
-        parts = _sql_parts(sql, backslash_escapes=False)
-        if parts and parts[-1][0] == "literal" and not _SQL_CLOSED.fullmatch(parts[-1][1]):
-            return _sql_parts(sql, backslash_escapes=True)
-        return parts
+        # The reading whose literals all close, then whose code has more placeholders (a BigQuery 'it\\'s' may pair
+        # under DuckDB's too, hiding one), then DuckDB's
+        def score(escapes: bool) -> tuple[bool, int, bool]:  # noqa: FBT001
+            parts = _sql_parts(sql, backslash_escapes=escapes)
+            last_closed = not parts or parts[-1][0] != "literal" or bool(_SQL_CLOSED[escapes].fullmatch(parts[-1][1]))
+            placeholders = sum(text.count("{") for kind, text in parts if kind == "code")
+            return last_closed, placeholders, not escapes
+
+        return _sql_parts(sql, backslash_escapes=max((False, True), key=score))
     parts: list[tuple[str, str]] = []
     position = 0
     for match in _SQL_TOKENS[backslash_escapes].finditer(sql):
