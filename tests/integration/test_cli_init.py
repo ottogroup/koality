@@ -78,8 +78,8 @@ def test_a_generated_config_validates_and_passes_on_its_data(tmp_path: Path, sho
         ("RelCountChangeCheck", "*"),
         ("NullRatioCheck", "customer_id"),
         ("DuplicateCheck", "order_id"),
-        ("ValuesInSetCheck", "status"),
-        ("ValuesInSetCheck", "country"),
+        ("ValueSetCheck", "status"),
+        ("ValueSetCheck", "country"),
     } <= proposed
     # The date column is the filter, not a checked column; "NO" stays text in the value set
     assert ("NullRatioCheck", "order_date") not in proposed
@@ -138,7 +138,7 @@ def test_columns_named_like_keywords_are_checked_and_nothing_is_written(tmp_path
         ("NullRatioCheck", "order"),
         ("DuplicateCheck", "order"),
         ("NullRatioCheck", "group"),
-        ("ValuesInSetCheck", "group"),
+        ("ValueSetCheck", "group"),
     } <= proposed
     validate_code, validate_out = _invoke("validate", "--config_path", str(config_path), "--connect")
     run_code, run_out = _invoke("run", "--config_path", str(config_path))

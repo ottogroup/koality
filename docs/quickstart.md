@@ -71,7 +71,8 @@ check_bundles:
   - check_type: NullRatioCheck
     check_column: status
     upper_threshold: 0.0
-  - check_type: ValuesInSetCheck
+  - check_type: ValueSetCheck
+    direction: values_in_set
     check_column: status
     value_set:
     - cancelled

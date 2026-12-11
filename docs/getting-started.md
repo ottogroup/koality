@@ -27,7 +27,7 @@ S3 and Iceberg tables, among others. [Databases](databases/index.md) lists what'
 
 `koality init` writes a starting point: `koality init --template` a commented example, and `koality init --table`
 a configuration proposed from a table's data. It profiles the table (with a date column, the rows of its latest
-date), proposes a `CountCheck`, a `RelCountChangeCheck`, a `NullRatioCheck` per column, a `ValuesInSetCheck` per text
+date), proposes a `CountCheck`, a `RelCountChangeCheck`, a `NullRatioCheck` per column, a `ValueSetCheck` per text
 column with few values and a `DuplicateCheck` per unique key-like column, runs them on that data and sets each
 threshold around its result, so the configuration passes `koality validate --connect` and `koality run` on it. Review
 the checks and thresholds, and set the date filter's value to e.g. `yesterday` for daily runs:

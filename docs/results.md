@@ -122,7 +122,7 @@ missing data, also of monitor-only checks, which otherwise don't fail, `error`, 
 ```text
 ❌ koality: orders-checks
 3 checks: 1 passed, 1 failed, 1 errored.
-• orders, check 1 (ValuesInSetCheck): ALL: Metric status_values_in_set_ratio failed on 2024-01-10 for orders. …
+• orders, check 1 (ValueSetCheck): ALL: Metric status_values_in_set_ratio failed on 2024-01-10 for orders. …
 • orders, check 2 (AverageCheck): ALL: Metric amount_average query errored with Binder Error: …
 ```
 
@@ -238,7 +238,9 @@ Values not in the set: 'lost' (8), NULL (6).
 
 | Check | Diagnostics |
 |---|---|
-| `ValuesInSetCheck`, `RollingValuesInSetCheck` | the values not in the set (NULL included), over the check's rows; above `upper_threshold`, the values in the set |
+| `ValueSetCheck` (and the deprecated `ValuesInSetCheck`), `RollingValuesInSetCheck` | `values_in_set`: the values not in the set (NULL included), over the check's rows, or with `reference_days` the day's values that didn't occur before (NULL included); `set_in_values`: the set's values that don't occur, or with `reference_days` the days before's values that don't occur on the day, with their rows before. Above `upper_threshold`, the others |
+| `DistinctRatioCheck` | the repeated values; none above `upper_threshold` |
+| `DateGapCheck` | the days without rows (with `min_rows`: with fewer, and their rows), the earliest first |
 | `RegexMatchCheck` | the values not matching the pattern (NULL included); above `upper_threshold`, those matching it |
 | `DuplicateCheck` | the repeated values (NULL included: NULLs count as duplicates), or with `check_columns` the repeated combinations (a column named `count` shown as `count_1`, next to the rows' count); none below `lower_threshold` |
 | `NullRatioCheck` | the NULL rows per identifier, with an identifier filter covering all identifiers (`value: "*"`); below `lower_threshold`, the non-NULL rows |
@@ -264,7 +266,7 @@ With `key_columns` (e.g. `[order_id]`), a failed check whose rows fail one by on
 | Check | Failing rows |
 |---|---|
 | `NullRatioCheck` | the NULL rows; below `lower_threshold`, the non-NULL rows |
-| `RegexMatchCheck`, `ValuesInSetCheck`, `RangeRatioCheck` | the rows whose value doesn't match, isn't in the set or is outside the range (NULL included); above `upper_threshold`, those whose value does or is |
+| `RegexMatchCheck`, `ValueSetCheck` (`values_in_set`; also the deprecated `ValuesInSetCheck`), `RangeRatioCheck` | the rows whose value doesn't match, isn't in the set (with `reference_days`: the day's rows whose value didn't occur before) or is outside the range (NULL included); above `upper_threshold`, those whose value does or is |
 | `RollingValuesInSetCheck` | the same, over its window (the days before included) |
 | `DuplicateCheck` | the rows whose value (or with `check_columns`, combination) is repeated, and with one column the NULL rows; none below `lower_threshold` |
 | `ConditionCheck` | the rows not meeting the condition (a NULL one included); above `upper_threshold`, those meeting it |

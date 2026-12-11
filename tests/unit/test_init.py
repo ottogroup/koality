@@ -50,8 +50,8 @@ def test_a_date_column_must_be_nameable_as_it_is() -> None:
     [
         ("NullRatioCheck", 0.0, {"upper_threshold": 0.0}),
         ("NullRatioCheck", 0.97, {"upper_threshold": 1.0}),
-        ("ValuesInSetCheck", 1.0, {"lower_threshold": 1.0}),
-        ("ValuesInSetCheck", 0.02, {"lower_threshold": 0.0}),
+        ("ValueSetCheck", 1.0, {"lower_threshold": 1.0}),
+        ("ValueSetCheck", 0.02, {"lower_threshold": 0.0}),
         ("DuplicateCheck", 0.0, {"upper_threshold": 0.0}),
         ("CountCheck", 1.0, {"lower_threshold": 1}),
         ("CountCheck", 21.0, {"lower_threshold": 10}),

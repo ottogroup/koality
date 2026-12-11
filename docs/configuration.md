@@ -139,8 +139,9 @@ defaults:
 ```
 
 It applies to `CountCheck`, `NullRatioCheck`, `AverageCheck`, `MinCheck`, `MaxCheck`, `SumCheck`, `StddevCheck`,
-`StringLengthCheck`, `ValuesInSetCheck`, `RollingValuesInSetCheck` (with a query of its own over its window's days),
-`RangeRatioCheck`, `RegexMatchCheck` and `DuplicateCheck`; the other checks' rows are fetched as before, for a table
+`StringLengthCheck`, `ValueSetCheck` (but with `reference_days` and `values_in_set`; also the deprecated
+`ValuesInSetCheck`), `RollingValuesInSetCheck` (with a query of its own over its window's days), `RangeRatioCheck`,
+`RegexMatchCheck`, `DistinctRatioCheck` and `DuplicateCheck`; the other checks' rows are fetched as before, for a table
 only with the columns those checks read. The values are the same (the contract suite compares them on every source),
 and so are the results, `result_table` and the reports. A check computed at the source that fails (or warns) and has
 diagnostics to show (not e.g. a `CountCheck`, whose rows explain nothing) has its rows fetched after all checks ran,
@@ -516,7 +517,7 @@ filters:
     type: date
 ```
 
-**Important**: Only one filter with `type: date` is allowed per check. This is the filter used by rolling checks (`RollingValuesInSetCheck`, `RelCountChangeCheck`, `RelChangeCheck`, `IqrOutlierCheck`, `DriftCheck`) for their date-based calculations.
+**Important**: Only one filter with `type: date` is allowed per check. This is the filter used by rolling checks (`RollingValuesInSetCheck`, `ValueSetCheck` with `reference_days`, `DateGapCheck`, `RelCountChangeCheck`, `RelChangeCheck`, `IqrOutlierCheck`, `DriftCheck`) for their date-based calculations.
 
 If you need to parse multiple date values, use `parse_as_date: true` for additional filters:
 
@@ -695,7 +696,8 @@ check_bundles:
         check_column: sku
         upper_threshold: 0.0
 
-      - check_type: ValuesInSetCheck
+      - check_type: ValueSetCheck
+        direction: values_in_set
         check_column: status
         value_set: ["active", "inactive", "discontinued"]
         lower_threshold: 1.0

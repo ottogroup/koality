@@ -10,8 +10,9 @@ generates for the example and the pitfalls to know.
 |---|---|
 | [`NullRatioCheck`](null_ratio.md) | the share of NULL values |
 | [`RegexMatchCheck`](regex_match.md) | the share of values matching a regular expression |
-| [`ValuesInSetCheck`](values_in_set.md) | the share of values in a set of allowed values |
-| [`RollingValuesInSetCheck`](rolling_values_in_set.md) | the same, over the checked day and the days before it (14 by default) |
+| [`ValueSetCheck`](value_set.md) | the share of values in a set, or of the set's values that occur; the set fixed or the values of the days before |
+| [`RollingValuesInSetCheck`](rolling_values_in_set.md) | the share of values in a set over the checked day and the days before it (14 by default) |
+| [`DistinctRatioCheck`](distinct_ratio.md) | the distinct values divided by the values, e.g. 1 for a key |
 | [`RangeRatioCheck`](range_ratio.md) | the share of values within a range |
 | [`StringLengthCheck`](string_length.md) | the shortest, longest or average length of a text column's values |
 | [`DuplicateCheck`](duplicate.md) | the number of repeated values, or of repeated combinations (a composite key) |
@@ -38,6 +39,7 @@ generates for the example and the pitfalls to know.
 | [`DriftCheck`](drift.md) | how much the day's distribution of a column differs from the days before (PSI or KS) |
 | [`FreshnessCheck`](freshness.md) | the time since the latest value of a timestamp column, e.g. hours since the last load |
 | [`LagCheck`](lag.md) | a quantile of the time between two timestamps of a row, e.g. from an event to its load |
+| [`DateGapCheck`](date_gap.md) | the number of days without rows in a window, e.g. of the last 90 days |
 
 **Tables**
 
@@ -53,6 +55,12 @@ generates for the example and the pitfalls to know.
 |---|---|
 | [`ConditionCheck`](condition.md) | the share of rows meeting your own condition across their columns, e.g. `delivered_at >= ordered_at` |
 | [`CustomSqlCheck`](custom_sql.md) | the value of your own SQL query |
+
+**Deprecated** (removed in koality 2.0; `koality validate` and `koality run` warn about it)
+
+| Check | Replaced by |
+|---|---|
+| [`ValuesInSetCheck`](values_in_set.md) | `ValueSetCheck` with `direction: values_in_set`, under the same metric name |
 
 ## How a check runs
 
