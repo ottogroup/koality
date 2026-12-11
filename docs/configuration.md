@@ -507,8 +507,8 @@ When `type: date` is set, the value is automatically parsed as a date. Supported
 
 A value that isn't a date is a configuration error. The date filter's value is its results' `DATE`, so it takes one
 date, not a list; without a value (e.g. `value: null` with `operator: "!="`, any date), the results' `DATE` is the
-day the check runs (UTC). A run has one day, the one it started on, which relative dates are of too, also when it
-runs past midnight UTC ([#464](https://github.com/ottogroup/koality/issues/464)).
+day the check runs (UTC). A run has one day, the one its checks are created on as it starts, which relative dates
+are of too, also when it runs past midnight UTC ([#464](https://github.com/ottogroup/koality/issues/464)).
 
 ```yaml
 filters:
