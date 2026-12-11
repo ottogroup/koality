@@ -419,6 +419,13 @@ def test_validate_takes_a_url_with_whitespace_around_it() -> None:
         # A short password like a secret within a word too, one like a word only as a whole word
         ("https://ci:passw0rd@hooks.example/x", "auth failed for cipassw0rd", "auth failed for ci<url>"),
         ("https://ci:pass@hooks.example/x", "password for ci:pass is wrong", "password for ci:<url> is wrong"),
+        # ... also after a percent-encoded character, as in a URL repeated encoded
+        (
+            "https://ci:hunter@h.example/x",
+            "redirect=https%3A%2F%2Fci%3Ahunter%40h",
+            "redirect=https%3A%2F%2Fci%3A<url>%40h",
+        ),
+        ("https://h.example/h/Ab3x9Q/send", "no route %2Fh%2FAb3x9Q%2Fsend", "no route %2Fh%2F<url>%2Fsend"),
         # A user like a word (admin) is no secret
         ("https://admin:Zz9pw@hooks.example/x", "admin: Zz9pw not allowed", "admin: <url> not allowed"),
     ],

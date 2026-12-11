@@ -296,7 +296,8 @@ def _mask_url(text: str, url: str) -> str:
     words = {word for word in password if len(word) >= _MIN_MASKED_WORD}
     words |= {word for word in _decoded(alone) if len(word) >= _MIN_MASKED_WORD and _like_a_secret(word)}
     for word in sorted(words, key=len, reverse=True):
-        text = re.sub(rf"(?<![0-9A-Za-z]){re.escape(word)}(?![0-9A-Za-z])", "<url>", text)
+        # After a percent-encoded character too (%3Apass), as in a URL the server repeats encoded
+        text = re.sub(rf"(?:(?<![0-9A-Za-z])|(?<=%[0-9A-Fa-f]{{2}})){re.escape(word)}(?![0-9A-Za-z])", "<url>", text)
     return text
 
 
