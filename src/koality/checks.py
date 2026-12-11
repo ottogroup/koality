@@ -635,6 +635,8 @@ class DataQualityCheck(abc.ABC):
             data exists.
 
         """
+        # Nothing of an earlier call's
+        self.data_check_error = None
         try:
             rows = execute_query(
                 self.assemble_data_exists_query(),
@@ -681,7 +683,7 @@ class DataQualityCheck(abc.ABC):
 
         """
         if self.data_check_error is not None:
-            msg = f"its filters or column couldn't be read: {self.data_check_error}"
+            msg = f"its data-exists query failed: {self.data_check_error}"
             raise CheckError(msg)
         data = []
         error: QueryError = None

@@ -160,3 +160,22 @@ def test_a_misspelled_check_column_of_a_drift_check_errors_only_it() -> None:
         },
     )
     assert [result["RESULT"] for result in results] == ["SUCCESS", "ERROR"]
+
+
+def test_a_checks_data_exists_error_isnt_kept_for_its_next_run() -> None:
+    """Once the column exists, the check runs."""
+    from koality.checks import NullRatioCheck  # noqa: PLC0415
+
+    conn = duckdb.connect()
+    conn.execute("CREATE TABLE orders AS SELECT 'x' AS status")
+    check = NullRatioCheck(
+        database_accessor="",
+        database_provider=None,
+        table="orders",
+        check_column="status",
+        upper_threshold=1,
+        filters={"s": {"column": "shop", "value": "A"}},
+    )
+    assert check(conn)["RESULT"] == "ERROR"
+    conn.execute("ALTER TABLE orders ADD COLUMN shop VARCHAR DEFAULT 'A'")
+    assert check(conn)["RESULT"] == "SUCCESS"
