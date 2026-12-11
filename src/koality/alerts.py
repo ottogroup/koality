@@ -251,7 +251,9 @@ def _http_host(url: str) -> str:
     """Return the host of `url`; a ValueError if it isn't an http(s) URL (urllib would also open e.g. a file)."""
     try:
         parts = urllib.parse.urlsplit(url)
-        parts.hostname  # noqa: B018 - raises for e.g. an unclosed [ in the host
+        # Raises for a port that isn't a number, e.g. of a password with an unencoded ? or # (https://ci:pa?ss@host),
+        # which http.client would repeat
+        parts.port  # noqa: B018
     except ValueError:
         # urlsplit's error may repeat the netloc, e.g. a user:password@ (https://github.com/ottogroup/koality/issues/417)
         msg = "its URL isn't a valid URL"

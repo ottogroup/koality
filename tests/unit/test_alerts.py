@@ -1,7 +1,9 @@
 # Copyright (c) 2026 koality maintainers
 """Unit tests for alerts (`koality.alerts`, `koality.models.AlertConfig`): config, messages and sending."""
 
+import io
 import logging
+import urllib.request
 from typing import Any
 
 import pytest
@@ -174,6 +176,9 @@ def test_a_url_that_cant_be_sent_is_not_logged(
         # urlsplit drops \t, \r and \n, http.client repeats them (https://github.com/ottogroup/koality/issues/418)
         "http://127.0.0.1:9/h?token=SECRET\nTOKEN",
         "http://127.0.0.1:9/h?token=SECRET\tTOKEN",
+        # A password with an unencoded ? or #: urlsplit takes "ci:pa" for host and port
+        "https://ci:pa?SECRET@127.0.0.1:9/x",
+        "https://ci:pa#SECRET@127.0.0.1:9/x",
     ],
 )
 def test_a_url_that_urlsplit_rejects_or_alters_is_logged_masked_and_others_are_sent(
@@ -188,13 +193,19 @@ def test_a_url_that_urlsplit_rejects_or_alters_is_logged_masked_and_others_are_s
         [{"type": "webhook", "url": "${KOALITY_TEST_URL}"}, {"type": "slack", "url": "https://next.example/x"}],
         [{"name": "b"}],
     )
-    monkeypatch.setattr(alerts.urllib.request.OpenerDirector, "open", lambda _, request, **__: sent.append(request))
 
-    with caplog.at_level(logging.ERROR, logger="koality.alerts"):
+    def open_(_: object, request: urllib.request.Request, **__: object) -> io.BytesIO:
+        sent.append(request)
+        return io.BytesIO(b"")
+
+    monkeypatch.setattr(alerts.urllib.request.OpenerDirector, "open", open_)
+
+    with caplog.at_level(logging.INFO, logger="koality.alerts"):
         alerts.send_run_error_alerts(config, RuntimeError("x"))
 
     assert [request.full_url for request in sent] == ["https://next.example/x"]
     assert "Could not send the webhook alert" in caplog.text
+    assert "Sent the slack alert to next.example" in caplog.text
     assert "SECRET" not in caplog.text
 
 

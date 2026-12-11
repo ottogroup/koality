@@ -18,13 +18,13 @@ Types of changes:
 
 ### Security
 
-- An alert URL that Python's `urlsplit` rejects (e.g. an unclosed `[` or a character NFKC changes in a
-  `user:password@`) no longer raises out of sending, which skipped the other destinations and logged the URL's netloc
+- An alert URL that Python's `urlsplit` rejects (e.g. an unclosed `[`, a character NFKC changes in a
+  `user:password@`, or a password with an unencoded `?` or `#`) no longer raises out of sending, which skipped the other destinations and logged the URL's netloc
   with its password: that destination's failure is logged without the URL
   ([#417](https://github.com/ottogroup/koality/issues/417))
 - An alert URL with a control character inside (e.g. a secret wrapped across lines in an environment variable) is no
-  longer sent and its path logged unmasked: it's a failure to send, logged without the URL; a line break around it is
-  dropped ([#418](https://github.com/ottogroup/koality/issues/418))
+  longer sent and its path logged unmasked: it's a failure to send, logged without the URL; whitespace around it (e.g.
+  a trailing line break) is dropped ([#418](https://github.com/ottogroup/koality/issues/418))
 
 ## [1.1.0] - 2026-12-08
 
