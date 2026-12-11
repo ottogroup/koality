@@ -22,7 +22,7 @@ Types of changes:
   its rows of the UTC day, not of the machine's time zone's day, as koality's dates (e.g. `today`) are UTC, and so
   do your own SQL's time functions (`current_date`, `date_trunc('day', …)` of a TIMESTAMPTZ) in a `CustomSqlCheck` or
   `database_setup`. Set another time zone in `database_setup` to keep the old behaviour; a connection passed to
-  `CheckExecutor` keeps its own time zone.
+  `CheckExecutor` keeps its own time zone ([#422](https://github.com/ottogroup/koality/issues/422))
 
 ### Fixed
 
