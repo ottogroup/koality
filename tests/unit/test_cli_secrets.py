@@ -184,3 +184,15 @@ def test_run_doesnt_mask_a_common_value_in_other_messages(tmp_path: Path) -> Non
     )
 
     assert "No data in t" in result.output
+
+
+def test_run_masks_variable_values_in_a_failed_checks_query_error() -> None:
+    """A failed check's diagnostics (e.g. its keys query's error) are masked too."""
+    from koality.executor import _masked_errors  # noqa: PLC0415
+
+    diagnostics = {"rows": [{"value": SECRET}], "keys_error": f"Could not convert string '{SECRET}'"}
+
+    assert _masked_errors(diagnostics, (SECRET,)) == {
+        "rows": [{"value": SECRET}],
+        "keys_error": "Could not convert string '***'",
+    }

@@ -317,7 +317,7 @@ def run(
     if output is not None and report_format is None:
         msg = "--output needs --format: the report's format (json, junit or markdown)"
         raise click.UsageError(msg)
-    _remove_earlier_report(output)
+    _remove_earlier_report(output, config_path)
     # Error messages may repeat database_setup (e.g. a DuckDB syntax error), so variable values are masked
     variables: dict[str, str] = {}
     try:
@@ -360,15 +360,18 @@ def run(
         raise SystemExit(exit_code)
 
 
-def _remove_earlier_report(output: Path | None) -> None:
+def _remove_earlier_report(output: Path | None, config_path: Path | str) -> None:
     """Remove the file at `output`, so that an earlier run's report doesn't pass for this run's.
 
     A run that stops before its checks writes no report (https://github.com/ottogroup/koality/issues/442). If the file
     can't be removed, writing the report fails later.
     """
-    # Only a regular file: not e.g. /dev/stdout, /dev/null or a named pipe, nor what a link points to
-    if output is not None and output.is_file() and not output.is_symlink():
-        with contextlib.suppress(OSError):
+    if output is None or Path(output).resolve() == Path(config_path).resolve():
+        return
+    # Only a regular file: not e.g. /dev/stdout, /dev/null or a named pipe, nor what a link points to; is_file() raises
+    # e.g. a PermissionError before Python 3.14
+    with contextlib.suppress(OSError):
+        if output.is_file() and not output.is_symlink():
             output.unlink()
 
 
@@ -632,8 +635,10 @@ def _bundle_end(config_dict: dict[str, Any], parts: list[str], bundle_lookup: di
         if not remaining or not isinstance(bundle, dict):
             return False
         if remaining[0].isdecimal():
+            # A check's index, followed by its field
             checks = bundle.get("checks")
-            return isinstance(checks, list) and int(remaining[0]) < len(checks)
+            in_range = isinstance(checks, list) and int(remaining[0]) < len(checks)
+            return in_range and len(remaining) > 1 and not remaining[1].isdecimal()
         defaults = bundle.get("defaults")
         filters = defaults.get("filters") if isinstance(defaults, dict) else None
         return remaining[0] in _KNOWN_CHECK_FIELDS or remaining[0] in (filters if isinstance(filters, dict) else {})
@@ -1704,6 +1709,10 @@ def _config_json(config: Config, indent: int) -> str:
     marker = f"koality-infinity-{uuid.uuid4().hex}"
 
     def mark(python: object, dumped: object) -> object:
+        if isinstance(python, float) and math.isnan(python):
+            # Pydantic writes it as null, which a filter reads as IS NULL; JSON has no NaN
+            msg = "The configuration has a NaN, which JSON can't write: print it with --format yaml"
+            raise RunError(msg)
         if isinstance(python, float) and math.isinf(python):
             return f"{'-' if python < 0 else ''}{marker}"
         if isinstance(python, dict) and isinstance(dumped, dict):

@@ -115,6 +115,15 @@ def _masked(value: Any, values: tuple[str, ...]) -> Any:  # noqa: ANN401
     return value
 
 
+def _masked_errors(diagnostics: Any, values: tuple[str, ...]) -> Any:  # noqa: ANN401
+    """Return a failed check's `diagnostics` with `values` masked in its queries' errors (`error`, `keys_error`)."""
+    if not isinstance(diagnostics, dict):
+        return diagnostics
+    return {
+        key: _masked(value, values) if key in ("error", "keys_error") else value for key, value in diagnostics.items()
+    }
+
+
 # Check classes by check_type: every config model in `models.CHECK` names a class in `koality.checks`
 CHECK_MAP: dict[str, type[DataQualityCheck]] = {name: getattr(checks, name) for name in _CHECK_FIELDS_BY_TYPE}
 
@@ -835,7 +844,8 @@ class CheckExecutor:
                     raise
                 if isinstance(e, duckdb.Error) and _is_missing_table(e):
                     msg = f"Failed to compute the aggregate of {table} at {accessor or 'DuckDB'}"
-                    log.exception(msg)
+                    # Not its traceback: the error may repeat masked_values
+                    log.error("%s: %s", msg, self._error_text(e))  # noqa: TRY400
                     raise DatabaseError(msg) from e
                 log.warning(
                     "Could not compute the aggregate of %s at %s: %s",
@@ -944,7 +954,8 @@ class CheckExecutor:
                 names_by_table[table] = self._fetch_rows(table, requirements, backend)
             except duckdb.Error as e:
                 msg = f"Failed to load data for table {table}"
-                log.exception(msg)
+                # Not its traceback: the error may repeat masked_values
+                log.error("%s: %s", msg, self._error_text(e))  # noqa: TRY400
                 # Decide if we should raise the error or continue
                 raise DatabaseError(msg) from e
 
@@ -1055,7 +1066,8 @@ class CheckExecutor:
                 # A backend may raise a DatabaseError too (see `Backend`); a missing table is then its fetch's error
                 if _is_missing_table(e):
                     msg = f"Failed to compute aggregates at the source for {members[0].table}"
-                    log.exception(msg)
+                    # Not its traceback: the error may repeat masked_values
+                    log.error("%s: %s", msg, self._error_text(e))  # noqa: TRY400
                     raise DatabaseError(msg) from e
                 log.warning(
                     "Could not compute aggregates at the source for %s, fetching rows: %s",
@@ -1153,7 +1165,8 @@ class CheckExecutor:
                 # (https://github.com/ottogroup/koality/issues/396)
                 msg = f"Failed to load the latest value for {staged}"
                 if _is_missing_table(e) or _is_missing_table(e.__cause__):
-                    log.exception(msg)
+                    # Not its traceback: the error may repeat masked_values
+                    log.error("%s: %s", msg, self._error_text(e))  # noqa: TRY400
                     raise DatabaseError(msg) from e
                 log.warning("%s: %s", msg, self._error_text(e))
                 for other in self.checks:
@@ -1174,7 +1187,8 @@ class CheckExecutor:
                     self.duckdb_client.executemany(f"INSERT INTO {staged_table} VALUES (?, ?)", list(types.items()))  # noqa: S608
             except (duckdb.Error, DatabaseError) as e:
                 msg = f"Failed to load the column types of {check.table}"
-                log.exception(msg)
+                # Not its traceback: the error may repeat masked_values
+                log.error("%s: %s", msg, self._error_text(e))  # noqa: TRY400
                 raise DatabaseError(msg) from e
 
     def _stage_latest_values(self) -> None:
@@ -1362,15 +1376,21 @@ class CheckExecutor:
             return _masked(value, self.masked_values)
 
         for check in self.checks:
-            if check.status != "ERROR":
-                continue
-            if check.message:
-                check.message = mask_values(check.message, self.masked_values)
-            if check.diagnostics is not None:
-                check.diagnostics = masked(check.diagnostics)
+            if check.status == "ERROR":
+                if check.message:
+                    check.message = mask_values(check.message, self.masked_values)
+                if check.diagnostics is not None:
+                    check.diagnostics = masked(check.diagnostics)
+            elif check.diagnostics is not None:
+                # A failed check's diagnostics may hold their own query's error
+                check.diagnostics = _masked_errors(check.diagnostics, self.masked_values)
         for result in results:
-            if result.get("RESULT") == "ERROR" and result.get("DIAGNOSTICS") is not None:
-                result["DIAGNOSTICS"] = masked(result["DIAGNOSTICS"])
+            if (diagnostics := result.get("DIAGNOSTICS")) is not None:
+                result["DIAGNOSTICS"] = (
+                    masked(diagnostics)
+                    if result.get("RESULT") == "ERROR"
+                    else _masked_errors(diagnostics, self.masked_values)
+                )
 
     def _error_text(self, error: BaseException) -> str:
         """Return `error`'s text with `masked_values` masked, for the log: a query's error may repeat them."""

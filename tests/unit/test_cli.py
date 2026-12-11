@@ -1746,3 +1746,33 @@ def test_run_doesnt_remove_what_output_links_to(runner: CliRunner, tmp_path: Pat
     assert result.exit_code == EXIT_ERROR
     assert link.is_symlink()
     assert target.exists()
+
+
+def test_an_index_followed_by_another_index_isnt_a_checks_field() -> None:
+    """Bundles v1 (3 checks) and v1.2: check_bundles.v1.2.0.table is v1.2's check 0, not v1's check 2."""
+    config = {"check_bundles": [{"name": "v1", "checks": [{}, {}, {}]}, {"name": "v1.2", "checks": [{}]}]}
+
+    _apply_overwrites_to_dict(config, [("check_bundles.v1.2.0.table", "x")])
+
+    assert config["check_bundles"][1]["checks"][0] == {"table": "x"}
+
+
+def test_run_doesnt_remove_its_config_given_as_output(runner: CliRunner, tmp_path: Path) -> None:
+    """A slip such as --output checks.yaml mustn't delete the configuration before it's read."""
+    config_path = tmp_path / "checks.yaml"
+    config_path.write_text(VALID_CONFIG.replace("CREATE TABLE", "CREATE TABLE OOPS"))
+
+    runner.invoke(cli, ["run", "--config_path", str(config_path), "--format", "json", "--output", str(config_path)])
+
+    assert config_path.exists()
+
+
+def test_print_json_rejects_a_nan(runner: CliRunner, tmp_path: Path) -> None:
+    """Pydantic would write null, which a filter reads as IS NULL."""
+    config_path = tmp_path / "checks.yaml"
+    config_path.write_text(VALID_CONFIG.replace("monitor_only: true", "filters: {x: {column: x, value: .nan}}"))
+
+    result = _print(runner, config_path, "--format", "json")
+
+    assert result.exit_code == EXIT_ERROR
+    assert "NaN" in result.output
