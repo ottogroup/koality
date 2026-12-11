@@ -487,13 +487,17 @@ def format_filter_value(
 TEXT_UTC_OFFSET = r"[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?([zZ]|[+-][0-9]{2}(:?[0-9]{2}){0,2})$"
 
 
-def is_text_sql(column: str) -> str:
-    r"""Return whether `column` is text, as DuckDB SQL: VARCHAR or an extension's alias of it.
+#: The name `typeof` gives text: VARCHAR or an extension's alias of it, e.g. the mssql extension's MSSQL_VARCHAR(30),
+#: MSSQL_NVARCHAR(10) or MSSQL_NVARCHAR(MAX); not a list or struct of text
+TEXT_TYPE_NAME = r"^\w*VARCHAR(\((\d+|MAX)\))?$"
 
-    E.g. the mssql extension's MSSQL_VARCHAR(30) or MSSQL_NVARCHAR(10), which `typeof` names so
-    (https://github.com/ottogroup/koality/issues/477); not a list or struct of text.
+
+def is_text_sql(column: str) -> str:
+    """Return whether `column` is text (`TEXT_TYPE_NAME`), as DuckDB SQL.
+
+    https://github.com/ottogroup/koality/issues/477
     """
-    return rf"regexp_matches(typeof({column}), '^\w*VARCHAR(\(\d+\))?$')"
+    return f"regexp_matches(typeof({column}), '{TEXT_TYPE_NAME}')"
 
 
 class SqlDialect:

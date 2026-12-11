@@ -74,8 +74,8 @@ By default the extension gives a `VARCHAR(n)` or `NVARCHAR(n)` column the type `
 `MSSQL_NVARCHAR(n)`, an alias of `VARCHAR` that koality takes for text, e.g. in a `FreshnessCheck` on a text column and
 in `koality init` ([#477](https://github.com/ottogroup/koality/issues/477)). `SET mssql_catalog_native_types = false;`
 before the `ATTACH` makes them plain `VARCHAR`. A `SchemaCheck` compares the types DuckDB gives the columns: e.g.
-`MSSQL_VARCHAR(30)` (`VARCHAR` with that setting), `INTEGER`, `DECIMAL(18,3)`, `TIMESTAMP_NS` for a `DATETIME2` and
-`BOOLEAN` for a `BIT`.
+`MSSQL_VARCHAR(30)` (`VARCHAR` with that setting, and for a `VARCHAR(MAX)` anyway), `INTEGER`, `DECIMAL(18,3)`,
+`TIMESTAMP_NS` for a `DATETIME2` and `BOOLEAN` for a `BIT`. The contract suite runs with the extension's own types.
 
 ## What SQL Server runs
 

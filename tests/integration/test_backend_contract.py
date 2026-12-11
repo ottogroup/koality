@@ -347,11 +347,8 @@ def sqlserver_service(services_enabled: None) -> Iterator[Service]:  # noqa: ARG
             conn.execute("SELECT mssql_exec('master', 'CREATE DATABASE koality')")
         finally:
             conn.close()
-        # Text columns as VARCHAR, as the docs recommend (https://github.com/ottogroup/koality/issues/477)
-        setup = (
-            "INSTALL mssql FROM community; LOAD mssql; SET mssql_catalog_native_types = false; "
-            f"ATTACH '{login};Database=koality' AS src (TYPE mssql)"
-        )
+        # The extension's own text types, MSSQL_VARCHAR(n) (https://github.com/ottogroup/koality/issues/477)
+        setup = f"INSTALL mssql FROM community; LOAD mssql; ATTACH '{login};Database=koality' AS src (TYPE mssql)"
         conn = _connect(setup, retry_on=not_ready)
         try:
             _execute_each(conn, _fixture_sql("src.", structs=False))
@@ -2118,16 +2115,16 @@ def test_sql_server_s_own_text_types_are_text(
     """
     from koality.init import propose_config  # noqa: PLC0415
 
-    native = sqlserver_service.database_setup.replace("SET mssql_catalog_native_types = false; ", "")
-    assert native != sqlserver_service.database_setup
+    native = sqlserver_service.database_setup
     conn = _connect(native)
     try:
         for statement in (
             "DROP TABLE IF EXISTS dbo.texts",
-            "CREATE TABLE dbo.texts (d DATE, status NVARCHAR(10), ts VARCHAR(30))",
+            "CREATE TABLE dbo.texts (d DATE, status NVARCHAR(10), ts VARCHAR(30), done NVARCHAR(30))",
             (
-                "INSERT INTO dbo.texts VALUES ('2024-01-10', N'ok', '2024-01-10 10:00:00'), "
-                "('2024-01-10', N'cancelled', '2024-01-10 11:00:00+01:00')"
+                "INSERT INTO dbo.texts VALUES "
+                "('2024-01-10', N'ok', '2024-01-10 10:00:00', N'2024-01-10 12:00:00+01:00'), "
+                "('2024-01-10', N'cancelled', '2024-01-10 11:00:00+01:00', N'2024-01-10 11:30:00+01:00')"
             ),
         ):
             conn.execute("SELECT mssql_exec('src', ?)", [statement]).fetchall()
@@ -2135,7 +2132,7 @@ def test_sql_server_s_own_text_types_are_text(
         conn.close()
     conn = _connect(native)
     try:
-        types = conn.execute("SELECT typeof(status), typeof(ts) FROM src.texts LIMIT 1").fetchall()
+        types = conn.execute("SELECT typeof(status), typeof(ts), typeof(done) FROM src.texts LIMIT 1").fetchall()
         config, _ = propose_config(conn, table="texts", database_setup=native, database_accessor="src")
     finally:
         conn.close()
@@ -2144,10 +2141,10 @@ def test_sql_server_s_own_text_types_are_text(
         {
             "check_type": "LagCheck",
             "start_column": "ts",
-            "end_column": "ts",
+            "end_column": "done",
             "quantile": 0.5,
             "unit": "minutes",
-            "upper_threshold": 1,
+            "upper_threshold": 60,
         },
     ]
     executor = make_executor(
@@ -2163,10 +2160,10 @@ def test_sql_server_s_own_text_types_are_text(
     )
     executor.run()
 
-    assert types == [("MSSQL_NVARCHAR(10)", "MSSQL_VARCHAR(30)")]
+    assert types == [("MSSQL_NVARCHAR(10)", "MSSQL_VARCHAR(30)", "MSSQL_NVARCHAR(30)")]
     assert not executor.check_errored, executor.result_dicts
-    # The latest is 10:00 UTC (11:00+01:00), 14 hours before the day's end
-    assert [result["VALUE"] for result in executor.result_dicts] == [14.0, 0.0]
+    # The latest is 10:00 UTC (11:00+01:00), 14 hours before the day's end; the lags 60 and 30 minutes, by offsets
+    assert [result["VALUE"] for result in executor.result_dicts] == [14.0, 45.0]
     proposed = config["check_bundles"][0]["checks"]
     value_sets = {
         check["check_column"]: check["value_set"] for check in proposed if check["check_type"] == "ValueSetCheck"

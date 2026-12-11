@@ -578,3 +578,26 @@ def test_a_remote_bigquery_aggregate_loses_a_semicolon_before_a_hash_comment() -
     assert ";" not in query
     # DuckDB has no # comments: as DuckDB reads it, the semicolon isn't trailing
     assert ";" in check.remote_query("left", DUCKDB_DIALECT, "orders")
+
+
+@pytest.mark.parametrize(
+    ("type_name", "text"),
+    [
+        ("VARCHAR", True),
+        ("MSSQL_VARCHAR(30)", True),
+        ("MSSQL_NVARCHAR(10)", True),
+        ("MSSQL_NVARCHAR(MAX)", True),
+        ("VARCHAR[]", False),
+        ("STRUCT(a VARCHAR)", False),
+        ("MAP(VARCHAR, INTEGER)", False),
+        ("JSON", False),
+        ("TIMESTAMP", False),
+    ],
+)
+def test_text_is_varchar_or_an_alias_of_it(type_name: str, text: bool) -> None:  # noqa: FBT001
+    """The mssql extension's text types are text (https://github.com/ottogroup/koality/issues/477)."""
+    from koality.utils import TEXT_TYPE_NAME  # noqa: PLC0415
+
+    [(matches,)] = duckdb.sql(f"SELECT regexp_matches({sql_literal(type_name)}, '{TEXT_TYPE_NAME}')").fetchall()
+
+    assert matches is text

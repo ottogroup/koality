@@ -155,9 +155,9 @@ comparison with NaN is false, while koality's values follow DuckDB, where NaN is
 default case-insensitively, where DuckDB compares exactly: in SQL Server, a check with a filter on a text value, a
 `ValueSetCheck` with text values or a `RangeRatioCheck` with a text bound isn't computed at the source, and in SQL
 Server, MySQL and MariaDB neither is a check counting distinct values (`DuplicateCheck`, `DistinctRatioCheck`, a
-distinct `CountCheck`, a `ValueSetCheck` with `reference_days`)
-([#476](https://github.com/ottogroup/koality/issues/476)); `koality explain` shows this with `--connect`, which finds
-the source's type. If a source can't run a query (e.g. a function it lacks), koality logs a warning and fetches those
+distinct `CountCheck`, a `ValueSetCheck` with `reference_days`), also on a numeric column, whose type koality doesn't
+look up for it ([#476](https://github.com/ottogroup/koality/issues/476)); `koality explain` shows this with
+`--connect`, which finds the source's type. If a source can't run a query (e.g. a function it lacks), koality logs a warning and fetches those
 checks' rows instead.
 `koality explain` shows the queries. Without a `database_accessor`, the checks read the source directly, so the
 setting changes nothing.

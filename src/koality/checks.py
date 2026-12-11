@@ -4143,7 +4143,7 @@ class FreshnessCheck(SourceQueryCheck):
                 types = []
         # By the type's id, as an alias of VARCHAR is text too, e.g. the mssql extension's MSSQL_VARCHAR(30)
         # (https://github.com/ottogroup/koality/issues/477)
-        self._latest_is_text = bool(types) and types[0].id == "varchar"
+        self._latest_is_text = bool(types) and types[0].id == "varchar" and str(types[0]) != "JSON"
         return super().check(duckdb_client)
 
     def assemble_data_exists_query(self) -> str:
