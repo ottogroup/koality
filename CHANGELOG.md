@@ -16,6 +16,12 @@ Types of changes:
 
 ## [Unreleased]
 
+### Added
+
+- DuckLake is tested: every test run runs every check type against a DuckLake (metadata in a DuckDB file, data in a
+  local directory) and writes `result_table` and `keys_table` to it; the docs have a DuckLake setup page
+  ([#446](https://github.com/ottogroup/koality/issues/446))
+
 ### Changed
 
 - koality's own DuckDB connection runs in UTC (`SET TimeZone = 'UTC'`): a date filter on a TIMESTAMPTZ column selects
