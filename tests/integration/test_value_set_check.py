@@ -14,6 +14,7 @@ import pytest
 from click.testing import CliRunner
 from pydantic import ValidationError
 
+from koality.checks import ValueSetCheck
 from koality.cli import cli
 from koality.executor import CheckExecutor, create_checks, data_requirements
 from koality.models import Config
@@ -151,6 +152,14 @@ def test_a_set_of_text_and_numbers_lists_the_numbers_as_text() -> None:
     (result,) = _executor(("", False), check).run()
 
     assert result["DIAGNOSTICS"]["rows"] == [{"value": "true"}, {"value": "2.5"}, {"value": "5"}]
+
+
+def test_a_none_in_a_set_of_text_is_null_not_text() -> None:
+    """Created in code, a None stays NULL, which matches nothing, not the text "None"."""
+    check = ValueSetCheck("", None, "orders", "shop", value_set=["DE", None], direction="values_in_set")
+
+    assert "'None'" not in check.value_set_string
+    assert "NULL" in check.value_set_string
 
 
 def test_a_set_of_integers_and_fractions_is_compared_as_numbers() -> None:

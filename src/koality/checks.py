@@ -1525,6 +1525,9 @@ class RegexMatchCheck(ColumnTransformationCheck):
 
 def _as_text(value: object) -> object:
     """Return a set's value as text, as DuckDB casts it to VARCHAR and back (e.g. 5 as "5", true as "true")."""
+    if value is None:
+        # NULL, which matches nothing, not the text "None"
+        return None
     if isinstance(value, bool):
         return str(value).lower()
     if isinstance(value, Integral):
@@ -4157,8 +4160,8 @@ class LagCheck(ColumnTransformationCheck):
     filtered rows, rounded to 3 decimals; rows with a NULL in either column are left out, and an end before its start
     is a negative lag. A timestamp without a time zone is read as UTC, a TIMESTAMPTZ as the instant it is, in any
     session time zone (https://github.com/ottogroup/koality/issues/422); a date counts from the start of its day, and
-    text (e.g. from SQLite) as a timestamp in UTC, or with its UTC offset if it has one. The results show the columns
-    as its check column (`start_column, end_column`).
+    text (e.g. from SQLite) as a timestamp in UTC, or in its time zone (an offset or a name) if it has one after the
+    time. The results show the columns as its check column (`start_column, end_column`).
 
     Args:
         table: The table to check (e.g. "events", or "dataset.events" in BigQuery).
