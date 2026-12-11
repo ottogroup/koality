@@ -211,6 +211,7 @@ def test_other_commands_executors_mask_variable_values(
             masked.append(self.masked_values)
 
     monkeypatch.setattr(f"{module}.CheckExecutor", Spy)
+    monkeypatch.delenv("DATABASE_SETUP_VARIABLES", raising=False)
     setup = "CREATE TABLE t AS SELECT 1 AS n, '${TOKEN}' AS s"
     if command[0] == "init":
         arguments = [*command, "--database_setup", setup, "--output", str(tmp_path / "out.yaml")]

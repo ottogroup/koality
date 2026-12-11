@@ -269,10 +269,10 @@ def _mask_url(text: str, url: str) -> str:
     """Return `text` with `url` and the parts of it a server or http.client repeats as `<url>`.
 
     That's the selector (path and query, also quoted), the path or the query alone, a path segment or a query value
-    alone, the user and the password, also percent-decoded. A part shorter than 16 characters is masked alone only as
-    a whole word (not `pass` in `password`), and a path segment or query value only if it has a letter and a digit, as
-    a secret (Ab3x9Q) does, not a word (e.g. services) or a date (2016-06-01)
-    (https://github.com/ottogroup/koality/issues/466); otherwise only within a longer part.
+    alone, the user and the password, also percent-decoded. A part shorter than 16 characters is masked alone if it is
+    like a secret (`_like_a_secret`: Ab3x9Q, not a word such as services or a date such as 2016-06-01), a path segment
+    or query value only as a whole word; and a password that isn't, only as a whole word (not `pass` in `password`)
+    (https://github.com/ottogroup/koality/issues/466). Otherwise a short part is masked only within a longer one.
     """
     try:
         parts = urllib.parse.urlsplit(url)
@@ -288,20 +288,21 @@ def _mask_url(text: str, url: str) -> str:
     pieces |= {piece for piece in alone | credentials if len(piece) >= _MIN_MASKED_PART}
     secrets = {url, selector, repr(selector)[1:-1], *pieces}
     secrets |= {decoded for decoded in _decoded(pieces | {selector}) if len(decoded) >= _MIN_MASKED_PATH}
+    secrets |= {piece for piece in _decoded(credentials) if len(piece) >= _MIN_MASKED_WORD and _like_a_secret(piece)}
     for secret in sorted(secrets, key=len, reverse=True):
         if len(secret) > 1:
             text = text.replace(secret, "<url>")
-    words = {word for word in _decoded(credentials) if len(word) >= _MIN_MASKED_WORD}
-    words |= {
-        word
-        for word in _decoded(alone)
-        if len(word) >= _MIN_MASKED_WORD
-        and any(char.isalpha() for char in word)
-        and any(char.isdigit() for char in word)
-    }
+    password = _decoded({parts.password}) if parts.password else set()
+    words = {word for word in password if len(word) >= _MIN_MASKED_WORD}
+    words |= {word for word in _decoded(alone) if len(word) >= _MIN_MASKED_WORD and _like_a_secret(word)}
     for word in sorted(words, key=len, reverse=True):
         text = re.sub(rf"(?<![0-9A-Za-z]){re.escape(word)}(?![0-9A-Za-z])", "<url>", text)
     return text
+
+
+def _like_a_secret(text: str) -> bool:
+    """Return whether `text` (a short part of a URL) has a letter and a digit, as a token does, not a word or date."""
+    return any(char.isalpha() for char in text) and any(char.isdigit() for char in text)
 
 
 def _decoded(pieces: set[str]) -> set[str]:

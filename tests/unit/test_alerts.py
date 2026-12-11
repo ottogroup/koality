@@ -416,12 +416,15 @@ def test_validate_takes_a_url_with_whitespace_around_it() -> None:
         ("https://hooks.example/h?key=Ab3x9Q", "invalid key Ab3x9Q", "invalid key <url>"),
         ("https://hooks.example/h/Ab3x9Q/send", "unknown hook 'Ab3x9Q'", "unknown hook '<url>'"),
         ("https://hooks.example/h?key=Ab3%2Bx9", "invalid key Ab3+x9", "invalid key <url>"),
-        # A short password, only as a whole word
+        # A short password like a secret within a word too, one like a word only as a whole word
+        ("https://ci:passw0rd@hooks.example/x", "auth failed for cipassw0rd", "auth failed for ci<url>"),
         ("https://ci:pass@hooks.example/x", "password for ci:pass is wrong", "password for ci:<url> is wrong"),
+        # A user like a word (admin) is no secret
+        ("https://admin:Zz9pw@hooks.example/x", "admin: Zz9pw not allowed", "admin: <url> not allowed"),
     ],
 )
-def test_a_user_a_short_secret_and_a_short_password_are_masked_as_words(url: str, text: str, masked: str) -> None:
-    """A user like a password; a short part alone only as a whole word, so that `pass` leaves `password`."""
+def test_a_user_a_short_secret_and_a_short_password_are_masked(url: str, text: str, masked: str) -> None:
+    """A user like a secret; a short part alone like a secret as a whole word; a password `pass` leaves `password`."""
     assert alerts._mask_url(text, url) == masked  # noqa: SLF001
 
 

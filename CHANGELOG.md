@@ -211,10 +211,11 @@ Types of changes:
   failed query, Snowflake's about a `result_table` it can't find; `Backend.masked_values`, set by the executor)
   ([#465](https://github.com/ottogroup/koality/issues/465)), and in what `koality init`, `validate --connect` and
   `explain --connect` log, as `koality run` does ([#469](https://github.com/ottogroup/koality/issues/469))
-- A server's error about an alert masks the alert URL's user (e.g. a token as `https://<token>@host/…`), and the
-  HTTP reason phrase too; a short path segment or query value (under 16 characters) that has a letter and a digit, as
-  a secret does, alone (`invalid key Ab3x9Q` for `?key=Ab3x9Q`); and a short user or password only as a whole word, no
-  longer within one (a password `pass` garbled `password`). `koality validate` warns about an alert that won't be sent
+- A server's error about an alert masks the alert URL's user (e.g. a token as `https://<token>@host/…`; a short one
+  if it has a letter and a digit, as a secret does), and the HTTP reason phrase too; a short path segment or query
+  value (under 16 characters) with a letter and a digit alone, as a word (`invalid key Ab3x9Q` for `?key=Ab3x9Q`);
+  and a short password without both a letter and a digit only as a whole word (a password `pass` garbled
+  `password`), others anywhere, as before. `koality validate` warns about an alert that won't be sent
   for the guess of a user (an `@` after a host without a dot, e.g. `http://relay:8080/notify?to=team@corp.example`),
   also for a `${VAR}` URL whose variable is set ([#466](https://github.com/ottogroup/koality/issues/466))
 
