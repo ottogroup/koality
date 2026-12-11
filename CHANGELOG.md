@@ -18,8 +18,9 @@ Types of changes:
 
 ### Fixed
 
-- A filter's `value: null` with the `=` operator, documented as IS NULL, was rejected as missing a value; an explicit
-  `null` is now IS NULL, a value left out is still an error ([#430](https://github.com/ottogroup/koality/issues/430))
+- A filter's `value: null` with the `=` operator, documented as IS NULL, was rejected as missing a value; a check's
+  own explicit `null` is now IS NULL. A value left out, or a `null` in the defaults (a value left for each check to
+  set), is still an error ([#430](https://github.com/ottogroup/koality/issues/430))
 - An unquoted YAML date as a filter value (e.g. `value: 2024-01-10`) was compared as a midnight timestamp
   (`'2024-01-10 00:00:00'`), which matches nothing on a text column; it's now the date, as when quoted. An identifier
   filter's such value is now written as the date in the results' identifier too (`snapshot=2024-01-10`, before

@@ -8,7 +8,7 @@ import pytest
 
 from koality.checks import DataQualityCheck
 from koality.models import Config, FilterConfig, _Defaults
-from koality.utils import SqlDialect
+from koality.utils import SqlDialect, parse_date
 
 pytestmark = pytest.mark.unit
 
@@ -1025,7 +1025,10 @@ class TestFilterValues:
 
     def test_an_explicit_null_value_is_is_null(self) -> None:
         """The documented IS NULL filter is accepted (https://github.com/ottogroup/koality/issues/430)."""
-        config = _filter_config("{deleted: {column: deleted_at, value: null}}")
+        config = _filter_config(
+            "{deleted: {column: deleted_at}}",
+            "{check_type: CountCheck, table: t1, check_column: '*', filters: {deleted: {value: null}}}",
+        )
         assert self._where(config) == "WHERE\n    deleted_at IS NULL"
 
     def test_an_unquoted_yaml_date_stays_a_date(self) -> None:
@@ -1113,3 +1116,37 @@ def test_a_checks_date_filter_rejects_a_list() -> None:
             lower_threshold=1,
             filters={"d": {"column": "d", "type": "date", "operator": "IN", "value": ["2024-01-01"]}},
         )
+
+
+@pytest.mark.parametrize("value", ["value: null", "value:"])
+def test_a_null_in_the_defaults_is_a_value_left_to_set(value: str) -> None:
+    """Not IS NULL for every check that doesn't set it; only a check's own null is."""
+    with pytest.raises(ValueError, match=r"Filter 'shop' .*is missing a value"):
+        _filter_config(f"{{shop: {{column: shop_code, {value}}}}}")
+
+    config = _filter_config(
+        f"{{shop: {{column: shop_code, {value}}}}}",
+        "{check_type: CountCheck, table: t1, check_column: '*', filters: {shop: {value: null}}}",
+    )
+    assert TestFilterValues._where(config) == "WHERE\n    shop_code IS NULL"  # noqa: SLF001
+
+
+def test_a_tuple_of_dates_is_parsed_as_a_list() -> None:
+    """As format_filter_value takes it, e.g. from Python."""
+    filters = DataQualityCheck.get_filters(
+        {
+            "d": {
+                "column": "d",
+                "operator": "IN",
+                "parse_as_date": True,
+                "value": ("2024-01-02", "2024-01-01T00:00:00Z"),
+            },
+        },
+    )
+    assert filters["d"]["value"] == ["2024-01-02", "2024-01-01"]
+
+
+def test_an_invalid_date_is_reported_as_written() -> None:
+    """Not upper-cased, so that it can be found in the config."""
+    with pytest.raises(ValueError, match="'yesterdy'"):
+        parse_date("yesterdy")

@@ -1145,6 +1145,20 @@ def _identifier_filters(check: _Check) -> list[tuple[str, FilterConfig]]:
     return [(name, config) for _, name, config in _all_filters(check) if config.type == "identifier"]
 
 
+def _drop_inherited_nulls(merged: dict, own: object) -> None:
+    """Drop a merged filter's `value: null` that the check doesn't set itself, as if it were left out.
+
+    A null in the defaults (e.g. a blank `value:`) is a value left for each check to set, which is then reported as
+    missing; only a check's own `value: null` is IS NULL (https://github.com/ottogroup/koality/issues/430).
+    """
+    own_filters = own if isinstance(own, dict) else {}
+    for name, config in merged.items():
+        own_config = own_filters.get(name)
+        sets_value = name in own_filters and (not isinstance(own_config, dict) or "value" in own_config)
+        if isinstance(config, dict) and config.get("value", ...) is None and not sets_value:
+            del config["value"]
+
+
 def _validate_date_value(config: FilterConfig, label: str) -> None:
     """Raise a ValueError naming the filter (`label`) if its value is parsed as a date but isn't one.
 
@@ -1327,6 +1341,7 @@ class Config(BaseModel):
 
                     # Deep merge for 'filters' dict
                     merged["filters"] = cls._merge_filters(global_filters, bundle_filters, check.get("filters", {}))
+                    _drop_inherited_nulls(merged["filters"], check.get("filters"))
                     # Key by key too, so that a check's `how: upper` keeps a default's `method`
                     if "adaptive_thresholds" in merged:
                         defaults_sources = (global_check_defaults, _check_defaults(bundle_defaults))
@@ -1531,8 +1546,8 @@ class Config(BaseModel):
                                 f"Set value in {where}."
                             )
                             raise ValueError(msg)
-                    # Require a value for non-identifier filters, unless the operator allows None or an explicit
-                    # `value: null` asks for IS NULL (https://github.com/ottogroup/koality/issues/430)
+                    # Require a value for non-identifier filters, unless the operator allows None or the check's
+                    # own `value: null` asks for IS NULL (https://github.com/ottogroup/koality/issues/430)
                     elif (
                         config.value is None
                         and config.operator == "="
@@ -1542,7 +1557,7 @@ class Config(BaseModel):
                         msg = (
                             f"Filter '{name}'{of_field} in check '{check.check_type}' "
                             f"(bundle '{bundle.name}') is missing a value. "
-                            f"Set value in {where}, or `value: null` for IS NULL."
+                            f"Set value in {where}, or `value: null` in the check itself for IS NULL."
                         )
                         raise ValueError(msg)
                     _validate_date_value(

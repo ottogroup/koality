@@ -572,7 +572,8 @@ filters:
     value: "%@example.com"
     operator: "LIKE"
 
-  # IS NULL (filter for missing values)
+  # IS NULL (filter for missing values): set on the check itself; a null in the defaults is a value left for each
+  # check to set
   not_deleted:
     column: deleted_at
     value: null           # or ~ or empty

@@ -34,6 +34,7 @@ from koality.utils import (
     qualify_table_name,
     quote_identifier,
     quote_reserved,
+    sorted_values,
     split_table_name,
     sql_literal,
     to_set,
@@ -835,6 +836,9 @@ class DataQualityCheck(abc.ABC):
 
             # Auto-parse date values when type is "date" or parse_as_date is True
             should_parse = filter_type == "date" or config_dict.get("parse_as_date", False)
+            if isinstance(value, tuple | set | frozenset):
+                # As format_filter_value takes them, e.g. from Python
+                value = sorted_values(value) if isinstance(value, set | frozenset) else list(value)
             if filter_type == "date" and isinstance(value, list):
                 # Its value is the results' DATE, which the config model also checks
                 # (https://github.com/ottogroup/koality/issues/424)

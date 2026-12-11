@@ -285,7 +285,12 @@ def parse_date(date: str) -> str:
 
     # Handle ISO format dates, upper-cased: fromisoformat rejects a "z", e.g. of 2024-01-10t00:00:00z
     # (https://github.com/ottogroup/koality/issues/424)
-    return dt.datetime.fromisoformat(date.upper()).date().isoformat()
+    try:
+        return dt.datetime.fromisoformat(date.upper()).date().isoformat()
+    except ValueError:
+        # The value as written, not upper-cased
+        msg = f"Invalid isoformat string: {date!r}"
+        raise ValueError(msg) from None
 
 
 def sorted_values(values: Iterable[Any]) -> list[Any]:
