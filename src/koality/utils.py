@@ -38,7 +38,8 @@ def identify_database_provider(
     """
     # Check if the database accessor is of type bigquery
     result = duckdb_client.query(
-        f"SELECT * FROM duckdb_databases() WHERE database_name = {sql_literal(database_accessor)}",  # noqa: S608
+        # As DuckDB resolves a catalog's name, in any case (https://github.com/ottogroup/koality/issues/431)
+        f"SELECT * FROM duckdb_databases() WHERE lower(database_name) = lower({sql_literal(database_accessor)})",  # noqa: S608
     )
     column_names = [desc[0] for desc in result.description]
     rows = result.fetchall()
@@ -192,6 +193,27 @@ def column_name_part(column: str) -> str:
     return f"_{name}" if name[:1].isdigit() else name
 
 
+def identifier_column_name(column: str) -> str:
+    """Return the result field an identifier filter's `column` names (identifier_format: column_name), upper-cased.
+
+    As written (`meta.shop` is `META.SHOP`), but quoted parts unquoted, as in a metric name (`column_name_part`)
+    (https://github.com/ottogroup/koality/issues/420).
+
+    Examples:
+        >>> identifier_column_name('"shop id"'), identifier_column_name("meta.shop")
+        ('SHOP_ID', 'META.SHOP')
+
+    """
+    if not any(quote in column for quote in '"`'):
+        return column.upper()
+    try:
+        parts = split_table_name(column)
+    except ValueError:
+        return column.upper()
+    names = (re.sub(r"\W", "_", part) for part in parts)
+    return ".".join(f"_{name}" if name[:1].isdigit() else name for name in names).upper()
+
+
 def qualify_table_name(database_accessor: str, table: str) -> str:
     """Return a quoted reference to `table` inside the attached `database_accessor` catalog.
 
@@ -268,11 +290,11 @@ def parse_date(date: str) -> str:
             - ISO format dates like "2023-01-15"
 
     """
-    date = str(date).lower()
+    date = str(date).strip()
 
     # Handle relative dates with optional offset: today, yesterday, tomorrow with +/- N
-    if regex_match := re.match(r"(today|yesterday|tomorrow)([+-]\d+)?$", date):
-        base = regex_match[1]
+    if regex_match := re.match(r"(today|yesterday|tomorrow)([+-]\d+)?$", date, re.IGNORECASE):
+        base = regex_match[1].lower()
         offset_str = regex_match[2]
         offset_days = int(offset_str) if offset_str else 0
 
@@ -283,8 +305,14 @@ def parse_date(date: str) -> str:
 
         return (dt.datetime.now(tz=dt.UTC) + dt.timedelta(days=offset_days)).date().isoformat()
 
-    # Handle ISO format dates
-    return dt.datetime.fromisoformat(date).date().isoformat()
+    # Handle ISO format dates, upper-cased: fromisoformat rejects a "z", e.g. of 2024-01-10t00:00:00z
+    # (https://github.com/ottogroup/koality/issues/424)
+    try:
+        return dt.datetime.fromisoformat(date.upper()).date().isoformat()
+    except ValueError:
+        # The value as written, not upper-cased
+        msg = f"Invalid isoformat string: {date!r}"
+        raise ValueError(msg) from None
 
 
 def sorted_values(values: Iterable[Any]) -> list[Any]:
@@ -326,6 +354,32 @@ def to_set(value: object) -> set[Any]:
     if isinstance(value, set):
         return value
     return set(value)
+
+
+# Shorter database_setup variable values are not masked: they rarely are secrets, and masking them would garble
+# messages
+MIN_MASKED_LENGTH = 4
+
+
+def mask_values(text: str, values: Iterable[str]) -> str:
+    """Replace each of `values` (database_setup variable values) in `text` with ***.
+
+    Messages may truncate a value next to "..." (e.g. DuckDB's parser errors), so such fragments are masked too.
+
+    Examples:
+        >>> mask_values("Could not convert string 's3cr3t' to INT32", ["s3cr3t", "id"])
+        "Could not convert string '***' to INT32"
+
+    """
+    for value in sorted(values, key=len, reverse=True):
+        if len(value) < MIN_MASKED_LENGTH:
+            continue
+        text = text.replace(value, "***")
+        if "..." not in text:
+            continue
+        for length in range(len(value) - 1, MIN_MASKED_LENGTH - 1, -1):
+            text = text.replace(f"...{value[-length:]}", "...***").replace(f"{value[:length]}...", "***...")
+    return text
 
 
 def substitute_variables(text: str, variables: dict[str, str]) -> str:
@@ -429,6 +483,10 @@ def format_filter_value(
     return literal(value)
 
 
+#: A time with a UTC offset at the end of a text timestamp (Z, +02, +02:00, -0500, +05:30:00)
+TEXT_UTC_OFFSET = r"[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?([zZ]|[+-][0-9]{2}(:?[0-9]{2}){0,2})$"
+
+
 class SqlDialect:
     """How filter conditions are written in SQL; DuckDB's by default.
 
@@ -436,6 +494,13 @@ class SqlDialect:
     source's backend instead (`koality.backends.Backend` subclasses this), so a backend can override how
     filter values, date columns and date literals are written for its database.
     """
+
+    #: Whether a backslash escapes a quote in a string literal (e.g. BigQuery's 'it\\'s'), as a user's SQL is read
+    backslash_escapes: bool = False
+
+    #: Whether `through_day` reads text with a UTC offset as its instant (DuckDB's), so a FreshnessCheck reads its
+    #: latest value so too; a backend sending SQL to its source compares by date
+    reads_text_offsets: bool = True
 
     #: Whether NaN orders above every number, as in DuckDB (so MIN skips it and `NaN >= x` is true). A source where
     #: it doesn't (e.g. BigQuery, whose MIN returns NaN if any value is NaN) computes no check at the source
@@ -461,6 +526,24 @@ class SqlDialect:
     def date_literal(self, value: object) -> str:
         """Return the date `value` (an ISO date string) as a date literal."""
         return f"DATE {self.format_filter_value(value, '=')}"
+
+    def through_day(self, column: str, day: str) -> str:
+        """Return whether the timestamp or date `column` is on or before `day` (an ISO date).
+
+        In DuckDB, text (e.g. from SQLite) with a UTC offset is compared as the instant it is, as a FreshnessCheck
+        reads its latest value (https://github.com/ottogroup/koality/issues/423); other values by their date.
+        """
+        next_day = (dt.date.fromisoformat(day) + dt.timedelta(days=1)).isoformat()
+        end = f"TIMESTAMPTZ '{next_day} 00:00:00+00'"
+        by_date = f"{self.date_column(column)} <= {self.date_literal(day)}"
+        # As text, which binds for any type, though only text takes that branch; upper-cased for a z
+        text = f"upper(trim(CAST({column} AS VARCHAR)))"
+        # A TIMESTAMPTZ as its instant too, whatever the session's time zone (https://github.com/ottogroup/koality/issues/422)
+        return (
+            f"CASE WHEN typeof({column}) = 'TIMESTAMP WITH TIME ZONE' THEN TRY_CAST({column} AS TIMESTAMPTZ) < {end} "
+            f"WHEN typeof({column}) = 'VARCHAR' AND regexp_matches({text}, '{TEXT_UTC_OFFSET}') "
+            f"THEN COALESCE(TRY_CAST({text} AS TIMESTAMPTZ) < {end}, {by_date}) ELSE {by_date} END"
+        )
 
     def regex_match(self, value: str, pattern: str) -> str:
         """Return whether `value` matches the regular expression `pattern` (a literal) anywhere, NULL for NULL."""

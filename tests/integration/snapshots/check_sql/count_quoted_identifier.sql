@@ -2,7 +2,7 @@
 SELECT
             COUNT(*) AS row_count
         FROM
-            "koality_stage".main."ShopOrders"
+            "koality_stage"."koality_23c44ce3"."ShopOrders"
 
 WHERE
     CAST(d AS DATE) = DATE '2024-01-10'
@@ -13,7 +13,7 @@ AND
 SELECT
             IF(COUNT(*) > 0, '', 'ShopOrders') AS empty_table
         FROM
-            "koality_stage".main."ShopOrders"
+            "koality_stage"."koality_23c44ce3"."ShopOrders"
 
 WHERE
     CAST(d AS DATE) = DATE '2024-01-10'
@@ -24,4 +24,7 @@ AND
 COUNT(*)
 
 -- source aggregate (bigquery)
+COUNT(*)
+
+-- source aggregate (snowflake)
 COUNT(*)

@@ -55,7 +55,11 @@ def test_parse_date_relative(input_date: str, days: int) -> None:
     assert parsed in {(today + dt.timedelta(days=days)).isoformat() for today in (before, after)}
 
 
-@pytest.mark.parametrize("input_date", ["19901003", "1990-10-03"])
+@pytest.mark.parametrize(
+    "input_date",
+    # A timestamp ending in Z, or with a lower-case t (https://github.com/ottogroup/koality/issues/424)
+    ["19901003", "1990-10-03", " 1990-10-03 ", "1990-10-03T12:00:00Z", "1990-10-03t12:00:00z"],
+)
 def test_parse_date_absolute(input_date: str) -> None:
     """A date, with or without dashes, is that day."""
     assert parse_date(input_date) == "1990-10-03"
@@ -515,4 +519,16 @@ def test_checks_depending_on_nan_aren_t_computed_at_bigquery() -> None:
     # Their MAX is NaN and a NaN is outside a range with a maximum in both
     assert MaxCheck("", None, "t", "x").source_aggregate(bigquery) == "MAX(x)"
     assert RangeRatioCheck("", None, "t", "x", min_value=0, max_value=1).source_aggregate(bigquery) is not None
-    assert AverageCheck("", None, "t", "x").source_aggregate(bigquery) == "AVG(x)"
+    assert AverageCheck("", None, "t", "x").source_aggregate(bigquery) == "AVG(x * 1e0)"
+
+
+def test_a_backend_bounds_a_day_by_its_date_duckdb_also_text_with_an_offset() -> None:
+    """A source's SQL (e.g. BigQuery's, a third party's) gets only the date comparison, DuckDB's the text rule."""
+    from koality.backends import BigQueryBackend, DuckDBBackend  # noqa: PLC0415
+
+    assert BigQueryBackend.through_day(object.__new__(BigQueryBackend), "`d`", "2024-01-10") == (
+        "CAST(`d` AS DATE) <= DATE '2024-01-10'"
+    )
+    duckdb_sql = DuckDBBackend.through_day(object.__new__(DuckDBBackend), "d", "2024-01-10")
+    assert "TIMESTAMPTZ '2024-01-11 00:00:00+00'" in duckdb_sql
+    assert duckdb_sql.endswith("ELSE CAST(d AS DATE) <= DATE '2024-01-10' END")

@@ -1,0 +1,394 @@
+# Copyright (c) 2026 koality maintainers
+"""Snowflake, attached through DuckDB's community `snowflake` extension (https://github.com/ottogroup/koality/issues/448).
+
+Not tested against Snowflake yet: there's no Snowflake emulator, and the opt-in live tests
+(`tests/live_snowflake/test_snowflake_live.py`) need a Snowflake account.
+"""
+
+import datetime as dt
+import logging
+import math
+import re
+from collections.abc import Mapping
+from typing import ClassVar
+
+import duckdb
+
+from koality.backends.base import HISTORY_COLUMNS, Backend, keys_columns, result_columns
+from koality.exceptions import DatabaseError
+from koality.utils import (
+    format_filter_value,
+    literal_with,
+    quote_identifier,
+    quote_reserved,
+    split_table_name,
+    sql_literal,
+)
+
+log = logging.getLogger(__name__)
+
+# Snowflake's reserved keywords, which a column can be named like only in double quotes
+# (https://docs.snowflake.com/en/sql-reference/reserved-keywords)
+_RESERVED_KEYWORDS = frozenset(
+    [
+        "account",
+        "all",
+        "alter",
+        "and",
+        "any",
+        "as",
+        "between",
+        "by",
+        "case",
+        "cast",
+        "check",
+        "column",
+        "connect",
+        "connection",
+        "constraint",
+        "create",
+        "cross",
+        "current",
+        "current_date",
+        "current_time",
+        "current_timestamp",
+        "current_user",
+        "database",
+        "delete",
+        "distinct",
+        "drop",
+        "else",
+        "exists",
+        "false",
+        "following",
+        "for",
+        "from",
+        "full",
+        "grant",
+        "group",
+        "gscluster",
+        "having",
+        "ilike",
+        "in",
+        "increment",
+        "inner",
+        "insert",
+        "intersect",
+        "into",
+        "is",
+        "issue",
+        "join",
+        "lateral",
+        "left",
+        "like",
+        "localtime",
+        "localtimestamp",
+        "minus",
+        "natural",
+        "not",
+        "null",
+        "of",
+        "on",
+        "or",
+        "order",
+        "organization",
+        "qualify",
+        "regexp",
+        "revoke",
+        "right",
+        "rlike",
+        "row",
+        "rows",
+        "sample",
+        "schema",
+        "select",
+        "set",
+        "some",
+        "start",
+        "table",
+        "tablesample",
+        "then",
+        "to",
+        "trigger",
+        "true",
+        "try_cast",
+        "union",
+        "unique",
+        "update",
+        "using",
+        "values",
+        "view",
+        "when",
+        "whenever",
+        "where",
+        "window",
+        "with",
+    ],
+)
+# A part of a dotted name: quoted (its case kept) or plain (folded to upper case by Snowflake), or a dot
+_NAME_TOKEN = re.compile(r'"(?:[^"]|"")*"|`(?:[^`]|``)*`|\.|[^."`]+')
+# Snowflake's error for a table that doesn't exist: "Object 'DQ.RESULTS' does not exist or not authorized." when read,
+# "Table '...' ..." when inserted into
+_TABLE_NOT_FOUND = re.compile(r"\b(object|table) '.*?' does not exist or not authorized", re.IGNORECASE)
+_MAX_NAME_PARTS = 3
+
+
+def _snowflake_quote(text: str) -> str:
+    # A backslash starts an escape sequence in a Snowflake string literal
+    return "'" + text.replace("\\", "\\\\").replace("'", "''") + "'"
+
+
+def snowflake_literal(value: object) -> str:
+    r"""Return `value` as a Snowflake SQL literal.
+
+    Strings are single-quoted with quotes doubled and backslashes escaped (a backslash starts an escape sequence in
+    Snowflake), and infinite or NaN floats are cast from the strings Snowflake reads them from. For example, `a\b`
+    becomes `'a\\b'` and `-inf` becomes `CAST('-inf' AS FLOAT)`.
+    """
+    if isinstance(value, float) and not math.isfinite(value):
+        return f"CAST('{'NaN' if math.isnan(value) else ('inf' if value > 0 else '-inf')}' AS FLOAT)"
+    return literal_with(value, _snowflake_quote, "FLOAT")
+
+
+def _stored_parts(name: str) -> list[str]:
+    """Return the parts of a dotted name as Snowflake stores them: a plain part upper-cased, a quoted one as written.
+
+    Raises:
+        ValueError: If `name` isn't a valid dotted name.
+
+    """
+    parts = split_table_name(name)
+    quoted: list[bool] = []
+    current = False
+    for piece in _NAME_TOKEN.findall(name):
+        if piece == ".":
+            quoted.append(current)
+            current = False
+        elif piece[0] in '"`':
+            current = True
+    quoted.append(current)
+    return [part if is_quoted else part.upper() for part, is_quoted in zip(parts, quoted, strict=True)]
+
+
+def _double_quoted(name: str) -> str:
+    """Return `name` with each backtick-quoted part double-quoted, as Snowflake reads no backticks: `a`.b as "a".b."""
+    if "`" not in name:
+        return name
+    return "".join(
+        quote_identifier(piece[1:-1].replace("``", "`")) if piece.startswith("`") and piece.endswith("`") else piece
+        for piece in _NAME_TOKEN.findall(name)
+    )
+
+
+def _is_table_not_found(error: duckdb.Error) -> bool:
+    """Return whether `error` is Snowflake's for a table that doesn't exist (or that the role can't see).
+
+    Told also by the exception's type, as in `BigQueryBackend`: an error that may repeat a value of the data (e.g. a
+    ConversionException) isn't one (https://github.com/ottogroup/koality/issues/226).
+    """
+    if not (isinstance(error, duckdb.BinderException | duckdb.IOException) or type(error) is duckdb.Error):
+        return False
+    return _TABLE_NOT_FOUND.search(str(error)) is not None
+
+
+class SnowflakeBackend(Backend):
+    """Runs SQL in Snowflake itself, through the extension's `snowflake_query` passthrough.
+
+    The extension's attached catalog is read-only, and its scans fetch a whole table unless it's attached with
+    `enable_pushdown true` (and even then only simple filters reach Snowflake), so koality sends its queries to
+    Snowflake instead: only the rows and columns the checks need are fetched, `aggregate_at_source` computes in
+    Snowflake, and `result_table` and `keys_table` are written there. `snowflake_query` takes the name of a Snowflake
+    secret, not the attached database, so the database must be attached with `SECRET` (see `secret`).
+
+    `table` and `result_table` are passed to Snowflake as written (`table`, `schema.table` or
+    `database.schema.table`, resolved in the secret's database and schema), so a plain name is upper-cased by
+    Snowflake and a double-quoted one keeps its case; filter values are written as Snowflake literals.
+    """
+
+    type: ClassVar[str] = "snowflake"
+    # The DuckDB TEMP table a statement's result is held in (see `query`)
+    RESULT_TABLE: ClassVar[str] = "koality_snowflake_result"
+    #: Rows per INSERT; Snowflake takes at most 16,384 rows in one VALUES clause
+    INSERT_BATCH_SIZE: ClassVar[int] = 1_000
+
+    @property
+    def secret(self) -> str:
+        """Return the name of the secret the database was attached with (`ATTACH '' AS sf (TYPE snowflake, SECRET s)`).
+
+        Raises:
+            DatabaseError: If it was attached without one (e.g. with a connection string).
+
+        """
+        options = self.database_provider.options if self.database_provider is not None else None
+        if isinstance(options, Mapping):
+            for name, value in options.items():
+                if str(name).lower() == "secret" and value:
+                    return str(value)
+        msg = (
+            f"Snowflake database {self.database_accessor!r} must be attached with a secret, e.g. ATTACH '' AS "
+            f"{self.database_accessor} (TYPE snowflake, SECRET my_secret, READ_ONLY): koality runs its queries through "
+            "snowflake_query, which takes the secret's name"
+        )
+        raise DatabaseError(msg)
+
+    def table_ref(self, table: str) -> str:
+        """Return `table` as written (a backtick-quoted part double-quoted): Snowflake upper-cases its plain parts."""
+        return _double_quoted(table.strip())
+
+    def column(self, column: str) -> str:
+        """Return a configured column with each Snowflake reserved keyword part quoted upper-cased, e.g. info."GROUP".
+
+        Snowflake folds a plain name to upper case, so a keyword is quoted as it's stored; other names, also quoted
+        ones (whose case Snowflake keeps), stay as written.
+        """
+        return quote_reserved(_double_quoted(column), _RESERVED_KEYWORDS, lambda part: quote_identifier(part.upper()))
+
+    def format_filter_value(self, value: object, operator: str) -> str:
+        """Format a filter value as a Snowflake literal; LIKE has no default escape character, as in DuckDB."""
+        return format_filter_value(value, operator, literal=snowflake_literal)
+
+    def regex_match(self, value: str, pattern: str) -> str:
+        """Return a match anywhere in `value`, as DuckDB's `regexp_matches` (Snowflake's REGEXP_LIKE matches whole)."""
+        return f"REGEXP_INSTR({value}, {pattern}) > 0"
+
+    def row_value(self, columns: list[str]) -> str:
+        """Return `columns` as one text, equal for equal values (NULLs too), e.g. `n` + `v3:abc` for NULL and 'abc'.
+
+        Each value is its length-prefixed text (`n` for NULL; TO_VARCHAR, which also writes a VARIANT as JSON), so no
+        two combinations give the same text; not one JSON, as Snowflake's TO_JSON doesn't keep an object's key order.
+        """
+        return " || ".join(
+            f"COALESCE('v' || LENGTH(TO_VARCHAR({column})) || ':' || TO_VARCHAR({column}), 'n')" for column in columns
+        )
+
+    def query(self, sql: str) -> duckdb.DuckDBPyRelation:
+        """Run `sql` in Snowflake through `snowflake_query`, once, and return its result.
+
+        The result is held in a DuckDB TEMP table (`RESULT_TABLE`), which the relation reads: using the relation
+        doesn't run the statement again (`snowflake_query` runs a write when the query is bound). The next statement
+        replaces the table, so use a statement's relation before the next one (as koality does).
+        """
+        statement = f"SELECT * FROM snowflake_query({sql_literal(sql)}, {sql_literal(self.secret)})"  # noqa: S608
+        self.duckdb_client.execute(f"CREATE OR REPLACE TEMP TABLE {self.RESULT_TABLE} AS {statement}")
+        return self.duckdb_client.query(f'SELECT * FROM "temp".main.{self.RESULT_TABLE}')  # noqa: S608
+
+    def columns(self, table: str) -> list[str]:
+        """Return the column names of `table` from INFORMATION_SCHEMA, as `column_types` finds them."""
+        return list(self.column_types(table))
+
+    def column_types(self, table: str) -> dict[str, str]:
+        """Return the columns of `table` with Snowflake's names of their types, from its database's INFORMATION_SCHEMA.
+
+        The types are INFORMATION_SCHEMA.COLUMNS' `data_type`, e.g. `NUMBER`, `TEXT`, `TIMESTAMP_NTZ` or `VARIANT`
+        (without precision or length). A table without a schema is looked up in the session's current schema.
+        """
+        try:
+            parts = _stored_parts(table)
+        except ValueError:
+            parts = []
+        if not 1 <= len(parts) <= _MAX_NAME_PARTS:
+            msg = f"Snowflake table {table!r} must be written as table, schema.table or database.schema.table"
+            raise DatabaseError(msg)
+        *qualifier, name = parts
+        information_schema = "INFORMATION_SCHEMA.COLUMNS"
+        if len(qualifier) == _MAX_NAME_PARTS - 1:
+            information_schema = f"{quote_identifier(qualifier[0])}.{information_schema}"
+        schema = snowflake_literal(qualifier[-1]) if qualifier else "CURRENT_SCHEMA()"
+        rows = self.query(
+            f"SELECT column_name, data_type FROM {information_schema} "  # noqa: S608
+            f"WHERE table_schema = {schema} AND table_name = {snowflake_literal(name)} ORDER BY ordinal_position",
+        ).fetchall()
+        if not rows:
+            msg = f"Table {table!r} not found in Snowflake"
+            raise DatabaseError(msg)
+        return dict(rows)
+
+    def read_results(
+        self,
+        result_table: str,
+        identifier_column: str,
+        metric_names: list[str],
+        dates: tuple[dt.date, dt.date],
+    ) -> list[dict]:
+        """Read `result_table` through Snowflake, as `write_results` writes it; see `Backend.read_results`."""
+        selected = ", ".join(
+            f"{quote_identifier(identifier_column)} AS IDENTIFIER" if name == "IDENTIFIER" else quote_identifier(name)
+            for name in HISTORY_COLUMNS
+        )
+        metrics = ", ".join(snowflake_literal(name) for name in metric_names)
+        sql = (
+            f"SELECT {selected} FROM {self.table_ref(result_table)} "  # noqa: S608
+            f'WHERE "DATE" >= {self.date_literal(dates[0].isoformat())} '
+            f'AND "DATE" < {self.date_literal(dates[1].isoformat())} '
+            f"""AND "METRIC_NAME" IN ({metrics}) AND "RESULT" <> 'ERROR' AND "VALUE" IS NOT NULL"""
+        )
+        try:
+            rows = self.query(sql).fetchall()
+        except duckdb.Error as e:
+            if _is_table_not_found(e):
+                # No run has written results yet, or the role may not read them: Snowflake doesn't tell which
+                log.warning(
+                    "Snowflake didn't find %s, or the role may not read it: adaptive thresholds have no history (%s)",
+                    result_table,
+                    e,
+                )
+                return []
+            msg = f"Could not read the history of adaptive thresholds from {result_table}"
+            raise DatabaseError(msg) from e
+        return [dict(zip(HISTORY_COLUMNS, row, strict=True)) for row in rows]
+
+    #: Snowflake's names of the generic column types (see `result_columns`)
+    TYPE_NAMES: ClassVar[dict[str, str]] = {
+        "date": "DATE",
+        "text": "VARCHAR",
+        "float": "FLOAT",
+        "timestamp": "TIMESTAMP_NTZ",
+    }
+
+    def write_results(self, result_table: str, rows: list[dict], identifier_column: str, now: dt.datetime) -> str:
+        """Append `rows` to `result_table` through Snowflake, with values as escaped Snowflake literals."""
+        return self._append(result_table, rows, result_columns(identifier_column, self.TYPE_NAMES), now)
+
+    def write_keys(self, keys_table: str, rows: list[dict], identifier_column: str, now: dt.datetime) -> str:
+        """Append failing rows' keys to `keys_table` through Snowflake, as `write_results` does."""
+        return self._append(keys_table, rows, keys_columns(identifier_column, self.TYPE_NAMES), now)
+
+    def _append(self, table: str, rows: list[dict], columns: dict[str, str], now: dt.datetime) -> str:
+        """Append `rows` (their values of `columns`, `now` as INSERT_TIMESTAMP) to `table`, creating it if needed.
+
+        In batches of `INSERT_BATCH_SIZE` rows. Each is inserted first, and the table created only if Snowflake
+        doesn't find it, so a role that may only insert into an existing table needs no privilege to create one.
+        """
+        target = self.table_ref(table)
+        column_definitions = ", ".join(f"{quote_identifier(name)} {type_}" for name, type_ in columns.items())
+        column_list = ", ".join(quote_identifier(name) for name in columns)
+        # Stored as naive UTC
+        insert_timestamp = now.astimezone(dt.UTC).replace(tzinfo=None) if now.tzinfo else now
+        for start in range(0, len(rows), self.INSERT_BATCH_SIZE):
+            values = ", ".join(
+                "("
+                + ", ".join(
+                    snowflake_literal(str(insert_timestamp) if name == "INSERT_TIMESTAMP" else row.get(name))
+                    for name in columns
+                )
+                + ")"
+                for row in rows[start : start + self.INSERT_BATCH_SIZE]
+            )
+            insert = f"INSERT INTO {target} ({column_list}) VALUES {values}"  # noqa: S608
+            try:
+                self.query(insert)
+            except duckdb.Error as e:
+                if not _is_table_not_found(e):
+                    msg = f"Could not insert rows into table {table}"
+                    raise DatabaseError(msg) from e
+                try:
+                    self.query(f"CREATE TABLE IF NOT EXISTS {target} ({column_definitions})")
+                except duckdb.Error as create_error:
+                    msg = f"Could not create table {table}, which inserting rows didn't find ({e})"
+                    raise DatabaseError(msg) from create_error
+                try:
+                    self.query(insert)
+                except duckdb.Error as insert_error:
+                    msg = f"Could not insert rows into table {table}"
+                    raise DatabaseError(msg) from insert_error
+        return target

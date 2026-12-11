@@ -3,9 +3,10 @@
 
 import abc
 import datetime as dt
+import hashlib
 import math
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from decimal import Decimal
 from numbers import Integral, Real
 from typing import Any, ClassVar, Literal, TypedDict, Unpack
@@ -24,16 +25,19 @@ from koality.models import (
 )
 from koality.utils import (
     DUCKDB_DIALECT,
+    TEXT_UTC_OFFSET,
     SqlDialect,
     column_name_part,
     execute_query,
     flat_column,
     format_filter_value,
     format_sql,
+    identifier_column_name,
     parse_date,
     qualify_table_name,
     quote_identifier,
     quote_reserved,
+    sorted_values,
     split_table_name,
     sql_literal,
     to_set,
@@ -46,10 +50,149 @@ DIAGNOSTICS_SAMPLE_SIZE = DiagnosticsConfig().sample_size
 _MAX_DIAGNOSTIC_VALUE_LENGTH = 40
 MAX_TABLE_NAME_PARTS = 3
 
+# Of a user's SQL, as DuckDB reads it: a column placeholder (code, whatever its name holds), a string (also E'...' with
+# backslash escapes, and $tag$...$tag$) or quoted identifier, a line or block comment; each also unterminated, to the
+# end. With backslash escapes, as BigQuery reads it: triple-quoted strings, \' in a string, `...`, # comments
+_SQL_STRINGS = {
+    False: (
+        r"(?<![\w$])[eE]'(?:[^'\\]|\\.|'')*'?|(?<![\w$])\$(?P<tag>(?:[A-Za-z_][A-Za-z0-9_]*)?)\$.*?(?:\$(?P=tag)\$|$)"
+        r"|'(?:[^']|'')*'?|\"(?:[^\"]|\"\")*\"?"
+    ),
+    True: r"'''.*?(?:'''|$)|\"\"\".*?(?:\"\"\"|$)|'(?:[^'\\]|\\.)*'?|\"(?:[^\"\\]|\\.)*\"?|`[^`]*`?",
+}
+_SQL_TOKENS = {
+    escapes: re.compile(
+        rf"(?P<code>\{{column:[^{{}}]*\}})|(?P<literal>{strings})|(?P<comment>--[^\n]*"
+        + (r"|#[^\n]*)" if escapes else ")"),
+        re.DOTALL,
+    )
+    for escapes, strings in _SQL_STRINGS.items()
+}
+# A string or quoted identifier with its closing quote, as DuckDB and (with backslash escapes) BigQuery read it
+_SQL_CLOSED = {
+    False: re.compile(
+        r"[eE]'(?:[^'\\]|\\.|'')*'|\$(?P<tag>(?:[A-Za-z_][A-Za-z0-9_]*)?)\$.*\$(?P=tag)\$|'(?:[^']|'')*'"
+        r"|\"(?:[^\"]|\"\")*\"",
+        re.DOTALL,
+    ),
+    True: re.compile(r"'''.*'''|\"\"\".*\"\"\"|'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"|`[^`]*`", re.DOTALL),
+}
+
+
+def _sql_parts(sql: str, *, backslash_escapes: bool | None = None) -> list[tuple[str, str]]:
+    """Return `sql` as its parts: ("code", ...), ("literal", ...) (also a quoted identifier) and ("comment", ...).
+
+    Without `backslash_escapes` given (the source's SQL unknown), as DuckDB reads it, or with backslash escapes (e.g.
+    BigQuery's) if that reading closes its literals where DuckDB's doesn't, or finds more placeholders.
+    """
+    if backslash_escapes is None:
+        # The reading whose literals all close, then whose code has more placeholders (a BigQuery 'it\\'s' may pair
+        # under DuckDB's too, hiding one), then DuckDB's
+        def score(escapes: bool) -> tuple[bool, int, bool]:  # noqa: FBT001
+            parts = _sql_parts(sql, backslash_escapes=escapes)
+            last_closed = not parts or parts[-1][0] != "literal" or bool(_SQL_CLOSED[escapes].fullmatch(parts[-1][1]))
+            placeholders = sum(text.count("{") for kind, text in parts if kind == "code")
+            return last_closed, placeholders, not escapes
+
+        return _sql_parts(sql, backslash_escapes=max((False, True), key=score))
+    parts: list[tuple[str, str]] = []
+    position = 0
+    while position < len(sql):
+        match = _SQL_TOKENS[backslash_escapes].search(sql, position)
+        block = sql.find("/*", position)
+        if block != -1 and (match is None or block < match.start()):
+            # A block comment, which DuckDB nests (not BigQuery)
+            start, end, kind = block, _block_comment_end(sql, block, nested=not backslash_escapes), "comment"
+        elif match is not None:
+            start, end = match.span()
+            kind = next(kind for kind in ("code", "literal", "comment") if match.group(kind) is not None)
+        else:
+            break
+        if start > position:
+            parts.append(("code", sql[position:start]))
+        parts.append((kind, sql[start:end]))
+        position = end
+    if position < len(sql):
+        parts.append(("code", sql[position:]))
+    return parts
+
+
+def _block_comment_end(sql: str, start: int, *, nested: bool) -> int:
+    """Return where the block comment starting at `start` (its /*) ends, also an unterminated one (the SQL's end)."""
+    depth, position = 0, start
+    while position < len(sql):
+        if sql.startswith("/*", position):
+            depth = depth + 1 if nested or depth == 0 else depth
+            position += 2
+        elif sql.startswith("*/", position):
+            depth -= 1
+            position += 2
+            if depth == 0:
+                return position
+        else:
+            position += 1
+    return len(sql)
+
+
+def strip_trailing_semicolons(sql: str, *, backslash_escapes: bool | None = None) -> str:
+    """Return `sql` without its trailing semicolons (and comments after them), which would end an enclosing query.
+
+    A semicolon in a string literal or a comment isn't one (https://github.com/ottogroup/koality/issues/426).
+
+    Examples:
+        >>> strip_trailing_semicolons("SELECT 1; -- done")
+        'SELECT 1'
+        >>> strip_trailing_semicolons("SELECT 'a; -- b'")
+        "SELECT 'a; -- b'"
+
+    """
+    sql = sql.strip()
+    cut, end = None, len(sql)
+    for kind, text in reversed(_sql_parts(sql, backslash_escapes=backslash_escapes)):
+        start = end - len(text)
+        if kind == "literal":
+            break
+        if kind == "code":
+            rest = text.rstrip("; \t\r\n")
+            if ";" in text[len(rest) :]:
+                cut = start + len(rest) + text[len(rest) :].index(";")
+            if rest:
+                break
+        end = start
+    return sql[:cut].rstrip() if cut is not None else sql
+
+
+def in_sql_code(sql: str, replace: Callable[[str], str], *, backslash_escapes: bool | None = None) -> str:
+    """Return `sql` with `replace` applied to its code, not to its string literals, quoted identifiers and comments.
+
+    So a placeholder (e.g. `{table}`) in a literal or a comment stays as it is
+    (https://github.com/ottogroup/koality/issues/426). `backslash_escapes`: as the source's SQL reads them (e.g.
+    BigQuery's), by default guessed (see `_sql_parts`).
+    """
+    parts = _sql_parts(sql, backslash_escapes=backslash_escapes)
+    return "".join(replace(text) if kind == "code" else text for kind, text in parts)
+
+
+def sql_code(sql: str, *, backslash_escapes: bool | None = None) -> str:
+    """Return the code of `sql`, its literals, quoted identifiers and comments left out."""
+    return " ".join(text for kind, text in _sql_parts(sql, backslash_escapes=backslash_escapes) if kind == "code")
+
+
+def staged_schema(table: str) -> str:
+    """Return the staging catalog's schema `table` is staged in: `main`, or one of its own if it isn't lower-case.
+
+    DuckDB folds names differing only in case (orders, Orders) into one table, so their fetches would replace each
+    other (https://github.com/ottogroup/koality/issues/427); in schemas of their own, they keep their names, which the
+    user's SQL may qualify columns with (Orders.amount).
+    """
+    return "main" if table == table.lower() else f"koality_{hashlib.sha256(table.encode()).hexdigest()[:8]}"
+
 
 def staged_table_ref(staging_catalog: str, table: str) -> str:
-    """Return the fully qualified reference of `table` in a staging catalog."""
-    return f"{quote_identifier(staging_catalog)}.main.{quote_identifier(table)}"
+    """Return the fully qualified reference of `table` in a staging catalog (in its `staged_schema`)."""
+    schema = staged_schema(table)
+    schema = schema if schema == "main" else quote_identifier(schema)
+    return f"{quote_identifier(staging_catalog)}.{schema}.{quote_identifier(table)}"
 
 
 def validate_table_name(name: str, label: str = "table name") -> None:
@@ -81,6 +224,47 @@ def _whole_number(value: object, name: str, minimum: int = 1, maximum: int | Non
         msg = f"{name} must be a whole number {bounds}, not {value!r}"
         raise KoalityError(msg)
     return whole
+
+
+def _quantile(value: float) -> float:
+    """Return the option `quantile` as a float, raising a KoalityError unless it's a number from 0 to 1."""
+    if isinstance(value, bool) or not isinstance(value, Real | Decimal) or not 0 <= value <= 1:
+        msg = f"quantile must be a number between 0 and 1, not {value!r}"
+        raise KoalityError(msg)
+    return float(value)
+
+
+def _quantile_name(quantile: float) -> str:
+    """Return `quantile` as a metric name's part, e.g. quantile_0_95.
+
+    Positional, as an exponent (1e-05) isn't valid in the name's identifier.
+    """
+    return f"quantile_{format(Decimal(repr(quantile)).normalize(), 'f').replace('.', '_')}"
+
+
+# Anything after a text timestamp's time but its fraction of a second, which is its time zone: an offset (Z, +02,
+# +02:00, -0500, also after a space) or a name (Europe/Berlin, UTC, EST)
+_TEXT_TIME_ZONE = r"[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?\s*[^0-9:.\s]\S*$"
+
+
+def _epoch_utc(column: str) -> str:
+    """Return the seconds since 1970 of the timestamp or date `column`, as DuckDB SQL.
+
+    A TIMESTAMPTZ as the instant it is, a timestamp without a time zone (or a date, from the start of its day) as UTC,
+    in any session time zone (https://github.com/ottogroup/koality/issues/422); text (e.g. from SQLite) as a
+    timestamp in UTC, or in its time zone if it has one, which DuckDB's cast to TIMESTAMP would drop: one it can't
+    read is an error. Each branch binds for any of these types.
+    """
+    text = f"upper(trim(CAST({column} AS VARCHAR)))"
+    # DuckDB reads an offset only right after the time (`10:00:00+02:00`, not `10:00:00 +02:00`)
+    zoned = rf"regexp_replace({text}, '\s+([+-][0-9]|Z$)', '\1')"
+    has_zone = f"typeof({column}) = 'VARCHAR' AND regexp_matches({text}, '{_TEXT_TIME_ZONE}')"
+    branches = [
+        f"WHEN typeof({column}) = 'TIMESTAMP WITH TIME ZONE' THEN epoch(CAST({column} AS TIMESTAMPTZ))",
+        f"WHEN {has_zone} THEN epoch(CAST({zoned} AS TIMESTAMPTZ))",
+        f"ELSE epoch(CAST({column} AS TIMESTAMP))",
+    ]
+    return "CASE\n" + "".join(f"    {branch}\n" for branch in branches) + "END"
 
 
 def _is_nan(value: object) -> bool:
@@ -131,8 +315,9 @@ def _is_missing_table(error: object) -> bool:
 
     Judged by the exception's type, not its text alone, which may repeat a value of the data (e.g. a failed cast of
     the text 'not found', https://github.com/ottogroup/koality/issues/226): DuckDB's catalog error for a table or
-    view (also of a missing schema or attached database), or the bigquery extension's "Not found: Table" or
-    "Not found: Dataset" (as `BigQueryBackend` reads it). A misspelled column (a binder error) or function isn't.
+    view (also of a missing schema or attached database), the bigquery extension's "Not found: Table" or
+    "Not found: Dataset" (as `BigQueryBackend` reads it), or Snowflake's "Object '...' does not exist or not authorized"
+    (also of a table, schema or database). A misspelled column (a binder error) or function isn't.
     """
     lowered = str(error).lower()
     if isinstance(error, duckdb.CatalogException):
@@ -140,7 +325,13 @@ def _is_missing_table(error: object) -> bool:
     # Not of an error that may repeat a value of the data (e.g. a ConversionException); an extension may raise the
     # base class itself
     if isinstance(error, duckdb.BinderException | duckdb.IOException) or type(error) is duckdb.Error:
-        return re.search(r"not found: (table|dataset)", lowered) is not None
+        return (
+            re.search(
+                r"not found: (table|dataset)|(object|table|schema|database) '.*?' does not exist or not authorized",
+                lowered,
+            )
+            is not None
+        )
     return False
 
 
@@ -313,6 +504,8 @@ class DataQualityCheck(abc.ABC):
 
         self.status = "NOT_EXECUTED"
         self.message: str | None = None
+        #: The error of the data-exists query's filters or column, which is then the check's error (see `data_check`)
+        self.data_check_error: duckdb.Error | None = None
         # How many offending values diagnostics list (None: no diagnostics), and what they found (see `diagnose`)
         diagnostics_config = _diagnostics_config(diagnostics=diagnostics)
         self.diagnostics_sample_size = diagnostics_config.sample_size if diagnostics_config else None
@@ -451,7 +644,7 @@ class DataQualityCheck(abc.ABC):
             else:  # column_name
                 # Use database column name as column, value as-is
                 self.identifier = str(value)
-                self.identifier_column = column.upper() if column else "IDENTIFIER"
+                self.identifier_column = identifier_column_name(column) if column else "IDENTIFIER"
         else:
             self.identifier = "ALL"
             self.identifier_column = "IDENTIFIER"
@@ -489,7 +682,11 @@ class DataQualityCheck(abc.ABC):
         """Return the check's value as an aggregate of its rows in `dialect`'s SQL, or None if it isn't one.
 
         With `aggregate_at_source`, the executor computes it at the source, next to the other checks' of the same
-        table and filters, instead of fetching their rows (https://github.com/ottogroup/koality/issues/238).
+        table and filters, instead of fetching their rows (https://github.com/ottogroup/koality/issues/238). Written in
+        SQL every source understands, e.g. `CASE` rather than `IF` or `COUNTIF`, which Snowflake lacks, and shares of
+        floats (`1e0`), as Snowflake divides and averages integers to a scale of 6 digits (an average or a standard
+        deviation too)
+        (https://github.com/ottogroup/koality/issues/448); what differs goes through `dialect`.
         """
         return None
 
@@ -626,6 +823,8 @@ class DataQualityCheck(abc.ABC):
             data exists.
 
         """
+        # Nothing of an earlier call's
+        self.data_check_error = None
         try:
             rows = execute_query(
                 self.assemble_data_exists_query(),
@@ -637,6 +836,12 @@ class DataQualityCheck(abc.ABC):
             # Not the check's error: the run stops (https://github.com/ottogroup/koality/issues/395)
             raise
         except duckdb.Error as e:
+            if isinstance(e, duckdb.BinderException | duckdb.ConversionException) and not _is_missing_table(e):
+                # Of the check's filters or column (e.g. one misspelled, or a value that can't be cast): the check's
+                # error, not the run's (https://github.com/ottogroup/koality/issues/428); kept, as its own query may
+                # not read them (e.g. a CustomSqlCheck without {where})
+                self.data_check_error = e
+                return {}
             msg = f"Error while executing data check query on {self.table}"
             raise DatabaseError(msg) from e
         else:
@@ -646,8 +851,8 @@ class DataQualityCheck(abc.ABC):
         if not is_empty_table:
             return {}
 
-        date = self.date_filter["value"] if self.date_filter else dt.datetime.now(tz=dt.UTC).date().isoformat()
-        self.message = f"No data in {empty_table} on {date} for: {self.identifier}"
+        date = self.result_date
+        self.message = self.missing_data_message(empty_table)
         self.status = "FAIL"
         return {
             "DATE": date,
@@ -655,6 +860,14 @@ class DataQualityCheck(abc.ABC):
             self.identifier_column: self.identifier,
             "TABLE": empty_table,
         }
+
+    def _query_result(self, duckdb_client: duckdb.DuckDBPyConnection) -> tuple[list[dict], QueryError]:
+        """Return the check query's rows and error; the data-exists query's error, if it couldn't read the filters."""
+        if self.data_check_error is not None:
+            # The same filters' or column's error, which the check's own query may not read (e.g. a CustomSqlCheck
+            # without {where})
+            return [], self.data_check_error
+        return self._check(duckdb_client, self.query)
 
     def _check(self, duckdb_client: duckdb.DuckDBPyConnection, query: str) -> tuple[list[dict], QueryError]:
         """Run `query`, returning its rows and its error (None if it ran), e.g. a `duckdb.Error`.
@@ -698,7 +911,7 @@ class DataQualityCheck(abc.ABC):
         self.failing_keys = []
         self.crossed = None
         try:
-            result, error = self._check(duckdb_client, self.query)
+            result, error = self._query_result(duckdb_client)
         except CheckError as e:
             result, error = [], e
 
@@ -712,7 +925,7 @@ class DataQualityCheck(abc.ABC):
         # The check's own error (a CheckError), or its query's (DuckDB's exception, or a subclass's text)
         query_failed = not isinstance(error, CheckError)
 
-        date = self.date_filter["value"] if self.date_filter else dt.datetime.now(tz=dt.UTC).date().isoformat()
+        date = self.result_date
 
         if error:
             if query_failed and self.query_error_may_be_missing_table and _is_missing_table(error):
@@ -779,6 +992,7 @@ class DataQualityCheck(abc.ABC):
         """Execute the data quality check and return results."""
         # Nothing of an earlier run's, also when the data is missing and the check doesn't run
         self.diagnostics, self.crossed, self.failing_keys = None, None, []
+        self.data_check_error = None
         data_check_result = self.data_check(duckdb_client)
         if data_check_result:
             return data_check_result
@@ -835,7 +1049,23 @@ class DataQualityCheck(abc.ABC):
 
             # Auto-parse date values when type is "date" or parse_as_date is True
             should_parse = filter_type == "date" or config_dict.get("parse_as_date", False)
-            if should_parse and value is not None:
+            if isinstance(value, tuple | set | frozenset) and (
+                filter_type == "date" or config_dict.get("operator") in ("IN", "NOT IN")
+            ):
+                # As format_filter_value takes them, e.g. from Python
+                value = sorted_values(value) if isinstance(value, set | frozenset) else list(value)
+            if filter_type == "date" and isinstance(value, list):
+                # Its value is the results' DATE, which the config model also checks
+                # (https://github.com/ottogroup/koality/issues/424)
+                msg = (
+                    f"The date filter '{filter_name}' takes one date, not a list: use parse_as_date for a list "
+                    "(which, unlike the date filter, doesn't cast the column to DATE)"
+                )
+                raise KoalityError(msg)
+            if should_parse and isinstance(value, list):
+                # Each of an IN list's dates (https://github.com/ottogroup/koality/issues/424)
+                value = [parse_date(str(item)) for item in value]
+            elif should_parse and value is not None:
                 value = parse_date(str(value))
 
             operator = config_dict.get("operator", "=")
@@ -874,6 +1104,27 @@ class DataQualityCheck(abc.ABC):
             if config.get("type") == "date":
                 return name, config
         return None
+
+    def missing_data_message(self, table: str, date: str | None = None) -> str:
+        """Return the message that `table` has no data on `date` (the result's DATE, by default `result_date`).
+
+        A date filter without a value (e.g. `operator: "!="`) read any date, though its result's DATE is today's.
+        `_MISSING_DATA_MESSAGE` groups the messages by "on ...".
+        """
+        if self.date_filter and self.date_filter.get("value") is None:
+            date = "any date"
+        return f"No data in {table} on {date or self.result_date} for: {self.identifier}"
+
+    @property
+    def result_date(self) -> str:
+        """Return the date of the check's result: its date filter's value, or today (UTC), as `check_date` does.
+
+        Also today for a date filter without a value, e.g. `operator: "!="`
+        (https://github.com/ottogroup/koality/issues/429).
+        """
+        if self.date_filter and self.date_filter.get("value") is not None:
+            return self.date_filter["value"]
+        return dt.datetime.now(tz=dt.UTC).date().isoformat()
 
     def _require_date_filter(self, check_name: str) -> None:
         """Raise unless the date filter has a column and a value (rolling-window checks need it)."""
@@ -1176,7 +1427,7 @@ class NullRatioCheck(ColumnTransformationCheck):
     def source_aggregate(self, dialect: SqlDialect) -> str:
         """Return the share of NULLs, as `transformation_statement`, in `dialect`'s SQL."""
         column = self.source_column(dialect)
-        return f"CASE WHEN COUNT(*) = 0 THEN 0.0 ELSE ROUND(COUNTIF({column} IS NULL) / COUNT(*), 3) END"
+        return f"CASE WHEN COUNT(*) = 0 THEN 0.0 ELSE ROUND((COUNT(*) - COUNT({column})) * 1e0 / COUNT(*), 3) END"
 
     def diagnostics_query(self) -> tuple[str, str] | None:
         """Return the NULL rows per identifier, if an identifier filter names a column but no value (all of them).
@@ -1263,7 +1514,7 @@ class RegexMatchCheck(ColumnTransformationCheck):
     def source_aggregate(self, dialect: SqlDialect) -> str:
         """Return the share of values matching the pattern in `dialect`'s SQL (its regex function and literal)."""
         regex = dialect.format_filter_value(self.regex_to_match, "=")
-        return f"AVG(IF({dialect.regex_match(self.source_column(dialect), regex)}, 1, 0))"
+        return f"AVG(CASE WHEN {dialect.regex_match(self.source_column(dialect), regex)} THEN 1e0 ELSE 0e0 END)"
 
     def diagnostics_query(self) -> tuple[str, str]:
         """Return the most frequent values that don't match the pattern (NULL included); if too many match, those."""
@@ -1352,7 +1603,7 @@ class ValuesInSetCheck(ColumnTransformationCheck):
     def source_aggregate(self, dialect: SqlDialect) -> str | None:
         """Return the share of values in the set, in `dialect`'s SQL (its literals)."""
         values = dialect.format_filter_value(self.value_set, "IN")
-        return f"AVG(IF({self.source_column(dialect)} IN {values}, 1, 0))"
+        return f"AVG(CASE WHEN {self.source_column(dialect)} IN {values} THEN 1e0 ELSE 0e0 END)"
 
     def diagnostics_query(self) -> tuple[str, str]:
         """Return the most frequent values that aren't in the set (NULL included); those that are if too many are."""
@@ -1700,7 +1951,7 @@ class AverageCheck(ColumnTransformationCheck):
 
     def source_aggregate(self, dialect: SqlDialect) -> str:
         """Return the AVG in `dialect`'s SQL."""
-        return f"AVG({self.source_column(dialect)})"
+        return f"AVG({self.source_column(dialect)} * 1e0)"
 
 
 class MaxCheck(ColumnTransformationCheck):
@@ -1788,7 +2039,7 @@ class StddevCheck(ColumnTransformationCheck):
 
     def source_aggregate(self, dialect: SqlDialect) -> str:
         """Return the sample standard deviation in `dialect`'s SQL."""
-        return f"STDDEV_SAMP({self.source_column(dialect)})"
+        return f"STDDEV_SAMP({self.source_column(dialect)} * 1e0)"
 
 
 class QuantileCheck(ColumnTransformationCheck):
@@ -1830,10 +2081,7 @@ class QuantileCheck(ColumnTransformationCheck):
         **options: Unpack[CheckOptions],
     ) -> None:
         """Initialize the quantile check."""
-        if isinstance(quantile, bool) or not isinstance(quantile, Real | Decimal) or not 0 <= quantile <= 1:
-            msg = f"quantile must be a number between 0 and 1, not {quantile!r}"
-            raise KoalityError(msg)
-        self.quantile = float(quantile)
+        self.quantile = _quantile(quantile)
         super().__init__(
             database_accessor=database_accessor,
             database_provider=database_provider,
@@ -1841,8 +2089,7 @@ class QuantileCheck(ColumnTransformationCheck):
             check_column=check_column,
             lower_threshold=lower_threshold,
             upper_threshold=upper_threshold,
-            # e.g. quantile_0_95; positional, as an exponent (1e-05) isn't valid in the name's identifier
-            transformation_name=f"quantile_{format(Decimal(repr(self.quantile)).normalize(), 'f').replace('.', '_')}",
+            transformation_name=_quantile_name(self.quantile),
             **options,
         )
 
@@ -1911,8 +2158,9 @@ class StringLengthCheck(ColumnTransformationCheck):
         return f"{self.aggregate.upper()}(LENGTH({self.in_memory_column})) AS {self.name}"
 
     def source_aggregate(self, dialect: SqlDialect) -> str:
-        """Return the aggregate of the values' lengths (in characters) in `dialect`'s SQL."""
-        return f"{self.aggregate.upper()}(LENGTH({self.source_column(dialect)}))"
+        """Return the aggregate of the values' lengths (in characters) in `dialect`'s SQL; an average of floats."""
+        length = f"LENGTH({self.source_column(dialect)})"
+        return f"{self.aggregate.upper()}({length}{' * 1e0' if self.aggregate == 'avg' else ''})"
 
     def diagnostics_query(self) -> tuple[str, str] | None:
         """Return the longest values above the upper threshold (max) or the shortest below the lower one (min)."""
@@ -2031,7 +2279,7 @@ class RangeRatioCheck(ColumnTransformationCheck):
             for operator, bound in ((">=", self.min_value), ("<=", self.max_value))
             if bound is not None
         ]
-        return f"AVG(IF({' AND '.join(bounds)}, 1, 0))"
+        return f"AVG(CASE WHEN {' AND '.join(bounds)} THEN 1e0 ELSE 0e0 END)"
 
     def diagnostics_query(self) -> tuple[str, str]:
         """Return the most frequent values outside the range (NULL included); those in it if too many are."""
@@ -2525,7 +2773,7 @@ class ReconciliationCheck(TwoTableCheck):
         }
         #: The sides read from another database than `database_accessor`: their aggregate is computed there
         sides: tuple[Literal["left", "right"], ...] = ("left", "right")
-        self.remote_sides = [side for side in sides if self.accessors[side] != database_accessor]
+        self.remote_sides = [side for side in sides if self.accessors[side].lower() != database_accessor.lower()]
         #: Set by the executor: the staged table of each remote side's aggregate and rows (`remote_query`), the
         #: catalog it's staged in, and the error of computing one, which is then the check's own error
         self.remote_staged: dict[str, str] = {}
@@ -2538,9 +2786,13 @@ class ReconciliationCheck(TwoTableCheck):
         In `dialect`'s SQL (its source's), with its filters; `table_ref` is how that source names the table.
         """
         aggregate = self.aggregate if side == "left" else self.aggregate_right or self.aggregate
-        aggregate = CustomSqlCheck.COLUMN_PLACEHOLDER.sub(
-            lambda match: dialect.column(match.group(1).strip()),
+        aggregate = in_sql_code(
             aggregate,
+            lambda code: CustomSqlCheck.COLUMN_PLACEHOLDER.sub(
+                lambda match: dialect.column(match.group(1).strip()),
+                code,
+            ),
+            backslash_escapes=dialect.backslash_escapes,
         )
         filters = self.filters_left if side == "left" else self.filters_right
         where = self.assemble_where_statement(filters, strip_dotted_columns=False, dialect=dialect)
@@ -2600,11 +2852,11 @@ class ReconciliationCheck(TwoTableCheck):
     @staticmethod
     def _aggregate(aggregate: str, option: str) -> str:
         """Return `aggregate` without a trailing semicolon; a KoalityError if it's blank or names a blank column."""
-        aggregate = CustomSqlCheck.TRAILING_SEMICOLONS.sub("", aggregate.strip()).rstrip()
+        aggregate = strip_trailing_semicolons(aggregate)
         if not aggregate:
             msg = f"{option} can't be blank; write a SQL aggregate, e.g. COUNT(*) or SUM(amount)"
             raise KoalityError(msg)
-        if any(not column.strip() for column in CustomSqlCheck.COLUMN_PLACEHOLDER.findall(aggregate)):
+        if any(not column.strip() for column in CustomSqlCheck.COLUMN_PLACEHOLDER.findall(sql_code(aggregate))):
             msg = f"{option} names a blank column as {{column:}}; name one, e.g. {{column:info.shop}}"
             raise KoalityError(msg)
         return aggregate
@@ -2612,7 +2864,8 @@ class ReconciliationCheck(TwoTableCheck):
     def placeholder_columns(self, side: Literal["left", "right"]) -> list[str]:
         """Return the columns a side's aggregate names as `{column:...}`, which the executor fetches as well."""
         aggregate = self.aggregate if side == "left" else self.aggregate_right or self.aggregate
-        return list(dict.fromkeys(column.strip() for column in CustomSqlCheck.COLUMN_PLACEHOLDER.findall(aggregate)))
+        placeholders = CustomSqlCheck.COLUMN_PLACEHOLDER.findall(sql_code(aggregate))
+        return list(dict.fromkeys(column.strip() for column in placeholders))
 
     def side_columns(self, *, fetched: bool) -> tuple[list[str], list[str]]:
         """Return each table's `columns_left`/`columns_right` (fetched without them: all) and its placeholders'."""
@@ -2634,9 +2887,13 @@ class ReconciliationCheck(TwoTableCheck):
         table = self.left_table if side == "left" else self.right_table
         aggregate = self.aggregate if side == "left" else self.aggregate_right or self.aggregate
         filters = self.filters_left if side == "left" else self.filters_right
-        aggregate = CustomSqlCheck.COLUMN_PLACEHOLDER.sub(
-            lambda match: self.in_memory_name(match.group(1).strip(), table),
+        aggregate = in_sql_code(
             aggregate,
+            lambda code: CustomSqlCheck.COLUMN_PLACEHOLDER.sub(
+                lambda match: self.in_memory_name(match.group(1).strip(), table),
+                code,
+            ),
+            backslash_escapes=False,
         )
         # On lines of its own: a trailing comment in the aggregate ends at its line. As a scalar subquery: DuckDB
         # rejects more than one row (e.g. of a column that isn't aggregated) instead of comparing an arbitrary one
@@ -2789,6 +3046,8 @@ class RelCountChangeCheck(DataQualityCheck):
         date_col = self.in_memory_date_column
         date_val = self.date_filter["value"]
 
+        # Without a count before, from none to some isn't no change: an unbounded increase, which an upper threshold
+        # fails (https://github.com/ottogroup/koality/issues/443)
         return f"""
         WITH
             base AS (
@@ -2829,7 +3088,7 @@ class RelCountChangeCheck(DataQualityCheck):
 
             SELECT
                 CASE
-                    WHEN rolling_avg = 0 THEN 0.0
+                    WHEN rolling_avg = 0 THEN IF(dist_cnt = 0, 0.0, CAST('Infinity' AS DOUBLE))
                     ELSE ROUND((dist_cnt - rolling_avg) / rolling_avg, 3)
                 END AS {self.name}
             FROM
@@ -2861,6 +3120,208 @@ class RelCountChangeCheck(DataQualityCheck):
         return f"{data_exists_query}\n{where}"
 
 
+class RelChangeCheck(DataQualityCheck):
+    """Check the relative change of a day's aggregate (e.g. its revenue) from the average of the days before.
+
+    The value is (the day's aggregate - the average of the days before) / the absolute value of that average, rounded
+    to 3 decimals, so an increase is positive also from a negative average. With `period` (e.g. 7), only every
+    `period`th day before counts (the same weekday). Days without rows (or with a NULL aggregate) are left out of the
+    average. From an average of 0, the change is 0 if the day's aggregate is 0 too, otherwise infinite, with the
+    aggregate's sign (https://github.com/ottogroup/koality/issues/443); without history it is NULL, which fails.
+
+    Args:
+        table: The table to check (e.g. "orders", or "dataset.orders" in BigQuery).
+        check_column: The column aggregated per day (e.g. "revenue"), or "*" to count rows (`aggregate="count"`).
+        rolling_days: How many days before the checked day the average covers (e.g. 28).
+        lower_threshold: The check fails if its result is below this.
+        upper_threshold: The check fails if its result is above this.
+        aggregate: The aggregate per day: "count" (non-NULL values, or rows), "distinct_count", "sum", "avg", "min"
+            or "max".
+        period: Every how many days before the checked day count, e.g. 7 for the same weekday (by default 1, every
+            day); at most `rolling_days`.
+
+    `database_accessor` and `database_provider` are as in [`DataQualityCheck`][koality.checks.DataQualityCheck].
+    Further keyword options: see [`CheckOptions`][koality.checks.CheckOptions]; `filters` must include a filter with
+    `type: date`, with column and value.
+
+    Example:
+        ```python
+        from koality.checks import RelChangeCheck
+
+        RelChangeCheck(
+            database_accessor="",
+            database_provider=None,
+            table="orders",
+            check_column="revenue",
+            rolling_days=28,
+            aggregate="sum",
+            period=7,
+            filters={"partition_date": {"column": "order_date", "value": "2024-01-31", "type": "date"}},
+            lower_threshold=-0.3,
+            upper_threshold=0.3,
+        )
+        ```
+
+    """
+
+    #: The aggregate per day, of the in-memory column
+    AGGREGATES: ClassVar[dict[str, str]] = {
+        "count": "COUNT({})",
+        "distinct_count": "COUNT(DISTINCT {})",
+        "sum": "SUM({})",
+        "avg": "AVG({})",
+        "min": "MIN({})",
+        "max": "MAX({})",
+    }
+
+    def __init__(
+        self,
+        database_accessor: str,
+        database_provider: DatabaseProvider | None,
+        table: str,
+        check_column: str,
+        rolling_days: int,
+        lower_threshold: float = -math.inf,
+        upper_threshold: float = math.inf,
+        *,
+        aggregate: Literal["count", "distinct_count", "sum", "avg", "min", "max"],
+        period: int = 1,
+        **options: Unpack[CheckOptions],
+    ) -> None:
+        """Initialize the relative change check."""
+        if aggregate not in self.AGGREGATES:
+            msg = f"aggregate must be one of {', '.join(self.AGGREGATES)}, not {aggregate!r}"
+            raise KoalityError(msg)
+        if check_column == "*" and aggregate != "count":
+            msg = f'check_column "*" (rows) can only be counted (aggregate "count"), not with {aggregate!r}'
+            raise KoalityError(msg)
+        self.aggregate = aggregate
+        self.rolling_days = _whole_number(rolling_days, "rolling_days")
+        self.period = _whole_number(period, "period", maximum=self.rolling_days)
+        super().__init__(
+            database_accessor=database_accessor,
+            database_provider=database_provider,
+            table=table,
+            check_column=check_column,
+            lower_threshold=lower_threshold,
+            upper_threshold=upper_threshold,
+            **options,
+        )
+        self._require_date_filter("RelChangeCheck")
+        # The date filter selects the days of the window, not the WHERE's rows
+        self.filters = {name: cfg for name, cfg in self.filters.items() if cfg.get("type") != "date"}
+
+    def assemble_name(self) -> str:
+        """Return the check name, e.g. `revenue_sum_rel_change`, or `row_count_rel_change` for rows ("*")."""
+        if self.check_column == "*":
+            return "row_count_rel_change"
+        return f"{column_name_part(self.check_column)}_{self.aggregate}_rel_change"
+
+    @property
+    def _day(self) -> str:
+        """Return the checked day as a DATE literal."""
+        return f"DATE '{(self.date_filter or {})['value']}'"
+
+    def _days(self) -> str:
+        """Return the CTE `days`: the aggregate (`koality_value`) of each day (`koality_day`) of the window."""
+        column = "*" if self.check_column == "*" else self.in_memory_column
+        aggregate = self.AGGREGATES[self.aggregate].format(column)
+        date_column = f"CAST({self.in_memory_date_column} AS DATE)"
+        where = self._where(self.filters)
+        where = "AND\n" + where.removeprefix("WHERE\n") if where else ""
+        return f"""
+            days AS (
+                SELECT
+                    {date_column} AS koality_day,
+                    CAST({aggregate} AS DOUBLE) AS koality_value
+                FROM
+                    {self.table_ref(self.table)}
+                WHERE
+                    {date_column} BETWEEN ({self._day} - INTERVAL {self.rolling_days} DAY)
+                    AND {self._day}
+                {where}
+                GROUP BY
+                    {date_column}
+            )"""
+
+    def _compared(self, day: str = "koality_day") -> str:
+        """Return whether `day` is one the checked day is compared with: before it, every `period`th day."""
+        before = f"{day} < {self._day}"
+        if self.period == 1:
+            return before
+        return f"{before}\n                    AND date_diff('day', {day}, {self._day}) % {self.period} = 0"
+
+    def assemble_query(self) -> str:
+        """Assemble the query of the day's aggregate's change from the average of the days compared with."""
+        return f"""
+        WITH
+            {self._days()},
+            history AS (
+                SELECT
+                    AVG(koality_value) AS koality_average
+                FROM
+                    days
+                WHERE
+                    {self._compared()}
+            ),
+            checked AS (
+                SELECT
+                    MAX(koality_value) AS koality_value
+                FROM
+                    days
+                WHERE
+                    koality_day = {self._day}
+            )
+        SELECT
+            CASE
+                WHEN koality_average = 0 AND koality_value = 0 THEN 0.0
+                WHEN koality_average = 0 THEN SIGN(koality_value) * CAST('Infinity' AS DOUBLE)
+                ELSE ROUND((koality_value - koality_average) / ABS(koality_average), 3)
+            END AS {self.name}
+        FROM
+            checked
+        JOIN
+            history
+        ON TRUE
+        """
+
+    def diagnostics_query(self) -> tuple[str, str]:
+        """Return the aggregate of the checked day and of each day it is compared with, the latest first.
+
+        Not of a day before whose aggregate is NULL, which the average leaves out.
+        """
+        return (
+            f"The {self.aggregate} per day",
+            f"""
+        WITH
+            {self._days()}
+        SELECT
+            koality_day AS day,
+            koality_value AS value
+        FROM
+            days
+        WHERE
+            koality_day = {self._day}
+            OR (koality_value IS NOT NULL AND {self._compared()})
+        ORDER BY day DESC
+        LIMIT {self.diagnostics_sample_size}
+        """,
+        )
+
+    def assemble_data_exists_query(self) -> str:
+        """Assemble the query that finds no rows on the checked day."""
+        where = f"WHERE\n    CAST({self.in_memory_date_column} AS DATE) = {self._day}"
+        if where_statement := self._where(self.filters):
+            where += "\nAND\n" + where_statement.removeprefix("WHERE\n")
+        return f"""
+        SELECT
+            IF(COUNT(*) > 0, '', {sql_literal(self.table)}) AS empty_table
+        FROM
+            {self.table_ref(self.table)}
+        {where}
+        """
+
+
 class IqrOutlierCheck(ColumnTransformationCheck):
     """Check if a column value is an outlier based on the interquartile range (IQR) method.
 
@@ -2880,7 +3341,7 @@ class IqrOutlierCheck(ColumnTransformationCheck):
     Args:
         interval_days: Number of historic days to use for IQR calculation.
         how: Check mode - 'both', 'upper', or 'lower' outliers.
-        iqr_factor: Multiplier for IQR range (minimum 1.5).
+        iqr_factor: Multiplier for IQR range, from 1.5 (Tukey's outliers) to 3 (far out).
         min_history: The values (non-NULL) the days before need at least, or the check is an `ERROR`: quartiles of a
             single value (or a few) fail any other one (https://github.com/ottogroup/koality/issues/268).
 
@@ -2907,6 +3368,8 @@ class IqrOutlierCheck(ColumnTransformationCheck):
     """
 
     MIN_IQR_FACTOR = 1.5
+    #: Tukey's far-out factor; a larger one flags hardly any row (https://github.com/ottogroup/koality/issues/444)
+    MAX_IQR_FACTOR = 3.0
 
     def __init__(
         self,
@@ -2933,9 +3396,8 @@ class IqrOutlierCheck(ColumnTransformationCheck):
             factor = float(iqr_factor) if is_number else math.nan
         except (ValueError, OverflowError):  # a signaling NaN, an int beyond a float's range
             factor = math.nan
-        # reasonable lower bound for iqr_factor
-        if not math.isfinite(factor) or factor < self.MIN_IQR_FACTOR:
-            msg = f"iqr_factor must be a number of at least {self.MIN_IQR_FACTOR}, not {iqr_factor!r}"
+        if not math.isfinite(factor) or not self.MIN_IQR_FACTOR <= factor <= self.MAX_IQR_FACTOR:
+            msg = f"iqr_factor must be a number from {self.MIN_IQR_FACTOR} to {self.MAX_IQR_FACTOR}, not {iqr_factor!r}"
             raise KoalityError(msg)
         self.iqr_factor = factor
 
@@ -3106,6 +3568,7 @@ class FreshnessCheck(DataQualityCheck):
     (UTC). The date filter doesn't select the rows, so a table whose latest data is older than the checked day gives
     its age instead of missing data; the other filters (e.g. an identifier filter) do. A table without any value
     fails as missing data. Timestamps without a time zone are read as UTC; a DATE counts from the start of its day.
+    A TIMESTAMPTZ's rows are cut at midnight UTC, in any session time zone.
 
     Args:
         table: The table to check (e.g. "orders", or "dataset.orders" in BigQuery).
@@ -3170,6 +3633,9 @@ class FreshnessCheck(DataQualityCheck):
         # The error of fetching the latest value (with a database_accessor), which is then the check's own error
         self.latest_error: Exception | None = None
         self._latest_is_text = False
+        #: Whether a text latest value with a UTC offset is read as its instant, as DuckDB cuts the rows; the executor
+        #: sets it from the backend that fetches the value (`Backend.reads_text_offsets`)
+        self.text_as_instant = True
         super().__init__(
             database_accessor=database_accessor,
             database_provider=database_provider,
@@ -3207,14 +3673,14 @@ class FreshnessCheck(DataQualityCheck):
         filters = {name: cfg for name, cfg in self.filters.items() if cfg.get("type") != "date"}
         where = self.assemble_where_statement(filters, strip_dotted_columns=False, dialect=dialect)
         if self.last_day is not None:
-            day = dialect.date_literal(self.last_day.isoformat())
+            day = self.last_day.isoformat()
             columns = [self.check_column]
             if self.date_column not in (None, self.check_column):
                 # Also on the date filter's column: rows of later days don't count, and a partitioned source (e.g.
                 # BigQuery with require_partition_filter) gets a filter on its partition column
                 columns.append(self.date_column)
-            for column in columns:
-                condition = f"{dialect.date_column(dialect.column(column))} <= {day}"
+            # Read as the latest value is (a text timestamp with its UTC offset)
+            for condition in (dialect.through_day(dialect.column(column), day) for column in columns):
                 where = f"{where}\n    AND {condition}" if where else f"WHERE\n    {condition}"
         return f"""
         SELECT
@@ -3234,10 +3700,19 @@ class FreshnessCheck(DataQualityCheck):
         """Assemble the query of the time from the latest value to the reference time, in `unit`."""
         reference = f"TIMESTAMP '{self.reference_time.isoformat(sep=' ')}'"
         # A date or timestamp as it is (a TIMESTAMPTZ keeps its instant); text, e.g. from SQLite, read as a timestamp
-        latest = "CAST(latest AS TIMESTAMP)" if self._latest_is_text else "latest"
+        # in UTC, or with its UTC offset if it has one, which a cast to TIMESTAMP drops
+        # (https://github.com/ottogroup/koality/issues/423)
+        latest = (
+            f"COALESCE(CASE WHEN regexp_matches(upper(trim(latest)), '{TEXT_UTC_OFFSET}') "
+            "THEN epoch(TRY_CAST(upper(trim(latest)) AS TIMESTAMPTZ)) END, epoch(CAST(latest AS TIMESTAMP)))"
+            if self._latest_is_text and self.text_as_instant
+            else "epoch(CAST(latest AS TIMESTAMP))"
+            if self._latest_is_text
+            else "epoch(latest)"
+        )
         return f"""
         SELECT
-            ROUND((epoch({reference}) - epoch({latest})) / {self.UNITS[self.unit]}, 3) AS {self.name}
+            ROUND((epoch({reference}) - {latest}) / {self.UNITS[self.unit]}, 3) AS {self.name}
         FROM
             {self._latest()}
         """
@@ -3291,6 +3766,98 @@ class FreshnessCheck(DataQualityCheck):
         """
 
 
+class LagCheck(ColumnTransformationCheck):
+    """Check a quantile of the time between two timestamp columns of a row, e.g. from an event to its row's load.
+
+    The value is the `quantile` (interpolated, `QUANTILE_CONT`) of `end_column - start_column` in `unit` over the
+    filtered rows, rounded to 3 decimals; rows with a NULL in either column are left out, and an end before its start
+    is a negative lag. A timestamp without a time zone is read as UTC, a TIMESTAMPTZ as the instant it is, in any
+    session time zone (https://github.com/ottogroup/koality/issues/422); a date counts from the start of its day, and
+    text (e.g. from SQLite) as a timestamp in UTC, or with its UTC offset if it has one. The results show the columns
+    as its check column (`start_column, end_column`).
+
+    Args:
+        table: The table to check (e.g. "events", or "dataset.events" in BigQuery).
+        start_column: The timestamp the lag starts at, e.g. the event's time.
+        end_column: The timestamp the lag ends at, e.g. the time the row was loaded.
+        lower_threshold: The check fails if its result is below this.
+        upper_threshold: The check fails if its result is above this, e.g. 30 for 95% of rows within 30 minutes.
+        quantile: The quantile, from 0 to 1 (e.g. 0.5 for the median, 0.95 for the 95th percentile).
+        unit: The unit of the value and the thresholds: "minutes", "hours" or "days".
+
+    `database_accessor` and `database_provider` are as in [`DataQualityCheck`][koality.checks.DataQualityCheck].
+    Further keyword options: see [`CheckOptions`][koality.checks.CheckOptions].
+
+    Example:
+        ```python
+        from koality.checks import LagCheck
+
+        LagCheck(
+            database_accessor="",
+            database_provider=None,
+            table="events",
+            start_column="event_time",
+            end_column="loaded_at",
+            quantile=0.95,
+            unit="minutes",
+            upper_threshold=30,
+            filters={"partition_date": {"column": "event_date", "value": "2024-01-31", "type": "date"}},
+        )
+        ```
+
+    """
+
+    def __init__(
+        self,
+        database_accessor: str,
+        database_provider: DatabaseProvider | None,
+        table: str,
+        start_column: str,
+        end_column: str,
+        lower_threshold: float = -math.inf,
+        upper_threshold: float = math.inf,
+        *,
+        quantile: float,
+        unit: Literal["minutes", "hours", "days"],
+        **options: Unpack[CheckOptions],
+    ) -> None:
+        """Initialize the lag check."""
+        if unit not in FreshnessCheck.UNITS:
+            msg = f"unit must be one of {', '.join(FreshnessCheck.UNITS)}, not {unit!r}"
+            raise KoalityError(msg)
+        for name, column in (("start_column", start_column), ("end_column", end_column)):
+            if not isinstance(column, str) or column.strip() in ("", "*"):
+                msg = f"LagCheck needs a timestamp or date column as {name}, not {column!r}"
+                raise KoalityError(msg)
+        self.start_column = start_column
+        self.end_column = end_column
+        self.quantile = _quantile(quantile)
+        self.unit = unit
+        super().__init__(
+            database_accessor=database_accessor,
+            database_provider=database_provider,
+            table=table,
+            # The results show the columns as its check column, as a DuplicateCheck's composite key
+            check_column=f"{start_column}, {end_column}",
+            lower_threshold=lower_threshold,
+            upper_threshold=upper_threshold,
+            transformation_name=f"lag_{_quantile_name(self.quantile)}_{unit}",
+            **options,
+        )
+
+    def assemble_name(self) -> str:
+        """Return the check name, e.g. `event_time_loaded_at_lag_quantile_0_95_minutes`."""
+        columns = (column_name_part(self.start_column), column_name_part(self.end_column))
+        return f"{'_'.join(columns)}_{self.transformation_name}"
+
+    def transformation_statement(self) -> str:
+        """Return the SQL statement of the quantile of the lags in `unit`."""
+        start = _epoch_utc(self.in_memory_name(self.start_column))
+        end = _epoch_utc(self.in_memory_name(self.end_column))
+        lag = f"(\n{end}\n-\n{start}\n) / {FreshnessCheck.UNITS[self.unit]}"
+        return f"ROUND(QUANTILE_CONT({lag}, {self.quantile!r}), 3) AS {self.name}"
+
+
 class CustomSqlCheck(DataQualityCheck):
     """Check the single numeric value of your own SQL query, e.g. the share of orders with a negative revenue.
 
@@ -3337,8 +3904,6 @@ class CustomSqlCheck(DataQualityCheck):
     NAME_PATTERN: ClassVar[re.Pattern[str]] = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
     #: The option its SQL comes from, for errors in it
     SQL_OPTION: ClassVar[str] = "sql"
-    #: Trailing semicolons (also before a final comment), which would end the query the SQL is embedded in
-    TRAILING_SEMICOLONS: ClassVar[re.Pattern[str]] = re.compile(r";(?:[;\s]|--[^\n]*+|/\*(?:[^*]|\*(?!/))*+\*/)*+$")
     #: A column in `sql`, replaced with its name in the data (see `in_memory_name`)
     COLUMN_PLACEHOLDER: ClassVar[re.Pattern[str]] = re.compile(r"\{column:([^{}]*)\}")
     #: Metric names of a missing table or missing data, which the executor and reports treat as such
@@ -3367,17 +3932,24 @@ class CustomSqlCheck(DataQualityCheck):
         if name in self.RESERVED_NAMES:
             msg = f"name can't be {name!r}, the metric name of missing data"
             raise KoalityError(msg)
-        if "{table}" not in sql:
+        # In its code: one in a comment or a literal isn't replaced (https://github.com/ottogroup/koality/issues/426)
+        if "{table}" not in sql_code(sql, backslash_escapes=False):
             msg = "sql must read the table as {table}, which stands for its data (fetched with a database_accessor)"
             raise KoalityError(msg)
         if options.get("metric_name") is not None:
             msg = f"a {type(self).__name__}'s metric name is its name; set name instead of metric_name"
             raise KoalityError(msg)
         self.metric_name = name
-        self.sql = self.TRAILING_SEMICOLONS.sub("", sql.strip()).rstrip()
+        # Run in DuckDB, so read as DuckDB reads it
+        self.sql = strip_trailing_semicolons(sql, backslash_escapes=False)
         self.columns = list(columns) if columns else None
         #: The columns `sql` names as `{column:...}`, which the executor fetches as well
-        self.sql_columns = list(dict.fromkeys(column.strip() for column in self.COLUMN_PLACEHOLDER.findall(self.sql)))
+        self.sql_columns = list(
+            dict.fromkeys(
+                column.strip()
+                for column in self.COLUMN_PLACEHOLDER.findall(sql_code(self.sql, backslash_escapes=False))
+            ),
+        )
         if "" in self.sql_columns:
             msg = f"{self.SQL_OPTION} names a blank column as {{column:}}; name one, e.g. {{column:info.shop}}"
             raise KoalityError(msg)
@@ -3401,9 +3973,14 @@ class CustomSqlCheck(DataQualityCheck):
 
     def with_placeholders(self, sql: str) -> str:
         """Return `sql` with `{column:...}` (the column's name in the data), `{table}` and `{where}` replaced."""
-        sql = self.COLUMN_PLACEHOLDER.sub(lambda match: self.in_memory_name(match.group(1).strip()), sql)
-        # str.replace, not str.format: the SQL may contain other braces, e.g. a struct literal
-        return sql.replace("{table}", self.table_ref(self.table)).replace("{where}", self.where_statement())
+
+        def replace(code: str) -> str:
+            code = self.COLUMN_PLACEHOLDER.sub(lambda match: self.in_memory_name(match.group(1).strip()), code)
+            # str.replace, not str.format: the SQL may contain other braces, e.g. a struct literal
+            return code.replace("{table}", self.table_ref(self.table)).replace("{where}", self.where_statement())
+
+        # Not in a string literal or a comment (https://github.com/ottogroup/koality/issues/426)
+        return in_sql_code(sql, replace, backslash_escapes=False)
 
     def assemble_query(self) -> str:
         """Return `sql` with its placeholders replaced, as one value cast to DOUBLE (non-numeric text errors)."""
@@ -3482,7 +4059,7 @@ class ConditionCheck(CustomSqlCheck):
     ) -> None:
         """Initialize the condition check."""
         # A trailing semicolon would end the query it is embedded in, as in a CustomSqlCheck's sql
-        self.condition = self.TRAILING_SEMICOLONS.sub("", condition.strip()).rstrip()
+        self.condition = strip_trailing_semicolons(condition, backslash_escapes=False)
         if not self.condition:
             msg = "condition can't be blank; write a SQL boolean expression, e.g. delivered_at >= ordered_at"
             raise KoalityError(msg)

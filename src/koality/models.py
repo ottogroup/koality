@@ -107,8 +107,9 @@ FilterOperator = Literal["=", "!=", "<", ">", "<=", ">=", "IN", "NOT IN", "LIKE"
 FilterType = Literal["date", "identifier", "other"]
 
 # Filter value types - single values or lists for IN/NOT IN operators, None for IS NULL. bool is listed so that
-# true/false stay booleans (written TRUE/FALSE) rather than becoming 1/0, which BigQuery can't compare with a BOOL
-FilterValue = str | bool | int | float | datetime | list[str | bool | int | float | datetime] | None
+# true/false stay booleans (written TRUE/FALSE) rather than becoming 1/0, which BigQuery can't compare with a BOOL;
+# date so that an unquoted YAML date stays one, not a midnight datetime (https://github.com/ottogroup/koality/issues/432)
+FilterValue = str | bool | int | float | date | datetime | list[str | bool | int | float | date | datetime] | None
 
 # Identifier column naming options for result output
 # - "identifier": outputs "column=value" format (e.g., "shop_code=EC0601")
@@ -262,7 +263,7 @@ class DatabaseProvider:
     readonly: bool
     encrypted: bool
     cipher: str | None
-    options: str | None = None
+    options: dict[str, str] | None = None
 
 
 type CHECK = (
@@ -283,8 +284,10 @@ type CHECK = (
     | _OccurrenceCheck
     | _MatchRateCheck
     | _RelCountChangeCheck
+    | _RelChangeCheck
     | _IqrOutlierCheck
     | _FreshnessCheck
+    | _LagCheck
     | _CustomSqlCheck
     | _ConditionCheck
     | _ReconciliationCheck
@@ -346,6 +349,59 @@ def _all_alert_results() -> list[AlertResult]:
     return ["fail", "error", "warn"]
 
 
+def alert_url_problem(url: str, *, guess: bool = True) -> str | None:
+    """Return why an alert can't be sent to `url`, without repeating it (it holds a secret), or None.
+
+    With `guess`, also an @ that looks like the end of a user or password with an unencoded ?, # or /, which a valid
+    URL may have too; the config's validation leaves that guess to sending, so that it fails only that alert.
+
+    Examples:
+        >>> alert_url_problem("https://hooks.example/T0/SECRET") is None
+        True
+        >>> alert_url_problem("https://hooks.example/x?to=ops@example.com") is None
+        True
+        >>> alert_url_problem("https://ci:12?SECRET@hooks.example/x") is None
+        False
+
+    """
+    import urllib.parse  # noqa: PLC0415
+
+    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in url):  # noqa: PLR2004
+        # urlsplit drops \t, \r and \n, so it couldn't be masked (https://github.com/ottogroup/koality/issues/418)
+        return "its URL contains a control character (e.g. a line break)"
+    try:
+        parts = urllib.parse.urlsplit(url)
+        # Raises for a port that isn't a number, e.g. of a password with an unencoded ? (https://ci:pa?ss@host)
+        parts.port  # noqa: B018
+    except ValueError:
+        # urlsplit's error may repeat the netloc, e.g. a user:password@ (https://github.com/ottogroup/koality/issues/417)
+        return "its URL isn't a valid URL"
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return "its URL isn't an http(s) URL"
+    # A guess: https://ci:12?SECRET@host/x is valid, sent to host ci; a host with a dot is taken for a host
+    # (https://github.com/ottogroup/koality/issues/461)
+    # Also the fragment: it isn't sent, but the request goes to the user's name as its host
+    if guess and "@" in parts.path + parts.query + parts.fragment and not _a_host_name(parts.hostname):
+        return (
+            "its URL has an @ after a host without a dot, as of a user or password with an unencoded ?, # or /: "
+            "percent-encode them (%3F, %23, %2F), or an @ after the host (%40)"
+        )
+    return None
+
+
+def _a_host_name(host: str) -> bool:
+    """Return whether `host` (of a URL) is a host's name, with a dot, localhost or an IP, rather than e.g. a user's."""
+    import ipaddress  # noqa: PLC0415
+
+    if "." in host or host == "localhost":
+        return True
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
+
+
 class AlertConfig(BaseModel):
     """Where to send an alert when checks of a run fail or error: a Slack or Microsoft Teams channel, or a webhook.
 
@@ -371,9 +427,12 @@ class AlertConfig(BaseModel):
     @classmethod
     def validate_url(cls, value: str) -> str:
         """Accept an http(s) URL, or one with ${VAR} placeholders, which is checked when the alert is sent."""
-        if "${" not in value and not re.match(r"^https?://[^/\s]+", value, re.IGNORECASE):
+        if "${" not in value and not re.match(r"^https?://[^/\s]+", value.strip(), re.IGNORECASE):
             msg = "expected an http(s) URL or ${VAR} (an environment variable)"
             raise ValueError(msg)
+        # Reported by koality validate already, not only when the alert can't be sent after the run
+        if "${" not in value and (problem := alert_url_problem(value.strip(), guess=False)):
+            raise ValueError(problem)
         return value
 
 
@@ -590,7 +649,10 @@ class _Check(_CheckDefaults):
             msg = "check_column is required: set it on the check or in the defaults"
             raise ValueError(msg)
         if value == "*" and not cls.counts_rows:
-            msg = 'check_column "*" (rows) is only supported by CountCheck and RelCountChangeCheck; name a column'
+            msg = (
+                'check_column "*" (rows) is only supported by CountCheck, RelCountChangeCheck and RelChangeCheck; '
+                "name a column"
+            )
             raise ValueError(msg)
         return value
 
@@ -683,10 +745,29 @@ class _RegexMatchCheck(_SingleTableCheck):
 class _BaseValuesInSetCheck(_SingleTableCheck):
     """Shared fields for values-in-set check configurations."""
 
-    value_set: set[str | bool | int]
+    # float, or 0.0 and 1.0 became booleans and 0.5 was rejected (https://github.com/ottogroup/koality/issues/445);
+    # date for an unquoted YAML date, as of a filter (https://github.com/ottogroup/koality/issues/432)
+    value_set: set[str | bool | int | float | date | datetime]
+
+    @field_validator("value_set", mode="before")
+    @classmethod
+    def _not_booleans_and_numbers(cls, value_set: object) -> object:
+        """Reject a boolean with the number it equals (true and 1, false and 0): the set kept whichever came first."""
+        values = list(value_set) if isinstance(value_set, list | tuple | set | frozenset) else []
+        booleans = {value for value in values if isinstance(value, bool)}
+        if any(value in booleans for value in values if isinstance(value, int | float) and not isinstance(value, bool)):
+            msg = (
+                "value_set has a boolean and the number it equals (true and 1, false and 0), "
+                "which a set can't tell apart"
+            )
+            raise ValueError(msg)
+        return value_set
 
     @field_serializer("value_set", when_used="json")
-    def _sorted_value_set(self, value_set: set[str | bool | int]) -> list[str | bool | int]:
+    def _sorted_value_set(
+        self,
+        value_set: set[str | bool | int | float | date | datetime],
+    ) -> list[str | bool | int | float | date | datetime]:
         """Write the set as a sorted list, the same each run (https://github.com/ottogroup/koality/issues/204)."""
         # Imported here: koality.utils imports this module
         from koality.utils import sorted_values  # noqa: PLC0415
@@ -900,6 +981,64 @@ class _FreshnessCheck(_SingleTableCheck):
     reference: Literal["date", "now"] = "date"
 
 
+class _RelChangeCheck(_SingleTableCheck):
+    """Config model for RelChangeCheck."""
+
+    check_type: Literal["RelChangeCheck"]
+    rolling_days: NumberOfDays
+    # Required: the aggregate per day whose change is checked; not from the defaults, where it may be a
+    # StringLengthCheck's
+    aggregate: Literal["count", "distinct_count", "sum", "avg", "min", "max"]
+    # Every how many days before the checked day count, e.g. 7 for the same weekday; at most rolling_days
+    period: NumberOfDays = 1
+    counts_rows: ClassVar[bool] = True
+    not_from_defaults: ClassVar[frozenset[str]] = frozenset({"aggregate"})
+
+    @model_validator(mode="after")
+    def validate_rows_and_period(self) -> Self:
+        """Rows ("*") are only counted, and a period longer than rolling_days would compare with no day."""
+        if self.check_column == "*" and self.aggregate != "count":
+            msg = f'check_column "*" (rows) can only be counted (aggregate "count"), not with {self.aggregate!r}'
+            raise ValueError(msg)
+        if self.period > self.rolling_days:
+            msg = f"period ({self.period}) is longer than rolling_days ({self.rolling_days}): no day to compare with"
+            raise ValueError(msg)
+        return self
+
+
+class _LagCheck(_SingleTableCheck):
+    """Config model for LagCheck."""
+
+    check_type: Literal["LagCheck"]
+    # It reads start_column and end_column, which the results show as its column; unit and quantile are the check's
+    # own: a FreshnessCheck's unit or a QuantileCheck's quantile in the defaults would change its thresholds' meaning
+    not_from_defaults: ClassVar[frozenset[str]] = frozenset({"check_column", "unit", "quantile"})
+    reads_check_column: ClassVar[bool] = False
+    start_column: str = Field(pattern=r"\S")
+    end_column: str = Field(pattern=r"\S")
+    quantile: Annotated[float, Field(ge=0, le=1), NotABool]
+    # Required: the thresholds are in this unit
+    unit: Literal["minutes", "hours", "days"]
+
+    @field_validator("check_column")
+    @classmethod
+    def reject_check_column(cls, value: str | None) -> str | None:
+        """Reject a check_column, which a LagCheck doesn't read: its columns are start_column and end_column."""
+        if value is not None:
+            msg = "LagCheck reads start_column and end_column, not check_column; remove check_column"
+            raise ValueError(msg)
+        return value
+
+    @field_validator("start_column", "end_column")
+    @classmethod
+    def reject_rows(cls, value: str, info: ValidationInfo) -> str:
+        """Reject "*" (rows), which has no timestamp, as the check does."""
+        if value.strip() == "*":
+            msg = f'{info.field_name} must be a timestamp or date column, not "*"'
+            raise ValueError(msg)
+        return value
+
+
 class _DriftCheck(_SingleTableCheck):
     """Config model for DriftCheck."""
 
@@ -930,8 +1069,9 @@ class _IqrOutlierCheck(_SingleTableCheck):
     uses_thresholds: ClassVar[bool] = False
     interval_days: NumberOfDays
     how: Literal["both", "upper", "lower"]
-    # At least IqrOutlierCheck.MIN_IQR_FACTOR, and finite
-    iqr_factor: Annotated[float, Field(ge=1.5, allow_inf_nan=False), NotABool]
+    # From IqrOutlierCheck.MIN_IQR_FACTOR to MAX_IQR_FACTOR
+    # Tukey's 1.5 (outliers) to 3 (far out) (https://github.com/ottogroup/koality/issues/444)
+    iqr_factor: Annotated[float, Field(ge=1.5, le=3, allow_inf_nan=False), NotABool]
     # The values the days before need at least (fewer: an ERROR)
     min_history: Annotated[int, Field(ge=1), NotABool]
 
@@ -1129,6 +1269,60 @@ def _identifier_filters(check: _Check) -> list[tuple[str, FilterConfig]]:
     return [(name, config) for _, name, config in _all_filters(check) if config.type == "identifier"]
 
 
+def _drop_inherited_nulls(merged: dict, own: object) -> None:
+    """Drop a merged filter's `value: null` that the check doesn't set itself, as if it were left out.
+
+    A null in the defaults (e.g. a blank `value:`) is a value left for each check to set, which is then reported as
+    missing; only a check's own `value: null` is IS NULL (https://github.com/ottogroup/koality/issues/430).
+    """
+    own_filters = own if isinstance(own, dict) else {}
+    for name, config in merged.items():
+        own_config = own_filters.get(name)
+        sets_value = name in own_filters and (not isinstance(own_config, dict) or "value" in own_config)
+        if isinstance(config, dict) and config.get("value", ...) is None and not sets_value:
+            del config["value"]
+
+
+def _drop_inherited_table_nulls(merged: dict, check: dict) -> None:
+    """Drop the nulls of a MatchRateCheck's table filters from the defaults (copied: other checks share them)."""
+    for side in ("filters_left", "filters_right"):
+        filters = merged.get(side)
+        if side in check or not isinstance(filters, dict):
+            continue
+        copied = {name: dict(config) if isinstance(config, dict) else config for name, config in filters.items()}
+        _drop_inherited_nulls(copied, None)
+        merged[side] = copied
+
+
+def _validate_date_value(config: FilterConfig, label: str) -> None:
+    """Raise a ValueError naming the filter (`label`) if its value is parsed as a date but isn't one.
+
+    A `type: date` filter takes one date, its results' DATE; a list of dates is a filter with `parse_as_date`
+    (https://github.com/ottogroup/koality/issues/424).
+    """
+    # Imported here: koality.utils imports this module
+    from koality.utils import parse_date  # noqa: PLC0415
+
+    if config.value is None or not (config.type == "date" or config.parse_as_date):
+        return
+    if config.type == "date" and isinstance(config.value, list):
+        msg = (
+            f"{label} is the date filter, which takes one date (its results' DATE), not a list: "
+            "filter on several dates with a filter of `parse_as_date: true` instead, which, unlike the date filter, "
+            "doesn't cast its column to DATE (a TIMESTAMP column matches only midnight)"
+        )
+        raise ValueError(msg)
+    for value in config.value if isinstance(config.value, list) else [config.value]:
+        try:
+            parse_date(str(value))
+        except ValueError:
+            msg = (
+                f"{label} has the value {str(value)!r}, which isn't a date: expected an ISO date (e.g. 2024-01-31), "
+                "or today, yesterday or tomorrow with an optional offset in days (e.g. yesterday-2)"
+            )
+            raise ValueError(msg) from None
+
+
 def _check_defaults(values: dict) -> dict:
     """Return the defaults that are check fields; run-level settings stay global, unknown keys are reported."""
     return {key: value for key, value in values.items() if key in _CHECK_FIELDS}
@@ -1283,6 +1477,8 @@ class Config(BaseModel):
 
                     # Deep merge for 'filters' dict
                     merged["filters"] = cls._merge_filters(global_filters, bundle_filters, check.get("filters", {}))
+                    _drop_inherited_nulls(merged["filters"], check.get("filters"))
+                    _drop_inherited_table_nulls(merged, check)
                     # Key by key too, so that a check's `how: upper` keeps a default's `method`
                     if "adaptive_thresholds" in merged:
                         defaults_sources = (global_check_defaults, _check_defaults(bundle_defaults))
@@ -1438,7 +1634,14 @@ class Config(BaseModel):
             for check in bundle.checks
             for name, config in _identifier_filters(check)
         }
-        if clashes := sorted(name for name in names if name.upper() in RESULT_FIELDS):
+        # As the check names the field (https://github.com/ottogroup/koality/issues/420); imported here: koality.utils
+        # imports this module
+        from koality.utils import identifier_column_name  # noqa: PLC0415
+
+        def field(name: str) -> str:
+            return name.upper() if identifier_format == "filter_name" else identifier_column_name(name)
+
+        if clashes := sorted(name for name in names if field(name) in RESULT_FIELDS):
             msg = (
                 f"When identifier_format='{identifier_format}', the identifier is stored as a result field, "
                 f"so it must not be named like one of {sorted(RESULT_FIELDS)}. Found: {clashes}"
@@ -1487,14 +1690,36 @@ class Config(BaseModel):
                                 f"Set value in {where}."
                             )
                             raise ValueError(msg)
-                    # Require a value for non-identifier filters (unless operator explicitly allows None)
-                    elif config.value is None and config.operator == "=":
+                    elif (
+                        config.type == "date"
+                        and config.value is None
+                        and "value" in config.model_fields_set
+                        and (config.operator == "=")
+                    ):
+                        msg = (
+                            f"Filter '{name}'{of_field} in check '{check.check_type}' (bundle '{bundle.name}') is the "
+                            "date filter, whose value is its results' DATE: it takes a date, not null (IS NULL)"
+                        )
+                        raise ValueError(msg)
+                    # Require a value for non-identifier filters, unless the operator allows None or the check's
+                    # own `value: null` asks for IS NULL (https://github.com/ottogroup/koality/issues/430)
+                    elif (
+                        config.value is None
+                        and config.operator == "="
+                        # Not the date filter's, whose value is the results' DATE
+                        and ("value" not in config.model_fields_set or config.type == "date")
+                    ):
+                        is_null = "" if config.type == "date" else ", or `value: null` in the check itself for IS NULL"
                         msg = (
                             f"Filter '{name}'{of_field} in check '{check.check_type}' "
                             f"(bundle '{bundle.name}') is missing a value. "
-                            f"Set value in {where}."
+                            f"Set value in {where}{is_null}."
                         )
                         raise ValueError(msg)
+                    _validate_date_value(
+                        config,
+                        f"Filter '{name}'{of_field} in check '{check.check_type}' (bundle '{bundle.name}')",
+                    )
         return self
 
     @model_validator(mode="after")
@@ -1560,6 +1785,8 @@ def config_json_schema() -> dict[str, Any]:
                 check_properties.setdefault(key, value)
     # IqrOutlierCheck computes its thresholds itself and rejects adaptive_thresholds
     defs["_IqrOutlierCheck"]["properties"]["adaptive_thresholds"] = {"type": "null"}
+    # LagCheck reads start_column and end_column, and rejects check_column
+    defs["_LagCheck"]["properties"]["check_column"] = {"type": "null"}
     for name, extra in (("_GlobalDefaults", {"persist_results": {"type": "boolean"}}), ("_LocalDefaults", {})):
         properties = defs[name]["properties"]
         for key, value in {**{key: check_properties[key] for key in sorted(_CHECK_FIELDS)}, **extra}.items():

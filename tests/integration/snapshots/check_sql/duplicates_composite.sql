@@ -2,7 +2,7 @@
 SELECT
             COUNT(*) - COUNT(DISTINCT (d, skuCode)) AS d_skuCode_duplicates
         FROM
-            "koality_stage".main."ShopOrders"
+            "koality_stage"."koality_23c44ce3"."ShopOrders"
 
 WHERE
     CAST(d AS DATE) = DATE '2024-01-10'
@@ -11,7 +11,7 @@ WHERE
 SELECT
             IF(COUNT(*) > 0, '', 'ShopOrders') AS empty_table
         FROM
-            "koality_stage".main."ShopOrders"
+            "koality_stage"."koality_23c44ce3"."ShopOrders"
 
 WHERE
     CAST(d AS DATE) = DATE '2024-01-10'
@@ -21,3 +21,6 @@ COUNT(*) - COUNT(DISTINCT (d, skuCode))
 
 -- source aggregate (bigquery)
 COUNT(*) - COUNT(DISTINCT TO_JSON_STRING(STRUCT(d, skuCode)))
+
+-- source aggregate (snowflake)
+COUNT(*) - COUNT(DISTINCT COALESCE('v' || LENGTH(TO_VARCHAR(d)) || ':' || TO_VARCHAR(d), 'n') || COALESCE('v' || LENGTH(TO_VARCHAR(skuCode)) || ':' || TO_VARCHAR(skuCode), 'n'))

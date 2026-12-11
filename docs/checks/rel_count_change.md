@@ -76,7 +76,7 @@ WITH
     )
 SELECT
     CASE
-        WHEN rolling_avg = 0 THEN 0.0
+        WHEN rolling_avg = 0 THEN IF(dist_cnt = 0, 0.0, CAST('Infinity' AS DOUBLE))
         ELSE ROUND((dist_cnt - rolling_avg) / rolling_avg, 3)
     END AS row_count_change
 FROM
@@ -88,6 +88,9 @@ ON TRUE
 
 ## Pitfalls
 
+- **No count before:** if the days before had no count (e.g. an always-NULL column), the change is 0 if the checked
+  day has none either, and infinity if it has some (from none to some isn't no change), which an `upper_threshold`
+  fails.
 - `distinct` isn't taken from the defaults, where it is a `CountCheck`'s option (with another default): set it on
   the check.
 - Days without rows are left out of the average, not counted as 0: the average is that of the days with rows.

@@ -16,14 +16,18 @@ koality's contract suite runs every check type against each tested database belo
 |---|---|---|---|
 | DuckDB, in memory or a file | DuckDB itself | every run | [Database Connection](../configuration.md#database-connection) |
 | SQLite | the `sqlite` extension | every run | as a DuckDB file, `ATTACH 'f.db' AS src (TYPE sqlite)` |
+| DuckLake (metadata in a DuckDB file, data in a directory) | the `ducklake` extension | every run | [DuckLake](ducklake.md) |
 | PostgreSQL | the `postgres` extension | CI, emulated (Postgres 17) | [PostgreSQL](postgres.md) |
 | MySQL, MariaDB | the `mysql` extension | CI, emulated (MySQL 8.4, MariaDB 11.4) | [MySQL and MariaDB](mysql.md) |
 | Files on S3 (Parquet, CSV, JSON) | the `httpfs` extension | CI, emulated (moto) | [AWS](aws.md) |
 | Iceberg tables via a REST catalog | the `iceberg` extension | CI, emulated (Iceberg REST fixture) | [AWS](aws.md) |
 | Iceberg tables in AWS Glue, S3 Tables | the `iceberg` extension | not tested; follows DuckDB's docs | [AWS](aws.md) |
+| Delta tables in Unity Catalog OSS | the `unity_catalog` and `delta` extensions | CI, emulated (Unity Catalog OSS 0.7.0) | [Databricks and Unity Catalog](unity-catalog.md) |
+| Delta tables in Databricks' Unity Catalog | the `unity_catalog` and `delta` extensions | not tested; follows DuckDB's docs | [Databricks and Unity Catalog](unity-catalog.md) |
 | Google BigQuery | the community `bigquery` extension | CI, emulated and live | [Configuration examples](../configuration.md#examples) |
 | Other databases DuckDB attaches (e.g. MotherDuck) | their extension | not tested | as a DuckDB file |
 | Amazon Athena | AWS's `athena` extension (repository `aws.amazon.com`) | not tested live: opt-in live tests exist, never run ([#189](https://github.com/ottogroup/koality/issues/189)) | [AWS](aws.md#amazon-athena) |
+| Snowflake | the community `snowflake` extension (needs the ADBC Snowflake driver) | not tested against Snowflake: opt-in live tests exist, never run ([#448](https://github.com/ottogroup/koality/issues/448)) | [Snowflake](snowflake.md) |
 
 A database DuckDB attaches as a catalog works through the default backend, so an untested one is likely to work: try
 it with `koality validate --connect` and `koality explain --connect`. One that needs its own SQL can get its own

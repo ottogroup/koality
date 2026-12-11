@@ -92,6 +92,7 @@ starts and removes for the test session:
 | Parquet and CSV files on S3 | [moto](https://docs.getmoto.org/) server, read with `httpfs` |
 | Iceberg | `apache/iceberg-rest-fixture` with its warehouse on moto, attached with the `iceberg` extension; results are also written to it |
 | BigQuery | [`goccy/bigquery-emulator`](https://github.com/goccy/bigquery-emulator), attached with the `bigquery` extension |
+| Unity Catalog | `unitycatalog/unitycatalog` (OSS) with its managed storage in a local directory, attached with the `unity_catalog` extension; results are also written to it |
 
 These tests are marked `services` and excluded from `poe test`. They need Docker
 and the `services` dependency group:
@@ -164,6 +165,24 @@ credentials from the AWS credential chain (e.g. after `aws sso login`) and repor
 KOALITY_ATHENA_LIVE=1 KOALITY_ATHENA_REGION=eu-central-1 KOALITY_ATHENA_WORKGROUP=primary \
 KOALITY_ATHENA_DATABASE=my_db KOALITY_ATHENA_TABLE=orders KOALITY_ATHENA_COLUMN=amount \
 KOALITY_ATHENA_DATE_COLUMN=order_date KOALITY_ATHENA_DATE=2024-01-31 poe test_athena_live
+```
+
+#### Live Snowflake tests
+
+`tests/live_snowflake/` checks koality against a real Snowflake account through the community `snowflake` extension:
+that it installs and attaches with a secret, that the checks' values are the same with `aggregate_at_source`, that
+results are written to Snowflake and read back, and that `validate --connect` finds the columns in
+`INFORMATION_SCHEMA`. **They have never been run**: there's no Snowflake emulator, and the project has no Snowflake
+account, so CI doesn't run them. With an account, install the ADBC Snowflake driver (see
+[Snowflake](docs/databases/snowflake.md#setup)), run them with a password (`KOALITY_SNOWFLAKE_PASSWORD`) or a key pair
+as below, and report the result in [#448](https://github.com/ottogroup/koality/issues/448):
+
+```bash
+KOALITY_SNOWFLAKE_LIVE=1 KOALITY_SNOWFLAKE_ACCOUNT=myorg-myaccount KOALITY_SNOWFLAKE_USER=KOALITY \
+KOALITY_SNOWFLAKE_PRIVATE_KEY_FILE=~/.ssh/snowflake_key.p8 KOALITY_SNOWFLAKE_WAREHOUSE=COMPUTE_WH \
+KOALITY_SNOWFLAKE_DATABASE=ANALYTICS KOALITY_SNOWFLAKE_TABLE=SALES.ORDERS KOALITY_SNOWFLAKE_COLUMN=AMOUNT \
+KOALITY_SNOWFLAKE_DATE_COLUMN=ORDER_DATE KOALITY_SNOWFLAKE_DATE=2024-01-31 \
+KOALITY_SNOWFLAKE_RESULTS_SCHEMA=DQ poe test_snowflake_live
 ```
 
 ### Code Quality

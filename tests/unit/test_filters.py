@@ -8,7 +8,7 @@ import pytest
 
 from koality.checks import DataQualityCheck
 from koality.models import Config, FilterConfig, _Defaults
-from koality.utils import SqlDialect
+from koality.utils import SqlDialect, parse_date
 
 pytestmark = pytest.mark.unit
 
@@ -996,3 +996,346 @@ check_bundles:
 """
         config = Config.from_yaml(yaml_config)
         assert config.check_bundles[0].checks[0].filters["shop_id"].value == "SHOP001"
+
+
+def test_a_quoted_identifier_column_names_the_result_column_unquoted() -> None:
+    """identifier_format column_name: "shop id" names SHOP_ID, not "SHOP ID" (https://github.com/ottogroup/koality/issues/420)."""
+    from koality.checks import CountCheck  # noqa: PLC0415
+
+    check = CountCheck(
+        database_accessor="",
+        database_provider=None,
+        table="t",
+        check_column="*",
+        lower_threshold=1,
+        identifier_format="column_name",
+        filters={"shop": {"column": '"shop id"', "value": "S1", "type": "identifier"}},
+    )
+    assert check.identifier_column == "SHOP_ID"
+
+
+def test_a_dotted_identifier_column_keeps_its_qualifier() -> None:
+    """meta.shop names META.SHOP, as before; only quoted parts are unquoted."""
+    from koality.utils import identifier_column_name  # noqa: PLC0415
+
+    assert identifier_column_name("meta.shop") == "META.SHOP"
+    assert identifier_column_name('meta."shop id"') == "META.SHOP_ID"
+
+
+def test_a_quoted_identifier_column_named_like_a_result_field_is_rejected() -> None:
+    """'"Value"' names VALUE, which it would overwrite."""
+    filters = "{v: {column: '\"Value\"', value: x, type: identifier}}"
+    with pytest.raises(ValueError, match="must not be named like one of"):
+        Config.from_yaml(
+            f"""
+name: test
+database_setup: ""
+database_accessor: ""
+defaults: {{lower_threshold: 1, identifier_format: column_name, filters: {filters}}}
+check_bundles: [{{name: b, checks: [{{check_type: CountCheck, table: t, check_column: '*'}}]}}]
+""",
+        )
+
+
+def _filter_config(filters: str, check: str = "{check_type: CountCheck, table: t1, check_column: '*'}") -> Config:
+    return Config.from_yaml(
+        f"""
+name: test
+database_setup: ""
+database_accessor: ""
+defaults:
+  lower_threshold: 1
+  filters: {filters}
+check_bundles:
+  - name: b
+    checks:
+      - {check}
+""",
+    )
+
+
+class TestFilterValues:
+    """Filter values as YAML writes them and the SQL they give."""
+
+    @staticmethod
+    def _where(config: Config) -> str:
+        filters = config.check_bundles[0].checks[0].filters
+        return DataQualityCheck.assemble_where_statement(DataQualityCheck.get_filters(filters))
+
+    def test_an_explicit_null_value_is_is_null(self) -> None:
+        """The documented IS NULL filter is accepted (https://github.com/ottogroup/koality/issues/430)."""
+        config = _filter_config(
+            "{deleted: {column: deleted_at}}",
+            "{check_type: CountCheck, table: t1, check_column: '*', filters: {deleted: {value: null}}}",
+        )
+        assert self._where(config) == "WHERE\n    deleted_at IS NULL"
+
+    def test_an_unquoted_yaml_date_stays_a_date(self) -> None:
+        """Not a midnight timestamp, which matches nothing on text (https://github.com/ottogroup/koality/issues/432)."""
+        config = _filter_config(
+            "{day: {column: ds, value: 2024-01-10}, days: {column: ds, value: [2024-01-10], operator: IN}}",
+        )
+        assert self._where(config) == "WHERE\n    ds = '2024-01-10'\nAND\n    ds IN ('2024-01-10')"
+
+    def test_a_list_of_dates_is_parsed_with_parse_as_date(self) -> None:
+        """Each date of an IN list (https://github.com/ottogroup/koality/issues/424)."""
+        config = _filter_config(
+            "{days: {column: d, value: [2024-01-01, '2024-01-02T00:00:00Z'], operator: IN, parse_as_date: true}}",
+        )
+        assert self._where(config) == "WHERE\n    d IN ('2024-01-01', '2024-01-02')"
+
+    def test_the_date_filter_rejects_a_list(self) -> None:
+        """The date filter's value is its results' DATE (https://github.com/ottogroup/koality/issues/424)."""
+        with pytest.raises(ValueError, match="Filter 'day' in check 'CountCheck' \\(bundle 'b'\\) is the date filter"):
+            _filter_config("{day: {column: d, value: ['2024-01-01', '2024-01-02'], operator: IN, type: date}}")
+
+    @pytest.mark.parametrize("value", ["notadate", "[2024-01-01, notadate]"])
+    def test_a_value_parsed_as_a_date_that_isnt_one_is_a_configuration_error(self, value: str) -> None:
+        """Not a ValueError when the check is created (https://github.com/ottogroup/koality/issues/424)."""
+        with pytest.raises(ValueError, match="has the value 'notadate', which isn't a date"):
+            _filter_config(
+                f"{{d: {{column: d, value: {value}, operator: IN, parse_as_date: true}}}}"
+                if value.startswith("[")
+                else f"{{d: {{column: d, value: {value}, type: date}}}}",
+            )
+
+    def test_a_date_filter_without_a_value_gives_todays_date(self) -> None:
+        """As adaptive thresholds' check_date, not None (https://github.com/ottogroup/koality/issues/429)."""
+        from koality.adaptive import check_date  # noqa: PLC0415
+        from koality.checks import CountCheck  # noqa: PLC0415
+
+        def dates() -> tuple[str, dt.date]:
+            check = CountCheck(
+                database_accessor="",
+                database_provider=None,
+                table="t",
+                check_column="*",
+                lower_threshold=1,
+                filters={"d": {"column": "d", "type": "date", "operator": "!=", "value": None}},
+            )
+            return check.result_date, check_date(check)
+
+        (result_date, adaptive_date), today = _on_one_day(dates)
+        assert result_date == today.isoformat()
+        assert adaptive_date == today
+
+    def test_value_set_keeps_numbers(self) -> None:
+        """0.0 and 1.0 aren't booleans, 0.5 is accepted (https://github.com/ottogroup/koality/issues/445)."""
+        config = _filter_config(
+            "{}",
+            "{check_type: ValuesInSetCheck, table: t1, check_column: rate, value_set: [0.0, 1.0, 0.5, 2]}",
+        )
+        value_set = config.check_bundles[0].checks[0].value_set
+        assert sorted(value_set) == [0.0, 0.5, 1.0, 2]
+        assert not any(isinstance(value, bool) for value in value_set)
+
+
+@pytest.mark.parametrize("value_set", ["[true, 1.0]", "[0, false]"])
+def test_value_set_rejects_booleans_with_numbers(value_set: str) -> None:
+    """A set can't tell true from 1: it kept whichever came first."""
+    with pytest.raises(ValueError, match="value_set has a boolean and the number it equals"):
+        _filter_config("{}", f"{{check_type: ValuesInSetCheck, table: t1, check_column: c, value_set: {value_set}}}")
+
+
+def test_the_date_filter_rejects_an_explicit_null_with_equals() -> None:
+    """Its value is the results' DATE: IS NULL would label the rows without a date with today's."""
+    with pytest.raises(ValueError, match=r"Filter 'day' .* is the date filter, .* not null"):
+        _filter_config(
+            "{day: {column: d, type: date}}",
+            "{check_type: CountCheck, table: t1, check_column: '*', filters: {day: {value: null}}}",
+        )
+
+
+def test_a_checks_date_filter_rejects_a_list() -> None:
+    """Also when the check is created in Python, without the config model."""
+    from koality.checks import CountCheck  # noqa: PLC0415
+    from koality.exceptions import KoalityError  # noqa: PLC0415
+
+    with pytest.raises(KoalityError, match="The date filter 'd' takes one date"):
+        CountCheck(
+            database_accessor="",
+            database_provider=None,
+            table="t",
+            check_column="*",
+            lower_threshold=1,
+            filters={"d": {"column": "d", "type": "date", "operator": "IN", "value": ["2024-01-01"]}},
+        )
+
+
+@pytest.mark.parametrize("value", ["value: null", "value:"])
+def test_a_null_in_the_defaults_is_a_value_left_to_set(value: str) -> None:
+    """Not IS NULL for every check that doesn't set it; only a check's own null is."""
+    with pytest.raises(ValueError, match=r"Filter 'shop' .*is missing a value"):
+        _filter_config(f"{{shop: {{column: shop_code, {value}}}}}")
+
+    config = _filter_config(
+        f"{{shop: {{column: shop_code, {value}}}}}",
+        "{check_type: CountCheck, table: t1, check_column: '*', filters: {shop: {value: null}}}",
+    )
+    assert TestFilterValues._where(config) == "WHERE\n    shop_code IS NULL"  # noqa: SLF001
+
+
+def test_a_tuple_of_dates_is_parsed_as_a_list() -> None:
+    """As format_filter_value takes it, e.g. from Python."""
+    filters = DataQualityCheck.get_filters(
+        {
+            "d": {
+                "column": "d",
+                "operator": "IN",
+                "parse_as_date": True,
+                "value": ("2024-01-02", "2024-01-01T00:00:00Z"),
+            },
+        },
+    )
+    assert filters["d"]["value"] == ["2024-01-02", "2024-01-01"]
+
+
+def test_an_invalid_date_is_reported_as_written() -> None:
+    """Not upper-cased, so that it can be found in the config."""
+    with pytest.raises(ValueError, match="'yesterdy'"):
+        parse_date("yesterdy")
+
+
+def test_a_date_filter_without_a_value_is_keyed_as_no_date_filter() -> None:
+    """Both write today's DATE, so two such checks measuring other values couldn't be told apart."""
+    from koality.exceptions import KoalityError  # noqa: PLC0415
+    from koality.executor import create_checks  # noqa: PLC0415
+
+    config = Config.from_yaml(
+        """
+name: test
+database_setup: ""
+database_accessor: ""
+defaults: {lower_threshold: 1}
+check_bundles:
+  - name: b
+    checks:
+      - {check_type: CountCheck, table: t, check_column: x}
+      - check_type: CountCheck
+        table: t
+        check_column: x
+        filters: {day: {column: d, type: date, operator: "!=", value: null}}
+""",
+    )
+    with pytest.raises(KoalityError, match="couldn't be told apart"):
+        create_checks(config)
+
+
+def test_a_quoted_and_an_unquoted_yaml_date_measure_the_same() -> None:
+    """The same identifier filter's value, as a date and as text, isn't another value measured."""
+    from koality.executor import create_checks  # noqa: PLC0415
+
+    config = Config.from_yaml(
+        """
+name: test
+database_setup: ""
+database_accessor: ""
+defaults: {lower_threshold: 1}
+check_bundles:
+  - name: a
+    defaults: {filters: {s: {column: s, type: identifier, value: 2024-01-10}}}
+    checks: [{check_type: CountCheck, table: t, check_column: x}]
+  - name: b
+    defaults: {filters: {s: {column: s, type: identifier, value: '2024-01-10'}}}
+    checks: [{check_type: CountCheck, table: t, check_column: x, monitor_only: true}]
+""",
+    )
+    assert len(create_checks(config)) == 2
+
+
+def test_a_check_without_a_date_filter_isnt_keyed_by_today() -> None:
+    """Its results aren't a date filter's of today, also on the day a fixed date is today."""
+    from koality.executor import create_checks  # noqa: PLC0415
+
+    config = Config.from_yaml(
+        """
+name: test
+database_setup: ""
+database_accessor: ""
+defaults: {lower_threshold: 1}
+check_bundles:
+  - name: b
+    checks:
+      - {check_type: CountCheck, table: t, check_column: x}
+      - {check_type: CountCheck, table: t, check_column: x, filters: {day: {column: d, type: date, value: today}}}
+""",
+    )
+    assert len(create_checks(config)) == 2
+
+
+def test_value_set_keeps_an_unquoted_yaml_date() -> None:
+    """As a filter's value does, instead of rejecting it."""
+    config = _filter_config("{}", "{check_type: ValuesInSetCheck, table: t1, check_column: d, value_set: [2024-01-10]}")
+    assert config.check_bundles[0].checks[0].value_set == {dt.date(2024, 1, 10)}
+
+
+def test_value_set_keeps_an_unquoted_yaml_timestamp() -> None:
+    """As a filter's value does."""
+    config = _filter_config(
+        "{}",
+        "{check_type: ValuesInSetCheck, table: t1, check_column: d, value_set: [2024-01-10 08:00:00]}",
+    )
+    assert config.check_bundles[0].checks[0].value_set == {dt.datetime(2024, 1, 10, 8)}  # noqa: DTZ001
+
+
+def test_a_timestamp_and_its_iso_text_measure_other_values() -> None:
+    """Their SQL differs ('2024-01-10 08:00:00' and '2024-01-10T08:00:00'), so do the rows of a text column."""
+    from koality.exceptions import KoalityError  # noqa: PLC0415
+    from koality.executor import create_checks  # noqa: PLC0415
+
+    config = Config.from_yaml(
+        """
+name: test
+database_setup: ""
+database_accessor: ""
+defaults: {lower_threshold: 1}
+check_bundles:
+  - name: a
+    defaults: {filters: {s: {column: s, value: 2024-01-10 08:00:00}}}
+    checks: [{check_type: CountCheck, table: t, check_column: x}]
+  - name: b
+    defaults: {filters: {s: {column: s, value: '2024-01-10T08:00:00'}}}
+    checks: [{check_type: CountCheck, table: t, check_column: x}]
+""",
+    )
+    with pytest.raises(KoalityError, match="measures another value"):
+        create_checks(config)
+
+
+def test_a_null_in_the_defaults_table_filters_is_a_value_left_to_set() -> None:
+    """As in the shared filters: a MatchRateCheck that doesn't set it is missing a value, not IS NULL."""
+    with pytest.raises(ValueError, match=r"Filter 'gone' of filters_left .*is missing a value"):
+        Config.from_yaml(
+            """
+name: test
+database_setup: ""
+database_accessor: ""
+defaults: {lower_threshold: 1, filters_left: {gone: {column: deleted_at, value: null}}}
+check_bundles:
+  - name: b
+    checks:
+      - {check_type: MatchRateCheck, left_table: l, right_table: r, check_column: id, join_columns: [id]}
+""",
+        )
+
+
+def test_a_date_filters_timestamp_and_text_of_one_day_measure_the_same() -> None:
+    """Both are parsed to the date, so their SQL is the same."""
+    from koality.executor import create_checks  # noqa: PLC0415
+
+    config = Config.from_yaml(
+        """
+name: test
+database_setup: ""
+database_accessor: ""
+defaults: {lower_threshold: 1}
+check_bundles:
+  - name: a
+    defaults: {filters: {d: {column: d, type: date, value: 2024-01-10 00:00:00}}}
+    checks: [{check_type: CountCheck, table: t, check_column: x}]
+  - name: b
+    defaults: {filters: {d: {column: d, type: date, value: '2024-01-10'}}}
+    checks: [{check_type: CountCheck, table: t, check_column: x, monitor_only: true}]
+""",
+    )
+    assert len(create_checks(config)) == 2

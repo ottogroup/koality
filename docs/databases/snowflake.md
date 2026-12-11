@@ -1,0 +1,127 @@
+# Snowflake
+
+!!! warning "Not tested against Snowflake"
+
+    There's no Snowflake emulator and the project has no Snowflake account, so neither CI nor the maintainers have run
+    koality against Snowflake. Its tests check the SQL koality builds, and run it in DuckDB standing in for Snowflake.
+    Opt-in live tests exist (`tests/live_snowflake/`, see
+    [CONTRIBUTING](https://github.com/ottogroup/koality/blob/main/CONTRIBUTING.md)); if you run them, or use koality
+    with Snowflake, please report what you find in [issue #448](https://github.com/ottogroup/koality/issues/448).
+
+Koality reads Snowflake through the community [`snowflake` extension](https://duckdb.org/community_extensions/extensions/snowflake)
+(by iqea-ai), which talks to Snowflake through the Arrow ADBC Snowflake driver.
+
+## What the extension does, and what koality does instead
+
+The extension attaches a Snowflake database as a DuckDB catalog (`ATTACH '' AS sf (TYPE snowflake, ...)`) and has a
+passthrough, `snowflake_query(sql, secret)`, that runs SQL in Snowflake as written. The attached catalog:
+
+- is **read-only**: `ATTACH` requires `READ_ONLY`, and it refuses `CREATE TABLE` and `INSERT`;
+- **fetches a whole table** for a query on it, filtering in DuckDB, unless it's attached with `enable_pushdown true`;
+  even then, only comparisons, `IN` and `IS [NOT] NULL` reach Snowflake, and `LIMIT` and aggregates never do.
+
+So koality has a Snowflake backend, picked for a database the extension attached: it sends every query to Snowflake
+through `snowflake_query`, in Snowflake's SQL. Only the columns and rows the checks need are fetched,
+`aggregate_at_source` computes the values in Snowflake, a `result_table` and `keys_table` are written (and read back
+for adaptive thresholds) in Snowflake, and `koality validate --connect` and a `SchemaCheck` read the columns from the
+database's `INFORMATION_SCHEMA`. `snowflake_query` takes a secret's name, so koality needs the database attached with
+a secret (`SECRET`), not a connection string.
+
+## Setup
+
+1. **The extension:** list it in `extensions` (below); `koality setup` or
+   `koality extensions install snowflake@community` installs it ahead of a run, e.g. in a Docker image.
+2. **The ADBC Snowflake driver:** the extension doesn't bundle it, and koality can't install it. Install it with
+   [dbc](https://docs.columnar.tech/dbc/) (`dbc install snowflake`), or with the extension's
+   [installer script](https://github.com/iqea-ai/duckdb-snowflake#adbc-driver-setup), which puts
+   `libadbc_driver_snowflake.so` into DuckDB's extension directory (`~/.duckdb/extensions/<DuckDB version>/<platform>/`);
+   `SNOWFLAKE_ADBC_DRIVER_PATH` points the extension at a driver elsewhere. The ADBC Driver Foundry ships no driver
+   for Intel Macs or Windows on ARM: there, build it from [source](https://github.com/adbc-drivers/snowflake). Without
+   the driver, `ATTACH` fails with "ADBC Snowflake driver (libadbc_driver_snowflake.so) not found" and the places it
+   looked.
+3. **A secret and the attachment** in `database_setup`: a secret of type `snowflake` with the account identifier, the
+   user and its credentials, and the database and warehouse, then the database attached with that secret. Pass the
+   password or the key's passphrase as a [database setup variable](../configuration.md#database-setup-variables)
+   rather than writing it into the file. Key pair authentication:
+
+   ```sql
+   CREATE SECRET koality_snowflake (
+       TYPE snowflake,
+       ACCOUNT 'myorg-myaccount',
+       USER 'KOALITY',
+       AUTH_TYPE 'key_pair',
+       PRIVATE_KEY_FILE '/secrets/snowflake_key.p8',
+       PRIVATE_KEY_PASSWORD '${SNOWFLAKE_KEY_PASSWORD}',
+       DATABASE 'ANALYTICS',
+       WAREHOUSE 'DQ_WH',
+       SCHEMA 'SALES'           -- optional: where a table without a schema is looked up
+   );
+   ATTACH '' AS sf (TYPE snowflake, SECRET koality_snowflake, READ_ONLY);
+   ```
+
+   With a password, `PASSWORD '${SNOWFLAKE_PASSWORD}'` instead of the three key lines. The extension's
+   [authentication docs](https://github.com/iqea-ai/duckdb-snowflake/blob/main/docs/AUTHENTICATION.md) cover OAuth,
+   external browser SSO and Okta.
+
+## Configuration
+
+```yaml
+name: orders-dqm
+extensions:
+  - name: snowflake
+    repository: community
+database_setup: |
+  CREATE SECRET koality_snowflake (TYPE snowflake, ACCOUNT 'myorg-myaccount', USER 'KOALITY',
+      PASSWORD '${SNOWFLAKE_PASSWORD}', DATABASE 'ANALYTICS', WAREHOUSE 'DQ_WH');
+  ATTACH '' AS sf (TYPE snowflake, SECRET koality_snowflake, READ_ONLY);
+database_accessor: sf
+defaults:
+  result_table: DQ.RESULTS    # in Snowflake; the user needs INSERT on it, or CREATE TABLE in DQ to create it
+  aggregate_at_source: true
+  filters:
+    partition_date:
+      column: order_date
+      value: yesterday
+      type: date
+check_bundles:
+  - name: orders
+    defaults:
+      table: SALES.ORDERS
+    checks:
+      - check_type: CountCheck
+        check_column: "*"
+        lower_threshold: 1
+      - check_type: NullRatioCheck
+        check_column: customer_id
+        upper_threshold: 0.01
+```
+
+```bash
+koality run --config_path checks.yaml -dsv SNOWFLAKE_PASSWORD="$SNOWFLAKE_PASSWORD"
+```
+
+The `READ_ONLY` attachment doesn't stop koality from writing `result_table`: it writes through `snowflake_query`, so
+the user's role decides.
+
+## Names, SQL and types
+
+- **Tables** are written as Snowflake names them: `table`, `schema.table` or `database.schema.table`, resolved in the
+  secret's database (and schema), without the attachment's name (`sf.SALES.ORDERS` would be a database `SF`).
+  Snowflake upper-cases a plain name; a double-quoted part (`SALES."Orders"`) keeps its case. A missing table is
+  reported as `table_exists`, as for other databases.
+- **Columns** likewise: `customer_id` is `CUSTOMER_ID` in Snowflake. A column named like a Snowflake reserved keyword
+  (e.g. `order`) is quoted upper-cased (`"ORDER"`); a quoted one (`'"order"'`) keeps its case. Struct fields
+  (`info.shop`) are DuckDB's syntax, not Snowflake's for a `VARIANT` path (`info:shop`), so they can't be checked.
+- **Regular expressions** of a `RegexMatchCheck` computed with `aggregate_at_source` run in Snowflake
+  (`REGEXP_INSTR`, POSIX with Perl's `\d`, `\s` and `\w`), not DuckDB's RE2, so a pattern using syntax only RE2 has
+  (e.g. the `(?i)` flag) can match differently. Without `aggregate_at_source`, the rows are fetched and the pattern
+  runs in DuckDB.
+- **Composite keys** of a `DuplicateCheck` computed with `aggregate_at_source` are compared by their values' text in
+  Snowflake, so equal values written differently count as different there: the same instant in two `TIMESTAMP_TZ`
+  offsets, or a FLOAT `0` and `-0`. Fetched, DuckDB compares the values.
+- **Types** a `SchemaCheck` compares are `INFORMATION_SCHEMA.COLUMNS.DATA_TYPE`'s, without precision or length:
+  `NUMBER`, `FLOAT`, `TEXT`, `BOOLEAN`, `DATE`, `TIMESTAMP_NTZ`, `VARIANT`, ... The rows koality fetches arrive in
+  DuckDB with the extension's types (e.g. `NUMBER` as `DECIMAL(38,0)`, `VARIANT` as `JSON`).
+- **Cost:** Snowflake bills the warehouse's running time, not bytes, so `koality explain --connect` shows no plan or
+  estimate for it. A query resumes a suspended warehouse, and the extension runs a one-row probe of each `SELECT` before
+  it to learn its columns (a write runs once, when `snowflake_query` is bound).

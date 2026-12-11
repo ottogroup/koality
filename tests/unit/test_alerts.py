@@ -1,7 +1,9 @@
 # Copyright (c) 2026 koality maintainers
 """Unit tests for alerts (`koality.alerts`, `koality.models.AlertConfig`): config, messages and sending."""
 
+import io
 import logging
+import urllib.request
 from typing import Any
 
 import pytest
@@ -165,6 +167,124 @@ def test_a_url_that_cant_be_sent_is_not_logged(
     assert "SECRET" not in caplog.text
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://[hooks.example/services/T/B/SECRET",
+        # urlsplit's error repeats the netloc (https://github.com/ottogroup/koality/issues/417)
+        "https://ci:SECRET℀PASS@hooks.example/notify",
+        # urlsplit drops \t, \r and \n, http.client repeats them (https://github.com/ottogroup/koality/issues/418)
+        "http://127.0.0.1:9/h?token=SECRET\nTOKEN",
+        "http://127.0.0.1:9/h?token=SECRET\tTOKEN",
+        # A password with an unencoded ? or #: urlsplit takes "ci:pa" for host and port
+        "https://ci:pa?SECRET@127.0.0.1:9/x",
+        "https://ci:pa#SECRET@127.0.0.1:9/x",
+        # ... also a number, or nothing, before it: a valid port (https://github.com/ottogroup/koality/issues/461)
+        "https://ci:12?SECRET@127.0.0.1:9/x",
+        "https://ci:?SECRET@127.0.0.1:9/x",
+        "https://TOKEN?SECRET@127.0.0.1:9/x",
+        "https://ci:12/SECRET@127.0.0.1:9/x",
+        "https://ci:12#SECRET@127.0.0.1:9/x",
+        "https://TOKEN#SECRET@127.0.0.1:9/x",
+    ],
+)
+def test_a_url_that_urlsplit_rejects_or_alters_is_logged_masked_and_others_are_sent(
+    url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Sending to such a URL fails without raising or logging it, so the next destination still gets its alert."""
+    monkeypatch.setenv("KOALITY_TEST_URL", url)
+    sent = []
+    config = _config(
+        [{"type": "webhook", "url": "${KOALITY_TEST_URL}"}, {"type": "slack", "url": "https://next.example/x"}],
+        [{"name": "b"}],
+    )
+
+    def open_(_: object, request: urllib.request.Request, **__: object) -> io.BytesIO:
+        sent.append(request)
+        return io.BytesIO(b"")
+
+    monkeypatch.setattr(alerts.urllib.request.OpenerDirector, "open", open_)
+
+    with caplog.at_level(logging.INFO, logger="koality.alerts"):
+        alerts.send_run_error_alerts(config, RuntimeError("x"))
+
+    assert [request.full_url for request in sent] == ["https://next.example/x"]
+    assert "Could not send the webhook alert" in caplog.text
+    assert "Sent the slack alert to next.example" in caplog.text
+    assert "SECRET" not in caplog.text
+
+
+def test_a_trailing_line_break_of_a_url_is_dropped(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A variable ending in a line break (e.g. read from a file) is still sent to."""
+    monkeypatch.setenv("KOALITY_TEST_URL", "https://hooks.example/x\n")
+    sent = []
+
+    def open_(_: object, request: urllib.request.Request, **__: object) -> io.BytesIO:
+        sent.append(request)
+        return io.BytesIO(b"")
+
+    monkeypatch.setattr(alerts.urllib.request.OpenerDirector, "open", open_)
+
+    with caplog.at_level(logging.INFO, logger="koality.alerts"):
+        alerts._send(AlertConfig(type="slack", url="${KOALITY_TEST_URL}"), {"text": ""})  # noqa: SLF001
+
+    assert [request.full_url for request in sent] == ["https://hooks.example/x"]
+    assert "Sent the slack alert to hooks.example" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("url", "text"),
+    [
+        ("https://hooks.example/hooks/SEC%2BRET", "Cannot POST /hooks/SEC+RET"),
+        ("https://hooks.example/hooks/SECRET?x=1", "Cannot POST /hooks/SECRET"),
+        ("https://hooks.example/h?token=SEC+RET", "invalid token in /h?token=SEC RET"),
+        ("https://hooks.example/h?token=SECRET", "bad request: token=SECRET"),
+        ("https://hooks.example/h?a=1&token=SECRET0123456789AB", "bad request: token=SECRET0123456789AB"),
+        ("https://hooks.example/hooks/SECRET0123456789AB", "unknown hook SECRET0123456789AB"),
+    ],
+)
+def test_what_a_server_repeats_of_the_path_is_masked(url: str, text: str) -> None:
+    """The path alone or percent-decoded (also + as a space), as servers repeat it."""
+    assert "SEC" not in alerts._mask_url(text, url)  # noqa: SLF001
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://hooks.example/x?to=ops@example.com",
+        "https://chat.example/@team/hook",
+        "http://localhost:8080/x?to=a@b",
+        "http://127.0.0.1:9/x?to=a@b",
+        "https://user:pass@hooks.example/x",
+    ],
+)
+def test_an_at_after_a_host_name_is_accepted(url: str) -> None:
+    """Only an @ after a host without a dot (e.g. a user's name, ci) is taken for an unencoded user or password."""
+    assert alerts.alert_url_problem(url) is None
+
+
+def test_validate_leaves_the_guess_of_a_user_to_sending() -> None:
+    """A dotless host with an @ after it may be a service's (relay): only its alert fails, not the config."""
+    assert AlertConfig(type="webhook", url="http://relay:8080/notify?to=team@corp.example").url
+    assert alerts.alert_url_problem("http://relay:8080/notify?to=team@corp.example") is not None
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["https://ci:pa?SECRET@hooks.example/x", "https://hooks.example/a\nSECRET", "https://[hooks.example/SECRET"],
+)
+def test_validate_rejects_a_literal_url_that_cant_be_sent(url: str) -> None:
+    """Not only after the run, when sending fails; without repeating the URL."""
+    with pytest.raises(ValidationError) as error:
+        AlertConfig(type="webhook", url=url)
+    assert "SECRET" not in str(error.value)
+
+
 def test_alerts_with_the_same_on_in_another_order_share_a_message() -> None:
     """`on` is a set: the same destination with [fail, error] and [error, fail] gets one message."""
     config = _config(
@@ -224,3 +344,67 @@ def test_a_config_error_doesnt_repeat_an_alert_url(
 
     assert "SECRET" not in str(error.value)
     assert "input_value" not in str(error.value)
+
+
+def test_a_short_part_of_the_url_isnt_masked() -> None:
+    """E.g. services or v=1, which are common words of an error, unlikely secrets; also when it decodes shorter."""
+    text = "HTTP 400: services unavailable, /api/v2 deprecated, use v=1x, ////"
+    url = "https://hooks.example/services/api?v=1&p=%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F"
+    assert alerts._mask_url(text, url) == text  # noqa: SLF001
+
+
+def test_a_query_parameter_of_the_url_is_kept_but_its_value_masked() -> None:
+    """E.g. Teams' api-version=2016-06-01: its value alone is short, so the error stays readable."""
+    url = "https://hooks.example/workflows/x/triggers?api-version=2016-06-01&sig=SECRET0123456789ABCDEF"
+    masked = alerts._mask_url("unsupported api-version=2016-06-01, sig SECRET0123456789ABCDEF", url)  # noqa: SLF001
+    assert masked == "unsupported api-version=2016-06-01, sig <url>"
+
+
+def test_text_about_a_url_urlsplit_rejects_is_masked_whole() -> None:
+    """Not knowing what of it the text repeats, e.g. urlsplit's own error with the netloc."""
+    url = "https://ci:SECRET\u2100PASS@hooks.example/x"
+    assert alerts._mask_url("netloc 'ci:SECRET\u2100PASS@hooks.example' is invalid", url) == "<url>"  # noqa: SLF001
+
+
+@pytest.mark.parametrize("url", ["http://[hooks.example/SECRET", "https://ci:12?SECRET@hooks.example/x"])
+def test_why_a_url_cant_be_sent_is_logged(
+    url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Its own message, not masked away."""
+    monkeypatch.setenv("KOALITY_TEST_URL", url)
+    with caplog.at_level(logging.ERROR, logger="koality.alerts"):
+        alerts._send(AlertConfig(type="webhook", url="${KOALITY_TEST_URL}"), {"text": ""})  # noqa: SLF001
+    assert "its URL" in caplog.text
+    assert "SECRET" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("url", "text"),
+    [
+        ("https://hooks.example/h?v=1&SECRETTOKEN0123456789", "unknown key SECRETTOKEN0123456789"),
+        ("https://ci:S3cretPw@hooks.example/x", "invalid credentials ci:S3cretPw"),
+        ("https://ci:S3c%40t@hooks.example/x", "invalid credentials S3c@t"),
+    ],
+)
+def test_a_parameter_without_a_value_and_a_password_are_masked(url: str, text: str) -> None:
+    """E.g. ?SECRET, or the password a server repeats from its basic authentication."""
+    masked = alerts._mask_url(text, url)  # noqa: SLF001
+    assert "SECRET" not in masked
+    assert "S3c" not in masked
+
+
+def test_validate_takes_a_url_with_whitespace_around_it() -> None:
+    """As sending does, which drops it."""
+    assert AlertConfig(type="webhook", url=" https://hooks.example/x ").url
+
+
+def test_a_url_with_whitespace_around_it_is_the_same_destination() -> None:
+    """It's sent stripped, so it shares the message."""
+    config = _config(
+        [{"type": "slack", "url": "https://a.example/x"}],
+        [{"name": "a"}, {"name": "b", "defaults": {"alerts": [{"type": "slack", "url": " https://a.example/x "}]}}],
+    )
+    ((_, bundles),) = alerts.destinations(config)
+    assert bundles == {0, 1}

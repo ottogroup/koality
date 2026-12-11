@@ -2,15 +2,16 @@
 """Contract suite: every check type gives the same results on every backend.
 
 The same fixture data and check configs run through `CheckExecutor` once per backend: the session's in-memory
-DuckDB database, an attached DuckDB file and an attached SQLite file, and (marked `services`, opt-in with
-KOALITY_SERVICES=1) emulated services started with testcontainers: Postgres, MySQL, MariaDB, Parquet and CSV files
-on S3 (moto), Iceberg through a REST catalog, and BigQuery (goccy/bigquery-emulator). The data is adversarial on
-purpose: quotes in values and filter values, NULLs, a mixed-case table and column, an empty table and (where the backend
-has structs) a dotted struct column.
+DuckDB database, an attached DuckDB file, an attached SQLite file and a DuckLake, and (marked `services`, opt-in with
+KOALITY_SERVICES=1) emulated services started with testcontainers: Postgres, MySQL, MariaDB, Parquet and CSV files on
+S3 (moto), Iceberg through a REST catalog, BigQuery (goccy/bigquery-emulator) and Delta tables in Unity Catalog OSS.
+The data is adversarial on purpose: quotes in values and filter values, NULLs, a mixed-case table and column, an empty
+table and (where the backend has structs) a dotted struct column.
 """
 
 import difflib
 import functools
+import json
 import math
 import os
 import statistics
@@ -25,7 +26,14 @@ import duckdb
 import pytest
 from duckdb.sqltypes import DuckDBPyType
 
-from koality.backends import BigQueryBackend, DuckDBBackend, bigquery_literal, duckdb_catalog, register_backend
+from koality.backends import (
+    BigQueryBackend,
+    DuckDBBackend,
+    SnowflakeBackend,
+    bigquery_literal,
+    duckdb_catalog,
+    register_backend,
+)
 from koality.executor import CHECK_MAP, CheckExecutor, create_checks
 from koality.models import Config
 from koality.utils import DUCKDB_DIALECT
@@ -65,6 +73,13 @@ CREATE TABLE {p}keywords ("select" DATE, "order" VARCHAR, "group" VARCHAR);
 INSERT INTO {p}keywords VALUES
     (DATE '2024-01-10', 'A', 'x'), (DATE '2024-01-10', 'A', NULL), (DATE '2024-01-10', 'B', NULL),
     (DATE '2024-01-09', 'A', NULL);
+CREATE TABLE {p}loads (d DATE, event_time TIMESTAMP, loaded_at TIMESTAMPTZ);
+INSERT INTO {p}loads VALUES
+    (DATE '2024-01-10', TIMESTAMP '2024-01-10 10:00:00', TIMESTAMPTZ '2024-01-10 10:30:00+00'),
+    (DATE '2024-01-10', TIMESTAMP '2024-01-10 11:00:00', TIMESTAMPTZ '2024-01-10 13:00:00+01'),
+    (DATE '2024-01-10', TIMESTAMP '2024-01-10 23:00:00', TIMESTAMPTZ '2024-01-11 01:00:00+00'),
+    (DATE '2024-01-10', TIMESTAMP '2024-01-10 12:00:00', NULL),
+    (DATE '2024-01-09', TIMESTAMP '2024-01-09 10:00:00', TIMESTAMPTZ '2024-01-10 10:00:00+00');
 """
 
 STRUCT_SQL = """
@@ -125,6 +140,14 @@ BACKENDS = [
         has_structs=False,
         database_setup=_setup_attached("ATTACH '{path}' AS src (TYPE sqlite)", structs=False),
     ),
+    # A DuckLake catalog: metadata in a DuckDB file, data as Parquet files in a local directory
+    # (https://github.com/ottogroup/koality/issues/446)
+    Backend(
+        "ducklake",
+        accessor="src",
+        has_structs=True,
+        database_setup=_setup_attached("ATTACH 'ducklake:{path}' AS src (DATA_PATH '{path}.files')", structs=True),
+    ),
 ]
 
 
@@ -136,6 +159,7 @@ MARIADB_IMAGE = "mariadb:11.4"
 MOTO_IMAGE = "motoserver/moto:5.2.6"
 ICEBERG_REST_IMAGE = "apache/iceberg-rest-fixture:1.10.1"
 BIGQUERY_EMULATOR_IMAGE = "ghcr.io/goccy/bigquery-emulator:0.8.1"
+UNITY_CATALOG_IMAGE = "unitycatalog/unitycatalog:v0.7.0"
 S3_KEY = "koality"
 
 SERVICE_BACKENDS = [
@@ -146,6 +170,7 @@ SERVICE_BACKENDS = [
     Backend("s3_csv", accessor="", has_structs=False, service="s3_csv_service"),
     Backend("iceberg_rest", accessor="src", has_structs=True, service="iceberg_service", table_prefix="contract."),
     Backend("bigquery_emulator", accessor="bq", has_structs=True, service="bigquery_service", table_prefix="contract."),
+    Backend("unity_catalog", accessor="src", has_structs=True, service="unity_catalog_service"),
 ]
 
 
@@ -370,7 +395,14 @@ def iceberg_service(s3_service: S3) -> Iterator[Service]:
 def _bigquery_type(type_: DuckDBPyType) -> str:
     if type_.id == "struct":
         return "STRUCT<" + ", ".join(f"{name} {_bigquery_type(child)}" for name, child in type_.children) + ">"
-    return {"date": "DATE", "varchar": "STRING", "double": "FLOAT64", "boolean": "BOOL"}[type_.id]
+    return {
+        "date": "DATE",
+        "varchar": "STRING",
+        "double": "FLOAT64",
+        "boolean": "BOOL",
+        "timestamp": "DATETIME",
+        "timestamp with time zone": "TIMESTAMP",
+    }[type_.id]
 
 
 def _bigquery_value(value: object, type_: DuckDBPyType) -> str:
@@ -432,6 +464,61 @@ def bigquery_service(services_enabled: None) -> Iterator[Service]:  # noqa: ARG0
                 conn.execute("CALL bigquery_execute('bq', ?)", [statement])
         conn.close()
         yield Service(setup, EmulatorBigQueryBackend)
+
+
+def _unity_catalog_create(endpoint: str, securable: str, body: dict) -> None:
+    """Create a catalog or schema through Unity Catalog's REST API (DuckDB's extension creates neither)."""
+    request = urllib.request.Request(  # noqa: S310
+        f"{endpoint}/api/2.1/unity-catalog/{securable}",
+        data=json.dumps(body).encode(),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=30):  # noqa: S310
+            pass
+    except urllib.error.HTTPError as e:
+        msg = f"Unity Catalog refused to create {body['name']}: {e.read().decode()}"
+        raise RuntimeError(msg) from e
+
+
+@pytest.fixture(scope="session")
+def unity_catalog_service(
+    services_enabled: None,  # noqa: ARG001
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Iterator[Service]:
+    """Start Unity Catalog OSS with the fixture tables in schema `contract`, attached through `unity_catalog`.
+
+    The catalog's managed storage is a local directory: DuckDB writes and reads the tables' Delta files itself, and
+    the server only keeps their metadata and commits, so it needn't reach the directory
+    (https://github.com/ottogroup/koality/issues/449).
+    """
+    from testcontainers.core.container import DockerContainer  # noqa: PLC0415
+    from testcontainers.core.wait_strategies import HttpWaitStrategy  # noqa: PLC0415
+
+    container = (
+        DockerContainer(UNITY_CATALOG_IMAGE)
+        .with_exposed_ports(8080)
+        .waiting_for(HttpWaitStrategy(8080, "/api/2.1/unity-catalog/catalogs"))
+    )
+    with container:
+        endpoint = f"http://{container.get_container_host_ip()}:{container.get_exposed_port(8080)}"
+        storage = tmp_path_factory.mktemp("unity_catalog")
+        _unity_catalog_create(endpoint, "catalogs", {"name": "koality", "storage_root": storage.as_uri()})
+        # `dqm` for the results, apart from the fixture tables
+        for schema in ("contract", "dqm"):
+            _unity_catalog_create(endpoint, "schemas", {"name": schema, "catalog_name": "koality"})
+        setup = (
+            "INSTALL unity_catalog; INSTALL delta; LOAD unity_catalog; LOAD delta; "
+            # The OSS server, without authorization, ignores the token
+            f"CREATE SECRET (TYPE unity_catalog, TOKEN 'oss', ENDPOINT '{endpoint}', AWS_REGION 'us-east-1'); "
+            # Unity Catalog OSS reports no default schema
+            "ATTACH 'koality' AS src (TYPE unity_catalog, DEFAULT_SCHEMA 'contract')"
+        )
+        conn = _connect(setup)
+        _execute_each(conn, _fixture_sql("src.contract.", structs=True))
+        conn.close()
+        yield Service(setup)
 
 
 @dataclass(frozen=True)
@@ -764,6 +851,48 @@ CASES = [
         },
         1.0,
     ),
+    # The day's amounts, 80 (a NULL left out), against 30 on each of the 7 days before: (80 - 30) / 30
+    Case(
+        "rel_change",
+        {
+            "check_type": "RelChangeCheck",
+            "upper_threshold": 2,
+            "table": "ShopOrders",
+            "check_column": "amount",
+            "rolling_days": 7,
+            "aggregate": "sum",
+        },
+        1.667,
+    ),
+    # 150 against 2024-01-03's 98 only, the one day 7 days apart (the same weekday) in the 9 before
+    Case(
+        "rel_change_same_weekday",
+        {
+            "check_type": "RelChangeCheck",
+            "upper_threshold": 0.5,
+            "table": "daily_metrics",
+            "check_column": "revenue",
+            "rolling_days": 9,
+            "period": 7,
+            "aggregate": "max",
+        },
+        0.531,
+        "FAIL",
+    ),
+    # Lags of 30, 60 (to a time an hour ahead of UTC) and 120 minutes (into the next day); a NULL left out
+    Case(
+        "lag",
+        {
+            "check_type": "LagCheck",
+            "upper_threshold": 90,
+            "table": "loads",
+            "start_column": "event_time",
+            "end_column": "loaded_at",
+            "quantile": 0.5,
+            "unit": "minutes",
+        },
+        60,
+    ),
     Case(
         "iqr_outlier",
         {
@@ -858,11 +987,11 @@ def _config(backend: Backend, database_setup: str, check: dict, **defaults: obje
 
 
 @functools.cache
-def _sqlite_unavailable() -> str | None:
-    """Return why DuckDB cannot load its sqlite extension (e.g. offline without it installed), or None."""
+def _extension_unavailable(name: str) -> str | None:
+    """Return why DuckDB cannot load the extension `name` (e.g. offline without it installed), or None."""
     conn = duckdb.connect()
     try:
-        conn.execute("INSTALL sqlite; LOAD sqlite")
+        conn.execute(f"INSTALL {name}; LOAD {name}")
     except duckdb.Error as e:
         return str(e)
     finally:
@@ -880,8 +1009,8 @@ def _sqlite_unavailable() -> str | None:
 def backend(request: pytest.FixtureRequest) -> Backend:
     """Each backend, skipped if DuckDB cannot load its extension (a service is skipped by `services_enabled`)."""
     backend: Backend = request.param
-    if backend.name == "sqlite" and (reason := _sqlite_unavailable()):
-        pytest.skip(f"DuckDB's sqlite extension is not available: {reason}")
+    if backend.name in ("sqlite", "ducklake") and (reason := _extension_unavailable(backend.name)):
+        pytest.skip(f"DuckDB's {backend.name} extension is not available: {reason}")
     return backend
 
 
@@ -1012,8 +1141,13 @@ def _rendered_sql(case: Case) -> str:
     # A fixed name instead of the executor's random one, so the staged table references are pinned too
     check.staging_catalog = "koality_stage"
     sections = {"query": check.query, "data exists query": check.assemble_data_exists_query()}
-    # Its value computed at the source with aggregate_at_source, in DuckDB's and BigQuery's SQL
-    for name, dialect in (("duckdb", DUCKDB_DIALECT), ("bigquery", BigQueryBackend(duckdb.connect(), "bq", None))):
+    # Its value computed at the source with aggregate_at_source, in DuckDB's, BigQuery's and Snowflake's SQL
+    dialects = (
+        ("duckdb", DUCKDB_DIALECT),
+        ("bigquery", BigQueryBackend(duckdb.connect(), "bq", None)),
+        ("snowflake", SnowflakeBackend(duckdb.connect(), "sf", None)),
+    )
+    for name, dialect in dialects:
         if (aggregate := check.source_aggregate(dialect)) is not None:
             sections[f"source aggregate ({name})"] = aggregate
     text = "".join(f"-- {name}\n{sql.strip()}\n\n" for name, sql in sections.items())
@@ -1466,6 +1600,126 @@ def test_results_persist_to_iceberg(
 
 
 @pytest.mark.services
+def test_results_and_keys_persist_to_unity_catalog(
+    unity_catalog_service: Service,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """`result_table` and `keys_table` are created as managed Delta tables in the catalog, and a second run appends.
+
+    https://github.com/ottogroup/koality/issues/449
+    """
+    setup = unity_catalog_service.database_setup
+    config = Config.model_validate(
+        {
+            "name": "unity-catalog-results",
+            "database_setup": setup,
+            "database_accessor": "src",
+            "defaults": {"result_table": "dqm.results", "keys_table": "dqm.keys", "filters": DATE_FILTER},
+            "check_bundles": [
+                {
+                    "name": "bundle",
+                    "defaults": {"table": "ShopOrders"},
+                    "checks": [
+                        {"check_type": "CountCheck", "check_column": "*", "lower_threshold": 1},
+                        {
+                            "check_type": "NullRatioCheck",
+                            "check_column": "amount",
+                            "upper_threshold": 0,
+                            "diagnostics": {"key_columns": ["skuCode"]},
+                        },
+                    ],
+                },
+            ],
+        },
+    )
+
+    for _ in range(2):
+        executor = make_executor(config)
+        executor.run()
+        assert not executor.check_errored, executor.result_dicts
+
+    conn = _connect(setup)
+    try:
+        results = conn.execute(
+            'SELECT "METRIC_NAME", "VALUE", "RESULT" FROM src.dqm.results ORDER BY ALL',
+        ).fetchall()
+        keys = conn.execute('SELECT "METRIC_NAME", "KEYS" FROM src.dqm.keys').fetchall()
+    finally:
+        conn.close()
+    assert results == [("amount_null_ratio", 0.25, "FAIL")] * 2 + [("row_count", 4.0, "SUCCESS")] * 2
+    assert keys == [("amount_null_ratio", '{"skuCode": "X 1"}')] * 2
+
+
+def test_results_and_keys_persist_to_ducklake(
+    tmp_path: Path,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """result_table and keys_table in a DuckLake catalog: created, appended, and read back as adaptive history."""
+    if reason := _extension_unavailable("ducklake"):
+        pytest.skip(f"DuckDB's ducklake extension is not available: {reason}")
+    setup = _setup_attached("ATTACH 'ducklake:{path}' AS src (DATA_PATH '{path}.files')", structs=True)(tmp_path)
+
+    def config(day: str) -> Config:
+        return Config.model_validate(
+            {
+                "name": "ducklake-results",
+                "database_setup": setup,
+                "database_accessor": "src",
+                "defaults": {
+                    "result_table": "results",
+                    "keys_table": "failing_keys",
+                    "filters": {"d": {"column": "d", "value": day, "type": "date"}},
+                },
+                "check_bundles": [
+                    {
+                        "name": "bundle",
+                        "checks": [
+                            # 2 rows a day before 2024-01-10, 4 on it
+                            {
+                                "check_type": "CountCheck",
+                                "table": "ShopOrders",
+                                "check_column": "*",
+                                "adaptive_thresholds": {"method": "pct_change", "factor": 0.5, "min_history": 2},
+                            },
+                            {
+                                "check_type": "NullRatioCheck",
+                                "table": "ShopOrders",
+                                "check_column": "amount",
+                                "upper_threshold": 0,
+                                "diagnostics": {"key_columns": ["shop"]},
+                            },
+                        ],
+                    },
+                ],
+            },
+        )
+
+    days = ["2024-01-07", "2024-01-08", "2024-01-09", "2024-01-10"]
+    for day in days:
+        executor = make_executor(config(day))
+        executor.run()
+        assert not executor.check_errored, executor.result_dicts
+        if day != days[-1]:
+            # A DuckLake catalog's metadata file is attached by one connection at a time
+            executor.duckdb_client.close()
+
+    # The last day's count's thresholds come from the three days before, read from the lake: 2 rows ± 50%
+    count = executor.checks[0]
+    assert (count.lower_threshold, count.upper_threshold) == (1.0, 3.0)
+    conn = executor.duckdb_client
+    results = conn.execute('SELECT "DATE", "METRIC_NAME", "RESULT" FROM src.results ORDER BY ALL').fetchall()
+    keys = conn.execute('SELECT "KEYS" FROM src.failing_keys').fetchall()
+
+    assert [(str(date), metric, result) for date, metric, result in results] == [
+        *((day, metric, "SUCCESS") for day in days[:-1] for metric in ("amount_null_ratio", "row_count")),
+        ("2024-01-10", "amount_null_ratio", "FAIL"),
+        ("2024-01-10", "row_count", "FAIL"),
+    ]
+    # The null amount's row, written once
+    assert len(keys) == 1
+
+
+@pytest.mark.services
 @pytest.mark.parametrize("service", ["mysql_service", "mariadb_service"])
 def test_results_persist_to_mysql(
     service: str,
@@ -1541,7 +1795,7 @@ def test_open_threshold_is_null_in_a_catalog_without_infinity_without_accessor(
 
     SQLite stands in for MySQL, which has no infinity (https://github.com/ottogroup/koality/issues/447).
     """
-    if reason := _sqlite_unavailable():
+    if reason := _extension_unavailable("sqlite"):
         pytest.skip(f"DuckDB's sqlite extension is not available: {reason}")
     monkeypatch.setattr(duckdb_catalog, "_WITHOUT_INFINITY", frozenset({"sqlite"}))
     conn = duckdb.connect()

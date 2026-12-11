@@ -28,7 +28,7 @@ import urllib.request
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
-from koality.models import AlertConfig, Config
+from koality.models import AlertConfig, Config, alert_url_problem
 from koality.report import check_records, counts_line, json_report, summary
 
 if TYPE_CHECKING:
@@ -41,6 +41,13 @@ TIMEOUT = 10
 # A message lists this many checks, then how many more there are
 _MAX_LISTED = 20
 _MAX_MESSAGE_LENGTH = 500
+# A path segment or query value is masked alone from this length: a secret (Slack's 24 characters), not a word
+_MIN_MASKED_PART = 16
+_MIN_MASKED_PATH = 8
+_MIN_MASKED_PASSWORD = 4
+# An HTTP error's body: read, masked, then cut to what's logged
+_MAX_ERROR_READ = 8 * 1024
+_MAX_ERROR_BODY = 200
 _VARIABLE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _RESULTS = {"fail": "FAIL", "error": "ERROR", "warn": "WARN"}
 
@@ -98,7 +105,7 @@ def destinations(config: Config) -> list[tuple[AlertConfig, set[int]]]:
     for position, bundle in enumerate(config.check_bundles):
         alerts = config.defaults.alerts if bundle.defaults.alerts is None else bundle.defaults.alerts
         for alert in alerts:
-            key = (alert.type, alert.url, frozenset(alert.on))
+            key = (alert.type, alert.url.strip(), frozenset(alert.on))
             found.setdefault(key, (alert, set()))[1].add(position)
     return list(found.values())
 
@@ -190,7 +197,7 @@ def _send(alert: AlertConfig, body: dict[str, Any]) -> None:
     """POST `body` to `alert`'s URL; log, but don't raise, if that fails. The URL, a secret, is never logged."""
     url, host = "", "?"
     try:
-        url = resolve_url(alert.url)
+        url = resolve_url(alert.url).strip()
         host = _http_host(url)
         headers = {"Content-Type": "application/json", "User-Agent": "koality"}
         parts = urllib.parse.urlsplit(url)
@@ -199,9 +206,12 @@ def _send(alert: AlertConfig, body: dict[str, Any]) -> None:
             user = urllib.parse.unquote(parts.username or "")
             password = urllib.parse.unquote(parts.password or "")
             headers["Authorization"] = "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode("ascii")
-            url = urllib.parse.urlunsplit(parts._replace(netloc=parts.netloc.rpartition("@")[2]))
+        if "@" in parts.netloc:
+            url_sent = urllib.parse.urlunsplit(parts._replace(netloc=parts.netloc.rpartition("@")[2]))
+        else:
+            url_sent = url
         request = urllib.request.Request(  # noqa: S310 - http(s) only, checked above
-            url,
+            url_sent,
             data=json.dumps(body).encode("utf-8"),
             headers=headers,
             method="POST",
@@ -213,9 +223,12 @@ def _send(alert: AlertConfig, body: dict[str, Any]) -> None:
         detail = ""
         with contextlib.suppress(Exception):  # only for the log
             # A server may repeat the requested path (e.g. "Cannot POST /hooks/<secret>")
-            detail = _mask_url(e.read(200).decode("utf-8", errors="replace").strip(), url)
+            response = e.read(_MAX_ERROR_READ).decode("utf-8", errors="replace").strip()
+            detail = _mask_url(response, url)[:_MAX_ERROR_BODY]
         e.close()
         _log_failure(alert, host, f"HTTP {e.code} {e.reason}" + (f": {detail}" if detail else ""))
+    except _UrlError as e:
+        _log_failure(alert, host, str(e))
     except Exception as e:  # noqa: BLE001 - an alert never fails the run
         _log_failure(alert, host, _mask_url(str(e) or type(e).__name__, url))
     else:
@@ -229,22 +242,56 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def _mask_url(text: str, url: str) -> str:
-    """Return `text` with `url` and its path and query (which http.client repeats, e.g. quoted) as `<url>`."""
-    parts = urllib.parse.urlsplit(url)
+    """Return `text` with `url` and the parts of it a server or http.client repeats as `<url>`.
+
+    That's the selector (path and query, also quoted), the path or the query alone, a path segment or a query value
+    alone, also percent-decoded; a short part (e.g. /api, services) only within a longer one.
+    """
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        # Not split, so not knowing what of it the text repeats (https://github.com/ottogroup/koality/issues/417)
+        return "<url>"
     selector = parts.path + (f"?{parts.query}" if parts.query else "")
-    for secret in sorted({url, selector, repr(selector)[1:-1]}, key=len, reverse=True):
+    # A query's values, or a parameter without one (?SECRET)
+    alone = {*parts.path.split("/"), *(value if sep else key for key, sep, value in map(_pair, parts.query.split("&")))}
+    if parts.password and len(parts.password) >= _MIN_MASKED_PASSWORD:
+        alone |= {parts.password}
+    pieces = {piece for piece in (parts.path, parts.query) if len(piece) >= _MIN_MASKED_PATH}
+    pieces |= {piece for piece in alone if len(piece) >= _MIN_MASKED_PART or piece == parts.password}
+    secrets = {url, selector, repr(selector)[1:-1], *pieces}
+    if parts.password:
+        # Also decoded (p%40ss as p@ss), from the same length
+        secrets |= {
+            decoded
+            for decode in (urllib.parse.unquote, urllib.parse.unquote_plus)
+            if len(decoded := decode(parts.password)) >= _MIN_MASKED_PASSWORD
+        }
+    secrets |= {
+        decoded
+        for piece in pieces | {selector}
+        for decode in (urllib.parse.unquote, urllib.parse.unquote_plus)
+        if len(decoded := decode(piece)) >= _MIN_MASKED_PATH
+    }
+    for secret in sorted(secrets, key=len, reverse=True):
         if len(secret) > 1:
             text = text.replace(secret, "<url>")
     return text
 
 
+def _pair(parameter: str) -> tuple[str, str, str]:
+    return parameter.partition("=")
+
+
+class _UrlError(ValueError):
+    """Why an alert's URL can't be sent to (`alert_url_problem`), without repeating it."""
+
+
 def _http_host(url: str) -> str:
-    """Return the host of `url`; a ValueError if it isn't an http(s) URL (urllib would also open e.g. a file)."""
-    parts = urllib.parse.urlsplit(url)
-    if parts.scheme not in ("http", "https") or not parts.hostname:
-        msg = "its URL isn't an http(s) URL"
-        raise ValueError(msg)
-    return parts.hostname
+    """Return the host of `url`; a _UrlError if it can't be sent to (`alert_url_problem`)."""
+    if problem := alert_url_problem(url):
+        raise _UrlError(problem)
+    return urllib.parse.urlsplit(url).hostname or ""
 
 
 def _log_failure(alert: AlertConfig, host: str, reason: str) -> None:

@@ -9,7 +9,14 @@ from pydantic import BaseModel, ValidationError
 
 from koality.checks import DriftCheck
 from koality.exceptions import KoalityError
-from koality.models import Config, _DriftCheck, _IqrOutlierCheck, _RelCountChangeCheck, _RollingValuesInSetCheck
+from koality.models import (
+    Config,
+    _DriftCheck,
+    _IqrOutlierCheck,
+    _RelChangeCheck,
+    _RelCountChangeCheck,
+    _RollingValuesInSetCheck,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -19,6 +26,7 @@ BASE = {"table": "t", "check_column": "x", "filters": DATE_FILTER}
 DAYS = [
     pytest.param(_RollingValuesInSetCheck, "rolling_days", {"value_set": ["a"]}, id="RollingValuesInSetCheck"),
     pytest.param(_RelCountChangeCheck, "rolling_days", {}, id="RelCountChangeCheck"),
+    pytest.param(_RelChangeCheck, "rolling_days", {"aggregate": "sum"}, id="RelChangeCheck"),
     pytest.param(
         _IqrOutlierCheck,
         "interval_days",
@@ -68,9 +76,9 @@ def test_bins_from_2_to_1000(bins: object, valid: bool) -> None:  # noqa: FBT001
         DriftCheck("", None, "t", "x", 7, method="psi", bins=bins, filters=DATE_FILTER)  # ty: ignore[invalid-argument-type]
 
 
-@pytest.mark.parametrize("factor", [1.0, 1.49, math.inf, math.nan])
+@pytest.mark.parametrize("factor", [1.0, 1.49, 3.01, math.inf, math.nan])
 def test_iqr_factor_as_the_check_takes_it(factor: float) -> None:
-    """The config rejects an iqr_factor below 1.5 or not finite, as IqrOutlierCheck does."""
+    """The config rejects an iqr_factor below 1.5, above 3 or not finite, as IqrOutlierCheck does."""
     with pytest.raises(ValidationError, match="iqr_factor"):
         _IqrOutlierCheck.model_validate({**IQR, "iqr_factor": factor, "min_history": 1})
     assert _IqrOutlierCheck.model_validate({**IQR, "iqr_factor": 1.5, "min_history": 1}).iqr_factor == 1.5

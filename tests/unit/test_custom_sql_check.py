@@ -140,3 +140,145 @@ def test_column_placeholders_name_the_columns_as_the_data_does() -> None:
 
     assert check.sql_columns == ["info.shop", "order"]
     assert 'SELECT MAX(info.shop) + MAX("order") FROM "orders"' in check.query
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        ("SELECT 1 FROM {table};", "SELECT 1 FROM {table}"),
+        ("SELECT 1 FROM {table}; -- done\n;", "SELECT 1 FROM {table}"),
+        ("SELECT COUNT(*) FROM {table} WHERE note = 'a; -- b'", "SELECT COUNT(*) FROM {table} WHERE note = 'a; -- b'"),
+        ("SELECT COUNT(*) FROM {table} /* ; */", "SELECT COUNT(*) FROM {table} /* ; */"),
+    ],
+)
+def test_only_trailing_semicolons_outside_literals_and_comments_are_stripped(sql: str, expected: str) -> None:
+    """A semicolon in a string literal or a comment isn't the SQL's end (https://github.com/ottogroup/koality/issues/426)."""
+    check = CustomSqlCheck(database_accessor="", database_provider=None, table="t", name="n", sql=sql)
+    assert check.sql == expected
+
+
+def test_placeholders_in_literals_and_comments_are_left_as_they_are() -> None:
+    """`{table}` in a literal and `{where}` in a line comment stay (https://github.com/ottogroup/koality/issues/426)."""
+    check = CustomSqlCheck(
+        database_accessor="",
+        database_provider=None,
+        table="t",
+        name="n",
+        sql="SELECT COUNT(*) -- rows of {table} for ({where})\nFROM {table} {where} AND note = '{table}'",
+        filters={"s": {"column": "s", "value": "A"}},
+    )
+    sql = check.with_placeholders(check.sql)
+    assert "-- rows of {table} for ({where})\n" in sql
+    assert "note = '{table}'" in sql
+    assert 'FROM "t"' in sql
+
+
+def test_table_must_be_read_in_the_sqls_code() -> None:
+    """Not only named in a comment, where it isn't replaced."""
+    with pytest.raises(KoalityError, match="sql must read the table as"):
+        CustomSqlCheck(
+            database_accessor="",
+            database_provider=None,
+            table="t",
+            name="n",
+            sql="SELECT 1 FROM orders -- {table}",
+        )
+
+
+def test_a_quoted_identifier_with_an_apostrophe_isnt_a_literal() -> None:
+    """`"customer's id"`, also in a placeholder, doesn't start a string literal."""
+    check = CustomSqlCheck(
+        database_accessor="",
+        database_provider=None,
+        table="t",
+        name="n",
+        sql='SELECT COUNT("customer\'s id") + COUNT({column:"o\'brien"}) FROM {table} {where}',
+    )
+    sql = check.with_placeholders(check.sql)
+    assert 'FROM "t"' in sql
+    assert "{column:" not in sql
+    assert check.sql_columns == ['"o\'brien"']
+
+
+def test_a_backslash_escaped_quote_is_read_as_bigquery_writes_it() -> None:
+    """A BigQuery aggregate's escaped quote ends where BigQuery's literal does."""
+    from koality.checks import in_sql_code  # noqa: PLC0415
+
+    sql = "COUNTIF({column:note} != 'it\\'s') + SUM({column:amount})"
+    replaced = in_sql_code(sql, lambda code: code.replace("{column:amount}", "amount"), backslash_escapes=True)
+    assert replaced.endswith("SUM(amount)")
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT COUNT(*) FILTER (WHERE note = $$it's$$) FROM {table} {where}",
+        "SELECT COUNT(*) FILTER (WHERE note <> E'it\\'s') FROM {table} {where}",
+    ],
+)
+def test_duckdbs_dollar_and_escape_strings_are_literals(sql: str) -> None:
+    """An apostrophe in them doesn't open a literal that swallows the placeholders after it."""
+    check = CustomSqlCheck(database_accessor="", database_provider=None, table="t", name="n", sql=sql)
+    assert 'FROM "t"' in check.with_placeholders(check.sql)
+
+
+@pytest.mark.parametrize(
+    ("aggregate", "expected"),
+    [
+        ("SUM({column:amount}) + COUNTIF(n = 'it\\'s');", "SUM({column:amount}) + COUNTIF(n = 'it\\'s')"),
+        ("COUNTIF(n = '''it's''') + SUM({column:a})", "COUNTIF(n = '''it's''') + SUM({column:a})"),
+    ],
+)
+def test_a_bigquery_aggregate_is_read_with_its_escapes(aggregate: str, expected: str) -> None:
+    """Read before its backend is known: DuckDB's reading leaves a literal open, so BigQuery's escapes apply."""
+    from koality.checks import sql_code, strip_trailing_semicolons  # noqa: PLC0415
+
+    assert strip_trailing_semicolons(aggregate) == expected
+    assert "{column:" in sql_code(aggregate)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT COUNT(*) FROM {table} WHERE p LIKE'%\\' AND q = 'x' {where}",
+        "SELECT COUNT(*) FROM {table} WHERE x = $tag1$it's$tag1$ {where}",
+    ],
+)
+def test_a_word_ending_in_e_and_a_dollar_tag_with_digits_dont_hide_placeholders(sql: str) -> None:
+    """LIKE'...' isn't an E-string, $tag1$ is a dollar quote."""
+    check = CustomSqlCheck(
+        database_accessor="",
+        database_provider=None,
+        table="t",
+        name="n",
+        sql=sql,
+        filters={"s": {"column": "s", "value": "A"}},
+    )
+    assert "{where}" not in check.with_placeholders(check.sql)
+
+
+def test_a_bigquery_aggregate_with_two_escaped_quotes_shows_its_placeholder() -> None:
+    """DuckDB's reading pairs the quotes, hiding the placeholder between them; BigQuery's finds it."""
+    from koality.checks import sql_code  # noqa: PLC0415
+
+    assert "{column:a}" in sql_code("COUNTIF(n = 'it\\'s') + SUM({column:a}) + COUNTIF(m = 'don\\'t')")
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT COUNT(*) FROM {table} /* outer /* inner */ it's */ {where}",
+        "SELECT SUM(net$eur$) FROM {table} WHERE p LIKE 'x\\' {where}",
+    ],
+)
+def test_nested_comments_and_dollars_in_names_dont_hide_placeholders(sql: str) -> None:
+    """DuckDB nests block comments, and allows $ in a name, which doesn't start a dollar quote."""
+    check = CustomSqlCheck(
+        database_accessor="",
+        database_provider=None,
+        table="t",
+        name="n",
+        sql=sql,
+        filters={"s": {"column": "s", "value": "A"}},
+    )
+    assert "{where}" not in check.with_placeholders(check.sql)
