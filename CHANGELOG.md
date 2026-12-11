@@ -37,6 +37,8 @@ Types of changes:
   boolean with the number it equals (`true` and `1`, `false` and `0`), of which the set kept the first, is a
   configuration error ([#445](https://github.com/ottogroup/koality/issues/445))
 - The docs leave out no filter operator: `NOT LIKE` is listed ([#421](https://github.com/ottogroup/koality/issues/421))
+- A report's check that shared an earlier check's missing table read "No data in <table> on <date>"; it reads
+  "Table <table> not found", as the earlier check's
 
 ## [1.1.0] - 2026-12-08
 
