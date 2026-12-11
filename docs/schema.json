@@ -440,6 +440,28 @@
           "title": "Table",
           "type": "string"
         },
+        "cast": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+              "type": "string"
+            },
+            {
+              "patternProperties": {
+                "\\S": {
+                  "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cast"
+        },
         "check_type": {
           "const": "AverageCheck",
           "title": "Check Type",
@@ -489,6 +511,7 @@
                 "RelChangeCheck": "#/$defs/_RelChangeCheck",
                 "RelCountChangeCheck": "#/$defs/_RelCountChangeCheck",
                 "RollingValuesInSetCheck": "#/$defs/_RollingValuesInSetCheck",
+                "RowDiffCheck": "#/$defs/_RowDiffCheck",
                 "SchemaCheck": "#/$defs/_SchemaCheck",
                 "StddevCheck": "#/$defs/_StddevCheck",
                 "StringLengthCheck": "#/$defs/_StringLengthCheck",
@@ -585,6 +608,9 @@
               },
               {
                 "$ref": "#/$defs/_SchemaCheck"
+              },
+              {
+                "$ref": "#/$defs/_RowDiffCheck"
               }
             ]
           },
@@ -771,6 +797,28 @@
         "table": {
           "title": "Table",
           "type": "string"
+        },
+        "cast": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+              "type": "string"
+            },
+            {
+              "patternProperties": {
+                "\\S": {
+                  "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cast"
         },
         "check_type": {
           "const": "ConditionCheck",
@@ -983,6 +1031,28 @@
           "title": "Table",
           "type": "string"
         },
+        "cast": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+              "type": "string"
+            },
+            {
+              "patternProperties": {
+                "\\S": {
+                  "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cast"
+        },
         "check_type": {
           "const": "CountCheck",
           "title": "Check Type",
@@ -1172,6 +1242,28 @@
         "table": {
           "title": "Table",
           "type": "string"
+        },
+        "cast": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+              "type": "string"
+            },
+            {
+              "patternProperties": {
+                "\\S": {
+                  "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cast"
         },
         "check_type": {
           "const": "CustomSqlCheck",
@@ -1375,6 +1467,28 @@
           "title": "Table",
           "type": "string"
         },
+        "cast": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+              "type": "string"
+            },
+            {
+              "patternProperties": {
+                "\\S": {
+                  "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cast"
+        },
         "check_type": {
           "const": "DateGapCheck",
           "title": "Check Type",
@@ -1572,6 +1686,28 @@
           "title": "Table",
           "type": "string"
         },
+        "cast": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+              "type": "string"
+            },
+            {
+              "patternProperties": {
+                "\\S": {
+                  "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cast"
+        },
         "check_type": {
           "const": "DistinctRatioCheck",
           "title": "Check Type",
@@ -1756,6 +1892,28 @@
         "table": {
           "title": "Table",
           "type": "string"
+        },
+        "cast": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+              "type": "string"
+            },
+            {
+              "patternProperties": {
+                "\\S": {
+                  "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cast"
         },
         "check_type": {
           "const": "DriftCheck",
@@ -1969,6 +2127,28 @@
           "title": "Table",
           "type": "string"
         },
+        "cast": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+              "type": "string"
+            },
+            {
+              "patternProperties": {
+                "\\S": {
+                  "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cast"
+        },
         "check_type": {
           "const": "DuplicateCheck",
           "title": "Check Type",
@@ -2170,6 +2350,28 @@
           "title": "Table",
           "type": "string"
         },
+        "cast": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+              "type": "string"
+            },
+            {
+              "patternProperties": {
+                "\\S": {
+                  "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cast"
+        },
         "check_type": {
           "const": "FreshnessCheck",
           "title": "Check Type",
@@ -2334,6 +2536,7 @@
                 "RelChangeCheck",
                 "RelCountChangeCheck",
                 "RollingValuesInSetCheck",
+                "RowDiffCheck",
                 "SchemaCheck",
                 "StddevCheck",
                 "StringLengthCheck",
@@ -2376,6 +2579,28 @@
           ],
           "default": null,
           "title": "Bins"
+        },
+        "cast": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+              "type": "string"
+            },
+            {
+              "patternProperties": {
+                "\\S": {
+                  "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cast"
         },
         "check_column": {
           "anyOf": [
@@ -2452,6 +2677,20 @@
           ],
           "default": null,
           "title": "Columns Right"
+        },
+        "compare_columns": {
+          "items": {
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Compare Columns",
+          "type": "array"
+        },
+        "count_missing": {
+          "default": false,
+          "title": "Count Missing",
+          "type": "boolean"
         },
         "date_info": {
           "anyOf": [
@@ -2980,6 +3219,28 @@
           "title": "Table",
           "type": "string"
         },
+        "cast": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+              "type": "string"
+            },
+            {
+              "patternProperties": {
+                "\\S": {
+                  "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cast"
+        },
         "check_type": {
           "const": "IqrOutlierCheck",
           "title": "Check Type",
@@ -3181,6 +3442,28 @@
           "title": "Table",
           "type": "string"
         },
+        "cast": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+              "type": "string"
+            },
+            {
+              "patternProperties": {
+                "\\S": {
+                  "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cast"
+        },
         "check_type": {
           "const": "LagCheck",
           "title": "Check Type",
@@ -3335,6 +3618,7 @@
                 "RelChangeCheck",
                 "RelCountChangeCheck",
                 "RollingValuesInSetCheck",
+                "RowDiffCheck",
                 "SchemaCheck",
                 "StddevCheck",
                 "StringLengthCheck",
@@ -3406,6 +3690,28 @@
           "default": null,
           "title": "Bins"
         },
+        "cast": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+              "type": "string"
+            },
+            {
+              "patternProperties": {
+                "\\S": {
+                  "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cast"
+        },
         "check_columns": {
           "anyOf": [
             {
@@ -3469,6 +3775,20 @@
           ],
           "default": null,
           "title": "Columns Right"
+        },
+        "compare_columns": {
+          "items": {
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Compare Columns",
+          "type": "array"
+        },
+        "count_missing": {
+          "default": false,
+          "title": "Count Missing",
+          "type": "boolean"
         },
         "difference": {
           "default": "relative",
@@ -4215,6 +4535,28 @@
           "title": "Table",
           "type": "string"
         },
+        "cast": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+              "type": "string"
+            },
+            {
+              "patternProperties": {
+                "\\S": {
+                  "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cast"
+        },
         "check_type": {
           "const": "MaxCheck",
           "title": "Check Type",
@@ -4399,6 +4741,28 @@
         "table": {
           "title": "Table",
           "type": "string"
+        },
+        "cast": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+              "type": "string"
+            },
+            {
+              "patternProperties": {
+                "\\S": {
+                  "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cast"
         },
         "check_type": {
           "const": "MinCheck",
@@ -4585,6 +4949,28 @@
           "title": "Table",
           "type": "string"
         },
+        "cast": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+              "type": "string"
+            },
+            {
+              "patternProperties": {
+                "\\S": {
+                  "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cast"
+        },
         "check_type": {
           "const": "NullRatioCheck",
           "title": "Check Type",
@@ -4769,6 +5155,28 @@
         "table": {
           "title": "Table",
           "type": "string"
+        },
+        "cast": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+              "type": "string"
+            },
+            {
+              "patternProperties": {
+                "\\S": {
+                  "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cast"
         },
         "check_type": {
           "const": "OccurrenceCheck",
@@ -4963,6 +5371,28 @@
           "title": "Table",
           "type": "string"
         },
+        "cast": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+              "type": "string"
+            },
+            {
+              "patternProperties": {
+                "\\S": {
+                  "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cast"
+        },
         "check_type": {
           "const": "QuantileCheck",
           "title": "Check Type",
@@ -5153,6 +5583,28 @@
         "table": {
           "title": "Table",
           "type": "string"
+        },
+        "cast": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+              "type": "string"
+            },
+            {
+              "patternProperties": {
+                "\\S": {
+                  "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cast"
         },
         "check_type": {
           "const": "RangeRatioCheck",
@@ -5698,6 +6150,28 @@
           "title": "Table",
           "type": "string"
         },
+        "cast": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+              "type": "string"
+            },
+            {
+              "patternProperties": {
+                "\\S": {
+                  "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cast"
+        },
         "check_type": {
           "const": "RegexMatchCheck",
           "title": "Check Type",
@@ -5886,6 +6360,28 @@
         "table": {
           "title": "Table",
           "type": "string"
+        },
+        "cast": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+              "type": "string"
+            },
+            {
+              "patternProperties": {
+                "\\S": {
+                  "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cast"
         },
         "check_type": {
           "const": "RelChangeCheck",
@@ -6095,6 +6591,28 @@
           "title": "Table",
           "type": "string"
         },
+        "cast": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+              "type": "string"
+            },
+            {
+              "patternProperties": {
+                "\\S": {
+                  "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cast"
+        },
         "check_type": {
           "const": "RelCountChangeCheck",
           "title": "Check Type",
@@ -6290,6 +6808,28 @@
           "title": "Table",
           "type": "string"
         },
+        "cast": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+              "type": "string"
+            },
+            {
+              "patternProperties": {
+                "\\S": {
+                  "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cast"
+        },
         "value_set": {
           "items": {
             "anyOf": [
@@ -6334,6 +6874,272 @@
         "check_type"
       ],
       "title": "_RollingValuesInSetCheck",
+      "type": "object"
+    },
+    "_RowDiffCheck": {
+      "additionalProperties": false,
+      "description": "Config model for RowDiffCheck.",
+      "properties": {
+        "filters": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/FilterConfig"
+                  },
+                  {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "format": "date",
+                        "type": "string"
+                      },
+                      {
+                        "format": "date-time",
+                        "type": "string"
+                      },
+                      {
+                        "items": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "boolean"
+                            },
+                            {
+                              "type": "integer"
+                            },
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "format": "date",
+                              "type": "string"
+                            },
+                            {
+                              "format": "date-time",
+                              "type": "string"
+                            }
+                          ]
+                        },
+                        "type": "array"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                ]
+              },
+              "title": "Filters",
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "monitor_only": {
+          "default": false,
+          "title": "Monitor Only",
+          "type": "boolean"
+        },
+        "severity": {
+          "default": "error",
+          "enum": [
+            "error",
+            "warning"
+          ],
+          "title": "Severity",
+          "type": "string"
+        },
+        "adaptive_thresholds": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AdaptiveThresholdsConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "diagnostics": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/DiagnosticsConfig"
+            }
+          ],
+          "title": "Diagnostics"
+        },
+        "check_column": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Check Column"
+        },
+        "lower_threshold": {
+          "title": "Lower Threshold",
+          "type": "number"
+        },
+        "upper_threshold": {
+          "title": "Upper Threshold",
+          "type": "number"
+        },
+        "extra_info": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Extra Info"
+        },
+        "date_info": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Date Info"
+        },
+        "metric_name": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Metric Name"
+        },
+        "left_table": {
+          "title": "Left Table",
+          "type": "string"
+        },
+        "right_table": {
+          "title": "Right Table",
+          "type": "string"
+        },
+        "filters_left": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/FilterConfig"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Filters Left"
+        },
+        "filters_right": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/FilterConfig"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Filters Right"
+        },
+        "check_type": {
+          "const": "RowDiffCheck",
+          "title": "Check Type",
+          "type": "string"
+        },
+        "join_columns": {
+          "items": {
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Join Columns",
+          "type": "array"
+        },
+        "compare_columns": {
+          "items": {
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Compare Columns",
+          "type": "array"
+        },
+        "count_missing": {
+          "default": false,
+          "title": "Count Missing",
+          "type": "boolean"
+        },
+        "left_accessor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Left Accessor"
+        },
+        "right_accessor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Right Accessor"
+        }
+      },
+      "required": [
+        "check_type"
+      ],
+      "title": "_RowDiffCheck",
       "type": "object"
     },
     "_SchemaCheck": {
@@ -6505,13 +7311,13 @@
           "default": null,
           "title": "Metric Name"
         },
-        "table": {
-          "title": "Table",
-          "type": "string"
-        },
         "check_type": {
           "const": "SchemaCheck",
           "title": "Check Type",
+          "type": "string"
+        },
+        "table": {
+          "title": "Table",
           "type": "string"
         },
         "expected": {
@@ -6702,6 +7508,28 @@
           "title": "Table",
           "type": "string"
         },
+        "cast": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+              "type": "string"
+            },
+            {
+              "patternProperties": {
+                "\\S": {
+                  "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cast"
+        },
         "check_type": {
           "const": "StddevCheck",
           "title": "Check Type",
@@ -6886,6 +7714,28 @@
         "table": {
           "title": "Table",
           "type": "string"
+        },
+        "cast": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+              "type": "string"
+            },
+            {
+              "patternProperties": {
+                "\\S": {
+                  "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cast"
         },
         "check_type": {
           "const": "StringLengthCheck",
@@ -7081,6 +7931,28 @@
           "title": "Table",
           "type": "string"
         },
+        "cast": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+              "type": "string"
+            },
+            {
+              "patternProperties": {
+                "\\S": {
+                  "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cast"
+        },
         "check_type": {
           "const": "SumCheck",
           "title": "Check Type",
@@ -7265,6 +8137,28 @@
         "table": {
           "title": "Table",
           "type": "string"
+        },
+        "cast": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+              "type": "string"
+            },
+            {
+              "patternProperties": {
+                "\\S": {
+                  "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cast"
         },
         "value_set": {
           "anyOf": [
@@ -7508,6 +8402,28 @@
         "table": {
           "title": "Table",
           "type": "string"
+        },
+        "cast": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+              "type": "string"
+            },
+            {
+              "patternProperties": {
+                "\\S": {
+                  "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cast"
         },
         "value_set": {
           "items": {

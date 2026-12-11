@@ -66,6 +66,20 @@ Types of changes:
   and recommend `SET mysql_session_time_zone = '+00:00'` before the `ATTACH`, which the services suite tests
   ([#485](https://github.com/ottogroup/koality/issues/485))
 
+- `RowDiffCheck`: the share of keys whose rows differ between two tables in their `compare_columns` (NULL-safe),
+  joined on `join_columns`, e.g. a migrated or loaded table against its source; `count_missing` counts the keys in
+  only one table too. A failed check lists the differing keys with the columns that differ, and appends them to
+  `keys_table`. Like a `ReconciliationCheck`, it takes per-table filters and a table in another database
+  (`left_accessor`/`right_accessor`), whose rows are read there
+  ([#454](https://github.com/ottogroup/koality/issues/454))
+- A `cast` option for checks of one table: `TRY_CAST(column AS type)` wherever the check reads a column, e.g. text
+  dates or numbers in a staging table; a type alone (`cast: DATE`) for the checked column, or a mapping of columns to
+  types, merged key by key from the defaults. Filter columns aren't cast, and a cast column's metric name says its
+  type (e.g. `amount_as_decimal_18_2_range_ratio`). With `aggregate_at_source`, a cast check is computed at a source
+  DuckDB reads, but from fetched rows for BigQuery, whose `SAFE_CAST` converts some text otherwise; a
+  `FreshnessCheck`'s latest value is read with it there
+  ([#455](https://github.com/ottogroup/koality/issues/455))
+
 ### Changed
 
 - koality's own DuckDB connection runs in UTC (`SET TimeZone = 'UTC'`): a date filter on a TIMESTAMPTZ column selects
@@ -80,6 +94,11 @@ Types of changes:
   Snowflake lacks, and their shares, averages and standard deviations of floats (`1e0`), which Snowflake doesn't
   round to 6 decimals as it does integers'; their values are unchanged
   ([#448](https://github.com/ottogroup/koality/issues/448))
+- **BREAKING:** Two checks measuring different values as the same metric of the same table, column and identifier
+  are rejected when their results have the same `DATE`, not only the same date filter value: a check without a date
+  filter (or without a date filter's value) next to one with `value: today` is rejected, as both write the run's day,
+  and so is one next to a fixed date (e.g. `value: 2024-01-10`) on that day only; give one a `metric_name`
+  ([#463](https://github.com/ottogroup/koality/issues/463))
 
 ### Deprecated
 
@@ -196,6 +215,9 @@ Types of changes:
   ([#447](https://github.com/ottogroup/koality/issues/447))
 - Writing a `result_table` to SQL Server failed on an open threshold, as in MySQL (SQL Server's `FLOAT` can't store
   infinity); it's stored as `NULL` there too ([#450](https://github.com/ottogroup/koality/issues/450))
+- A run across midnight UTC mixed two days: today was taken again for each relative date filter, result's `DATE`,
+  missing data message and adaptive thresholds' history. A run now has one day, the one its checks were created on
+  ([#464](https://github.com/ottogroup/koality/issues/464))
 
 ### Security
 
@@ -219,6 +241,20 @@ Types of changes:
 - An alert URL with a control character inside (e.g. a secret wrapped across lines in an environment variable) is no
   longer sent and its path logged unmasked: it's a failure to send, logged without the URL; whitespace around it (e.g.
   a trailing line break) is dropped ([#418](https://github.com/ottogroup/koality/issues/418))
+- The release and docs workflows restore no uv cache (a manual run of either restored one, possibly from `main`'s
+  scope, before building the package or the docs), and every workflow pins its actions by commit SHA (with the
+  version in a comment, kept up to date by Dependabot) instead of by tag; zizmor requires SHA pins and runs its
+  `cache-poisoning` audit again (it flags an `enable-cache: true` there, not a missing `enable-cache: false`)
+  ([#462](https://github.com/ottogroup/koality/issues/462))
+- The release job publishes to PyPI only in the `pypi` environment, which needs a maintainer's approval and a `v*`
+  tag; PyPI's trusted publisher accepts only that environment ([#462](https://github.com/ottogroup/koality/issues/462))
+- The Tests and Coverage jobs, which can get Google Cloud credentials, restore no uv cache either
+  ([#488](https://github.com/ottogroup/koality/issues/488))
+- The GitHub Actions recipe pins its actions by commit SHA, as the repository's workflows do; a test keeps the pins of
+  the actions both use the same ([#489](https://github.com/ottogroup/koality/issues/489))
+- zizmor runs in CI with the workflow's read-only token, so its online audits check the SHA pins too (that a commit
+  belongs to the action's repository and matches its version comment)
+  ([#490](https://github.com/ottogroup/koality/issues/490))
 
 ## [1.1.0] - 2026-12-08
 

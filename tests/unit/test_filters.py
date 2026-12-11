@@ -1196,8 +1196,11 @@ def test_an_invalid_date_is_reported_as_written() -> None:
         parse_date("yesterdy")
 
 
-def test_a_date_filter_without_a_value_is_keyed_as_no_date_filter() -> None:
-    """Both write today's DATE, so two such checks measuring other values couldn't be told apart."""
+def test_a_date_filter_without_a_value_is_keyed_by_the_run_day() -> None:
+    """As no date filter: both write the run's day as DATE.
+
+    So two such checks measuring other values couldn't be told apart (https://github.com/ottogroup/koality/issues/463).
+    """
     from koality.exceptions import KoalityError  # noqa: PLC0415
     from koality.executor import create_checks  # noqa: PLC0415
 
@@ -1243,8 +1246,63 @@ check_bundles:
     assert len(create_checks(config)) == 2
 
 
-def test_a_check_without_a_date_filter_isnt_keyed_by_today() -> None:
-    """Its results aren't a date filter's of today, also on the day a fixed date is today."""
+def _without_and_with_a_date_filter(value: str) -> Config:
+    return Config.from_yaml(
+        f"""
+name: test
+database_setup: ""
+database_accessor: ""
+defaults: {{lower_threshold: 1}}
+check_bundles:
+  - name: a
+    checks: [{{check_type: CountCheck, table: t, check_column: x}}]
+  - name: b
+    checks:
+      - check_type: CountCheck
+        table: t
+        check_column: x
+        filters: {{day: {{column: d, type: date, value: {value}}}}}
+""",
+    )
+
+
+def test_a_check_without_a_date_filter_is_keyed_by_the_run_day() -> None:
+    """Its results' DATE is the run's day, as a date filter's of today, so they couldn't be told apart.
+
+    The error names both checks and suggests a metric_name (https://github.com/ottogroup/koality/issues/463).
+    """
+    from koality.exceptions import KoalityError  # noqa: PLC0415
+    from koality.executor import create_checks  # noqa: PLC0415
+
+    with pytest.raises(
+        KoalityError,
+        match=r"Bundle 'b', check 0 \(CountCheck\) measures another value than bundle 'a', check 0 .* on 2024-01-10: "
+        r".*give one a metric_name",
+    ):
+        create_checks(_without_and_with_a_date_filter("today"), day=dt.date(2024, 1, 10))
+
+
+@pytest.mark.parametrize(("day", "rejected"), [(dt.date(2024, 1, 10), True), (dt.date(2024, 1, 11), False)])
+def test_a_fixed_date_collides_with_no_date_filter_on_its_day(day: dt.date, rejected: bool) -> None:  # noqa: FBT001
+    """Only then do both write the same DATE (https://github.com/ottogroup/koality/issues/463)."""
+    from koality.exceptions import KoalityError  # noqa: PLC0415
+    from koality.executor import create_checks  # noqa: PLC0415
+
+    config = _without_and_with_a_date_filter("2024-01-10")
+    if rejected:
+        with pytest.raises(KoalityError, match=r"on 2024-01-10: .*couldn't be told apart"):
+            create_checks(config, day=day)
+    else:
+        assert len(create_checks(config, day=day)) == 2
+
+
+def test_a_runs_checks_have_one_day() -> None:
+    """Relative date filters, results' DATE and adaptive thresholds' history are of the run's day.
+
+    Not of the moment each is asked for, also a MatchRateCheck's per table filters
+    (https://github.com/ottogroup/koality/issues/464).
+    """
+    from koality.adaptive import check_date  # noqa: PLC0415
     from koality.executor import create_checks  # noqa: PLC0415
 
     config = Config.from_yaml(
@@ -1257,10 +1315,22 @@ check_bundles:
   - name: b
     checks:
       - {check_type: CountCheck, table: t, check_column: x}
-      - {check_type: CountCheck, table: t, check_column: x, filters: {day: {column: d, type: date, value: today}}}
+      - {check_type: CountCheck, table: t, check_column: y, filters: {day: {column: d, type: date, value: yesterday}}}
+      - {check_type: CountCheck, table: t, check_column: z, filters: {day: {column: d, type: date, operator: "!="}}}
+      - check_type: MatchRateCheck
+        left_table: l
+        right_table: r
+        check_column: id
+        join_columns: [id]
+        filters_left: {day: {column: d, type: date, value: today-2}}
 """,
     )
-    assert len(create_checks(config)) == 2
+    day = dt.date(2024, 1, 10)
+    checks = create_checks(config, day=day)
+
+    assert [check.result_date for check in checks] == ["2024-01-10", "2024-01-09", "2024-01-10", "2024-01-08"]
+    assert [check_date(check) for check in checks] == [day, dt.date(2024, 1, 9), day, dt.date(2024, 1, 8)]
+    assert checks[3].filters_left["day"]["value"] == "2024-01-08"
 
 
 def test_value_set_keeps_an_unquoted_yaml_date() -> None:
