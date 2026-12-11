@@ -33,6 +33,7 @@ POSITIONAL_PARAMETERS = {
     "RegexMatchCheck": [*COMMON, "table", "check_column", "regex_to_match", *THRESHOLDS],
     "ValuesInSetCheck": [*COMMON, "table", "check_column", "value_set", *THRESHOLDS],
     "RollingValuesInSetCheck": [*COMMON, "table", "check_column", "value_set", *THRESHOLDS],
+    "ValueSetCheck": [*COMMON, "table", "check_column", "value_set", *THRESHOLDS],
     "OccurrenceCheck": [*COMMON, "max_or_min", "table", "check_column", *THRESHOLDS],
     "MatchRateCheck": [
         *COMMON,
@@ -54,6 +55,8 @@ POSITIONAL_PARAMETERS = {
     "ReconciliationCheck": [*COMMON, "left_table", "right_table", "name", "aggregate", *THRESHOLDS],
     "DriftCheck": [*COMMON, "table", "check_column", "reference_days", *THRESHOLDS],
     "SchemaCheck": [*COMMON, "table", "expected", *THRESHOLDS],
+    "DistinctRatioCheck": [*COMMON, "table", "check_column", *THRESHOLDS],
+    "DateGapCheck": [*COMMON, "table", "window_days", *THRESHOLDS],
 }
 
 
@@ -181,9 +184,11 @@ def test_global_defaults_accept_a_check_type(check_type: str | None) -> None:
     ("name", "args", "kwargs"),
     [
         ("RollingValuesInSetCheck", ("", None, "orders", "category", ["a"]), {}),
+        ("ValueSetCheck", ("", None, "orders", "category"), {"direction": "set_in_values", "reference_days": 3}),
         ("RelCountChangeCheck", ("", None, "orders", "*", 7), {}),
         ("RelChangeCheck", ("", None, "orders", "*", 7), {"aggregate": "count"}),
         ("IqrOutlierCheck", ("", None, "amount", "orders", 7, "both", 1.5), {"min_history": 1}),
+        ("DateGapCheck", ("", None, "orders", 7), {}),
     ],
 )
 @pytest.mark.parametrize(

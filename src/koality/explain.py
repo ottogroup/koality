@@ -11,7 +11,7 @@ from typing import Any, Literal
 import duckdb
 
 from koality.backends import Backend, backend_for
-from koality.checks import DataQualityCheck, FreshnessCheck, ReconciliationCheck, SchemaCheck, TwoTableCheck
+from koality.checks import DataQualityCheck, ReconciliationCheck, SchemaCheck, SourceQueryCheck, TwoTableCheck
 from koality.exceptions import DatabaseError, KoalityError
 from koality.executor import (
     CHECK_MAP,
@@ -24,9 +24,9 @@ from koality.executor import (
     fetch_query,
     fetched_columns,
     fetched_names,
-    freshness_staging,
     remote_staging,
     schema_staging,
+    source_query_staging,
 )
 from koality.models import Config
 from koality.utils import format_bytes, format_sql
@@ -238,8 +238,8 @@ def _explain(
         for bundle in config.check_bundles
         for index, check in enumerate(bundle.checks)
     ]
-    # A FreshnessCheck fetches only its latest value, into a staged table of its own
-    freshness = freshness_staging(checks) if fetched else {}
+    # A FreshnessCheck fetches only its latest value, a DateGapCheck its rows per day, into a staged table of its own
+    source_queries = source_query_staging(checks) if fetched else {}
     # A SchemaCheck fetches its table's column types (`Backend.column_types`), which no fetch query lists
     if fetched:
         schema_staging(checks)
@@ -257,7 +257,7 @@ def _explain(
             check.fetched_names = {table: names.get(table, {}) for table in check.source_tables()}
         selected.append(check)
         check_tables = list(_required_columns(check, fetched=fetched))
-        if isinstance(check, FreshnessCheck):
+        if isinstance(check, SourceQueryCheck):
             staged.add(check.staged_table)
         elif check.aggregate_table is not None:
             staged.add(check.aggregate_table)
@@ -291,7 +291,7 @@ def _explain(
             entry.update(_plan(backend, check.query))
         explained.append(entry)
 
-    # The rows of each table, and the latest value of each FreshnessCheck
+    # The rows of each table, and the source query's result of each FreshnessCheck and DateGapCheck
     sources: list[tuple[str, Callable[[], str]]] = (
         [
             (table, functools.partial(fetch_query, table, requirements[table], backend, table_columns.get(table, [])))
@@ -300,10 +300,10 @@ def _explain(
         ]
         + [
             (
-                f"{check.table} (latest {check.check_column}, as {name})",
-                functools.partial(_freshness_query, check, backend),
+                f"{check.table} ({check.source_label}, as {name})",
+                functools.partial(_source_query, check, backend),
             )
-            for name, check in freshness.items()
+            for name, check in source_queries.items()
             if name in staged
         ]
         + [
@@ -350,7 +350,7 @@ def _shown_tables(check: DataQualityCheck, check_tables: list[str]) -> list[str]
     return list(dict.fromkeys([*check_tables, *remote]))
 
 
-def _freshness_query(check: FreshnessCheck, backend: Backend) -> str:
+def _source_query(check: SourceQueryCheck, backend: Backend) -> str:
     return check.source_query(backend, backend.table_ref(check.table))
 
 
@@ -530,8 +530,8 @@ def to_text(explanation: dict[str, Any]) -> str:
         lines += [
             "",
             (
-                "Fetch queries (one per source table, for all checks of the run; a FreshnessCheck's latest value; the "
-                "aggregate of a table in another database):"
+                "Fetch queries (one per source table, for all checks of the run; a FreshnessCheck's latest value; a "
+                "DateGapCheck's rows per day; the aggregate of a table in another database):"
             ),
         ]
         for fetch in explanation["fetch_queries"]:

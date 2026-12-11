@@ -39,7 +39,7 @@ DuckDB file and more, without a server to operate.
 
 - **A config, not code:** checks, thresholds and filters are YAML with defaults per run and per bundle, validated
   against a [JSON Schema](https://ottogroup.github.io/koality/schema.json) your editor can use.
-- **24 check types:** from NULL ratios, duplicates and allowed values to drift, freshness, outliers, reconciliation
+- **28 check types:** from NULL ratios, duplicates and allowed values to drift, freshness, gaps, outliers, reconciliation
   between two tables, schema changes and your own SQL ([all checks](https://ottogroup.github.io/koality/checks/)).
 - **Starts from your data:** `koality init --table orders` profiles a table and proposes checks with thresholds
   around the latest day's values.
@@ -95,7 +95,8 @@ check_bundles:
       - check_type: DuplicateCheck
         check_column: order_id
         upper_threshold: 0
-      - check_type: ValuesInSetCheck
+      - check_type: ValueSetCheck
+        direction: values_in_set
         check_column: status
         value_set: [open, shipped, cancelled]
         lower_threshold: 1
@@ -118,7 +119,7 @@ prints this report (abridged: it also has the bundle, table, identifier and date
 > |---|---|---|---|---|
 > | ✅ | 0: CountCheck | row_count | 100 | ≥ 50 |
 > | ✅ | 1: DuplicateCheck | order_id_duplicates | 0 | ≤ 0 |
-> | ✅ | 2: ValuesInSetCheck | status_values_in_set_ratio | 1 | ≥ 1 |
+> | ✅ | 2: ValueSetCheck | status_values_in_set_ratio | 1 | ≥ 1 |
 > | ❌ | 3: NullRatioCheck | customer_id_null_ratio | 0.14 | ≤ 0.05 |
 
 The run exits with `1` because a check failed (`0` if all pass, `2` on an error), so a scheduler or CI job sees it.
