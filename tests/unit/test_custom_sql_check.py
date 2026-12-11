@@ -171,3 +171,39 @@ def test_placeholders_in_literals_and_comments_are_left_as_they_are() -> None:
     assert "-- rows of {table} for ({where})\n" in sql
     assert "note = '{table}'" in sql
     assert 'FROM "t"' in sql
+
+
+def test_table_must_be_read_in_the_sqls_code() -> None:
+    """Not only named in a comment, where it isn't replaced."""
+    with pytest.raises(KoalityError, match="sql must read the table as"):
+        CustomSqlCheck(
+            database_accessor="",
+            database_provider=None,
+            table="t",
+            name="n",
+            sql="SELECT 1 FROM orders -- {table}",
+        )
+
+
+def test_a_quoted_identifier_with_an_apostrophe_isnt_a_literal() -> None:
+    """`"customer's id"`, also in a placeholder, doesn't start a string literal."""
+    check = CustomSqlCheck(
+        database_accessor="",
+        database_provider=None,
+        table="t",
+        name="n",
+        sql='SELECT COUNT("customer\'s id") + COUNT({column:"o\'brien"}) FROM {table} {where}',
+    )
+    sql = check.with_placeholders(check.sql)
+    assert 'FROM "t"' in sql
+    assert "{column:" not in sql
+    assert check.sql_columns == ['"o\'brien"']
+
+
+def test_a_backslash_escaped_quote_is_read_as_bigquery_writes_it() -> None:
+    """A BigQuery aggregate's escaped quote ends where BigQuery's literal does."""
+    from koality.checks import in_sql_code  # noqa: PLC0415
+
+    sql = "COUNTIF({column:note} != 'it\\'s') + SUM({column:amount})"
+    replaced = in_sql_code(sql, lambda code: code.replace("{column:amount}", "amount"), backslash_escapes=True)
+    assert replaced.endswith("SUM(amount)")

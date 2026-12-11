@@ -18,15 +18,15 @@ Types of changes:
 
 ### Changed
 
-- `IqrOutlierCheck`'s `iqr_factor` is at most 3, Tukey's far-out factor; a larger one, which flags hardly any row, is
+- **BREAKING:** `IqrOutlierCheck`'s `iqr_factor` is at most 3, Tukey's far-out factor; a larger one, which flags hardly any row, is
   a configuration error (a factor of 1e16 or more gave a metric name that was invalid SQL)
   ([#444](https://github.com/ottogroup/koality/issues/444))
 
 ### Fixed
 
 - With `identifier_format: column_name`, a quoted identifier column (`'"shop id"'`) named the results' identifier
-  field and `result_table` column with its quotes; it's named by the column's unquoted last part (`SHOP_ID`), as a
-  metric name is ([#420](https://github.com/ottogroup/koality/issues/420))
+  field and `result_table` column with its quotes; its quoted parts are unquoted (`SHOP_ID`), as in a metric name,
+  while an unquoted one stays as it was (`meta.shop` is `META.SHOP`) ([#420](https://github.com/ottogroup/koality/issues/420))
 - A `CustomSqlCheck`'s, `ConditionCheck`'s or `ReconciliationCheck`'s SQL was cut at a semicolon in a string literal,
   and its placeholders (`{table}`, `{where}`, `{column:...}`) were replaced in literals and comments too; both now
   leave literals and comments alone ([#426](https://github.com/ottogroup/koality/issues/426))

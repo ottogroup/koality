@@ -210,6 +210,8 @@ class BigQueryBackend(Backend):
     # The DuckDB TEMP table a read's result is held in (see `query`)
     RESULT_TABLE: ClassVar[str] = "koality_bigquery_result"
 
+    backslash_escapes = True
+
     def table_ref(self, table: str) -> str:
         """Return `table` in backticks, as BigQuery resolves it.
 

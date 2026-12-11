@@ -192,6 +192,27 @@ def column_name_part(column: str) -> str:
     return f"_{name}" if name[:1].isdigit() else name
 
 
+def identifier_column_name(column: str) -> str:
+    """Return the result field an identifier filter's `column` names (identifier_format: column_name), upper-cased.
+
+    As written (`meta.shop` is `META.SHOP`), but quoted parts unquoted, as in a metric name (`column_name_part`)
+    (https://github.com/ottogroup/koality/issues/420).
+
+    Examples:
+        >>> identifier_column_name('"shop id"'), identifier_column_name("meta.shop")
+        ('SHOP_ID', 'META.SHOP')
+
+    """
+    if not any(quote in column for quote in '"`'):
+        return column.upper()
+    try:
+        parts = split_table_name(column)
+    except ValueError:
+        return column.upper()
+    names = (re.sub(r"\W", "_", part) for part in parts)
+    return ".".join(f"_{name}" if name[:1].isdigit() else name for name in names).upper()
+
+
 def qualify_table_name(database_accessor: str, table: str) -> str:
     """Return a quoted reference to `table` inside the attached `database_accessor` catalog.
 
@@ -436,6 +457,9 @@ class SqlDialect:
     source's backend instead (`koality.backends.Backend` subclasses this), so a backend can override how
     filter values, date columns and date literals are written for its database.
     """
+
+    #: Whether a backslash escapes a quote in a string literal (e.g. BigQuery's 'it\\'s'), as a user's SQL is read
+    backslash_escapes: bool = False
 
     #: Whether NaN orders above every number, as in DuckDB (so MIN skips it and `NaN >= x` is true). A source where
     #: it doesn't (e.g. BigQuery, whose MIN returns NaN if any value is NaN) computes no check at the source

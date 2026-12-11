@@ -30,6 +30,7 @@ from koality.utils import (
     flat_column,
     format_filter_value,
     format_sql,
+    identifier_column_name,
     parse_date,
     qualify_table_name,
     quote_identifier,
@@ -46,18 +47,32 @@ DIAGNOSTICS_SAMPLE_SIZE = DiagnosticsConfig().sample_size
 _MAX_DIAGNOSTIC_VALUE_LENGTH = 40
 MAX_TABLE_NAME_PARTS = 3
 
-# A string literal, a line comment or a block comment of a user's SQL (also unterminated, to its end)
-_SQL_NOT_CODE = re.compile(r"'(?:[^']|'')*'?|--[^\n]*|/\*(?:[^*]|\*(?!/))*(?:\*/)?", re.DOTALL)
+# Of a user's SQL: a column placeholder (code, whatever its name holds), a string literal or quoted identifier (also
+# unterminated, to its end), a line or block comment; with backslash escapes as in BigQuery
+_SQL_TOKENS = {
+    escapes: re.compile(
+        r"(?P<code>\{column:[^{}]*\})"
+        + (
+            r"|(?P<literal>'(?:[^'\\]|\\.|'')*'?|\"(?:[^\"\\]|\\.|\"\")*\"?|`[^`]*`?)"
+            if escapes
+            else r"|(?P<literal>'(?:[^']|'')*'?|\"(?:[^\"]|\"\")*\"?)"
+        )
+        + r"|(?P<comment>--[^\n]*|/\*(?:[^*]|\*(?!/))*(?:\*/)?"
+        + (r"|#[^\n]*)" if escapes else ")"),
+        re.DOTALL,
+    )
+    for escapes in (False, True)
+}
 
 
-def _sql_parts(sql: str) -> list[tuple[str, str]]:
-    """Return `sql` as its parts: ("code", ...), ("literal", ...) and ("comment", ...), in order."""
+def _sql_parts(sql: str, *, backslash_escapes: bool = False) -> list[tuple[str, str]]:
+    """Return `sql` as its parts: ("code", ...), ("literal", ...) (also a quoted identifier) and ("comment", ...)."""
     parts: list[tuple[str, str]] = []
     position = 0
-    for match in _SQL_NOT_CODE.finditer(sql):
+    for match in _SQL_TOKENS[backslash_escapes].finditer(sql):
         if match.start() > position:
             parts.append(("code", sql[position : match.start()]))
-        parts.append(("literal" if match.group().startswith("'") else "comment", match.group()))
+        parts.append((match.lastgroup or "code", match.group()))
         position = match.end()
     if position < len(sql):
         parts.append(("code", sql[position:]))
@@ -92,17 +107,18 @@ def strip_trailing_semicolons(sql: str) -> str:
     return sql[:cut].rstrip() if cut is not None else sql
 
 
-def in_sql_code(sql: str, replace: Callable[[str], str]) -> str:
-    """Return `sql` with `replace` applied to its code, not to its string literals and comments.
+def in_sql_code(sql: str, replace: Callable[[str], str], *, backslash_escapes: bool = False) -> str:
+    """Return `sql` with `replace` applied to its code, not to its string literals, quoted identifiers and comments.
 
     So a placeholder (e.g. `{table}`) in a literal or a comment stays as it is
-    (https://github.com/ottogroup/koality/issues/426).
+    (https://github.com/ottogroup/koality/issues/426). `backslash_escapes`: as in the SQL of e.g. BigQuery.
     """
-    return "".join(replace(text) if kind == "code" else text for kind, text in _sql_parts(sql))
+    parts = _sql_parts(sql, backslash_escapes=backslash_escapes)
+    return "".join(replace(text) if kind == "code" else text for kind, text in parts)
 
 
 def sql_code(sql: str) -> str:
-    """Return the code of `sql`, its literals and comments left out."""
+    """Return the code of `sql`, its literals, quoted identifiers and comments left out."""
     return " ".join(text for kind, text in _sql_parts(sql) if kind == "code")
 
 
@@ -510,8 +526,7 @@ class DataQualityCheck(abc.ABC):
             else:  # column_name
                 # Use database column name as column, value as-is
                 self.identifier = str(value)
-                # Unquoted, its last part, as a metric name (https://github.com/ottogroup/koality/issues/420)
-                self.identifier_column = column_name_part(column).upper() if column else "IDENTIFIER"
+                self.identifier_column = identifier_column_name(column) if column else "IDENTIFIER"
         else:
             self.identifier = "ALL"
             self.identifier_column = "IDENTIFIER"
@@ -2604,6 +2619,7 @@ class ReconciliationCheck(TwoTableCheck):
                 lambda match: dialect.column(match.group(1).strip()),
                 code,
             ),
+            backslash_escapes=dialect.backslash_escapes,
         )
         filters = self.filters_left if side == "left" else self.filters_right
         where = self.assemble_where_statement(filters, strip_dotted_columns=False, dialect=dialect)
@@ -3435,7 +3451,8 @@ class CustomSqlCheck(DataQualityCheck):
         if name in self.RESERVED_NAMES:
             msg = f"name can't be {name!r}, the metric name of missing data"
             raise KoalityError(msg)
-        if "{table}" not in sql:
+        # In its code: one in a comment or a literal isn't replaced (https://github.com/ottogroup/koality/issues/426)
+        if "{table}" not in sql_code(sql):
             msg = "sql must read the table as {table}, which stands for its data (fetched with a database_accessor)"
             raise KoalityError(msg)
         if options.get("metric_name") is not None:

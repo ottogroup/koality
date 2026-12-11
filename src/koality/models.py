@@ -1439,7 +1439,11 @@ class Config(BaseModel):
             for check in bundle.checks
             for name, config in _identifier_filters(check)
         }
-        if clashes := sorted(name for name in names if name.upper() in RESULT_FIELDS):
+        # As the check names the field (https://github.com/ottogroup/koality/issues/420); imported here: koality.utils
+        # imports this module
+        from koality.utils import identifier_column_name  # noqa: PLC0415
+
+        if clashes := sorted(name for name in names if identifier_column_name(name) in RESULT_FIELDS):
             msg = (
                 f"When identifier_format='{identifier_format}', the identifier is stored as a result field, "
                 f"so it must not be named like one of {sorted(RESULT_FIELDS)}. Found: {clashes}"
