@@ -21,3 +21,6 @@ AVG(amount)
 
 -- source aggregate (bigquery)
 AVG(amount)
+
+-- source aggregate (snowflake)
+AVG(amount)

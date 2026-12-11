@@ -3,9 +3,9 @@
 
 Koality picks the backend registered for the attached database's type in `duckdb_databases()`, and falls back
 to the one registered for "duckdb" (`DuckDBBackend` unless replaced), which handles every database DuckDB attaches as
-a catalog; types with their own backend (e.g. "athena") keep it when the "duckdb" one is replaced. Third-party
-packages can add backends with `register_backend` or through the `koality.backends` entry point group, whose entries
-load a `Backend` subclass.
+a catalog; types with their own backend (e.g. "athena", "snowflake") keep it when the "duckdb" one is replaced.
+Third-party packages can add backends with `register_backend` or through the `koality.backends` entry point group,
+whose entries load a `Backend` subclass.
 """
 
 import inspect
@@ -19,6 +19,7 @@ from koality.backends.athena import AthenaBackend
 from koality.backends.base import Backend
 from koality.backends.bigquery import BigQueryBackend, bigquery_literal
 from koality.backends.duckdb_catalog import DuckDBBackend
+from koality.backends.snowflake import SnowflakeBackend, snowflake_literal
 from koality.models import DatabaseProvider
 
 __all__ = [
@@ -27,16 +28,18 @@ __all__ = [
     "Backend",
     "BigQueryBackend",
     "DuckDBBackend",
+    "SnowflakeBackend",
     "backend_for",
     "bigquery_literal",
     "register_backend",
+    "snowflake_literal",
 ]
 
 log = logging.getLogger(__name__)
 
 ENTRY_POINT_GROUP = "koality.backends"
 
-_BUILT_IN: tuple[type[Backend], ...] = (DuckDBBackend, BigQueryBackend, AthenaBackend)
+_BUILT_IN: tuple[type[Backend], ...] = (DuckDBBackend, BigQueryBackend, AthenaBackend, SnowflakeBackend)
 _BACKENDS: dict[str, type[Backend]] = {}
 _entry_points_loaded = False
 # Reentrant, since a plugin may call register_backend on import while its entry point is being loaded
@@ -111,10 +114,10 @@ def backend_for(
     Without an attached database, or for a type without its own backend, the backend registered for "duckdb"
     is used (`DuckDBBackend` unless replaced), since DuckDB attaches those databases as catalogs.
 
-    The built-in types with their own backend are "bigquery" (`BigQueryBackend`) and "athena" (`AthenaBackend`, a
-    `DuckDBBackend` that refuses writes into Athena). A backend registered for "duckdb" therefore doesn't apply to
-    them; to replace one, register a backend for its type, e.g. one for "athena" (which may subclass
-    `AthenaBackend`) (https://github.com/ottogroup/koality/issues/401).
+    The built-in types with their own backend are "bigquery" (`BigQueryBackend`), "athena" (`AthenaBackend`, a
+    `DuckDBBackend` that refuses writes into Athena) and "snowflake" (`SnowflakeBackend`). A backend registered for
+    "duckdb" therefore doesn't apply to them; to replace one, register a backend for its type, e.g. one for "athena"
+    (which may subclass `AthenaBackend`) (https://github.com/ottogroup/koality/issues/401).
     """
     _load_entry_points()
     default = _BACKENDS.get(DuckDBBackend.type, DuckDBBackend)

@@ -21,3 +21,6 @@ MAX(LENGTH(shop))
 
 -- source aggregate (bigquery)
 MAX(LENGTH(shop))
+
+-- source aggregate (snowflake)
+MAX(LENGTH(shop))

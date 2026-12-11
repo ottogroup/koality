@@ -21,3 +21,6 @@ COUNT(*) - COUNT(DISTINCT (d, skuCode))
 
 -- source aggregate (bigquery)
 COUNT(*) - COUNT(DISTINCT TO_JSON_STRING(STRUCT(d, skuCode)))
+
+-- source aggregate (snowflake)
+COUNT(*) - COUNT(DISTINCT TO_JSON(OBJECT_CONSTRUCT_KEEP_NULL('0', d, '1', skuCode)))

@@ -21,3 +21,6 @@ COUNT(*)
 
 -- source aggregate (bigquery)
 COUNT(*)
+
+-- source aggregate (snowflake)
+COUNT(*)

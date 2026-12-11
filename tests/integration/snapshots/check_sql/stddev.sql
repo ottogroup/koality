@@ -21,3 +21,6 @@ STDDEV_SAMP(amount)
 
 -- source aggregate (bigquery)
 STDDEV_SAMP(amount)
+
+-- source aggregate (snowflake)
+STDDEV_SAMP(amount)

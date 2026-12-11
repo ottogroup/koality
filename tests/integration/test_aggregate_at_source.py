@@ -63,7 +63,7 @@ def test_one_query_per_table_and_filters_each_aggregate_once() -> None:
     query = make_query()
     assert members == checks[:3]
     assert [check.aggregate_column for check in checks] == ["koality_value_0", "koality_value_0", "koality_value_1", ""]
-    assert query.count("COUNTIF") == 1
+    assert query.count("ROUND(") == 1
     assert "koality_rows" in query
     assert 'FROM "src"."orders"' in query
     assert "WHERE (CAST(d AS DATE) = DATE '2024-01-10')" in query

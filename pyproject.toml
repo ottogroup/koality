@@ -120,6 +120,7 @@ markers = [
     "integration: integration tests",
     "bigquery_live: live BigQuery tests requiring real GCP credentials (opt-in, excluded by default)",
     "athena_live: live Amazon Athena tests requiring AWS credentials (opt-in, excluded by default; never run by CI)",
+    "snowflake_live: live Snowflake tests requiring a Snowflake account (opt-in, excluded by default; never run by CI)",
     "services: contract tests against emulated services started with testcontainers (opt-in, excluded by default)",
 ]
 # Also runs the docstring examples (`>>>`) in src/ as doctests
@@ -151,9 +152,10 @@ check_githubactions = "zizmor .github/workflows/"
 # Testing.
 test_unit = "pytest -m unit"
 test_integration = "pytest -m \"integration and not services\""
-test = "pytest -m \"not bigquery_live and not athena_live and not services\"" # runs unit + integration, excludes opt-in live and service tests
+test = "pytest -m \"not bigquery_live and not athena_live and not snowflake_live and not services\"" # runs unit + integration, excludes opt-in live and service tests
 test_bigquery_live = "pytest -m bigquery_live"
 test_athena_live = "pytest -m athena_live"
+test_snowflake_live = "pytest -m snowflake_live"
 test_services = { cmd = "pytest -m services", env = { KOALITY_SERVICES = "1" } }
 # Docs
 docs_serve = "zensical serve"

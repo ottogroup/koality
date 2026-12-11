@@ -21,3 +21,6 @@ MAX(amount)
 
 -- source aggregate (bigquery)
 MAX(amount)
+
+-- source aggregate (snowflake)
+MAX(amount)

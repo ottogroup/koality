@@ -634,7 +634,9 @@ class DataQualityCheck(abc.ABC):
         """Return the check's value as an aggregate of its rows in `dialect`'s SQL, or None if it isn't one.
 
         With `aggregate_at_source`, the executor computes it at the source, next to the other checks' of the same
-        table and filters, instead of fetching their rows (https://github.com/ottogroup/koality/issues/238).
+        table and filters, instead of fetching their rows (https://github.com/ottogroup/koality/issues/238). Written in
+        SQL every source understands, e.g. `CASE` rather than `IF` or `COUNTIF`, which Snowflake lacks
+        (https://github.com/ottogroup/koality/issues/448); what differs goes through `dialect`.
         """
         return None
 
@@ -1375,7 +1377,7 @@ class NullRatioCheck(ColumnTransformationCheck):
     def source_aggregate(self, dialect: SqlDialect) -> str:
         """Return the share of NULLs, as `transformation_statement`, in `dialect`'s SQL."""
         column = self.source_column(dialect)
-        return f"CASE WHEN COUNT(*) = 0 THEN 0.0 ELSE ROUND(COUNTIF({column} IS NULL) / COUNT(*), 3) END"
+        return f"CASE WHEN COUNT(*) = 0 THEN 0.0 ELSE ROUND((COUNT(*) - COUNT({column})) / COUNT(*), 3) END"
 
     def diagnostics_query(self) -> tuple[str, str] | None:
         """Return the NULL rows per identifier, if an identifier filter names a column but no value (all of them).
@@ -1462,7 +1464,7 @@ class RegexMatchCheck(ColumnTransformationCheck):
     def source_aggregate(self, dialect: SqlDialect) -> str:
         """Return the share of values matching the pattern in `dialect`'s SQL (its regex function and literal)."""
         regex = dialect.format_filter_value(self.regex_to_match, "=")
-        return f"AVG(IF({dialect.regex_match(self.source_column(dialect), regex)}, 1, 0))"
+        return f"AVG(CASE WHEN {dialect.regex_match(self.source_column(dialect), regex)} THEN 1 ELSE 0 END)"
 
     def diagnostics_query(self) -> tuple[str, str]:
         """Return the most frequent values that don't match the pattern (NULL included); if too many match, those."""
@@ -1551,7 +1553,7 @@ class ValuesInSetCheck(ColumnTransformationCheck):
     def source_aggregate(self, dialect: SqlDialect) -> str | None:
         """Return the share of values in the set, in `dialect`'s SQL (its literals)."""
         values = dialect.format_filter_value(self.value_set, "IN")
-        return f"AVG(IF({self.source_column(dialect)} IN {values}, 1, 0))"
+        return f"AVG(CASE WHEN {self.source_column(dialect)} IN {values} THEN 1 ELSE 0 END)"
 
     def diagnostics_query(self) -> tuple[str, str]:
         """Return the most frequent values that aren't in the set (NULL included); those that are if too many are."""
@@ -2230,7 +2232,7 @@ class RangeRatioCheck(ColumnTransformationCheck):
             for operator, bound in ((">=", self.min_value), ("<=", self.max_value))
             if bound is not None
         ]
-        return f"AVG(IF({' AND '.join(bounds)}, 1, 0))"
+        return f"AVG(CASE WHEN {' AND '.join(bounds)} THEN 1 ELSE 0 END)"
 
     def diagnostics_query(self) -> tuple[str, str]:
         """Return the most frequent values outside the range (NULL included); those in it if too many are."""

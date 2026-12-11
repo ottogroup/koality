@@ -21,6 +21,13 @@ Types of changes:
 - DuckLake is tested: every test run runs every check type against a DuckLake (metadata in a DuckDB file, data in a
   local directory) and writes `result_table` and `keys_table` to it; the docs have a DuckLake setup page
   ([#446](https://github.com/ottogroup/koality/issues/446))
+- Snowflake, through the community `snowflake` extension (with the ADBC Snowflake driver, installed separately): a
+  `SnowflakeBackend` for a database it attaches with a `SECRET`. The extension's catalog is read-only and fetches whole
+  tables, so koality sends its queries to Snowflake through `snowflake_query`, in Snowflake's SQL: only the needed rows
+  and columns are fetched, `aggregate_at_source` computes in Snowflake, `result_table` and `keys_table` are written
+  there, and column types come from `INFORMATION_SCHEMA`. Not tested against Snowflake: opt-in live tests
+  (`tests/live_snowflake/`, `poe test_snowflake_live`) need an account
+  ([#448](https://github.com/ottogroup/koality/issues/448))
 
 ### Changed
 
@@ -32,6 +39,8 @@ Types of changes:
 - **BREAKING:** `IqrOutlierCheck`'s `iqr_factor` is at most 3, Tukey's far-out factor; a larger one, which flags
   hardly any row, is a configuration error (a factor of 1e16 or more gave a metric name that was invalid SQL)
   ([#444](https://github.com/ottogroup/koality/issues/444))
+- The aggregates computed with `aggregate_at_source` are written with `CASE` instead of `IF` and `COUNTIF`, which
+  Snowflake lacks; their values are unchanged ([#448](https://github.com/ottogroup/koality/issues/448))
 
 ### Removed
 

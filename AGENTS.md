@@ -22,7 +22,7 @@ Purpose: Guide Copilot to produce accurate, minimal, and maintainable changes fo
   - Click entrypoint invoking the executor
 - src/koality/backends/
   - A `Backend` per attached-database type (`duckdb_databases().type`) reads source tables and writes `result_table`: `table_ref`, `query`, `format_filter_value`, `write_results`, `columns`, `column_types`, and optionally `plan` (for `koality explain --connect`)
-  - `DuckDBBackend` (default, any catalog DuckDB attaches), `BigQueryBackend` and `AthenaBackend` (a `DuckDBBackend` that refuses writes into Athena's read-only catalog); `backend_for()` picks one, third parties add theirs via `register_backend()` or the `koality.backends` entry point group
+  - `DuckDBBackend` (default, any catalog DuckDB attaches), `BigQueryBackend`, `AthenaBackend` (a `DuckDBBackend` that refuses writes into Athena's read-only catalog) and `SnowflakeBackend` (the community `snowflake` extension's read-only catalog bypassed: all its SQL, writes too, goes through `snowflake_query` with the attachment's `SECRET`); `backend_for()` picks one, third parties add theirs via `register_backend()` or the `koality.backends` entry point group
 - src/koality/adaptive.py
   - A check's `adaptive_thresholds` are set from its earlier results in `result_table` before it runs (`apply_adaptive_thresholds`, called by the executor); `Backend.read_results` reads that history
 - src/koality/extensions.py
@@ -44,6 +44,7 @@ Purpose: Guide Copilot to produce accurate, minimal, and maintainable changes fo
 - When adding features, include focused unit tests and, when SQL/duckdb behavior is involved, an integration test
 - `tests/live/` is a sanctioned, opt-in exception to the "no external services" rule below: real BigQuery tests, marked `bigquery_live`, excluded from `poe test` and skipped unless `KOALITY_BIGQUERY_LIVE=1` plus GCP credentials are present
 - `tests/live_athena/` likewise: real Amazon Athena tests (`AthenaBackend`, AWS's `athena` extension), marked `athena_live`, skipped unless `KOALITY_ATHENA_LIVE=1` plus its variables (see its `conftest.py`); never run by CI (no AWS account, no emulator), so they're untested
+- `tests/live_snowflake/` likewise: real Snowflake tests (`SnowflakeBackend`), marked `snowflake_live`, skipped unless `KOALITY_SNOWFLAKE_LIVE=1` plus its variables and the ADBC Snowflake driver (see its `conftest.py`); never run by CI (no Snowflake account, no emulator), so they're untested; `tests/integration/test_snowflake_backend.py` runs the backend with DuckDB standing in for Snowflake behind a `snowflake_query` macro
 
 ## Coding style and constraints
 - Make the smallest possible change; do not refactor unrelated code

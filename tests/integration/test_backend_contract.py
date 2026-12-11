@@ -25,7 +25,7 @@ import duckdb
 import pytest
 from duckdb.sqltypes import DuckDBPyType
 
-from koality.backends import BigQueryBackend, DuckDBBackend, bigquery_literal, register_backend
+from koality.backends import BigQueryBackend, DuckDBBackend, SnowflakeBackend, bigquery_literal, register_backend
 from koality.executor import CHECK_MAP, CheckExecutor, create_checks
 from koality.models import Config
 from koality.utils import DUCKDB_DIALECT
@@ -977,8 +977,13 @@ def _rendered_sql(case: Case) -> str:
     # A fixed name instead of the executor's random one, so the staged table references are pinned too
     check.staging_catalog = "koality_stage"
     sections = {"query": check.query, "data exists query": check.assemble_data_exists_query()}
-    # Its value computed at the source with aggregate_at_source, in DuckDB's and BigQuery's SQL
-    for name, dialect in (("duckdb", DUCKDB_DIALECT), ("bigquery", BigQueryBackend(duckdb.connect(), "bq", None))):
+    # Its value computed at the source with aggregate_at_source, in DuckDB's, BigQuery's and Snowflake's SQL
+    dialects = (
+        ("duckdb", DUCKDB_DIALECT),
+        ("bigquery", BigQueryBackend(duckdb.connect(), "bq", None)),
+        ("snowflake", SnowflakeBackend(duckdb.connect(), "sf", None)),
+    )
+    for name, dialect in dialects:
         if (aggregate := check.source_aggregate(dialect)) is not None:
             sections[f"source aggregate ({name})"] = aggregate
     text = "".join(f"-- {name}\n{sql.strip()}\n\n" for name, sql in sections.items())

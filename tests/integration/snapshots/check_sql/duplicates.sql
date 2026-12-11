@@ -21,3 +21,6 @@ COUNT(*) - COUNT(DISTINCT skuCode)
 
 -- source aggregate (bigquery)
 COUNT(*) - COUNT(DISTINCT skuCode)
+
+-- source aggregate (snowflake)
+COUNT(*) - COUNT(DISTINCT skuCode)
