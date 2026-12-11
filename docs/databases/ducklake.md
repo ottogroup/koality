@@ -38,7 +38,8 @@ check_bundles:
 
 With the metadata in Postgres and the data on S3, the attach names both; S3's credentials come from a
 [DuckDB secret](../configuration.md#secrets) (see [AWS](aws.md)), the Postgres password from a variable passed at run
-time (`-dsv PG_PASSWORD="$PG_PASSWORD"`, see [PostgreSQL](postgres.md)):
+time (`-dsv PG_PASSWORD="$PG_PASSWORD"`, see [PostgreSQL](postgres.md)). It also needs the `postgres`, `httpfs` and
+`aws` (for `credential_chain`) extensions: list them under `extensions` too, so `koality setup` installs them:
 
 ```sql
 CREATE SECRET lake_s3 (TYPE s3, PROVIDER credential_chain);
@@ -52,6 +53,7 @@ With `result_table` (and `keys_table`) set, koality creates the table in the lak
 row per check, as in a DuckDB file; the lake writes it as Parquet files, with a snapshot per write. Adaptive
 thresholds read their history from it.
 
-A DuckLake's metadata file (a DuckDB file) is attached by one DuckDB connection at a time within a process: close a
-connection that has it attached before running koality with it (e.g. from Python, `CheckExecutor` with your own
-connection reuses that one).
+A DuckLake whose metadata is a DuckDB file serves one client at a time: one DuckDB connection, also across processes
+(so two overlapping runs on it fail to attach it). Close a connection that has it attached before running koality on
+it (from Python, give `CheckExecutor` that connection instead), and keep the metadata in Postgres, MySQL or SQLite for
+runs that overlap.
