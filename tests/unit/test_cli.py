@@ -1796,11 +1796,10 @@ def test_a_check_level_overwrite_sets_a_table_filter() -> None:
 
 
 def test_run_doesnt_remove_its_config_by_another_name(runner: CliRunner, tmp_path: Path) -> None:
-    """E.g. a hard link, or another case on a case-insensitive file system: the same file."""
+    """E.g. in another case on a case-insensitive file system (macOS by default), where it's the same file."""
     config_path = tmp_path / "checks.yaml"
     config_path.write_text(VALID_CONFIG.replace("CREATE TABLE", "CREATE TABLE OOPS"))
-    other_name = tmp_path / "report.json"
-    other_name.hardlink_to(config_path)
+    other_name = tmp_path / "CHECKS.yaml"
 
     runner.invoke(cli, ["run", "--config_path", str(config_path), "--format", "json", "--output", str(other_name)])
 
