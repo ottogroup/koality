@@ -557,6 +557,48 @@ def test_bigquery_retries_a_read_that_failed_transiently(
     assert delays == [1.0, 2.0][: attempts - 1]
 
 
+def test_bigquery_masks_the_executors_values_in_its_retry_warning(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The error may repeat a -dsv value (https://github.com/ottogroup/koality/issues/465)."""
+    monkeypatch.setattr("koality.backends.bigquery.time.sleep", lambda _: None)
+    duckdb_client = duckdb.connect()
+    duckdb_client.execute("ATTACH ':memory:' AS bq")
+    config = Config.model_validate(
+        {
+            "name": "masked",
+            "database_setup": "",
+            "database_accessor": "bq",
+            "defaults": {},
+            "check_bundles": [
+                {
+                    "name": "b",
+                    "defaults": {"table": "t"},
+                    "checks": [{"check_type": "CountCheck", "check_column": "*", "lower_threshold": 1}],
+                },
+            ],
+        },
+    )
+    executor = CheckExecutor(config, duckdb_client=duckdb_client, masked_values=["s3cr3t-token"])
+    executor.database_provider = _provider("bigquery")
+    backend = executor.backend
+    assert isinstance(backend, BigQueryBackend)
+    backend.duckdb_client = _FlakyConnection(1, f"{TRANSIENT} (token s3cr3t-token)")  # ty: ignore[invalid-assignment]
+
+    with caplog.at_level(logging.WARNING, logger="koality.backends.bigquery"):
+        backend.query("SELECT 1")
+
+    assert "retrying (1 of 2)" in caplog.text
+    assert "(token ***)" in caplog.text
+    assert "s3cr3t" not in caplog.text
+    # Also the backends of other databases (a ReconciliationCheck's) and one assigned
+    duckdb_client.execute("ATTACH ':memory:' AS other")
+    assert executor.backend_of("other").masked_values == ("s3cr3t-token",)
+    executor.backend = DuckDBBackend(duckdb_client, "bq", None)
+    assert executor.backend.masked_values == ("s3cr3t-token",)
+
+
 def test_bigquery_does_not_retry_a_write(monkeypatch: pytest.MonkeyPatch) -> None:
     """A failed write may have taken effect ("non-idempotent operation"): run again, it could write results twice."""
     monkeypatch.setattr("koality.backends.bigquery.time.sleep", lambda _: pytest.fail("a write was retried"))

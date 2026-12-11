@@ -44,7 +44,8 @@ _MAX_MESSAGE_LENGTH = 500
 # A path segment or query value is masked alone from this length: a secret (Slack's 24 characters), not a word
 _MIN_MASKED_PART = 16
 _MIN_MASKED_PATH = 8
-_MIN_MASKED_PASSWORD = 4
+# A shorter part (a user, a password, or a path segment or query value like a secret) is masked as a whole word
+_MIN_MASKED_WORD = 4
 # An HTTP error's body: read, masked, then cut to what's logged
 _MAX_ERROR_READ = 8 * 1024
 _MAX_ERROR_BODY = 200
@@ -108,6 +109,27 @@ def destinations(config: Config) -> list[tuple[AlertConfig, set[int]]]:
             key = (alert.type, alert.url.strip(), frozenset(alert.on))
             found.setdefault(key, (alert, set()))[1].add(position)
     return list(found.values())
+
+
+def url_warnings(config: Config) -> list[str]:
+    """Return why an alert of `config` won't be sent to its URL, per alert, without the URL, for `koality validate`.
+
+    A URL from environment variables that are set, or one the config's validation leaves to sending: an `@` after a
+    host without a dot, taken for an unencoded user or password (`alert_url_problem`), which a URL to a service's
+    dotless host (`http://relay:8080/notify?to=team@corp.example`) has too
+    (https://github.com/ottogroup/koality/issues/466).
+    """
+    found = []
+    for alert, bundles in destinations(config):
+        try:
+            problem = alert_url_problem(resolve_url(alert.url).strip())
+        except ValueError:
+            # An environment variable that isn't set here, maybe where it runs
+            continue
+        if problem:
+            names = ", ".join(config.check_bundles[position].name for position in sorted(bundles))
+            found.append(f"The {alert.type} alert of {names} won't be sent: {problem}")
+    return found
 
 
 def message(
@@ -226,7 +248,9 @@ def _send(alert: AlertConfig, body: dict[str, Any]) -> None:
             response = e.read(_MAX_ERROR_READ).decode("utf-8", errors="replace").strip()
             detail = _mask_url(response, url)[:_MAX_ERROR_BODY]
         e.close()
-        _log_failure(alert, host, f"HTTP {e.code} {e.reason}" + (f": {detail}" if detail else ""))
+        # The reason phrase is the server's too (https://github.com/ottogroup/koality/issues/466)
+        reason = _mask_url(str(e.reason), url)
+        _log_failure(alert, host, f"HTTP {e.code} {reason}" + (f": {detail}" if detail else ""))
     except _UrlError as e:
         _log_failure(alert, host, str(e))
     except Exception as e:  # noqa: BLE001 - an alert never fails the run
@@ -245,7 +269,10 @@ def _mask_url(text: str, url: str) -> str:
     """Return `text` with `url` and the parts of it a server or http.client repeats as `<url>`.
 
     That's the selector (path and query, also quoted), the path or the query alone, a path segment or a query value
-    alone, also percent-decoded; a short part (e.g. /api, services) only within a longer one.
+    alone, the user and the password, also percent-decoded. A part shorter than 16 characters is masked alone only as
+    a whole word (not `pass` in `password`), and a path segment or query value only if it has a letter and a digit, as
+    a secret (Ab3x9Q) does, not a word (e.g. services) or a date (2016-06-01)
+    (https://github.com/ottogroup/koality/issues/466); otherwise only within a longer part.
     """
     try:
         parts = urllib.parse.urlsplit(url)
@@ -255,28 +282,31 @@ def _mask_url(text: str, url: str) -> str:
     selector = parts.path + (f"?{parts.query}" if parts.query else "")
     # A query's values, or a parameter without one (?SECRET)
     alone = {*parts.path.split("/"), *(value if sep else key for key, sep, value in map(_pair, parts.query.split("&")))}
-    if parts.password and len(parts.password) >= _MIN_MASKED_PASSWORD:
-        alone |= {parts.password}
+    # The user too, e.g. a token (https://<token>@host/...)
+    credentials = {parts.username or "", parts.password or ""}
     pieces = {piece for piece in (parts.path, parts.query) if len(piece) >= _MIN_MASKED_PATH}
-    pieces |= {piece for piece in alone if len(piece) >= _MIN_MASKED_PART or piece == parts.password}
+    pieces |= {piece for piece in alone | credentials if len(piece) >= _MIN_MASKED_PART}
     secrets = {url, selector, repr(selector)[1:-1], *pieces}
-    if parts.password:
-        # Also decoded (p%40ss as p@ss), from the same length
-        secrets |= {
-            decoded
-            for decode in (urllib.parse.unquote, urllib.parse.unquote_plus)
-            if len(decoded := decode(parts.password)) >= _MIN_MASKED_PASSWORD
-        }
-    secrets |= {
-        decoded
-        for piece in pieces | {selector}
-        for decode in (urllib.parse.unquote, urllib.parse.unquote_plus)
-        if len(decoded := decode(piece)) >= _MIN_MASKED_PATH
-    }
+    secrets |= {decoded for decoded in _decoded(pieces | {selector}) if len(decoded) >= _MIN_MASKED_PATH}
     for secret in sorted(secrets, key=len, reverse=True):
         if len(secret) > 1:
             text = text.replace(secret, "<url>")
+    words = {word for word in _decoded(credentials) if len(word) >= _MIN_MASKED_WORD}
+    words |= {
+        word
+        for word in _decoded(alone)
+        if len(word) >= _MIN_MASKED_WORD
+        and any(char.isalpha() for char in word)
+        and any(char.isdigit() for char in word)
+    }
+    for word in sorted(words, key=len, reverse=True):
+        text = re.sub(rf"(?<![0-9A-Za-z]){re.escape(word)}(?![0-9A-Za-z])", "<url>", text)
     return text
+
+
+def _decoded(pieces: set[str]) -> set[str]:
+    """Return `pieces`, also percent-decoded (p%40ss as p@ss, + as a space or not)."""
+    return pieces | {decode(piece) for piece in pieces for decode in (urllib.parse.unquote, urllib.parse.unquote_plus)}
 
 
 def _pair(parameter: str) -> tuple[str, str, str]:

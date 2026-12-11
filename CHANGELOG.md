@@ -181,6 +181,9 @@ Types of changes:
   ([#447](https://github.com/ottogroup/koality/issues/447))
 - Writing a `result_table` to SQL Server failed on an open threshold, as in MySQL (SQL Server's `FLOAT` can't store
   infinity); it's stored as `NULL` there too ([#450](https://github.com/ottogroup/koality/issues/450))
+- A bundle-level `-o` into a mapping (e.g. `check_bundles.b.diagnostics.sample_size=5`, or `filters_left`/
+  `filters_right`) dropped the rest of the mapping the bundle inherits from the global defaults (e.g. its
+  `key_columns`); it keeps it, as a check-level one does ([#469](https://github.com/ottogroup/koality/issues/469))
 
 ### Security
 
@@ -204,6 +207,16 @@ Types of changes:
 - An alert URL with a control character inside (e.g. a secret wrapped across lines in an environment variable) is no
   longer sent and its path logged unmasked: it's a failure to send, logged without the URL; whitespace around it (e.g.
   a trailing line break) is dropped ([#418](https://github.com/ottogroup/koality/issues/418))
+- `database_setup` variable values (`-dsv`) are masked in what backends log (BigQuery's warning that it retries a
+  failed query, Snowflake's about a `result_table` it can't find; `Backend.masked_values`, set by the executor)
+  ([#465](https://github.com/ottogroup/koality/issues/465)), and in what `koality init`, `validate --connect` and
+  `explain --connect` log, as `koality run` does ([#469](https://github.com/ottogroup/koality/issues/469))
+- A server's error about an alert masks the alert URL's user (e.g. a token as `https://<token>@host/…`), and the
+  HTTP reason phrase too; a short path segment or query value (under 16 characters) that has a letter and a digit, as
+  a secret does, alone (`invalid key Ab3x9Q` for `?key=Ab3x9Q`); and a short user or password only as a whole word, no
+  longer within one (a password `pass` garbled `password`). `koality validate` warns about an alert that won't be sent
+  for the guess of a user (an `@` after a host without a dot, e.g. `http://relay:8080/notify?to=team@corp.example`),
+  also for a `${VAR}` URL whose variable is set ([#466](https://github.com/ottogroup/koality/issues/466))
 
 ## [1.1.0] - 2026-12-08
 

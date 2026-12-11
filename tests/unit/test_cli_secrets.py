@@ -186,6 +186,56 @@ def test_run_doesnt_mask_a_common_value_in_other_messages(tmp_path: Path) -> Non
     assert "No data in t" in result.output
 
 
+@pytest.mark.parametrize(
+    ("command", "module"),
+    [
+        (["validate", "--connect"], "koality.cli"),
+        (["explain", "--connect"], "koality.cli"),
+        (["init", "--table", "t"], "koality.init"),
+    ],
+)
+def test_other_commands_executors_mask_variable_values(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    command: list[str],
+    module: str,
+) -> None:
+    """As `koality run`'s, in what they log (https://github.com/ottogroup/koality/issues/469)."""
+    from koality.executor import CheckExecutor  # noqa: PLC0415
+
+    masked: list[tuple[str, ...]] = []
+
+    class Spy(CheckExecutor):
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            super().__init__(*args, **kwargs)  # ty: ignore[invalid-argument-type]
+            masked.append(self.masked_values)
+
+    monkeypatch.setattr(f"{module}.CheckExecutor", Spy)
+    setup = "CREATE TABLE t AS SELECT 1 AS n, '${TOKEN}' AS s"
+    if command[0] == "init":
+        arguments = [*command, "--database_setup", setup, "--output", str(tmp_path / "out.yaml")]
+    else:
+        config_path = tmp_path / "config.yaml"
+        config_path.write_text(
+            dedent(f"""\
+            name: secrets
+            database_setup: "{setup}"
+            database_accessor: ""
+            defaults: {{lower_threshold: 0}}
+            check_bundles:
+              - name: b
+                checks:
+                  - {{check_type: CountCheck, table: t, check_column: n}}
+            """),
+        )
+        arguments = [*command, "--config_path", str(config_path)]
+
+    result = CliRunner().invoke(cli, [*arguments, "-dsv", f"TOKEN={SECRET}"])
+
+    assert result.exit_code == 0, result.output
+    assert masked == [(SECRET,)]
+
+
 def test_run_masks_variable_values_in_a_failed_checks_query_error() -> None:
     """A failed check's diagnostics (e.g. its keys query's error) are masked too."""
     from koality.executor import _masked_errors  # noqa: PLC0415

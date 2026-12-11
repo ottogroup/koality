@@ -374,7 +374,12 @@ class BigQueryBackend(Backend):
                 # Not DuckDB's context after the message ("LINE 1: ..."), which quotes the statement
                 if attempt == retries or not _TRANSIENT.search(str(e).split("\nLINE ", 1)[0]):
                     raise
-                log.warning("BigQuery failed transiently, retrying (%d of %d): %s", attempt + 1, retries, e)
+                log.warning(
+                    "BigQuery failed transiently, retrying (%d of %d): %s",
+                    attempt + 1,
+                    retries,
+                    self.masked(e),
+                )
                 time.sleep(self.RETRY_DELAY * 2**attempt)
         raise AssertionError  # unreachable: the last attempt returns or raises
 

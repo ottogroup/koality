@@ -3,13 +3,19 @@
 
 import io
 import logging
+import urllib.error
 import urllib.request
+from email.message import Message
+from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
+from click.testing import CliRunner
 from pydantic import ValidationError
 
 from koality import alerts
+from koality.cli import cli
 from koality.models import AlertConfig, Config
 
 pytestmark = pytest.mark.unit
@@ -398,6 +404,111 @@ def test_a_parameter_without_a_value_and_a_password_are_masked(url: str, text: s
 def test_validate_takes_a_url_with_whitespace_around_it() -> None:
     """As sending does, which drops it."""
     assert AlertConfig(type="webhook", url=" https://hooks.example/x ").url
+
+
+@pytest.mark.parametrize(
+    ("url", "text", "masked"),
+    [
+        # A token as the user (https://github.com/ottogroup/koality/issues/466)
+        ("https://Tok3nSecretValue0123@hooks.example/x", "unknown user Tok3nSecretValue0123", "unknown user <url>"),
+        ("https://Tok3n@hooks.example/x", "unknown user Tok3n.", "unknown user <url>."),
+        # A short secret alone, which has a letter and a digit
+        ("https://hooks.example/h?key=Ab3x9Q", "invalid key Ab3x9Q", "invalid key <url>"),
+        ("https://hooks.example/h/Ab3x9Q/send", "unknown hook 'Ab3x9Q'", "unknown hook '<url>'"),
+        ("https://hooks.example/h?key=Ab3%2Bx9", "invalid key Ab3+x9", "invalid key <url>"),
+        # A short password, only as a whole word
+        ("https://ci:pass@hooks.example/x", "password for ci:pass is wrong", "password for ci:<url> is wrong"),
+    ],
+)
+def test_a_user_a_short_secret_and_a_short_password_are_masked_as_words(url: str, text: str, masked: str) -> None:
+    """A user like a password; a short part alone only as a whole word, so that `pass` leaves `password`."""
+    assert alerts._mask_url(text, url) == masked  # noqa: SLF001
+
+
+def test_a_short_part_without_a_digit_isnt_masked_alone() -> None:
+    """A word (services) or a number (a date) of the URL is likely an error's word too, not a secret."""
+    url = "https://hooks.example/services/notify?api-version=2016-06-01&to=team"
+    text = "services: notify team, api-version 2016-06-01 unsupported"
+    assert alerts._mask_url(text, url) == text  # noqa: SLF001
+
+
+def test_an_http_errors_reason_phrase_is_masked(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The server sets it in its status line, and may repeat the URL's secret there."""
+    url = "https://hooks.example/hooks/SECRET0123456789ABCDEF?key=Ab3x9Q"
+
+    def open_(_: object, request: urllib.request.Request, **__: object) -> None:
+        raise urllib.error.HTTPError(
+            request.full_url,
+            403,
+            "Forbidden: key Ab3x9Q for /hooks/SECRET0123456789ABCDEF",
+            Message(),
+            io.BytesIO(b"denied"),
+        )
+
+    monkeypatch.setattr(alerts.urllib.request.OpenerDirector, "open", open_)
+
+    with caplog.at_level(logging.ERROR, logger="koality.alerts"):
+        alerts._send(AlertConfig(type="webhook", url=url), {"text": ""})  # noqa: SLF001
+
+    assert "HTTP 403 Forbidden: key <url> for <url>: denied" in caplog.text
+    assert "SECRET" not in caplog.text
+    assert "Ab3x9Q" not in caplog.text
+
+
+def test_url_warnings_name_an_alert_the_guess_of_a_user_wont_send(monkeypatch: pytest.MonkeyPatch) -> None:
+    """For `koality validate`, also from a variable that's set, without repeating the URL."""
+    monkeypatch.setenv("KOALITY_TEST_URL", "http://relay:8080/notify?to=team@corp.example")
+    monkeypatch.delenv("KOALITY_TEST_UNSET", raising=False)
+    config = _config(
+        [{"type": "webhook", "url": "http://relay:8080/notify?to=ops@corp.example"}],
+        [
+            {"name": "a"},
+            {"name": "b", "defaults": {"alerts": [{"type": "slack", "url": "${KOALITY_TEST_URL}"}]}},
+            {"name": "c", "defaults": {"alerts": [{"type": "teams", "url": "${KOALITY_TEST_UNSET}"}]}},
+            {"name": "d", "defaults": {"alerts": [{"type": "slack", "url": "https://hooks.example/x?to=a@b.example"}]}},
+        ],
+    )
+
+    warnings = alerts.url_warnings(config)
+
+    assert [warning.split(":")[0] for warning in warnings] == [
+        "The webhook alert of a won't be sent",
+        "The slack alert of b won't be sent",
+    ]
+    assert all("an @ after a host without a dot" in warning for warning in warnings)
+    assert not any("corp.example" in warning for warning in warnings)
+
+
+def test_validate_warns_about_an_alert_the_guess_of_a_user_wont_send(tmp_path: Path) -> None:
+    """The config stays valid (the guess may be wrong), but its alert would fail at send time."""
+    config_path = tmp_path / "checks.yaml"
+    config_path.write_text(
+        yaml.safe_dump(
+            {
+                "name": "c",
+                "database_setup": "",
+                "database_accessor": "",
+                "defaults": {"alerts": [{"type": "webhook", "url": "http://relay:8080/notify?to=team@corp.example"}]},
+                "check_bundles": [
+                    {
+                        "name": "b",
+                        "checks": [
+                            {"check_type": "CountCheck", "table": "t", "check_column": "*", "lower_threshold": 1},
+                        ],
+                    },
+                ],
+            },
+        ),
+    )
+
+    result = CliRunner().invoke(cli, ["validate", "--config_path", str(config_path)])
+
+    assert result.exit_code == 0, result.output
+    assert "Warning: The webhook alert of b won't be sent: its URL has an @ after a host without a dot" in result.output
+    assert "is valid" in result.output
 
 
 def test_a_url_with_whitespace_around_it_is_the_same_destination() -> None:

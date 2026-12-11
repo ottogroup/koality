@@ -5,6 +5,7 @@ import datetime as dt
 import logging
 import math
 import re
+from collections.abc import Iterable
 from typing import Any
 
 import duckdb
@@ -209,7 +210,11 @@ def _column_types(backend: Backend, table: str) -> dict[str, str]:
     try:
         types = backend.column_types(table)
     except (duckdb.Error, KoalityError) as e:
-        log.warning("Could not read the column types of %s from its metadata (%s), reading them from a query", table, e)
+        log.warning(
+            "Could not read the column types of %s from its metadata (%s), reading them from a query",
+            table,
+            backend.masked(e),
+        )
         relation = backend.query(f"SELECT * FROM {backend.table_ref(table)} LIMIT 0")  # noqa: S608
         return dict(zip(relation.columns, map(str, relation.types), strict=True))
     return {name: type_ for name, type_ in types.items() if name.upper() not in backend.pseudo_columns}
@@ -232,7 +237,7 @@ def _choose_date(backend: Backend, table: str, dates: list[str]) -> tuple[str | 
         except duckdb.Error as e:
             if len(dates) == 1:
                 raise
-            log.warning("Could not read the dates of %s.%s, passing it over: %s", table, candidate, e)
+            log.warning("Could not read the dates of %s.%s, passing it over: %s", table, candidate, backend.masked(e))
             continue
         if latest is not None:
             day = latest.isoformat() if isinstance(latest, dt.date) else str(latest)
@@ -255,6 +260,7 @@ def propose_config(
     date_column: str | None = None,
     name: str | None = None,
     extensions: list[ExtensionConfig] | None = None,
+    masked_values: Iterable[str] = (),
 ) -> tuple[dict[str, Any], str | None]:
     """Return a configuration with checks proposed from `table`'s data, and the date its rows were profiled on.
 
@@ -266,6 +272,8 @@ def propose_config(
     (a `CountCheck`, a `RelCountChangeCheck` with a date column, a `NullRatioCheck` per column, a `ValueSetCheck`
     per text column with few values, a `DuplicateCheck` per unique key-like column) are run with koality on those
     rows, and each gets thresholds around its result, so the configuration passes on the data it was generated from.
+    `masked_values` (database_setup's variable values) are masked in what's logged, as by `CheckExecutor`
+    (https://github.com/ottogroup/koality/issues/469).
 
     Raises:
         KoalityError: If the table can't be read or has no rows, or `date_column` doesn't exist.
@@ -274,6 +282,8 @@ def propose_config(
     """
     provider = identify_database_provider(duckdb_client, database_accessor) if database_accessor else None
     backend = backend_for(duckdb_client, database_accessor, provider)
+    masked_values = (masked_values,) if isinstance(masked_values, str) else tuple(masked_values)
+    backend.masked_values = masked_values
     dates = _date_columns(_column_types(backend, table), date_column)
     date, day, where = _choose_date(backend, table, dates)
     stats = _profile(duckdb_client, backend, table, where)
@@ -298,7 +308,11 @@ def propose_config(
     }
     # monitor_only: the candidates have no thresholds yet, they only measure (and aren't rejected for it)
     profiling = {**config, "defaults": {**defaults, "monitor_only": True}}
-    executor = CheckExecutor(Config.model_validate(profiling), duckdb_client=duckdb_client)
+    executor = CheckExecutor(
+        Config.model_validate(profiling),
+        duckdb_client=duckdb_client,
+        masked_values=masked_values,
+    )
     executor.run()
     checks = []
     for check, result in zip(candidates, executor.result_dicts, strict=True):
