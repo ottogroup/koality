@@ -2613,9 +2613,12 @@ class RangeRatioCheck(ColumnTransformationCheck):
         """Return the share of values within the range in `dialect`'s SQL (its literals).
 
         None for a range without a maximum where NaN orders otherwise than in DuckDB (`nan_is_largest`), in which a
-        NaN is within it; with a maximum, NaN is outside the range in either.
+        NaN is within it; with a maximum, NaN is outside the range in either. None too for a text bound where the source
+        compares text otherwise than DuckDB (`compares_text_exactly`).
         """
         if self.max_value is None and not dialect.nan_is_largest:
+            return None
+        if not dialect.compares_text_exactly and any(isinstance(b, str) for b in (self.min_value, self.max_value)):
             return None
         column = self.source_column(dialect)
         bounds = [

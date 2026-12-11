@@ -461,10 +461,10 @@ def _provider(catalog_type: str) -> DatabaseProvider:
 @pytest.mark.parametrize(
     ("catalog_type", "computed"),
     [
-        ("duckdb", ["count", "shop_count", "values", "duplicates", "number_values", "number_duplicates"]),
-        ("postgres", ["count", "shop_count", "values", "duplicates", "number_values", "number_duplicates"]),
+        ("duckdb", ["count", "shop_count", "values", "range", "duplicates", "number_values", "number_duplicates"]),
+        ("postgres", ["count", "shop_count", "values", "range", "duplicates", "number_values", "number_duplicates"]),
         # The extension compares with literals in a binary collation, but counts distinct values by the column's
-        ("mysql", ["count", "shop_count", "values", "number_values"]),
+        ("mysql", ["count", "shop_count", "values", "range", "number_values"]),
         # Neither: only checks without a text filter, text values or distinct values
         ("mssql", ["count", "number_values"]),
     ],
@@ -490,6 +490,7 @@ def test_a_source_comparing_text_by_a_collation_computes_only_exact_checks(
             "value_set": ["a"],
             "direction": "values_in_set",
         },
+        "range": {"check_type": "RangeRatioCheck", "check_column": "v", "min_value": "A", "max_value": "M"},
         "duplicates": {"check_type": "DuplicateCheck", "check_column": "v"},
         "number_values": {
             "check_type": "ValueSetCheck",

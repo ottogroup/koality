@@ -488,12 +488,12 @@ TEXT_UTC_OFFSET = r"[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?([zZ]|[+-][0-9]{2}(:
 
 
 def is_text_sql(column: str) -> str:
-    """Return whether `column` is text, as DuckDB SQL: VARCHAR or an extension's alias of it.
+    r"""Return whether `column` is text, as DuckDB SQL: VARCHAR or an extension's alias of it.
 
     E.g. the mssql extension's MSSQL_VARCHAR(30) or MSSQL_NVARCHAR(10), which `typeof` names so
-    (https://github.com/ottogroup/koality/issues/477).
+    (https://github.com/ottogroup/koality/issues/477); not a list or struct of text.
     """
-    return f"typeof({column}) LIKE '%VARCHAR%'"
+    return rf"regexp_matches(typeof({column}), '^\w*VARCHAR(\(\d+\))?$')"
 
 
 class SqlDialect:

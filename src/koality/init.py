@@ -139,7 +139,7 @@ def _profile(
         f"TRY_CAST({quoted} AS TIMESTAMP) AS {quoted}"
         if str(type_) == "DATE"
         else f"CAST({quoted} AS VARCHAR) AS {quoted}"
-        if type_.id == "varchar" and str(type_) != "VARCHAR"
+        if type_.id == "varchar" and str(type_) not in ("VARCHAR", "JSON")
         else quoted
         for name, type_ in zip(profile.columns, profile.types, strict=True)
         for quoted in ['"' + name.replace('"', '""') + '"']

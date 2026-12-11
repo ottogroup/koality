@@ -2036,6 +2036,8 @@ COLLATION_VALUES = {
     "s_distinct_ratio": 1.0,
     "s_distinct_count": 3.0,
     "v_values_in_set_ratio": 1 / 3,
+    # Only 'A' is from 'A' to 'M' in DuckDB's byte order
+    "v_range_ratio": 1 / 3,
 }
 
 
@@ -2050,6 +2052,7 @@ def _collation_values(setup: str, make_executor: Callable[[Config], CheckExecuto
         {"check_type": "DistinctRatioCheck", "check_column": "s"},
         {"check_type": "CountCheck", "check_column": "s", "distinct": True},
         {"check_type": "ValueSetCheck", "check_column": "v", "value_set": ["a"], "direction": "values_in_set"},
+        {"check_type": "RangeRatioCheck", "check_column": "v", "min_value": "A", "max_value": "M"},
     ]
     config = Config.model_validate(
         {

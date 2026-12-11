@@ -98,8 +98,9 @@ Types of changes:
 
 - With `aggregate_at_source`, a value computed at a source comparing text by a case-insensitive collation differed
   from DuckDB's (a filter on `'ok'` also counted `'OK'` and `'ok '`). Now a check isn't computed in SQL Server if it
-  has a filter on a text value or a `ValueSetCheck`'s text values, nor in SQL Server, MySQL or MariaDB if it counts
-  distinct values; their rows are fetched ([#476](https://github.com/ottogroup/koality/issues/476))
+  has a filter on a text value, a `ValueSetCheck`'s text values or a `RangeRatioCheck`'s text bound, nor in SQL
+  Server, MySQL or MariaDB if it counts distinct values; their rows are fetched
+  ([#476](https://github.com/ottogroup/koality/issues/476))
 - A text column the `mssql` extension types as `MSSQL_VARCHAR(n)` or `MSSQL_NVARCHAR(n)` (its default) is text: a
   `FreshnessCheck` on it failed, and `koality init` proposed no `ValueSetCheck` or `DuplicateCheck` for it
   ([#477](https://github.com/ottogroup/koality/issues/477))
