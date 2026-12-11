@@ -65,6 +65,13 @@ CREATE TABLE {p}keywords ("select" DATE, "order" VARCHAR, "group" VARCHAR);
 INSERT INTO {p}keywords VALUES
     (DATE '2024-01-10', 'A', 'x'), (DATE '2024-01-10', 'A', NULL), (DATE '2024-01-10', 'B', NULL),
     (DATE '2024-01-09', 'A', NULL);
+CREATE TABLE {p}loads (d DATE, event_time TIMESTAMP, loaded_at TIMESTAMPTZ);
+INSERT INTO {p}loads VALUES
+    (DATE '2024-01-10', TIMESTAMP '2024-01-10 10:00:00', TIMESTAMPTZ '2024-01-10 10:30:00+00'),
+    (DATE '2024-01-10', TIMESTAMP '2024-01-10 11:00:00', TIMESTAMPTZ '2024-01-10 13:00:00+01'),
+    (DATE '2024-01-10', TIMESTAMP '2024-01-10 23:00:00', TIMESTAMPTZ '2024-01-11 01:00:00+00'),
+    (DATE '2024-01-10', TIMESTAMP '2024-01-10 12:00:00', NULL),
+    (DATE '2024-01-09', TIMESTAMP '2024-01-09 10:00:00', TIMESTAMPTZ '2024-01-10 10:00:00+00');
 """
 
 STRUCT_SQL = """
@@ -327,7 +334,14 @@ def iceberg_service(s3_service: S3) -> Iterator[Service]:
 def _bigquery_type(type_: DuckDBPyType) -> str:
     if type_.id == "struct":
         return "STRUCT<" + ", ".join(f"{name} {_bigquery_type(child)}" for name, child in type_.children) + ">"
-    return {"date": "DATE", "varchar": "STRING", "double": "FLOAT64", "boolean": "BOOL"}[type_.id]
+    return {
+        "date": "DATE",
+        "varchar": "STRING",
+        "double": "FLOAT64",
+        "boolean": "BOOL",
+        "timestamp": "DATETIME",
+        "timestamp with time zone": "TIMESTAMP",
+    }[type_.id]
 
 
 def _bigquery_value(value: object, type_: DuckDBPyType) -> str:
@@ -720,6 +734,48 @@ CASES = [
             "rolling_days": 7,
         },
         1.0,
+    ),
+    # The day's amounts, 80 (a NULL left out), against 30 on each of the 7 days before: (80 - 30) / 30
+    Case(
+        "rel_change",
+        {
+            "check_type": "RelChangeCheck",
+            "upper_threshold": 2,
+            "table": "ShopOrders",
+            "check_column": "amount",
+            "rolling_days": 7,
+            "aggregate": "sum",
+        },
+        1.667,
+    ),
+    # 150 against 2024-01-03's 98 only, the one day 7 days apart (the same weekday) in the 9 before
+    Case(
+        "rel_change_same_weekday",
+        {
+            "check_type": "RelChangeCheck",
+            "upper_threshold": 0.5,
+            "table": "daily_metrics",
+            "check_column": "revenue",
+            "rolling_days": 9,
+            "period": 7,
+            "aggregate": "max",
+        },
+        0.531,
+        "FAIL",
+    ),
+    # Lags of 30, 60 (to a time an hour ahead of UTC) and 120 minutes (into the next day); a NULL left out
+    Case(
+        "lag",
+        {
+            "check_type": "LagCheck",
+            "upper_threshold": 90,
+            "table": "loads",
+            "start_column": "event_time",
+            "end_column": "loaded_at",
+            "quantile": 0.5,
+            "unit": "minutes",
+        },
+        60,
     ),
     Case(
         "iqr_outlier",

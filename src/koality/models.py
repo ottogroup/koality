@@ -284,8 +284,10 @@ type CHECK = (
     | _OccurrenceCheck
     | _MatchRateCheck
     | _RelCountChangeCheck
+    | _RelChangeCheck
     | _IqrOutlierCheck
     | _FreshnessCheck
+    | _LagCheck
     | _CustomSqlCheck
     | _ConditionCheck
     | _ReconciliationCheck
@@ -647,7 +649,10 @@ class _Check(_CheckDefaults):
             msg = "check_column is required: set it on the check or in the defaults"
             raise ValueError(msg)
         if value == "*" and not cls.counts_rows:
-            msg = 'check_column "*" (rows) is only supported by CountCheck and RelCountChangeCheck; name a column'
+            msg = (
+                'check_column "*" (rows) is only supported by CountCheck, RelCountChangeCheck and RelChangeCheck; '
+                "name a column"
+            )
             raise ValueError(msg)
         return value
 
@@ -974,6 +979,54 @@ class _FreshnessCheck(_SingleTableCheck):
     # Required: the thresholds are in this unit
     unit: Literal["minutes", "hours", "days"]
     reference: Literal["date", "now"] = "date"
+
+
+class _RelChangeCheck(_SingleTableCheck):
+    """Config model for RelChangeCheck."""
+
+    check_type: Literal["RelChangeCheck"]
+    rolling_days: NumberOfDays
+    # Required: the aggregate per day whose change is checked; not from the defaults, where it may be a
+    # StringLengthCheck's
+    aggregate: Literal["count", "distinct_count", "sum", "avg", "min", "max"]
+    # Every how many days before the checked day count, e.g. 7 for the same weekday; at most rolling_days
+    period: NumberOfDays = 1
+    counts_rows: ClassVar[bool] = True
+    not_from_defaults: ClassVar[frozenset[str]] = frozenset({"aggregate"})
+
+    @model_validator(mode="after")
+    def validate_rows_and_period(self) -> Self:
+        """Rows ("*") are only counted, and a period longer than rolling_days would compare with no day."""
+        if self.check_column == "*" and self.aggregate != "count":
+            msg = f'check_column "*" (rows) can only be counted (aggregate "count"), not with {self.aggregate!r}'
+            raise ValueError(msg)
+        if self.period > self.rolling_days:
+            msg = f"period ({self.period}) is longer than rolling_days ({self.rolling_days}): no day to compare with"
+            raise ValueError(msg)
+        return self
+
+
+class _LagCheck(_SingleTableCheck):
+    """Config model for LagCheck."""
+
+    check_type: Literal["LagCheck"]
+    # It reads start_column and end_column, which the results show as its column
+    not_from_defaults: ClassVar[frozenset[str]] = frozenset({"check_column"})
+    reads_check_column: ClassVar[bool] = False
+    start_column: str = Field(pattern=r"\S")
+    end_column: str = Field(pattern=r"\S")
+    quantile: Annotated[float, Field(ge=0, le=1), NotABool]
+    # Required: the thresholds are in this unit
+    unit: Literal["minutes", "hours", "days"]
+
+    @field_validator("check_column")
+    @classmethod
+    def reject_check_column(cls, value: str | None) -> str | None:
+        """Reject a check_column, which a LagCheck doesn't read: its columns are start_column and end_column."""
+        if value is not None:
+            msg = "LagCheck reads start_column and end_column, not check_column; remove check_column"
+            raise ValueError(msg)
+        return value
 
 
 class _DriftCheck(_SingleTableCheck):
@@ -1722,6 +1775,8 @@ def config_json_schema() -> dict[str, Any]:
                 check_properties.setdefault(key, value)
     # IqrOutlierCheck computes its thresholds itself and rejects adaptive_thresholds
     defs["_IqrOutlierCheck"]["properties"]["adaptive_thresholds"] = {"type": "null"}
+    # LagCheck reads start_column and end_column, and rejects check_column
+    defs["_LagCheck"]["properties"]["check_column"] = {"type": "null"}
     for name, extra in (("_GlobalDefaults", {"persist_results": {"type": "boolean"}}), ("_LocalDefaults", {})):
         properties = defs[name]["properties"]
         for key, value in {**{key: check_properties[key] for key in sorted(_CHECK_FIELDS)}, **extra}.items():

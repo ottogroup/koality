@@ -10,6 +10,7 @@ from koality.checks import (
     DataQualityCheck,
     DriftCheck,
     IqrOutlierCheck,
+    RelChangeCheck,
     RelCountChangeCheck,
     RollingValuesInSetCheck,
 )
@@ -28,6 +29,10 @@ CHECKS: dict[str, tuple[str, Callable[[object], DataQualityCheck]]] = {
     "RelCountChangeCheck": (
         "rolling_days",
         lambda days: RelCountChangeCheck("", None, "t", "x", days, filters=DATE_FILTER),  # ty: ignore[invalid-argument-type]
+    ),
+    "RelChangeCheck": (
+        "rolling_days",
+        lambda days: RelChangeCheck("", None, "t", "x", days, aggregate="sum", filters=DATE_FILTER),  # ty: ignore[invalid-argument-type]
     ),
     "IqrOutlierCheck": (
         "interval_days",

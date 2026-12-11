@@ -45,8 +45,10 @@ POSITIONAL_PARAMETERS = {
         *THRESHOLDS,
     ],
     "RelCountChangeCheck": [*COMMON, "table", "check_column", "rolling_days", *THRESHOLDS],
+    "RelChangeCheck": [*COMMON, "table", "check_column", "rolling_days", *THRESHOLDS],
     "IqrOutlierCheck": [*COMMON, "check_column", "table", "interval_days", "how", "iqr_factor"],
     "FreshnessCheck": [*COMMON, "table", "check_column", *THRESHOLDS],
+    "LagCheck": [*COMMON, "table", "start_column", "end_column", *THRESHOLDS],
     "CustomSqlCheck": [*COMMON, "table", "name", "sql", *THRESHOLDS],
     "ConditionCheck": [*COMMON, "table", "name", "condition", *THRESHOLDS],
     "ReconciliationCheck": [*COMMON, "left_table", "right_table", "name", "aggregate", *THRESHOLDS],
@@ -180,6 +182,7 @@ def test_global_defaults_accept_a_check_type(check_type: str | None) -> None:
     [
         ("RollingValuesInSetCheck", ("", None, "orders", "category", ["a"]), {}),
         ("RelCountChangeCheck", ("", None, "orders", "*", 7), {}),
+        ("RelChangeCheck", ("", None, "orders", "*", 7), {"aggregate": "count"}),
         ("IqrOutlierCheck", ("", None, "amount", "orders", 7, "both", 1.5), {"min_history": 1}),
     ],
 )

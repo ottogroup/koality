@@ -226,6 +226,39 @@ def _whole_number(value: object, name: str, minimum: int = 1, maximum: int | Non
     return whole
 
 
+def _quantile(value: float) -> float:
+    """Return the option `quantile` as a float, raising a KoalityError unless it's a number from 0 to 1."""
+    if isinstance(value, bool) or not isinstance(value, Real | Decimal) or not 0 <= value <= 1:
+        msg = f"quantile must be a number between 0 and 1, not {value!r}"
+        raise KoalityError(msg)
+    return float(value)
+
+
+def _quantile_name(quantile: float) -> str:
+    """Return `quantile` as a metric name's part, e.g. quantile_0_95.
+
+    Positional, as an exponent (1e-05) isn't valid in the name's identifier.
+    """
+    return f"quantile_{format(Decimal(repr(quantile)).normalize(), 'f').replace('.', '_')}"
+
+
+def _epoch_utc(column: str) -> str:
+    """Return the seconds since 1970 of the timestamp or date `column`, as DuckDB SQL.
+
+    A TIMESTAMPTZ as the instant it is, a timestamp without a time zone (or a date, from the start of its day) as UTC,
+    in any session time zone (https://github.com/ottogroup/koality/issues/422); text (e.g. from SQLite) as a
+    timestamp in UTC, or with its UTC offset if it has one. Each branch binds for any of these types.
+    """
+    text = f"upper(trim(CAST({column} AS VARCHAR)))"
+    with_offset = f"typeof({column}) = 'VARCHAR' AND regexp_matches({text}, '{TEXT_UTC_OFFSET}')"
+    branches = [
+        f"WHEN typeof({column}) = 'TIMESTAMP WITH TIME ZONE' THEN epoch(CAST({column} AS TIMESTAMPTZ))",
+        f"WHEN {with_offset} THEN epoch(CAST({text} AS TIMESTAMPTZ))",
+        f"ELSE epoch(CAST({column} AS TIMESTAMP))",
+    ]
+    return "CASE\n" + "".join(f"    {branch}\n" for branch in branches) + "END"
+
+
 def _is_nan(value: object) -> bool:
     """Return whether `value` is a NaN (a float, Decimal or other real one), which fails every comparison."""
     if isinstance(value, Decimal):
@@ -2029,10 +2062,7 @@ class QuantileCheck(ColumnTransformationCheck):
         **options: Unpack[CheckOptions],
     ) -> None:
         """Initialize the quantile check."""
-        if isinstance(quantile, bool) or not isinstance(quantile, Real | Decimal) or not 0 <= quantile <= 1:
-            msg = f"quantile must be a number between 0 and 1, not {quantile!r}"
-            raise KoalityError(msg)
-        self.quantile = float(quantile)
+        self.quantile = _quantile(quantile)
         super().__init__(
             database_accessor=database_accessor,
             database_provider=database_provider,
@@ -2040,8 +2070,7 @@ class QuantileCheck(ColumnTransformationCheck):
             check_column=check_column,
             lower_threshold=lower_threshold,
             upper_threshold=upper_threshold,
-            # e.g. quantile_0_95; positional, as an exponent (1e-05) isn't valid in the name's identifier
-            transformation_name=f"quantile_{format(Decimal(repr(self.quantile)).normalize(), 'f').replace('.', '_')}",
+            transformation_name=_quantile_name(self.quantile),
             **options,
         )
 
@@ -3071,6 +3100,205 @@ class RelCountChangeCheck(DataQualityCheck):
         return f"{data_exists_query}\n{where}"
 
 
+class RelChangeCheck(DataQualityCheck):
+    """Check the relative change of a day's aggregate (e.g. its revenue) from the average of the days before.
+
+    The value is (the day's aggregate - the average of the days before) / the absolute value of that average, rounded
+    to 3 decimals, so an increase is positive also from a negative average. With `period` (e.g. 7), only every
+    `period`th day before counts (the same weekday). Days without rows (or with a NULL aggregate) are left out of the
+    average. From an average of 0, the change is 0 if the day's aggregate is 0 too, otherwise infinite, with the
+    aggregate's sign (https://github.com/ottogroup/koality/issues/443); without history it is NULL, which fails.
+
+    Args:
+        table: The table to check (e.g. "orders", or "dataset.orders" in BigQuery).
+        check_column: The column aggregated per day (e.g. "revenue"), or "*" to count rows (`aggregate="count"`).
+        rolling_days: How many days before the checked day the average covers (e.g. 28).
+        lower_threshold: The check fails if its result is below this.
+        upper_threshold: The check fails if its result is above this.
+        aggregate: The aggregate per day: "count" (non-NULL values, or rows), "distinct_count", "sum", "avg", "min"
+            or "max".
+        period: Every how many days before the checked day count, e.g. 7 for the same weekday (by default 1, every
+            day); at most `rolling_days`.
+
+    `database_accessor` and `database_provider` are as in [`DataQualityCheck`][koality.checks.DataQualityCheck].
+    Further keyword options: see [`CheckOptions`][koality.checks.CheckOptions]; `filters` must include a filter with
+    `type: date`, with column and value.
+
+    Example:
+        ```python
+        from koality.checks import RelChangeCheck
+
+        RelChangeCheck(
+            database_accessor="",
+            database_provider=None,
+            table="orders",
+            check_column="revenue",
+            rolling_days=28,
+            aggregate="sum",
+            period=7,
+            filters={"partition_date": {"column": "order_date", "value": "2024-01-31", "type": "date"}},
+            lower_threshold=-0.3,
+            upper_threshold=0.3,
+        )
+        ```
+
+    """
+
+    #: The aggregate per day, of the in-memory column
+    AGGREGATES: ClassVar[dict[str, str]] = {
+        "count": "COUNT({})",
+        "distinct_count": "COUNT(DISTINCT {})",
+        "sum": "SUM({})",
+        "avg": "AVG({})",
+        "min": "MIN({})",
+        "max": "MAX({})",
+    }
+
+    def __init__(
+        self,
+        database_accessor: str,
+        database_provider: DatabaseProvider | None,
+        table: str,
+        check_column: str,
+        rolling_days: int,
+        lower_threshold: float = -math.inf,
+        upper_threshold: float = math.inf,
+        *,
+        aggregate: Literal["count", "distinct_count", "sum", "avg", "min", "max"],
+        period: int = 1,
+        **options: Unpack[CheckOptions],
+    ) -> None:
+        """Initialize the relative change check."""
+        if aggregate not in self.AGGREGATES:
+            msg = f"aggregate must be one of {', '.join(self.AGGREGATES)}, not {aggregate!r}"
+            raise KoalityError(msg)
+        if check_column == "*" and aggregate != "count":
+            msg = f'check_column "*" (rows) can only be counted (aggregate "count"), not with {aggregate!r}'
+            raise KoalityError(msg)
+        self.aggregate = aggregate
+        self.rolling_days = _whole_number(rolling_days, "rolling_days")
+        self.period = _whole_number(period, "period", maximum=self.rolling_days)
+        super().__init__(
+            database_accessor=database_accessor,
+            database_provider=database_provider,
+            table=table,
+            check_column=check_column,
+            lower_threshold=lower_threshold,
+            upper_threshold=upper_threshold,
+            **options,
+        )
+        self._require_date_filter("RelChangeCheck")
+        # The date filter selects the days of the window, not the WHERE's rows
+        self.filters = {name: cfg for name, cfg in self.filters.items() if cfg.get("type") != "date"}
+
+    def assemble_name(self) -> str:
+        """Return the check name, e.g. `revenue_sum_rel_change`, or `row_count_rel_change` for rows ("*")."""
+        if self.check_column == "*":
+            return "row_count_rel_change"
+        return f"{column_name_part(self.check_column)}_{self.aggregate}_rel_change"
+
+    @property
+    def _day(self) -> str:
+        """Return the checked day as a DATE literal."""
+        return f"DATE '{(self.date_filter or {})['value']}'"
+
+    def _days(self) -> str:
+        """Return the CTE `days`: the aggregate (`koality_value`) of each day (`koality_day`) of the window."""
+        column = "*" if self.check_column == "*" else self.in_memory_column
+        aggregate = self.AGGREGATES[self.aggregate].format(column)
+        date_column = f"CAST({self.in_memory_date_column} AS DATE)"
+        where = self._where(self.filters)
+        where = "AND\n" + where.removeprefix("WHERE\n") if where else ""
+        return f"""
+            days AS (
+                SELECT
+                    {date_column} AS koality_day,
+                    CAST({aggregate} AS DOUBLE) AS koality_value
+                FROM
+                    {self.table_ref(self.table)}
+                WHERE
+                    {date_column} BETWEEN ({self._day} - INTERVAL {self.rolling_days} DAY)
+                    AND {self._day}
+                {where}
+                GROUP BY
+                    {date_column}
+            )"""
+
+    def _compared(self, day: str = "koality_day") -> str:
+        """Return whether `day` is one the checked day is compared with: before it, every `period`th day."""
+        before = f"{day} < {self._day}"
+        if self.period == 1:
+            return before
+        return f"{before}\n                    AND date_diff('day', {day}, {self._day}) % {self.period} = 0"
+
+    def assemble_query(self) -> str:
+        """Assemble the query of the day's aggregate's change from the average of the days compared with."""
+        return f"""
+        WITH
+            {self._days()},
+            history AS (
+                SELECT
+                    AVG(koality_value) AS koality_average
+                FROM
+                    days
+                WHERE
+                    {self._compared()}
+            ),
+            checked AS (
+                SELECT
+                    MAX(koality_value) AS koality_value
+                FROM
+                    days
+                WHERE
+                    koality_day = {self._day}
+            )
+        SELECT
+            CASE
+                WHEN koality_average = 0 AND koality_value = 0 THEN 0.0
+                WHEN koality_average = 0 THEN SIGN(koality_value) * CAST('Infinity' AS DOUBLE)
+                ELSE ROUND((koality_value - koality_average) / ABS(koality_average), 3)
+            END AS {self.name}
+        FROM
+            checked
+        JOIN
+            history
+        ON TRUE
+        """
+
+    def diagnostics_query(self) -> tuple[str, str]:
+        """Return the aggregate of the checked day and of each day it is compared with, the latest first."""
+        return (
+            f"The {self.aggregate} per day",
+            f"""
+        WITH
+            {self._days()}
+        SELECT
+            koality_day AS day,
+            koality_value AS value
+        FROM
+            days
+        WHERE
+            koality_day = {self._day}
+            OR ({self._compared()})
+        ORDER BY day DESC
+        LIMIT {self.diagnostics_sample_size}
+        """,
+        )
+
+    def assemble_data_exists_query(self) -> str:
+        """Assemble the query that finds no rows on the checked day."""
+        where = f"WHERE\n    CAST({self.in_memory_date_column} AS DATE) = {self._day}"
+        if where_statement := self._where(self.filters):
+            where += "\nAND\n" + where_statement.removeprefix("WHERE\n")
+        return f"""
+        SELECT
+            IF(COUNT(*) > 0, '', {sql_literal(self.table)}) AS empty_table
+        FROM
+            {self.table_ref(self.table)}
+        {where}
+        """
+
+
 class IqrOutlierCheck(ColumnTransformationCheck):
     """Check if a column value is an outlier based on the interquartile range (IQR) method.
 
@@ -3513,6 +3741,98 @@ class FreshnessCheck(DataQualityCheck):
         FROM
             {self._latest()}
         """
+
+
+class LagCheck(ColumnTransformationCheck):
+    """Check a quantile of the time between two timestamp columns of a row, e.g. from an event to its row's load.
+
+    The value is the `quantile` (interpolated, `QUANTILE_CONT`) of `end_column - start_column` in `unit` over the
+    filtered rows, rounded to 3 decimals; rows with a NULL in either column are left out, and an end before its start
+    is a negative lag. A timestamp without a time zone is read as UTC, a TIMESTAMPTZ as the instant it is, in any
+    session time zone (https://github.com/ottogroup/koality/issues/422); a date counts from the start of its day, and
+    text (e.g. from SQLite) as a timestamp in UTC, or with its UTC offset if it has one. The results show the columns
+    as its check column (`start_column, end_column`).
+
+    Args:
+        table: The table to check (e.g. "events", or "dataset.events" in BigQuery).
+        start_column: The timestamp the lag starts at, e.g. the event's time.
+        end_column: The timestamp the lag ends at, e.g. the time the row was loaded.
+        lower_threshold: The check fails if its result is below this.
+        upper_threshold: The check fails if its result is above this, e.g. 30 for 95% of rows within 30 minutes.
+        quantile: The quantile, from 0 to 1 (e.g. 0.5 for the median, 0.95 for the 95th percentile).
+        unit: The unit of the value and the thresholds: "minutes", "hours" or "days".
+
+    `database_accessor` and `database_provider` are as in [`DataQualityCheck`][koality.checks.DataQualityCheck].
+    Further keyword options: see [`CheckOptions`][koality.checks.CheckOptions].
+
+    Example:
+        ```python
+        from koality.checks import LagCheck
+
+        LagCheck(
+            database_accessor="",
+            database_provider=None,
+            table="events",
+            start_column="event_time",
+            end_column="loaded_at",
+            quantile=0.95,
+            unit="minutes",
+            upper_threshold=30,
+            filters={"partition_date": {"column": "event_date", "value": "2024-01-31", "type": "date"}},
+        )
+        ```
+
+    """
+
+    def __init__(
+        self,
+        database_accessor: str,
+        database_provider: DatabaseProvider | None,
+        table: str,
+        start_column: str,
+        end_column: str,
+        lower_threshold: float = -math.inf,
+        upper_threshold: float = math.inf,
+        *,
+        quantile: float,
+        unit: Literal["minutes", "hours", "days"],
+        **options: Unpack[CheckOptions],
+    ) -> None:
+        """Initialize the lag check."""
+        if unit not in FreshnessCheck.UNITS:
+            msg = f"unit must be one of {', '.join(FreshnessCheck.UNITS)}, not {unit!r}"
+            raise KoalityError(msg)
+        for name, column in (("start_column", start_column), ("end_column", end_column)):
+            if not isinstance(column, str) or not column.strip() or column == "*":
+                msg = f"LagCheck needs a timestamp or date column as {name}, not {column!r}"
+                raise KoalityError(msg)
+        self.start_column = start_column
+        self.end_column = end_column
+        self.quantile = _quantile(quantile)
+        self.unit = unit
+        super().__init__(
+            database_accessor=database_accessor,
+            database_provider=database_provider,
+            table=table,
+            # The results show the columns as its check column, as a DuplicateCheck's composite key
+            check_column=f"{start_column}, {end_column}",
+            lower_threshold=lower_threshold,
+            upper_threshold=upper_threshold,
+            transformation_name=f"lag_{_quantile_name(self.quantile)}_{unit}",
+            **options,
+        )
+
+    def assemble_name(self) -> str:
+        """Return the check name, e.g. `event_time_loaded_at_lag_quantile_0_95_minutes`."""
+        columns = (column_name_part(self.start_column), column_name_part(self.end_column))
+        return f"{'_'.join(columns)}_{self.transformation_name}"
+
+    def transformation_statement(self) -> str:
+        """Return the SQL statement of the quantile of the lags in `unit`."""
+        start = _epoch_utc(self.in_memory_name(self.start_column))
+        end = _epoch_utc(self.in_memory_name(self.end_column))
+        lag = f"(\n{end}\n-\n{start}\n) / {FreshnessCheck.UNITS[self.unit]}"
+        return f"ROUND(QUANTILE_CONT({lag}, {self.quantile!r}), 3) AS {self.name}"
 
 
 class CustomSqlCheck(DataQualityCheck):
