@@ -104,6 +104,13 @@ def test_the_config_rejects_a_check_column() -> None:
         _config({"check_column": "loaded_at", "quantile": 0.5, "unit": "minutes"})
 
 
+@pytest.mark.parametrize("field", ["start_column", "end_column"])
+def test_the_config_rejects_rows(field: str) -> None:
+    """`*` has no timestamp, rejected when the config is validated, as the check rejects it."""
+    with pytest.raises(ValidationError, match=rf'{field} must be a timestamp or date column, not "\*"'):
+        _config({field: "*", "quantile": 0.5, "unit": "minutes"})
+
+
 def test_a_default_check_column_does_not_apply() -> None:
     """A check_column in the defaults (for the other checks) isn't merged into a LagCheck."""
     count = {"check_type": "CountCheck", "table": "events"}

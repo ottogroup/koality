@@ -52,13 +52,13 @@ SELECT
     ROUND(QUANTILE_CONT((
         CASE
             WHEN typeof(loaded_at) = 'TIMESTAMP WITH TIME ZONE' THEN epoch(CAST(loaded_at AS TIMESTAMPTZ))
-            WHEN typeof(loaded_at) = 'VARCHAR' AND regexp_matches(upper(trim(CAST(loaded_at AS VARCHAR))), '[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?([zZ]|[+-][0-9]{2}(:?[0-9]{2}){0,2})$') THEN epoch(CAST(upper(trim(CAST(loaded_at AS VARCHAR))) AS TIMESTAMPTZ))
+            WHEN typeof(loaded_at) = 'VARCHAR' AND regexp_matches(upper(trim(CAST(loaded_at AS VARCHAR))), '[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?\s*[^0-9:.\s]\S*$') THEN epoch(CAST(regexp_replace(upper(trim(CAST(loaded_at AS VARCHAR))), '\s+([+-][0-9]|Z$)', '\1') AS TIMESTAMPTZ))
             ELSE epoch(CAST(loaded_at AS TIMESTAMP))
         END
         -
         CASE
             WHEN typeof(event_time) = 'TIMESTAMP WITH TIME ZONE' THEN epoch(CAST(event_time AS TIMESTAMPTZ))
-            WHEN typeof(event_time) = 'VARCHAR' AND regexp_matches(upper(trim(CAST(event_time AS VARCHAR))), '[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?([zZ]|[+-][0-9]{2}(:?[0-9]{2}){0,2})$') THEN epoch(CAST(upper(trim(CAST(event_time AS VARCHAR))) AS TIMESTAMPTZ))
+            WHEN typeof(event_time) = 'VARCHAR' AND regexp_matches(upper(trim(CAST(event_time AS VARCHAR))), '[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?\s*[^0-9:.\s]\S*$') THEN epoch(CAST(regexp_replace(upper(trim(CAST(event_time AS VARCHAR))), '\s+([+-][0-9]|Z$)', '\1') AS TIMESTAMPTZ))
             ELSE epoch(CAST(event_time AS TIMESTAMP))
         END
     ) / 60, 0.95), 3) AS event_time_loaded_at_lag_quantile_0_95_minutes
@@ -72,8 +72,9 @@ WHERE
 
 - **Time zones:** a timestamp without a time zone is read as UTC, so a column in local time is off by its offset
   from the other column if that one is in UTC (or has a zone); a `TIMESTAMPTZ` is the instant it is, in any session
-  time zone. A source without date types (e.g. SQLite) gives text, read as a timestamp in UTC, or with its UTC
-  offset (`+02:00`, `Z`) if it has one; text that isn't a timestamp errors, and so do epoch numbers.
+  time zone. A source without date types (e.g. SQLite) gives text, read as a timestamp in UTC, or in its time zone
+  if it has one after the time: an offset (`+02:00`, `-0500`, `Z`) or a name (`Europe/Berlin`, `UTC`). Text that
+  isn't a timestamp, or with a zone DuckDB doesn't know, errors, and so do epoch numbers.
 - **Dates:** a `DATE` counts from the start of its day, so a lag from a date to a timestamp includes the time of day.
 - **Negative lags:** an end before its start is a negative lag, which lowers the quantile instead of failing; add a
   `lower_threshold` (e.g. 0 with `quantile: 0`), or a [`ConditionCheck`](condition.md) of

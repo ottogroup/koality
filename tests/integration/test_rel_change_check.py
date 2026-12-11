@@ -153,3 +153,18 @@ def test_diagnostics_list_the_days_compared(accessor: str) -> None:
         "description": "The sum per day",
         "rows": [{"day": day, "value": value} for day, value in zip(days, values, strict=True)],
     }
+
+
+def test_diagnostics_leave_out_days_without_an_aggregate(accessor: str) -> None:
+    """A day before whose sum is NULL isn't listed: the average left it out."""
+    sql = """
+    CREATE TABLE {p}orders (d DATE, amount DOUBLE);
+    INSERT INTO {p}orders VALUES (DATE '2024-01-27', 10), (DATE '2024-01-28', NULL), (DATE '{day}', 30);
+    """
+    result = _run(accessor, {"check_column": "amount", "aggregate": "sum", "rolling_days": 2}, sql)
+
+    assert (result["VALUE"], result["RESULT"]) == (2.0, "FAIL")
+    assert result["DIAGNOSTICS"]["rows"] == [
+        {"day": dt.date(2024, 1, 29), "value": 30.0},
+        {"day": dt.date(2024, 1, 27), "value": 10.0},
+    ]

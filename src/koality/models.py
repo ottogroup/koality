@@ -1028,6 +1028,15 @@ class _LagCheck(_SingleTableCheck):
             raise ValueError(msg)
         return value
 
+    @field_validator("start_column", "end_column")
+    @classmethod
+    def reject_rows(cls, value: str, info: ValidationInfo) -> str:
+        """Reject "*" (rows), which has no timestamp, as the check does."""
+        if value.strip() == "*":
+            msg = f'{info.field_name} must be a timestamp or date column, not "*"'
+            raise ValueError(msg)
+        return value
+
 
 class _DriftCheck(_SingleTableCheck):
     """Config model for DriftCheck."""

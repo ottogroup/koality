@@ -114,28 +114,31 @@ def test_timestamps_without_a_time_zone_dates_and_negative_lags(conn: duckdb.Duc
     assert (result["VALUE"], result["RESULT"]) == (-2, "FAIL")
 
 
-@pytest.mark.parametrize(("quantile", "value"), [(0, 30), (0.5, 120), (1, 120)])
+@pytest.mark.parametrize(("quantile", "value"), [(0, 0), (0.25, 30), (0.5, 60), (1, 120)])
 def test_text_timestamps(conn: duckdb.DuckDBPyConnection, accessor: str, quantile: float, value: float) -> None:
-    """Text (e.g. from SQLite): without an offset in UTC, with one (+02:00, Z, -0500) as the instant it is."""
+    """Text (e.g. from SQLite): without a time zone in UTC, with one (an offset or a name) as the instant it is."""
     sql = """
     CREATE TABLE {p}loads (d DATE, started VARCHAR, ended VARCHAR);
     INSERT INTO {p}loads VALUES
         (DATE '2024-01-10', '2024-01-10 10:00:00', '2024-01-10T12:30:00+02:00'),
         (DATE '2024-01-10', '2024-01-10T09:00:00Z', '2024-01-10 11:00:00'),
-        (DATE '2024-01-10', '2024-01-10 10:00:00', ' 2024-01-10 07:00:00-0500 ');
+        (DATE '2024-01-10', '2024-01-10 10:00:00', ' 2024-01-10 07:00:00-0500 '),
+        (DATE '2024-01-10', '2024-01-10 10:00:00 +02:00', '2024-01-10 09:00:00 Europe/Berlin'),
+        (DATE '2024-01-10', '2024-01-10 08:00:00 z', '2024-01-10 09:00:00 UTC');
     """
     assert _run(conn, accessor, sql, quantile=quantile)["VALUE"] == value
 
 
-def test_text_that_is_not_a_timestamp_errors(accessor: str) -> None:
-    """Not read as a missing value: the check errors, saying why."""
+@pytest.mark.parametrize("started", ["yesterday", "2024-01-10 10:00:00 BC"])
+def test_text_that_is_not_a_timestamp_errors(accessor: str, started: str) -> None:
+    """Not read as a missing value, nor without a time zone DuckDB can't read: the check errors, saying why."""
     conn = duckdb.connect()
     if accessor:
         conn.execute(f"ATTACH ':memory:' AS {accessor}")
     sql = """
     CREATE TABLE {p}loads (d DATE, started VARCHAR, ended VARCHAR);
-    INSERT INTO {p}loads VALUES (DATE '2024-01-10', 'yesterday', '2024-01-10 10:00:00');
-    """
+    INSERT INTO {p}loads VALUES (DATE '2024-01-10', 'STARTED', '2024-01-10 10:00:00');
+    """.replace("STARTED", started)
     result = _run(conn, accessor, sql)
 
     assert (result["VALUE"], result["RESULT"]) == (None, "ERROR")

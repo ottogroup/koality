@@ -25,7 +25,6 @@ from koality.models import (
 )
 from koality.utils import (
     DUCKDB_DIALECT,
-    TEXT_UTC_OFFSET,
     SqlDialect,
     column_name_part,
     execute_query,
@@ -242,18 +241,26 @@ def _quantile_name(quantile: float) -> str:
     return f"quantile_{format(Decimal(repr(quantile)).normalize(), 'f').replace('.', '_')}"
 
 
+# Anything after a text timestamp's time but its fraction of a second, which is its time zone: an offset (Z, +02,
+# +02:00, -0500, also after a space) or a name (Europe/Berlin, UTC, EST)
+_TEXT_TIME_ZONE = r"[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?\s*[^0-9:.\s]\S*$"
+
+
 def _epoch_utc(column: str) -> str:
     """Return the seconds since 1970 of the timestamp or date `column`, as DuckDB SQL.
 
     A TIMESTAMPTZ as the instant it is, a timestamp without a time zone (or a date, from the start of its day) as UTC,
     in any session time zone (https://github.com/ottogroup/koality/issues/422); text (e.g. from SQLite) as a
-    timestamp in UTC, or with its UTC offset if it has one. Each branch binds for any of these types.
+    timestamp in UTC, or in its time zone if it has one, which DuckDB's cast to TIMESTAMP would drop: one it can't
+    read is an error. Each branch binds for any of these types.
     """
     text = f"upper(trim(CAST({column} AS VARCHAR)))"
-    with_offset = f"typeof({column}) = 'VARCHAR' AND regexp_matches({text}, '{TEXT_UTC_OFFSET}')"
+    # DuckDB reads an offset only right after the time (`10:00:00+02:00`, not `10:00:00 +02:00`)
+    zoned = rf"regexp_replace({text}, '\s+([+-][0-9]|Z$)', '\1')"
+    has_zone = f"typeof({column}) = 'VARCHAR' AND regexp_matches({text}, '{_TEXT_TIME_ZONE}')"
     branches = [
         f"WHEN typeof({column}) = 'TIMESTAMP WITH TIME ZONE' THEN epoch(CAST({column} AS TIMESTAMPTZ))",
-        f"WHEN {with_offset} THEN epoch(CAST({text} AS TIMESTAMPTZ))",
+        f"WHEN {has_zone} THEN epoch(CAST({zoned} AS TIMESTAMPTZ))",
         f"ELSE epoch(CAST({column} AS TIMESTAMP))",
     ]
     return "CASE\n" + "".join(f"    {branch}\n" for branch in branches) + "END"
@@ -3266,7 +3273,10 @@ class RelChangeCheck(DataQualityCheck):
         """
 
     def diagnostics_query(self) -> tuple[str, str]:
-        """Return the aggregate of the checked day and of each day it is compared with, the latest first."""
+        """Return the aggregate of the checked day and of each day it is compared with, the latest first.
+
+        Not of a day before whose aggregate is NULL, which the average leaves out.
+        """
         return (
             f"The {self.aggregate} per day",
             f"""
@@ -3279,7 +3289,7 @@ class RelChangeCheck(DataQualityCheck):
             days
         WHERE
             koality_day = {self._day}
-            OR ({self._compared()})
+            OR (koality_value IS NOT NULL AND {self._compared()})
         ORDER BY day DESC
         LIMIT {self.diagnostics_sample_size}
         """,
@@ -3803,7 +3813,7 @@ class LagCheck(ColumnTransformationCheck):
             msg = f"unit must be one of {', '.join(FreshnessCheck.UNITS)}, not {unit!r}"
             raise KoalityError(msg)
         for name, column in (("start_column", start_column), ("end_column", end_column)):
-            if not isinstance(column, str) or not column.strip() or column == "*":
+            if not isinstance(column, str) or column.strip() in ("", "*"):
                 msg = f"LagCheck needs a timestamp or date column as {name}, not {column!r}"
                 raise KoalityError(msg)
         self.start_column = start_column
