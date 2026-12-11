@@ -37,8 +37,34 @@ Types of changes:
   boolean with the number it equals (`true` and `1`, `false` and `0`), of which the set kept the first, is a
   configuration error ([#445](https://github.com/ottogroup/koality/issues/445))
 - The docs leave out no filter operator: `NOT LIKE` is listed ([#421](https://github.com/ottogroup/koality/issues/421))
-- A report's check that shared an earlier check's missing table read "No data in <table> on <date>"; it reads
-  "Table <table> not found", as the earlier check's
+- A report's check that shared an earlier check's missing table read `No data in <table> on <date>`; it reads
+  `Table <table> not found`, as the earlier check's ([#459](https://github.com/ottogroup/koality/pull/459))
+- A check's error (e.g. DuckDB's `Could not convert string '…'`) carried `database_setup` variable values (`-dsv`)
+  unmasked into the log, the report, the alerts and `result_table`'s diagnostics; `koality run` now masks them in an
+  errored check's message and diagnostics and in the executor's warnings about failed queries, and `CheckExecutor`
+  takes the values to mask (`masked_values`)
+  ([#434](https://github.com/ottogroup/koality/issues/434))
+- `koality run` printed a traceback for a YAML date that doesn't exist (`2023-02-30`) and a config that isn't UTF-8
+  (now read as UTF-8 whatever the locale), which the other commands report in one line; and every command for
+  `-o lower_threshold=²`
+  ([#435](https://github.com/ottogroup/koality/issues/435))
+- `koality print --format json` wrote an open threshold as `null`, which koality rejects; it's now `1e999`, which
+  koality and readers parsing numbers as doubles (Python, JavaScript) read as infinity, while strict ones (e.g. Go's)
+  reject it; a NaN, which JSON can't write, is an error ([#436](https://github.com/ottogroup/koality/issues/436))
+- `-o monitor_only=…` and `-o filters.<name>.parse_as_date=…` were false for anything but `true`, `1` or `yes`, a typo
+  too; they're now read as the configuration reads booleans (`on` is true, a typo an error)
+  ([#437](https://github.com/ottogroup/koality/issues/437))
+- A check-level `-o` into a nested mapping (e.g. `check_bundles.b.0.diagnostics.sample_size=5`) was turned into a
+  filter and rejected; it sets the field, keeping the rest of the mapping the check inherits, and
+  `filters_left.<name>`/`filters_right.<name>` set a table filter's value as `filters.<name>` does
+  ([#438](https://github.com/ottogroup/koality/issues/438))
+- `koality explain --format json` wrote `Infinity`/`NaN`, which strict JSON parsers reject, for a non-finite filter
+  value; it writes them as strings ([#439](https://github.com/ottogroup/koality/issues/439))
+- `-o check_bundles.<name>…` couldn't address a bundle whose name contains a dot; a path two bundles' names could
+  be read with (bundles `v1` and `v1.2`: `check_bundles.v1.2.x`) is an error
+  ([#441](https://github.com/ottogroup/koality/issues/441))
+- `koality run --output` left an earlier run's report when the run stopped before its checks; it's removed, if it's
+  a regular file (not e.g. `/dev/stdout` or a link) ([#442](https://github.com/ottogroup/koality/issues/442))
 
 ### Security
 
@@ -58,6 +84,7 @@ Types of changes:
 - An alert URL these entries reject, written in the configuration (not `${VAR}`), is a configuration error, so
   `koality validate` reports it and `koality run` stops before its checks, instead of only that alert failing after
   them; but for the guess of a user above, which fails only that alert
+  ([#417](https://github.com/ottogroup/koality/issues/417))
 - An alert URL with a control character inside (e.g. a secret wrapped across lines in an environment variable) is no
   longer sent and its path logged unmasked: it's a failure to send, logged without the URL; whitespace around it (e.g.
   a trailing line break) is dropped ([#418](https://github.com/ottogroup/koality/issues/418))
