@@ -25,6 +25,7 @@ from koality.models import (
 )
 from koality.utils import (
     DUCKDB_DIALECT,
+    TEXT_UTC_OFFSET,
     SqlDialect,
     column_name_part,
     execute_query,
@@ -3176,6 +3177,7 @@ class FreshnessCheck(DataQualityCheck):
     (UTC). The date filter doesn't select the rows, so a table whose latest data is older than the checked day gives
     its age instead of missing data; the other filters (e.g. an identifier filter) do. A table without any value
     fails as missing data. Timestamps without a time zone are read as UTC; a DATE counts from the start of its day.
+    A TIMESTAMPTZ's rows are cut at midnight UTC, in any session time zone.
 
     Args:
         table: The table to check (e.g. "orders", or "dataset.orders" in BigQuery).
@@ -3240,6 +3242,9 @@ class FreshnessCheck(DataQualityCheck):
         # The error of fetching the latest value (with a database_accessor), which is then the check's own error
         self.latest_error: Exception | None = None
         self._latest_is_text = False
+        #: Whether a text latest value with a UTC offset is read as its instant, as DuckDB cuts the rows; the executor
+        #: sets it from the backend that fetches the value (`Backend.reads_text_offsets`)
+        self.text_as_instant = True
         super().__init__(
             database_accessor=database_accessor,
             database_provider=database_provider,
@@ -3277,14 +3282,14 @@ class FreshnessCheck(DataQualityCheck):
         filters = {name: cfg for name, cfg in self.filters.items() if cfg.get("type") != "date"}
         where = self.assemble_where_statement(filters, strip_dotted_columns=False, dialect=dialect)
         if self.last_day is not None:
-            day = dialect.date_literal(self.last_day.isoformat())
+            day = self.last_day.isoformat()
             columns = [self.check_column]
             if self.date_column not in (None, self.check_column):
                 # Also on the date filter's column: rows of later days don't count, and a partitioned source (e.g.
                 # BigQuery with require_partition_filter) gets a filter on its partition column
                 columns.append(self.date_column)
-            for column in columns:
-                condition = f"{dialect.date_column(dialect.column(column))} <= {day}"
+            # Read as the latest value is (a text timestamp with its UTC offset)
+            for condition in (dialect.through_day(dialect.column(column), day) for column in columns):
                 where = f"{where}\n    AND {condition}" if where else f"WHERE\n    {condition}"
         return f"""
         SELECT
@@ -3304,10 +3309,19 @@ class FreshnessCheck(DataQualityCheck):
         """Assemble the query of the time from the latest value to the reference time, in `unit`."""
         reference = f"TIMESTAMP '{self.reference_time.isoformat(sep=' ')}'"
         # A date or timestamp as it is (a TIMESTAMPTZ keeps its instant); text, e.g. from SQLite, read as a timestamp
-        latest = "CAST(latest AS TIMESTAMP)" if self._latest_is_text else "latest"
+        # in UTC, or with its UTC offset if it has one, which a cast to TIMESTAMP drops
+        # (https://github.com/ottogroup/koality/issues/423)
+        latest = (
+            f"COALESCE(CASE WHEN regexp_matches(upper(trim(latest)), '{TEXT_UTC_OFFSET}') "
+            "THEN epoch(TRY_CAST(upper(trim(latest)) AS TIMESTAMPTZ)) END, epoch(CAST(latest AS TIMESTAMP)))"
+            if self._latest_is_text and self.text_as_instant
+            else "epoch(CAST(latest AS TIMESTAMP))"
+            if self._latest_is_text
+            else "epoch(latest)"
+        )
         return f"""
         SELECT
-            ROUND((epoch({reference}) - epoch({latest})) / {self.UNITS[self.unit]}, 3) AS {self.name}
+            ROUND((epoch({reference}) - {latest}) / {self.UNITS[self.unit]}, 3) AS {self.name}
         FROM
             {self._latest()}
         """
