@@ -16,6 +16,28 @@ pip install koality
 uv add koality
 ```
 
+### Verifying a release
+
+Releases after 1.1.0 come with attestations that their wheel and sdist were built from
+[ottogroup/koality](https://github.com/ottogroup/koality) by its `Release` workflow (`.github/workflows/release.yml`).
+A file's details on PyPI (Download files → view details) show its provenance; to verify a file's
+[PEP 740](https://peps.python.org/pep-0740/) attestation on PyPI, pass its name after `pypi:` (or a downloaded file's
+path) to [pypi-attestations](https://github.com/pypi/pypi-attestations):
+
+```bash
+uvx pypi-attestations verify pypi --repository https://github.com/ottogroup/koality \
+    pypi:koality-<version>-py3-none-any.whl
+```
+
+The same files have a build-provenance attestation on GitHub, which the [GitHub CLI](https://cli.github.com/) verifies
+for a downloaded file:
+
+```bash
+pip download koality==<version> --no-deps -d dist
+gh attestation verify dist/koality-<version>-py3-none-any.whl --repo ottogroup/koality \
+    --signer-workflow ottogroup/koality/.github/workflows/release.yml
+```
+
 ## Supported Databases
 
 koality runs its checks in DuckDB and reads from what DuckDB attaches: DuckDB files, PostgreSQL, BigQuery, files on

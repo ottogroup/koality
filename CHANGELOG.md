@@ -219,6 +219,10 @@ Types of changes:
   ([#462](https://github.com/ottogroup/koality/issues/462))
 - The release job publishes to PyPI only in the `pypi` environment, which needs a maintainer's approval and a `v*`
   tag; PyPI's trusted publisher accepts only that environment ([#462](https://github.com/ottogroup/koality/issues/462))
+- Releases carry attestations that their wheel and sdist were built from this repository by its release workflow: PEP
+  740 attestations uploaded with them to PyPI, and a build-provenance attestation on GitHub; "Verifying a release" in
+  the docs shows how to check them with `pypi-attestations verify pypi` and `gh attestation verify`
+  ([#496](https://github.com/ottogroup/koality/issues/496))
 
 ## [1.1.0] - 2026-12-08
 
