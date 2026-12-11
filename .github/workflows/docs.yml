@@ -9,9 +9,13 @@ on:
         description: "Build the docs of this release tag (e.g. v1.0.0) instead of the ref the workflow runs on"
         type: string
         default: ""
+  # The Release workflow (release.yml) calls this once it has published a release to PyPI, however late its `pypi`
+  # environment was approved (https://github.com/ottogroup/koality/issues/502)
+  workflow_call:
   release:
     types:
-      # Fires for a release published as such and for a pre-release promoted to one, not for a pre-release
+      # Fires for a pre-release promoted to a release (its version is on PyPI since its Release run) and for a release
+      # published as such (whose docs its Release run deploys), not for a pre-release
       - released
 
 env:
@@ -19,28 +23,35 @@ env:
   PYTHON: "3.15"
 
 jobs:
-  # A release's docs go live only for the newest release (not a backport such as v0.13.4 after v0.14.0), and only
-  # once its version is on PyPI, which the Release workflow (release.yml) uploads. A manual run deploys the docs of
-  # the ref it runs on, or of its `tag` input. A job of its own, so waiting for PyPI doesn't hold the `pages`
-  # concurrency group.
+  # A release's docs go live only for the newest release (not a pre-release, since the docs aren't versioned, nor a
+  # backport such as v0.13.4 after v0.14.0), and only once its version is on PyPI, which the Release workflow
+  # (release.yml) uploads. A manual run deploys the docs of the ref it runs on, or of its `tag` input.
   docs-gate:
-    # The docs aren't versioned, so a pre-release mustn't replace the latest release's docs: `released` skips them
-    if: ${{ github.event_name == 'workflow_dispatch' || github.event.action == 'released' }}
     runs-on: "ubuntu-latest"
     permissions:
       contents: read
+      actions: read # whether a Release run of the tag is still running
     outputs:
       deploy: ${{ steps.gate.outputs.deploy }}
     steps:
       - name: Check that this release's docs should go live
         id: gate
+        # A Release run, which calls this workflow, has the event `release` too (its action is `published`)
         if: ${{ github.event_name == 'release' }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           TAG: ${{ github.event.release.tag_name }}
+          ACTION: ${{ github.event.action }}
         run: |
+          # The release's current state: a pre-release may have been promoted since its Release run started
+          prerelease=$(gh api "repos/$REPOSITORY/releases/tags/$TAG" --jq .prerelease)
+          if [ "$prerelease" = "true" ]; then
+            echo "::notice::$TAG is a pre-release, so its docs don't replace the latest release's"
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           newest=$({ gh api --paginate "repos/$REPOSITORY/releases" \
             --jq '.[] | select(.draft or .prerelease | not) | .tag_name'; echo "$TAG"; } | sort -V | tail -n 1)
           if [ "$newest" != "$TAG" ]; then
@@ -48,16 +59,42 @@ jobs:
             echo "deploy=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          version="${TAG#v}"
-          for _ in $(seq 60); do
-            if curl --fail --silent --max-time 10 --output /dev/null "https://pypi.org/pypi/koality/$version/json"; then
-              echo "deploy=true" >> "$GITHUB_OUTPUT"
+          # Called by a Release run (`published`), the version is on PyPI. On `released`, a Release run of the tag
+          # whose `publish` job hasn't completed (of a release published as such, or of a promoted pre-release
+          # awaiting approval) deploys the docs after it, its gate reading the release's state then; otherwise (a
+          # promoted pre-release) the version is on PyPI, and the docs deploy here, at worst twice, never not at all
+          if [ "$ACTION" = "released" ]; then
+            runs=$(gh api "repos/$REPOSITORY/actions/workflows/release.yml/runs?event=release&branch=$TAG" \
+              --jq '.workflow_runs')
+            # A promoted pre-release had a Release run, so none yet is the one of a release published as such
+            if [ "$(jq length <<< "$runs")" = "0" ]; then
+              echo "::notice::The Release run of $TAG deploys its docs once it has published it to PyPI"
+              echo "deploy=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
-            sleep 10
-          done
-          echo "::error::koality $version isn't on PyPI after 10 minutes, so its docs aren't deployed"
-          exit 1
+            for run in $(jq '.[] | select(.status != "completed") | .id' <<< "$runs"); do
+              publish=$(gh api "repos/$REPOSITORY/actions/runs/$run/jobs" \
+                --jq '.jobs[] | select(.name == "publish") | .status')
+              if [ "$publish" != "completed" ]; then
+                echo "::notice::The Release run of $TAG deploys its docs once it has published it to PyPI"
+                echo "deploy=false" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+            done
+            version="${TAG#v}"
+            # Up to 10 minutes, should PyPI's CDN still serve the version's absence
+            url="https://pypi.org/pypi/koality/$version/json"
+            for _ in $(seq 60); do
+              if curl --fail --silent --max-time 10 --output /dev/null "$url"; then
+                echo "deploy=true" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              sleep 10
+            done
+            echo "::error::koality $version isn't on PyPI; once it is: gh workflow run docs.yml --ref main -f tag=$TAG"
+            exit 1
+          fi
+          echo "deploy=true" >> "$GITHUB_OUTPUT"
 
   # Needs Pages source "GitHub Actions" and a `github-pages` environment that allows tags `v*` (see CONTRIBUTING.md)
   docs:

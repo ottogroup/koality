@@ -202,6 +202,11 @@ Types of changes:
 - A run across midnight UTC mixed two days: today was taken again for each relative date filter, result's `DATE`,
   missing data message and adaptive thresholds' history. A run now has one day, the one its checks were created on
   ([#464](https://github.com/ottogroup/koality/issues/464))
+- A release's docs weren't deployed when its `pypi` deployment was approved more than 10 minutes after it was
+  published: the Docs workflow waited that long for its version on PyPI. The Release workflow now deploys them itself
+  once it has published the version, however late the approval; a pre-release promoted to a release gets its docs
+  from the Docs workflow, or from its Release run if that still awaits approval
+  ([#502](https://github.com/ottogroup/koality/issues/502))
 
 ### Security
 
@@ -243,6 +248,9 @@ Types of changes:
   740 attestations uploaded with them to PyPI, and a build-provenance attestation on GitHub; "Verifying a release" in
   the docs shows how to check them with `pypi-attestations verify pypi` and `gh attestation verify`
   ([#496](https://github.com/ottogroup/koality/issues/496))
+- The release builds the wheel and sdist in a job that can't get an OIDC token, so the build backend and its
+  dependencies can't publish or attest anything; a job in the `pypi` environment attests and publishes them, running
+  none of their build code ([#503](https://github.com/ottogroup/koality/issues/503))
 
 ## [1.1.0] - 2026-12-08
 
