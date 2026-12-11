@@ -286,7 +286,7 @@ def _is_missing_table(error: object) -> bool:
     if isinstance(error, duckdb.BinderException | duckdb.IOException) or type(error) is duckdb.Error:
         return (
             re.search(
-                r"not found: (table|dataset)|(object|table|schema|database) '[^']*' does not exist or not authorized",
+                r"not found: (table|dataset)|(object|table|schema|database) '.*?' does not exist or not authorized",
                 lowered,
             )
             is not None

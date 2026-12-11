@@ -286,6 +286,7 @@ def test_an_error_repeating_not_found_from_the_data_is_an_error() -> None:
         (duckdb.BinderException("SQL compilation error:\nSchema 'DB.SALES' does not exist or not authorized."), True),
         (duckdb.Error("SQL compilation error:\nTable 'DQ.RESULTS' does not exist or not authorized."), True),
         (duckdb.IOException("SQL compilation error:\nDatabase 'ANALYTCS' does not exist or not authorized."), True),
+        (duckdb.IOException("SQL compilation error:\nObject 'S.\"O'Brien\"' does not exist or not authorized."), True),
         # Errors that may repeat a value of the data
         (duckdb.ConversionException("Conversion Error: Could not convert string 'Not found: Table x' to INT32"), False),
         (duckdb.InvalidInputException("Invalid Input Error: table with name x does not exist"), False),

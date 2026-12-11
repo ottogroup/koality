@@ -210,8 +210,8 @@ def test_aggregates_computed_at_the_source_are_in_snowflake_sql() -> None:
     assert "AVG(amount * 1e0)" in query
     assert "AVG(CASE WHEN REGEXP_INSTR(sku, '\\\\d+') > 0 THEN 1e0 ELSE 0e0 END)" in query
     assert (
-        "COUNT(*) - COUNT(DISTINCT COALESCE('v' || LENGTH(CAST(sku AS VARCHAR)) || ':' || CAST(sku AS VARCHAR), 'n') "
-        "|| COALESCE('v' || LENGTH(CAST(shop AS VARCHAR)) || ':' || CAST(shop AS VARCHAR), 'n'))"
+        "COUNT(*) - COUNT(DISTINCT COALESCE('v' || LENGTH(TO_VARCHAR(sku)) || ':' || TO_VARCHAR(sku), 'n') "
+        "|| COALESCE('v' || LENGTH(TO_VARCHAR(shop)) || ':' || TO_VARCHAR(shop), 'n'))"
     ) in query
     assert query.endswith("FROM orders")
 
@@ -270,7 +270,8 @@ def test_results_are_inserted_through_snowflake() -> None:
 
     target = backend.write_results("dq.results", [ROW], "IDENTIFIER", NOW)
 
-    assert target == "sf.dq.results"
+    # As Snowflake names it: sf.dq.results would be in a database SF
+    assert target == "dq.results"
     assert backend.sent == [
         (
             'INSERT INTO dq.results ("DATE", "METRIC_NAME", "TABLE", "IDENTIFIER", "COLUMN", "VALUE", '
@@ -371,6 +372,7 @@ def test_another_error_reading_the_history_is_raised() -> None:
 def test_composite_values_are_equal_only_for_equal_values() -> None:
     """The text of a combination tells its values apart, also NULL from a text 'n' and where one value ends."""
     backend = SnowflakeBackend(duckdb.connect(), "sf", None)
+    backend.duckdb_client.execute("CREATE MACRO TO_VARCHAR(x) AS CAST(x AS VARCHAR)")
     value = backend.row_value(["a", "b"])
 
     [(distinct,)] = backend.duckdb_client.execute(

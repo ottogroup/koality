@@ -129,7 +129,7 @@ _RESERVED_KEYWORDS = frozenset(
 _NAME_TOKEN = re.compile(r'"(?:[^"]|"")*"|`(?:[^`]|``)*`|\.|[^."`]+')
 # Snowflake's error for a table that doesn't exist: "Object 'DQ.RESULTS' does not exist or not authorized." when read,
 # "Table '...' ..." when inserted into
-_TABLE_NOT_FOUND = re.compile(r"\b(object|table) '[^']*' does not exist or not authorized", re.IGNORECASE)
+_TABLE_NOT_FOUND = re.compile(r"\b(object|table) '.*?' does not exist or not authorized", re.IGNORECASE)
 _MAX_NAME_PARTS = 3
 
 
@@ -254,12 +254,11 @@ class SnowflakeBackend(Backend):
     def row_value(self, columns: list[str]) -> str:
         """Return `columns` as one text, equal for equal values (NULLs too), e.g. `n` + `v3:abc` for NULL and 'abc'.
 
-        Each value is its length-prefixed text (`n` for NULL), so no two combinations give the same text; not JSON, as
-        Snowflake's TO_JSON doesn't keep an object's key order.
+        Each value is its length-prefixed text (`n` for NULL; TO_VARCHAR, which also writes a VARIANT as JSON), so no
+        two combinations give the same text; not one JSON, as Snowflake's TO_JSON doesn't keep an object's key order.
         """
         return " || ".join(
-            f"COALESCE('v' || LENGTH(CAST({column} AS VARCHAR)) || ':' || CAST({column} AS VARCHAR), 'n')"
-            for column in columns
+            f"COALESCE('v' || LENGTH(TO_VARCHAR({column})) || ':' || TO_VARCHAR({column}), 'n')" for column in columns
         )
 
     def query(self, sql: str) -> duckdb.DuckDBPyRelation:
@@ -392,4 +391,4 @@ class SnowflakeBackend(Backend):
                 except duckdb.Error as insert_error:
                     msg = f"Could not insert rows into table {table}"
                     raise DatabaseError(msg) from insert_error
-        return f"{self.database_accessor}.{table}"
+        return target

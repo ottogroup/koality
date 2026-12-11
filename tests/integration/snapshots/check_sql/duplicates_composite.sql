@@ -23,4 +23,4 @@ COUNT(*) - COUNT(DISTINCT (d, skuCode))
 COUNT(*) - COUNT(DISTINCT TO_JSON_STRING(STRUCT(d, skuCode)))
 
 -- source aggregate (snowflake)
-COUNT(*) - COUNT(DISTINCT COALESCE('v' || LENGTH(CAST(d AS VARCHAR)) || ':' || CAST(d AS VARCHAR), 'n') || COALESCE('v' || LENGTH(CAST(skuCode AS VARCHAR)) || ':' || CAST(skuCode AS VARCHAR), 'n'))
+COUNT(*) - COUNT(DISTINCT COALESCE('v' || LENGTH(TO_VARCHAR(d)) || ':' || TO_VARCHAR(d), 'n') || COALESCE('v' || LENGTH(TO_VARCHAR(skuCode)) || ':' || TO_VARCHAR(skuCode), 'n'))
