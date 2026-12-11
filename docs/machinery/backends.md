@@ -29,12 +29,6 @@
     options:
       heading_level: 3
 
-## MySQL and MariaDB (`koality.backends.mysql`)
-
-::: koality.backends.mysql
-    options:
-      heading_level: 3
-
 ## BigQuery (`koality.backends.bigquery`)
 
 ::: koality.backends.bigquery

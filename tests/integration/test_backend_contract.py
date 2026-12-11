@@ -3,8 +3,8 @@
 
 The same fixture data and check configs run through `CheckExecutor` once per backend: the session's in-memory
 DuckDB database, an attached DuckDB file and an attached SQLite file, and (marked `services`, opt-in with
-KOALITY_SERVICES=1) emulated services started with testcontainers: Postgres, MySQL, MariaDB, Parquet and CSV files on
-S3 (moto),
+KOALITY_SERVICES=1) emulated services started with testcontainers: Postgres, MySQL, MariaDB, Parquet and CSV files
+on S3 (moto),
 Iceberg through a REST catalog, and BigQuery (goccy/bigquery-emulator). The data is adversarial on purpose:
 quotes in values and filter values, NULLs, a mixed-case table and column, an empty table and (where the backend
 has structs) a dotted struct column.
@@ -1491,6 +1491,13 @@ def test_results_persist_to_mysql(
                     "name": "bundle",
                     "checks": [
                         {"check_type": "CountCheck", "table": "ShopOrders", "check_column": "*", "lower_threshold": 1},
+                        # Its open lower threshold is -inf
+                        {
+                            "check_type": "NullRatioCheck",
+                            "table": "ShopOrders",
+                            "check_column": "status",
+                            "upper_threshold": 1,
+                        },
                     ],
                 },
             ],
@@ -1516,8 +1523,12 @@ def test_results_persist_to_mysql(
     finally:
         conn.close()
 
-    assert [row[:3] + row[4:] for row in rows] == [("row_count", 4.0, 1.0, "SUCCESS")] * 2
     # MySQL has no infinity: an unbounded threshold is stored as NULL
-    assert {row[3] for row in rows} in ({None}, {float("inf")})
+    assert sorted(rows) == [
+        ("row_count", 4.0, 1.0, None, "SUCCESS"),
+        ("row_count", 4.0, 1.0, None, "SUCCESS"),
+        ("status_null_ratio", 0.25, None, 1.0, "SUCCESS"),
+        ("status_null_ratio", 0.25, None, 1.0, "SUCCESS"),
+    ]
     assert types["DATE"] == "date"
     assert types["VALUE"] == "double"

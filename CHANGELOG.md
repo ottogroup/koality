@@ -24,7 +24,7 @@ Types of changes:
 ### Fixed
 
 - Writing a `result_table` to MySQL or MariaDB failed on an open threshold (infinity, which MySQL's `DOUBLE` can't
-  store); `MySQLBackend` stores it as `NULL` ([#447](https://github.com/ottogroup/koality/issues/447))
+  store); it's stored as `NULL` in a table in MySQL or MariaDB, wherever the run's `database_accessor` is ([#447](https://github.com/ottogroup/koality/issues/447))
 
 ## [1.1.0] - 2026-12-08
 

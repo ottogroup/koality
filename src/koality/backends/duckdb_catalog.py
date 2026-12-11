@@ -3,6 +3,7 @@
 
 import datetime as dt
 import logging
+import math
 from typing import ClassVar
 
 import duckdb
@@ -14,6 +15,13 @@ from koality.utils import qualify_table_name, quote_identifier, split_catalog
 log = logging.getLogger(__name__)
 
 _CATALOG_TABLE_PARTS = 2
+# Types of attached databases whose floating-point columns can't store infinity or NaN
+_WITHOUT_INFINITY = frozenset({"mysql"})
+
+
+def _finite(value: object) -> object:
+    """Return `value`, or None for an infinite or NaN number."""
+    return None if isinstance(value, float) and not math.isfinite(value) else value
 
 
 class DuckDBBackend(Backend):
@@ -104,8 +112,11 @@ class DuckDBBackend(Backend):
         # Stored as naive UTC
         insert_timestamp = now.replace(tzinfo=None)
         # One multi-row INSERT, so a failing row persists nothing and attached databases get a single statement
+        # A database without infinity (MySQL's DOUBLE) stores an open threshold as NULL
+        # (https://github.com/ottogroup/koality/issues/447)
+        finite_only = self._catalog_type(table) in _WITHOUT_INFINITY
         values = [
-            insert_timestamp if name == "INSERT_TIMESTAMP" else self.write_value(table, row.get(name))
+            insert_timestamp if name == "INSERT_TIMESTAMP" else _finite(row.get(name)) if finite_only else row.get(name)
             for row in rows
             for name in columns
         ]
@@ -131,9 +142,17 @@ class DuckDBBackend(Backend):
             )
         return target
 
-    def write_value(self, table: str, value: object) -> object:  # noqa: ARG002
-        """Return `value` as it's written to `table`; a subclass may convert what its database can't store."""
-        return value
+    def _catalog_type(self, table: str) -> str | None:
+        """Return the type of the attached database `table` (relative to the accessor) is in, e.g. "mysql"."""
+        catalog, _ = split_catalog(self.database_accessor, table)
+        catalog = (
+            catalog or self.database_accessor or self.duckdb_client.sql("SELECT current_database()").fetchall()[0][0]
+        )
+        rows = self.duckdb_client.execute(
+            "SELECT type FROM duckdb_databases() WHERE lower(database_name) = lower(?)",
+            [catalog],
+        ).fetchall()
+        return rows[0][0] if rows else None
 
     def _temp_table_ref(self, table: str) -> str | None:
         """Return the TEMP table reference for an unqualified `table`, if TEMP tables may be read for it.

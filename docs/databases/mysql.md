@@ -56,10 +56,10 @@ Instead of a secret, `ATTACH` also takes a connection string
 ## Results
 
 With `result_table` set, koality creates the table in the database if it doesn't exist yet and appends a row per
-check. MySQL's `DOUBLE` has no infinity, so an open threshold (`lower_threshold` or `upper_threshold` not set) is
-stored as `NULL`; a result table in another attached database keeps it as infinity. The user needs `SELECT` on the
-checked tables and, for results, `INSERT` (and `CREATE`, to create the table on the first run) on the result table's
-database. To check without writing, leave `result_table` out and attach the database read-only:
+check. MySQL's `DOUBLE` has no infinity or NaN, so an open threshold (`lower_threshold` or `upper_threshold` not set)
+is stored as `NULL`, as is a NaN value (which adaptive thresholds then leave out of the history); a missing-data row's
+thresholds are `NULL` too. The user needs `SELECT` on the checked tables and, for results, `INSERT` (and `CREATE`, to
+create the table on the first run) on the result table's database. To check without writing, leave `result_table` out and attach the database read-only:
 `ATTACH '' AS shop (TYPE mysql, SECRET shop_db, READ_ONLY)`.
 
 ## What MySQL runs
