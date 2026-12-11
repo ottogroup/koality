@@ -154,6 +154,16 @@ def test_a_set_of_text_and_numbers_lists_the_numbers_as_text() -> None:
     assert result["DIAGNOSTICS"]["rows"] == [{"value": "true"}, {"value": "2.5"}, {"value": "5"}]
 
 
+@pytest.mark.parametrize(("value_set", "value"), [(["1", 2.5], 1 / 3), ([True, "3"], 2 / 3)], ids=["2.5", "true"])
+def test_a_set_of_text_and_numbers_is_compared_as_written_on_a_number_column(value_set: list, value: float) -> None:
+    """Not as text, which DuckDB would cast to the column's type: "2.5" to the day's 3, "true" not at all."""
+    check = {**SET, "check_column": "n", "value_set": value_set, "lower_threshold": 0}
+
+    (result,) = _executor(("", False), check).run()
+
+    assert (result["RESULT"], result["VALUE"]) == ("SUCCESS", pytest.approx(value))
+
+
 def test_a_set_of_a_date_and_a_number_is_compared_as_text_on_a_text_column() -> None:
     """A date is written as text, so that a number with it cast the text column to the number's type too."""
     check = {**SET, "value_set": [dt.date(2024, 1, 10), 5], "lower_threshold": 0}
@@ -165,10 +175,10 @@ def test_a_set_of_a_date_and_a_number_is_compared_as_text_on_a_text_column() -> 
 
 def test_a_none_in_a_set_of_text_is_null_not_text() -> None:
     """Created in code, a None stays NULL, which matches nothing, not the text "None"."""
-    check = ValueSetCheck("", None, "orders", "shop", value_set=["DE", None], direction="values_in_set")
+    check = ValueSetCheck("", None, "orders", "shop", value_set=["DE", 5, None], direction="values_in_set")
 
-    assert "'None'" not in check.value_set_string
-    assert "NULL" in check.value_set_string
+    assert "'None'" not in check.transformation_statement()
+    assert "CAST(shop AS VARCHAR) IN (NULL, '5', 'DE')" in check.transformation_statement()
 
 
 def test_a_set_of_integers_and_fractions_is_compared_as_numbers() -> None:

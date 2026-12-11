@@ -107,8 +107,9 @@ WHERE
   and its midnight timestamp) each occur; a set of 1,000 values is a query of 1,000 comparisons.
 - Values are compared as written: `"NO"` and `"no"` differ. Unquoted `yes`, `no`, `on` and `off` stay text, but quote
   values that look like numbers or dates to keep them text.
-- A set of text and other values (e.g. `[x, 5]`) is compared as text (`IN ('5', 'x')`), which DuckDB casts to the
-  column's type if it isn't text: on a number column, its text must be numbers.
+- A set of text (or dates) and numbers or booleans (e.g. `[x, 5]`) is compared as text with a text column
+  (`IN ('5', 'x')`), as written with another column (on a number column, its text must be numbers). It's computed in
+  DuckDB, not at the source.
 - A value that occurs only on some days (e.g. a shop that sells on weekdays) is missing on the others with
   `set_in_values`: lower `lower_threshold`.
 - With `reference_days` and no date filter, the check is a configuration error.

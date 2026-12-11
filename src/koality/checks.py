@@ -1569,7 +1569,7 @@ class ValueSetCheck(ColumnTransformationCheck):
     Args:
         value_set: The set's values, as a list (or a string representation of one), or a single value, e.g.
             ["shoes", "clothing"], "clothing" or '("shoes", "toys")'; or None with `reference_days`. Text mixed with
-            other values (e.g. ["x", 5]) is compared as text, which DuckDB casts to a column's type that isn't text.
+            numbers or booleans (e.g. ["x", 5]) is compared as text with a text column.
         direction: "values_in_set" or "set_in_values" (see above).
         reference_days: The days before the date filter's day whose values are the set, instead of `value_set`.
             Without values in them, "set_in_values" expects nothing: its value is 1.
@@ -1632,15 +1632,10 @@ class ValueSetCheck(ColumnTransformationCheck):
         if value_set is not None and not self.value_set:
             msg = "'value_set' must not be empty"
             raise KoalityError(msg)
-        #: The set's values (sorted) as compared in SQL: text (or dates, written as text) mixed with numbers or
-        #: booleans (e.g. `[x, 5]`) as text, which DuckDB compares with a text column as text and casts to another
-        #: column's type; written as they are, DuckDB cast a text column to the numbers' type, which failed
-        #: (https://github.com/ottogroup/koality/issues/484)
-        self.compared_values = sorted_values(self.value_set)
-        kinds = {isinstance(value, str | dt.date) for value in self.compared_values if value is not None}
-        if len(kinds) > 1:
-            self.compared_values = [_as_text(value) for value in self.compared_values]
-        self.value_set_string = format_filter_value(self.compared_values, "IN") if self.value_set else ""
+        #: Whether the set mixes text (or dates, written as text) with numbers or booleans, e.g. `[x, 5]` (see
+        #: `_matches`)
+        self.mixed = len({isinstance(value, str | dt.date) for value in self.value_set if value is not None}) > 1
+        self.value_set_string = format_filter_value(self.value_set, "IN") if self.value_set else ""
         # The direction's and set's name, unless a subclass names its metric (e.g. RollingValuesInSetCheck)
         own_name = type(self).transformation_name != ValueSetCheck.transformation_name
         name = None if own_name else self.TRANSFORMATION_NAMES[direction, self.reference_days is not None]
@@ -1688,7 +1683,23 @@ class ValueSetCheck(ColumnTransformationCheck):
             return f"{self._history_share(self.in_memory_column, day, date)} AS {self.name}"
         if self.direction == "set_in_values":
             return f"{self._set_share(self.in_memory_column, DUCKDB_DIALECT)} AS {self.name}"
-        return f"""AVG(IF({self.in_memory_column} IN {self.value_set_string}, 1, 0)) AS {self.name}"""
+        in_set = self._matches(self.in_memory_column, sorted_values(self.value_set), "IN")
+        return f"""AVG(IF({in_set}, 1, 0)) AS {self.name}"""
+
+    def _matches(self, column: str, values: object, operator: str, dialect: SqlDialect = DUCKDB_DIALECT) -> str:
+        """Return whether `column` is `values` (of the set) by `operator`, "IN" a list or "=" one value, in `dialect`.
+
+        A mixed set (`mixed`) is compared as text on a text column: as they are, DuckDB would cast the column to the
+        numbers' type, which fails (https://github.com/ottogroup/koality/issues/484). On another column, as they are,
+        e.g. "1" and 2.5 with an integer column. Only in DuckDB's SQL (`typeof`): a mixed set isn't computed at the
+        source (see `source_aggregate`).
+        """
+        typed = f"{column} {operator} {dialect.format_filter_value(values, operator)}"
+        if not self.mixed:
+            return typed
+        texts = [_as_text(value) for value in values] if isinstance(values, list) else _as_text(values)
+        text = f"CAST({column} AS VARCHAR) {operator} {format_filter_value(texts, operator)}"
+        return f"CASE WHEN typeof({column}) = 'VARCHAR' THEN {text} ELSE {typed} END"
 
     def _occurrences(self, column: str, dialect: SqlDialect) -> list[str]:
         """Return per value of the set (in its order) whether `column` has it, 1 or 0, as an aggregate in `dialect`.
@@ -1697,8 +1708,8 @@ class ValueSetCheck(ColumnTransformationCheck):
         equal (e.g. a date and its midnight timestamp, or 1 and "1") each occur: their share can reach 1.
         """
         return [
-            f"MAX(CASE WHEN {column} = {dialect.format_filter_value(value, '=')} THEN 1 ELSE 0 END)"
-            for value in self.compared_values
+            f"MAX(CASE WHEN {self._matches(column, value, '=', dialect)} THEN 1 ELSE 0 END)"
+            for value in sorted_values(self.value_set)
         ]
 
     def _set_share(self, column: str, dialect: SqlDialect) -> str:
@@ -1727,9 +1738,12 @@ class ValueSetCheck(ColumnTransformationCheck):
             date_column = str((self.date_filter or {}).get("column"))
             day = dialect.date_column(dialect.column(date_column))
             return self._history_share(column, day, dialect.date_literal(self.date_filter_value))
+        if self.mixed:
+            # Compared by the column's type in DuckDB (see `_matches`)
+            return None
         if self.direction == "set_in_values":
             return self._set_share(column, dialect)
-        values = dialect.format_filter_value(self.compared_values, "IN")
+        values = dialect.format_filter_value(self.value_set, "IN")
         return f"AVG(CASE WHEN {column} IN {values} THEN 1e0 ELSE 0e0 END)"
 
     def _known_rows(self) -> str:
@@ -1862,7 +1876,7 @@ class ValueSetCheck(ColumnTransformationCheck):
             if self.crossed == "upper":
                 return f"{day} = {date} AND {self.in_memory_column} IS NOT NULL AND {first_day} < {date}"
             return f"{day} = {date} AND ({self.in_memory_column} IS NULL OR {first_day} = {date})"
-        in_set = f"COALESCE({self.in_memory_column} IN {self.value_set_string}, FALSE)"
+        in_set = f"COALESCE({self._matches(self.in_memory_column, sorted_values(self.value_set), 'IN')}, FALSE)"
         return in_set if self.crossed == "upper" else f"NOT {in_set}"
 
     def diagnostics_where(self) -> str:

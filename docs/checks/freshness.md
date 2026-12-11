@@ -70,9 +70,10 @@ FROM
   [LagCheck](lag.md) reads it: an offset (`2024-01-09T08:00:00+02:00`, `08:00:00 -0500`, `Z`) or a name
   (`2024-01-09 08:00:00 Europe/Berlin`), read through DuckDB; a source with its own SQL, e.g. BigQuery, cuts and reads
   text by its written date and time. A zone DuckDB doesn't know (e.g. the abbreviations `CEST` or `PDT`, or a 12-hour
-  time's `PM`) is the check's error in the latest value; in another row, its written date cuts it. Only this check
-  and a LagCheck read a text's zone: other checks' date filters take its written date. Their day of a `TIMESTAMPTZ` follows the DuckDB session's time zone, UTC in koality's own connection; a
-  `SET TimeZone` in `database_setup`, or a connection of your own passed to `CheckExecutor`, changes it.
+  time's `AM` or `PM`) is the check's error in the latest value; in another row, its written date cuts it. Only this
+  check and a LagCheck read a text's zone: other checks' date filters take its written date. Their day of a
+  `TIMESTAMPTZ` follows the DuckDB session's time zone, UTC in koality's own connection; a `SET TimeZone` in
+  `database_setup`, or a connection of your own passed to `CheckExecutor`, changes it.
 - **Partitioned sources:** the rows are bounded by the date filter's column, which a partitioned table (e.g. BigQuery
   with `require_partition_filter`) needs; all earlier partitions are still read. `reference: now` has no such bound.
 - **Dates:** a `DATE` counts from the start of its day, so data of the checked day is 24 hours old at its end; use
