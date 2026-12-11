@@ -262,3 +262,23 @@ def test_a_bigquery_aggregate_with_two_escaped_quotes_shows_its_placeholder() ->
     from koality.checks import sql_code  # noqa: PLC0415
 
     assert "{column:a}" in sql_code("COUNTIF(n = 'it\\'s') + SUM({column:a}) + COUNTIF(m = 'don\\'t')")
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT COUNT(*) FROM {table} /* outer /* inner */ it's */ {where}",
+        "SELECT SUM(net$eur$) FROM {table} WHERE p LIKE 'x\\' {where}",
+    ],
+)
+def test_nested_comments_and_dollars_in_names_dont_hide_placeholders(sql: str) -> None:
+    """DuckDB nests block comments, and allows $ in a name, which doesn't start a dollar quote."""
+    check = CustomSqlCheck(
+        database_accessor="",
+        database_provider=None,
+        table="t",
+        name="n",
+        sql=sql,
+        filters={"s": {"column": "s", "value": "A"}},
+    )
+    assert "{where}" not in check.with_placeholders(check.sql)

@@ -28,12 +28,12 @@ Types of changes:
   identifier field and `result_table` column with its quotes (`"SHOP ID"`, which BigQuery rejects); its quoted parts
   are unquoted (`SHOP_ID`), as in a metric name, while an unquoted one stays as it was (`meta.shop` is `META.SHOP`).
   An existing `result_table` or `keys_table` with such a column needs it renamed
-  (`ALTER TABLE results RENAME COLUMN "\"SHOP ID\"" TO SHOP_ID`) ([#420](https://github.com/ottogroup/koality/issues/420))
+  (in DuckDB `ALTER TABLE results RENAME COLUMN """SHOP ID""" TO SHOP_ID`) ([#420](https://github.com/ottogroup/koality/issues/420))
 - A `CustomSqlCheck`'s, `ConditionCheck`'s or `ReconciliationCheck`'s SQL was cut at a semicolon in a string literal,
   and its placeholders (`{table}`, `{where}`, `{column:...}`) were replaced in literals and comments too; both now
   leave literals and comments alone ([#426](https://github.com/ottogroup/koality/issues/426))
 - `RelCountChangeCheck` reported no change (0.0, passing) from no count on the days before to some on the checked
-  day; it's NULL, which fails ([#443](https://github.com/ottogroup/koality/issues/443))
+  day; it's infinity, which an `upper_threshold` fails ([#443](https://github.com/ottogroup/koality/issues/443))
 - The `ReconciliationCheck` page documents that its aggregates are compared as DOUBLEs, so integers above 2^53 that
   differ may compare equal ([#425](https://github.com/ottogroup/koality/issues/425))
 

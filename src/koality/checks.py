@@ -52,14 +52,14 @@ MAX_TABLE_NAME_PARTS = 3
 # end. With backslash escapes, as BigQuery reads it: triple-quoted strings, \' in a string, `...`, # comments
 _SQL_STRINGS = {
     False: (
-        r"(?<![\w$])[eE]'(?:[^'\\]|\\.|'')*'?|\$(?P<tag>(?:[A-Za-z_][A-Za-z0-9_]*)?)\$.*?(?:\$(?P=tag)\$|$)"
+        r"(?<![\w$])[eE]'(?:[^'\\]|\\.|'')*'?|(?<![\w$])\$(?P<tag>(?:[A-Za-z_][A-Za-z0-9_]*)?)\$.*?(?:\$(?P=tag)\$|$)"
         r"|'(?:[^']|'')*'?|\"(?:[^\"]|\"\")*\"?"
     ),
     True: r"'''.*?(?:'''|$)|\"\"\".*?(?:\"\"\"|$)|'(?:[^'\\]|\\.)*'?|\"(?:[^\"\\]|\\.)*\"?|`[^`]*`?",
 }
 _SQL_TOKENS = {
     escapes: re.compile(
-        rf"(?P<code>\{{column:[^{{}}]*\}})|(?P<literal>{strings})|(?P<comment>--[^\n]*|/\*(?:[^*]|\*(?!/))*(?:\*/)?"
+        rf"(?P<code>\{{column:[^{{}}]*\}})|(?P<literal>{strings})|(?P<comment>--[^\n]*"
         + (r"|#[^\n]*)" if escapes else ")"),
         re.DOTALL,
     )
@@ -94,18 +94,44 @@ def _sql_parts(sql: str, *, backslash_escapes: bool | None = None) -> list[tuple
         return _sql_parts(sql, backslash_escapes=max((False, True), key=score))
     parts: list[tuple[str, str]] = []
     position = 0
-    for match in _SQL_TOKENS[backslash_escapes].finditer(sql):
-        if match.start() > position:
-            parts.append(("code", sql[position : match.start()]))
-        kind = next(kind for kind in ("code", "literal", "comment") if match.group(kind) is not None)
-        parts.append((kind, match.group()))
-        position = match.end()
+    while position < len(sql):
+        match = _SQL_TOKENS[backslash_escapes].search(sql, position)
+        block = sql.find("/*", position)
+        if block != -1 and (match is None or block < match.start()):
+            # A block comment, which DuckDB nests (not BigQuery)
+            start, end, kind = block, _block_comment_end(sql, block, nested=not backslash_escapes), "comment"
+        elif match is not None:
+            start, end = match.span()
+            kind = next(kind for kind in ("code", "literal", "comment") if match.group(kind) is not None)
+        else:
+            break
+        if start > position:
+            parts.append(("code", sql[position:start]))
+        parts.append((kind, sql[start:end]))
+        position = end
     if position < len(sql):
         parts.append(("code", sql[position:]))
     return parts
 
 
-def strip_trailing_semicolons(sql: str) -> str:
+def _block_comment_end(sql: str, start: int, *, nested: bool) -> int:
+    """Return where the block comment starting at `start` (its /*) ends, also an unterminated one (the SQL's end)."""
+    depth, position = 0, start
+    while position < len(sql):
+        if sql.startswith("/*", position):
+            depth = depth + 1 if nested or depth == 0 else depth
+            position += 2
+        elif sql.startswith("*/", position):
+            depth -= 1
+            position += 2
+            if depth == 0:
+                return position
+        else:
+            position += 1
+    return len(sql)
+
+
+def strip_trailing_semicolons(sql: str, *, backslash_escapes: bool | None = None) -> str:
     """Return `sql` without its trailing semicolons (and comments after them), which would end an enclosing query.
 
     A semicolon in a string literal or a comment isn't one (https://github.com/ottogroup/koality/issues/426).
@@ -119,7 +145,7 @@ def strip_trailing_semicolons(sql: str) -> str:
     """
     sql = sql.strip()
     cut, end = None, len(sql)
-    for kind, text in reversed(_sql_parts(sql)):
+    for kind, text in reversed(_sql_parts(sql, backslash_escapes=backslash_escapes)):
         start = end - len(text)
         if kind == "literal":
             break
@@ -144,9 +170,9 @@ def in_sql_code(sql: str, replace: Callable[[str], str], *, backslash_escapes: b
     return "".join(replace(text) if kind == "code" else text for kind, text in parts)
 
 
-def sql_code(sql: str) -> str:
+def sql_code(sql: str, *, backslash_escapes: bool | None = None) -> str:
     """Return the code of `sql`, its literals, quoted identifiers and comments left out."""
-    return " ".join(text for kind, text in _sql_parts(sql) if kind == "code")
+    return " ".join(text for kind, text in _sql_parts(sql, backslash_escapes=backslash_escapes) if kind == "code")
 
 
 def staged_table_ref(staging_catalog: str, table: str) -> str:
@@ -2747,6 +2773,7 @@ class ReconciliationCheck(TwoTableCheck):
                 lambda match: self.in_memory_name(match.group(1).strip(), table),
                 code,
             ),
+            backslash_escapes=False,
         )
         # On lines of its own: a trailing comment in the aggregate ends at its line. As a scalar subquery: DuckDB
         # rejects more than one row (e.g. of a column that isn't aggregated) instead of comparing an arbitrary one
@@ -2899,8 +2926,8 @@ class RelCountChangeCheck(DataQualityCheck):
         date_col = self.in_memory_date_column
         date_val = self.date_filter["value"]
 
-        # Without a count before, from none to some isn't no change: NULL, which fails
-        # (https://github.com/ottogroup/koality/issues/443)
+        # Without a count before, from none to some isn't no change: an unbounded increase, which an upper threshold
+        # fails (https://github.com/ottogroup/koality/issues/443)
         return f"""
         WITH
             base AS (
@@ -2941,7 +2968,7 @@ class RelCountChangeCheck(DataQualityCheck):
 
             SELECT
                 CASE
-                    WHEN rolling_avg = 0 THEN IF(dist_cnt = 0, 0.0, NULL)
+                    WHEN rolling_avg = 0 THEN IF(dist_cnt = 0, 0.0, CAST('Infinity' AS DOUBLE))
                     ELSE ROUND((dist_cnt - rolling_avg) / rolling_avg, 3)
                 END AS {self.name}
             FROM
@@ -3479,18 +3506,22 @@ class CustomSqlCheck(DataQualityCheck):
             msg = f"name can't be {name!r}, the metric name of missing data"
             raise KoalityError(msg)
         # In its code: one in a comment or a literal isn't replaced (https://github.com/ottogroup/koality/issues/426)
-        if "{table}" not in sql_code(sql):
+        if "{table}" not in sql_code(sql, backslash_escapes=False):
             msg = "sql must read the table as {table}, which stands for its data (fetched with a database_accessor)"
             raise KoalityError(msg)
         if options.get("metric_name") is not None:
             msg = f"a {type(self).__name__}'s metric name is its name; set name instead of metric_name"
             raise KoalityError(msg)
         self.metric_name = name
-        self.sql = strip_trailing_semicolons(sql)
+        # Run in DuckDB, so read as DuckDB reads it
+        self.sql = strip_trailing_semicolons(sql, backslash_escapes=False)
         self.columns = list(columns) if columns else None
         #: The columns `sql` names as `{column:...}`, which the executor fetches as well
         self.sql_columns = list(
-            dict.fromkeys(column.strip() for column in self.COLUMN_PLACEHOLDER.findall(sql_code(self.sql))),
+            dict.fromkeys(
+                column.strip()
+                for column in self.COLUMN_PLACEHOLDER.findall(sql_code(self.sql, backslash_escapes=False))
+            ),
         )
         if "" in self.sql_columns:
             msg = f"{self.SQL_OPTION} names a blank column as {{column:}}; name one, e.g. {{column:info.shop}}"
@@ -3522,7 +3553,7 @@ class CustomSqlCheck(DataQualityCheck):
             return code.replace("{table}", self.table_ref(self.table)).replace("{where}", self.where_statement())
 
         # Not in a string literal or a comment (https://github.com/ottogroup/koality/issues/426)
-        return in_sql_code(sql, replace)
+        return in_sql_code(sql, replace, backslash_escapes=False)
 
     def assemble_query(self) -> str:
         """Return `sql` with its placeholders replaced, as one value cast to DOUBLE (non-numeric text errors)."""
@@ -3601,7 +3632,7 @@ class ConditionCheck(CustomSqlCheck):
     ) -> None:
         """Initialize the condition check."""
         # A trailing semicolon would end the query it is embedded in, as in a CustomSqlCheck's sql
-        self.condition = strip_trailing_semicolons(condition)
+        self.condition = strip_trailing_semicolons(condition, backslash_escapes=False)
         if not self.condition:
             msg = "condition can't be blank; write a SQL boolean expression, e.g. delivered_at >= ordered_at"
             raise KoalityError(msg)

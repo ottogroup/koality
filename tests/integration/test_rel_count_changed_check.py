@@ -1,6 +1,8 @@
 # Copyright (c) 2026 koality maintainers
 """Integration tests for RelCountChangeCheck."""
 
+import math
+
 import duckdb
 import pytest
 
@@ -329,7 +331,7 @@ def test_the_data_check_query_has_where_on_its_own_line(check: RelCountChangeChe
     assert where == "    CAST(d AS DATE) = DATE '2024-01-10'\nAND\n    shop = 'S1'"
 
 
-@pytest.mark.parametrize(("today", "expected"), [(3, None), (0, 0.0)])
+@pytest.mark.parametrize(("today", "expected"), [(3, math.inf), (0, 0.0)])
 def test_from_no_count_before_to_some_isnt_no_change(today: int, expected: float | None) -> None:
     """An always-NULL column before, values today: NULL, which fails, not 0.0 (https://github.com/ottogroup/koality/issues/443)."""
     conn = duckdb.connect(":memory:")
@@ -351,4 +353,4 @@ def test_from_no_count_before_to_some_isnt_no_change(today: int, expected: float
     )
     result = check(conn)
     assert result["VALUE"] == expected
-    assert result["RESULT"] == ("FAIL" if expected is None else "SUCCESS")
+    assert result["RESULT"] == ("FAIL" if expected == math.inf else "SUCCESS")
