@@ -77,6 +77,11 @@ Types of changes:
   Snowflake lacks, and their shares, averages and standard deviations of floats (`1e0`), which Snowflake doesn't
   round to 6 decimals as it does integers'; their values are unchanged
   ([#448](https://github.com/ottogroup/koality/issues/448))
+- **BREAKING:** Two checks measuring different values as the same metric of the same table, column and identifier
+  are rejected when their results have the same `DATE`, not only the same date filter value: a check without a date
+  filter (or without a date filter's value) next to one with `value: today` is rejected, as both write the run's day,
+  and so is one next to a fixed date (e.g. `value: 2024-01-10`) on that day only; give one a `metric_name`
+  ([#463](https://github.com/ottogroup/koality/issues/463))
 
 ### Deprecated
 
@@ -181,6 +186,9 @@ Types of changes:
   ([#447](https://github.com/ottogroup/koality/issues/447))
 - Writing a `result_table` to SQL Server failed on an open threshold, as in MySQL (SQL Server's `FLOAT` can't store
   infinity); it's stored as `NULL` there too ([#450](https://github.com/ottogroup/koality/issues/450))
+- A run across midnight UTC mixed two days: today was taken again for each relative date filter, result's `DATE`,
+  missing data message and adaptive thresholds' history. A run now has one day, the one its checks were created on
+  ([#464](https://github.com/ottogroup/koality/issues/464))
 
 ### Security
 
@@ -209,6 +217,8 @@ Types of changes:
   version in a comment, kept up to date by Dependabot) instead of by tag; zizmor requires SHA pins and runs its
   `cache-poisoning` audit again (it flags an `enable-cache: true` there, not a missing `enable-cache: false`)
   ([#462](https://github.com/ottogroup/koality/issues/462))
+- The release job publishes to PyPI only in the `pypi` environment, which needs a maintainer's approval and a `v*`
+  tag; PyPI's trusted publisher accepts only that environment ([#462](https://github.com/ottogroup/koality/issues/462))
 - The Tests and Coverage jobs, which can get Google Cloud credentials, restore no uv cache either
   ([#488](https://github.com/ottogroup/koality/issues/488))
 - The GitHub Actions recipe pins its actions by commit SHA, as the repository's workflows do; a test keeps the pins of
