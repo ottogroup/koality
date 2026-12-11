@@ -1140,8 +1140,8 @@ class CheckExecutor:
     def _stage_column_types(self, backend: Backend) -> None:
         """Stage the column types of each table the SchemaChecks read (see `schema_staging`)."""
         for staged, check in schema_staging(self.checks).items():
-            staged_table = self._staged_table(staged)
             try:
+                staged_table = self._staged_table(staged)
                 types = backend.column_types(check.table)
                 self.duckdb_client.execute(
                     f"CREATE OR REPLACE TABLE {staged_table} (column_name VARCHAR, column_type VARCHAR)",
