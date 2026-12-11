@@ -1869,6 +1869,49 @@ def test_a_check_level_overwrite_keeps_the_rest_of_an_inherited_mapping(
     assert config["check_bundles"][0]["defaults"][key] == inherited
 
 
+@pytest.mark.parametrize(
+    ("key", "inherited", "path", "value", "expected"),
+    [
+        (
+            "filters_right",
+            {"day": {"column": "d", "type": "date"}, "shop": {"column": "s", "value": "A"}},
+            "filters_right.shop",
+            "X",
+            {"day": {"column": "d", "type": "date"}, "shop": {"column": "s", "value": "X"}},
+        ),
+        ("diagnostics", {"key_columns": ["id"], "sample_size": 3}, "diagnostics.sample_size", "5", None),
+        ("diagnostics", False, "diagnostics.sample_size", "5", {"enabled": False, "sample_size": 5}),
+    ],
+)
+def test_a_bundle_level_overwrite_keeps_the_rest_of_an_inherited_mapping(
+    key: str,
+    inherited: dict | bool,  # noqa: FBT001
+    path: str,
+    value: str,
+    expected: dict | None,
+) -> None:
+    """As a check-level one, from the global defaults (https://github.com/ottogroup/koality/issues/469)."""
+    config = {"defaults": {key: inherited}, "check_bundles": [{"name": "b", "checks": [{}]}]}
+
+    _apply_overwrites_to_dict(config, [(f"check_bundles.b.{path}", value)])
+
+    own = config["check_bundles"][0]["defaults"][key]
+    assert own == (expected or {"key_columns": ["id"], "sample_size": 5})
+    assert config["defaults"][key] == inherited
+
+
+def test_a_bundle_level_overwrite_keeps_its_own_mapping() -> None:
+    """A bundle's own mapping isn't replaced with the global one."""
+    config = {
+        "defaults": {"diagnostics": {"key_columns": ["id"]}},
+        "check_bundles": [{"name": "b", "defaults": {"diagnostics": {"key_columns": ["k"]}}, "checks": [{}]}],
+    }
+
+    _apply_overwrites_to_dict(config, [("check_bundles.b.diagnostics.sample_size", "5")])
+
+    assert config["check_bundles"][0]["defaults"]["diagnostics"] == {"key_columns": ["k"], "sample_size": 5}
+
+
 def test_a_check_level_overwrite_doesnt_bring_back_what_its_bundle_turned_off() -> None:
     """The bundle's `diagnostics: false` is what the check inherits, not the global defaults' mapping."""
     config = {

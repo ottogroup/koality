@@ -365,7 +365,8 @@ koality print --config_path checks.yaml -dsv PROJECT_ID=my-project --show-secret
 
 `koality run` masks variable values (of four or more characters) as `***` in its error messages, since an error in
 `database_setup` may repeat the failing SQL, and in an errored check's message and diagnostics (its log, report and
-alerts), since a query's error may repeat a value read from the data.
+alerts) and the errors it logs, since a query's error may repeat a value read from the data. So do `koality init`,
+`validate --connect` and `explain --connect`.
 
 **Credentials:**
 

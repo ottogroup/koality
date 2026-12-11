@@ -738,7 +738,8 @@ class CheckExecutor:
         """Initialize the check executor with configuration and optional DuckDB client.
 
         `masked_values` (database_setup's variable values, e.g. from `-dsv`) are masked in the checks' messages and
-        diagnostics, which may repeat them in a query's error (https://github.com/ottogroup/koality/issues/434).
+        diagnostics, which may repeat them in a query's error (https://github.com/ottogroup/koality/issues/434), and in
+        what the executor and its backends (`Backend.masked_values`) log.
         """
         self.send_alerts = send_alerts
         # A single value is one, not its characters
@@ -861,12 +862,15 @@ class CheckExecutor:
                 provider,
                 owns_connection=self._owns_connection,
             )
+            # A backend logs some errors itself (https://github.com/ottogroup/koality/issues/465)
+            backend.masked_values = self.masked_values
             self._backend = backend
             self._backend_key = key
         return backend
 
     @backend.setter
     def backend(self, backend: Backend) -> None:
+        backend.masked_values = self.masked_values
         self._backend = backend
         self._backend_assigned = True
 
@@ -886,6 +890,7 @@ class CheckExecutor:
         if backend is None or backend.duckdb_client is not self.duckdb_client:
             provider = identify_database_provider(self.duckdb_client, accessor) if accessor else None
             backend = self._accessor_backends[accessor] = backend_for(self.duckdb_client, accessor, provider)
+            backend.masked_values = self.masked_values
         return backend
 
     def _stage_remote_sides(self) -> None:
