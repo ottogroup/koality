@@ -39,6 +39,7 @@ from koality.utils import (
     qualify_table_name,
     quote_identifier,
     quote_reserved,
+    run_day,
     sorted_values,
     split_table_name,
     sql_literal,
@@ -557,6 +558,9 @@ class DataQualityCheck(abc.ABC):
         self.identifier_format = identifier_format
         self.identifier_placeholder = identifier_placeholder
 
+        #: The day the check runs for (see `run_day`), which relative date filters are of: its result's DATE without a
+        #: date filter's value (https://github.com/ottogroup/koality/issues/464)
+        self.run_day = run_day()
         # for where filter handling
         self.filters = self.get_filters(filters or {})
 
@@ -1192,7 +1196,7 @@ class DataQualityCheck(abc.ABC):
     def missing_data_message(self, table: str, date: str | None = None) -> str:
         """Return the message that `table` has no data on `date` (the result's DATE, by default `result_date`).
 
-        A date filter without a value (e.g. `operator: "!="`) read any date, though its result's DATE is today's.
+        A date filter without a value (e.g. `operator: "!="`) read any date, though its result's DATE is its `run_day`.
         `_MISSING_DATA_MESSAGE` groups the messages by "on ...".
         """
         if self.date_filter and self.date_filter.get("value") is None:
@@ -1201,14 +1205,14 @@ class DataQualityCheck(abc.ABC):
 
     @property
     def result_date(self) -> str:
-        """Return the date of the check's result: its date filter's value, or today (UTC), as `check_date` does.
+        """Return the date of the check's result: its date filter's value, or its `run_day`, as `check_date` does.
 
-        Also today for a date filter without a value, e.g. `operator: "!="`
+        Also its `run_day` for a date filter without a value, e.g. `operator: "!="`
         (https://github.com/ottogroup/koality/issues/429).
         """
         if self.date_filter and self.date_filter.get("value") is not None:
             return self.date_filter["value"]
-        return dt.datetime.now(tz=dt.UTC).date().isoformat()
+        return self.run_day.isoformat()
 
     def _require_date_filter(self, check_name: str) -> None:
         """Raise unless the date filter has a column and a value (rolling-window checks need it)."""

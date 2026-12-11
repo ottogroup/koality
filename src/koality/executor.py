@@ -47,12 +47,14 @@ from koality.exceptions import DatabaseError, KoalityError
 from koality.extensions import connect, load_extensions
 from koality.models import _CHECK_FIELDS_BY_TYPE, CHECK, DEPRECATED_CHECK_TYPES, Config, DatabaseProvider
 from koality.utils import (
+    fixed_run_day,
     flat_column,
     format_sql,
     identify_database_provider,
     mask_values,
     parse_date,
     quote_identifier,
+    run_day,
     split_table_name,
 )
 
@@ -146,18 +148,32 @@ def _filter_key(filters: dict[str, dict[str, Any]]) -> frozenset:
     )
 
 
-def create_checks(config: Config, database_provider: DatabaseProvider | None = None) -> list[DataQualityCheck]:
+def create_checks(
+    config: Config,
+    database_provider: DatabaseProvider | None = None,
+    day: dt.date | None = None,
+) -> list[DataQualityCheck]:
     """Create the checks of all bundles of `config`, with their merged defaults; no database is needed.
+
+    All of them run for one day, `day` (by default today, UTC): the day of their relative date filters (e.g.
+    `yesterday`) and, without a date filter's value, of their results' DATE, also in a run across midnight UTC
+    (https://github.com/ottogroup/koality/issues/464).
 
     Raises:
         KoalityError: If a check's settings don't work together (e.g. a distinct count of `*`), or two checks measure
-            different values (e.g. two RangeRatioChecks' ranges) as the same metric of the same table, column and
-            identifier, so their results couldn't be told apart.
+            different values (e.g. two RangeRatioChecks' ranges) as the same metric of the same table, column,
+            identifier and DATE, so their results couldn't be told apart.
 
     """
+    with fixed_run_day(day or run_day()):
+        return _create_checks(config, database_provider)
+
+
+def _create_checks(config: Config, database_provider: DatabaseProvider | None) -> list[DataQualityCheck]:
+    """Create the checks of `config` for `create_checks`, within its run's day."""
     checks = []
-    # The first check of each result's key (metric, table, column, identifier): its bundle, index and what it measures.
-    # Checks measuring the same value, e.g. once monitor_only and once failing the run, may share a key
+    # The first check of each result's key (metric, table, column, identifier, DATE): its bundle, index and what it
+    # measures. Checks measuring the same value, e.g. once monitor_only and once failing the run, may share a key
     seen: dict[tuple[str, str, str, str, str], tuple[str, int, dict[str, Any]]] = {}
     for check_bundle in config.check_bundles:
         for index, check_config in enumerate(check_bundle.checks):
@@ -178,10 +194,10 @@ def create_checks(config: Config, database_provider: DatabaseProvider | None = N
             check_kwargs["identifier_format"] = config.defaults.identifier_format
             check_kwargs["identifier_placeholder"] = config.defaults.identifier_placeholder
             check = check_factory(**check_kwargs)
-            # With the checked day: results of another day have their own DATE (e.g. a MatchRateCheck's of
-            # filters_left); a date filter without a value is keyed as no date filter, whose DATE is today's too
-            date_value = (check.date_filter or {}).get("value")
-            day = "" if date_value is None else str(date_value)
+            # With the DATE its results are written with: results of another day can be told apart (e.g. a
+            # MatchRateCheck's of filters_left), but a check without a date filter's value writes the run's day, as
+            # one of `today` does, and so does a fixed date on that day (https://github.com/ottogroup/koality/issues/463)
+            day = str(check.result_date)
             key = (check.name, check.table, check.check_column, check.identifier, day)
             measured = _measured(check_config, check)
             first = seen.setdefault(key, (check_bundle.name, index, measured))
@@ -191,9 +207,9 @@ def create_checks(config: Config, database_provider: DatabaseProvider | None = N
                 msg = (
                     f"Bundle {check_bundle.name!r}, check {index} ({check_config.check_type}) measures another value "
                     f"than bundle {first[0]!r}, check {first[1]} as the same metric {check.name!r} of table "
-                    f"{check.table!r}, column {check.check_column!r} and identifier {check.identifier!r}: their "
-                    "results (e.g. in result_table, and adaptive_thresholds' history) couldn't be told apart; give "
-                    f"one {rename} (https://github.com/ottogroup/koality/issues/240)"
+                    f"{check.table!r}, column {check.check_column!r} and identifier {check.identifier!r} on {day}: "
+                    "their results (e.g. in result_table, and adaptive_thresholds' history) couldn't be told apart; "
+                    f"give one {rename} (https://github.com/ottogroup/koality/issues/240)"
                 )
                 raise KoalityError(msg)
             checks.append(check)

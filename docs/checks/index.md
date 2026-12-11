@@ -110,6 +110,12 @@ Two checks may not measure different values as the same metric of the same table
 a `metric_name`. Checks measuring the same value may share it, e.g. once with `monitor_only` and once failing the run,
 or two `CustomSqlCheck`s or `ConditionCheck`s that differ only in `columns`.
 
+This holds for checks whose results have the same `DATE`: a check of another day may share the metric. A check
+without a date filter (or whose date filter has no value) writes the run's day, as one with `value: today` does, so
+the two are rejected. Next to a fixed date (e.g. `value: 2024-01-10`), such a check is rejected only on that day: a
+scheduled run fails then, though it passed the days before, so give one of them a `metric_name` up front
+([#463](https://github.com/ottogroup/koality/issues/463)).
+
 A check needs a `lower_threshold`, an `upper_threshold` or both (except an `IqrOutlierCheck`, which computes them):
 without, it would pass on every non-NULL value, so the configuration is rejected
 ([#409](https://github.com/ottogroup/koality/issues/409)); `monitor_only: true` records the value on purpose, and
