@@ -505,8 +505,9 @@ check_bundles:
   [`aggregate_at_source`](#computing-aggregates-at-the-source), a cast check is computed at a source DuckDB reads
   (e.g. Postgres) with `TRY_CAST`, but not in BigQuery or Snowflake, whose casts convert some text otherwise (e.g. a
   `DATE` of `2024-01-10 08:00` is NULL in BigQuery): its rows are fetched instead. A `FreshnessCheck` always reads its
-  latest value at the source: in Snowflake with its `TRY_CAST`, in BigQuery with `SAFE_CAST` to BigQuery's type
-  (e.g. `INT64` for `BIGINT`; `TIMESTAMP` for a `TIMESTAMP`, whose text without a time zone is read as UTC).
+  latest value at the source: in Snowflake with its `TRY_CAST`, which takes a text column only, in BigQuery with
+  `SAFE_CAST` to BigQuery's type (e.g. `INT64` for `BIGINT`; `TIMESTAMP` for a `TIMESTAMP`, whose text without a time
+  zone is read as UTC).
 
 ## Filtering
 

@@ -341,13 +341,13 @@ def test_the_other_checks_reading_columns_cast_them() -> None:
 
 
 def test_snowflake_casts_text() -> None:
-    """Its TRY_CAST takes only text, and names a timestamp otherwise."""
+    """Its TRY_CAST, of text only, names a timestamp otherwise."""
     from koality.backends.snowflake import SnowflakeBackend  # noqa: PLC0415
 
     snowflake = SnowflakeBackend(duckdb.connect(), "sf", None)
 
-    assert snowflake.try_cast("ts", "TIMESTAMP_MS") == "TRY_CAST(TO_VARCHAR(ts) AS TIMESTAMP_NTZ)"
-    assert snowflake.try_cast("x", "DECIMAL(18, 2)") == "TRY_CAST(TO_VARCHAR(x) AS DECIMAL(18, 2))"
+    assert snowflake.try_cast("ts", "TIMESTAMP_MS") == "TRY_CAST(ts AS TIMESTAMP_NTZ)"
+    assert snowflake.try_cast("x", "DECIMAL(18, 2)") == "TRY_CAST(x AS DECIMAL(18, 2))"
     assert not snowflake.casts_like_duckdb
     with pytest.raises(KoalityError, match="cast as a type"):
         LagCheck("", None, "raw", "start", "end", quantile=0.5, unit="hours", cast="TIMESTAMP")
