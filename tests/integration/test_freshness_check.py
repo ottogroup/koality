@@ -2,6 +2,8 @@
 """FreshnessCheck: the time since a table's latest data, also when the checked day has none."""
 
 import datetime as dt
+import time
+from collections.abc import Iterator
 from typing import Any
 
 import duckdb
@@ -423,10 +425,25 @@ def _freshness_hours(database_setup: str, column: str, accessor: str = "") -> fl
     return result["VALUE"]
 
 
-@pytest.mark.parametrize("accessor", ["", "src"])
-def test_a_timestamptz_day_is_cut_in_utc(accessor: str) -> None:
+@pytest.fixture
+def new_york(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Run in the machine time zone America/New_York (DuckDB's default session zone follows it)."""
+    monkeypatch.setenv("TZ", "America/New_York")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+@pytest.mark.usefixtures("new_york")
+@pytest.mark.parametrize(
+    ("accessor", "session"),
+    [("", ""), ("src", ""), ("", "SET TimeZone = 'Asia/Tokyo'; ")],
+    ids=["direct", "fetched", "session zone set"],
+)
+def test_a_timestamptz_day_is_cut_in_utc(accessor: str, session: str) -> None:
     """Not in the machine's time zone: the next UTC day's row doesn't count (https://github.com/ottogroup/koality/issues/422)."""
-    prefix = "ATTACH ':memory:' AS src; " if accessor else ""
+    prefix = session + ("ATTACH ':memory:' AS src; " if accessor else "")
     table = "src.t" if accessor else "t"
     rows = ", ".join(
         f"(TIMESTAMPTZ '{at}+00')" for at in ("2024-01-01 10:00:00", "2024-01-01 20:00:00", "2024-01-02 03:00:00")
@@ -445,6 +462,7 @@ def test_a_timestamptz_day_is_cut_in_utc(accessor: str) -> None:
         "2024-01-01T15:30:00+05:30:00",
         # A space before the offset, which a cast to TIMESTAMPTZ rejects: read as before, without it
         "2024-01-01 10:00:00 Z",
+        "2024-01-01t10:00:00z",
     ],
 )
 def test_a_text_timestamps_utc_offset_counts(value: str) -> None:
@@ -453,6 +471,7 @@ def test_a_text_timestamps_utc_offset_counts(value: str) -> None:
     assert _freshness_hours(setup, "seen") == 14.0
 
 
+@pytest.mark.usefixtures("new_york")
 def test_koalitys_connection_is_in_utc() -> None:
     """Whatever the machine's time zone, so that a TIMESTAMPTZ's day is its UTC day, as koality's dates are."""
     from koality.extensions import connect  # noqa: PLC0415
@@ -480,3 +499,31 @@ def test_text_without_an_offset_in_another_session_zone_is_cut_and_aged_alike() 
     """In a session not in UTC (set in database_setup), text without an offset is cut by its date, as it's aged."""
     setup = "SET TimeZone = 'America/New_York'; CREATE TABLE t AS SELECT '2024-01-01 22:00:00' AS seen"
     assert _freshness_hours(setup, "seen") == 2.0
+
+
+def test_a_backend_cutting_by_date_reads_text_by_its_written_time() -> None:
+    """Its rows are cut by the written date, so the age is read without the offset too: no negative age."""
+    from koality.checks import FreshnessCheck  # noqa: PLC0415
+    from koality.utils import SqlDialect  # noqa: PLC0415
+
+    class ByDate(SqlDialect):
+        reads_text_offsets = False
+
+        def through_day(self, column: str, day: str) -> str:
+            return f"{self.date_column(column)} <= {self.date_literal(day)}"
+
+    check = FreshnessCheck(
+        database_accessor="",
+        database_provider=None,
+        table="t",
+        check_column="seen",
+        unit="hours",
+        lower_threshold=0,
+        filters={"day": {"column": "seen", "value": "2024-01-01", "type": "date"}},
+    )
+    # Fetched by the backend, then staged
+    check.source_query(ByDate())
+    check.staging_catalog, check.staged_table = "staging", "latest"
+    check._latest_is_text = True  # noqa: SLF001
+    assert "epoch(CAST(latest AS TIMESTAMP))" in check.assemble_query()
+    assert "TIMESTAMPTZ" not in check.assemble_query()

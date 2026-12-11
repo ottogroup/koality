@@ -25,6 +25,8 @@ class DuckDBBackend(Backend):
 
     type: ClassVar[str] = "duckdb"
 
+    reads_text_offsets = True
+
     def through_day(self, column: str, day: str) -> str:
         """Return whether `column` is on or before `day`, also text with a UTC offset (see `SqlDialect.through_day`)."""
         return SqlDialect.through_day(self, column, day)

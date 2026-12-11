@@ -441,6 +441,10 @@ class SqlDialect:
     filter values, date columns and date literals are written for its database.
     """
 
+    #: Whether `through_day` reads text with a UTC offset as its instant (DuckDB's), so a FreshnessCheck reads its
+    #: latest value so too; a backend sending SQL to its source compares by date
+    reads_text_offsets: bool = True
+
     #: Whether NaN orders above every number, as in DuckDB (so MIN skips it and `NaN >= x` is true). A source where
     #: it doesn't (e.g. BigQuery, whose MIN returns NaN if any value is NaN) computes no check at the source
     #: whose value depends on it (https://github.com/ottogroup/koality/issues/385)
@@ -473,13 +477,15 @@ class SqlDialect:
         reads its latest value (https://github.com/ottogroup/koality/issues/423); other values by their date.
         """
         next_day = (dt.date.fromisoformat(day) + dt.timedelta(days=1)).isoformat()
+        end = f"TIMESTAMPTZ '{next_day} 00:00:00+00'"
         by_date = f"{self.date_column(column)} <= {self.date_literal(day)}"
-        # As text, which binds for any type, though only text takes that branch
-        text = f"trim(CAST({column} AS VARCHAR))"
+        # As text, which binds for any type, though only text takes that branch; upper-cased for a z
+        text = f"upper(trim(CAST({column} AS VARCHAR)))"
+        # A TIMESTAMPTZ as its instant too, whatever the session's time zone (https://github.com/ottogroup/koality/issues/422)
         return (
-            f"CASE WHEN typeof({column}) = 'VARCHAR' AND regexp_matches({text}, '{TEXT_UTC_OFFSET}') "
-            f"THEN COALESCE(TRY_CAST({text} AS TIMESTAMPTZ) < TIMESTAMPTZ '{next_day} 00:00:00+00', "
-            f"{by_date}) ELSE {by_date} END"
+            f"CASE WHEN typeof({column}) = 'TIMESTAMP WITH TIME ZONE' THEN TRY_CAST({column} AS TIMESTAMPTZ) < {end} "
+            f"WHEN typeof({column}) = 'VARCHAR' AND regexp_matches({text}, '{TEXT_UTC_OFFSET}') "
+            f"THEN COALESCE(TRY_CAST({text} AS TIMESTAMPTZ) < {end}, {by_date}) ELSE {by_date} END"
         )
 
     def regex_match(self, value: str, pattern: str) -> str:

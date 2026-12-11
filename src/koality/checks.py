@@ -3172,6 +3172,7 @@ class FreshnessCheck(DataQualityCheck):
         # The error of fetching the latest value (with a database_accessor), which is then the check's own error
         self.latest_error: Exception | None = None
         self._latest_is_text = False
+        self._text_as_instant = True
         super().__init__(
             database_accessor=database_accessor,
             database_provider=database_provider,
@@ -3208,6 +3209,8 @@ class FreshnessCheck(DataQualityCheck):
         """
         filters = {name: cfg for name, cfg in self.filters.items() if cfg.get("type") != "date"}
         where = self.assemble_where_statement(filters, strip_dotted_columns=False, dialect=dialect)
+        # Its latest value is read as the rows were cut: text with a UTC offset as its instant, if the dialect did
+        self._text_as_instant = dialect.reads_text_offsets
         if self.last_day is not None:
             day = self.last_day.isoformat()
             columns = [self.check_column]
@@ -3239,8 +3242,10 @@ class FreshnessCheck(DataQualityCheck):
         # in UTC, or with its UTC offset if it has one, which a cast to TIMESTAMP drops
         # (https://github.com/ottogroup/koality/issues/423)
         latest = (
-            f"COALESCE(CASE WHEN regexp_matches(trim(latest), '{TEXT_UTC_OFFSET}') "
-            "THEN epoch(TRY_CAST(trim(latest) AS TIMESTAMPTZ)) END, epoch(CAST(latest AS TIMESTAMP)))"
+            f"COALESCE(CASE WHEN regexp_matches(upper(trim(latest)), '{TEXT_UTC_OFFSET}') "
+            "THEN epoch(TRY_CAST(upper(trim(latest)) AS TIMESTAMPTZ)) END, epoch(CAST(latest AS TIMESTAMP)))"
+            if self._latest_is_text and self._text_as_instant
+            else "epoch(CAST(latest AS TIMESTAMP))"
             if self._latest_is_text
             else "epoch(latest)"
         )
