@@ -281,3 +281,30 @@ def test_column_types_come_from_a_query_if_the_metadata_cant_be_read(monkeypatch
 
     assert any("LIMIT 0" in query for query in _MetadataBackend.queries)
     assert (config["defaults"]["filters"]["partition_date"]["column"], day) == ("d", "2024-01-04")
+
+
+def test_a_far_date_a_list_and_a_null_date_column_dont_stop_init(tmp_path: Path) -> None:
+    """A far DATE, a list of timestamps and an all-NULL date column ahead of the real one are profiled.
+
+    valid_to = 9999-12-31 made SUMMARIZE raise (https://github.com/ottogroup/koality/issues/433); the others were
+    taken for the date column (https://github.com/ottogroup/koality/issues/440).
+    """
+    path = tmp_path / "crm.duckdb"
+    conn = duckdb.connect(str(path))
+    conn.execute(
+        """
+        CREATE TABLE customers AS SELECT
+            [TIMESTAMP '2024-01-01'] AS stamps,
+            CAST(NULL AS TIMESTAMP) AS deleted_at,
+            DATE '2024-01-01' + CAST(i % 2 AS INTEGER) AS signup_date,
+            i AS customer_id,
+            DATE '9999-12-31' AS valid_to
+        FROM range(10) t(i)
+        """,
+    )
+    conn.close()
+
+    config = _init(path, tmp_path / "checks.yaml", "customers")
+
+    assert "column: signup_date" in config
+    assert "value: '2024-01-02'" in config

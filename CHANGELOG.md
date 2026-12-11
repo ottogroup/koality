@@ -16,6 +16,15 @@ Types of changes:
 
 ## [Unreleased]
 
+### Fixed
+
+- `koality init --table` failed on a table with a DATE far from today (e.g. `valid_to = 9999-12-31`), whose
+  `SUMMARIZE` DuckDB can't compute; DATE columns are profiled as TIMESTAMPs
+  ([#433](https://github.com/ottogroup/koality/issues/433))
+- `koality init --table` took a list of timestamps (`TIMESTAMP[]`) for the date column and failed, and stopped at a
+  date column without dates (e.g. an all-NULL `deleted_at`); it takes the first date column with a date
+  ([#440](https://github.com/ottogroup/koality/issues/440))
+
 ## [1.1.0] - 2026-12-08
 
 ### Removed
