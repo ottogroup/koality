@@ -77,6 +77,8 @@ _PLAIN_COLUMN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _MAX_SET_VALUES = 10
 _KEY_TYPES = ("VARCHAR", "BIGINT", "INTEGER", "HUGEINT", "SMALLINT", "UBIGINT", "UINTEGER", "UUID")
 _PROFILE_TABLE = "koality_init_profile"
+# A date column whose latest date is further ahead is a sentinel's (e.g. valid_to = 9999-12-31)
+_MAX_DAYS_AHEAD = 366
 
 
 def _plain_column(name: str) -> bool:
@@ -88,8 +90,8 @@ def _plain_column(name: str) -> bool:
     return bool(_PLAIN_COLUMN.match(name))
 
 
-def _date_column(columns: dict[str, str], date_column: str | None) -> str | None:
-    """Return `date_column`, or the table's first DATE, DATETIME or TIMESTAMP column, or None."""
+def _date_columns(columns: dict[str, str], date_column: str | None) -> list[str]:
+    """Return `date_column`, or else the table's DATE, DATETIME and TIMESTAMP columns, in order."""
     if date_column is not None:
         # DuckDB matches column names case-insensitively
         match = next((name for name in columns if name.lower() == date_column.lower()), None)
@@ -102,18 +104,18 @@ def _date_column(columns: dict[str, str], date_column: str | None) -> str | None
                 "letters, digits and _"
             )
             raise KoalityError(msg)
-        return match
+        return [match]
     # Only a column a check can name as it is (see `_plain_column`)
-    return next(
-        (
-            name
-            for name, type_ in columns.items()
-            # As the backend names the type (`Backend.column_types`), in any case: DATETIME is e.g. BigQuery's or
-            # MySQL's name of a timestamp without a time zone
-            if (type_.upper() == "DATE" or type_.upper().startswith(("TIMESTAMP", "DATETIME"))) and _plain_column(name)
-        ),
-        None,
-    )
+    return [
+        name
+        for name, type_ in columns.items()
+        # As the backend names the type (`Backend.column_types`), in any case: DATETIME is e.g. BigQuery's or MySQL's
+        # name of a timestamp without a time zone; not a list of them (TIMESTAMP[], ARRAY<TIMESTAMP> starts otherwise)
+        # (https://github.com/ottogroup/koality/issues/440)
+        if (type_.upper() == "DATE" or type_.upper().startswith(("TIMESTAMP", "DATETIME")))
+        and not type_.endswith("]")
+        and _plain_column(name)
+    ]
 
 
 def _profile(
@@ -128,7 +130,14 @@ def _profile(
     # register() creates it in the temp catalog, where create_view() would write it into the current database (USE)
     duckdb_client.register(f"{_PROFILE_TABLE}_rows", rows)
     duckdb_client.execute(f"CREATE OR REPLACE TEMP TABLE {_PROFILE_TABLE} AS SELECT * FROM {_PROFILE_TABLE}_rows")  # noqa: S608
-    summary = duckdb_client.sql(f"SUMMARIZE {_PROFILE_TABLE}")
+    # A DATE column as a TIMESTAMP: DuckDB's SUMMARIZE raises for a date far from today (e.g. 9999-12-31 as valid_to)
+    # (https://github.com/ottogroup/koality/issues/433)
+    columns = ", ".join(
+        f"TRY_CAST({quoted} AS TIMESTAMP) AS {quoted}" if type_ == "DATE" else quoted
+        for name, type_, *_ in duckdb_client.sql(f"DESCRIBE {_PROFILE_TABLE}").fetchall()
+        for quoted in ['"' + name.replace('"', '""') + '"']
+    )
+    summary = duckdb_client.sql(f"SUMMARIZE SELECT {columns} FROM {_PROFILE_TABLE}")  # noqa: S608
     return [dict(zip(summary.columns, row, strict=True)) for row in summary.fetchall()]
 
 
@@ -204,6 +213,37 @@ def _column_types(backend: Backend, table: str) -> dict[str, str]:
     return {name: type_ for name, type_ in types.items() if name.upper() not in backend.pseudo_columns}
 
 
+def _choose_date(backend: Backend, table: str, dates: list[str]) -> tuple[str | None, str | None, str]:
+    """Return the date column of `dates` to profile, its latest date and the WHERE selecting it (or None, None, "").
+
+    The first with a date that's not far ahead: one that's always NULL (e.g. deleted_at), whose dates can't be read,
+    or whose latest is a sentinel (valid_to = 9999-12-31) is passed over, unless it's the only one.
+    """
+    found: list[tuple[str | None, str | None, str]] = []
+    for candidate in dates:
+        # Quoted if named like a keyword (https://github.com/ottogroup/koality/issues/306)
+        date_expression = backend.date_column(backend.column(candidate))
+        try:
+            [(latest,)] = backend.query(
+                f"SELECT MAX({date_expression}) FROM {backend.table_ref(table)}",  # noqa: S608
+            ).fetchall()
+        except duckdb.Error as e:
+            if len(dates) == 1:
+                raise
+            log.warning("Could not read the dates of %s.%s, passing it over: %s", table, candidate, e)
+            continue
+        if latest is not None:
+            day = latest.isoformat() if isinstance(latest, dt.date) else str(latest)
+            found.append((candidate, day, f"WHERE {date_expression} = {backend.date_literal(day)}"))
+    ahead = (dt.datetime.now(tz=dt.UTC).date() + dt.timedelta(days=_MAX_DAYS_AHEAD)).isoformat()
+    if found:
+        return next((choice for choice in found if (choice[1] or "") <= ahead), found[0])
+    if dates:
+        msg = f"Table {table!r} has no rows with a date in {', '.join(map(repr, dates))}"
+        raise KoalityError(msg)
+    return None, None, ""
+
+
 def propose_config(
     duckdb_client: duckdb.DuckDBPyConnection,
     *,
@@ -217,7 +257,8 @@ def propose_config(
     """Return a configuration with checks proposed from `table`'s data, and the date its rows were profiled on.
 
     `duckdb_client` must have loaded `extensions` and run `database_setup` already (both are only written into the
-    configuration). With a date column (`date_column`, or else the table's first DATE, DATETIME or TIMESTAMP column),
+    configuration). With a date column (`date_column`, or else the table's first DATE, DATETIME or TIMESTAMP column
+    with a date),
     the rows of its latest date are profiled, and the configuration's date filter selects that date; without one, the
     whole table. The proposed checks
     (a `CountCheck`, a `RelCountChangeCheck` with a date column, a `NullRatioCheck` per column, a `ValuesInSetCheck`
@@ -231,20 +272,8 @@ def propose_config(
     """
     provider = identify_database_provider(duckdb_client, database_accessor) if database_accessor else None
     backend = backend_for(duckdb_client, database_accessor, provider)
-    date = _date_column(_column_types(backend, table), date_column)
-    day: str | None = None
-    where = ""
-    if date is not None:
-        # Quoted if named like a keyword (https://github.com/ottogroup/koality/issues/306)
-        date_expression = backend.date_column(backend.column(date))
-        [(latest,)] = backend.query(
-            f"SELECT MAX({date_expression}) FROM {backend.table_ref(table)}",  # noqa: S608
-        ).fetchall()
-        if latest is None:
-            msg = f"Table {table!r} has no rows with a date in {date!r}"
-            raise KoalityError(msg)
-        day = latest.isoformat() if isinstance(latest, dt.date) else str(latest)
-        where = f"WHERE {date_expression} = {backend.date_literal(day)}"
+    dates = _date_columns(_column_types(backend, table), date_column)
+    date, day, where = _choose_date(backend, table, dates)
     stats = _profile(duckdb_client, backend, table, where)
     if not stats or not stats[0]["count"]:
         msg = f"Table {table!r} has no rows to profile"

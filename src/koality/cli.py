@@ -1309,7 +1309,7 @@ def schema(indent: int) -> None:
 )
 @click.option(
     "--date_column",
-    help="The table's date column; by default its first DATE, DATETIME or TIMESTAMP column, if any.",
+    help="The table's date column; by default its first DATE, DATETIME or TIMESTAMP column with a date, if any.",
 )
 @click.option(
     "--database_setup_variable",
