@@ -160,3 +160,27 @@ def test_run_masks_variable_values_in_a_checks_error(tmp_path: Path) -> None:
     assert result.exit_code == 2
     assert "Could not convert string '***'" in result.output
     assert SECRET not in result.output
+
+
+def test_run_doesnt_mask_a_common_value_in_other_messages(tmp_path: Path) -> None:
+    """Only errors: a variable `data` would garble "No data in ..." and break its grouping."""
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        dedent("""\
+        name: secrets
+        database_setup: "CREATE TABLE t (n INT) -- ${DATASET}"
+        database_accessor: ""
+        defaults: {lower_threshold: 1}
+        check_bundles:
+          - name: b
+            checks:
+              - {check_type: CountCheck, table: t, check_column: n}
+        """),
+    )
+
+    result = CliRunner().invoke(
+        cli,
+        ["run", "--config_path", str(config_path), "--format", "json", "-dsv", "DATASET=data"],
+    )
+
+    assert "No data in t" in result.output

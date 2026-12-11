@@ -366,9 +366,10 @@ def _remove_earlier_report(output: Path | None) -> None:
     A run that stops before its checks writes no report (https://github.com/ottogroup/koality/issues/442). If the file
     can't be removed, writing the report fails later.
     """
-    if output is not None:
+    # Only a regular file: not e.g. /dev/stdout, /dev/null or a named pipe, nor what a link points to
+    if output is not None and output.is_file() and not output.is_symlink():
         with contextlib.suppress(OSError):
-            output.unlink(missing_ok=True)
+            output.unlink()
 
 
 def _run_and_report(check_executor: CheckExecutor, report_format: ReportFormat | None, output: Path | None) -> None:
@@ -572,10 +573,7 @@ def _apply_single_overwrite(
     if parts[0] == "check_bundles" and len(parts) >= min_bundle_path_len:
         # The longest bundle name the path starts with, as a name may contain dots
         # (https://github.com/ottogroup/koality/issues/441)
-        end = next(
-            (end for end in range(len(parts), 1, -1) if ".".join(parts[1:end]) in bundle_lookup),
-            None,
-        )
+        end = _bundle_end(config_dict, parts, bundle_lookup, path)
         if end is None:
             available = ", ".join(bundle_lookup.keys()) if bundle_lookup else "none"
             msg = f"Bundle '{parts[1]}' not found. Available bundles: {available}"
@@ -617,6 +615,35 @@ def _apply_single_overwrite(
     if "defaults" not in config_dict:
         config_dict["defaults"] = {}
     _set_value_at_path(config_dict["defaults"], parts, value, is_check_level=False, path=path)
+
+
+def _bundle_end(config_dict: dict[str, Any], parts: list[str], bundle_lookup: dict[str, int], path: str) -> int | None:
+    """Return where the bundle's name ends in `parts` (check_bundles.<name>...), as a name may contain dots.
+
+    Of the bundle names the path starts with, the one followed by what it can set: a check's index or a field
+    (https://github.com/ottogroup/koality/issues/441). Two such names (bundles v1 and v1.2: check_bundles.v1.2.x is
+    v1's check 2 or v1.2's defaults) are an error.
+    """
+    ends = [end for end in range(len(parts), 1, -1) if ".".join(parts[1:end]) in bundle_lookup]
+
+    def settable(end: int) -> bool:
+        bundle = config_dict["check_bundles"][bundle_lookup[".".join(parts[1:end])]]
+        remaining = parts[end:]
+        if not remaining or not isinstance(bundle, dict):
+            return False
+        if remaining[0].isdecimal():
+            checks = bundle.get("checks")
+            return isinstance(checks, list) and int(remaining[0]) < len(checks)
+        defaults = bundle.get("defaults")
+        filters = defaults.get("filters") if isinstance(defaults, dict) else None
+        return remaining[0] in _KNOWN_CHECK_FIELDS or remaining[0] in (filters if isinstance(filters, dict) else {})
+
+    candidates = [end for end in ends if settable(end)]
+    if len(candidates) > 1:
+        names = " and ".join(repr(".".join(parts[1:end])) for end in candidates)
+        msg = f"Can't set {path}: it can be read with the bundles {names}; rename one of them"
+        raise click.BadParameter(msg)
+    return candidates[0] if candidates else (ends[0] if ends else None)
 
 
 def _set_value_at_path(

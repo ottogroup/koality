@@ -19,8 +19,9 @@ Types of changes:
 ### Fixed
 
 - A check's error (e.g. DuckDB's `Could not convert string '…'`) carried `database_setup` variable values (`-dsv`)
-  unmasked into the log, the report, the alerts and `result_table`'s diagnostics; `koality run` now masks them there
-  too, and `CheckExecutor` takes the values to mask (`masked_values`)
+  unmasked into the log, the report, the alerts and `result_table`'s diagnostics; `koality run` now masks them in an
+  errored check's message and diagnostics and in the executor's warnings about failed queries, and `CheckExecutor`
+  takes the values to mask (`masked_values`)
   ([#434](https://github.com/ottogroup/koality/issues/434))
 - `koality run` printed a traceback for a YAML date that doesn't exist (`2023-02-30`) and a config that isn't UTF-8,
   which the other commands report in one line; and every command for `-o lower_threshold=²`
@@ -34,10 +35,11 @@ Types of changes:
   filter and rejected; it sets the field ([#438](https://github.com/ottogroup/koality/issues/438))
 - `koality explain --format json` wrote `Infinity`/`NaN`, which strict JSON parsers reject, for a non-finite filter
   value; it writes them as strings ([#439](https://github.com/ottogroup/koality/issues/439))
-- `-o check_bundles.<name>…` couldn't address a bundle whose name contains a dot
+- `-o check_bundles.<name>…` couldn't address a bundle whose name contains a dot; a path two bundles' names could
+  be read with (bundles `v1` and `v1.2`: `check_bundles.v1.2.x`) is an error
   ([#441](https://github.com/ottogroup/koality/issues/441))
-- `koality run --output` left an earlier run's report when the run stopped before its checks; it's removed
-  ([#442](https://github.com/ottogroup/koality/issues/442))
+- `koality run --output` left an earlier run's report when the run stopped before its checks; it's removed, if it's
+  a regular file (not e.g. `/dev/stdout` or a link) ([#442](https://github.com/ottogroup/koality/issues/442))
 
 ## [1.1.0] - 2026-12-08
 

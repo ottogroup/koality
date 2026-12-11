@@ -1722,3 +1722,27 @@ def test_a_run_that_stops_before_its_checks_removes_an_earlier_report(
 
     assert result.exit_code == EXIT_ERROR
     assert not report.exists()
+
+
+def test_an_overwrite_naming_two_bundles_is_an_error() -> None:
+    """Bundles v1 and v1.2: check_bundles.v1.2.x could be v1's check 2 or v1.2's defaults."""
+    config = {"check_bundles": [{"name": "v1", "checks": [{}, {}, {}]}, {"name": "v1.2", "checks": [{}]}]}
+
+    with pytest.raises(click.BadParameter, match=r"read with the bundles 'v1\.2' and 'v1'"):
+        _apply_overwrites_to_dict(config, [("check_bundles.v1.2.lower_threshold", "5")])
+
+
+def test_run_doesnt_remove_what_output_links_to(runner: CliRunner, tmp_path: Path) -> None:
+    """E.g. /dev/stdout: only a regular file is removed."""
+    config_path = tmp_path / "checks.yaml"
+    config_path.write_text(VALID_CONFIG.replace("CREATE TABLE", "CREATE TABLE OOPS"))
+    target = tmp_path / "target.xml"
+    target.write_text("<testsuites/>")
+    link = tmp_path / "report.xml"
+    link.symlink_to(target)
+
+    result = runner.invoke(cli, ["run", "--config_path", str(config_path), "--format", "junit", "--output", str(link)])
+
+    assert result.exit_code == EXIT_ERROR
+    assert link.is_symlink()
+    assert target.exists()

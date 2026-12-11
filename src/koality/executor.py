@@ -104,6 +104,17 @@ def _write_run_error(config: Config, log_path: str, error: BaseException, *, int
         log.exception("Could not write the log file %s", log_path)
 
 
+def _masked(value: Any, values: tuple[str, ...]) -> Any:  # noqa: ANN401
+    """Return `value` (text, or a mapping or list of them, e.g. diagnostics) with `values` masked (`mask_values`)."""
+    if isinstance(value, str):
+        return mask_values(value, values)
+    if isinstance(value, dict):
+        return {key: _masked(item, values) for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return [_masked(item, values) for item in value]
+    return value
+
+
 # Check classes by check_type: every config model in `models.CHECK` names a class in `koality.checks`
 CHECK_MAP: dict[str, type[DataQualityCheck]] = {name: getattr(checks, name) for name in _CHECK_FIELDS_BY_TYPE}
 
@@ -826,7 +837,12 @@ class CheckExecutor:
                     msg = f"Failed to compute the aggregate of {table} at {accessor or 'DuckDB'}"
                     log.exception(msg)
                     raise DatabaseError(msg) from e
-                log.warning("Could not compute the aggregate of %s at %s: %s", table, accessor or "DuckDB", e)
+                log.warning(
+                    "Could not compute the aggregate of %s at %s: %s",
+                    table,
+                    accessor or "DuckDB",
+                    self._error_text(e),
+                )
                 check.remote_error = e
 
     @staticmethod
@@ -952,7 +968,11 @@ class CheckExecutor:
                 raise
             # e.g. a struct field `info.nope` of a column `info` the table has: the key columns' failure is their
             # checks' `keys_error`, not the run's (https://github.com/ottogroup/koality/issues/236)
-            log.warning("Failed to fetch %s with the diagnostics' key columns, fetching it without: %s", table, e)
+            log.warning(
+                "Failed to fetch %s with the diagnostics' key columns, fetching it without: %s",
+                table,
+                self._error_text(e),
+            )
             return self._fetch_table(table, {**requirements, "key_columns": set()}, backend)
 
     def _diagnose_aggregated(self, results: list[dict]) -> list[dict]:
@@ -991,7 +1011,10 @@ class CheckExecutor:
             # (https://github.com/ottogroup/koality/issues/393)
             if _is_interruption(e):
                 raise
-            log.warning("Could not fetch rows for the diagnostics of checks computed at the source: %s", e)
+            log.warning(
+                "Could not fetch rows for the diagnostics of checks computed at the source: %s",
+                self._error_text(e),
+            )
             return results
         results = list(results)
         for position, check, (table, column) in zip(positions, checks, aggregated, strict=True):
@@ -1034,7 +1057,11 @@ class CheckExecutor:
                     msg = f"Failed to compute aggregates at the source for {members[0].table}"
                     log.exception(msg)
                     raise DatabaseError(msg) from e
-                log.warning("Could not compute aggregates at the source for %s, fetching rows: %s", members[0].table, e)
+                log.warning(
+                    "Could not compute aggregates at the source for %s, fetching rows: %s",
+                    members[0].table,
+                    self._error_text(e),
+                )
                 for check in members:
                     check.aggregate_table, check.aggregate_column = None, ""
 
@@ -1128,7 +1155,7 @@ class CheckExecutor:
                 if _is_missing_table(e) or _is_missing_table(e.__cause__):
                     log.exception(msg)
                     raise DatabaseError(msg) from e
-                log.warning("%s: %s", msg, e)
+                log.warning("%s: %s", msg, self._error_text(e))
                 for other in self.checks:
                     if isinstance(other, FreshnessCheck) and other.staged_table == staged:
                         other.latest_error = e
@@ -1325,25 +1352,29 @@ class CheckExecutor:
         self.result_dicts = results
 
     def _mask_checks(self, results: list[dict]) -> None:
-        """Mask `masked_values` in the checks' messages and diagnostics and in `results`' DIAGNOSTICS."""
+        """Mask `masked_values` in the errored checks' messages and diagnostics and in `results`' DIAGNOSTICS.
+
+        Only an error, which may repeat a value from the data or the SQL; other messages would be garbled by a common
+        value (e.g. a variable `data` in "No data in ...").
+        """
 
         def masked(value: Any) -> Any:  # noqa: ANN401
-            if isinstance(value, str):
-                return mask_values(value, self.masked_values)
-            if isinstance(value, dict):
-                return {key: masked(item) for key, item in value.items()}
-            if isinstance(value, list | tuple):
-                return [masked(item) for item in value]
-            return value
+            return _masked(value, self.masked_values)
 
         for check in self.checks:
+            if check.status != "ERROR":
+                continue
             if check.message:
                 check.message = mask_values(check.message, self.masked_values)
             if check.diagnostics is not None:
                 check.diagnostics = masked(check.diagnostics)
         for result in results:
-            if result.get("DIAGNOSTICS") is not None:
+            if result.get("RESULT") == "ERROR" and result.get("DIAGNOSTICS") is not None:
                 result["DIAGNOSTICS"] = masked(result["DIAGNOSTICS"])
+
+    def _error_text(self, error: BaseException) -> str:
+        """Return `error`'s text with `masked_values` masked, for the log: a query's error may repeat them."""
+        return mask_values(str(error), self.masked_values)
 
     def _run_checks(self) -> list[dict]:
         """Run all instantiated checks against the in-memory data and return their results."""
