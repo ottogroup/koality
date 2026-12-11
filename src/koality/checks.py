@@ -3107,7 +3107,7 @@ class FreshnessCheck(DataQualityCheck):
     (UTC). The date filter doesn't select the rows, so a table whose latest data is older than the checked day gives
     its age instead of missing data; the other filters (e.g. an identifier filter) do. A table without any value
     fails as missing data. Timestamps without a time zone are read as UTC; a DATE counts from the start of its day.
-    The day of a TIMESTAMPTZ is its day in the DuckDB session's time zone, UTC in koality's own connection.
+    A TIMESTAMPTZ's rows are cut at midnight UTC, in any session time zone.
 
     Args:
         table: The table to check (e.g. "orders", or "dataset.orders" in BigQuery).
@@ -3172,7 +3172,9 @@ class FreshnessCheck(DataQualityCheck):
         # The error of fetching the latest value (with a database_accessor), which is then the check's own error
         self.latest_error: Exception | None = None
         self._latest_is_text = False
-        self._text_as_instant = True
+        #: Whether a text latest value with a UTC offset is read as its instant, as DuckDB cuts the rows; the executor
+        #: sets it from the backend that fetches the value (`Backend.reads_text_offsets`)
+        self.text_as_instant = True
         super().__init__(
             database_accessor=database_accessor,
             database_provider=database_provider,
@@ -3209,8 +3211,6 @@ class FreshnessCheck(DataQualityCheck):
         """
         filters = {name: cfg for name, cfg in self.filters.items() if cfg.get("type") != "date"}
         where = self.assemble_where_statement(filters, strip_dotted_columns=False, dialect=dialect)
-        # Its latest value is read as the rows were cut: text with a UTC offset as its instant, if the dialect did
-        self._text_as_instant = dialect.reads_text_offsets
         if self.last_day is not None:
             day = self.last_day.isoformat()
             columns = [self.check_column]
@@ -3244,7 +3244,7 @@ class FreshnessCheck(DataQualityCheck):
         latest = (
             f"COALESCE(CASE WHEN regexp_matches(upper(trim(latest)), '{TEXT_UTC_OFFSET}') "
             "THEN epoch(TRY_CAST(upper(trim(latest)) AS TIMESTAMPTZ)) END, epoch(CAST(latest AS TIMESTAMP)))"
-            if self._latest_is_text and self._text_as_instant
+            if self._latest_is_text and self.text_as_instant
             else "epoch(CAST(latest AS TIMESTAMP))"
             if self._latest_is_text
             else "epoch(latest)"

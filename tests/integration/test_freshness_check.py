@@ -428,6 +428,8 @@ def _freshness_hours(database_setup: str, column: str, accessor: str = "") -> fl
 @pytest.fixture
 def new_york(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Run in the machine time zone America/New_York (DuckDB's default session zone follows it)."""
+    if not hasattr(time, "tzset"):
+        pytest.skip("time.tzset() is Unix only")
     monkeypatch.setenv("TZ", "America/New_York")
     time.tzset()
     yield
@@ -522,8 +524,28 @@ def test_a_backend_cutting_by_date_reads_text_by_its_written_time() -> None:
         filters={"day": {"column": "seen", "value": "2024-01-01", "type": "date"}},
     )
     # Fetched by the backend, then staged
-    check.source_query(ByDate())
+    check.text_as_instant = ByDate.reads_text_offsets
     check.staging_catalog, check.staged_table = "staging", "latest"
     check._latest_is_text = True  # noqa: SLF001
     assert "epoch(CAST(latest AS TIMESTAMP))" in check.assemble_query()
     assert "TIMESTAMPTZ" not in check.assemble_query()
+
+
+def test_every_check_sharing_a_fetched_latest_value_reads_it_as_the_backend_cut_it() -> None:
+    """Not only the one whose query fetched it."""
+    from koality.backends import DuckDBBackend  # noqa: PLC0415
+
+    class ByDate(DuckDBBackend):
+        reads_text_offsets = False
+
+    conn = duckdb.connect()
+    conn.execute("ATTACH ':memory:' AS src; CREATE TABLE src.t AS SELECT '2024-01-01T10:00:00Z' AS seen")
+    checks = [
+        {"check_type": "FreshnessCheck", "table": "t", "check_column": "seen", "unit": unit}
+        for unit in ("hours", "minutes")
+    ]
+    executor = CheckExecutor(_config("src", *checks, day="2024-01-01"), duckdb_client=conn, send_alerts=False)
+    executor.backend = ByDate(conn, "src", executor.database_provider)
+    executor.run()
+
+    assert [check.text_as_instant for check in executor.checks] == [False, False]
