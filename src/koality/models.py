@@ -686,7 +686,7 @@ class _BaseValuesInSetCheck(_SingleTableCheck):
 
     # float, or 0.0 and 1.0 became booleans and 0.5 was rejected (https://github.com/ottogroup/koality/issues/445);
     # date for an unquoted YAML date, as of a filter (https://github.com/ottogroup/koality/issues/432)
-    value_set: set[str | bool | int | float | date]
+    value_set: set[str | bool | int | float | date | datetime]
 
     @field_validator("value_set", mode="before")
     @classmethod
@@ -705,7 +705,7 @@ class _BaseValuesInSetCheck(_SingleTableCheck):
     @field_serializer("value_set", when_used="json")
     def _sorted_value_set(
         self,
-        value_set: set[str | bool | int | float | date],
+        value_set: set[str | bool | int | float | date | datetime],
     ) -> list[str | bool | int | float | date]:
         """Write the set as a sorted list, the same each run (https://github.com/ottogroup/koality/issues/204)."""
         # Imported here: koality.utils imports this module
@@ -1177,7 +1177,8 @@ def _validate_date_value(config: FilterConfig, label: str) -> None:
     if config.type == "date" and isinstance(config.value, list):
         msg = (
             f"{label} is the date filter, which takes one date (its results' DATE), not a list: "
-            "filter on several dates with a filter of `parse_as_date: true` instead"
+            "filter on several dates with a filter of `parse_as_date: true` instead, which, unlike the date filter, "
+            "doesn't cast its column to DATE (a TIMESTAMP column matches only midnight)"
         )
         raise ValueError(msg)
     for value in config.value if isinstance(config.value, list) else [config.value]:

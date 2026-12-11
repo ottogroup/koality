@@ -1155,8 +1155,8 @@ def test_an_invalid_date_is_reported_as_written() -> None:
         parse_date("yesterdy")
 
 
-def test_a_date_filter_without_a_value_is_keyed_by_todays_date() -> None:
-    """Two checks of the same metric, one of any date and one of today, write the same DATE: a duplicate."""
+def test_a_date_filter_without_a_value_is_keyed_as_no_date_filter() -> None:
+    """Both write today's DATE, so two such checks measuring other values couldn't be told apart."""
     from koality.exceptions import KoalityError  # noqa: PLC0415
     from koality.executor import create_checks  # noqa: PLC0415
 
@@ -1165,16 +1165,41 @@ def test_a_date_filter_without_a_value_is_keyed_by_todays_date() -> None:
 name: test
 database_setup: ""
 database_accessor: ""
-defaults: {lower_threshold: 1, filters: {day: {column: d, type: date}}}
+defaults: {lower_threshold: 1}
 check_bundles:
   - name: b
     checks:
-      - {check_type: CountCheck, table: t, check_column: x, filters: {day: {operator: "!=", value: null}}}
-      - {check_type: CountCheck, table: t, check_column: x, filters: {day: {value: today}, s: {column: s, value: 1}}}
+      - {check_type: CountCheck, table: t, check_column: x}
+      - check_type: CountCheck
+        table: t
+        check_column: x
+        filters: {day: {column: d, type: date, operator: "!=", value: null}}
 """,
     )
     with pytest.raises(KoalityError, match="couldn't be told apart"):
         create_checks(config)
+
+
+def test_a_quoted_and_an_unquoted_yaml_date_measure_the_same() -> None:
+    """The same identifier filter's value, as a date and as text, isn't another value measured."""
+    from koality.executor import create_checks  # noqa: PLC0415
+
+    config = Config.from_yaml(
+        """
+name: test
+database_setup: ""
+database_accessor: ""
+defaults: {lower_threshold: 1}
+check_bundles:
+  - name: a
+    defaults: {filters: {s: {column: s, type: identifier, value: 2024-01-10}}}
+    checks: [{check_type: CountCheck, table: t, check_column: x}]
+  - name: b
+    defaults: {filters: {s: {column: s, type: identifier, value: '2024-01-10'}}}
+    checks: [{check_type: CountCheck, table: t, check_column: x, monitor_only: true}]
+""",
+    )
+    assert len(create_checks(config)) == 2
 
 
 def test_a_check_without_a_date_filter_isnt_keyed_by_today() -> None:
@@ -1201,3 +1226,12 @@ def test_value_set_keeps_an_unquoted_yaml_date() -> None:
     """As a filter's value does, instead of rejecting it."""
     config = _filter_config("{}", "{check_type: ValuesInSetCheck, table: t1, check_column: d, value_set: [2024-01-10]}")
     assert config.check_bundles[0].checks[0].value_set == {dt.date(2024, 1, 10)}
+
+
+def test_value_set_keeps_an_unquoted_yaml_timestamp() -> None:
+    """As a filter's value does."""
+    config = _filter_config(
+        "{}",
+        "{check_type: ValuesInSetCheck, table: t1, check_column: d, value_set: [2024-01-10 08:00:00]}",
+    )
+    assert config.check_bundles[0].checks[0].value_set == {dt.datetime(2024, 1, 10, 8)}  # noqa: DTZ001

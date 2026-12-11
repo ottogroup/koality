@@ -531,7 +531,7 @@ filters:
     parse_as_date: true     # Also parses date, but isn't "the" date filter
     operator: ">="
   report_days:
-    column: report_date
+    column: report_date     # A DATE (or text) column: parse_as_date doesn't cast it, as the date filter does
     value: [yesterday, today-8]  # Each value of a list is parsed
     parse_as_date: true
     operator: IN

@@ -148,8 +148,9 @@ def create_checks(config: Config, database_provider: DatabaseProvider | None = N
             check_kwargs["identifier_placeholder"] = config.defaults.identifier_placeholder
             check = check_factory(**check_kwargs)
             # With the checked day: results of another day have their own DATE (e.g. a MatchRateCheck's of
-            # filters_left); a date filter without a value has today's, a check without a date filter none of its own
-            day = str(check.result_date) if check.date_filter else ""
+            # filters_left); a date filter without a value is keyed as no date filter, whose DATE is today's too
+            date_value = (check.date_filter or {}).get("value")
+            day = "" if date_value is None else str(date_value)
             key = (check.name, check.table, check.check_column, check.identifier, day)
             measured = _measured(check_config)
             first = seen.setdefault(key, (check_bundle.name, index, measured))
@@ -196,7 +197,8 @@ def _measured(check_config: CHECK) -> dict[str, Any]:
     Compared as a dict, so filters in another order are the same. Checks of another day aren't compared: the result's
     key has its day.
     """
-    return check_config.model_dump(exclude=set(_REPORTING_OPTIONS))
+    # As JSON, so that a date and its text (an unquoted and a quoted YAML date) are the same
+    return check_config.model_dump(mode="json", exclude=set(_REPORTING_OPTIONS))
 
 
 def _filter_columns(filters: dict[str, dict[str, Any]], *, fetched: bool) -> set[str]:

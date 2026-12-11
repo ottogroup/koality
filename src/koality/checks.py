@@ -647,10 +647,11 @@ class DataQualityCheck(abc.ABC):
         if not is_empty_table:
             return {}
 
-        # The DATE the result has, as the report's message names it (also today for a date filter without a value,
-        # which checked any date); _MISSING_DATA_MESSAGE groups these messages by it
         date = self.result_date
-        self.message = f"No data in {empty_table} on {date} for: {self.identifier}"
+        # A date filter without a value (e.g. `operator: "!="`) read any date, though its result's DATE is today's;
+        # _MISSING_DATA_MESSAGE groups the messages by "on ..."
+        day = "any date" if self.date_filter and self.date_filter.get("value") is None else date
+        self.message = f"No data in {empty_table} on {day} for: {self.identifier}"
         self.status = "FAIL"
         return {
             "DATE": date,
@@ -846,7 +847,10 @@ class DataQualityCheck(abc.ABC):
             if filter_type == "date" and isinstance(value, list):
                 # Its value is the results' DATE, which the config model also checks
                 # (https://github.com/ottogroup/koality/issues/424)
-                msg = f"The date filter '{filter_name}' takes one date, not a list: use parse_as_date for a list"
+                msg = (
+                    f"The date filter '{filter_name}' takes one date, not a list: use parse_as_date for a list "
+                    "(which, unlike the date filter, doesn't cast the column to DATE)"
+                )
                 raise KoalityError(msg)
             if should_parse and isinstance(value, list):
                 # Each of an IN list's dates (https://github.com/ottogroup/koality/issues/424)
