@@ -5,6 +5,7 @@ An extension is only downloaded if it isn't installed in the extension directory
 access once `koality setup` installed the extensions, e.g. while building a Docker image.
 """
 
+import logging
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -13,6 +14,8 @@ import duckdb
 
 from koality.exceptions import KoalityError
 from koality.models import ExtensionConfig
+
+log = logging.getLogger(__name__)
 
 # A repository written as a name (core, community, ...) or a host DuckDB knows (e.g. aws.amazon.com, AWS's, for its
 # athena extension: https://github.com/ottogroup/koality/issues/189), rather than as a URL or path (with a : or /,
@@ -39,11 +42,23 @@ class ExtensionStatus:
 
 
 def connect(extension_directory: str | None = None) -> duckdb.DuckDBPyConnection:
-    """Return an in-memory DuckDB connection that installs and loads extensions from `extension_directory`."""
-    return duckdb.connect(
+    """Return an in-memory DuckDB connection that installs and loads extensions from `extension_directory`.
+
+    Its session time zone is UTC, as koality's dates are (e.g. today, a FreshnessCheck's day): a TIMESTAMPTZ cast to a
+    DATE is then its day in UTC, not in the machine's time zone (https://github.com/ottogroup/koality/issues/422).
+    `database_setup` may set another (`SET TimeZone = '...'`).
+    """
+    connection = duckdb.connect(
         ":memory:",
         config={"extension_directory": extension_directory} if extension_directory else {},
     )
+    # Set, not a connect option, which writes an ICU extension file into the extension directory; a DuckDB without
+    # ICU (built into the Python package) keeps its session's zone
+    try:
+        connection.execute("SET TimeZone = 'UTC'")
+    except duckdb.Error as e:
+        log.warning("Could not set the DuckDB session's time zone to UTC: %s", e)
+    return connection
 
 
 def load_extensions(
