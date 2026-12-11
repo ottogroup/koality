@@ -88,7 +88,7 @@ koality run --config_path checks.yaml --format markdown >> "$GITHUB_STEP_SUMMARY
 The report is written after the checks ran, whether they passed or not, and the exit code stays the same, unless the
 report can't be written (exit code 2, e.g. a missing directory of `--output`). A run that
 stops before (exit code 2, e.g. an invalid configuration or a database that can't be attached) writes none, and
-leaves an existing `--output` file as it is: in a CI workspace kept between runs, remove it before the run. In
+removes an existing `--output` file, so that an earlier run's report doesn't pass for its own. In
 Python, `koality.report.render(executor, "json")` returns the report of an executor that has run.
 
 ## Alerts
@@ -132,7 +132,7 @@ A message that lists only warnings is titled `⚠️` instead of `❌`.
 |---|---|---|
 | `slack` | a Slack [incoming webhook](https://api.slack.com/messaging/webhooks) | `{"text": ...}` |
 | `teams` | a Teams channel's Workflows webhook ("Post to a channel when a webhook request is received") | an Adaptive Card |
-| `webhook` | any http(s) URL (`user:password@` in it: basic authentication) | the [JSON report](#reports) of the alert's checks, its `text`, and `error` for a run error (with the checks' records if they ran, else none) |
+| `webhook` | any http(s) URL (`user:password@` in it: basic authentication; percent-encode a `?`, `#`, `/` or `@` in the user or password as `%3F`, `%23`, `%2F` and `%40`; an `@` after a host without a dot, other than `localhost` or an IP, is taken for such a user: that alert isn't sent) | the [JSON report](#reports) of the alert's checks, its `text`, and `error` for a run error (with the checks' records if they ran, else none) |
 
 - **The URL is a secret:** write `${VAR}`, which koality replaces with the environment variable `VAR` when it sends
   the alert, e.g. from a CI secret, and keep the URL out of the configuration. koality never logs it.
