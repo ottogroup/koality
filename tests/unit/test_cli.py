@@ -510,8 +510,8 @@ class TestOverwrites:
         # Apply overwrite for monitor_only
         _apply_overwrites_to_dict(config_dict, [("monitor_only", "false")])
 
-        # Verify overwritten value (should be converted to bool)
-        assert config_dict["defaults"]["monitor_only"] is False
+        # Left for the config's validation to convert (https://github.com/ottogroup/koality/issues/437)
+        assert config_dict["defaults"]["monitor_only"] == "false"
 
     def test_apply_overwrites_bundle_level(self) -> None:
         """Test applying overwrite at bundle level."""
@@ -534,7 +534,7 @@ class TestOverwrites:
         _apply_overwrites_to_dict(config_dict, [("check_bundles.my_bundle.monitor_only", "true")])
 
         # Verify bundle-level override
-        assert config_dict["check_bundles"][0]["defaults"]["monitor_only"] is True
+        assert config_dict["check_bundles"][0]["defaults"]["monitor_only"] == "true"
         # Global default should be unchanged
         assert config_dict["defaults"]["identifier_format"] == "filter_name"
 
@@ -1577,3 +1577,305 @@ def test_an_overwrite_that_cant_be_set_fails_the_command(runner: CliRunner, vali
 
     assert result.exit_code == EXIT_ERROR
     assert "Can't set defaults.monitor_only.x: monitor_only is a bool, not a mapping" in result.output
+
+
+def _print(runner: CliRunner, config_path: Path, *args: str) -> click.testing.Result:
+    return runner.invoke(cli, ["print", "--config_path", str(config_path), *args])
+
+
+@pytest.mark.parametrize(("value", "expected"), [("on", True), ("off", False), ("yes", True), ("0", False)])
+def test_a_boolean_overwrite_is_read_as_the_config_reads_it(
+    runner: CliRunner,
+    valid_config_file: Path,
+    value: str,
+    expected: bool,  # noqa: FBT001
+) -> None:
+    """Also monitor_only and parse_as_date, which were false for anything but true, 1 or yes."""
+    result = _print(runner, valid_config_file, "--format", "json", "-o", f"monitor_only={value}")
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)["defaults"]["monitor_only"] is expected
+
+
+@pytest.mark.parametrize("path", ["monitor_only", "filters.day.parse_as_date"])
+def test_a_typo_in_a_boolean_overwrite_is_an_error(runner: CliRunner, valid_config_file: Path, path: str) -> None:
+    """Not false, which for a trial run makes the checks fail it (https://github.com/ottogroup/koality/issues/437)."""
+    day = ("-o", "filters.day.column=d", "-o", "filters.day.value=2024-01-10")
+    assert _print(runner, valid_config_file, *day, "-o", f"{path}=true").exit_code == 0
+
+    result = _print(runner, valid_config_file, *day, "-o", f"{path}=treu")
+
+    assert result.exit_code == EXIT_ERROR
+    assert f"{path.rpartition('.')[2]}\n  Input should be a valid boolean" in result.output
+
+
+def test_a_superscript_digit_overwrite_is_a_validation_error(runner: CliRunner, valid_config_file: Path) -> None:
+    """isdigit() is true for "²", int() rejects it (https://github.com/ottogroup/koality/issues/435)."""
+    result = _print(runner, valid_config_file, "-o", "check_bundles.test_bundle.0.lower_threshold=²")
+
+    assert result.exit_code == EXIT_ERROR
+    assert "Traceback" not in result.output
+    assert "lower_threshold" in result.output
+
+
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        (VALID_CONFIG.replace("monitor_only: true", "filters: {d: {column: d, value: 2023-02-30}}"), "is invalid"),
+        (VALID_CONFIG.encode() + "# caf\xe9\n".encode("latin-1"), "could not be read"),
+    ],
+    ids=["nonexistent date", "not UTF-8"],
+)
+def test_run_reports_a_config_it_cant_read_without_a_traceback(
+    runner: CliRunner,
+    tmp_path: Path,
+    content: str | bytes,
+    message: str,
+) -> None:
+    """As validate does (https://github.com/ottogroup/koality/issues/435)."""
+    config_path = tmp_path / "checks.yaml"
+    if isinstance(content, bytes):
+        config_path.write_bytes(content)
+    else:
+        config_path.write_text(content)
+
+    result = runner.invoke(cli, ["run", "--config_path", str(config_path)])
+
+    assert result.exit_code == EXIT_ERROR
+    assert message in result.output
+    assert "Traceback" not in result.output
+
+
+def test_print_json_reads_back_with_open_thresholds(runner: CliRunner, tmp_path: Path) -> None:
+    """An open threshold is 1e999, not null, which koality rejects (https://github.com/ottogroup/koality/issues/436).
+
+    Also a check's open threshold overriding a finite default, which leaving it out would lose.
+    """
+    config_path = tmp_path / "checks.yaml"
+    config_path.write_text(
+        VALID_CONFIG.replace("monitor_only: true", "lower_threshold: 1").replace(
+            "lower_threshold: 0",
+            "lower_threshold: -.inf",
+        ),
+    )
+
+    result = _print(runner, config_path, "--format", "json")
+    assert result.exit_code == 0, result.output
+    printed = tmp_path / "printed.json"
+    printed.write_text(result.output)
+    check = json.loads(result.output)["check_bundles"][0]["checks"][0]
+
+    assert (check["lower_threshold"], check["upper_threshold"]) == (float("-inf"), 100)
+    reread = _print(runner, printed, "--format", "json")
+    assert reread.exit_code == 0, reread.output
+    assert reread.output == result.output
+
+
+def test_a_check_level_overwrite_sets_a_field_of_a_nested_mapping() -> None:
+    """Not a filter named like the field (https://github.com/ottogroup/koality/issues/438)."""
+    config = {"check_bundles": [{"name": "b", "checks": [{"check_type": "CountCheck"}]}]}
+
+    _apply_overwrites_to_dict(
+        config,
+        [
+            ("check_bundles.b.0.diagnostics.sample_size", "5"),
+            ("check_bundles.b.0.adaptive_thresholds.min_history", "3"),
+        ],
+    )
+
+    assert config["check_bundles"][0]["checks"][0] == {
+        "check_type": "CountCheck",
+        "diagnostics": {"sample_size": 5},
+        "adaptive_thresholds": {"min_history": 3},
+    }
+
+
+def test_an_overwrite_addresses_a_bundle_whose_name_has_dots() -> None:
+    """The longest bundle name the path starts with (https://github.com/ottogroup/koality/issues/441)."""
+    config = {"check_bundles": [{"name": "sales", "checks": [{}]}, {"name": "sales.orders", "checks": [{}]}]}
+
+    _apply_overwrites_to_dict(
+        config,
+        [("check_bundles.sales.orders.0.lower_threshold", "1"), ("check_bundles.sales.0.lower_threshold", "2")],
+    )
+
+    assert [bundle["checks"][0] for bundle in config["check_bundles"]] == [
+        {"lower_threshold": 2},
+        {"lower_threshold": 1},
+    ]
+
+
+def test_a_run_that_stops_before_its_checks_removes_an_earlier_report(
+    runner: CliRunner,
+    tmp_path: Path,
+) -> None:
+    """A CI step publishing it "always" mustn't show the old one (https://github.com/ottogroup/koality/issues/442)."""
+    config_path = tmp_path / "checks.yaml"
+    config_path.write_text(VALID_CONFIG.replace("CREATE TABLE", "CREATE TABLE OOPS"))
+    report = tmp_path / "report.xml"
+    report.write_text("<testsuites/>")
+
+    result = runner.invoke(
+        cli,
+        ["run", "--config_path", str(config_path), "--format", "junit", "--output", str(report)],
+    )
+
+    assert result.exit_code == EXIT_ERROR
+    assert not report.exists()
+
+
+def test_an_overwrite_naming_two_bundles_is_an_error() -> None:
+    """Bundles v1 and v1.2: check_bundles.v1.2.x could be v1's check 2 or v1.2's defaults."""
+    config = {"check_bundles": [{"name": "v1", "checks": [{}, {}, {}]}, {"name": "v1.2", "checks": [{}]}]}
+
+    with pytest.raises(click.BadParameter, match=r"read with the bundles 'v1\.2' and 'v1'"):
+        _apply_overwrites_to_dict(config, [("check_bundles.v1.2.lower_threshold", "5")])
+
+
+def test_run_doesnt_remove_what_output_links_to(runner: CliRunner, tmp_path: Path) -> None:
+    """E.g. /dev/stdout: only a regular file is removed."""
+    config_path = tmp_path / "checks.yaml"
+    config_path.write_text(VALID_CONFIG.replace("CREATE TABLE", "CREATE TABLE OOPS"))
+    target = tmp_path / "target.xml"
+    target.write_text("<testsuites/>")
+    link = tmp_path / "report.xml"
+    link.symlink_to(target)
+
+    result = runner.invoke(cli, ["run", "--config_path", str(config_path), "--format", "junit", "--output", str(link)])
+
+    assert result.exit_code == EXIT_ERROR
+    assert link.is_symlink()
+    assert target.exists()
+
+
+def test_an_index_followed_by_another_index_isnt_a_checks_field() -> None:
+    """Bundles v1 (3 checks) and v1.2: check_bundles.v1.2.0.table is v1.2's check 0, not v1's check 2."""
+    config = {"check_bundles": [{"name": "v1", "checks": [{}, {}, {}]}, {"name": "v1.2", "checks": [{}]}]}
+
+    _apply_overwrites_to_dict(config, [("check_bundles.v1.2.0.table", "x")])
+
+    assert config["check_bundles"][1]["checks"][0] == {"table": "x"}
+
+
+def test_run_doesnt_remove_its_config_given_as_output(runner: CliRunner, tmp_path: Path) -> None:
+    """A slip such as --output checks.yaml mustn't delete the configuration before it's read."""
+    config_path = tmp_path / "checks.yaml"
+    config_path.write_text(VALID_CONFIG.replace("CREATE TABLE", "CREATE TABLE OOPS"))
+
+    runner.invoke(cli, ["run", "--config_path", str(config_path), "--format", "json", "--output", str(config_path)])
+
+    assert config_path.exists()
+
+
+def test_print_json_rejects_a_nan(runner: CliRunner, tmp_path: Path) -> None:
+    """Pydantic would write null, which a filter reads as IS NULL."""
+    config_path = tmp_path / "checks.yaml"
+    config_path.write_text(VALID_CONFIG.replace("monitor_only: true", "filters: {x: {column: x, value: .nan}}"))
+
+    result = _print(runner, config_path, "--format", "json")
+
+    assert result.exit_code == EXIT_ERROR
+    assert "NaN" in result.output
+
+
+def test_an_unknown_dotted_bundle_is_named_as_typed() -> None:
+    """Not only its first part."""
+    config = {"check_bundles": [{"name": "sales.orders", "checks": [{}]}]}
+
+    with pytest.raises(click.BadParameter, match=r"Bundle 'sales\.ordrs' not found"):
+        _apply_overwrites_to_dict(config, [("check_bundles.sales.ordrs.0.table", "x")])
+
+
+def test_a_check_level_overwrite_sets_a_table_filter() -> None:
+    """As filters.<name>: the value stays text (0123), the filter a mapping."""
+    config = {"check_bundles": [{"name": "b", "checks": [{"filters_left": {"shop": {"column": "s"}}}]}]}
+
+    _apply_overwrites_to_dict(config, [("check_bundles.b.0.filters_left.shop", "0123")])
+
+    assert config["check_bundles"][0]["checks"][0]["filters_left"] == {"shop": {"column": "s", "value": "0123"}}
+
+
+def test_run_doesnt_remove_its_config_by_another_name(runner: CliRunner, tmp_path: Path) -> None:
+    """E.g. in another case on a case-insensitive file system (macOS by default), where it's the same file."""
+    config_path = tmp_path / "checks.yaml"
+    config_path.write_text(VALID_CONFIG.replace("CREATE TABLE", "CREATE TABLE OOPS"))
+    other_name = tmp_path / "CHECKS.yaml"
+
+    runner.invoke(cli, ["run", "--config_path", str(config_path), "--format", "json", "--output", str(other_name)])
+
+    assert config_path.exists()
+
+
+def test_a_defaults_filter_named_like_the_next_part_isnt_a_reading() -> None:
+    """Bundles sales (a defaults filter eu) and sales.eu: sales.eu.0.x can only be sales.eu's check 0."""
+    config = {
+        "check_bundles": [
+            {"name": "sales", "defaults": {"filters": {"eu": {"column": "r"}}}, "checks": [{}]},
+            {"name": "sales.eu", "checks": [{}]},
+        ],
+    }
+
+    _apply_overwrites_to_dict(config, [("check_bundles.sales.eu.0.lower_threshold", "1")])
+
+    assert config["check_bundles"][1]["checks"][0] == {"lower_threshold": 1}
+
+
+def test_a_global_defaults_filter_isnt_a_bundles_field() -> None:
+    """Bundles v1 (3 checks) and v1.2, a filter shop in the global defaults: only v1's check 2 can take v1.2.shop."""
+    config = {
+        "defaults": {"filters": {"shop": {"column": "s"}}},
+        "check_bundles": [{"name": "v1", "checks": [{}, {}, {}]}, {"name": "v1.2", "checks": [{}]}],
+    }
+
+    _apply_overwrites_to_dict(config, [("check_bundles.v1.2.shop", "X")])
+
+    assert config["check_bundles"][0]["checks"][2] == {"filters": {"shop": {"value": "X"}}}
+
+
+def test_a_bundle_path_without_a_settable_reading_leaves_something_to_set() -> None:
+    """Bundles a and a.b: a.b.x (x no field) is read with a, which reports it, not with a.b and nothing to set."""
+    config = {"check_bundles": [{"name": "a", "checks": [{}]}, {"name": "a.b", "checks": [{}]}]}
+
+    _apply_overwrites_to_dict(config, [("check_bundles.a.b", "2024-01-01")])
+
+    assert config["check_bundles"][0]["defaults"] == {"b": "2024-01-01"}
+
+
+@pytest.mark.parametrize(
+    ("key", "inherited", "path", "expected"),
+    [
+        (
+            "filters_left",
+            {"day": {"column": "d", "type": "date"}, "shop": {"column": "s", "value": "A"}},
+            "filters_left.shop",
+            {"day": {"column": "d", "type": "date"}, "shop": {"column": "s", "value": "X"}},
+        ),
+        ("diagnostics", {"key_columns": ["id"], "sample_size": 3}, "diagnostics.sample_size", None),
+    ],
+)
+def test_a_check_level_overwrite_keeps_the_rest_of_an_inherited_mapping(
+    key: str,
+    inherited: dict,
+    path: str,
+    expected: dict | None,
+) -> None:
+    """The defaults merge such a mapping whole, so the check gets the inherited one with the field set."""
+    config = {"check_bundles": [{"name": "b", "defaults": {key: inherited}, "checks": [{}]}]}
+
+    _apply_overwrites_to_dict(config, [(f"check_bundles.b.0.{path}", "5" if key == "diagnostics" else "X")])
+
+    own = config["check_bundles"][0]["checks"][0][key]
+    assert own == (expected or {"key_columns": ["id"], "sample_size": 5})
+    assert config["check_bundles"][0]["defaults"][key] == inherited
+
+
+def test_a_check_level_overwrite_doesnt_bring_back_what_its_bundle_turned_off() -> None:
+    """The bundle's `diagnostics: false` is what the check inherits, not the global defaults' mapping."""
+    config = {
+        "defaults": {"diagnostics": {"key_columns": ["id"], "sample_size": 3}},
+        "check_bundles": [{"name": "b", "defaults": {"diagnostics": False}, "checks": [{}]}],
+    }
+
+    _apply_overwrites_to_dict(config, [("check_bundles.b.0.diagnostics.sample_size", "5")])
+
+    assert config["check_bundles"][0]["checks"][0] == {"diagnostics": {"enabled": False, "sample_size": 5}}

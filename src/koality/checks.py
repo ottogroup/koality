@@ -35,6 +35,7 @@ from koality.utils import (
     qualify_table_name,
     quote_identifier,
     quote_reserved,
+    sorted_values,
     split_table_name,
     sql_literal,
     to_set,
@@ -774,8 +775,8 @@ class DataQualityCheck(abc.ABC):
         if not is_empty_table:
             return {}
 
-        date = self.date_filter["value"] if self.date_filter else dt.datetime.now(tz=dt.UTC).date().isoformat()
-        self.message = f"No data in {empty_table} on {date} for: {self.identifier}"
+        date = self.result_date
+        self.message = self.missing_data_message(empty_table)
         self.status = "FAIL"
         return {
             "DATE": date,
@@ -840,7 +841,7 @@ class DataQualityCheck(abc.ABC):
         # The check's own error (a CheckError), or its query's (DuckDB's exception, or a subclass's text)
         query_failed = not isinstance(error, CheckError)
 
-        date = self.date_filter["value"] if self.date_filter else dt.datetime.now(tz=dt.UTC).date().isoformat()
+        date = self.result_date
 
         if error:
             if query_failed and self.query_error_may_be_missing_table and _is_missing_table(error):
@@ -963,7 +964,23 @@ class DataQualityCheck(abc.ABC):
 
             # Auto-parse date values when type is "date" or parse_as_date is True
             should_parse = filter_type == "date" or config_dict.get("parse_as_date", False)
-            if should_parse and value is not None:
+            if isinstance(value, tuple | set | frozenset) and (
+                filter_type == "date" or config_dict.get("operator") in ("IN", "NOT IN")
+            ):
+                # As format_filter_value takes them, e.g. from Python
+                value = sorted_values(value) if isinstance(value, set | frozenset) else list(value)
+            if filter_type == "date" and isinstance(value, list):
+                # Its value is the results' DATE, which the config model also checks
+                # (https://github.com/ottogroup/koality/issues/424)
+                msg = (
+                    f"The date filter '{filter_name}' takes one date, not a list: use parse_as_date for a list "
+                    "(which, unlike the date filter, doesn't cast the column to DATE)"
+                )
+                raise KoalityError(msg)
+            if should_parse and isinstance(value, list):
+                # Each of an IN list's dates (https://github.com/ottogroup/koality/issues/424)
+                value = [parse_date(str(item)) for item in value]
+            elif should_parse and value is not None:
                 value = parse_date(str(value))
 
             operator = config_dict.get("operator", "=")
@@ -1002,6 +1019,27 @@ class DataQualityCheck(abc.ABC):
             if config.get("type") == "date":
                 return name, config
         return None
+
+    def missing_data_message(self, table: str, date: str | None = None) -> str:
+        """Return the message that `table` has no data on `date` (the result's DATE, by default `result_date`).
+
+        A date filter without a value (e.g. `operator: "!="`) read any date, though its result's DATE is today's.
+        `_MISSING_DATA_MESSAGE` groups the messages by "on ...".
+        """
+        if self.date_filter and self.date_filter.get("value") is None:
+            date = "any date"
+        return f"No data in {table} on {date or self.result_date} for: {self.identifier}"
+
+    @property
+    def result_date(self) -> str:
+        """Return the date of the check's result: its date filter's value, or today (UTC), as `check_date` does.
+
+        Also today for a date filter without a value, e.g. `operator: "!="`
+        (https://github.com/ottogroup/koality/issues/429).
+        """
+        if self.date_filter and self.date_filter.get("value") is not None:
+            return self.date_filter["value"]
+        return dt.datetime.now(tz=dt.UTC).date().isoformat()
 
     def _require_date_filter(self, check_name: str) -> None:
         """Raise unless the date filter has a column and a value (rolling-window checks need it)."""

@@ -18,8 +18,8 @@ Types of changes:
 
 ### Changed
 
-- **BREAKING:** `IqrOutlierCheck`'s `iqr_factor` is at most 3, Tukey's far-out factor; a larger one, which flags hardly any row, is
-  a configuration error (a factor of 1e16 or more gave a metric name that was invalid SQL)
+- **BREAKING:** `IqrOutlierCheck`'s `iqr_factor` is at most 3, Tukey's far-out factor; a larger one, which flags
+  hardly any row, is a configuration error (a factor of 1e16 or more gave a metric name that was invalid SQL)
   ([#444](https://github.com/ottogroup/koality/issues/444))
 
 ### Removed
@@ -30,11 +30,66 @@ Types of changes:
 
 ### Fixed
 
+- A filter's `value: null` with the `=` operator, documented as IS NULL, was rejected as missing a value; a check's
+  own explicit `null` is now IS NULL. A value left out, or a `null` in the defaults (a value left for each check to
+  set), is still an error ([#430](https://github.com/ottogroup/koality/issues/430))
+- An unquoted YAML date as a filter value (e.g. `value: 2024-01-10`) was compared as a midnight timestamp
+  (`'2024-01-10 00:00:00'`), which matches nothing on a text column; it's now the date, as when quoted. An identifier
+  filter's such value is now written as the date in the results' identifier too (`snapshot=2024-01-10`, before
+  `snapshot=2024-01-10 00:00:00`), so adaptive thresholds start a new history for it; and `value_set` takes an
+  unquoted date, which it rejected ([#432](https://github.com/ottogroup/koality/issues/432))
+- A list of dates with `parse_as_date` (`IN`/`NOT IN`) and a timestamp ending in `Z` made every check raise a
+  `ValueError` when created; each date of a list is now parsed, and `Z` is accepted. A value parsed as a date that
+  isn't one, and a list or an explicit `null` with `=` as the date filter's value (the results' `DATE` is one date),
+  are configuration errors naming the filter ([#424](https://github.com/ottogroup/koality/issues/424))
+- A date filter without a value (e.g. `operator: "!="`) gave results a NULL `DATE`, so adaptive thresholds never found
+  their history; their `DATE` is now the day the check runs, as without a date filter
+  ([#429](https://github.com/ottogroup/koality/issues/429))
+- `value_set`'s `0.0` and `1.0` became booleans and fractional numbers were rejected; numbers now stay numbers. A
+  boolean with the number it equals (`true` and `1`, `false` and `0`), of which the set kept the first, is a
+  configuration error ([#445](https://github.com/ottogroup/koality/issues/445))
+- The docs leave out no filter operator: `NOT LIKE` is listed ([#421](https://github.com/ottogroup/koality/issues/421))
+- A report's check that shared an earlier check's missing table read `No data in <table> on <date>`; it reads
+  `Table <table> not found`, as the earlier check's ([#459](https://github.com/ottogroup/koality/pull/459))
+- A check's error (e.g. DuckDB's `Could not convert string '…'`) carried `database_setup` variable values (`-dsv`)
+  unmasked into the log, the report, the alerts and `result_table`'s diagnostics; `koality run` now masks them in an
+  errored check's message and diagnostics and in the executor's warnings about failed queries, and `CheckExecutor`
+  takes the values to mask (`masked_values`)
+  ([#434](https://github.com/ottogroup/koality/issues/434))
+- `koality run` printed a traceback for a YAML date that doesn't exist (`2023-02-30`) and a config that isn't UTF-8
+  (now read as UTF-8 whatever the locale), which the other commands report in one line; and every command for
+  `-o lower_threshold=²`
+  ([#435](https://github.com/ottogroup/koality/issues/435))
+- `koality print --format json` wrote an open threshold as `null`, which koality rejects; it's now `1e999`, which
+  koality and readers parsing numbers as doubles (Python, JavaScript) read as infinity, while strict ones (e.g. Go's)
+  reject it; a NaN, which JSON can't write, is an error ([#436](https://github.com/ottogroup/koality/issues/436))
+- `-o monitor_only=…` and `-o filters.<name>.parse_as_date=…` were false for anything but `true`, `1` or `yes`, a typo
+  too; they're now read as the configuration reads booleans (`on` is true, a typo an error)
+  ([#437](https://github.com/ottogroup/koality/issues/437))
+- A check-level `-o` into a nested mapping (e.g. `check_bundles.b.0.diagnostics.sample_size=5`) was turned into a
+  filter and rejected; it sets the field, keeping the rest of the mapping the check inherits, and
+  `filters_left.<name>`/`filters_right.<name>` set a table filter's value as `filters.<name>` does
+  ([#438](https://github.com/ottogroup/koality/issues/438))
+- `koality explain --format json` wrote `Infinity`/`NaN`, which strict JSON parsers reject, for a non-finite filter
+  value; it writes them as strings ([#439](https://github.com/ottogroup/koality/issues/439))
+- `-o check_bundles.<name>…` couldn't address a bundle whose name contains a dot; a path two bundles' names could
+  be read with (bundles `v1` and `v1.2`: `check_bundles.v1.2.x`) is an error
+  ([#441](https://github.com/ottogroup/koality/issues/441))
+- `koality run --output` left an earlier run's report when the run stopped before its checks; it's removed, if it's
+  a regular file (not e.g. `/dev/stdout` or a link) ([#442](https://github.com/ottogroup/koality/issues/442))
+- `koality init --table` failed on a table with a DATE far from today (e.g. `valid_to = 9999-12-31`), whose
+  `SUMMARIZE` DuckDB can't compute; DATE columns are profiled as TIMESTAMPs
+  ([#433](https://github.com/ottogroup/koality/issues/433))
+- `koality init --table` took a list of timestamps (`TIMESTAMP[]`) for the date column and failed, and stopped at a
+  date column without dates (e.g. an all-NULL `deleted_at`); it takes the first date column with a date that isn't
+  more than a year ahead (not a sentinel such as `valid_to = 9999-12-31`) and whose dates can be read
+  ([#440](https://github.com/ottogroup/koality/issues/440))
 - **BREAKING:** with `identifier_format: column_name`, a quoted identifier column (`'"shop id"'`) named the results'
   identifier field and `result_table` column with its quotes (`"SHOP ID"`, which BigQuery rejects); its quoted parts
   are unquoted (`SHOP_ID`), as in a metric name, while an unquoted one stays as it was (`meta.shop` is `META.SHOP`).
   An existing `result_table` or `keys_table` with such a column needs it renamed
-  (in DuckDB `ALTER TABLE results RENAME COLUMN """SHOP ID""" TO SHOP_ID`) ([#420](https://github.com/ottogroup/koality/issues/420))
+  (in DuckDB `ALTER TABLE results RENAME COLUMN """SHOP ID""" TO SHOP_ID`)
+  ([#420](https://github.com/ottogroup/koality/issues/420))
 - A `CustomSqlCheck`'s, `ConditionCheck`'s or `ReconciliationCheck`'s SQL was cut at a semicolon in a string literal,
   and its placeholders (`{table}`, `{where}`, `{column:...}`) were replaced in literals and comments too; both now
   leave literals and comments alone ([#426](https://github.com/ottogroup/koality/issues/426))
@@ -42,6 +97,29 @@ Types of changes:
   day; it's infinity, which an `upper_threshold` fails ([#443](https://github.com/ottogroup/koality/issues/443))
 - The `ReconciliationCheck` page documents that its aggregates are compared as DOUBLEs, so integers above 2^53 that
   differ may compare equal ([#425](https://github.com/ottogroup/koality/issues/425))
+
+### Security
+
+- An alert URL that Python's `urlsplit` rejects (e.g. an unclosed `[`, a character NFKC changes in a
+  `user:password@`, or a password with an unencoded `?` or `#`) no longer raises out of sending, which skipped the
+  other destinations and logged the URL's netloc with its password: that destination's failure is logged without the
+  URL. A server's error repeating the URL's path or query (of 8 or more characters), a path segment or a query
+  value alone (of 16 or more), also percent-decoded, or a `user:password@`'s password (of 4 or more) is masked too
+  ([#417](https://github.com/ottogroup/koality/issues/417))
+- An alert URL whose user or password has an unencoded `?`, `#` or `/` after a number or nothing (e.g.
+  `https://ci:12?SECRET@hooks.example/x`) was sent to the wrong host (`ci`, port 12) with the rest of the secret in
+  its query. An `@` after a host without a dot (not `localhost` or an IP), as of such a user or password, is now a
+  failure to send that alert; an `@` after a host's name, e.g. in a query, is still accepted. Such a URL is valid as
+  written, so this is a guess: a user name with a dot (`first.last:12?…`) isn't caught, and an alert to a service's
+  dotless host (`http://relay/x?to=a@b.example`) isn't sent; percent-encode `?`, `#` and `/` in a user or password
+  ([#461](https://github.com/ottogroup/koality/issues/461))
+- An alert URL these entries reject, written in the configuration (not `${VAR}`), is a configuration error, so
+  `koality validate` reports it and `koality run` stops before its checks, instead of only that alert failing after
+  them; but for the guess of a user above, which fails only that alert
+  ([#417](https://github.com/ottogroup/koality/issues/417))
+- An alert URL with a control character inside (e.g. a secret wrapped across lines in an environment variable) is no
+  longer sent and its path logged unmasked: it's a failure to send, logged without the URL; whitespace around it (e.g.
+  a trailing line break) is dropped ([#418](https://github.com/ottogroup/koality/issues/418))
 
 ## [1.1.0] - 2026-12-08
 

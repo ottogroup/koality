@@ -360,7 +360,8 @@ koality print --config_path checks.yaml -dsv PROJECT_ID=my-project --show-secret
 ```
 
 `koality run` masks variable values (of four or more characters) as `***` in its error messages, since an error in
-`database_setup` may repeat the failing SQL.
+`database_setup` may repeat the failing SQL, and in an errored check's message and diagnostics (its log, report and
+alerts), since a query's error may repeat a value read from the data.
 
 **Credentials:**
 
@@ -463,7 +464,7 @@ Each filter has the following properties:
 |-----------------|--------|----------|----------------------------------------------------------------------------------------------------------------------------------------|
 | `column`        | string | Yes*     | The database column name to filter on                                                                                                  |
 | `value`         | any    | Yes*     | The filter value (string, number, list for IN operators, or `null` for IS NULL). For dates, supports inline offsets like `yesterday-2` |
-| `operator`      | string | No       | SQL operator: `=`, `!=`, `>`, `>=`, `<`, `<=`, `IN`, `NOT IN`, `LIKE`. Default: `=`                                                    |
+| `operator`      | string | No       | SQL operator: `=`, `!=`, `>`, `>=`, `<`, `<=`, `IN`, `NOT IN`, `LIKE`, `NOT LIKE`. Default: `=`                                        |
 | `type`          | string | No       | Filter type: `date`, `identifier`, or `other`. Default: `other`                                                                        |
 | `parse_as_date` | bool   | No       | If `true`, parse the value as a date (supports relative dates). Default: `false`                                                       |
 
@@ -499,9 +500,13 @@ For more details about naming-only identifier filters and the `identifier_placeh
 
 When `type: date` is set, the value is automatically parsed as a date. Supported formats:
 
-- **ISO dates**: `2024-01-15`, `20240115`
+- **ISO dates**: `2024-01-15`, `20240115`; of a timestamp (e.g. `2024-01-15T06:00:00Z`) its date is taken
 - **Relative dates**: `today`, `yesterday`, `tomorrow`
 - **With inline offset**: `today-2`, `yesterday+1`, `tomorrow-3` (add or subtract days directly in the value)
+
+A value that isn't a date is a configuration error. The date filter's value is its results' `DATE`, so it takes one
+date, not a list; without a value (e.g. `value: null` with `operator: "!="`, any date), the results' `DATE` is the
+day the check runs (UTC).
 
 ```yaml
 filters:
@@ -526,6 +531,11 @@ filters:
     value: today-7          # 7 days ago
     parse_as_date: true     # Also parses date, but isn't "the" date filter
     operator: ">="
+  report_days:
+    column: report_date     # A DATE (or text) column: parse_as_date doesn't cast it, as the date filter does
+    value: [yesterday, today-8]  # Each value of a list is parsed
+    parse_as_date: true
+    operator: IN
 ```
 
 ### Operators
@@ -563,7 +573,8 @@ filters:
     value: "%@example.com"
     operator: "LIKE"
 
-  # IS NULL (filter for missing values)
+  # IS NULL (filter for missing values): set on the check itself; a null in the defaults is a value left for each
+  # check to set. Not of an identifier filter (without a value, it only names the results) or the date filter
   not_deleted:
     column: deleted_at
     value: null           # or ~ or empty

@@ -289,11 +289,11 @@ def parse_date(date: str) -> str:
             - ISO format dates like "2023-01-15"
 
     """
-    date = str(date).lower()
+    date = str(date).strip()
 
     # Handle relative dates with optional offset: today, yesterday, tomorrow with +/- N
-    if regex_match := re.match(r"(today|yesterday|tomorrow)([+-]\d+)?$", date):
-        base = regex_match[1]
+    if regex_match := re.match(r"(today|yesterday|tomorrow)([+-]\d+)?$", date, re.IGNORECASE):
+        base = regex_match[1].lower()
         offset_str = regex_match[2]
         offset_days = int(offset_str) if offset_str else 0
 
@@ -304,8 +304,14 @@ def parse_date(date: str) -> str:
 
         return (dt.datetime.now(tz=dt.UTC) + dt.timedelta(days=offset_days)).date().isoformat()
 
-    # Handle ISO format dates
-    return dt.datetime.fromisoformat(date).date().isoformat()
+    # Handle ISO format dates, upper-cased: fromisoformat rejects a "z", e.g. of 2024-01-10t00:00:00z
+    # (https://github.com/ottogroup/koality/issues/424)
+    try:
+        return dt.datetime.fromisoformat(date.upper()).date().isoformat()
+    except ValueError:
+        # The value as written, not upper-cased
+        msg = f"Invalid isoformat string: {date!r}"
+        raise ValueError(msg) from None
 
 
 def sorted_values(values: Iterable[Any]) -> list[Any]:
@@ -347,6 +353,32 @@ def to_set(value: object) -> set[Any]:
     if isinstance(value, set):
         return value
     return set(value)
+
+
+# Shorter database_setup variable values are not masked: they rarely are secrets, and masking them would garble
+# messages
+MIN_MASKED_LENGTH = 4
+
+
+def mask_values(text: str, values: Iterable[str]) -> str:
+    """Replace each of `values` (database_setup variable values) in `text` with ***.
+
+    Messages may truncate a value next to "..." (e.g. DuckDB's parser errors), so such fragments are masked too.
+
+    Examples:
+        >>> mask_values("Could not convert string 's3cr3t' to INT32", ["s3cr3t", "id"])
+        "Could not convert string '***' to INT32"
+
+    """
+    for value in sorted(values, key=len, reverse=True):
+        if len(value) < MIN_MASKED_LENGTH:
+            continue
+        text = text.replace(value, "***")
+        if "..." not in text:
+            continue
+        for length in range(len(value) - 1, MIN_MASKED_LENGTH - 1, -1):
+            text = text.replace(f"...{value[-length:]}", "...***").replace(f"{value[:length]}...", "***...")
+    return text
 
 
 def substitute_variables(text: str, variables: dict[str, str]) -> str:
