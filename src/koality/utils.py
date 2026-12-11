@@ -488,13 +488,14 @@ def format_filter_value(
 TEXT_TIME_ZONE = r"[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?\s*[^0-9:.\s]\S*$"
 
 
-def text_timestamptz(text: str) -> str:
+def text_timestamptz(text: str, cast: str = "CAST") -> str:
     """Return the text timestamp `text` (SQL, trimmed and upper-cased) with its time zone as a TIMESTAMPTZ, in DuckDB.
 
-    A zone DuckDB can't read is an error. DuckDB reads an offset only right after the time (`10:00:00+02:00`, not
-    `10:00:00 +02:00`), so a space before it is dropped (https://github.com/ottogroup/koality/issues/481).
+    A zone DuckDB can't read is an error, or NULL with `cast="TRY_CAST"`. DuckDB reads an offset only right after the
+    time (`10:00:00+02:00`, not `10:00:00 +02:00`), so a space before it is dropped
+    (https://github.com/ottogroup/koality/issues/481).
     """
-    return rf"CAST(regexp_replace({text}, '\s+([+-][0-9]|Z$)', '\1') AS TIMESTAMPTZ)"
+    return rf"{cast}(regexp_replace({text}, '\s+([+-][0-9]|Z$)', '\1') AS TIMESTAMPTZ)"
 
 
 class SqlDialect:
@@ -542,8 +543,8 @@ class SqlDialect:
 
         In DuckDB, text (e.g. from SQLite) with a time zone (`TEXT_TIME_ZONE`) is compared as the instant it is, as a
         FreshnessCheck reads its latest value (https://github.com/ottogroup/koality/issues/423,
-        https://github.com/ottogroup/koality/issues/481), and a zone DuckDB can't read is an error; other values by
-        their date.
+        https://github.com/ottogroup/koality/issues/481); other values, and text with a zone DuckDB can't read (an
+        error only if it's the latest value), by their date.
         """
         next_day = (dt.date.fromisoformat(day) + dt.timedelta(days=1)).isoformat()
         end = f"TIMESTAMPTZ '{next_day} 00:00:00+00'"
@@ -554,7 +555,7 @@ class SqlDialect:
         return (
             f"CASE WHEN typeof({column}) = 'TIMESTAMP WITH TIME ZONE' THEN TRY_CAST({column} AS TIMESTAMPTZ) < {end} "
             f"WHEN typeof({column}) = 'VARCHAR' AND regexp_matches({text}, '{TEXT_TIME_ZONE}') "
-            f"THEN {text_timestamptz(text)} < {end} ELSE {by_date} END"
+            f"THEN COALESCE({text_timestamptz(text, 'TRY_CAST')} < {end}, {by_date}) ELSE {by_date} END"
         )
 
     def regex_match(self, value: str, pattern: str) -> str:

@@ -154,6 +154,15 @@ def test_a_set_of_text_and_numbers_lists_the_numbers_as_text() -> None:
     assert result["DIAGNOSTICS"]["rows"] == [{"value": "true"}, {"value": "2.5"}, {"value": "5"}]
 
 
+def test_a_set_of_a_date_and_a_number_is_compared_as_text_on_a_text_column() -> None:
+    """A date is written as text, so that a number with it cast the text column to the number's type too."""
+    check = {**SET, "value_set": [dt.date(2024, 1, 10), 5], "lower_threshold": 0}
+
+    (result,) = _executor(("", False), check).run()
+
+    assert (result["RESULT"], result["VALUE"]) == ("SUCCESS", 0.0)
+
+
 def test_a_none_in_a_set_of_text_is_null_not_text() -> None:
     """Created in code, a None stays NULL, which matches nothing, not the text "None"."""
     check = ValueSetCheck("", None, "orders", "shop", value_set=["DE", None], direction="values_in_set")

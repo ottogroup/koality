@@ -58,8 +58,8 @@ FROM
         FROM
             "orders"
         WHERE
-            CASE WHEN typeof(updated_at) = 'TIMESTAMP WITH TIME ZONE' THEN TRY_CAST(updated_at AS TIMESTAMPTZ) < TIMESTAMPTZ '2024-02-01 00:00:00+00' WHEN typeof(updated_at) = 'VARCHAR' AND regexp_matches(upper(trim(CAST(updated_at AS VARCHAR))), '[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?\s*[^0-9:.\s]\S*$') THEN CAST(regexp_replace(upper(trim(CAST(updated_at AS VARCHAR))), '\s+([+-][0-9]|Z$)', '\1') AS TIMESTAMPTZ) < TIMESTAMPTZ '2024-02-01 00:00:00+00' ELSE CAST(updated_at AS DATE) <= DATE '2024-01-31' END
-        AND CASE WHEN typeof(order_date) = 'TIMESTAMP WITH TIME ZONE' THEN TRY_CAST(order_date AS TIMESTAMPTZ) < TIMESTAMPTZ '2024-02-01 00:00:00+00' WHEN typeof(order_date) = 'VARCHAR' AND regexp_matches(upper(trim(CAST(order_date AS VARCHAR))), '[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?\s*[^0-9:.\s]\S*$') THEN CAST(regexp_replace(upper(trim(CAST(order_date AS VARCHAR))), '\s+([+-][0-9]|Z$)', '\1') AS TIMESTAMPTZ) < TIMESTAMPTZ '2024-02-01 00:00:00+00' ELSE CAST(order_date AS DATE) <= DATE '2024-01-31' END
+            CASE WHEN typeof(updated_at) = 'TIMESTAMP WITH TIME ZONE' THEN TRY_CAST(updated_at AS TIMESTAMPTZ) < TIMESTAMPTZ '2024-02-01 00:00:00+00' WHEN typeof(updated_at) = 'VARCHAR' AND regexp_matches(upper(trim(CAST(updated_at AS VARCHAR))), '[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?\s*[^0-9:.\s]\S*$') THEN COALESCE(TRY_CAST(regexp_replace(upper(trim(CAST(updated_at AS VARCHAR))), '\s+([+-][0-9]|Z$)', '\1') AS TIMESTAMPTZ) < TIMESTAMPTZ '2024-02-01 00:00:00+00', CAST(updated_at AS DATE) <= DATE '2024-01-31') ELSE CAST(updated_at AS DATE) <= DATE '2024-01-31' END
+        AND CASE WHEN typeof(order_date) = 'TIMESTAMP WITH TIME ZONE' THEN TRY_CAST(order_date AS TIMESTAMPTZ) < TIMESTAMPTZ '2024-02-01 00:00:00+00' WHEN typeof(order_date) = 'VARCHAR' AND regexp_matches(upper(trim(CAST(order_date AS VARCHAR))), '[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?\s*[^0-9:.\s]\S*$') THEN COALESCE(TRY_CAST(regexp_replace(upper(trim(CAST(order_date AS VARCHAR))), '\s+([+-][0-9]|Z$)', '\1') AS TIMESTAMPTZ) < TIMESTAMPTZ '2024-02-01 00:00:00+00', CAST(order_date AS DATE) <= DATE '2024-01-31') ELSE CAST(order_date AS DATE) <= DATE '2024-01-31' END
     ) AS latest_value
 ```
 
@@ -70,8 +70,8 @@ FROM
   [LagCheck](lag.md) reads it: an offset (`2024-01-09T08:00:00+02:00`, `08:00:00 -0500`, `Z`) or a name
   (`2024-01-09 08:00:00 Europe/Berlin`), read through DuckDB; a source with its own SQL, e.g. BigQuery, cuts and reads
   text by its written date and time. A zone DuckDB doesn't know (e.g. the abbreviations `CEST` or `PDT`, or a 12-hour
-  time's `PM`) is the check's error. Only this check and a LagCheck read a text's zone: other checks' date filters
-  take its written date. Their day of a `TIMESTAMPTZ` follows the DuckDB session's time zone, UTC in koality's own connection; a
+  time's `PM`) is the check's error in the latest value; in another row, its written date cuts it. Only this check
+  and a LagCheck read a text's zone: other checks' date filters take its written date. Their day of a `TIMESTAMPTZ` follows the DuckDB session's time zone, UTC in koality's own connection; a
   `SET TimeZone` in `database_setup`, or a connection of your own passed to `CheckExecutor`, changes it.
 - **Partitioned sources:** the rows are bounded by the date filter's column, which a partitioned table (e.g. BigQuery
   with `require_partition_filter`) needs; all earlier partitions are still read. `reference: now` has no such bound.

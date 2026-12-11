@@ -55,6 +55,8 @@ WHERE
 ## Pitfalls
 
 - Without a date filter, the check is a configuration error.
+- A set of text and other values (e.g. `[x, 5]`) is compared as text (`IN ('5', 'x')`), which DuckDB casts to the
+  column's type if it isn't text: on a number column, its text must be numbers.
 - The fetched data covers the window, so the run reads `rolling_days` + 1 days of rows.
 - `rolling_days` isn't taken from the defaults, where it is a `RelCountChangeCheck`'s option: set it on the check.
 - The value's name doesn't include `rolling_days`: after changing it, a check's earlier results (e.g. the history

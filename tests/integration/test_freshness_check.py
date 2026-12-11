@@ -552,6 +552,15 @@ def test_a_zone_duckdb_cannot_read_errors_the_check(accessor: str) -> None:
     assert "CEST" in result["DIAGNOSTICS"]["error"]
 
 
+def test_an_unreadable_zone_in_an_earlier_row_is_cut_by_its_date(accessor: str) -> None:
+    """Only the latest value errors on it: another row, e.g. a 12-hour time of years ago, is cut by its written date."""
+    table = "src.t" if accessor else "t"
+    rows = "('2024-01-01T10:00:00Z'), ('2019-03-01 10:00:00 PM')"
+    create = f"CREATE TABLE {table} AS SELECT * FROM (VALUES {rows}) AS t(seen)"  # noqa: S608
+    setup = ("ATTACH ':memory:' AS src; " if accessor else "") + create
+    assert _freshness_hours(setup, "seen", accessor) == 14.0
+
+
 @pytest.mark.usefixtures("new_york")
 def test_koalitys_connection_is_in_utc() -> None:
     """Whatever the machine's time zone, so that a TIMESTAMPTZ's day is its UTC day, as koality's dates are."""

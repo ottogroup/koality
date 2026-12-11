@@ -1525,9 +1525,9 @@ class RegexMatchCheck(ColumnTransformationCheck):
 
 def _as_text(value: object) -> object:
     """Return a set's value as text, as DuckDB casts it to VARCHAR and back (e.g. 5 as "5", true as "true")."""
-    if value is None:
-        # NULL, which matches nothing, not the text "None"
-        return None
+    if value is None or isinstance(value, str | dt.date):
+        # A None stays NULL, which matches nothing, not the text "None"; a date is written as text already
+        return value
     if isinstance(value, bool):
         return str(value).lower()
     if isinstance(value, Integral):
@@ -1632,11 +1632,13 @@ class ValueSetCheck(ColumnTransformationCheck):
         if value_set is not None and not self.value_set:
             msg = "'value_set' must not be empty"
             raise KoalityError(msg)
-        #: The set's values (sorted) as compared in SQL: text mixed with other values (e.g. `[x, 5]`) as text, which
-        #: DuckDB compares with a text column as text and casts to another column's type; written as they are, DuckDB
-        #: cast a text column to the other values' type, which failed (https://github.com/ottogroup/koality/issues/484)
+        #: The set's values (sorted) as compared in SQL: text (or dates, written as text) mixed with numbers or
+        #: booleans (e.g. `[x, 5]`) as text, which DuckDB compares with a text column as text and casts to another
+        #: column's type; written as they are, DuckDB cast a text column to the numbers' type, which failed
+        #: (https://github.com/ottogroup/koality/issues/484)
         self.compared_values = sorted_values(self.value_set)
-        if len({isinstance(value, str) for value in self.compared_values}) > 1:
+        kinds = {isinstance(value, str | dt.date) for value in self.compared_values if value is not None}
+        if len(kinds) > 1:
             self.compared_values = [_as_text(value) for value in self.compared_values]
         self.value_set_string = format_filter_value(self.compared_values, "IN") if self.value_set else ""
         # The direction's and set's name, unless a subclass names its metric (e.g. RollingValuesInSetCheck)
