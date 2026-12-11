@@ -11,7 +11,7 @@ from click.testing import CliRunner
 from koality import init
 from koality.backends import DuckDBBackend
 from koality.cli import EXIT_ERROR, EXIT_OK, cli
-from koality.exceptions import DatabaseError
+from koality.exceptions import DatabaseError, KoalityError
 from koality.models import Config
 
 pytestmark = pytest.mark.integration
@@ -309,3 +309,34 @@ def test_a_far_date_a_list_and_a_null_date_column_dont_stop_init(tmp_path: Path)
 
     assert "column: signup_date" in config
     assert "value: '2024-01-02'" in config
+
+
+def _dates_table() -> DuckDBBackend:
+    conn = duckdb.connect()
+    conn.execute(
+        "CREATE TABLE t AS SELECT 'not a date' AS bad, CAST(NULL AS DATE) AS gone, CAST(NULL AS DATE) AS never, "
+        "DATE '9999-12-31' AS valid_to, DATE '2024-01-01' + i::INT AS d FROM range(2) r(i)",
+    )
+    return DuckDBBackend(conn, "", None)
+
+
+def test_a_date_column_whose_dates_cant_be_read_is_passed_over(caplog: pytest.LogCaptureFixture) -> None:
+    """Unless it's the only one, whose error is raised (https://github.com/ottogroup/koality/issues/440)."""
+    backend = _dates_table()
+
+    date, day, where = init._choose_date(backend, "t", ["bad", "d"])  # noqa: SLF001
+
+    assert (date, day, where) == ("d", "2024-01-02", "WHERE CAST(d AS DATE) = DATE '2024-01-02'")
+    assert "Could not read the dates of t.bad, passing it over" in caplog.text
+    with pytest.raises(duckdb.Error):
+        init._choose_date(backend, "t", ["bad"])  # noqa: SLF001
+
+
+def test_date_columns_without_a_date_are_an_error() -> None:
+    """Each is named; a far date is taken if there's no other, and no date column means the whole table."""
+    backend = _dates_table()
+
+    with pytest.raises(KoalityError, match="has no rows with a date in 'gone', 'never'"):
+        init._choose_date(backend, "t", ["gone", "never"])  # noqa: SLF001
+    assert init._choose_date(backend, "t", ["gone", "valid_to"])[:2] == ("valid_to", "9999-12-31")  # noqa: SLF001
+    assert init._choose_date(backend, "t", []) == (None, None, "")  # noqa: SLF001
