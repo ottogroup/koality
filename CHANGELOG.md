@@ -22,7 +22,8 @@ Types of changes:
   `SUMMARIZE` DuckDB can't compute; DATE columns are profiled as TIMESTAMPs
   ([#433](https://github.com/ottogroup/koality/issues/433))
 - `koality init --table` took a list of timestamps (`TIMESTAMP[]`) for the date column and failed, and stopped at a
-  date column without dates (e.g. an all-NULL `deleted_at`); it takes the first date column with a date
+  date column without dates (e.g. an all-NULL `deleted_at`); it takes the first date column with a date that isn't
+  more than a year ahead (not a sentinel such as `valid_to = 9999-12-31`) and whose dates can be read
   ([#440](https://github.com/ottogroup/koality/issues/440))
 
 ## [1.1.0] - 2026-12-08

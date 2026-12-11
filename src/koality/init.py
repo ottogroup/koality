@@ -77,6 +77,8 @@ _PLAIN_COLUMN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _MAX_SET_VALUES = 10
 _KEY_TYPES = ("VARCHAR", "BIGINT", "INTEGER", "HUGEINT", "SMALLINT", "UBIGINT", "UINTEGER", "UUID")
 _PROFILE_TABLE = "koality_init_profile"
+# A date column whose latest date is further ahead is a sentinel's (e.g. valid_to = 9999-12-31)
+_MAX_DAYS_AHEAD = 366
 
 
 def _plain_column(name: str) -> bool:
@@ -131,7 +133,7 @@ def _profile(
     # A DATE column as a TIMESTAMP: DuckDB's SUMMARIZE raises for a date far from today (e.g. 9999-12-31 as valid_to)
     # (https://github.com/ottogroup/koality/issues/433)
     columns = ", ".join(
-        f"CAST({quoted} AS TIMESTAMP) AS {quoted}" if type_ == "DATE" else quoted
+        f"TRY_CAST({quoted} AS TIMESTAMP) AS {quoted}" if type_ == "DATE" else quoted
         for name, type_, *_ in duckdb_client.sql(f"DESCRIBE {_PROFILE_TABLE}").fetchall()
         for quoted in ['"' + name.replace('"', '""') + '"']
     )
@@ -211,6 +213,37 @@ def _column_types(backend: Backend, table: str) -> dict[str, str]:
     return {name: type_ for name, type_ in types.items() if name.upper() not in backend.pseudo_columns}
 
 
+def _choose_date(backend: Backend, table: str, dates: list[str]) -> tuple[str | None, str | None, str]:
+    """Return the date column of `dates` to profile, its latest date and the WHERE selecting it (or None, None, "").
+
+    The first with a date that's not far ahead: one that's always NULL (e.g. deleted_at), whose dates can't be read,
+    or whose latest is a sentinel (valid_to = 9999-12-31) is passed over, unless it's the only one.
+    """
+    found: list[tuple[str | None, str | None, str]] = []
+    for candidate in dates:
+        # Quoted if named like a keyword (https://github.com/ottogroup/koality/issues/306)
+        date_expression = backend.date_column(backend.column(candidate))
+        try:
+            [(latest,)] = backend.query(
+                f"SELECT MAX({date_expression}) FROM {backend.table_ref(table)}",  # noqa: S608
+            ).fetchall()
+        except duckdb.Error as e:
+            if len(dates) == 1:
+                raise
+            log.warning("Could not read the dates of %s.%s, passing it over: %s", table, candidate, e)
+            continue
+        if latest is not None:
+            day = latest.isoformat() if isinstance(latest, dt.date) else str(latest)
+            found.append((candidate, day, f"WHERE {date_expression} = {backend.date_literal(day)}"))
+    ahead = (dt.datetime.now(tz=dt.UTC).date() + dt.timedelta(days=_MAX_DAYS_AHEAD)).isoformat()
+    if found:
+        return next((choice for choice in found if (choice[1] or "") <= ahead), found[0])
+    if dates:
+        msg = f"Table {table!r} has no rows with a date in {', '.join(map(repr, dates))}"
+        raise KoalityError(msg)
+    return None, None, ""
+
+
 def propose_config(
     duckdb_client: duckdb.DuckDBPyConnection,
     *,
@@ -240,24 +273,7 @@ def propose_config(
     provider = identify_database_provider(duckdb_client, database_accessor) if database_accessor else None
     backend = backend_for(duckdb_client, database_accessor, provider)
     dates = _date_columns(_column_types(backend, table), date_column)
-    date: str | None = None
-    day: str | None = None
-    where = ""
-    # The first date column with a date: one that's always NULL (e.g. deleted_at) is passed over
-    for candidate in dates:
-        # Quoted if named like a keyword (https://github.com/ottogroup/koality/issues/306)
-        date_expression = backend.date_column(backend.column(candidate))
-        [(latest,)] = backend.query(
-            f"SELECT MAX({date_expression}) FROM {backend.table_ref(table)}",  # noqa: S608
-        ).fetchall()
-        if latest is not None:
-            date = candidate
-            day = latest.isoformat() if isinstance(latest, dt.date) else str(latest)
-            where = f"WHERE {date_expression} = {backend.date_literal(day)}"
-            break
-    if date is None and dates:
-        msg = f"Table {table!r} has no rows with a date in {', '.join(map(repr, dates))}"
-        raise KoalityError(msg)
+    date, day, where = _choose_date(backend, table, dates)
     stats = _profile(duckdb_client, backend, table, where)
     if not stats or not stats[0]["count"]:
         msg = f"Table {table!r} has no rows to profile"
