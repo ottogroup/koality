@@ -63,6 +63,20 @@ Types of changes:
   extension, and writes results and failing keys to it; the docs have a setup page
   ([#450](https://github.com/ottogroup/koality/issues/450))
 
+- `RowDiffCheck`: the share of keys whose rows differ between two tables in their `compare_columns` (NULL-safe),
+  joined on `join_columns`, e.g. a migrated or loaded table against its source; `count_missing` counts the keys in
+  only one table too. A failed check lists the differing keys with the columns that differ, and appends them to
+  `keys_table`. Like a `ReconciliationCheck`, it takes per-table filters and a table in another database
+  (`left_accessor`/`right_accessor`), whose rows are read there
+  ([#454](https://github.com/ottogroup/koality/issues/454))
+- A `cast` option for checks of one table: `TRY_CAST(column AS type)` wherever the check reads a column, e.g. text
+  dates or numbers in a staging table; a type alone (`cast: DATE`) for the checked column, or a mapping of columns to
+  types, merged key by key from the defaults. Filter columns aren't cast, and a cast column's metric name says its
+  type (e.g. `amount_as_decimal_18_2_range_ratio`). With `aggregate_at_source`, a cast check is computed at a source
+  DuckDB reads, but from fetched rows for BigQuery, whose `SAFE_CAST` converts some text otherwise; a
+  `FreshnessCheck`'s latest value is read with it there
+  ([#455](https://github.com/ottogroup/koality/issues/455))
+
 ### Changed
 
 - koality's own DuckDB connection runs in UTC (`SET TimeZone = 'UTC'`): a date filter on a TIMESTAMPTZ column selects
