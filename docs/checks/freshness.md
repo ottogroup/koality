@@ -81,5 +81,6 @@ FROM
   when the run starts, before the data is fetched.
 - **Text timestamps:** a source without date types (e.g. SQLite) gives text; the latest is the text that sorts last,
   so timestamps stored as text must be ISO formatted (`2024-01-09 08:00:00`), in one UTC offset (with several, the
-  latest text isn't always the latest instant). Epoch numbers aren't supported.
+  latest text isn't always the latest instant), written right after the time (`08:00:00+02:00`; with a space before
+  it, it's dropped). Epoch numbers aren't supported.
 - **The date filter's operator** is ignored: the rows up to its day count, whatever the operator.

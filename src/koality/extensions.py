@@ -5,6 +5,7 @@ An extension is only downloaded if it isn't installed in the extension directory
 access once `koality setup` installed the extensions, e.g. while building a Docker image.
 """
 
+import logging
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -13,6 +14,8 @@ import duckdb
 
 from koality.exceptions import KoalityError
 from koality.models import ExtensionConfig
+
+log = logging.getLogger(__name__)
 
 # A repository written as a name (core, community, ...) or a host DuckDB knows (e.g. aws.amazon.com, AWS's, for its
 # athena extension: https://github.com/ottogroup/koality/issues/189), rather than as a URL or path (with a : or /,
@@ -49,8 +52,12 @@ def connect(extension_directory: str | None = None) -> duckdb.DuckDBPyConnection
         ":memory:",
         config={"extension_directory": extension_directory} if extension_directory else {},
     )
-    # Set, not a connect option, which writes an ICU extension file into the extension directory
-    connection.execute("SET TimeZone = 'UTC'")
+    # Set, not a connect option, which writes an ICU extension file into the extension directory; a DuckDB without
+    # ICU (built into the Python package) keeps its session's zone
+    try:
+        connection.execute("SET TimeZone = 'UTC'")
+    except duckdb.Error as e:
+        log.warning("Could not set the DuckDB session's time zone to UTC: %s", e)
     return connection
 
 
