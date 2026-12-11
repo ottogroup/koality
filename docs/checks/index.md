@@ -47,6 +47,7 @@ generates for the example and the pitfalls to know.
 |---|---|
 | [`MatchRateCheck`](matchrate.md) | the share of a table's rows with a match in another table |
 | [`ReconciliationCheck`](reconciliation.md) | the difference of an aggregate (e.g. the row count or a sum) between two tables, e.g. a load's target and its source |
+| [`RowDiffCheck`](row_diff.md) | the share of keys whose rows differ between two tables, e.g. a migrated table and its source |
 | [`SchemaCheck`](schema.md) | the number of expected columns a table lacks or has with another type |
 
 **Your own**
@@ -86,7 +87,7 @@ isn't compared, so it doesn't warn either (e.g. in a trial run with `-o defaults
 | Option | Default | Meaning |
 |---|---|---|
 | `check_type` | | which check, e.g. `NullRatioCheck` |
-| `table` | | the table to check, in the `database_accessor` database (`MatchRateCheck` and `ReconciliationCheck` have `left_table` and `right_table`) |
+| `table` | | the table to check, in the `database_accessor` database (`MatchRateCheck`, `ReconciliationCheck` and `RowDiffCheck` have `left_table` and `right_table`) |
 | `check_column` | | the column to check (`"*"` for row counts) |
 | `filters` | | the filters selecting the rows; see [Filtering](../configuration.md#filtering) |
 | `lower_threshold` | no lower bound | the smallest passing value; not `inf` |
@@ -98,6 +99,7 @@ isn't compared, so it doesn't warn either (e.g. in a trial run with `-o defaults
 | `diagnostics` | enabled, 10 values | what a failed check reports; `false` turns it off ([diagnostics](../results.md#diagnostics)) |
 | `adaptive_thresholds` | | thresholds from the check's history in `result_table` ([below](#adaptive-thresholds)) |
 | `metric_name` | generated | the check's metric name (letters, digits and `_`) instead of e.g. `price_range_ratio` |
+| `cast` | | the types a check of one table reads its columns as, e.g. `DATE` or `{amount: DECIMAL(18, 2)}` ([details](../configuration.md#reading-columns-as-another-type)) |
 
 Every option can also be set in the global `defaults` or a bundle's `defaults`, and the check inherits it from there
 (see [Check Bundles](../configuration.md#check-bundles)), except `metric_name`, which would name every check alike.

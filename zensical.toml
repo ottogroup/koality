@@ -38,6 +38,7 @@ nav = [
     { "RelChangeCheck" = "checks/rel_change.md" },
     { "RelCountChangeCheck" = "checks/rel_count_change.md" },
     { "RollingValuesInSetCheck" = "checks/rolling_values_in_set.md" },
+    { "RowDiffCheck" = "checks/row_diff.md" },
     { "SchemaCheck" = "checks/schema.md" },
     { "StddevCheck" = "checks/stddev.md" },
     { "StringLengthCheck" = "checks/string_length.md" },
