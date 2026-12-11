@@ -104,7 +104,11 @@ class DuckDBBackend(Backend):
         # Stored as naive UTC
         insert_timestamp = now.replace(tzinfo=None)
         # One multi-row INSERT, so a failing row persists nothing and attached databases get a single statement
-        values = [insert_timestamp if name == "INSERT_TIMESTAMP" else row.get(name) for row in rows for name in columns]
+        values = [
+            insert_timestamp if name == "INSERT_TIMESTAMP" else self.write_value(table, row.get(name))
+            for row in rows
+            for name in columns
+        ]
         try:
             # Only if it doesn't exist: Postgres checks CREATE on the schema even for CREATE TABLE IF NOT EXISTS, which
             # a user who may only INSERT into the table lacks (https://github.com/ottogroup/koality/issues/187)
@@ -126,6 +130,10 @@ class DuckDBBackend(Backend):
                 target,
             )
         return target
+
+    def write_value(self, table: str, value: object) -> object:  # noqa: ARG002
+        """Return `value` as it's written to `table`; a subclass may convert what its database can't store."""
+        return value
 
     def _temp_table_ref(self, table: str) -> str | None:
         """Return the TEMP table reference for an unqualified `table`, if TEMP tables may be read for it.

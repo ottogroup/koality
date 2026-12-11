@@ -516,3 +516,17 @@ def test_checks_depending_on_nan_aren_t_computed_at_bigquery() -> None:
     assert MaxCheck("", None, "t", "x").source_aggregate(bigquery) == "MAX(x)"
     assert RangeRatioCheck("", None, "t", "x", min_value=0, max_value=1).source_aggregate(bigquery) is not None
     assert AverageCheck("", None, "t", "x").source_aggregate(bigquery) == "AVG(x)"
+
+
+def test_mysql_stores_an_open_threshold_in_its_catalog_as_null() -> None:
+    """MySQL's DOUBLE has no infinity; a table in another catalog keeps it (https://github.com/ottogroup/koality/issues/447)."""
+    import math  # noqa: PLC0415
+
+    from koality.backends import MySQLBackend  # noqa: PLC0415
+
+    backend = object.__new__(MySQLBackend)
+    backend.database_accessor = "src"
+    assert backend.write_value("results", math.inf) is None
+    assert backend.write_value("src.results", -math.inf) is None
+    assert backend.write_value("results", 1.5) == 1.5
+    assert backend.write_value("local.main.results", math.inf) == math.inf

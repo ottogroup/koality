@@ -16,6 +16,16 @@ Types of changes:
 
 ## [Unreleased]
 
+### Added
+
+- MySQL and MariaDB are tested: the services suite runs every check type against MySQL 8.4 and MariaDB 11.4 and
+  writes results to them; the docs have a setup page ([#447](https://github.com/ottogroup/koality/issues/447))
+
+### Fixed
+
+- Writing a `result_table` to MySQL or MariaDB failed on an open threshold (infinity, which MySQL's `DOUBLE` can't
+  store); `MySQLBackend` stores it as `NULL` ([#447](https://github.com/ottogroup/koality/issues/447))
+
 ## [1.1.0] - 2026-12-08
 
 ### Removed
