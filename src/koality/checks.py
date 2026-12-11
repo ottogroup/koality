@@ -1635,6 +1635,7 @@ class ValueSetCheck(ColumnTransformationCheck):
         #: Whether the set mixes text (or dates, written as text) with numbers or booleans, e.g. `[x, 5]` (see
         #: `_matches`)
         self.mixed = len({isinstance(value, str | dt.date) for value in self.value_set if value is not None}) > 1
+        # The set as written, kept for code that read it; the check's SQL compares with `_matches`
         self.value_set_string = format_filter_value(self.value_set, "IN") if self.value_set else ""
         # The direction's and set's name, unless a subclass names its metric (e.g. RollingValuesInSetCheck)
         own_name = type(self).transformation_name != ValueSetCheck.transformation_name
