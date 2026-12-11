@@ -573,7 +573,7 @@ filters:
     operator: "LIKE"
 
   # IS NULL (filter for missing values): set on the check itself; a null in the defaults is a value left for each
-  # check to set
+  # check to set. Not of an identifier filter (without a value, it only names the results) or the date filter
   not_deleted:
     column: deleted_at
     value: null           # or ~ or empty

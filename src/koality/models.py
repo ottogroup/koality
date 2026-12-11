@@ -1554,10 +1554,12 @@ class Config(BaseModel):
                         # Not the date filter's, whose value is the results' DATE
                         and ("value" not in config.model_fields_set or config.type == "date")
                     ):
+                        # The date filter's value is the results' DATE, so it has no IS NULL
+                        is_null = "" if config.type == "date" else ", or `value: null` in the check itself for IS NULL"
                         msg = (
                             f"Filter '{name}'{of_field} in check '{check.check_type}' "
                             f"(bundle '{bundle.name}') is missing a value. "
-                            f"Set value in {where}, or `value: null` in the check itself for IS NULL."
+                            f"Set value in {where}{is_null}."
                         )
                         raise ValueError(msg)
                     _validate_date_value(

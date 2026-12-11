@@ -1150,3 +1150,25 @@ def test_an_invalid_date_is_reported_as_written() -> None:
     """Not upper-cased, so that it can be found in the config."""
     with pytest.raises(ValueError, match="'yesterdy'"):
         parse_date("yesterdy")
+
+
+def test_a_date_filter_without_a_value_is_keyed_by_todays_date() -> None:
+    """Two checks of the same metric, one of any date and one of today, write the same DATE: a duplicate."""
+    from koality.exceptions import KoalityError  # noqa: PLC0415
+    from koality.executor import create_checks  # noqa: PLC0415
+
+    config = Config.from_yaml(
+        """
+name: test
+database_setup: ""
+database_accessor: ""
+defaults: {lower_threshold: 1, filters: {day: {column: d, type: date}}}
+check_bundles:
+  - name: b
+    checks:
+      - {check_type: CountCheck, table: t, check_column: x, filters: {day: {operator: "!=", value: null}}}
+      - {check_type: CountCheck, table: t, check_column: x, filters: {day: {value: today}, s: {column: s, value: 1}}}
+""",
+    )
+    with pytest.raises(KoalityError, match="couldn't be told apart"):
+        create_checks(config)
