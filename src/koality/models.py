@@ -117,6 +117,11 @@ FilterValue = str | bool | int | float | date | datetime | list[str | bool | int
 # - "column_name": uses the database column name as header (e.g., "shop_code")
 IdentifierFormat = Literal["identifier", "filter_name", "column_name"]
 
+#: A DuckDB type a `cast` converts a column to: its name (of one or more words, e.g. TIMESTAMP WITH TIME ZONE), with
+#: parameters (e.g. DECIMAL(18, 2)) and list brackets, and nothing else, which would end the SQL it's written in
+CAST_TYPE_PATTERN = re.compile(r"[A-Za-z_]\w*(?: [A-Za-z_]\w*)*(?: ?\( ?\d+(?: ?, ?\d+)? ?\))?(?:\[\d*\])*")
+CastType = Annotated[str, Field(pattern=rf"^{CAST_TYPE_PATTERN.pattern}$")]
+
 # Fixed fields of a check result (the identifier field is named per identifier_format)
 RESULT_FIELDS = frozenset(
     {
@@ -296,6 +301,7 @@ type CHECK = (
     | _ReconciliationCheck
     | _DriftCheck
     | _SchemaCheck
+    | _RowDiffCheck
 )
 
 
@@ -728,9 +734,28 @@ class _Check(_CheckDefaults):
 
 
 class _SingleTableCheck(_Check):
-    """Base model for checks that operate on a single table."""
+    """Base model for checks that operate on a single table, reading its columns."""
 
     table: str
+    # The types the check reads columns as, with TRY_CAST, merged key by key from the defaults; a type alone is the
+    # checked column's (https://github.com/ottogroup/koality/issues/455)
+    cast: CastType | dict[Annotated[str, Field(pattern=r"\S")], CastType] | None = None
+
+    @model_validator(mode="after")
+    def cast_the_checked_columns(self) -> Self:
+        """Write a `cast` of a type alone as the type of the checked column(s), as the check reads it."""
+        if isinstance(self.cast, str):
+            columns = getattr(self, "check_columns", None) or (
+                [self.check_column] if self.reads_check_column and self.check_column not in (None, "*") else []
+            )
+            if not columns:
+                msg = (
+                    f"cast as a type ({self.cast!r}) is that of the checked column, which this check doesn't have; "
+                    "map the columns it reads to their types, e.g. {amount: DOUBLE}"
+                )
+                raise ValueError(msg)
+            self.cast = dict.fromkeys(columns, self.cast)
+        return self
 
 
 class _NullRatioCheck(_SingleTableCheck):
@@ -1003,6 +1028,32 @@ class _MatchRateCheck(_TwoTableCheck):
         return self
 
 
+class _RowDiffCheck(_TwoTableCheck):
+    """Config model for RowDiffCheck."""
+
+    check_type: Literal["RowDiffCheck"]
+    # It doesn't read check_column, which is only shown in the results
+    not_from_defaults: ClassVar[frozenset[str]] = frozenset({"check_column"})
+    join_columns: list[Annotated[str, Field(pattern=r"\S")]] = Field(min_length=1)
+    compare_columns: list[Annotated[str, Field(pattern=r"\S")]] = Field(min_length=1)
+    # Whether a key in only one table counts, as differing
+    count_missing: bool = False
+    # The attached database each table is read from, if not the config's database_accessor: its rows' join and
+    # compared columns are read there (https://github.com/ottogroup/koality/issues/454)
+    left_accessor: str | None = None
+    right_accessor: str | None = None
+    reads_check_column: ClassVar[bool] = False
+
+    @model_validator(mode="after")
+    def validate_compare_columns(self) -> Self:
+        """Reject a compared column that's a join column, which is equal in the rows it joins."""
+        keys = {_column_key(c) for c in self.join_columns} & {_column_key(c) for c in self.compare_columns}
+        if joined := sorted(keys):
+            msg = f"compare_columns can't name a join column, which is equal in the rows it joins: {joined}"
+            raise ValueError(msg)
+        return self
+
+
 class _RelCountChangeCheck(_SingleTableCheck):
     """Config model for RelCountChangeCheck."""
 
@@ -1252,10 +1303,12 @@ class _ReconciliationCheck(_TwoTableCheck):
         return value if value is None else _no_blank_column_placeholder(value, str(info.field_name))
 
 
-class _SchemaCheck(_SingleTableCheck):
+class _SchemaCheck(_Check):
     """Config model for SchemaCheck."""
 
     check_type: Literal["SchemaCheck"]
+    # It reads no column's values, so it takes no `cast`
+    table: str
     # Each check's own: a default would repeat in every check, and the check doesn't read check_column
     not_from_defaults: ClassVar[frozenset[str]] = frozenset({"expected", "check_column"})
     # Each expected column with its type, as the source names it
@@ -1284,6 +1337,20 @@ _CHECK_FIELDS_BY_TYPE = {
     for model in get_args(CHECK.__value__)
 }
 _CHECK_FIELDS = frozenset().union(*_CHECK_FIELDS_BY_TYPE.values())
+_CHECK_MODELS_BY_TYPE = {
+    get_args(model.model_fields["check_type"].annotation)[0]: model for model in get_args(CHECK.__value__)
+}
+
+
+def _column_key(column: str) -> str:
+    """Return a column's name as DuckDB compares it: unquoted, ignoring case (e.g. `"Amount"` is `amount`)."""
+    # Imported here: koality.utils imports this module
+    from koality.utils import split_table_name  # noqa: PLC0415
+
+    try:
+        return "\0".join(split_table_name(column)).lower()
+    except ValueError:
+        return column.lower()
 
 
 def _defaults_dict(values: object) -> dict:
@@ -1555,6 +1622,12 @@ class Config(BaseModel):
                     merged["filters"] = cls._merge_filters(global_filters, bundle_filters, check.get("filters", {}))
                     _drop_inherited_nulls(merged["filters"], check.get("filters"))
                     _drop_inherited_table_nulls(merged, check)
+                    # Key by key, as the filters, a type alone being the checked column's
+                    cls._merge_cast(
+                        merged,
+                        check,
+                        (global_check_defaults, bundle_defaults) if "cast" in accepted else (),
+                    )
                     # Key by key too, so that a check's `how: upper` keeps a default's `method`
                     if "adaptive_thresholds" in merged:
                         defaults_sources = (global_check_defaults, _check_defaults(bundle_defaults))
@@ -1572,6 +1645,40 @@ class Config(BaseModel):
 
         data["check_bundles"] = updated_bundles
         return data
+
+    @staticmethod
+    def _merge_cast(merged: dict, check: dict, defaults: tuple[dict, ...]) -> None:
+        """Set `merged`'s `cast` (if any) to that of `defaults` and `check`, merged key by key; None turns it off.
+
+        A type alone is that of the check's checked column(s) (`merged`'s); one from the defaults is left out for a
+        check without (e.g. a CustomSqlCheck), as a column the check doesn't read (https://github.com/ottogroup/koality/issues/455).
+        """
+        if "cast" not in merged:
+            return
+        sources = (*defaults, check)
+        model = _CHECK_MODELS_BY_TYPE.get(str(merged.get("check_type")))
+        columns: object = merged.get("check_columns")
+        if not (isinstance(columns, list) and columns):
+            column = merged.get("check_column")
+            reads = model is None or model.reads_check_column
+            columns = [column] if reads and isinstance(column, str) and column != "*" else []
+        result: object = None
+        for index, source in enumerate(sources):
+            if "cast" not in source:
+                continue
+            value = source["cast"]
+            if isinstance(value, str):
+                if columns:
+                    value = dict.fromkeys(columns, value)
+                elif index < len(sources) - 1:
+                    continue
+            if isinstance(result, dict) and isinstance(value, dict):
+                # A column named alike in another case is the same column, whose more specific type wins
+                later = {_column_key(str(column)) for column in value}
+                result = {**{k: v for k, v in result.items() if _column_key(str(k)) not in later}, **value}
+            else:
+                result = value
+        merged["cast"] = result
 
     @staticmethod
     def _merge_adaptive_thresholds(*sources: dict) -> object:

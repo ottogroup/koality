@@ -130,6 +130,24 @@ _RESERVED_KEYWORDS = frozenset(
 )
 
 
+# BigQuery's type of a DuckDB type (by `duckdb.sqltype(...).id`), for a `cast` (see `BigQueryBackend.try_cast`)
+_BIGQUERY_TYPES = {
+    **dict.fromkeys(("tinyint", "smallint", "integer", "bigint"), "INT64"),
+    **dict.fromkeys(("float", "double"), "FLOAT64"),
+    "decimal": "BIGNUMERIC",
+    "boolean": "BOOL",
+    "varchar": "STRING",
+    "date": "DATE",
+    "time": "TIME",
+    # TIMESTAMP, not DATETIME, which rejects text with a time zone (e.g. ...Z) that DuckDB reads: text without one is
+    # read as UTC, as DuckDB's TIMESTAMP is read
+    **dict.fromkeys(
+        ("timestamp", "timestamp_s", "timestamp_ms", "timestamp_ns", "timestamp with time zone"),
+        "TIMESTAMP",
+    ),
+}
+
+
 def _bigquery_quote(text: str) -> str:
     escaped = text.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n").replace("\r", "\\r")
     return f"'{escaped}'"
@@ -328,6 +346,21 @@ class BigQueryBackend(Backend):
     def row_value(self, columns: list[str]) -> str:
         """Return `columns` as JSON text: BigQuery can't count distinct STRUCTs, and the text keeps NULLs equal."""
         return f"TO_JSON_STRING(STRUCT({', '.join(columns)}))"
+
+    # SAFE_CAST parses text otherwise than DuckDB's TRY_CAST (e.g. a DATE of '2024-01-10 08:00' is NULL), so a check
+    # with a `cast` isn't computed at the source; only a FreshnessCheck's latest value is (https://github.com/ottogroup/koality/issues/455)
+    casts_like_duckdb = False
+
+    def try_cast(self, value: str, type_: str) -> str:
+        """Return BigQuery's SAFE_CAST of `value` to the BigQuery type of the DuckDB type `type_`.
+
+        E.g. INT64 for BIGINT; a type without one (e.g. a BigQuery type's own name) as written.
+        """
+        try:
+            duckdb_type = duckdb.sqltype(type_).id
+        except duckdb.Error:
+            duckdb_type = ""
+        return f"SAFE_CAST({value} AS {_BIGQUERY_TYPES.get(duckdb_type, type_)})"
 
     def plan(self, sql: str) -> str:
         """Return BigQuery's dry run of `sql`: the bytes it would process (what a run is billed for) and where.

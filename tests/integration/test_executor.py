@@ -1,6 +1,7 @@
 # Copyright (c) 2026 koality maintainers
 """Integration tests for CheckExecutor."""
 
+import datetime as dt
 import json
 import math
 import re
@@ -13,7 +14,7 @@ import pytest
 
 from koality.executor import CheckExecutor
 from koality.models import Config, DatabaseProvider
-from koality.report import render
+from koality.report import check_records, render
 from koality.utils import execute_query
 
 pytestmark = pytest.mark.integration
@@ -1039,3 +1040,59 @@ def test_a_run_that_raises_is_errored(step: str) -> None:
 
     assert (executor.check_failed, executor.check_errored) == (True, True)
     assert executor.result_dicts == []
+
+
+def test_a_run_has_the_day_it_started(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A run's relative dates, results' DATE, missing data messages, adaptive history and report have one day.
+
+    The run's, not the clock's when each is asked for (https://github.com/ottogroup/koality/issues/464). The run's days
+    are long past, so anything that took today again would show today's date.
+    """
+    client = duckdb.connect(":memory:")
+    client.execute("CREATE TABLE orders AS SELECT DATE '2024-01-09' AS d, i FROM range(3) t(i)")
+    config = Config.model_validate(
+        {
+            "name": "one_day",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {"result_table": "dqm_results", "lower_threshold": 1},
+            "check_bundles": [
+                {
+                    "name": "orders",
+                    "defaults": {"table": "orders", "check_column": "*"},
+                    "checks": [
+                        {"check_type": "CountCheck", "adaptive_thresholds": {"min_history": 3}},
+                        {
+                            "check_type": "CountCheck",
+                            "metric_name": "yesterdays_count",
+                            "filters": {"d": {"column": "d", "type": "date", "value": "yesterday"}},
+                        },
+                        {
+                            "check_type": "CountCheck",
+                            "metric_name": "todays_count",
+                            "filters": {"d": {"column": "d", "type": "date", "value": "today"}},
+                        },
+                    ],
+                },
+            ],
+        },
+    )
+    executor = CheckExecutor(config, duckdb_client=client, writes_log=False, send_alerts=False)
+    # The history: a count of 3 on each of the three days before
+    for day in (7, 8, 9):
+        monkeypatch.setattr("koality.executor.run_day", lambda day=day: dt.date(2024, 1, day))
+        executor.run()
+
+    monkeypatch.setattr("koality.executor.run_day", lambda: dt.date(2024, 1, 10))
+    executor.run()
+
+    records = check_records(executor)
+    assert [record["date"] for record in records] == ["2024-01-10", "2024-01-09", "2024-01-10"]
+    assert [record["result"] for record in records] == ["SUCCESS", "SUCCESS", "FAIL"]
+    # From the history of the days before the run's day
+    assert (records[0]["lower_threshold"], records[0]["upper_threshold"]) == (3, 3)
+    assert records[2]["message"].startswith("No data in orders on 2024-01-10 for:")
+    # Each run's rows (a check without data as data_exists), also if two runs got the same INSERT_TIMESTAMP
+    persisted = client.execute("SELECT CAST(DATE AS VARCHAR) FROM dqm_results").fetchall()
+    expected = [(f"2024-01-{run - offset:02}",) for run in (7, 8, 9, 10) for offset in (0, 1, 0)]
+    assert sorted(persisted) == sorted(expected)

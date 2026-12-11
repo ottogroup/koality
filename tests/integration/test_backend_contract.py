@@ -82,6 +82,11 @@ INSERT INTO {p}loads VALUES
     (DATE '2024-01-10', TIMESTAMP '2024-01-10 23:00:00', TIMESTAMPTZ '2024-01-11 01:00:00+00'),
     (DATE '2024-01-10', TIMESTAMP '2024-01-10 12:00:00', NULL),
     (DATE '2024-01-09', TIMESTAMP '2024-01-09 10:00:00', TIMESTAMPTZ '2024-01-10 10:00:00+00');
+CREATE TABLE {p}raw_orders (d DATE, amount VARCHAR, ordered_at VARCHAR);
+INSERT INTO {p}raw_orders VALUES
+    (DATE '2024-01-10', '10.5', '2024-01-10 08:00:00'), (DATE '2024-01-10', 'n/a', 'yesterday'),
+    (DATE '2024-01-10', NULL, '2024-01-09 22:30:00'), (DATE '2024-01-10', '25', '2024-01-11 06:00:00'),
+    (DATE '2024-01-09', '7', '2024-01-09 12:00:00');
 """
 
 STRUCT_SQL = """
@@ -655,6 +660,78 @@ CASES = [
             "upper_threshold": 0,
         },
         -0.375,
+    ),
+    # The day's shops A and B against the day before's: A's amount and status are equal, B's differ; O'Brien's two
+    # rows have no key in the day before (https://github.com/ottogroup/koality/issues/454)
+    Case(
+        "row_diff",
+        {
+            "check_type": "RowDiffCheck",
+            "left_table": "ShopOrders",
+            "right_table": "ShopOrders",
+            "join_columns": ["shop"],
+            "compare_columns": ["amount", "status"],
+            "filters_right": {"d": {"value": "2024-01-09"}},
+            "upper_threshold": 0.5,
+        },
+        0.5,
+    ),
+    # The same, O'Brien missing in the day before counting too: B and O'Brien of A, B and O'Brien
+    Case(
+        "row_diff_count_missing",
+        {
+            "check_type": "RowDiffCheck",
+            "left_table": "ShopOrders",
+            "right_table": "ShopOrders",
+            "join_columns": ["shop"],
+            "compare_columns": ["amount", "status"],
+            "count_missing": True,
+            "filters_right": {"d": {"value": "2024-01-09"}},
+            "upper_threshold": 0.7,
+        },
+        2 / 3,
+    ),
+    # Text read as a number (https://github.com/ottogroup/koality/issues/455): of the day's '10.5', 'n/a' (NULL), NULL
+    # and '25', only 10.5 is from 0 to 20
+    Case(
+        "range_ratio_cast",
+        {
+            "check_type": "RangeRatioCheck",
+            "table": "raw_orders",
+            "check_column": "amount",
+            "cast": "DECIMAL(18, 2)",
+            "min_value": 0,
+            "max_value": 20,
+            "lower_threshold": 0.25,
+        },
+        0.25,
+    ),
+    # Its `{column:amount}` cast: only '25' is above 20
+    Case(
+        "condition_cast",
+        {
+            "check_type": "ConditionCheck",
+            "table": "raw_orders",
+            "name": "large_amount_share",
+            "condition": "{column:amount} > 20",
+            "cast": {"amount": "DOUBLE"},
+            "upper_threshold": 0.25,
+        },
+        0.25,
+    ),
+    # Text read as a timestamp at the source (BigQuery's SAFE_CAST): the latest up to the day is 08:00, 16 hours before
+    # its end; 'yesterday' isn't one, and the 11th's is after the day
+    Case(
+        "freshness_cast",
+        {
+            "check_type": "FreshnessCheck",
+            "unit": "hours",
+            "table": "raw_orders",
+            "check_column": "ordered_at",
+            "cast": "TIMESTAMP",
+            "upper_threshold": 24,
+        },
+        16,
     ),
     # The checked day's shops A, O'Brien (twice) and B against A and B on each of the 3 days before
     Case(

@@ -32,11 +32,13 @@ from koality.checks import (
     ReconciliationCheck,
     RelChangeCheck,
     RelCountChangeCheck,
+    RowDiffCheck,
     SchemaCheck,
     SourceQueryCheck,
     TwoTableCheck,
     ValueSetCheck,
     _is_missing_table,
+    cast_type_name,
     staged_schema,
     staged_table_ref,
     validate_table_name,
@@ -45,12 +47,14 @@ from koality.exceptions import DatabaseError, KoalityError
 from koality.extensions import connect, load_extensions
 from koality.models import _CHECK_FIELDS_BY_TYPE, CHECK, DEPRECATED_CHECK_TYPES, Config, DatabaseProvider
 from koality.utils import (
+    fixed_run_day,
     flat_column,
     format_sql,
     identify_database_provider,
     mask_values,
     parse_date,
     quote_identifier,
+    run_day,
     split_table_name,
 )
 
@@ -144,18 +148,32 @@ def _filter_key(filters: dict[str, dict[str, Any]]) -> frozenset:
     )
 
 
-def create_checks(config: Config, database_provider: DatabaseProvider | None = None) -> list[DataQualityCheck]:
+def create_checks(
+    config: Config,
+    database_provider: DatabaseProvider | None = None,
+    day: dt.date | None = None,
+) -> list[DataQualityCheck]:
     """Create the checks of all bundles of `config`, with their merged defaults; no database is needed.
+
+    All of them run for one day, `day` (by default today, UTC): the day of their relative date filters (e.g.
+    `yesterday`) and, without a date filter's value, of their results' DATE, also in a run across midnight UTC
+    (https://github.com/ottogroup/koality/issues/464).
 
     Raises:
         KoalityError: If a check's settings don't work together (e.g. a distinct count of `*`), or two checks measure
-            different values (e.g. two RangeRatioChecks' ranges) as the same metric of the same table, column and
-            identifier, so their results couldn't be told apart.
+            different values (e.g. two RangeRatioChecks' ranges) as the same metric of the same table, column,
+            identifier and DATE, so their results couldn't be told apart.
 
     """
+    with fixed_run_day(day or run_day()):
+        return _create_checks(config, database_provider)
+
+
+def _create_checks(config: Config, database_provider: DatabaseProvider | None) -> list[DataQualityCheck]:
+    """Create the checks of `config` for `create_checks`, within its run's day."""
     checks = []
-    # The first check of each result's key (metric, table, column, identifier): its bundle, index and what it measures.
-    # Checks measuring the same value, e.g. once monitor_only and once failing the run, may share a key
+    # The first check of each result's key (metric, table, column, identifier, DATE): its bundle, index and what it
+    # measures. Checks measuring the same value, e.g. once monitor_only and once failing the run, may share a key
     seen: dict[tuple[str, str, str, str, str], tuple[str, int, dict[str, Any]]] = {}
     for check_bundle in config.check_bundles:
         for index, check_config in enumerate(check_bundle.checks):
@@ -176,12 +194,12 @@ def create_checks(config: Config, database_provider: DatabaseProvider | None = N
             check_kwargs["identifier_format"] = config.defaults.identifier_format
             check_kwargs["identifier_placeholder"] = config.defaults.identifier_placeholder
             check = check_factory(**check_kwargs)
-            # With the checked day: results of another day have their own DATE (e.g. a MatchRateCheck's of
-            # filters_left); a date filter without a value is keyed as no date filter, whose DATE is today's too
-            date_value = (check.date_filter or {}).get("value")
-            day = "" if date_value is None else str(date_value)
+            # With the DATE its results are written with: results of another day can be told apart (e.g. a
+            # MatchRateCheck's of filters_left), but a check without a date filter's value writes the run's day, as
+            # one of `today` does, and so does a fixed date on that day (https://github.com/ottogroup/koality/issues/463)
+            day = str(check.result_date)
             key = (check.name, check.table, check.check_column, check.identifier, day)
-            measured = _measured(check_config)
+            measured = _measured(check_config, check)
             first = seen.setdefault(key, (check_bundle.name, index, measured))
             if first[2] != measured:
                 # A CustomSqlCheck's or ConditionCheck's metric name is its `name`, which rejects a metric_name
@@ -189,9 +207,9 @@ def create_checks(config: Config, database_provider: DatabaseProvider | None = N
                 msg = (
                     f"Bundle {check_bundle.name!r}, check {index} ({check_config.check_type}) measures another value "
                     f"than bundle {first[0]!r}, check {first[1]} as the same metric {check.name!r} of table "
-                    f"{check.table!r}, column {check.check_column!r} and identifier {check.identifier!r}: their "
-                    "results (e.g. in result_table, and adaptive_thresholds' history) couldn't be told apart; give "
-                    f"one {rename} (https://github.com/ottogroup/koality/issues/240)"
+                    f"{check.table!r}, column {check.check_column!r} and identifier {check.identifier!r} on {day}: "
+                    "their results (e.g. in result_table, and adaptive_thresholds' history) couldn't be told apart; "
+                    f"give one {rename} (https://github.com/ottogroup/koality/issues/240)"
                 )
                 raise KoalityError(msg)
             checks.append(check)
@@ -220,16 +238,17 @@ _REPORTING_OPTIONS = frozenset(
 )
 
 
-def _measured(check_config: CHECK) -> dict[str, Any]:
+def _measured(check_config: CHECK, check: DataQualityCheck) -> dict[str, Any]:
     """Return what a check measures: its options but the thresholds and how it reports.
 
     Compared as a dict, so filters in another order are the same. Checks of another day aren't compared: the result's
     key has its day. A deprecated check measures what its replacement does with direction values_in_set
-    (https://github.com/ottogroup/koality/issues/452).
+    (https://github.com/ottogroup/koality/issues/452). Its `cast` only of the columns it reads (`check.cast`): the
+    defaults' of others don't count.
     """
     # A date as its text, as the SQL writes it, so that an unquoted and a quoted YAML date are the same; a timestamp
     # stays one (its SQL isn't its ISO text's), unless the filter parses it as a date
-    measured = _dates_as_text(check_config.model_dump(exclude=set(_REPORTING_OPTIONS)))
+    measured = _dates_as_text(check_config.model_dump(exclude={*_REPORTING_OPTIONS, "cast"}))
     for side in ("filters", "filters_left", "filters_right"):
         for config in (measured.get(side) or {}).values():
             if config.get("value") is not None and (config.get("type") == "date" or config.get("parse_as_date")):
@@ -239,6 +258,9 @@ def _measured(check_config: CHECK) -> dict[str, Any]:
                 )
     if replacement := DEPRECATED_CHECK_TYPES.get(check_config.check_type):
         measured.update(check_type=replacement, direction="values_in_set", reference_days=None)
+    if check.cast:
+        # Its types as DuckDB names them, as its metric name does: `INT` and `INTEGER` are one
+        measured["cast"] = {column: cast_type_name(type_) for column, type_ in check.cast.items()}
     return measured
 
 
@@ -507,17 +529,18 @@ def schema_staging(checks: Iterable[DataQualityCheck]) -> dict[str, SchemaCheck]
 
 def remote_staging(
     checks: Iterable[DataQualityCheck],
-) -> list[tuple[ReconciliationCheck, Literal["left", "right"], str]]:
-    """Return each ReconciliationCheck side in another database with the name of its staged aggregate.
+) -> list[tuple[TwoTableCheck, Literal["left", "right"], str]]:
+    """Return each two-table check's side in another database with the name of what's staged of it.
 
-    The executor stages the side's `remote_query` under that name, and `koality explain` shows the checks reading it
-    (https://github.com/ottogroup/koality/issues/370).
+    The executor stages the side's `remote_query` (e.g. a ReconciliationCheck's aggregate, a RowDiffCheck's rows) under
+    that name, and `koality explain` shows the checks reading it (https://github.com/ottogroup/koality/issues/370).
     """
-    staging: list[tuple[ReconciliationCheck, Literal["left", "right"], str]] = []
+    staging: list[tuple[TwoTableCheck, Literal["left", "right"], str]] = []
     for check in checks:
-        if isinstance(check, ReconciliationCheck):
+        if isinstance(check, TwoTableCheck):
             for side in check.remote_sides:
-                staging.append((check, side, f"koality_reconciliation_{len(staging)}"))
+                prefix = "koality_reconciliation" if isinstance(check, ReconciliationCheck) else "koality_remote"
+                staging.append((check, side, f"{prefix}_{len(staging)}"))
     return staging
 
 
@@ -760,7 +783,7 @@ class CheckExecutor:
                 self.duckdb_client.close()
             raise
         self._backend: Backend | None = None
-        # The backends of other attached databases a ReconciliationCheck reads (see `backend_of`)
+        # The backends of other attached databases a two-table check reads (see `backend_of`)
         self._accessor_backends: dict[str, Backend] = {}
         self._backend_key: tuple = ()
         self._backend_assigned = False
@@ -852,7 +875,7 @@ class CheckExecutor:
     def backend_of(self, accessor: str) -> Backend:
         """Return the backend of the attached database `accessor`: `backend` for the config's `database_accessor`.
 
-        For a ReconciliationCheck's table in another database (https://github.com/ottogroup/koality/issues/370).
+        For a two-table check's table in another database (https://github.com/ottogroup/koality/issues/370).
 
         Raises:
             DatabaseError: If no database of that name is attached.
@@ -868,11 +891,11 @@ class CheckExecutor:
         return backend
 
     def _stage_remote_sides(self) -> None:
-        """Compute the aggregate of each ReconciliationCheck side in another database at that source, and stage it.
+        """Read what a two-table check reads of a table in another database at that source, and stage it.
 
-        One row per side (`ReconciliationCheck.remote_query`); its rows are never fetched. A missing table stops the
-        run, as when fetching rows; another error (e.g. a function that source lacks) is the check's own error
-        (https://github.com/ottogroup/koality/issues/370).
+        A ReconciliationCheck's aggregate, one row per side, or a RowDiffCheck's rows (`TwoTableCheck.remote_query`). A
+        missing table stops the run, as when fetching rows; another error (e.g. a function that source lacks) is the
+        check's own error (https://github.com/ottogroup/koality/issues/370).
         """
         for check, side, name in remote_staging(self.checks):
             self._attach_staging_catalog()
@@ -884,7 +907,7 @@ class CheckExecutor:
             try:
                 query = check.remote_query(side, backend, backend.table_ref(table))
                 if self.verbose:
-                    log.debug("Computing %s's aggregate at %s\nQuery:\n%s", table, accessor, format_sql(query))
+                    log.debug("To %s %s at %s\nQuery:\n%s", check.remote_action, table, accessor, format_sql(query))
                 relation = backend.query(query)  # noqa: F841
                 staged = self._staged_table(name)
                 self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {staged} AS SELECT * FROM relation")  # noqa: S608
@@ -894,11 +917,12 @@ class CheckExecutor:
                 if _is_interruption(e):
                     raise
                 if isinstance(e, duckdb.Error) and _is_missing_table(e):
-                    msg = f"Failed to compute the aggregate of {table} at {accessor or 'DuckDB'}"
+                    msg = f"Failed to {check.remote_action} {table} at {accessor or 'DuckDB'}"
                     self._log_fatal(msg, e)
                     raise DatabaseError(msg) from e
                 log.warning(
-                    "Could not compute the aggregate of %s at %s: %s",
+                    "Could not %s %s at %s: %s",
+                    check.remote_action,
                     table,
                     accessor or "DuckDB",
                     self._error_text(e),
@@ -980,7 +1004,20 @@ class CheckExecutor:
         filters_key = frozenset(filters_items)
 
         # Checks such as IqrOutlierCheck run their own data-exists query, so it must be part of the key
-        return table, database_accessor, date_value, filters_key, check_instance.assemble_data_exists_query()
+        # A two-table check's tables may be read from other databases, which may have failed to be read
+        remote = (
+            (tuple(sorted(check_instance.accessors.items())), check_instance.remote_error is not None)
+            if isinstance(check_instance, TwoTableCheck)
+            else ()
+        )
+        return (
+            table,
+            database_accessor,
+            date_value,
+            filters_key,
+            check_instance.assemble_data_exists_query(),
+            remote,
+        )
 
     def get_data_requirements(self) -> defaultdict[str, defaultdict[str, set]]:
         """Aggregate the data requirements of all checks (see `data_requirements`)."""
@@ -1358,12 +1395,12 @@ class CheckExecutor:
     def _read_columns(self, check: DataQualityCheck, *, fetched: bool) -> dict[tuple[str, str], set[str]]:
         """Return the columns `check` reads per (accessor, table), also of a table in another database.
 
-        A ReconciliationCheck's side in another database (https://github.com/ottogroup/koality/issues/370) reads its
-        filters' columns, its `columns_left`/`columns_right` and its aggregate's `{column:...}` columns there.
+        A two-table check's side in another database (https://github.com/ottogroup/koality/issues/370) reads its
+        filters' columns and its own (e.g. a ReconciliationCheck's aggregate's `{column:...}` columns) there.
         """
         accessor = self.config.database_accessor
         read = {(accessor, table): columns for table, columns in _required_columns(check, fetched=fetched).items()}
-        if isinstance(check, ReconciliationCheck):
+        if isinstance(check, TwoTableCheck):
             for side in check.remote_sides:
                 table = check.left_table if side == "left" else check.right_table
                 filters = check.filters_left if side == "left" else check.filters_right
@@ -1660,7 +1697,12 @@ class CheckExecutor:
             for keys in check.failing_keys
         ]
         if not rows:
-            if not any(check.diagnostics_key_columns for check in self.checks):
+            # A RowDiffCheck's keys are its join columns
+            if not any(
+                check.diagnostics_key_columns
+                or (isinstance(check, RowDiffCheck) and check.diagnostics_sample_size is not None)
+                for check in self.checks
+            ):
                 log.warning("keys_table is set, but no check has diagnostics.key_columns, so it gets no keys")
             else:
                 log.info("No failing rows' keys, so none were written to %s", self.keys_table)

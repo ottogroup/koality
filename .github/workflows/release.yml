@@ -20,18 +20,24 @@ jobs:
     # A manual run publishes only from a tag; the docs deploy in docs.yml
     if: ${{ (github.event_name == 'workflow_dispatch' && inputs.publish && startsWith(github.ref, 'refs/tags/v')) || github.event_name == 'release' }}
     runs-on: ubuntu-latest
+    # PyPI's trusted publisher accepts only this environment, which needs a reviewer's approval and a v* tag
+    # (https://github.com/ottogroup/koality/issues/462)
+    environment: pypi
     permissions:
       contents: read
       id-token: write
     steps:
       - name: Acquire sources
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: astral-sh/setup-uv@v10.3.3
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           python-version: ${{ env.PYTHON }}
+          # A job that publishes restores no cache another run could have poisoned
+          # (https://github.com/ottogroup/koality/issues/462)
+          enable-cache: false
 
       - name: Build
         run: uv build

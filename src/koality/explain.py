@@ -11,7 +11,7 @@ from typing import Any, Literal
 import duckdb
 
 from koality.backends import Backend, backend_for
-from koality.checks import DataQualityCheck, ReconciliationCheck, SchemaCheck, SourceQueryCheck, TwoTableCheck
+from koality.checks import DataQualityCheck, SchemaCheck, SourceQueryCheck, TwoTableCheck
 from koality.exceptions import DatabaseError, KoalityError
 from koality.executor import (
     CHECK_MAP,
@@ -263,7 +263,7 @@ def _explain(
             staged.add(check.aggregate_table)
         elif not isinstance(check, SchemaCheck):
             tables.update(dict.fromkeys(check_tables))
-        remote = check.remote_sides if isinstance(check, ReconciliationCheck) else []
+        remote = check.remote_sides if isinstance(check, TwoTableCheck) else []
         entry: dict[str, Any] = {
             "bundle": bundle,
             "index": index,
@@ -317,7 +317,7 @@ def _explain(
     ) + [
         _remote_entry(check, side, backend_of, connected=connected)
         for check in selected
-        if isinstance(check, ReconciliationCheck)
+        if isinstance(check, TwoTableCheck)
         for side in check.remote_sides
     ]
     return {
@@ -333,7 +333,7 @@ def _explain(
 
 
 def _name_remote_aggregates(checks: list[DataQualityCheck]) -> None:
-    """Have each ReconciliationCheck read the aggregate a run stages of its table in another database.
+    """Have each two-table check read what a run stages of its table in another database (e.g. an aggregate).
 
     https://github.com/ottogroup/koality/issues/370
     """
@@ -343,8 +343,8 @@ def _name_remote_aggregates(checks: list[DataQualityCheck]) -> None:
 
 
 def _shown_tables(check: DataQualityCheck, check_tables: list[str]) -> list[str]:
-    """Return the tables `check` reads: `check_tables`, and a ReconciliationCheck's table in another database."""
-    if not isinstance(check, ReconciliationCheck):
+    """Return the tables `check` reads: `check_tables`, and a two-table check's table in another database."""
+    if not isinstance(check, TwoTableCheck):
         return check_tables
     remote = [check.left_table if side == "left" else check.right_table for side in check.remote_sides]
     return list(dict.fromkeys([*check_tables, *remote]))
@@ -372,19 +372,19 @@ def _fetch_entry(table: str, query: Callable[[], str], backend: Backend, *, conn
 
 
 def _remote_entry(
-    check: ReconciliationCheck,
+    check: TwoTableCheck,
     side: Literal["left", "right"],
     backend_of: Callable[[str], Backend],
     *,
     connected: bool,
 ) -> dict[str, Any]:
-    """Return the entry of a ReconciliationCheck side's aggregate at its own database, planned there if `connected`.
+    """Return the entry of what a two-table check reads at a side's own database, planned there if `connected`.
 
     https://github.com/ottogroup/koality/issues/370
     """
     accessor = check.accessors[side]
     table = check.left_table if side == "left" else check.right_table
-    label = f"{table} (aggregate of {check.name} at {accessor or 'DuckDB'})"
+    label = f"{table} ({check.remote_result} of {check.name} at {accessor or 'DuckDB'})"
     try:
         backend = backend_of(accessor)
     except DatabaseError as e:
@@ -515,7 +515,7 @@ def to_text(explanation: dict[str, Any]) -> str:
         lines.append(_threshold_line(check))
         lines += _result_lines(check)
         filters = check["filters"]
-        if check["check_type"] in ("MatchRateCheck", "ReconciliationCheck"):
+        if check["check_type"] in ("MatchRateCheck", "ReconciliationCheck", "RowDiffCheck"):
             filter_lines = _filter_lines(filters["left"], "left ") + _filter_lines(filters["right"], "right ")
         else:
             filter_lines = _filter_lines(filters)
