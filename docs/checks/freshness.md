@@ -58,17 +58,18 @@ FROM
         FROM
             "orders"
         WHERE
-            CAST(updated_at AS DATE) <= DATE '2024-01-31'
-            AND CAST(order_date AS DATE) <= DATE '2024-01-31'
+            (CASE WHEN typeof(updated_at) = 'VARCHAR' THEN COALESCE(TRY_CAST(updated_at AS TIMESTAMPTZ) < TIMESTAMPTZ '2024-02-01 00:00:00+00', CAST(updated_at AS DATE) <= DATE '2024-01-31') ELSE CAST(updated_at AS DATE) <= DATE '2024-01-31' END)
+        AND CAST(order_date AS DATE) <= DATE '2024-01-31'
     ) AS latest_value
 ```
 
 ## Pitfalls
 
 - **Time zones:** a timestamp without a time zone is read as UTC, so a column in local time is off by its offset;
-  a `TIMESTAMPTZ` is compared as the instant it is. Read through DuckDB (not BigQuery), which day a `TIMESTAMPTZ`
-  falls on follows the DuckDB session's time zone, by default the machine's: add `SET TimeZone = 'UTC';` to
-  `database_setup` so the checked day ends at midnight UTC, as the value assumes.
+  a `TIMESTAMPTZ` is compared as the instant it is, and so is a text timestamp with a UTC offset
+  (`2024-01-09T08:00:00+02:00`). Read through DuckDB (not BigQuery), which day a `TIMESTAMPTZ` falls on follows the
+  DuckDB session's time zone, UTC in koality's own connection; a `SET TimeZone` in `database_setup`, or a connection
+  of your own passed to `CheckExecutor`, changes it.
 - **Partitioned sources:** the rows are bounded by the date filter's column, which a partitioned table (e.g. BigQuery
   with `require_partition_filter`) needs; all earlier partitions are still read. `reference: now` has no such bound.
 - **Dates:** a `DATE` counts from the start of its day, so data of the checked day is 24 hours old at its end; use
@@ -78,5 +79,6 @@ FROM
 - **`reference: now`:** the value changes with the time of the run, so a re-run gives a different result. "Now" is
   when the run starts, before the data is fetched.
 - **Text timestamps:** a source without date types (e.g. SQLite) gives text; the latest is the text that sorts last,
-  so timestamps stored as text must be ISO formatted (`2024-01-09 08:00:00`). Epoch numbers aren't supported.
+  so timestamps stored as text must be ISO formatted (`2024-01-09 08:00:00`), in one UTC offset (with several, the
+  latest text isn't always the latest instant). Epoch numbers aren't supported.
 - **The date filter's operator** is ignored: the rows up to its day count, whatever the operator.

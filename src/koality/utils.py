@@ -462,6 +462,19 @@ class SqlDialect:
         """Return the date `value` (an ISO date string) as a date literal."""
         return f"DATE {self.format_filter_value(value, '=')}"
 
+    def through_day(self, column: str, day: str) -> str:
+        """Return whether the timestamp or date `column` is on or before `day` (an ISO date), in UTC.
+
+        Text (e.g. from SQLite) is read as a timestamp with its UTC offset, as a FreshnessCheck reads its latest
+        value (https://github.com/ottogroup/koality/issues/423), or as a date if it isn't one.
+        """
+        next_day = (dt.date.fromisoformat(day) + dt.timedelta(days=1)).isoformat()
+        by_date = f"{self.date_column(column)} <= {self.date_literal(day)}"
+        return (
+            f"(CASE WHEN typeof({column}) = 'VARCHAR' THEN COALESCE(TRY_CAST({column} AS TIMESTAMPTZ) < "
+            f"TIMESTAMPTZ '{next_day} 00:00:00+00', {by_date}) ELSE {by_date} END)"
+        )
+
     def regex_match(self, value: str, pattern: str) -> str:
         """Return whether `value` matches the regular expression `pattern` (a literal) anywhere, NULL for NULL."""
         return f"regexp_matches({value}, {pattern})"

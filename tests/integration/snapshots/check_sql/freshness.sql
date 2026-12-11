@@ -8,7 +8,7 @@ SELECT
         FROM
             "ShopOrders"
         WHERE
-    CAST(d AS DATE) <= DATE '2024-01-10'
+    (CASE WHEN typeof(d) = 'VARCHAR' THEN COALESCE(TRY_CAST(d AS TIMESTAMPTZ) < TIMESTAMPTZ '2024-01-11 00:00:00+00', CAST(d AS DATE) <= DATE '2024-01-10') ELSE CAST(d AS DATE) <= DATE '2024-01-10' END)
         ) AS latest_value
 
 -- data exists query
@@ -21,5 +21,5 @@ SELECT
         FROM
             "ShopOrders"
         WHERE
-    CAST(d AS DATE) <= DATE '2024-01-10'
+    (CASE WHEN typeof(d) = 'VARCHAR' THEN COALESCE(TRY_CAST(d AS TIMESTAMPTZ) < TIMESTAMPTZ '2024-01-11 00:00:00+00', CAST(d AS DATE) <= DATE '2024-01-10') ELSE CAST(d AS DATE) <= DATE '2024-01-10' END)
         ) AS latest_value

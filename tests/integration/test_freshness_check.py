@@ -437,7 +437,15 @@ def test_a_timestamptz_day_is_cut_in_utc(accessor: str) -> None:
 
 @pytest.mark.parametrize(
     "value",
-    ["2024-01-01T10:00:00Z", "2024-01-01T12:00:00+02:00", "2024-01-01T05:00:00-05:00", "2024-01-01 10:00:00"],
+    [
+        "2024-01-01T10:00:00Z",
+        "2024-01-01T12:00:00+02:00",
+        "2024-01-01T05:00:00-05:00",
+        "2024-01-01 10:00:00",
+        "2024-01-01T15:30:00+05:30:00",
+        # A space before the offset, which a cast to TIMESTAMPTZ rejects: read as before, without it
+        "2024-01-01 10:00:00 Z",
+    ],
 )
 def test_a_text_timestamps_utc_offset_counts(value: str) -> None:
     """The same instant, also with an offset, which a cast to TIMESTAMP dropped (https://github.com/ottogroup/koality/issues/423)."""
@@ -451,3 +459,18 @@ def test_koalitys_connection_is_in_utc() -> None:
 
     with connect() as conn:
         assert conn.sql("SELECT current_setting('TimeZone')").fetchall() == [("UTC",)]
+
+
+@pytest.mark.parametrize(
+    ("values", "hours"),
+    [
+        # 2024-01-02 01:00 UTC, written on the checked day: of the next UTC day, so not counted
+        (["2024-01-01T10:00:00Z", "2024-01-01T20:00:00-05:00"], 14.0),
+        # 2024-01-01 20:00 UTC, written on the next day: of the checked UTC day, so counted
+        (["2024-01-01T10:00:00Z", "2024-01-02T01:00:00+05:00"], 4.0),
+    ],
+)
+def test_a_text_timestamps_day_is_its_utc_day(values: list[str], hours: float) -> None:
+    """Rows are of the checked day as their age is measured, by the instant (https://github.com/ottogroup/koality/issues/423)."""
+    rows = ", ".join(f"('{value}')" for value in values)
+    assert _freshness_hours(f"CREATE TABLE t AS SELECT * FROM (VALUES {rows}) AS t(seen)", "seen") == hours  # noqa: S608

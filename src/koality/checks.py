@@ -3140,8 +3140,8 @@ class FreshnessCheck(DataQualityCheck):
 
     #: Seconds per unit
     UNITS: ClassVar[dict[str, int]] = {"minutes": 60, "hours": 3600, "days": 86400}
-    #: A time with a UTC offset at the end of a text timestamp (Z, +02, +02:00, -0500)
-    UTC_OFFSET: ClassVar[str] = r"[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?\s*([zZ]|[+-][0-9]{2}(:?[0-9]{2})?)$"
+    #: A time with a UTC offset at the end of a text timestamp (Z, +02, +02:00, -0500, +05:30:00)
+    UTC_OFFSET: ClassVar[str] = r"[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?([zZ]|[+-][0-9]{2}(:?[0-9]{2}){0,2})$"
 
     def __init__(
         self,
@@ -3210,14 +3210,16 @@ class FreshnessCheck(DataQualityCheck):
         filters = {name: cfg for name, cfg in self.filters.items() if cfg.get("type") != "date"}
         where = self.assemble_where_statement(filters, strip_dotted_columns=False, dialect=dialect)
         if self.last_day is not None:
-            day = dialect.date_literal(self.last_day.isoformat())
-            columns = [self.check_column]
+            day = self.last_day.isoformat()
+            # The check column read as its latest value is (a text timestamp with its UTC offset)
+            conditions = [dialect.through_day(dialect.column(self.check_column), day)]
             if self.date_column not in (None, self.check_column):
                 # Also on the date filter's column: rows of later days don't count, and a partitioned source (e.g.
                 # BigQuery with require_partition_filter) gets a filter on its partition column
-                columns.append(self.date_column)
-            for column in columns:
-                condition = f"{dialect.date_column(dialect.column(column))} <= {day}"
+                conditions.append(
+                    f"{dialect.date_column(dialect.column(self.date_column))} <= {dialect.date_literal(day)}",
+                )
+            for condition in conditions:
                 where = f"{where}\n    AND {condition}" if where else f"WHERE\n    {condition}"
         return f"""
         SELECT
@@ -3240,8 +3242,8 @@ class FreshnessCheck(DataQualityCheck):
         # in UTC, or with its UTC offset if it has one, which a cast to TIMESTAMP drops
         # (https://github.com/ottogroup/koality/issues/423)
         latest = (
-            f"CASE WHEN regexp_matches(latest, '{self.UTC_OFFSET}') THEN epoch(CAST(latest AS TIMESTAMPTZ)) "
-            "ELSE epoch(CAST(latest AS TIMESTAMP)) END"
+            f"COALESCE(CASE WHEN regexp_matches(trim(latest), '{self.UTC_OFFSET}') "
+            "THEN epoch(TRY_CAST(trim(latest) AS TIMESTAMPTZ)) END, epoch(CAST(latest AS TIMESTAMP)))"
             if self._latest_is_text
             else "epoch(latest)"
         )

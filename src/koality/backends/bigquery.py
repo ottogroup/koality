@@ -210,6 +210,10 @@ class BigQueryBackend(Backend):
     # The DuckDB TEMP table a read's result is held in (see `query`)
     RESULT_TABLE: ClassVar[str] = "koality_bigquery_result"
 
+    def through_day(self, column: str, day: str) -> str:
+        """Return whether `column` is on or before `day`: BigQuery casts a TIMESTAMP to its UTC date."""
+        return f"{self.date_column(column)} <= {self.date_literal(day)}"
+
     def table_ref(self, table: str) -> str:
         """Return `table` in backticks, as BigQuery resolves it.
 
