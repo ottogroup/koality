@@ -85,6 +85,11 @@ jobs:
 
       - name: Run code-style checks
         if: env.RUN == 'true'
+        env:
+          # zizmor's online audits (impostor-commit, ref-version-mismatch, ...) need a token; the workflow's is
+          # read-only (contents: read), also in a pull request from a fork
+          # (https://github.com/ottogroup/koality/issues/490)
+          GH_TOKEN: ${{ matrix.check_command == 'check_githubactions' && github.token || '' }}
         run: uv run poe ${{ matrix.check_command }}
 
       - name: Skip the check

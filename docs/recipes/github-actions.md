@@ -25,14 +25,14 @@ jobs:
     env:
       KOALITY: koality   # pin a version for reproducible runs, e.g. koality@1.2.3
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: astral-sh/setup-uv@v10.3.3
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
 
       - name: Cache DuckDB extensions
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.duckdb/extensions
           key: duckdb-extensions-${{ env.KOALITY }}-${{ hashFiles('checks.yaml') }}
@@ -54,7 +54,7 @@ jobs:
 
       - name: Keep the failure messages
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: failed-checks
           path: failed_checks.log
@@ -69,6 +69,10 @@ jobs:
   [workload identity federation](https://github.com/google-github-actions/auth) (`google-github-actions/auth`) over a
   key; for AWS, `aws-actions/configure-aws-credentials` with a role, read by a `credential_chain` secret. Both need
   `id-token: write` in the workflow's `permissions`.
+- **Pinned actions:** the actions are pinned by commit SHA, not by tag, because the job holds your warehouse's
+  credentials and a tag can be moved to other code (as in the 2025 compromise of `tj-actions/changed-files`), a
+  commit can't. [Dependabot](https://docs.github.com/en/code-security/dependabot/working-with-dependabot/keeping-your-actions-up-to-date-with-dependabot)
+  (`package-ecosystem: github-actions`) updates the SHAs and their version comments.
 - **Alerts:** with [`alerts`](../results.md#alerts) in the configuration, a failing run also posts to Slack or
   Teams, e.g. `url: ${SLACK_WEBHOOK_URL}`, set from the repository's secrets as above.
 - **Job summary:** the [Markdown report](../results.md#reports) becomes the job's summary page: a table of every
