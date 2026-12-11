@@ -428,6 +428,8 @@ def test_validate_takes_a_url_with_whitespace_around_it() -> None:
         ("https://h.example/h/Ab3x9Q/send", "no route %2Fh%2FAb3x9Q%2Fsend", "no route %2Fh%2F<url>%2Fsend"),
         # A user like a word (admin) is no secret
         ("https://admin:Zz9pw@hooks.example/x", "admin: Zz9pw not allowed", "admin: <url> not allowed"),
+        # ... and a short one like a secret only as a whole word
+        ("https://bot1@hooks.example/x", "robot12 or bot1 not allowed", "robot12 or <url> not allowed"),
     ],
 )
 def test_a_user_a_short_secret_and_a_short_password_are_masked(url: str, text: str, masked: str) -> None:

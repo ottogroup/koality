@@ -847,8 +847,7 @@ class CheckExecutor:
 
     @backend.setter
     def backend(self, backend: Backend) -> None:
-        if self.masked_values:
-            backend.masked_values = self.masked_values
+        backend.masked_values = self.masked_values
         self._backend = backend
         self._backend_assigned = True
 

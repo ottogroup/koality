@@ -270,8 +270,8 @@ def _mask_url(text: str, url: str) -> str:
 
     That's the selector (path and query, also quoted), the path or the query alone, a path segment or a query value
     alone, the user and the password, also percent-decoded. A part shorter than 16 characters is masked alone if it is
-    like a secret (`_like_a_secret`: Ab3x9Q, not a word such as services or a date such as 2016-06-01), a path segment
-    or query value only as a whole word; and a password that isn't, only as a whole word (not `pass` in `password`)
+    like a secret (`_like_a_secret`: Ab3x9Q, not a word such as services or a date such as 2016-06-01), as a whole
+    word, but a password like one anywhere; a password that isn't, as a whole word too (not `pass` in `password`)
     (https://github.com/ottogroup/koality/issues/466). Otherwise a short part is masked only within a longer one.
     """
     try:
@@ -288,13 +288,14 @@ def _mask_url(text: str, url: str) -> str:
     pieces |= {piece for piece in alone | credentials if len(piece) >= _MIN_MASKED_PART}
     secrets = {url, selector, repr(selector)[1:-1], *pieces}
     secrets |= {decoded for decoded in _decoded(pieces | {selector}) if len(decoded) >= _MIN_MASKED_PATH}
-    secrets |= {piece for piece in _decoded(credentials) if len(piece) >= _MIN_MASKED_WORD and _like_a_secret(piece)}
+    password = _decoded({parts.password}) if parts.password else set()
+    secrets |= {piece for piece in password if len(piece) >= _MIN_MASKED_WORD and _like_a_secret(piece)}
     for secret in sorted(secrets, key=len, reverse=True):
         if len(secret) > 1:
             text = text.replace(secret, "<url>")
-    password = _decoded({parts.password}) if parts.password else set()
     words = {word for word in password if len(word) >= _MIN_MASKED_WORD}
-    words |= {word for word in _decoded(alone) if len(word) >= _MIN_MASKED_WORD and _like_a_secret(word)}
+    user = _decoded({parts.username}) if parts.username else set()
+    words |= {word for word in _decoded(alone) | user if len(word) >= _MIN_MASKED_WORD and _like_a_secret(word)}
     for word in sorted(words, key=len, reverse=True):
         # After a percent-encoded character too (%3Apass), as in a URL the server repeats encoded
         text = re.sub(rf"(?:(?<![0-9A-Za-z])|(?<=%[0-9A-Fa-f]{{2}})){re.escape(word)}(?![0-9A-Za-z])", "<url>", text)
