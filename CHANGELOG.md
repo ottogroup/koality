@@ -22,7 +22,7 @@ Types of changes:
   `user:password@`, or a password with an unencoded `?` or `#`) no longer raises out of sending, which skipped the
   other destinations and logged the URL's netloc with its password: that destination's failure is logged without the
   URL. A server's error repeating the URL's path or query (of 8 or more characters), a path segment or a query
-  value alone (of 16 or more), also percent-decoded, or a `user:password@`'s password is masked too
+  value alone (of 16 or more), also percent-decoded, or a `user:password@`'s password (of 4 or more) is masked too
   ([#417](https://github.com/ottogroup/koality/issues/417))
 - An alert URL whose user or password has an unencoded `?`, `#` or `/` after a number or nothing (e.g.
   `https://ci:12?SECRET@hooks.example/x`) was sent to the wrong host (`ci`, port 12) with the rest of the secret in
@@ -31,8 +31,9 @@ Types of changes:
   written, so this is a guess: a user name with a dot (`first.last:12?…`) isn't caught, and an alert to a service's
   dotless host (`http://relay/x?to=a@b.example`) isn't sent; percent-encode `?`, `#` and `/` in a user or password
   ([#461](https://github.com/ottogroup/koality/issues/461))
-- An alert URL these entries reject, written in the configuration (not `${VAR}`), is reported by `koality validate`,
-  not only when sending fails after the run; but for the guess of a user above, which fails only that alert
+- An alert URL these entries reject, written in the configuration (not `${VAR}`), is a configuration error, so
+  `koality validate` reports it and `koality run` stops before its checks, instead of only that alert failing after
+  them; but for the guess of a user above, which fails only that alert
 - An alert URL with a control character inside (e.g. a secret wrapped across lines in an environment variable) is no
   longer sent and its path logged unmasked: it's a failure to send, logged without the URL; whitespace around it (e.g.
   a trailing line break) is dropped ([#418](https://github.com/ottogroup/koality/issues/418))

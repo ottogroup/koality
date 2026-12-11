@@ -377,8 +377,8 @@ def alert_url_problem(url: str, *, guess: bool = True) -> str | None:
         return "its URL isn't an http(s) URL"
     # A guess: https://ci:12?SECRET@host/x is valid, sent to host ci; a host with a dot is taken for a host
     # (https://github.com/ottogroup/koality/issues/461)
-    # Not the fragment, which isn't sent
-    if guess and "@" in parts.path + parts.query and not _a_host_name(parts.hostname):
+    # Also the fragment: it isn't sent, but the request goes to the user's name as its host
+    if guess and "@" in parts.path + parts.query + parts.fragment and not _a_host_name(parts.hostname):
         return (
             "its URL has an @ after a host without a dot, as of a user or password with an unencoded ?, # or /: "
             "percent-encode them (%3F, %23, %2F), or an @ after the host (%40)"

@@ -184,6 +184,8 @@ def test_a_url_that_cant_be_sent_is_not_logged(
         "https://ci:?SECRET@127.0.0.1:9/x",
         "https://TOKEN?SECRET@127.0.0.1:9/x",
         "https://ci:12/SECRET@127.0.0.1:9/x",
+        "https://ci:12#SECRET@127.0.0.1:9/x",
+        "https://TOKEN#SECRET@127.0.0.1:9/x",
     ],
 )
 def test_a_url_that_urlsplit_rejects_or_alters_is_logged_masked_and_others_are_sent(

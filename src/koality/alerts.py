@@ -258,9 +258,13 @@ def _mask_url(text: str, url: str) -> str:
     pieces = {piece for piece in (parts.path, parts.query) if len(piece) >= _MIN_MASKED_PATH}
     pieces |= {piece for piece in alone if len(piece) >= _MIN_MASKED_PART or piece == parts.password}
     secrets = {url, selector, repr(selector)[1:-1], *pieces}
-    if parts.password and len(parts.password) >= _MIN_MASKED_PASSWORD:
-        # Also decoded, whatever its length (p%40ss as p@ss)
-        secrets |= {decode(parts.password) for decode in (urllib.parse.unquote, urllib.parse.unquote_plus)}
+    if parts.password:
+        # Also decoded (p%40ss as p@ss), from the same length
+        secrets |= {
+            decoded
+            for decode in (urllib.parse.unquote, urllib.parse.unquote_plus)
+            if len(decoded := decode(parts.password)) >= _MIN_MASKED_PASSWORD
+        }
     secrets |= {
         decoded
         for piece in pieces | {selector}
