@@ -5,7 +5,7 @@ import abc
 import datetime as dt
 import math
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from decimal import Decimal
 from numbers import Integral, Real
 from typing import Any, ClassVar, Literal, TypedDict, Unpack
@@ -31,6 +31,7 @@ from koality.utils import (
     flat_column,
     format_filter_value,
     format_sql,
+    identifier_column_name,
     parse_date,
     qualify_table_name,
     quote_identifier,
@@ -47,6 +48,133 @@ DIAGNOSTICS_SAMPLE_SIZE = DiagnosticsConfig().sample_size
 # A longer value is cut in a failure message
 _MAX_DIAGNOSTIC_VALUE_LENGTH = 40
 MAX_TABLE_NAME_PARTS = 3
+
+# Of a user's SQL, as DuckDB reads it: a column placeholder (code, whatever its name holds), a string (also E'...' with
+# backslash escapes, and $tag$...$tag$) or quoted identifier, a line or block comment; each also unterminated, to the
+# end. With backslash escapes, as BigQuery reads it: triple-quoted strings, \' in a string, `...`, # comments
+_SQL_STRINGS = {
+    False: (
+        r"(?<![\w$])[eE]'(?:[^'\\]|\\.|'')*'?|(?<![\w$])\$(?P<tag>(?:[A-Za-z_][A-Za-z0-9_]*)?)\$.*?(?:\$(?P=tag)\$|$)"
+        r"|'(?:[^']|'')*'?|\"(?:[^\"]|\"\")*\"?"
+    ),
+    True: r"'''.*?(?:'''|$)|\"\"\".*?(?:\"\"\"|$)|'(?:[^'\\]|\\.)*'?|\"(?:[^\"\\]|\\.)*\"?|`[^`]*`?",
+}
+_SQL_TOKENS = {
+    escapes: re.compile(
+        rf"(?P<code>\{{column:[^{{}}]*\}})|(?P<literal>{strings})|(?P<comment>--[^\n]*"
+        + (r"|#[^\n]*)" if escapes else ")"),
+        re.DOTALL,
+    )
+    for escapes, strings in _SQL_STRINGS.items()
+}
+# A string or quoted identifier with its closing quote, as DuckDB and (with backslash escapes) BigQuery read it
+_SQL_CLOSED = {
+    False: re.compile(
+        r"[eE]'(?:[^'\\]|\\.|'')*'|\$(?P<tag>(?:[A-Za-z_][A-Za-z0-9_]*)?)\$.*\$(?P=tag)\$|'(?:[^']|'')*'"
+        r"|\"(?:[^\"]|\"\")*\"",
+        re.DOTALL,
+    ),
+    True: re.compile(r"'''.*'''|\"\"\".*\"\"\"|'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"|`[^`]*`", re.DOTALL),
+}
+
+
+def _sql_parts(sql: str, *, backslash_escapes: bool | None = None) -> list[tuple[str, str]]:
+    """Return `sql` as its parts: ("code", ...), ("literal", ...) (also a quoted identifier) and ("comment", ...).
+
+    Without `backslash_escapes` given (the source's SQL unknown), as DuckDB reads it, or with backslash escapes (e.g.
+    BigQuery's) if that reading closes its literals where DuckDB's doesn't, or finds more placeholders.
+    """
+    if backslash_escapes is None:
+        # The reading whose literals all close, then whose code has more placeholders (a BigQuery 'it\\'s' may pair
+        # under DuckDB's too, hiding one), then DuckDB's
+        def score(escapes: bool) -> tuple[bool, int, bool]:  # noqa: FBT001
+            parts = _sql_parts(sql, backslash_escapes=escapes)
+            last_closed = not parts or parts[-1][0] != "literal" or bool(_SQL_CLOSED[escapes].fullmatch(parts[-1][1]))
+            placeholders = sum(text.count("{") for kind, text in parts if kind == "code")
+            return last_closed, placeholders, not escapes
+
+        return _sql_parts(sql, backslash_escapes=max((False, True), key=score))
+    parts: list[tuple[str, str]] = []
+    position = 0
+    while position < len(sql):
+        match = _SQL_TOKENS[backslash_escapes].search(sql, position)
+        block = sql.find("/*", position)
+        if block != -1 and (match is None or block < match.start()):
+            # A block comment, which DuckDB nests (not BigQuery)
+            start, end, kind = block, _block_comment_end(sql, block, nested=not backslash_escapes), "comment"
+        elif match is not None:
+            start, end = match.span()
+            kind = next(kind for kind in ("code", "literal", "comment") if match.group(kind) is not None)
+        else:
+            break
+        if start > position:
+            parts.append(("code", sql[position:start]))
+        parts.append((kind, sql[start:end]))
+        position = end
+    if position < len(sql):
+        parts.append(("code", sql[position:]))
+    return parts
+
+
+def _block_comment_end(sql: str, start: int, *, nested: bool) -> int:
+    """Return where the block comment starting at `start` (its /*) ends, also an unterminated one (the SQL's end)."""
+    depth, position = 0, start
+    while position < len(sql):
+        if sql.startswith("/*", position):
+            depth = depth + 1 if nested or depth == 0 else depth
+            position += 2
+        elif sql.startswith("*/", position):
+            depth -= 1
+            position += 2
+            if depth == 0:
+                return position
+        else:
+            position += 1
+    return len(sql)
+
+
+def strip_trailing_semicolons(sql: str, *, backslash_escapes: bool | None = None) -> str:
+    """Return `sql` without its trailing semicolons (and comments after them), which would end an enclosing query.
+
+    A semicolon in a string literal or a comment isn't one (https://github.com/ottogroup/koality/issues/426).
+
+    Examples:
+        >>> strip_trailing_semicolons("SELECT 1; -- done")
+        'SELECT 1'
+        >>> strip_trailing_semicolons("SELECT 'a; -- b'")
+        "SELECT 'a; -- b'"
+
+    """
+    sql = sql.strip()
+    cut, end = None, len(sql)
+    for kind, text in reversed(_sql_parts(sql, backslash_escapes=backslash_escapes)):
+        start = end - len(text)
+        if kind == "literal":
+            break
+        if kind == "code":
+            rest = text.rstrip("; \t\r\n")
+            if ";" in text[len(rest) :]:
+                cut = start + len(rest) + text[len(rest) :].index(";")
+            if rest:
+                break
+        end = start
+    return sql[:cut].rstrip() if cut is not None else sql
+
+
+def in_sql_code(sql: str, replace: Callable[[str], str], *, backslash_escapes: bool | None = None) -> str:
+    """Return `sql` with `replace` applied to its code, not to its string literals, quoted identifiers and comments.
+
+    So a placeholder (e.g. `{table}`) in a literal or a comment stays as it is
+    (https://github.com/ottogroup/koality/issues/426). `backslash_escapes`: as the source's SQL reads them (e.g.
+    BigQuery's), by default guessed (see `_sql_parts`).
+    """
+    parts = _sql_parts(sql, backslash_escapes=backslash_escapes)
+    return "".join(replace(text) if kind == "code" else text for kind, text in parts)
+
+
+def sql_code(sql: str, *, backslash_escapes: bool | None = None) -> str:
+    """Return the code of `sql`, its literals, quoted identifiers and comments left out."""
+    return " ".join(text for kind, text in _sql_parts(sql, backslash_escapes=backslash_escapes) if kind == "code")
 
 
 def staged_table_ref(staging_catalog: str, table: str) -> str:
@@ -453,7 +581,7 @@ class DataQualityCheck(abc.ABC):
             else:  # column_name
                 # Use database column name as column, value as-is
                 self.identifier = str(value)
-                self.identifier_column = column.upper() if column else "IDENTIFIER"
+                self.identifier_column = identifier_column_name(column) if column else "IDENTIFIER"
         else:
             self.identifier = "ALL"
             self.identifier_column = "IDENTIFIER"
@@ -2577,9 +2705,13 @@ class ReconciliationCheck(TwoTableCheck):
         In `dialect`'s SQL (its source's), with its filters; `table_ref` is how that source names the table.
         """
         aggregate = self.aggregate if side == "left" else self.aggregate_right or self.aggregate
-        aggregate = CustomSqlCheck.COLUMN_PLACEHOLDER.sub(
-            lambda match: dialect.column(match.group(1).strip()),
+        aggregate = in_sql_code(
             aggregate,
+            lambda code: CustomSqlCheck.COLUMN_PLACEHOLDER.sub(
+                lambda match: dialect.column(match.group(1).strip()),
+                code,
+            ),
+            backslash_escapes=dialect.backslash_escapes,
         )
         filters = self.filters_left if side == "left" else self.filters_right
         where = self.assemble_where_statement(filters, strip_dotted_columns=False, dialect=dialect)
@@ -2639,11 +2771,11 @@ class ReconciliationCheck(TwoTableCheck):
     @staticmethod
     def _aggregate(aggregate: str, option: str) -> str:
         """Return `aggregate` without a trailing semicolon; a KoalityError if it's blank or names a blank column."""
-        aggregate = CustomSqlCheck.TRAILING_SEMICOLONS.sub("", aggregate.strip()).rstrip()
+        aggregate = strip_trailing_semicolons(aggregate)
         if not aggregate:
             msg = f"{option} can't be blank; write a SQL aggregate, e.g. COUNT(*) or SUM(amount)"
             raise KoalityError(msg)
-        if any(not column.strip() for column in CustomSqlCheck.COLUMN_PLACEHOLDER.findall(aggregate)):
+        if any(not column.strip() for column in CustomSqlCheck.COLUMN_PLACEHOLDER.findall(sql_code(aggregate))):
             msg = f"{option} names a blank column as {{column:}}; name one, e.g. {{column:info.shop}}"
             raise KoalityError(msg)
         return aggregate
@@ -2651,7 +2783,8 @@ class ReconciliationCheck(TwoTableCheck):
     def placeholder_columns(self, side: Literal["left", "right"]) -> list[str]:
         """Return the columns a side's aggregate names as `{column:...}`, which the executor fetches as well."""
         aggregate = self.aggregate if side == "left" else self.aggregate_right or self.aggregate
-        return list(dict.fromkeys(column.strip() for column in CustomSqlCheck.COLUMN_PLACEHOLDER.findall(aggregate)))
+        placeholders = CustomSqlCheck.COLUMN_PLACEHOLDER.findall(sql_code(aggregate))
+        return list(dict.fromkeys(column.strip() for column in placeholders))
 
     def side_columns(self, *, fetched: bool) -> tuple[list[str], list[str]]:
         """Return each table's `columns_left`/`columns_right` (fetched without them: all) and its placeholders'."""
@@ -2673,9 +2806,13 @@ class ReconciliationCheck(TwoTableCheck):
         table = self.left_table if side == "left" else self.right_table
         aggregate = self.aggregate if side == "left" else self.aggregate_right or self.aggregate
         filters = self.filters_left if side == "left" else self.filters_right
-        aggregate = CustomSqlCheck.COLUMN_PLACEHOLDER.sub(
-            lambda match: self.in_memory_name(match.group(1).strip(), table),
+        aggregate = in_sql_code(
             aggregate,
+            lambda code: CustomSqlCheck.COLUMN_PLACEHOLDER.sub(
+                lambda match: self.in_memory_name(match.group(1).strip(), table),
+                code,
+            ),
+            backslash_escapes=False,
         )
         # On lines of its own: a trailing comment in the aggregate ends at its line. As a scalar subquery: DuckDB
         # rejects more than one row (e.g. of a column that isn't aggregated) instead of comparing an arbitrary one
@@ -2828,6 +2965,8 @@ class RelCountChangeCheck(DataQualityCheck):
         date_col = self.in_memory_date_column
         date_val = self.date_filter["value"]
 
+        # Without a count before, from none to some isn't no change: an unbounded increase, which an upper threshold
+        # fails (https://github.com/ottogroup/koality/issues/443)
         return f"""
         WITH
             base AS (
@@ -2868,7 +3007,7 @@ class RelCountChangeCheck(DataQualityCheck):
 
             SELECT
                 CASE
-                    WHEN rolling_avg = 0 THEN 0.0
+                    WHEN rolling_avg = 0 THEN IF(dist_cnt = 0, 0.0, CAST('Infinity' AS DOUBLE))
                     ELSE ROUND((dist_cnt - rolling_avg) / rolling_avg, 3)
                 END AS {self.name}
             FROM
@@ -2919,7 +3058,7 @@ class IqrOutlierCheck(ColumnTransformationCheck):
     Args:
         interval_days: Number of historic days to use for IQR calculation.
         how: Check mode - 'both', 'upper', or 'lower' outliers.
-        iqr_factor: Multiplier for IQR range (minimum 1.5).
+        iqr_factor: Multiplier for IQR range, from 1.5 (Tukey's outliers) to 3 (far out).
         min_history: The values (non-NULL) the days before need at least, or the check is an `ERROR`: quartiles of a
             single value (or a few) fail any other one (https://github.com/ottogroup/koality/issues/268).
 
@@ -2946,6 +3085,8 @@ class IqrOutlierCheck(ColumnTransformationCheck):
     """
 
     MIN_IQR_FACTOR = 1.5
+    #: Tukey's far-out factor; a larger one flags hardly any row (https://github.com/ottogroup/koality/issues/444)
+    MAX_IQR_FACTOR = 3.0
 
     def __init__(
         self,
@@ -2972,9 +3113,8 @@ class IqrOutlierCheck(ColumnTransformationCheck):
             factor = float(iqr_factor) if is_number else math.nan
         except (ValueError, OverflowError):  # a signaling NaN, an int beyond a float's range
             factor = math.nan
-        # reasonable lower bound for iqr_factor
-        if not math.isfinite(factor) or factor < self.MIN_IQR_FACTOR:
-            msg = f"iqr_factor must be a number of at least {self.MIN_IQR_FACTOR}, not {iqr_factor!r}"
+        if not math.isfinite(factor) or not self.MIN_IQR_FACTOR <= factor <= self.MAX_IQR_FACTOR:
+            msg = f"iqr_factor must be a number from {self.MIN_IQR_FACTOR} to {self.MAX_IQR_FACTOR}, not {iqr_factor!r}"
             raise KoalityError(msg)
         self.iqr_factor = factor
 
@@ -3389,8 +3529,6 @@ class CustomSqlCheck(DataQualityCheck):
     NAME_PATTERN: ClassVar[re.Pattern[str]] = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
     #: The option its SQL comes from, for errors in it
     SQL_OPTION: ClassVar[str] = "sql"
-    #: Trailing semicolons (also before a final comment), which would end the query the SQL is embedded in
-    TRAILING_SEMICOLONS: ClassVar[re.Pattern[str]] = re.compile(r";(?:[;\s]|--[^\n]*+|/\*(?:[^*]|\*(?!/))*+\*/)*+$")
     #: A column in `sql`, replaced with its name in the data (see `in_memory_name`)
     COLUMN_PLACEHOLDER: ClassVar[re.Pattern[str]] = re.compile(r"\{column:([^{}]*)\}")
     #: Metric names of a missing table or missing data, which the executor and reports treat as such
@@ -3419,17 +3557,24 @@ class CustomSqlCheck(DataQualityCheck):
         if name in self.RESERVED_NAMES:
             msg = f"name can't be {name!r}, the metric name of missing data"
             raise KoalityError(msg)
-        if "{table}" not in sql:
+        # In its code: one in a comment or a literal isn't replaced (https://github.com/ottogroup/koality/issues/426)
+        if "{table}" not in sql_code(sql, backslash_escapes=False):
             msg = "sql must read the table as {table}, which stands for its data (fetched with a database_accessor)"
             raise KoalityError(msg)
         if options.get("metric_name") is not None:
             msg = f"a {type(self).__name__}'s metric name is its name; set name instead of metric_name"
             raise KoalityError(msg)
         self.metric_name = name
-        self.sql = self.TRAILING_SEMICOLONS.sub("", sql.strip()).rstrip()
+        # Run in DuckDB, so read as DuckDB reads it
+        self.sql = strip_trailing_semicolons(sql, backslash_escapes=False)
         self.columns = list(columns) if columns else None
         #: The columns `sql` names as `{column:...}`, which the executor fetches as well
-        self.sql_columns = list(dict.fromkeys(column.strip() for column in self.COLUMN_PLACEHOLDER.findall(self.sql)))
+        self.sql_columns = list(
+            dict.fromkeys(
+                column.strip()
+                for column in self.COLUMN_PLACEHOLDER.findall(sql_code(self.sql, backslash_escapes=False))
+            ),
+        )
         if "" in self.sql_columns:
             msg = f"{self.SQL_OPTION} names a blank column as {{column:}}; name one, e.g. {{column:info.shop}}"
             raise KoalityError(msg)
@@ -3453,9 +3598,14 @@ class CustomSqlCheck(DataQualityCheck):
 
     def with_placeholders(self, sql: str) -> str:
         """Return `sql` with `{column:...}` (the column's name in the data), `{table}` and `{where}` replaced."""
-        sql = self.COLUMN_PLACEHOLDER.sub(lambda match: self.in_memory_name(match.group(1).strip()), sql)
-        # str.replace, not str.format: the SQL may contain other braces, e.g. a struct literal
-        return sql.replace("{table}", self.table_ref(self.table)).replace("{where}", self.where_statement())
+
+        def replace(code: str) -> str:
+            code = self.COLUMN_PLACEHOLDER.sub(lambda match: self.in_memory_name(match.group(1).strip()), code)
+            # str.replace, not str.format: the SQL may contain other braces, e.g. a struct literal
+            return code.replace("{table}", self.table_ref(self.table)).replace("{where}", self.where_statement())
+
+        # Not in a string literal or a comment (https://github.com/ottogroup/koality/issues/426)
+        return in_sql_code(sql, replace, backslash_escapes=False)
 
     def assemble_query(self) -> str:
         """Return `sql` with its placeholders replaced, as one value cast to DOUBLE (non-numeric text errors)."""
@@ -3534,7 +3684,7 @@ class ConditionCheck(CustomSqlCheck):
     ) -> None:
         """Initialize the condition check."""
         # A trailing semicolon would end the query it is embedded in, as in a CustomSqlCheck's sql
-        self.condition = self.TRAILING_SEMICOLONS.sub("", condition.strip()).rstrip()
+        self.condition = strip_trailing_semicolons(condition, backslash_escapes=False)
         if not self.condition:
             msg = "condition can't be blank; write a SQL boolean expression, e.g. delivered_at >= ordered_at"
             raise KoalityError(msg)

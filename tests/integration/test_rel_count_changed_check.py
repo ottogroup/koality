@@ -1,6 +1,8 @@
 # Copyright (c) 2026 koality maintainers
 """Integration tests for RelCountChangeCheck."""
 
+import math
+
 import duckdb
 import pytest
 
@@ -327,3 +329,31 @@ def test_the_data_check_query_has_where_on_its_own_line(check: RelCountChangeChe
     where = check.assemble_data_exists_query().split("\nWHERE\n", 1)[1]
 
     assert where == "    CAST(d AS DATE) = DATE '2024-01-10'\nAND\n    shop = 'S1'"
+
+
+@pytest.mark.parametrize(("today", "expected"), [(3, math.inf), (0, 0.0)])
+def test_from_no_count_before_to_some_isnt_no_change(today: int, expected: float) -> None:
+    """An always-NULL column before, values today: infinity, which an upper threshold fails, not 0.0.
+
+    https://github.com/ottogroup/koality/issues/443
+    """
+    conn = duckdb.connect(":memory:")
+    conn.execute(
+        "CREATE TABLE t AS SELECT DATE '2024-01-09' AS d, CAST(NULL AS VARCHAR) AS c FROM range(5) "
+        "UNION ALL SELECT DATE '2024-01-10', CAST(i AS VARCHAR) FROM range(?) r(i) "
+        "UNION ALL SELECT DATE '2024-01-10', NULL",
+        [today],
+    )
+    check = RelCountChangeCheck(
+        database_accessor="",
+        database_provider=None,
+        table="t",
+        check_column="c",
+        rolling_days=1,
+        lower_threshold=-0.2,
+        upper_threshold=0.2,
+        filters={"date": {"column": "d", "value": "2024-01-10", "type": "date"}},
+    )
+    result = check(conn)
+    assert result["VALUE"] == expected
+    assert result["RESULT"] == ("FAIL" if expected == math.inf else "SUCCESS")
