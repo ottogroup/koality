@@ -33,7 +33,7 @@ def _provider(options: dict[str, str] | None = None) -> DatabaseProvider:
         readonly=True,
         encrypted=False,
         cipher=None,
-        options={"secret": "my_secret"} if options is None else options,  # ty: ignore[invalid-argument-type]
+        options={"secret": "my_secret"} if options is None else options,
     )
 
 
@@ -118,12 +118,26 @@ def test_snowflake_literals(value: object, literal: str) -> None:
         ("order", '"ORDER"'),
         ("info.group", 'info."GROUP"'),
         ('"order"', '"order"'),
+        ("`order`", '"order"'),
         ("Shop_Code", "Shop_Code"),
     ],
 )
 def test_a_keyword_column_is_quoted_as_snowflake_stores_it(column: str, written: str) -> None:
     """Snowflake upper-cases a plain name, so a keyword is quoted upper-cased; a quoted name keeps its case."""
     assert SnowflakeBackend(duckdb.connect(), "sf", None).column(column) == written
+
+
+@pytest.mark.parametrize(
+    ("table", "ref"),
+    [
+        ("sales.orders", "sales.orders"),
+        ('SALES."Orders"', 'SALES."Orders"'),
+        ("`sales`.`my``orders`", '"sales"."my`orders"'),
+    ],
+)
+def test_a_table_is_passed_as_written_with_backticks_double_quoted(table: str, ref: str) -> None:
+    """Snowflake resolves it; it doesn't read backticks, which koality takes for quotes elsewhere."""
+    assert SnowflakeBackend(duckdb.connect(), "sf", None).table_ref(table) == ref
 
 
 def test_the_fetch_query_is_in_snowflake_sql() -> None:
@@ -179,6 +193,7 @@ def test_aggregates_computed_at_the_source_are_in_snowflake_sql() -> None:
                             "lower_threshold": 0,
                         },
                         {"check_type": "DuplicateCheck", "check_columns": ["sku", "shop"], "upper_threshold": 0},
+                        {"check_type": "AverageCheck", "check_column": "amount", "lower_threshold": 0},
                     ],
                 },
             ],
@@ -192,6 +207,7 @@ def test_aggregates_computed_at_the_source_are_in_snowflake_sql() -> None:
     assert "IF(" not in query
     # Floats: Snowflake would divide and average integers to 6 decimals
     assert "ROUND((COUNT(*) - COUNT(amount)) * 1e0 / COUNT(*), 3)" in query
+    assert "AVG(amount * 1e0)" in query
     assert "AVG(CASE WHEN REGEXP_INSTR(sku, '\\\\d+') > 0 THEN 1e0 ELSE 0e0 END)" in query
     assert (
         "COUNT(*) - COUNT(DISTINCT COALESCE('v' || LENGTH(CAST(sku AS VARCHAR)) || ':' || CAST(sku AS VARCHAR), 'n') "
@@ -332,9 +348,13 @@ def test_the_history_is_read_through_snowflake() -> None:
 
 
 @pytest.mark.parametrize("error", [NOT_FOUND, NOT_FOUND.replace("Table", "Object")])
-def test_no_history_before_the_result_table_exists(error: str) -> None:
-    """Snowflake doesn't find it ("Object ..." when it's read): no run has written results yet."""
+def test_no_history_before_the_result_table_exists(error: str, caplog: pytest.LogCaptureFixture) -> None:
+    """Snowflake doesn't find it ("Object ..." when it's read): no run wrote results yet, or the role can't read them.
+
+    Snowflake doesn't tell the two apart, so it's logged as a warning.
+    """
     assert _Recording(errors=[error]).read_results("dq.results", "IDENTIFIER", ["x"], (NOW.date(), NOW.date())) == []
+    assert "or the role may not read it: adaptive thresholds have no history" in caplog.text
 
 
 def test_another_error_reading_the_history_is_raised() -> None:

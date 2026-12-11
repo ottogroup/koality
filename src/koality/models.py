@@ -263,7 +263,7 @@ class DatabaseProvider:
     readonly: bool
     encrypted: bool
     cipher: str | None
-    options: str | None = None
+    options: dict[str, str] | None = None
 
 
 type CHECK = (

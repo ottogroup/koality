@@ -276,7 +276,7 @@ def _is_missing_table(error: object) -> bool:
     the text 'not found', https://github.com/ottogroup/koality/issues/226): DuckDB's catalog error for a table or
     view (also of a missing schema or attached database), the bigquery extension's "Not found: Table" or
     "Not found: Dataset" (as `BigQueryBackend` reads it), or Snowflake's "Object '...' does not exist or not authorized"
-    (also of a table or schema, as `SnowflakeBackend` reads it). A misspelled column (a binder error) or function isn't.
+    (also of a table, schema or database). A misspelled column (a binder error) or function isn't.
     """
     lowered = str(error).lower()
     if isinstance(error, duckdb.CatalogException):
@@ -286,7 +286,7 @@ def _is_missing_table(error: object) -> bool:
     if isinstance(error, duckdb.BinderException | duckdb.IOException) or type(error) is duckdb.Error:
         return (
             re.search(
-                r"not found: (table|dataset)|(object|table|schema) '[^']*' does not exist or not authorized",
+                r"not found: (table|dataset)|(object|table|schema|database) '[^']*' does not exist or not authorized",
                 lowered,
             )
             is not None
@@ -643,7 +643,8 @@ class DataQualityCheck(abc.ABC):
         With `aggregate_at_source`, the executor computes it at the source, next to the other checks' of the same
         table and filters, instead of fetching their rows (https://github.com/ottogroup/koality/issues/238). Written in
         SQL every source understands, e.g. `CASE` rather than `IF` or `COUNTIF`, which Snowflake lacks, and shares of
-        floats (`1e0`), as Snowflake divides and averages integers to a scale of 6 digits
+        floats (`1e0`), as Snowflake divides and averages integers to a scale of 6 digits (an average or a standard
+        deviation too)
         (https://github.com/ottogroup/koality/issues/448); what differs goes through `dialect`.
         """
         return None
@@ -1909,7 +1910,7 @@ class AverageCheck(ColumnTransformationCheck):
 
     def source_aggregate(self, dialect: SqlDialect) -> str:
         """Return the AVG in `dialect`'s SQL."""
-        return f"AVG({self.source_column(dialect)})"
+        return f"AVG({self.source_column(dialect)} * 1e0)"
 
 
 class MaxCheck(ColumnTransformationCheck):
@@ -1997,7 +1998,7 @@ class StddevCheck(ColumnTransformationCheck):
 
     def source_aggregate(self, dialect: SqlDialect) -> str:
         """Return the sample standard deviation in `dialect`'s SQL."""
-        return f"STDDEV_SAMP({self.source_column(dialect)})"
+        return f"STDDEV_SAMP({self.source_column(dialect)} * 1e0)"
 
 
 class QuantileCheck(ColumnTransformationCheck):
@@ -2120,8 +2121,9 @@ class StringLengthCheck(ColumnTransformationCheck):
         return f"{self.aggregate.upper()}(LENGTH({self.in_memory_column})) AS {self.name}"
 
     def source_aggregate(self, dialect: SqlDialect) -> str:
-        """Return the aggregate of the values' lengths (in characters) in `dialect`'s SQL."""
-        return f"{self.aggregate.upper()}(LENGTH({self.source_column(dialect)}))"
+        """Return the aggregate of the values' lengths (in characters) in `dialect`'s SQL; an average of floats."""
+        length = f"LENGTH({self.source_column(dialect)})"
+        return f"{self.aggregate.upper()}({length}{' * 1e0' if self.aggregate == 'avg' else ''})"
 
     def diagnostics_query(self) -> tuple[str, str] | None:
         """Return the longest values above the upper threshold (max) or the shortest below the lower one (min)."""

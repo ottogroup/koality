@@ -61,7 +61,7 @@ def _run(client: duckdb.DuckDBPyConnection, **defaults: Any) -> CheckExecutor:  
     provider = identify_database_provider(client, "sf")
     # As DuckDB lists a database attached with ATTACH '' AS sf (TYPE snowflake, SECRET my_secret, READ_ONLY)
     provider.type = "snowflake"
-    provider.options = {"secret": "my_secret"}  # ty: ignore[invalid-assignment]
+    provider.options = {"secret": "my_secret"}
     executor.backend = SnowflakeBackend(client, "sf", provider)
     executor.run()
     return executor

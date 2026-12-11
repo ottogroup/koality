@@ -116,6 +116,9 @@ the user's role decides.
   (`REGEXP_INSTR`, POSIX with Perl's `\d`, `\s` and `\w`), not DuckDB's RE2, so a pattern using syntax only RE2 has
   (e.g. the `(?i)` flag) can match differently. Without `aggregate_at_source`, the rows are fetched and the pattern
   runs in DuckDB.
+- **Composite keys** of a `DuplicateCheck` computed with `aggregate_at_source` are compared by their values' text in
+  Snowflake, so equal values written differently count as different there: the same instant in two `TIMESTAMP_TZ`
+  offsets, or a FLOAT `0` and `-0`. Fetched, DuckDB compares the values.
 - **Types** a `SchemaCheck` compares are `INFORMATION_SCHEMA.COLUMNS.DATA_TYPE`'s, without precision or length:
   `NUMBER`, `FLOAT`, `TEXT`, `BOOLEAN`, `DATE`, `TIMESTAMP_NTZ`, `VARIANT`, ... The rows koality fetches arrive in
   DuckDB with the extension's types (e.g. `NUMBER` as `DECIMAL(38,0)`, `VARIANT` as `JSON`).

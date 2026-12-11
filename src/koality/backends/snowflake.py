@@ -6,6 +6,7 @@ Not tested against Snowflake yet: there's no Snowflake emulator, and the opt-in 
 """
 
 import datetime as dt
+import logging
 import math
 import re
 from collections.abc import Mapping
@@ -23,6 +24,8 @@ from koality.utils import (
     split_table_name,
     sql_literal,
 )
+
+log = logging.getLogger(__name__)
 
 # Snowflake's reserved keywords, which a column can be named like only in double quotes
 # (https://docs.snowflake.com/en/sql-reference/reserved-keywords)
@@ -167,6 +170,16 @@ def _stored_parts(name: str) -> list[str]:
     return [part if is_quoted else part.upper() for part, is_quoted in zip(parts, quoted, strict=True)]
 
 
+def _double_quoted(name: str) -> str:
+    """Return `name` with each backtick-quoted part double-quoted, as Snowflake reads no backticks: `a`.b as "a".b."""
+    if "`" not in name:
+        return name
+    return "".join(
+        quote_identifier(piece[1:-1].replace("``", "`")) if piece.startswith("`") and piece.endswith("`") else piece
+        for piece in _NAME_TOKEN.findall(name)
+    )
+
+
 def _is_table_not_found(error: duckdb.Error) -> bool:
     """Return whether `error` is Snowflake's for a table that doesn't exist (or that the role can't see).
 
@@ -219,8 +232,8 @@ class SnowflakeBackend(Backend):
         raise DatabaseError(msg)
 
     def table_ref(self, table: str) -> str:
-        """Return `table` as written: Snowflake resolves it, upper-casing its plain parts."""
-        return table.strip()
+        """Return `table` as written (a backtick-quoted part double-quoted): Snowflake upper-cases its plain parts."""
+        return _double_quoted(table.strip())
 
     def column(self, column: str) -> str:
         """Return a configured column with each Snowflake reserved keyword part quoted upper-cased, e.g. info."GROUP".
@@ -228,7 +241,7 @@ class SnowflakeBackend(Backend):
         Snowflake folds a plain name to upper case, so a keyword is quoted as it's stored; other names, also quoted
         ones (whose case Snowflake keeps), stay as written.
         """
-        return quote_reserved(column, _RESERVED_KEYWORDS, lambda part: quote_identifier(part.upper()))
+        return quote_reserved(_double_quoted(column), _RESERVED_KEYWORDS, lambda part: quote_identifier(part.upper()))
 
     def format_filter_value(self, value: object, operator: str) -> str:
         """Format a filter value as a Snowflake literal; LIKE has no default escape character, as in DuckDB."""
@@ -314,7 +327,12 @@ class SnowflakeBackend(Backend):
             rows = self.query(sql).fetchall()
         except duckdb.Error as e:
             if _is_table_not_found(e):
-                # No run has written results yet
+                # No run has written results yet, or the role may not read them: Snowflake doesn't tell which
+                log.warning(
+                    "Snowflake didn't find %s, or the role may not read it: adaptive thresholds have no history (%s)",
+                    result_table,
+                    e,
+                )
                 return []
             msg = f"Could not read the history of adaptive thresholds from {result_table}"
             raise DatabaseError(msg) from e
