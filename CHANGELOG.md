@@ -28,7 +28,8 @@ Types of changes:
   `-o lower_threshold=²`
   ([#435](https://github.com/ottogroup/koality/issues/435))
 - `koality print --format json` wrote an open threshold as `null`, which koality rejects; it's now `1e999`, which
-  JSON readers, koality's too, read as infinity ([#436](https://github.com/ottogroup/koality/issues/436))
+  koality and readers parsing numbers as doubles (Python, JavaScript) read as infinity, while strict ones (e.g. Go's)
+  reject it; a NaN, which JSON can't write, is an error ([#436](https://github.com/ottogroup/koality/issues/436))
 - `-o monitor_only=…` and `-o filters.<name>.parse_as_date=…` were false for anything but `true`, `1` or `yes`, a typo
   too; they're now read as the configuration reads booleans (`on` is true, a typo an error)
   ([#437](https://github.com/ottogroup/koality/issues/437))

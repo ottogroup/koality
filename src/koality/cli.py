@@ -651,9 +651,12 @@ def _bundle_end(config_dict: dict[str, Any], parts: list[str], bundle_lookup: di
             checks = bundle.get("checks")
             in_range = isinstance(checks, list) and int(remaining[0]) < len(checks)
             return in_range and len(remaining) > 1 and not remaining[1].isdecimal()
+        # A field, followed by more parts only if it's a mapping; or a defaults filter's name, which sets its value
+        if remaining[0] in _KNOWN_CHECK_FIELDS:
+            return len(remaining) == 1 or remaining[0] in _MAPPING_FIELDS
         defaults = bundle.get("defaults")
         filters = defaults.get("filters") if isinstance(defaults, dict) else None
-        return remaining[0] in _KNOWN_CHECK_FIELDS or remaining[0] in (filters if isinstance(filters, dict) else {})
+        return len(remaining) == 1 and remaining[0] in (filters if isinstance(filters, dict) else {})
 
     candidates = [end for end in ends if settable(end)]
     if len(candidates) > 1:
@@ -815,6 +818,8 @@ _KNOWN_CHECK_FIELDS = (
     # A check's own, never from the defaults
     | {"metric_name"}
 )
+# Fields whose value is a mapping, which a path may go into
+_MAPPING_FIELDS = frozenset({"filters", "filters_left", "filters_right", "diagnostics", "adaptive_thresholds"})
 # Each check type's own fields, also those it doesn't take from the defaults (e.g. a CustomSqlCheck's `sql`)
 _FIELDS_BY_CHECK_TYPE = {
     get_args(model.model_fields["check_type"].annotation)[0]: frozenset(model.model_fields)
@@ -1725,7 +1730,8 @@ def _config_json(config: Config, indent: int) -> str:
     """Return `config` as JSON that koality reads back: an infinite number (an open threshold) as 1e999.
 
     Pydantic writes infinity as null, which a threshold rejects, and JSON has no literal for it; 1e999 overflows to
-    infinity in IEEE 754 readers, koality's YAML loader too (https://github.com/ottogroup/koality/issues/436).
+    infinity in readers that parse numbers as IEEE 754 doubles (Python's, JavaScript's, koality's YAML loader), while
+    strict ones (e.g. Go's, serde_json) reject it (https://github.com/ottogroup/koality/issues/436).
     """
     marker = f"koality-infinity-{uuid.uuid4().hex}"
 

@@ -7,6 +7,7 @@ import functools
 import json
 import logging
 import re
+import traceback
 import uuid
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping
@@ -1388,9 +1389,10 @@ class CheckExecutor:
                 )
 
     def _log_fatal(self, msg: str, error: BaseException) -> None:
-        """Log `msg` about `error`, which stops the run: with its traceback, unless that may repeat masked_values."""
+        """Log `msg` about `error`, which stops the run, with its traceback, masked_values masked."""
         if self.masked_values:
-            log.error("%s: %s", msg, self._error_text(error))
+            text = "".join(traceback.format_exception(error))
+            log.error("%s\n%s", msg, mask_values(text, self.masked_values))
         else:
             log.error(msg, exc_info=error)
 

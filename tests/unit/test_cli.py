@@ -1804,3 +1804,17 @@ def test_run_doesnt_remove_its_config_by_another_name(runner: CliRunner, tmp_pat
     runner.invoke(cli, ["run", "--config_path", str(config_path), "--format", "json", "--output", str(other_name)])
 
     assert config_path.exists()
+
+
+def test_a_defaults_filter_named_like_the_next_part_isnt_a_reading() -> None:
+    """Bundles sales (a defaults filter eu) and sales.eu: sales.eu.0.x can only be sales.eu's check 0."""
+    config = {
+        "check_bundles": [
+            {"name": "sales", "defaults": {"filters": {"eu": {"column": "r"}}}, "checks": [{}]},
+            {"name": "sales.eu", "checks": [{}]},
+        ],
+    }
+
+    _apply_overwrites_to_dict(config, [("check_bundles.sales.eu.0.lower_threshold", "1")])
+
+    assert config["check_bundles"][1]["checks"][0] == {"lower_threshold": 1}
