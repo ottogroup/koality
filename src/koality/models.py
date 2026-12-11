@@ -352,8 +352,10 @@ def alert_url_problem(url: str) -> str | None:
     Examples:
         >>> alert_url_problem("https://hooks.example/T0/SECRET") is None
         True
-        >>> alert_url_problem("https://ci:12?SECRET@hooks.example/x")
-        "its URL has an @ that isn't the one before its host: percent-encode it as %40"
+        >>> alert_url_problem("https://hooks.example/x?to=ops@example.com") is None
+        True
+        >>> alert_url_problem("https://ci:12?SECRET@hooks.example/x") is None
+        False
 
     """
     # Imported here: only alerts need it
@@ -373,10 +375,28 @@ def alert_url_problem(url: str) -> str | None:
     if parts.scheme not in ("http", "https") or not parts.hostname:
         return "its URL isn't an http(s) URL"
     # A user or password with an unencoded ?, # or / ends the host early: https://ci:12?SECRET@host/x would be sent to
-    # host ci, port 12, with the rest in its query (https://github.com/ottogroup/koality/issues/461)
-    if "@" in parts.path + parts.query + parts.fragment:
-        return "its URL has an @ that isn't the one before its host: percent-encode it as %40"
+    # host ci, port 12, with the rest in its query. Such a host is the user's name, without a dot, while an @ in the
+    # query of a webhook's host (with a dot, or localhost or an IP) is accepted (https://github.com/ottogroup/koality/issues/461)
+    if "@" in parts.path + parts.query and not _a_host_name(parts.hostname):
+        return (
+            "its URL has an @ after a host without a dot, as of a user or password with an unencoded ?, # or /: "
+            "percent-encode them (%3F, %23, %2F), or an @ after the host (%40)"
+        )
     return None
+
+
+def _a_host_name(host: str) -> bool:
+    """Return whether `host` (of a URL) is a host's name, with a dot, localhost or an IP, rather than e.g. a user's."""
+    # Imported here: only alerts need it
+    import ipaddress  # noqa: PLC0415
+
+    if "." in host or host == "localhost":
+        return True
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
 
 
 class AlertConfig(BaseModel):

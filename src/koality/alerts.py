@@ -41,6 +41,10 @@ TIMEOUT = 10
 # A message lists this many checks, then how many more there are
 _MAX_LISTED = 20
 _MAX_MESSAGE_LENGTH = 500
+# A part of an alert URL (e.g. a path segment) at least this long is masked where a server repeats it
+_MIN_MASKED_PART = 8
+# Of an HTTP error's body, at most this much is logged, masked before it's cut, so that a cut doesn't split a secret
+_MAX_ERROR_BODY = 200
 _VARIABLE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _RESULTS = {"fail": "FAIL", "error": "ERROR", "warn": "WARN"}
 
@@ -213,7 +217,8 @@ def _send(alert: AlertConfig, body: dict[str, Any]) -> None:
         detail = ""
         with contextlib.suppress(Exception):  # only for the log
             # A server may repeat the requested path (e.g. "Cannot POST /hooks/<secret>")
-            detail = _mask_url(e.read(200).decode("utf-8", errors="replace").strip(), url)
+            body = e.read(_MAX_ERROR_BODY * 10).decode("utf-8", errors="replace").strip()
+            detail = _mask_url(body, url)[:_MAX_ERROR_BODY]
         e.close()
         _log_failure(alert, host, f"HTTP {e.code} {e.reason}" + (f": {detail}" if detail else ""))
     except Exception as e:  # noqa: BLE001 - an alert never fails the run
@@ -236,9 +241,17 @@ def _mask_url(text: str, url: str) -> str:
         # Masking must not raise out of _send (https://github.com/ottogroup/koality/issues/417)
         return text.replace(url, "<url>") if len(url) > 1 else text
     selector = parts.path + (f"?{parts.query}" if parts.query else "")
-    # The path and the query alone too, and percent-decoded, as servers repeat them (e.g. "Cannot POST /hooks/SEC+RET"
-    # for /hooks/SEC%2BRET?x=1, or "SEC RET" for ?token=SEC+RET)
-    pieces = (selector, parts.path, parts.query)
+    # Also its parts, which servers repeat (e.g. "Cannot POST /hooks/SECRET" of /hooks/SECRET?x=1, "invalid token
+    # SECRET"), also percent-decoded ("SEC+RET" of SEC%2BRET, "SEC RET" of ?token=SEC+RET); a short part (e.g. /api)
+    # is too common, and unlikely a secret
+    pieces = {
+        parts.path,
+        parts.query,
+        *parts.path.split("/"),
+        *(piece for pair in parts.query.split("&") for piece in (pair, pair.partition("=")[2])),
+    }
+    pieces = {piece for piece in pieces if len(piece) >= _MIN_MASKED_PART}
+    pieces |= {selector}
     secrets = {url, repr(selector)[1:-1], *pieces}
     secrets |= {decode(piece) for piece in pieces for decode in (urllib.parse.unquote, urllib.parse.unquote_plus)}
     for secret in sorted(secrets, key=len, reverse=True):

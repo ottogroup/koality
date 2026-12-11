@@ -242,6 +242,8 @@ def test_a_trailing_line_break_of_a_url_is_dropped(
         ("https://hooks.example/hooks/SECRET?x=1", "Cannot POST /hooks/SECRET"),
         ("https://hooks.example/h?token=SEC+RET", "invalid token in /h?token=SEC RET"),
         ("https://hooks.example/h?token=SECRET", "bad request: token=SECRET"),
+        ("https://hooks.example/h?a=1&token=SECRETTOKEN", "bad request: token=SECRETTOKEN"),
+        ("https://hooks.example/hooks/SECRETTOKEN", "unknown hook SECRETTOKEN"),
     ],
 )
 def test_what_a_server_repeats_of_the_path_is_masked(url: str, text: str) -> None:
@@ -249,11 +251,20 @@ def test_what_a_server_repeats_of_the_path_is_masked(url: str, text: str) -> Non
     assert "SEC" not in alerts._mask_url(text, url)  # noqa: SLF001
 
 
-def test_only_the_at_before_the_host_is_accepted() -> None:
-    """Any other @ may end an unencoded user or password, so it's written %40, which servers read as @."""
-    assert alerts._http_host("https://user:pass@hooks.example/x?to=a%40b.example") == "hooks.example"  # noqa: SLF001
-    with pytest.raises(ValueError, match="percent-encode it as %40"):
-        alerts._http_host("https://hooks.example/x?to=a@b.example")  # noqa: SLF001
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://hooks.example/x?to=ops@example.com",
+        "https://chat.example/@team/hook",
+        "http://localhost:8080/x?to=a@b",
+        "http://127.0.0.1:9/x?to=a@b",
+        "https://hooks.example/x#ref@team",
+        "https://user:pass@hooks.example/x",
+    ],
+)
+def test_an_at_after_a_host_name_is_accepted(url: str) -> None:
+    """Only an @ after a host without a dot (e.g. a user's name, ci) is taken for an unencoded user or password."""
+    assert alerts.alert_url_problem(url) is None
 
 
 @pytest.mark.parametrize(
@@ -326,3 +337,9 @@ def test_a_config_error_doesnt_repeat_an_alert_url(
 
     assert "SECRET" not in str(error.value)
     assert "input_value" not in str(error.value)
+
+
+def test_a_short_part_of_the_url_isnt_masked() -> None:
+    """E.g. /api or v=1, which are common words of an error, unlikely secrets."""
+    text = "HTTP 400: /api/v2 deprecated, use v=1x"
+    assert alerts._mask_url(text, "https://hooks.example/api?v=1") == text  # noqa: SLF001
