@@ -33,7 +33,7 @@ The same files have a build-provenance attestation on GitHub, which the [GitHub 
 for a downloaded file:
 
 ```bash
-pip download koality==<version> --no-deps -d dist
+pip download koality==<version> --no-deps --only-binary=:all: --python-version 3.12 -d dist
 gh attestation verify dist/koality-<version>-py3-none-any.whl --repo ottogroup/koality \
     --signer-workflow ottogroup/koality/.github/workflows/release.yml
 ```
