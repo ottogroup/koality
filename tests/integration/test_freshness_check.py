@@ -474,3 +474,9 @@ def test_a_text_timestamps_day_is_its_utc_day(values: list[str], hours: float) -
     """Rows are of the checked day as their age is measured, by the instant (https://github.com/ottogroup/koality/issues/423)."""
     rows = ", ".join(f"('{value}')" for value in values)
     assert _freshness_hours(f"CREATE TABLE t AS SELECT * FROM (VALUES {rows}) AS t(seen)", "seen") == hours  # noqa: S608
+
+
+def test_text_without_an_offset_in_another_session_zone_is_cut_and_aged_alike() -> None:
+    """In a session not in UTC (set in database_setup), text without an offset is cut by its date, as it's aged."""
+    setup = "SET TimeZone = 'America/New_York'; CREATE TABLE t AS SELECT '2024-01-01 22:00:00' AS seen"
+    assert _freshness_hours(setup, "seen") == 2.0

@@ -429,6 +429,10 @@ def format_filter_value(
     return literal(value)
 
 
+#: A time with a UTC offset at the end of a text timestamp (Z, +02, +02:00, -0500, +05:30:00)
+TEXT_UTC_OFFSET = r"[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?([zZ]|[+-][0-9]{2}(:?[0-9]{2}){0,2})$"
+
+
 class SqlDialect:
     """How filter conditions are written in SQL; DuckDB's by default.
 
@@ -463,16 +467,19 @@ class SqlDialect:
         return f"DATE {self.format_filter_value(value, '=')}"
 
     def through_day(self, column: str, day: str) -> str:
-        """Return whether the timestamp or date `column` is on or before `day` (an ISO date), in UTC.
+        """Return whether the timestamp or date `column` is on or before `day` (an ISO date).
 
-        Text (e.g. from SQLite) is read as a timestamp with its UTC offset, as a FreshnessCheck reads its latest
-        value (https://github.com/ottogroup/koality/issues/423), or as a date if it isn't one.
+        In DuckDB, text (e.g. from SQLite) with a UTC offset is compared as the instant it is, as a FreshnessCheck
+        reads its latest value (https://github.com/ottogroup/koality/issues/423); other values by their date.
         """
         next_day = (dt.date.fromisoformat(day) + dt.timedelta(days=1)).isoformat()
         by_date = f"{self.date_column(column)} <= {self.date_literal(day)}"
+        # As text, which binds for any type, though only text takes that branch
+        text = f"trim(CAST({column} AS VARCHAR))"
         return (
-            f"(CASE WHEN typeof({column}) = 'VARCHAR' THEN COALESCE(TRY_CAST({column} AS TIMESTAMPTZ) < "
-            f"TIMESTAMPTZ '{next_day} 00:00:00+00', {by_date}) ELSE {by_date} END)"
+            f"CASE WHEN typeof({column}) = 'VARCHAR' AND regexp_matches({text}, '{TEXT_UTC_OFFSET}') "
+            f"THEN COALESCE(TRY_CAST({text} AS TIMESTAMPTZ) < TIMESTAMPTZ '{next_day} 00:00:00+00', "
+            f"{by_date}) ELSE {by_date} END"
         )
 
     def regex_match(self, value: str, pattern: str) -> str:

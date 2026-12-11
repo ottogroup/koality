@@ -24,6 +24,7 @@ from koality.models import (
 )
 from koality.utils import (
     DUCKDB_DIALECT,
+    TEXT_UTC_OFFSET,
     SqlDialect,
     column_name_part,
     execute_query,
@@ -3140,8 +3141,6 @@ class FreshnessCheck(DataQualityCheck):
 
     #: Seconds per unit
     UNITS: ClassVar[dict[str, int]] = {"minutes": 60, "hours": 3600, "days": 86400}
-    #: A time with a UTC offset at the end of a text timestamp (Z, +02, +02:00, -0500, +05:30:00)
-    UTC_OFFSET: ClassVar[str] = r"[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?([zZ]|[+-][0-9]{2}(:?[0-9]{2}){0,2})$"
 
     def __init__(
         self,
@@ -3211,15 +3210,13 @@ class FreshnessCheck(DataQualityCheck):
         where = self.assemble_where_statement(filters, strip_dotted_columns=False, dialect=dialect)
         if self.last_day is not None:
             day = self.last_day.isoformat()
-            # The check column read as its latest value is (a text timestamp with its UTC offset)
-            conditions = [dialect.through_day(dialect.column(self.check_column), day)]
+            columns = [self.check_column]
             if self.date_column not in (None, self.check_column):
                 # Also on the date filter's column: rows of later days don't count, and a partitioned source (e.g.
                 # BigQuery with require_partition_filter) gets a filter on its partition column
-                conditions.append(
-                    f"{dialect.date_column(dialect.column(self.date_column))} <= {dialect.date_literal(day)}",
-                )
-            for condition in conditions:
+                columns.append(self.date_column)
+            # Read as the latest value is (a text timestamp with its UTC offset)
+            for condition in (dialect.through_day(dialect.column(column), day) for column in columns):
                 where = f"{where}\n    AND {condition}" if where else f"WHERE\n    {condition}"
         return f"""
         SELECT
@@ -3242,7 +3239,7 @@ class FreshnessCheck(DataQualityCheck):
         # in UTC, or with its UTC offset if it has one, which a cast to TIMESTAMP drops
         # (https://github.com/ottogroup/koality/issues/423)
         latest = (
-            f"COALESCE(CASE WHEN regexp_matches(trim(latest), '{self.UTC_OFFSET}') "
+            f"COALESCE(CASE WHEN regexp_matches(trim(latest), '{TEXT_UTC_OFFSET}') "
             "THEN epoch(TRY_CAST(trim(latest) AS TIMESTAMPTZ)) END, epoch(CAST(latest AS TIMESTAMP)))"
             if self._latest_is_text
             else "epoch(latest)"

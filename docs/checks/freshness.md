@@ -58,8 +58,8 @@ FROM
         FROM
             "orders"
         WHERE
-            (CASE WHEN typeof(updated_at) = 'VARCHAR' THEN COALESCE(TRY_CAST(updated_at AS TIMESTAMPTZ) < TIMESTAMPTZ '2024-02-01 00:00:00+00', CAST(updated_at AS DATE) <= DATE '2024-01-31') ELSE CAST(updated_at AS DATE) <= DATE '2024-01-31' END)
-        AND CAST(order_date AS DATE) <= DATE '2024-01-31'
+            CASE WHEN typeof(updated_at) = 'VARCHAR' AND regexp_matches(trim(CAST(updated_at AS VARCHAR)), '[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?([zZ]|[+-][0-9]{2}(:?[0-9]{2}){0,2})$') THEN COALESCE(TRY_CAST(trim(CAST(updated_at AS VARCHAR)) AS TIMESTAMPTZ) < TIMESTAMPTZ '2024-02-01 00:00:00+00', CAST(updated_at AS DATE) <= DATE '2024-01-31') ELSE CAST(updated_at AS DATE) <= DATE '2024-01-31' END
+        AND CASE WHEN typeof(order_date) = 'VARCHAR' AND regexp_matches(trim(CAST(order_date AS VARCHAR)), '[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?([zZ]|[+-][0-9]{2}(:?[0-9]{2}){0,2})$') THEN COALESCE(TRY_CAST(trim(CAST(order_date AS VARCHAR)) AS TIMESTAMPTZ) < TIMESTAMPTZ '2024-02-01 00:00:00+00', CAST(order_date AS DATE) <= DATE '2024-01-31') ELSE CAST(order_date AS DATE) <= DATE '2024-01-31' END
     ) AS latest_value
 ```
 

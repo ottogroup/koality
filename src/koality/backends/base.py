@@ -78,6 +78,10 @@ class Backend(SqlDialect, abc.ABC):
     #: The least bytes a query is billed for, for a source that bills the bytes a query processes (e.g. BigQuery)
     min_billed_bytes: ClassVar[int] = 0
 
+    def through_day(self, column: str, day: str) -> str:
+        """Return whether `column` is on or before `day` by its date, in SQL a source takes (not DuckDB's text rule)."""
+        return f"{self.date_column(column)} <= {self.date_literal(day)}"
+
     def __init__(
         self,
         duckdb_client: duckdb.DuckDBPyConnection,
