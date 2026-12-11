@@ -91,6 +91,7 @@ starts and removes for the test session:
 | Parquet and CSV files on S3 | [moto](https://docs.getmoto.org/) server, read with `httpfs` |
 | Iceberg | `apache/iceberg-rest-fixture` with its warehouse on moto, attached with the `iceberg` extension; results are also written to it |
 | BigQuery | [`goccy/bigquery-emulator`](https://github.com/goccy/bigquery-emulator), attached with the `bigquery` extension |
+| Unity Catalog | `unitycatalog/unitycatalog` (OSS) with its managed storage in a local directory, attached with the `unity_catalog` extension; results are also written to it |
 
 These tests are marked `services` and excluded from `poe test`. They need Docker
 and the `services` dependency group:

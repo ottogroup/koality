@@ -4,13 +4,14 @@
 The same fixture data and check configs run through `CheckExecutor` once per backend: the session's in-memory
 DuckDB database, an attached DuckDB file, an attached SQLite file and a DuckLake, and (marked `services`, opt-in with
 KOALITY_SERVICES=1) emulated services started with testcontainers: Postgres, Parquet and CSV files on S3 (moto),
-Iceberg through a REST catalog, and BigQuery (goccy/bigquery-emulator). The data is adversarial on purpose:
-quotes in values and filter values, NULLs, a mixed-case table and column, an empty table and (where the backend
-has structs) a dotted struct column.
+Iceberg through a REST catalog, BigQuery (goccy/bigquery-emulator) and Delta tables in Unity Catalog OSS. The data
+is adversarial on purpose: quotes in values and filter values, NULLs, a mixed-case table and column, an empty table
+and (where the backend has structs) a dotted struct column.
 """
 
 import difflib
 import functools
+import json
 import math
 import os
 import statistics
@@ -149,6 +150,7 @@ POSTGRES_IMAGE = "postgres:17-alpine"
 MOTO_IMAGE = "motoserver/moto:5.2.6"
 ICEBERG_REST_IMAGE = "apache/iceberg-rest-fixture:1.10.1"
 BIGQUERY_EMULATOR_IMAGE = "ghcr.io/goccy/bigquery-emulator:0.8.1"
+UNITY_CATALOG_IMAGE = "unitycatalog/unitycatalog:v0.7.0"
 S3_KEY = "koality"
 
 SERVICE_BACKENDS = [
@@ -157,6 +159,7 @@ SERVICE_BACKENDS = [
     Backend("s3_csv", accessor="", has_structs=False, service="s3_csv_service"),
     Backend("iceberg_rest", accessor="src", has_structs=True, service="iceberg_service", table_prefix="contract."),
     Backend("bigquery_emulator", accessor="bq", has_structs=True, service="bigquery_service", table_prefix="contract."),
+    Backend("unity_catalog", accessor="src", has_structs=True, service="unity_catalog_service"),
 ]
 
 
@@ -411,6 +414,61 @@ def bigquery_service(services_enabled: None) -> Iterator[Service]:  # noqa: ARG0
                 conn.execute("CALL bigquery_execute('bq', ?)", [statement])
         conn.close()
         yield Service(setup, EmulatorBigQueryBackend)
+
+
+def _unity_catalog_create(endpoint: str, securable: str, body: dict) -> None:
+    """Create a catalog or schema through Unity Catalog's REST API (DuckDB's extension creates neither)."""
+    request = urllib.request.Request(  # noqa: S310
+        f"{endpoint}/api/2.1/unity-catalog/{securable}",
+        data=json.dumps(body).encode(),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=30):  # noqa: S310
+            pass
+    except urllib.error.HTTPError as e:
+        msg = f"Unity Catalog refused to create {body['name']}: {e.read().decode()}"
+        raise RuntimeError(msg) from e
+
+
+@pytest.fixture(scope="session")
+def unity_catalog_service(
+    services_enabled: None,  # noqa: ARG001
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Iterator[Service]:
+    """Start Unity Catalog OSS with the fixture tables in schema `contract`, attached through `unity_catalog`.
+
+    The catalog's managed storage is a local directory: DuckDB writes and reads the tables' Delta files itself, and
+    the server only keeps their metadata and commits, so it needn't reach the directory
+    (https://github.com/ottogroup/koality/issues/449).
+    """
+    from testcontainers.core.container import DockerContainer  # noqa: PLC0415
+    from testcontainers.core.wait_strategies import HttpWaitStrategy  # noqa: PLC0415
+
+    container = (
+        DockerContainer(UNITY_CATALOG_IMAGE)
+        .with_exposed_ports(8080)
+        .waiting_for(HttpWaitStrategy(8080, "/api/2.1/unity-catalog/catalogs"))
+    )
+    with container:
+        endpoint = f"http://{container.get_container_host_ip()}:{container.get_exposed_port(8080)}"
+        storage = tmp_path_factory.mktemp("unity_catalog")
+        _unity_catalog_create(endpoint, "catalogs", {"name": "koality", "storage_root": storage.as_uri()})
+        # `dqm` for the results, apart from the fixture tables
+        for schema in ("contract", "dqm"):
+            _unity_catalog_create(endpoint, "schemas", {"name": schema, "catalog_name": "koality"})
+        setup = (
+            "INSTALL unity_catalog; INSTALL delta; LOAD unity_catalog; LOAD delta; "
+            # The OSS server, without authorization, ignores the token
+            f"CREATE SECRET (TYPE unity_catalog, TOKEN 'oss', ENDPOINT '{endpoint}', AWS_REGION 'us-east-1'); "
+            # Unity Catalog OSS reports no default schema
+            "ATTACH 'koality' AS src (TYPE unity_catalog, DEFAULT_SCHEMA 'contract')"
+        )
+        conn = _connect(setup)
+        _execute_each(conn, _fixture_sql("src.contract.", structs=True))
+        conn.close()
+        yield Service(setup)
 
 
 @dataclass(frozen=True)
@@ -1484,6 +1542,57 @@ def test_results_persist_to_iceberg(
     finally:
         conn.close()
     assert rows == [("row_count", 4.0, "SUCCESS")] * 2
+
+
+@pytest.mark.services
+def test_results_and_keys_persist_to_unity_catalog(
+    unity_catalog_service: Service,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """`result_table` and `keys_table` are created as managed Delta tables in the catalog, and a second run appends.
+
+    https://github.com/ottogroup/koality/issues/449
+    """
+    setup = unity_catalog_service.database_setup
+    config = Config.model_validate(
+        {
+            "name": "unity-catalog-results",
+            "database_setup": setup,
+            "database_accessor": "src",
+            "defaults": {"result_table": "dqm.results", "keys_table": "dqm.keys", "filters": DATE_FILTER},
+            "check_bundles": [
+                {
+                    "name": "bundle",
+                    "defaults": {"table": "ShopOrders"},
+                    "checks": [
+                        {"check_type": "CountCheck", "check_column": "*", "lower_threshold": 1},
+                        {
+                            "check_type": "NullRatioCheck",
+                            "check_column": "amount",
+                            "upper_threshold": 0,
+                            "diagnostics": {"key_columns": ["skuCode"]},
+                        },
+                    ],
+                },
+            ],
+        },
+    )
+
+    for _ in range(2):
+        executor = make_executor(config)
+        executor.run()
+        assert not executor.check_errored, executor.result_dicts
+
+    conn = _connect(setup)
+    try:
+        results = conn.execute(
+            'SELECT "METRIC_NAME", "VALUE", "RESULT" FROM src.dqm.results ORDER BY ALL',
+        ).fetchall()
+        keys = conn.execute('SELECT "METRIC_NAME", "KEYS" FROM src.dqm.keys').fetchall()
+    finally:
+        conn.close()
+    assert results == [("amount_null_ratio", 0.25, "FAIL")] * 2 + [("row_count", 4.0, "SUCCESS")] * 2
+    assert keys == [("amount_null_ratio", '{"skuCode": "X 1"}')] * 2
 
 
 def test_results_and_keys_persist_to_ducklake(

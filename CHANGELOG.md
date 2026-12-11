@@ -21,6 +21,11 @@ Types of changes:
 - DuckLake is tested: every test run runs every check type against a DuckLake (metadata in a DuckDB file, data in a
   local directory) and writes `result_table` and `keys_table` to it; the docs have a DuckLake setup page
   ([#446](https://github.com/ottogroup/koality/issues/446))
+- Delta tables in a Unity Catalog (Databricks or Unity Catalog OSS), attached through DuckDB's `unity_catalog` and
+  `delta` extensions, are documented (secrets, `DEFAULT_SCHEMA`, platforms) and tested: the contract suite against
+  emulated services (`poe test_services`) runs every check type against Unity Catalog OSS 0.7.0 and writes
+  `result_table` and `keys_table` to it as managed Delta tables. They work through the default backend; Databricks
+  itself isn't tested ([#449](https://github.com/ottogroup/koality/issues/449))
 - `RelChangeCheck`: the relative change of a day's aggregate (`count`, `distinct_count`, `sum`, `avg`, `min` or
   `max`) of a column from the average of the `rolling_days` days before, optionally of every `period`th day only
   (e.g. 7, the same weekday); from an average of 0, a change to anything but 0 is infinite
