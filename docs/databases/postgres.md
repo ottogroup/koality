@@ -90,6 +90,12 @@ This is DuckDB's default (`pg_enable_filter_pushdown`; DuckDB 2.0 also pushes wh
 can, `pg_enable_remote_pushdown`). To see the statements sent to Postgres, add `SET pg_debug_show_queries = true;`
 to `database_setup`. Other settings of the extension, e.g. its connection pool, can be set there too.
 
+A filter with negative infinity (e.g. `x > -inf`, to leave out non-finite values) isn't sent to Postgres: the extension
+sends it as `'inf'`. DuckDB applies it to the fetched rows, and a check with it isn't computed at the source with
+`aggregate_at_source` ([#704](https://github.com/ottogroup/koality/issues/704)). So is a text value with a backslash,
+which the extension doesn't escape, and which Postgres reads as an escape with `standard_conforming_strings` off
+([#716](https://github.com/ottogroup/koality/issues/716)).
+
 A column with a nondeterministic collation (e.g. a case-insensitive ICU one, `deterministic = false`) compares and
 counts text by it in Postgres, e.g. `'ok'` and `'OK'` as one value, also in a query the extension pushes to
 Postgres as a whole. Koality's values are DuckDB's, also with `aggregate_at_source`: with DuckDB 2.0's `postgres`

@@ -48,12 +48,14 @@ S3 and Iceberg tables, among others. [Databases](databases/index.md) lists what'
 ### 1. Create a Configuration File
 
 `koality init` writes a starting point: `koality init --template` a commented example, and `koality init --table` a
-configuration proposed from a table's data. It profiles the table (with a date column, the rows of its latest date;
-`--date_column` names it, `--no_date_column` profiles all rows), proposes a `CountCheck`, a `RelCountChangeCheck`, a
-`NullRatioCheck` per column, a `ValueSetCheck` per text column with few values and a `DuplicateCheck` per unique
-key-like column, runs them on that data and sets each threshold around its result, so the configuration passes
-`koality validate --connect` and `koality run` on it. Review the checks and thresholds, and set the date filter's
-value to e.g. `yesterday` for daily runs:
+configuration proposed from a table's data. It profiles the table (with a date column, the rows of its latest date,
+not one far ahead such as `9999-12-31`; `--date_column` names it, `--no_date_column` profiles all rows), proposes a
+`CountCheck`, a `RelCountChangeCheck`, a `NullRatioCheck` per column, a `ValueSetCheck` per text column with few values
+and a `DuplicateCheck` per unique key-like column, runs them on that data and sets each threshold around its result,
+so the configuration passes `koality validate --connect` and `koality run` on it. A check whose thresholds couldn't
+fail isn't proposed, but named in the file's header (e.g. a `NullRatioCheck` of a column that's always NULL), and a
+latest day with far fewer rows than the days before gets a warning: it may be incomplete. Review the checks and
+thresholds, and set the date filter's value to e.g. `yesterday` for daily runs:
 
 ```bash
 koality init --table orders --database_setup "ATTACH 'shop.duckdb' AS shop (READ_ONLY)" \
@@ -101,6 +103,11 @@ check_bundles:
 
 - **`extensions`**: DuckDB extensions to install (if missing) and load before `database_setup` runs, e.g. `bigquery` from the `community` repository. See [DuckDB extensions](configuration.md#duckdb-extensions).
 - **`database_setup`**: SQL commands executed when the CheckExecutor initializes. Use this to attach databases, create secrets, and configure connections.
+  A relative path in it (`ATTACH 'my_database.duckdb'`) is relative to the directory koality runs in, not to the
+  configuration's file: run from another directory, DuckDB creates a new, empty database there (koality warns of it on
+  that run).
+  Attach a database you only read with `(READ_ONLY)`, as `koality init`'s example does: a missing file is then an
+  error. The example above attaches `my_db` writable, as its `result_table` is written there.
 - **`database_accessor`**: The alias/name of your attached database. Koality uses this to identify the database type and route queries appropriately.
 
 **Example for Google Cloud BigQuery:**

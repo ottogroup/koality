@@ -1136,6 +1136,56 @@ class TestFilterValues:
         )
         assert self._where(config) == "WHERE\n    ds = '2024-01-10'\nAND\n    ds IN ('2024-01-10')"
 
+    def test_an_unquoted_yaml_timestamp_stays_as_written(self) -> None:
+        """Not Python's text of a datetime (https://github.com/ottogroup/koality/issues/682)."""
+        config = _filter_config(
+            "{at: {column: ts, value: 2024-03-20T12:00:00Z}, "
+            "until: {column: ts, value: 2024-03-20 12:00:00.5+01:00, operator: '<='}, "
+            "times: {column: ts, value: [2024-03-20T08:00:00+05:30], operator: IN}}",
+        )
+        assert self._where(config) == (
+            "WHERE\n    ts = '2024-03-20T12:00:00Z'\nAND\n    ts <= '2024-03-20 12:00:00.5+01:00'"
+            "\nAND\n    ts IN ('2024-03-20T08:00:00+05:30')"
+        )
+
+    def test_a_yaml_timestamp_iso_doesnt_write_is_pythons_text(self) -> None:
+        """Which DuckDB reads, unlike e.g. a space before the zone or a lower-case t, as before.
+
+        https://github.com/ottogroup/koality/issues/682
+        """
+        config = _filter_config(
+            "{a: {column: ts, value: 2024-03-20 12:00:00 +01:00}, b: {column: ts, value: 2024-3-5 1:00:00}, "
+            "c: {column: ts, value: 2024-03-20t12:00:00Z}}",
+        )
+        assert self._where(config) == (
+            "WHERE\n    ts = '2024-03-20 12:00:00+01:00'\nAND\n    ts = '2024-03-05 01:00:00'"
+            "\nAND\n    ts = '2024-03-20 12:00:00+00:00'"
+        )
+
+    @pytest.mark.parametrize(
+        ("bounds", "inverted"),
+        [
+            ("{min_value: 2024-03-21 00:00:00, max_value: 2024-03-20 00:00:00}", True),
+            ("{min_value: 2024-03-20T12:00:00Z, max_value: 2024-03-20T08:00:00Z}", True),
+            ("{min_value: 2024-03-20T08:00:00Z, max_value: 2024-03-20T12:00:00Z}", False),
+            # An earlier instant, but later text: not inverted on a text column
+            ("{min_value: 2024-03-20T23:00:00-05:00, max_value: 2024-03-21T00:00:00Z}", False),
+            ("{min_value: b, max_value: a}", False),
+        ],
+    )
+    def test_a_range_of_yaml_timestamps_the_wrong_way_round_is_a_configuration_error(
+        self,
+        bounds: str,
+        inverted: bool,  # noqa: FBT001
+    ) -> None:
+        """As of datetimes before (https://github.com/ottogroup/koality/issues/682)."""
+        check = "{check_type: RangeRatioCheck, table: t1, check_column: ts, " + bounds[1:]
+        if inverted:
+            with pytest.raises(ValueError, match="is above its max_value"):
+                _filter_config("{}", check)
+        else:
+            _filter_config("{}", check)
+
     def test_a_list_of_dates_is_parsed_with_parse_as_date(self) -> None:
         """Each date of an IN list (https://github.com/ottogroup/koality/issues/424)."""
         config = _filter_config(
@@ -1147,6 +1197,20 @@ class TestFilterValues:
         """The date filter's value is its results' DATE (https://github.com/ottogroup/koality/issues/424)."""
         with pytest.raises(ValueError, match="Filter 'day' in check 'CountCheck' \\(bundle 'b'\\) is the date filter"):
             _filter_config("{day: {column: d, value: ['2024-01-01', '2024-01-02'], operator: IN, type: date}}")
+
+    @pytest.mark.parametrize(
+        ("value", "parse_as_date"),
+        [("today-20240105", False), ("[yesterday, Tomorrow+99999999]", True)],
+    )
+    def test_a_relative_date_out_of_the_range_of_dates_is_a_configuration_error(
+        self,
+        value: str,
+        parse_as_date: bool,  # noqa: FBT001
+    ) -> None:
+        """Not an OverflowError (https://github.com/ottogroup/koality/issues/685)."""
+        how = "parse_as_date: true, operator: IN" if parse_as_date else "type: date"
+        with pytest.raises(ValueError, match="whose offset takes it out of the range of dates"):
+            _filter_config(f"{{d: {{column: d, value: {value}, {how}}}}}")
 
     @pytest.mark.parametrize("value", ["notadate", "[2024-01-01, notadate]"])
     def test_a_value_parsed_as_a_date_that_isnt_one_is_a_configuration_error(self, value: str) -> None:
@@ -1442,13 +1506,14 @@ def test_value_set_keeps_an_unquoted_yaml_date() -> None:
     assert config.check_bundles[0].checks[0].value_set == {dt.date(2024, 1, 10)}
 
 
-def test_value_set_keeps_an_unquoted_yaml_timestamp() -> None:
-    """As a filter's value does."""
+def test_value_set_keeps_an_unquoted_yaml_timestamp_as_written() -> None:
+    """As a filter's value does, not as Python's text of a datetime (https://github.com/ottogroup/koality/issues/682)."""
     config = _filter_config(
         "{}",
-        "{check_type: ValuesInSetCheck, table: t1, check_column: d, value_set: [2024-01-10 08:00:00]}",
+        "{check_type: ValuesInSetCheck, table: t1, check_column: d, "
+        "value_set: [2024-01-10 08:00:00, 2024-03-20T08:00:00Z]}",
     )
-    assert config.check_bundles[0].checks[0].value_set == {dt.datetime(2024, 1, 10, 8)}  # noqa: DTZ001
+    assert config.check_bundles[0].checks[0].value_set == {"2024-01-10 08:00:00", "2024-03-20T08:00:00Z"}
 
 
 def test_a_timestamp_and_its_iso_text_measure_other_values() -> None:

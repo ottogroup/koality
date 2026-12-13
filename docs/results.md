@@ -36,7 +36,8 @@ defaults:
 Outside BigQuery, `VALUE`, `LOWER_THRESHOLD` and `UPPER_THRESHOLD` are `DOUBLE` (open thresholds are `±inf`, as
 DuckDB and PostgreSQL store them; MySQL, MariaDB and SQL Server, which have no infinity, store them and a NaN value as
 `NULL`), `DATE` is a `DATE`, `INSERT_TIMESTAMP` is a
-UTC `TIMESTAMP` (SQLite, which has neither type, stores both as text), and the other fields are `VARCHAR`. The
+UTC `TIMESTAMP` (SQLite, which has neither type, stores both as text; an existing table's `TIMESTAMP WITH TIME ZONE`
+gets the run's instant, also with `SET TimeZone`), and the other fields are `VARCHAR`. The
 identifier column is named as in the result dictionary (`IDENTIFIER`, or per `identifier_format`).
 
 For BigQuery, `result_table` (`dataset.table` or `project.dataset.table`) is put in backticks as a check's `table` is,
