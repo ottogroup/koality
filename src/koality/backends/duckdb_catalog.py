@@ -181,14 +181,14 @@ class DuckDBBackend(Backend):
                 self.duckdb_client.sql(f"CREATE TABLE IF NOT EXISTS {target} ({column_definitions})")
                 with_time_zone = False
             # Naive UTC, or into a TIMESTAMP WITH TIME ZONE its instant, which DuckDB would read a naive value into in
-            # the session's time zone (https://github.com/ottogroup/koality/issues/684)
-            utc = now.astimezone(dt.UTC) if now.tzinfo else now.replace(tzinfo=dt.UTC)
-            insert_timestamp = utc if with_time_zone else utc.replace(tzinfo=None)
+            # the session's time zone (https://github.com/ottogroup/koality/issues/684). Bound naive and converted in
+            # SQL: an aware value would need Python's zoneinfo, which Windows has no database of
+            insert_timestamp = (now.astimezone(dt.UTC) if now.tzinfo else now).replace(tzinfo=None)
             # A list parameter per column, unnested into the rows: a statement of one parameter per value takes DuckDB
             # about 20 KB of memory per row to prepare, gigabytes for a keys_table's many rows
             # (https://github.com/ottogroup/koality/issues/553)
             selected = ", ".join(
-                ("?::TIMESTAMPTZ" if with_time_zone else "?::TIMESTAMP")
+                ("timezone('UTC', ?::TIMESTAMP)" if with_time_zone else "?::TIMESTAMP")
                 if name == "INSERT_TIMESTAMP"
                 else f"UNNEST(?::{type_}[])"
                 for name, type_ in columns.items()

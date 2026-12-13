@@ -624,9 +624,12 @@ def test_insert_timestamp_is_the_runs_instant_in_any_session_time_zone(column_ty
         run_at = executor.written_insert_timestamp
         assert run_at is not None
         conn = executor.duckdb_client
-        conn.execute("SET TimeZone = 'UTC'")
-        written = conn.execute("SELECT DISTINCT INSERT_TIMESTAMP FROM res.results").fetchall()
-        conn.execute(f"SET TimeZone = '{time_zone}'")
+        # As naive UTC: a TIMESTAMPTZ in Python needs zoneinfo, which Windows has no database of
+        written = conn.execute(
+            "SELECT DISTINCT timezone('UTC', INSERT_TIMESTAMP) FROM res.results"
+            if column_type == "TIMESTAMPTZ"
+            else "SELECT DISTINCT INSERT_TIMESTAMP FROM res.results",
+        ).fetchall()
         history = executor.backend.read_results(
             "res.main.results",
             "IDENTIFIER",
@@ -636,6 +639,6 @@ def test_insert_timestamp_is_the_runs_instant_in_any_session_time_zone(column_ty
     finally:
         executor.duckdb_client.close()
 
-    utc = run_at.astimezone(dt.UTC)
-    assert written == [(utc if column_type == "TIMESTAMPTZ" else utc.replace(tzinfo=None),)]
-    assert [row["INSERT_TIMESTAMP"] for row in history] == [utc.replace(tzinfo=None)]
+    utc = run_at.astimezone(dt.UTC).replace(tzinfo=None)
+    assert written == [(utc,)]
+    assert [row["INSERT_TIMESTAMP"] for row in history] == [utc]
