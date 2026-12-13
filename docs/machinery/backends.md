@@ -35,6 +35,12 @@
     options:
       heading_level: 3
 
+## Amazon Redshift (`koality.backends.redshift`)
+
+::: koality.backends.redshift
+    options:
+      heading_level: 3
+
 ## BigQuery (`koality.backends.bigquery`)
 
 ::: koality.backends.bigquery

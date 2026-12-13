@@ -1,0 +1,365 @@
+# Copyright (c) 2026 koality maintainers
+"""The Redshift backend's SQL, without Redshift: what it sends through `redshift_query`, and how it reads the answer.
+
+https://github.com/ottogroup/koality/issues/567 (not tested against Redshift yet)
+"""
+
+import datetime as dt
+import logging
+import math
+
+import duckdb
+import pytest
+
+from koality.backends import DuckDBBackend, RedshiftBackend, backend_for, redshift_literal
+from koality.checks import _is_missing_table
+from koality.exceptions import DatabaseError
+from koality.executor import create_checks, data_requirements, fetch_query, fetches_remote_rows, source_aggregate
+from koality.models import Config, DatabaseProvider
+
+pytestmark = pytest.mark.unit
+
+NOW = dt.datetime(2024, 1, 10, 12, 30, tzinfo=dt.UTC)
+NOT_FOUND = 'ERROR: relation "dq.results" does not exist\nSQLSTATE: 42P01'
+
+
+def _provider(name: str = "rs") -> DatabaseProvider:
+    return DatabaseProvider(
+        database_name=name,
+        database_oid=1,
+        path="",
+        comment=None,
+        tags={},
+        internal=False,
+        type="redshift",
+        readonly=False,
+        encrypted=False,
+        cipher=None,
+    )
+
+
+class _Recording(RedshiftBackend):
+    """Records the SQL sent to Redshift; answers with `answer`'s rows, or raises the next of `errors`."""
+
+    def __init__(self, answer: str = "SELECT 1 AS n WHERE FALSE", errors: list[str] | None = None) -> None:
+        super().__init__(duckdb.connect(), "rs", _provider())
+        self.sent: list[str] = []
+        self.answer = answer
+        self.errors = errors or []
+
+    def query(self, sql: str) -> duckdb.DuckDBPyRelation:
+        self.sent.append(sql)
+        if self.errors:
+            raise duckdb.IOException(self.errors.pop(0))
+        return self.duckdb_client.query(self.answer)
+
+
+def _config(checks: list[dict], **filters: dict) -> Config:
+    return Config.model_validate(
+        {
+            "name": "rs",
+            "database_setup": "",
+            "database_accessor": "rs",
+            "defaults": {
+                "table": "sales.orders",
+                "filters": {"day": {"column": "order_date", "value": "2024-01-10", "type": "date"}, **filters},
+            },
+            "check_bundles": [{"name": "b", "checks": checks}],
+        },
+    )
+
+
+def test_a_redshift_handle_gets_the_redshift_backend() -> None:
+    """By the attached database's type, as AWS's `redshift` extension attaches it."""
+    client = duckdb.connect()
+
+    assert type(backend_for(client, "rs", _provider())) is RedshiftBackend
+    assert type(backend_for(client, "rs", None)) is DuckDBBackend
+
+
+def test_query_sends_the_sql_through_redshift_query_with_the_attached_name() -> None:
+    """As the handle was attached (redshift_query takes its name), and held in a TEMP table, so it runs once."""
+    client = duckdb.connect()
+    client.execute("CREATE MACRO redshift_query(handle, sql) AS TABLE SELECT handle, sql")
+    backend = RedshiftBackend(client, "RS", _provider("rs"))
+
+    assert backend.query("SELECT 'it''s'").fetchall() == [("rs", "SELECT 'it''s'")]
+
+
+def test_a_question_mark_in_the_sql_is_refused() -> None:
+    """The extension's driver would take it for a parameter marker, also in a quoted name."""
+    backend = RedshiftBackend(duckdb.connect(), "rs", _provider())
+
+    with pytest.raises(DatabaseError, match=r"reads a \? in SQL as a parameter marker"):
+        backend.query('SELECT "why?" FROM orders')
+
+
+@pytest.mark.parametrize(
+    ("value", "literal"),
+    [
+        ("O'Brien", "'O''Brien'"),
+        ("", "''"),
+        ("a?b", "('a' || CHR(63) || 'b')"),
+        ("?", "CHR(63)"),
+        ("a\\b", "('a' || CHR(92) || 'b')"),
+        (1.5, "1.5"),
+        (True, "TRUE"),
+        (None, "NULL"),
+        (math.inf, "CAST('Infinity' AS DOUBLE PRECISION)"),
+        (-math.inf, "CAST('-Infinity' AS DOUBLE PRECISION)"),
+        (math.nan, "CAST('NaN' AS DOUBLE PRECISION)"),
+    ],
+)
+def test_redshift_literals(value: object, literal: str) -> None:
+    """A ? and a backslash as CHR(...); quotes doubled; special floats cast from text."""
+    assert redshift_literal(value) == literal
+
+
+@pytest.mark.parametrize("text", ["a?b\\c'?", "??", "\\", "x"])
+def test_a_string_literal_is_the_string(text: str) -> None:
+    """Evaluated (here by DuckDB, which has CHR and || too), the expression is the text again."""
+    assert duckdb.sql(f"SELECT {redshift_literal(text)}").fetchall() == [(text,)]
+
+
+def test_a_like_pattern_s_backslash_matches_itself() -> None:
+    """Redshift's LIKE escapes with a backslash by default; DuckDB's, where checks run, doesn't."""
+    backend = RedshiftBackend(duckdb.connect(), "rs", None)
+
+    assert backend.format_filter_value("a\\_", "LIKE") == "('a' || CHR(92) || CHR(92) || '_')"
+    assert backend.format_filter_value("a\\_", "=") == "('a' || CHR(92) || '_')"
+    assert backend.format_filter_value(["x", "y?"], "IN") == "('x', ('y' || CHR(63)))"
+
+
+@pytest.mark.parametrize(
+    ("column", "written"),
+    [("order", '"order"'), ("info.Open", 'info."open"'), ("amount", "amount"), ("`my col`", '"my col"')],
+)
+def test_a_reserved_word_column_is_quoted(column: str, written: str) -> None:
+    """Redshift's reserved words (e.g. open, timestamp) in lower case, as stored; backticks as double quotes."""
+    assert RedshiftBackend(duckdb.connect(), "rs", None).column(column) == written
+
+
+def test_the_fetch_query_is_in_redshift_sql() -> None:
+    """The columns, the table as written, the date filter and Redshift literals."""
+    (check,) = create_checks(
+        _config(
+            [{"check_type": "NullRatioCheck", "check_column": "open", "upper_threshold": 1}],
+            shop={"column": "shop", "value": "O'Brien?"},
+        ),
+    )
+    backend = RedshiftBackend(duckdb.connect(), "rs", None)
+
+    query = fetch_query("sales.orders", data_requirements([check])["sales.orders"], backend)
+
+    assert " ".join(query.split()) == (
+        'SELECT "open", order_date, shop FROM sales.orders '
+        "WHERE (CAST(order_date AS DATE) = DATE '2024-01-10' AND shop = ('O''Brien' || CHR(63)))"
+    )
+
+
+def test_no_aggregate_is_computed_in_redshift() -> None:
+    """Redshift's AVG keeps a DECIMAL's scale and an integer's type, so a check's rows are fetched instead."""
+    checks = create_checks(
+        _config(
+            [
+                {"check_type": "NullRatioCheck", "check_column": "amount", "upper_threshold": 1},
+                {"check_type": "CountCheck", "check_column": "*", "lower_threshold": 1},
+                {
+                    "check_type": "ReconciliationCheck",
+                    "name": "totals",
+                    "left_table": "sales.orders",
+                    "right_table": "dwh.orders",
+                    "right_accessor": "other",
+                    "aggregate": "sum",
+                    "check_column": "amount",
+                    "upper_threshold": 0,
+                },
+            ],
+        ),
+    )
+    backend = RedshiftBackend(duckdb.connect(), "rs", None)
+
+    assert [source_aggregate(check, backend) for check in checks[:2]] == [None, None]
+    assert fetches_remote_rows(checks[2], "right", backend)
+
+
+def test_column_types_come_from_svv_all_columns() -> None:
+    """Of any database of the warehouse; names compared ignoring case, as Redshift folds them (quoted ones too)."""
+    backend = _Recording("SELECT 'id' AS column_name, 'integer' AS data_type")
+
+    assert backend.column_types('Other.Sales."Orders"') == {"id": "integer"}
+    assert backend.sent == [
+        (
+            "SELECT column_name, data_type FROM svv_all_columns WHERE LOWER(database_name) = 'other' "
+            "AND LOWER(schema_name) = 'sales' AND LOWER(table_name) = 'orders' ORDER BY ordinal_position"
+        ),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("table", "condition"),
+    [
+        ("sales.orders", "LOWER(database_name) = 'dev' AND LOWER(schema_name) = 'sales'"),
+        ("orders", "LOWER(database_name) = 'dev' AND LOWER(schema_name) = 'public' AND LOWER(table_name) = 'orders'"),
+    ],
+)
+def test_the_current_database_and_schema_are_asked_for_first(table: str, condition: str) -> None:
+    """In a query of their own: CURRENT_SCHEMA() runs only on the leader node, a query of SVV_ALL_COLUMNS doesn't."""
+    backend = _Recording("SELECT 'dev', 'public'")
+
+    backend.column_types(table)
+
+    assert backend.sent[0] == "SELECT CURRENT_DATABASE(), CURRENT_SCHEMA()"
+    assert condition in backend.sent[1]
+    assert "CURRENT_" not in backend.sent[1]
+
+
+def test_a_table_without_a_schema_and_no_current_schema() -> None:
+    """CURRENT_SCHEMA() is NULL if no schema of the search path exists."""
+    with pytest.raises(DatabaseError, match="search path none that exists"):
+        _Recording("SELECT 'dev', NULL").column_types("orders")
+
+
+def test_column_types_of_a_missing_table() -> None:
+    """SVV_ALL_COLUMNS has no rows for it."""
+    with pytest.raises(DatabaseError, match="not found in Redshift"):
+        _Recording().columns("dev.sales.missing")
+
+
+ROW = {
+    "DATE": "2024-01-10",
+    "METRIC_NAME": "row_count",
+    "TABLE": "orders",
+    "IDENTIFIER": "shop=a?b",
+    "COLUMN": "*",
+    "VALUE": math.inf,
+    "LOWER_THRESHOLD": 1,
+    "UPPER_THRESHOLD": None,
+    "RESULT": "SUCCESS",
+}
+
+
+def test_a_missing_result_table_is_created_and_the_rows_inserted_again() -> None:
+    """Only when Redshift doesn't find it; its text columns hold more than a plain VARCHAR's 256 bytes."""
+    backend = _Recording(errors=[NOT_FOUND])
+
+    target = backend.write_results("dq.results", [ROW], "IDENTIFIER", NOW)
+
+    assert target == "dq.results"
+    assert [sql.split(" (")[0] for sql in backend.sent] == [
+        "INSERT INTO dq.results",
+        "CREATE TABLE IF NOT EXISTS dq.results",
+        "INSERT INTO dq.results",
+    ]
+    assert backend.sent[0].endswith(
+        "VALUES ('2024-01-10', 'row_count', 'orders', ('shop=a' || CHR(63) || 'b'), '*', "
+        "CAST('Infinity' AS DOUBLE PRECISION), 1, NULL, 'SUCCESS', '2024-01-10 12:30:00')",
+    )
+    assert backend.sent[1] == (
+        'CREATE TABLE IF NOT EXISTS dq.results ("DATE" DATE, "METRIC_NAME" VARCHAR(65535), "TABLE" VARCHAR(65535), '
+        '"IDENTIFIER" VARCHAR(65535), "COLUMN" VARCHAR(65535), "VALUE" DOUBLE PRECISION, '
+        '"LOWER_THRESHOLD" DOUBLE PRECISION, "UPPER_THRESHOLD" DOUBLE PRECISION, "RESULT" VARCHAR(65535), '
+        '"INSERT_TIMESTAMP" TIMESTAMP)'
+    )
+
+
+def test_a_missing_table_of_another_error_type_is_created() -> None:
+    """The extension's exception type for a failed statement isn't known; only a ConversionException isn't one."""
+    backend = _Recording()
+    backend.errors = []
+    original = backend.query
+    raised: list[bool] = []
+
+    def query(sql: str) -> duckdb.DuckDBPyRelation:
+        if not raised:
+            raised.append(True)
+            backend.sent.append(sql)
+            raise duckdb.InvalidInputException(NOT_FOUND)
+        return original(sql)
+
+    backend.query = query  # ty: ignore[invalid-assignment]
+
+    backend.write_results("dq.results", [ROW], "IDENTIFIER", NOW)
+
+    assert [sql.split(" (")[0] for sql in backend.sent] == [
+        "INSERT INTO dq.results",
+        "CREATE TABLE IF NOT EXISTS dq.results",
+        "INSERT INTO dq.results",
+    ]
+
+
+def test_another_insert_error_is_raised_without_creating_the_table() -> None:
+    """E.g. missing privileges: no CREATE TABLE is attempted."""
+    backend = _Recording(errors=["ERROR: permission denied for relation results"])
+
+    with pytest.raises(DatabaseError, match=r"Could not insert rows into table dq\.results"):
+        backend.write_keys("dq.results", [ROW], "IDENTIFIER", NOW)
+    assert len(backend.sent) == 1
+
+
+def test_keys_are_inserted_in_batches(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Of at most INSERT_BATCH_SIZE rows, and fewer for a statement below Redshift's 16 MB."""
+    monkeypatch.setattr(RedshiftBackend, "INSERT_BATCH_SIZE", 2)
+    backend = _Recording()
+    rows = [{"DATE": "2024-01-10", "KEYS": f'{{"id": {index}}}'} for index in range(5)]
+
+    backend.write_keys("dq.keys", rows, "IDENTIFIER", NOW)
+
+    assert [sql.count("), (") + 1 for sql in backend.sent] == [2, 2, 1]
+    monkeypatch.setattr(RedshiftBackend, "MAX_STATEMENT_BYTES", 400)
+    backend.sent = []
+    backend.write_keys("dq.keys", [*rows[:2], {"DATE": "2024-01-10", "KEYS": "x" * 200}], "IDENTIFIER", NOW)
+    assert [sql.count("), (") + 1 for sql in backend.sent] == [2, 1]
+    assert all(len(sql.encode()) <= 400 for sql in backend.sent)
+
+
+def test_the_history_is_read_through_redshift() -> None:
+    """The result_table columns adaptive thresholds learn from; none before the table exists."""
+    backend = _Recording(
+        "SELECT DATE '2024-01-09', 'row_count', 'orders', '*', 'ALL', 5.0, TIMESTAMP '2024-01-09 06:00:00'",
+    )
+    dates = (dt.date(2024, 1, 1), dt.date(2024, 1, 10))
+
+    rows = backend.read_results("dq.results", "IDENTIFIER", ["row_count"], dates)
+
+    assert [(row["DATE"], row["VALUE"]) for row in rows] == [(dt.date(2024, 1, 9), 5.0)]
+    assert "\"DATE\" >= DATE '2024-01-01' AND \"DATE\" < DATE '2024-01-10'" in backend.sent[0]
+    assert _Recording(errors=[NOT_FOUND]).read_results("dq.results", "IDENTIFIER", ["row_count"], dates) == []
+    with pytest.raises(DatabaseError, match="Could not read the history"):
+        _Recording(errors=["ERROR: permission denied"]).read_results("dq.r", "IDENTIFIER", ["row_count"], dates)
+
+
+def test_redshift_s_missing_table_stops_the_run_as_a_missing_table(caplog: pytest.LogCaptureFixture) -> None:
+    """A relation or schema that doesn't exist; not an error that merely repeats such a value of the data."""
+    caplog.set_level(logging.WARNING)
+
+    assert _is_missing_table(duckdb.IOException(NOT_FOUND))
+    assert _is_missing_table(duckdb.IOException('ERROR: schema "dq" does not exist'))
+    assert _is_missing_table(duckdb.IOException('ERROR: database "dqdb" does not exist'))
+    assert not _is_missing_table(duckdb.ConversionException("Could not convert 'relation \"x\" does not exist'"))
+    # A missing column of an existing table
+    missing_column = 'ERROR: column "shop_id" of relation "results" does not exist'
+    assert not _is_missing_table(duckdb.IOException(missing_column))
+    backend = _Recording(errors=[missing_column])
+    with pytest.raises(DatabaseError, match="Could not insert rows"):
+        backend.write_results("dq.results", [ROW], "IDENTIFIER", NOW)
+    assert len(backend.sent) == 1
+
+
+@pytest.mark.parametrize(
+    ("type_", "redshift_type"),
+    [
+        ("TIMESTAMP_MS", "TIMESTAMP"),
+        ("TIMESTAMPTZ", "TIMESTAMPTZ"),
+        ("DOUBLE", "DOUBLE PRECISION"),
+        ("DECIMAL(18, 2)", "DECIMAL(18, 2)"),
+        ("DATE", "DATE"),
+    ],
+)
+def test_a_cast_names_the_type_as_redshift_does(type_: str, redshift_type: str) -> None:
+    """For a FreshnessCheck's `cast`, whose latest value is read in Redshift."""
+    backend = RedshiftBackend(duckdb.connect(), "rs", None)
+
+    assert backend.try_cast("loaded_at", type_) == (
+        f"TRY_CAST(NULLIF(TRIM(CAST(loaded_at AS VARCHAR(65535))), '') AS {redshift_type})"
+    )

@@ -327,8 +327,9 @@ def _is_missing_table(error: object) -> bool:
     Judged by the exception's type, not its text alone, which may repeat a value of the data (e.g. a failed cast of
     the text 'not found', https://github.com/ottogroup/koality/issues/226): DuckDB's catalog error for a table or
     view (also of a missing schema or attached database), the bigquery extension's "Not found: Table" or
-    "Not found: Dataset" (as `BigQueryBackend` reads it), or Snowflake's "Object '...' does not exist or not authorized"
-    (also of a table, schema or database). A misspelled column (a binder error) or function isn't.
+    "Not found: Dataset" (as `BigQueryBackend` reads it), Snowflake's "Object '...' does not exist or not authorized"
+    (also of a table, schema or database), or Redshift's 'relation "..." does not exist' (or a schema's or
+    database's). A misspelled column (a binder error) or function isn't.
     """
     lowered = str(error).lower()
     if isinstance(error, duckdb.CatalogException):
@@ -338,7 +339,8 @@ def _is_missing_table(error: object) -> bool:
     if isinstance(error, duckdb.BinderException | duckdb.IOException) or type(error) is duckdb.Error:
         return (
             re.search(
-                r"not found: (table|dataset)|(object|table|schema|database) '.*?' does not exist or not authorized",
+                r"not found: (table|dataset)|(object|table|schema|database) '.*?' does not exist or not authorized"
+                r'|(?<!of )\b(relation|schema|database) ".*?" does not exist',
                 lowered,
             )
             is not None
