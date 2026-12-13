@@ -132,8 +132,8 @@ implemented`. A date filter on a partition column selects only that partition's 
 catalog with that one table, named like the catalog (`orders.main.orders`). So `table` is the attachment's name, not
 the table's directory, and only one table can be the `database_accessor`; tables in other attachments are named
 `catalog.main.catalog`. A `result_table` or `keys_table` in Delta needs an attachment of its own, named like it, as a
-Delta catalog creates only the table it's named like (so not `result_accessor`, which keeps both tables in one
-database):
+Delta catalog creates only the table it's named like. `result_accessor` (which keeps both tables in one database)
+serves only one of them, named like its attachment; with both, name each fully:
 
 ```yaml
 name: lake-dqm
