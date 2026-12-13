@@ -480,8 +480,8 @@ def _adaptive_line(adaptive: dict[str, Any]) -> str:
     factor = f", factor {adaptive['factor']}" if adaptive["factor"] is not None else ""
     return (
         f"  Adaptive: the {sides} from its results of the {adaptive['window_days']} days before in result_table "
-        f"({adaptive['method']}{factor}), within the above; with fewer than {adaptive['min_history']} results, "
-        "the above"
+        f"({adaptive['method']}{factor}{', failed and warned days left out' if adaptive['exclude_failed'] else ''}), "
+        f"within the above; with fewer than {adaptive['min_history']} results, the above"
     )
 
 

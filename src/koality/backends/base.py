@@ -12,7 +12,7 @@ from koality.models import DatabaseProvider
 from koality.utils import SqlDialect, mask_values
 
 # The result_table columns adaptive thresholds read (see `Backend.read_results`), the identifier's as IDENTIFIER
-HISTORY_COLUMNS = ("DATE", "METRIC_NAME", "TABLE", "COLUMN", "IDENTIFIER", "VALUE", "INSERT_TIMESTAMP")
+HISTORY_COLUMNS = ("DATE", "METRIC_NAME", "TABLE", "COLUMN", "IDENTIFIER", "VALUE", "RESULT", "INSERT_TIMESTAMP")
 
 
 def result_columns(identifier_column: str, type_names: dict[str, str]) -> dict[str, str]:
@@ -185,8 +185,9 @@ class Backend(SqlDialect, abc.ABC):
 
         The rows with a METRIC_NAME in `metric_names` and a DATE from `dates[0]` up to, not including, `dates[1]`,
         except errored ones (RESULT `ERROR`) and those without a VALUE, as dicts with the keys DATE (a date),
-        METRIC_NAME, TABLE, COLUMN, IDENTIFIER (the value of `identifier_column`), VALUE and INSERT_TIMESTAMP. No rows
-        if `result_table` doesn't exist yet. A backend that doesn't override this can't use adaptive thresholds.
+        METRIC_NAME, TABLE, COLUMN, IDENTIFIER (the value of `identifier_column`), VALUE, RESULT and
+        INSERT_TIMESTAMP (`HISTORY_COLUMNS`). No rows if `result_table` doesn't exist yet. A backend that doesn't
+        override this can't use adaptive thresholds.
         """
         msg = f"{type(self).__name__} can't read result_table, which adaptive_thresholds need"
         raise DatabaseError(msg)

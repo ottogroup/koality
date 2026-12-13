@@ -323,7 +323,7 @@ def test_keys_are_inserted_in_batches(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_the_history_is_read_through_snowflake() -> None:
     """The result_table columns adaptive thresholds learn from, of the metrics and dates."""
     backend = _Recording(
-        "SELECT DATE '2024-01-09', 'row_count', 'orders', '*', 'ALL', 5.0, TIMESTAMP '2024-01-09 06:00:00'",
+        "SELECT DATE '2024-01-09', 'row_count', 'orders', '*', 'ALL', 5.0, 'FAIL', TIMESTAMP '2024-01-09 06:00:00'",
     )
 
     rows = backend.read_results("dq.results", "IDENTIFIER", ["row_count"], (dt.date(2024, 1, 1), dt.date(2024, 1, 10)))
@@ -336,13 +336,15 @@ def test_the_history_is_read_through_snowflake() -> None:
             "COLUMN": "*",
             "IDENTIFIER": "ALL",
             "VALUE": 5.0,
+            "RESULT": "FAIL",
             "INSERT_TIMESTAMP": dt.datetime(2024, 1, 9, 6),  # noqa: DTZ001 (stored as naive UTC)
         },
     ]
     assert backend.sent == [
         (
-            'SELECT "DATE", "METRIC_NAME", "TABLE", "COLUMN", "IDENTIFIER" AS IDENTIFIER, "VALUE", "INSERT_TIMESTAMP" '
-            "FROM dq.results WHERE \"DATE\" >= DATE '2024-01-01' AND \"DATE\" < DATE '2024-01-10' "
+            'SELECT "DATE", "METRIC_NAME", "TABLE", "COLUMN", "IDENTIFIER" AS IDENTIFIER, "VALUE", "RESULT", '
+            '"INSERT_TIMESTAMP" FROM dq.results '
+            "WHERE \"DATE\" >= DATE '2024-01-01' AND \"DATE\" < DATE '2024-01-10' "
             'AND "METRIC_NAME" IN (\'row_count\') AND "RESULT" <> \'ERROR\' AND "VALUE" IS NOT NULL'
         ),
     ]

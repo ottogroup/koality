@@ -10,9 +10,10 @@ import duckdb
 import pytest
 from pydantic import ValidationError
 
+from koality.adaptive import adaptive_bounds
 from koality.backends import BigQueryBackend, DuckDBBackend
 from koality.executor import CheckExecutor
-from koality.models import Config
+from koality.models import AdaptiveThresholdsConfig, Config
 
 pytestmark = pytest.mark.integration
 
@@ -153,6 +154,47 @@ def test_history_is_the_last_value_per_day_of_the_same_check_without_errors(conn
     assert (result["LOWER_THRESHOLD"], result["UPPER_THRESHOLD"]) == (93.0, 107.0)
 
 
+@pytest.mark.parametrize("exclude_failed", [False, True])
+def test_exclude_failed_leaves_the_days_that_failed_or_warned_out_of_the_history(
+    conn: duckdb.DuckDBPyConnection,
+    *,
+    exclude_failed: bool,
+) -> None:
+    """An anomaly that failed (or warned) widens zscore thresholds until later anomalies pass, unless it's left out.
+
+    A day without a value as far as min_history goes; a monitor-only result has crossed no threshold, so it stays
+    (https://github.com/ottogroup/koality/issues/558).
+    """
+    _history(conn, 10)
+    anomalies = [
+        (DAY - dt.timedelta(days=2), 1000.0, "FAIL"),
+        (DAY - dt.timedelta(days=3), 900.0, "WARN"),
+        (DAY - dt.timedelta(days=4), 99.0, "MONITOR_ONLY"),
+    ]
+    conn.executemany(
+        'INSERT INTO dqm_results (DATE, METRIC_NAME, "TABLE", IDENTIFIER, "COLUMN", VALUE, RESULT, INSERT_TIMESTAMP) '
+        "VALUES (?, 'row_count', 'orders', 'ALL', '*', ?, ?, ?)",
+        [(day, value, result, LATER) for day, value, result in anomalies],
+    )
+    adaptive = {"method": "zscore", "window_days": 14, "exclude_failed": exclude_failed}
+
+    result = _run(conn, DAY, adaptive)
+
+    # The 10 days' counts (DAY - 4 had 99 rows), but those of DAY - 2 and DAY - 3 replaced by the anomalies' values
+    history = [*DAILY_ROWS[:6], 99, 900, 1000, DAILY_ROWS[9]]
+    kept = [*DAILY_ROWS[:6], 99, DAILY_ROWS[9]] if exclude_failed else history
+    expected = adaptive_bounds(kept, AdaptiveThresholdsConfig(method="zscore", min_history=2))
+    assert (result["LOWER_THRESHOLD"], result["UPPER_THRESHOLD"]) == expected
+    # 300 rows on DAY: three times the usual count passes against thresholds widened by the anomalies
+    assert result["RESULT"] == ("FAIL" if exclude_failed else "SUCCESS")
+    # Days left out count as missing towards min_history: 8 values are fewer than 9
+    adaptive["min_history"] = 9
+    warm_up = _run(conn, DAY, adaptive)
+    assert (warm_up["LOWER_THRESHOLD"], warm_up["UPPER_THRESHOLD"]) == (
+        (-math.inf, math.inf) if exclude_failed else expected
+    )
+
+
 def test_history_is_read_from_text_dates(conn: duckdb.DuckDBPyConnection) -> None:
     """A catalog without DATE or TIMESTAMP stores them as text, e.g. SQLite.
 
@@ -276,6 +318,7 @@ def test_a_checks_adaptive_thresholds_are_merged_with_the_defaults_key_by_key() 
         "factor": None,
         "how": "upper",
         "min_history": 3,
+        "exclude_failed": False,
     }
 
 
@@ -285,7 +328,7 @@ def test_bigquery_reads_the_history_through_bigquery(monkeypatch: pytest.MonkeyP
 
     class _Rows:
         def fetchall(self) -> list[tuple]:
-            return [(DAY, "row_count", "orders", "*", "ALL", 100.0, EARLIER)]
+            return [(DAY, "row_count", "orders", "*", "ALL", 100.0, "SUCCESS", EARLIER)]
 
     def query(_backend: BigQueryBackend, sql: str) -> _Rows:
         queries.append(sql)
@@ -309,6 +352,7 @@ def test_bigquery_reads_the_history_through_bigquery(monkeypatch: pytest.MonkeyP
             "COLUMN": "*",
             "IDENTIFIER": "ALL",
             "VALUE": 100.0,
+            "RESULT": "SUCCESS",
             "INSERT_TIMESTAMP": EARLIER,
         },
     ]
