@@ -250,6 +250,12 @@ Threshold = Annotated[float, NotABool, AfterValidator(_not_nan)]
 # A number of days of a check's window; a string such as "7" from `--overwrites` is the number
 NumberOfDays = Annotated[int, Field(ge=1), NotABool]
 
+# A column check's window_days ends on the date filter's day (https://github.com/ottogroup/koality/issues/479)
+WINDOW_NEEDS_A_DAY = (
+    "window_days needs a filter with type 'date' of one day (operator '=', with column and value): the window is that "
+    "day and the days before it"
+)
+
 # Type alias for filters dict
 FilterDict = dict[str, Annotated[FilterConfig, Field(default_factory=FilterConfig)]]
 
@@ -765,6 +771,17 @@ class _WindowedCheck(_SingleTableCheck):
     window_days: Annotated[int, Field(ge=2, le=3660), NotABool] | None = None
     # Each check's own: it changes the metric name, and a DateGapCheck's window_days in the defaults is another's
     not_from_defaults: ClassVar[frozenset[str]] = frozenset({"window_days"})
+
+    @model_validator(mode="after")
+    def validate_window_has_a_day(self) -> Self:
+        """Require a date filter of one day (`=`) with a column for window_days: the window ends on that day."""
+        if self.window_days is None:
+            return self
+        day = next((cfg for cfg in self.filters.values() if cfg.type == "date"), None)
+        if day is None or day.column is None or day.operator != "=":
+            msg = WINDOW_NEEDS_A_DAY
+            raise ValueError(msg)
+        return self
 
 
 class _NullRatioCheck(_WindowedCheck):

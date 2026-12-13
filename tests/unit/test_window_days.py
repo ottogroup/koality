@@ -99,10 +99,36 @@ def test_a_window_has_from_2_to_3660_days(days: object) -> None:
         NullRatioCheck("", None, "t", "x", filters=DATE_FILTER, window_days=days)  # ty: ignore[invalid-argument-type]
 
 
-def test_a_window_needs_a_date_filter_with_a_value() -> None:
-    """Without the date filter's day, there's no window."""
-    with pytest.raises(KoalityError, match="NullRatioCheck requires a filter with type='date'"):
-        NullRatioCheck("", None, "t", "x", window_days=7)
+@pytest.mark.parametrize(
+    "filters",
+    [
+        None,
+        {"day": {"column": "d", "type": "date"}},
+        {"day": {"column": "d", "value": "2024-01-31", "operator": ">=", "type": "date"}},
+    ],
+    ids=["none", "without a value", "of several days"],
+)
+def test_a_window_needs_a_date_filter_of_one_day(filters: dict | None) -> None:
+    """The window ends on the date filter's day: without one, there's none; a `>=` isn't widened silently."""
+    with pytest.raises(KoalityError, match=re.escape("window_days needs a filter with type 'date' of one day")):
+        NullRatioCheck("", None, "t", "x", filters=filters, window_days=7)
+
+
+def test_the_config_rejects_a_window_without_a_date_filter_of_one_day() -> None:
+    """As the check does, when the config is validated."""
+    for filters in ({}, {"day": {"column": "d", "value": "2024-01-31", "operator": ">=", "type": "date"}}):
+        with pytest.raises(ValidationError, match=re.escape("window_days needs a filter with type 'date' of one day")):
+            Config.model_validate(
+                {
+                    "name": "n",
+                    "database_setup": "",
+                    "database_accessor": "",
+                    "defaults": {"table": "t", "monitor_only": True},
+                    "check_bundles": [
+                        {"name": "b", "checks": [{**NULL_RATIO, "filters": filters, "window_days": 7}]},
+                    ],
+                },
+            )
 
 
 @pytest.mark.parametrize(

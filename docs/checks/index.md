@@ -147,7 +147,7 @@ checks:
   `MinCheck`, `SumCheck`, `StddevCheck`, `QuantileCheck` and `LagCheck`. Not a `CountCheck`, whose daily counts a
   `RelCountChangeCheck` compares, nor the checks that read the days before of their own (e.g. a `ValueSetCheck` with
   `reference_days`, a `RollingValuesInSetCheck` or an `IqrOutlierCheck`).
-- From 2 to 3660 days; it needs a filter with `type: date`, with column and value.
+- From 2 to 3660 days; it needs a filter with `type: date` of one day (operator `=`), with column and value.
 - The result's `DATE` is the date filter's day; its metric name ends in `_<window_days>d` (e.g.
   `customer_id_null_ratio_7d`), so the windowed and the daily results of a column don't share a key in
   `result_table`. A `metric_name` replaces the whole name.

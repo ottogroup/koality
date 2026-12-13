@@ -17,6 +17,7 @@ from pydantic import ValidationError
 from koality.exceptions import CheckError, DatabaseError, KoalityError
 from koality.models import (
     CAST_TYPE_PATTERN,
+    WINDOW_NEEDS_A_DAY,
     AdaptiveThresholdsConfig,
     DatabaseProvider,
     DiagnosticsConfig,
@@ -1417,6 +1418,13 @@ class ColumnTransformationCheck(DataQualityCheck, abc.ABC):
             self.name = f"{self.name}_{self.window_days}d"
         #: The filters of the date filter's day, also where the check reads a window of days
         self.day_filters = self.filters
+        if self.window_days and (
+            not self.date_filter
+            or not self.date_filter.get("column")
+            or self.date_filter.get("value") is None
+            or self.date_filter.get("operator", "=") != "="
+        ):
+            raise KoalityError(WINDOW_NEEDS_A_DAY)
         if self.days_before:
             self._require_date_filter(type(self).__name__)
             # The window's days replace the date filter's day (see `diagnostics_where`)
@@ -1424,7 +1432,10 @@ class ColumnTransformationCheck(DataQualityCheck, abc.ABC):
 
     @property
     def days_before(self) -> int:
-        """Return how many days before the date filter's day the check reads rows of (0: the day's only)."""
+        """Return how many days before the date filter's day the check reads rows of (0: the day's only).
+
+        Read by `__init__`: a subclass's may only read what it sets before calling it.
+        """
         return self.window_days - 1 if self.window_days else 0
 
     def assemble_name(self) -> str:
@@ -1603,7 +1614,7 @@ class RegexMatchCheck(ColumnTransformationCheck):
     """Check the share of values matching a regex in a specific column of a table.
 
     Takes the arguments of [`ColumnTransformationCheck`][koality.checks.ColumnTransformationCheck] (except
-    `transformation_name`) and the options in [`CheckOptions`][koality.checks.CheckOptions].
+    `transformation_name`) and the options in [`ColumnCheckOptions`][koality.checks.ColumnCheckOptions].
 
     Args:
         regex_to_match: The regular expression to be checked on check_column (e.g.,
@@ -2184,7 +2195,7 @@ class DuplicateCheck(ColumnTransformationCheck):
 
     Counts all rows minus the distinct values (or combinations). Takes the arguments of
     [`ColumnTransformationCheck`][koality.checks.ColumnTransformationCheck] and the options in
-    [`CheckOptions`][koality.checks.CheckOptions].
+    [`ColumnCheckOptions`][koality.checks.ColumnCheckOptions].
 
     Args:
         check_column: The column whose values must be unique; with `check_columns`, None.
@@ -2575,8 +2586,8 @@ class QuantileCheck(ColumnTransformationCheck):
     """Compute a quantile (QUANTILE_CONT) of a numeric column for the filtered rows, e.g. the median.
 
     Takes the arguments of [`ColumnTransformationCheck`][koality.checks.ColumnTransformationCheck] (except
-    `transformation_name`) and the options in [`CheckOptions`][koality.checks.CheckOptions]. Thresholds apply to the
-    quantile, interpolated between the two nearest values; NULLs don't count.
+    `transformation_name`) and the options in [`ColumnCheckOptions`][koality.checks.ColumnCheckOptions].
+    Thresholds apply to the quantile, interpolated between the two nearest values; NULLs don't count.
 
     Args:
         quantile: The quantile, from 0 to 1 (e.g. 0.5 for the median, 0.95 for the 95th percentile).
@@ -2631,7 +2642,8 @@ class StringLengthCheck(ColumnTransformationCheck):
     """Check the shortest, longest or average length (in characters) of a text column's values.
 
     Takes the arguments of [`ColumnTransformationCheck`][koality.checks.ColumnTransformationCheck] (except
-    `transformation_name`) and the options in [`CheckOptions`][koality.checks.CheckOptions]. NULLs don't count.
+    `transformation_name`) and the options in [`ColumnCheckOptions`][koality.checks.ColumnCheckOptions]. NULLs don't
+    count.
 
     Args:
         aggregate: Which length the thresholds apply to: "min", "max" or "avg".
@@ -2710,8 +2722,8 @@ class RangeRatioCheck(ColumnTransformationCheck):
     """Check the share of a column's values within a range, e.g. prices from 0 to 10000.
 
     Takes the arguments of [`ColumnTransformationCheck`][koality.checks.ColumnTransformationCheck] (except
-    `transformation_name`) and the options in [`CheckOptions`][koality.checks.CheckOptions]. The thresholds apply to
-    the share (0 to 1) of the rows whose value is within the range, bounds included; a NULL isn't.
+    `transformation_name`) and the options in [`ColumnCheckOptions`][koality.checks.ColumnCheckOptions]. The
+    thresholds apply to the share (0 to 1) of the rows whose value is within the range, bounds included; a NULL isn't.
 
     Args:
         min_value: The range's lower bound (a number, or e.g. a date as "2024-01-01"); None for no lower bound.
@@ -2832,7 +2844,7 @@ class OccurrenceCheck(ColumnTransformationCheck):
 
     Useful e.g. to check for a single product occurring unusually often (likely an error). Takes the arguments of
     [`ColumnTransformationCheck`][koality.checks.ColumnTransformationCheck] (except `transformation_name`) and the
-    options in [`CheckOptions`][koality.checks.CheckOptions].
+    options in [`ColumnCheckOptions`][koality.checks.ColumnCheckOptions].
 
     Args:
         max_or_min: Check either the maximum or minimum occurrence of any value.
@@ -4733,7 +4745,7 @@ class LagCheck(ColumnTransformationCheck):
         unit: The unit of the value and the thresholds: "minutes", "hours" or "days".
 
     `database_accessor` and `database_provider` are as in [`DataQualityCheck`][koality.checks.DataQualityCheck].
-    Further keyword options: see [`CheckOptions`][koality.checks.CheckOptions].
+    Further keyword options: see [`ColumnCheckOptions`][koality.checks.ColumnCheckOptions].
 
     Example:
         ```python
