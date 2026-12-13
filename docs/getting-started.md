@@ -218,6 +218,29 @@ check_bundles:
 
 `koality explain` takes the same options; `koality validate` validates the whole configuration.
 
+#### Run a Range of Days
+
+`--from` and `--to` run the checks once per day of a range, oldest first, in one call: a backfill after an outage, a
+first look at how the thresholds would have done, or the history `adaptive_thresholds` need (`min_history` earlier
+results), e.g. without alerts:
+
+```bash
+koality run --config_path checks.yaml --from 2024-01-01 --to 2024-01-31 --no-alerts
+koality run --config_path checks.yaml --from today-30 --to yesterday
+```
+
+- **The days:** each day moves the run by the days between it and the checks' date filter (`type: date`), which every
+  selected check needs, with a value on one day (leave others out with `--bundle`, `--check-type` or
+  `--exclude-tag`). The date filters' values (also a `MatchRateCheck`'s `filters_left` and `filters_right`) move to
+  the day, and relative dates (e.g. `today-7` of a `parse_as_date` filter) by as many days, so they keep their
+  distance to the date filter's day; fixed dates of other filters stay. A `SchemaCheck` reads the table's current
+  columns on each day.
+- **Adaptive thresholds:** a day's results are written to `result_table` before the next day's checks run, so the
+  later days' `adaptive_thresholds` read the earlier days'.
+- **One run:** one `database_setup`, one report (`--format`) and one alert of all days' checks, one block in
+  `log_path`, and the exit code of the worst day. A day that stops with an error stops the run with `2`, the earlier
+  days' results written.
+
 ### 4. Validate Configuration
 
 Validate your configuration file without executing checks:

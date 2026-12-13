@@ -18,6 +18,11 @@ Types of changes:
 
 ### Added
 
+- `koality run --from/--to` runs the checks once per day of a range, oldest first, in one call (backfills, the
+  history of `adaptive_thresholds`): each day moves the date filters to it and relative dates by as many days, and its
+  results are written before the next day runs, so its adaptive thresholds read them. One `database_setup`, report,
+  alert and `log_path` block of all days, and the worst day's exit code. `CheckExecutor.run(days)` and
+  `executor.day_configs` do the same in Python ([#539](https://github.com/ottogroup/koality/issues/539))
 - `adaptive_thresholds.exclude_failed`: leave the days whose result was `FAIL` or `WARN` (e.g. an anomaly the
   thresholds caught) out of a check's history, so that one anomaly doesn't widen its `zscore` thresholds for the next
   `window_days` days; off by default. A backend's `read_results` returns each row's `RESULT` too: `HISTORY_COLUMNS`

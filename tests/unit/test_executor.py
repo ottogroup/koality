@@ -25,10 +25,12 @@ from koality.executor import (
     _required_columns,
     aggregate_staging,
     create_checks,
+    day_configs,
     remote_fetch,
     source_fetch,
 )
 from koality.models import Config, DatabaseProvider
+from koality.utils import fixed_run_day
 
 
 @pytest.fixture
@@ -903,3 +905,42 @@ def test_executor_creates_the_selected_checks() -> None:
     checks = executor._instantiate_checks()  # noqa: SLF001
     assert [check.table for check in checks] == ["orders", "products"]
     assert executor.check_positions == [("orders", 1), ("products", 0)]
+
+
+def test_day_configs_move_the_date_filters() -> None:
+    """Each day moves every date filter by its distance to the date filter's day, a table's own too, and the run's day.
+
+    https://github.com/ottogroup/koality/issues/539
+    """
+    config = Config.model_validate(
+        {
+            "name": "days",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {"filters": {"day": {"column": "d", "value": "yesterday", "type": "date"}}},
+            "check_bundles": [
+                {
+                    "name": "orders",
+                    "checks": [
+                        {
+                            "check_type": "MatchRateCheck",
+                            "left_table": "orders",
+                            "right_table": "customers",
+                            "check_column": "customer_id",
+                            "join_columns": ["customer_id"],
+                            "filters_right": {"day": {"value": "yesterday-1"}},
+                            "lower_threshold": 0.99,
+                        },
+                    ],
+                },
+            ],
+        },
+    )
+    with fixed_run_day(dt.date(2024, 3, 1)):
+        moved = day_configs(config, [dt.date(2024, 1, 11), dt.date(2024, 1, 10)])
+    assert [day for _, day in moved] == [dt.date(2024, 1, 11), dt.date(2024, 1, 12)]
+    (first, _), _ = moved
+    (check,) = first.check_bundles[0].checks
+    assert (check.filters["day"].value, check.filters_right["day"].value) == ("2024-01-10", "2024-01-09")
+    # The configuration itself stays
+    assert config.check_bundles[0].checks[0].filters["day"].value == "yesterday"

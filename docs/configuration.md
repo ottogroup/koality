@@ -607,6 +607,8 @@ A value that isn't a date is a configuration error. The date filter's value is i
 date, not a list; without a value (e.g. `value: null` with `operator: "!="`, any date), the results' `DATE` is the
 day the check runs (UTC). A run has one day, the one its checks are created on as it starts, which relative dates
 are of too, also when it runs past midnight UTC ([#464](https://github.com/ottogroup/koality/issues/464)).
+`koality run --from/--to` runs a range of days, the date filter on each
+([details](getting-started.md#run-a-range-of-days)).
 
 ```yaml
 filters:

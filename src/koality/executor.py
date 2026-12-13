@@ -12,7 +12,7 @@ import re
 import traceback
 import uuid
 from collections import defaultdict
-from collections.abc import Callable, Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
@@ -50,7 +50,14 @@ from koality.checks import (
 )
 from koality.exceptions import DatabaseError, KoalityError
 from koality.extensions import connect, load_extensions
-from koality.models import _CHECK_FIELDS_BY_TYPE, CHECK, DEPRECATED_CHECK_TYPES, Config, DatabaseProvider
+from koality.models import (
+    _CHECK_FIELDS_BY_TYPE,
+    CHECK,
+    DEPRECATED_CHECK_TYPES,
+    Config,
+    DatabaseProvider,
+    _all_filters,
+)
 from koality.utils import (
     _PLAIN_NAME,
     DUCKDB_DIALECT,
@@ -242,6 +249,67 @@ class Selection(NamedTuple):
             for option, values in zip(("--bundle", "--check-type", "--tag", "--exclude-tag"), self, strict=True)
             for value in values
         )
+
+
+def day_configs(
+    config: Config,
+    days: Iterable[dt.date],
+    selection: Selection = Selection(),  # noqa: B008 - immutable
+) -> list[tuple[Config, dt.date]]:
+    """Return, per day of `days`, oldest first, `config` moved to that day and the day the run is moved to.
+
+    For `koality run --from/--to` (https://github.com/ottogroup/koality/issues/539). The selected checks' date filters
+    have a value on one day, as of the run's day (`run_day`, today): a day of `days` moves the run by the days between
+    them. The date filters' values (also a MatchRateCheck's `filters_left` and `filters_right`) move by as many days,
+    and relative dates (e.g. `today-7` of a `parse_as_date` filter, or a FreshnessCheck's day) are of the moved run's
+    day, so that they keep their distance to the date filter's day; fixed dates of other filters stay.
+
+    Raises:
+        KoalityError: If a selected check has no date filter with a value, or the date filters are on several days.
+
+    """
+    today = run_day()
+    with fixed_run_day(today):
+        anchor = _date_filter_day(config, selection)
+        return [(_moved(config, day - anchor), today + (day - anchor)) for day in sorted(set(days))]
+
+
+def _date_filter_day(config: Config, selection: Selection) -> dt.date:
+    """Return the day of the selected checks' date filters, for `day_configs`."""
+    found: dict[dt.date, str] = {}
+    for bundle in config.check_bundles:
+        for index, check in enumerate(bundle.checks):
+            if not selection.selects(bundle.name, check):
+                continue
+            label = f"bundle {bundle.name!r}, check {index} ({check.check_type})"
+            date_filter = next((spec for spec in check.filters.values() if spec.type == "date"), None)
+            if date_filter is None or date_filter.value is None:
+                msg = (
+                    f"--from/--to set the day of the checks' date filter, but {label} has no date filter with a "
+                    "value: give it one, or leave it out with --bundle, --check-type or --exclude-tag"
+                )
+                raise KoalityError(msg)
+            found.setdefault(dt.date.fromisoformat(parse_date(str(date_filter.value))), label)
+    if len(found) > 1:
+        on = "; ".join(f"{label} on {day}" for day, label in sorted(found.items()))
+        msg = f"--from/--to move the checks' date filter, which must be on one day, but it's on several: {on}"
+        raise KoalityError(msg)
+    if not found:
+        msg = "--from/--to need a selected check"
+        raise KoalityError(msg)
+    return next(iter(found))
+
+
+def _moved(config: Config, shift: dt.timedelta) -> Config:
+    """Return a copy of `config` whose date filters' values are `shift` later, for `day_configs`."""
+    moved = config.model_copy(deep=True)
+    for bundle, original_bundle in zip(moved.check_bundles, config.check_bundles, strict=True):
+        for check, original in zip(bundle.checks, original_bundle.checks, strict=True):
+            for (_, _, spec), (_, _, original_spec) in zip(_all_filters(check), _all_filters(original), strict=True):
+                if original_spec.type == "date" and original_spec.value is not None:
+                    day = dt.date.fromisoformat(parse_date(str(original_spec.value)))
+                    spec.value = (day + shift).isoformat()
+    return moved
 
 
 def create_checks(
@@ -2199,8 +2267,14 @@ class CheckExecutor:
         for deprecation in self.config.deprecations():
             log.warning("Deprecated: %s", deprecation)
 
-    def run(self) -> list[dict]:
+    def run(self, days: Sequence[dt.date] = ()) -> list[dict]:
         """Execute all checks, send the config's alerts, persist the results and write the log; return the results.
+
+        With `days` (`koality run --from/--to`), the checks run once per day, oldest first, the config moved to it
+        (`day_configs`). A day's results and keys are persisted before the next day's checks run, so that the next
+        days' adaptive thresholds read them; `checks` and `result_dicts` are all days', which one alert, report and
+        `log_path` block cover. A day that stops with an error stops the run, the earlier days' results persisted
+        (https://github.com/ottogroup/koality/issues/539).
 
         Examples:
             >>> results = CheckExecutor(config).run()  # doctest: +SKIP
@@ -2211,7 +2285,10 @@ class CheckExecutor:
 
         self._warn_deprecations()
         try:
-            self.execute_checks()
+            if days:
+                self._execute_days(days)
+            else:
+                self.execute_checks()
         except (Exception, KeyboardInterrupt) as e:
             self._report_run_error(e)
             raise
@@ -2230,7 +2307,8 @@ class CheckExecutor:
         # One INSERT_TIMESTAMP for the run's results and keys
         self.insert_timestamp = dt.datetime.now(tz=dt.UTC)
         try:
-            self._persist_and_write_log()
+            # The days' results were persisted as they ran
+            self._persist_and_write_log(persist=not days)
         except Exception as e:
             # The checks' alert went out, but the run fails (https://github.com/ottogroup/koality/issues/217);
             # an interruption isn't an error to alert about
@@ -2240,16 +2318,45 @@ class CheckExecutor:
 
         return self.result_dicts
 
-    def _persist_and_write_log(self) -> None:
+    def _execute_days(self, days: Sequence[dt.date]) -> None:
+        """Execute the checks once per day of `days` and persist each day's results, for `run(days)`."""
+        plan = day_configs(self.config, days, self.selection)
+        config = self.config
+        checks_: list[DataQualityCheck] = []
+        positions: list[tuple[str, int]] = []
+        results: list[dict] = []
+        try:
+            for day_config, day in plan:
+                self.config = day_config
+                with fixed_run_day(day):
+                    self.execute_checks()
+                checks_ += self.checks
+                positions += self.check_positions or []
+                results += self.result_dicts
+                self.insert_timestamp = dt.datetime.now(tz=dt.UTC)
+                self._persist()
+        finally:
+            self.config = config
+        self.checks, self.check_positions, self.result_dicts = checks_, positions, results
+        self.check_errored = any(check.status == "ERROR" for check in self.checks)
+        self.check_failed = self.check_errored or any(check.status == "FAIL" for check in self.checks)
+        self.check_warned = any(check.status == "WARN" for check in self.checks)
+
+    def _persist(self) -> None:
+        """Append the results to `result_table` and the failing rows' keys to `keys_table`, if set."""
+        if self.persist_results:
+            self.load_to_database()
+        if self.keys_table is not None:
+            self.write_failing_keys()
+
+    def _persist_and_write_log(self, *, persist: bool = True) -> None:
         """Persist the results and keys, then write `log_path`: also if persisting fails, whose error is then raised.
 
         Written also then, so that an earlier run's file doesn't report its failures as this run's.
         """
         try:
-            if self.persist_results:
-                self.load_to_database()
-            if self.keys_table is not None:
-                self.write_failing_keys()
+            if persist:
+                self._persist()
         except BaseException:
             if self.log_path:
                 self._write_log(self.log_path, raises=False)

@@ -29,6 +29,7 @@ Commands:
 import codecs
 import contextlib
 import copy
+import datetime as dt
 import inspect
 import json
 import logging
@@ -59,6 +60,7 @@ from koality.executor import (
     _is_interruption,
     _log_path_problem,
     create_checks,
+    day_configs,
 )
 from koality.explain import explain as explain_config
 from koality.explain import failed_plans, to_json, to_text
@@ -76,7 +78,7 @@ from koality.models import (
     load_yaml,
 )
 from koality.report import REPORT_FORMATS, ReportFormat, render
-from koality.utils import mask_values, sorted_values, substitute_variables
+from koality.utils import mask_values, parse_date, sorted_values, substitute_variables
 
 DATABASE_SETUP_VARIABLES_ENV = "DATABASE_SETUP_VARIABLES"
 
@@ -347,6 +349,13 @@ def _selection_options(verb: str) -> Callable[[Callable[..., Any]], Callable[...
     help="Don't send the configuration's alerts, e.g. for a trial run.",
 )
 @_selection_options("run")
+@click.option(
+    "--from",
+    "first_day",
+    help="Run the checks once per day from this day to --to's, oldest first, with the date filter on that day, e.g. "
+    "2024-01-01 or today-30 (see the description).",
+)
+@click.option("--to", "last_day", help="The last day of --from's range, e.g. 2024-01-31 or yesterday.")
 def run(
     config_path: Path,
     overwrites: tuple[str, ...],
@@ -360,6 +369,8 @@ def run(
     check_types: tuple[str, ...],
     tags: tuple[str, ...],
     exclude_tags: tuple[str, ...],
+    first_day: str | None,
+    last_day: str | None,
 ) -> None:
     """Run koality checks from a configuration file.
 
@@ -395,9 +406,19 @@ def run(
 
         koality run --config_path checks.yaml --tag nightly
 
+        koality run --config_path checks.yaml --from 2024-01-01 --to 2024-01-31 --no-alerts
+
     --bundle, --check-type, --tag and --exclude-tag select the checks to run (each option: any of its values; all of
     the options: a check has to match each): only those are fetched for, run, written to result_table, reported and
     alerted. A bundle, check type or tag the configuration doesn't have, or a selection without checks, is an error.
+
+    --from and --to run the checks once per day of a range (e.g. a backfill, or to fill adaptive_thresholds' history),
+    oldest first, in one call: one database_setup, one report, one alert and one log_path block of all days, and the
+    exit code of the worst day. Each day moves the run by the days between it and the checks' date filter (which all
+    selected checks need, on one day): the date filters' values move to it, and relative dates (e.g. today-7) by as
+    many days. A day's results are written to result_table before the next day's checks run, so that their
+    adaptive_thresholds read them. A day that stops with an error stops the run (exit code 2), the earlier days'
+    results written.
 
     The configuration's alerts (defaults.alerts) are sent after the checks ran, unless --no-alerts is given.
 
@@ -422,6 +443,7 @@ def run(
     if output is not None and report_format is None:
         msg = "--output needs --format: the report's format (json, junit or markdown)"
         raise click.UsageError(msg)
+    days = _days(first_day, last_day)
     _remove_earlier_report(output, config_path)
     # Error messages may repeat database_setup (e.g. a DuckDB syntax error), so variable values are masked
     variables: dict[str, str] = {}
@@ -429,7 +451,7 @@ def run(
         variables = _get_variables_with_env(database_setup_variable)
         config = _read_config(config_path, overwrites, variables)
         selection = Selection(bundles, check_types, tags, exclude_tags)
-        _check_selection(config, selection)
+        _check_run(config, selection, days)
         check_executor = CheckExecutor(
             config=config,
             selection=selection,
@@ -437,7 +459,7 @@ def run(
             send_alerts=not no_alerts,
             masked_values=variables.values(),
         )
-        _run_and_report(check_executor, report_format, output)
+        _run_and_report(check_executor, report_format, output, days)
     except click.UsageError:
         raise
     except click.ClickException as e:
@@ -468,8 +490,8 @@ def run(
         raise SystemExit(exit_code)
 
 
-def _check_selection(config: Config, selection: Selection) -> None:
-    """Raise KoalityError if `selection` names what `config` doesn't have, or selects no check.
+def _check_run(config: Config, selection: Selection, days: list[dt.date]) -> None:
+    """Raise KoalityError if `selection` names what `config` doesn't have or selects no check, or `days` don't fit.
 
     Before database_setup runs, so a mistyped --bundle doesn't wait for (or change) the database.
     """
@@ -477,6 +499,26 @@ def _check_selection(config: Config, selection: Selection) -> None:
     if any(selection) and not selection.positions(config):
         msg = f"No check matches the selection ({selection.options()})"
         raise KoalityError(msg)
+    if days:
+        day_configs(config, days, selection)
+
+
+def _days(first_day: str | None, last_day: str | None) -> list[dt.date]:
+    """Return the days from `first_day` to `last_day` (--from, --to), none without them."""
+    if first_day is None and last_day is None:
+        return []
+    if first_day is None or last_day is None:
+        msg = "--from and --to go together: the first and the last day of the range"
+        raise click.UsageError(msg)
+    try:
+        first, last = (dt.date.fromisoformat(parse_date(day)) for day in (first_day, last_day))
+    except ValueError as e:
+        msg = f"--from and --to take a date, e.g. 2024-01-31 or yesterday-7: {e}"
+        raise click.UsageError(msg) from None
+    if first > last:
+        msg = f"--from ({first}) is after --to ({last})"
+        raise click.UsageError(msg)
+    return [first + dt.timedelta(days=offset) for offset in range((last - first).days + 1)]
 
 
 def _remove_earlier_report(output: Path | None, config_path: Path | str) -> None:
@@ -501,15 +543,21 @@ def _same_file(path: Path, other: Path | str) -> bool:
         return False
 
 
-def _run_and_report(check_executor: CheckExecutor, report_format: ReportFormat | None, output: Path | None) -> None:
-    """Run the checks, then write the report if `report_format` is given."""
+def _run_and_report(
+    check_executor: CheckExecutor,
+    report_format: ReportFormat | None,
+    output: Path | None,
+    days: list[dt.date],
+) -> None:
+    """Run the checks, of `days` if any, then write the report if `report_format` is given."""
     executor_log = logging.getLogger("koality.executor")
     level = executor_log.level
     if check_executor.verbose:
         # It logs its queries at DEBUG level (https://github.com/ottogroup/koality/issues/555)
         executor_log.setLevel(logging.DEBUG)
     try:
-        check_executor.run()
+        # Without days as before, e.g. for a subclass's run() without them
+        check_executor.run(days) if days else check_executor.run()
     except Exception:
         # The checks ran, but persisting their results or writing log_path failed: still report them
         if report_format is not None and check_executor.result_dicts:
