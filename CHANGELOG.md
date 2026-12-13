@@ -102,6 +102,10 @@ Types of changes:
   filter (or without a date filter's value) next to one with `value: today` is rejected, as both write the run's day,
   and so is one next to a fixed date (e.g. `value: 2024-01-10`) on that day only; give one a `metric_name`
   ([#463](https://github.com/ottogroup/koality/issues/463))
+- Every workflow installs the uv pinned in the checked-out `pyproject.toml` (the `ci` dependency group's `uv==…`,
+  which `astral-sh/setup-uv` reads and Dependabot bumps) instead of the newest uv, so the release's `publish` job,
+  which can run days after its `build` job, uses the same uv; a pull request changing only a workflow runs the tests,
+  which check the workflows ([#519](https://github.com/ottogroup/koality/issues/519))
 
 ### Deprecated
 
@@ -253,6 +257,9 @@ Types of changes:
   longer drops a global `-o` on that mapping given after it (e.g. `-o diagnostics.key_columns=id`): global overwrites
   apply first, then bundles', then checks', whatever their order on the command line
   ([#493](https://github.com/ottogroup/koality/issues/493))
+- `-o diagnostics=false` (or `off`, `no`, `0`), global or a bundle's, was turned on again for a bundle or check with an
+  `-o` into its diagnostics (e.g. `check_bundles.b.0.diagnostics.sample_size=5`), as `diagnostics: false` in the
+  configuration isn't ([#516](https://github.com/ottogroup/koality/issues/516))
 
 ### Security
 

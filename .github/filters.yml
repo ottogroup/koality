@@ -11,9 +11,10 @@ python: &python
   - "uv.lock"
   - ".github/filters.yml"
 
+# The package's files, and every workflow, which unit tests read (setup-uv's inputs, the actions' pins)
 tests:
   - *python
-  - ".github/workflows/tests.yml"
+  - ".github/workflows/**"
 
 coverage:
   - *python

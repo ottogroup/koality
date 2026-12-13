@@ -275,6 +275,14 @@ docs' "Verifying a release" (`docs/getting-started.md`) shows how users check th
 dependencies), run `uv lock`. The `Checks` workflow (`uv sync --locked`) fails a pull request that leaves the lock
 stale, and the `build` job (`uv lock --check`) a release, before the `pypi` environment's approval.
 
+Every workflow's `astral-sh/setup-uv` installs the uv pinned in the checked-out `pyproject.toml`'s `ci` dependency
+group (`uv==…`), so `build` and `publish`, which may run days apart, use the same uv (the docs of a tag from before the
+pin build with the newest uv). Dependabot's weekly `uv` group bumps it; to bump it by hand, change the pin and run
+`uv lock`. Keep it an exact `==` pin (`tests/unit/test_uv_pin.py` checks it): from a range, setup-uv installs the
+newest uv it allows. A `uv.lock` written by a uv with a newer lock schema (its `version`, not its `revision`) than
+the pinned uv's fails in CI: bump the pin with it. `uv sync --all-groups` installs that uv into `.venv`, where it
+shadows your own uv in an activated environment and in `uv run`.
+
 ## Pull Request Guidelines
 
 - Follow the existing code style
