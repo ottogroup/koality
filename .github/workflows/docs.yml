@@ -34,6 +34,21 @@ jobs:
     outputs:
       deploy: ${{ steps.gate.outputs.deploy }}
     steps:
+      # For uv.lock, which pins `packaging` (the `release` group) to compare the tags with
+      - name: Acquire sources
+        if: ${{ github.event_name == 'release' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        if: ${{ github.event_name == 'release' }}
+        with:
+          python-version: ${{ env.PYTHON }}
+          # A job that gates a deployment restores no cache another run could have poisoned
+          # (https://github.com/ottogroup/koality/issues/462)
+          enable-cache: false
+
       - name: Check that this release's docs should go live
         id: gate
         # A Release run, which calls this workflow, has the event `release` too (its action is `published`)
@@ -44,6 +59,27 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           TAG: ${{ github.event.release.tag_name }}
           ACTION: ${{ github.event.action }}
+          # The newest of the tags on stdin as PEP 440 versions (the release's own tag of equal ones), skipping a tag
+          # that isn't one: `sort -V` ranks v1.2.0rc1 above v1.2.0 (https://github.com/ottogroup/koality/issues/513)
+          NEWEST: |
+            import os
+            import sys
+            from packaging.version import InvalidVersion, Version
+
+            def version(tag):
+                try:
+                    return Version(tag)
+                except InvalidVersion:
+                    print(f"::warning::Release tag {tag} isn't a PEP 440 version, so it's ignored", file=sys.stderr)
+                    return None
+
+            versions = {tag: version(tag) for tag in sys.stdin.read().split()}
+            newest = max(
+                (tag for tag in versions if versions[tag]),
+                key=lambda tag: (versions[tag], tag == os.environ["TAG"]),
+                default="",
+            )
+            print(newest)
         run: |
           # The release's current state: a pre-release may have been promoted since its Release run started
           prerelease=$(gh api "repos/$REPOSITORY/releases/tags/$TAG" --jq .prerelease)
@@ -53,7 +89,8 @@ jobs:
             exit 0
           fi
           newest=$({ gh api --paginate "repos/$REPOSITORY/releases" \
-            --jq '.[] | select(.draft or .prerelease | not) | .tag_name'; echo "$TAG"; } | sort -V | tail -n 1)
+            --jq '.[] | select(.draft or .prerelease | not) | .tag_name'; echo "$TAG"; } \
+            | uv run --locked --only-group release python -c "$NEWEST")
           if [ "$newest" != "$TAG" ]; then
             echo "::notice::$TAG is older than the newest release $newest, so its docs don't replace the current ones"
             echo "deploy=false" >> "$GITHUB_OUTPUT"
@@ -96,21 +133,14 @@ jobs:
           fi
           echo "deploy=true" >> "$GITHUB_OUTPUT"
 
-  # Needs Pages source "GitHub Actions" and a `github-pages` environment that allows tags `v*` (see CONTRIBUTING.md)
-  docs:
+  # Builds the site in a job without the OIDC token, so the docs toolchain can't sign or deploy anything
+  # (https://github.com/ottogroup/koality/issues/514)
+  build:
     needs: docs-gate
     if: ${{ needs.docs-gate.outputs.deploy != 'false' }}
     runs-on: "ubuntu-latest"
-    concurrency:
-      group: pages
-      cancel-in-progress: false
     permissions:
       contents: read
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: Acquire sources
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -121,11 +151,9 @@ jobs:
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           python-version: ${{ env.PYTHON }}
-          # A job that deploys restores no cache another run could have poisoned
+          # A job whose output is deployed restores no cache another run could have poisoned
           # (https://github.com/ottogroup/koality/issues/462)
           enable-cache: false
-
-      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
 
       # A release's docs show its version in the header; docs built from another ref (e.g. a manual run from main)
       # say in a banner that they describe the development version (see overrides/main.html)
@@ -166,6 +194,23 @@ jobs:
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: site
+
+  # Deploys the site `build` uploaded, running none of its build code. Needs Pages source "GitHub Actions" and a
+  # `github-pages` environment that allows tags `v*` (see CONTRIBUTING.md)
+  deploy:
+    needs: build
+    runs-on: "ubuntu-latest"
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
 
       - name: Deploy to GitHub Pages
         id: deployment

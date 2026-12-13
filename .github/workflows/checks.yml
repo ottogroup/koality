@@ -79,9 +79,11 @@ jobs:
         with:
           python-version: ${{ env.PYTHON }}
 
+      # `--locked`: a uv.lock that doesn't match pyproject.toml fails the pull request, not the release's signing step,
+      # which runs `uv run --locked` (https://github.com/ottogroup/koality/issues/512)
       - name: Install project
         if: env.RUN == 'true'
-        run: uv sync
+        run: uv sync --locked
 
       - name: Run code-style checks
         if: env.RUN == 'true'

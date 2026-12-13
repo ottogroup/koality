@@ -85,6 +85,9 @@ docs = [
     "zensical>=0.1.5,<1",
 ]
 release = [
+    # The Docs workflow's newest-release check compares the release tags as versions with it
+    # (https://github.com/ottogroup/koality/issues/513)
+    "packaging>=24,<27",
     "pypi-attestations>=0.0.32,<0.1",
 ]
 services = [
