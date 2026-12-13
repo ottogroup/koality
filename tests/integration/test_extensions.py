@@ -19,7 +19,7 @@ from click.testing import CliRunner
 
 from koality.cli import EXIT_ERROR, EXIT_OK, cli
 from koality.executor import CheckExecutor
-from koality.extensions import ExtensionError, connect, load_extensions
+from koality.extensions import ExtensionError, connect, interrupt_connections, load_extensions
 from koality.models import Config, ExtensionConfig
 
 pytestmark = pytest.mark.integration
@@ -341,3 +341,31 @@ def test_extensions_list_rejects_a_missing_extension_directory(tmp_path: Path) -
 
     assert result.exit_code == EXIT_ERROR
     assert "does not exist" in result.output
+
+
+def test_interrupt_connections() -> None:
+    """Test that interrupt_connections interrupts a running query, and that a closed connection is skipped."""
+    closed = connect()
+    closed.close()
+    duckdb_client = connect()
+    errors: list[BaseException] = []
+
+    def run_query() -> None:
+        try:
+            duckdb_client.execute("SELECT COUNT(*) FROM range(1000000000000) r WHERE hash(r.range) = 1").fetchall()
+        except duckdb.Error as e:
+            errors.append(e)
+
+    thread = threading.Thread(target=run_query)
+    thread.start()
+    try:
+        # Until the query runs: interrupting before it starts doesn't stop it
+        while thread.is_alive() and not errors:
+            interrupt_connections()
+            thread.join(timeout=0.2)
+    finally:
+        thread.join(timeout=60)
+        duckdb_client.close()
+    assert not thread.is_alive()
+    assert len(errors) == 1
+    assert isinstance(errors[0], duckdb.InterruptException)

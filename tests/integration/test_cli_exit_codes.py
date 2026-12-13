@@ -1,6 +1,10 @@
 # Copyright (c) 2026 koality maintainers
 """Integration tests for the exit codes of `koality run`."""
 
+import signal
+import subprocess
+import sys
+import time
 from pathlib import Path
 from textwrap import dedent
 
@@ -8,7 +12,7 @@ import duckdb
 import pytest
 from click.testing import CliRunner
 
-from koality.cli import EXIT_CHECKS_FAILED, EXIT_ERROR, EXIT_INTERRUPTED, EXIT_OK, cli
+from koality.cli import EXIT_CHECKS_FAILED, EXIT_ERROR, EXIT_INTERRUPTED, EXIT_OK, EXIT_TERMINATED, cli
 from koality.exceptions import DatabaseError
 
 pytestmark = pytest.mark.integration
@@ -60,6 +64,12 @@ def _run_config(tmp_path: Path, checks: str, database_setup: str = RUN_SETUP, ac
         + checks,
     )
     return config_path
+
+
+def _set_log_path(config_path: Path, log_path: Path) -> None:
+    """Set the config's `defaults.log_path`, after an earlier run's block written there."""
+    log_path.write_text('2020-01-01T00:00:00Z koality "exit_codes": FAIL (1 checks, 1 failed, 0 errored)\n')
+    config_path.write_text(config_path.read_text().replace("defaults:\n", f"defaults:\n  log_path: '{log_path}'\n", 1))
 
 
 PASSING = "      - {check_type: CountCheck, check_column: '*', lower_threshold: 1}\n"
@@ -185,6 +195,59 @@ class TestRunExitCodes:
         monkeypatch.setattr("koality.cli.CheckExecutor.run", raise_exception)
         result = runner.invoke(cli, ["run", "--config_path", str(_run_config(tmp_path, PASSING))])
         assert result.exit_code == expected, result.output
+
+    def test_sigterm(self, runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Test that SIGTERM stops a run as SIGINT does, but exits with 143 (https://github.com/ottogroup/koality/issues/563)."""
+        log_path = tmp_path / "koality.log"
+
+        def terminate(_self: object) -> None:
+            # Not sent without the handler, which would end the test session
+            assert signal.getsignal(signal.SIGTERM) not in (signal.SIG_DFL, signal.SIG_IGN, None)
+            signal.raise_signal(signal.SIGTERM)
+
+        monkeypatch.setattr("koality.cli.CheckExecutor.execute_checks", terminate)
+        config_path = _run_config(tmp_path, PASSING)
+        _set_log_path(config_path, log_path)
+        handler = signal.getsignal(signal.SIGTERM)
+        result = runner.invoke(cli, ["run", "--config_path", str(config_path)])
+        assert result.exit_code == EXIT_TERMINATED, result.output
+        assert "INTERRUPTED: the run was interrupted" in log_path.read_text()
+        # Restored after the command
+        assert signal.getsignal(signal.SIGTERM) is handler
+        # And SIGINT's code again for the next command
+        monkeypatch.setattr("koality.cli.CheckExecutor.run", lambda _self: (_ for _ in ()).throw(KeyboardInterrupt))
+        assert runner.invoke(cli, ["run", "--config_path", str(config_path)]).exit_code == EXIT_INTERRUPTED
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="no SIGTERM to send to another process")
+    def test_sigterm_interrupts_the_query(self, tmp_path: Path) -> None:
+        """Test that SIGTERM interrupts a running query: the process exits with 143, not killed by the signal."""
+        log_path = tmp_path / "koality.log"
+        slow = (
+            "      - check_type: CustomSqlCheck\n"
+            "        name: slow\n"
+            "        sql: SELECT COUNT(*) FROM range(1000000000000) r WHERE hash(r.range) = 1"
+            " AND (SELECT COUNT(*) FROM {table}) > 0\n"
+            "        upper_threshold: 0\n"
+        )
+        config_path = _run_config(tmp_path, slow)
+        _set_log_path(config_path, log_path)
+        process = subprocess.Popen(  # noqa: S603 - the test's own interpreter
+            [sys.executable, "-c", "from koality.cli import cli; cli()", "run", "--config_path", str(config_path)],
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            # The progress bar is drawn as the checks start, so the slow query runs then (its line ends at the end)
+            stderr = ""
+            while "check/s]" not in stderr and (char := process.stderr.read(1)):
+                stderr += char
+            time.sleep(0.5)
+            process.send_signal(signal.SIGTERM)
+            stderr += process.communicate(timeout=60)[1]
+        finally:
+            process.kill()
+        assert process.returncode == EXIT_TERMINATED, stderr
+        assert "INTERRUPTED: the run was interrupted" in log_path.read_text()
 
     def test_undefined_variable(self, runner: CliRunner, tmp_path: Path) -> None:
         """Test that an undefined database_setup variable exits with 2."""

@@ -31,6 +31,10 @@ Types of changes:
 - Snowflake: the docs say which day a `TIMESTAMP_LTZ` or `TIMESTAMP_TZ` value may belong to (the session's or its
   offset's in Snowflake, the UTC day in DuckDB) and how to make them agree, and the opt-in live tests have a test of
   it; not verified against Snowflake ([#574](https://github.com/ottogroup/koality/issues/574))
+- `koality` commands stop on SIGTERM (e.g. `docker stop`, a Kubernetes pod's termination, an orchestrator's
+  timeout) as on SIGINT: the running query is interrupted, `log_path` says `INTERRUPTED`, and `koality run` exits with
+  143 instead of being killed with an earlier run's log file. Both signals now also interrupt the query DuckDB may
+  otherwise let run on ([#563](https://github.com/ottogroup/koality/issues/563))
 - `result_accessor`: the attached database `result_table` and `keys_table` are in, if not `database_accessor`'s. Its
   backend writes them and reads `result_table`'s history for adaptive thresholds, so a BigQuery or Snowflake source,
   which takes every table name as its own, can stay read-only while the results go to e.g. a DuckDB file

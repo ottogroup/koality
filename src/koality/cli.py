@@ -35,6 +35,8 @@ import logging
 import math
 import os
 import sys
+import signal
+import threading
 import traceback
 import uuid
 from collections.abc import Iterable
@@ -53,7 +55,7 @@ from koality.exceptions import DatabaseError, KoalityError
 from koality.executor import CHECK_MAP, CheckExecutor, _is_interruption, _log_path_problem, create_checks
 from koality.explain import check_bundle_names, failed_plans, to_json, to_text
 from koality.explain import explain as explain_config
-from koality.extensions import SETUP_INSTALL_HINT, ExtensionError, connect, load_extensions
+from koality.extensions import SETUP_INSTALL_HINT, ExtensionError, connect, interrupt_connections, load_extensions
 from koality.init import TEMPLATE, propose_config
 from koality.models import (
     _CHECK_FIELDS,
@@ -76,6 +78,11 @@ EXIT_OK = 0
 EXIT_CHECKS_FAILED = 1
 EXIT_ERROR = 2
 EXIT_INTERRUPTED = 130
+# A run stopped by SIGTERM (128 + 15), e.g. by `docker stop`, a Kubernetes pod's termination or a task's timeout
+EXIT_TERMINATED = 143
+
+# Whether SIGTERM stopped the command (see `_stop_on_signals`)
+_terminated = False
 
 
 class RunError(click.ClickException):
@@ -196,7 +203,8 @@ class _Group(click.Group):
     message=f"koality %(version)s (DuckDB {duckdb.__version__})",
     help="Show koality's version and the DuckDB version it runs on, and exit.",
 )
-def cli() -> None:
+@click.pass_context
+def cli(ctx: click.Context) -> None:
     """Koality - Data quality monitoring CLI.
 
     Koality provides commands to run, validate, and inspect data quality
@@ -205,6 +213,35 @@ def cli() -> None:
     # Here, not when koality is imported, which mustn't change an application's logging
     # (https://github.com/ottogroup/koality/issues/555)
     logging.basicConfig(level=logging.INFO)
+    _stop_on_signals(ctx)
+
+
+def _stop_on_signals(ctx: click.Context) -> None:
+    """Make SIGTERM stop the command as SIGINT does, until `ctx` closes; `_exit_interrupted` then exits with 143.
+
+    SIGTERM is what stops a run in production (`docker stop`, a Kubernetes pod's termination, an orchestrator's
+    timeout): raised as KeyboardInterrupt, the running query is interrupted and `log_path` says INTERRUPTED, instead
+    of the process dying with an earlier run's log file (https://github.com/ottogroup/koality/issues/563). Both signals
+    also interrupt the connections' queries, as DuckDB may lose the KeyboardInterrupt. Not a signal that is ignored
+    (e.g. SIGINT of a background job), and only in the main thread, the only one Python lets handle signals.
+    """
+    global _terminated  # noqa: PLW0603
+    _terminated = False
+    if threading.current_thread() is not threading.main_thread():
+        return
+
+    def stop(signum: int, _frame: object) -> None:
+        global _terminated  # noqa: PLW0603
+        _terminated = signum == signal.SIGTERM
+        interrupt_connections()
+        raise KeyboardInterrupt
+
+    for signum, default in ((signal.SIGTERM, signal.SIG_DFL), (signal.SIGINT, signal.default_int_handler)):
+        previous = signal.getsignal(signum)
+        if previous != default:
+            continue
+        signal.signal(signum, stop)
+        ctx.call_on_close(lambda signum=signum, previous=previous: signal.signal(signum, previous))
 
 
 @cli.command()
@@ -319,7 +356,9 @@ def run(
 
         2: At least one check errored, the configuration or database setup is invalid, or a table is missing.
 
-        130: The run was interrupted.
+        130: The run was interrupted (Ctrl-C, SIGINT).
+
+        143: The run was stopped by SIGTERM (e.g. docker stop, a Kubernetes pod's termination).
 
     """
     if output is not None and report_format is None:
@@ -431,9 +470,9 @@ def _mask_variables(text: str, variables: dict[str, str]) -> str:
 
 
 def _exit_interrupted() -> NoReturn:
-    """Exit with the conventional code for SIGINT; Click's default (1) would read as "checks failed"."""
-    click.echo("Interrupted.", err=True)
-    raise SystemExit(EXIT_INTERRUPTED) from None
+    """Exit with the conventional code for SIGINT, or SIGTERM's; Click's default (1) would read as "checks failed"."""
+    click.echo("Terminated." if _terminated else "Interrupted.", err=True)
+    raise SystemExit(EXIT_TERMINATED if _terminated else EXIT_INTERRUPTED) from None
 
 
 def _exit_code(check_executor: CheckExecutor) -> int:
@@ -1052,7 +1091,7 @@ def validate(  # noqa: C901, PLR0912
         2: Configuration is invalid, a variable is undefined, or (with --connect) database_setup fails or a table
         or column is missing.
 
-        130: Validation was interrupted.
+        130: Validation was interrupted (143: by SIGTERM).
 
     Usage examples:
 
@@ -1242,7 +1281,7 @@ def explain(  # noqa: C901, PLR0912, PLR0915
         2: The configuration is invalid, a variable is undefined, a bundle doesn't exist, or (with --connect)
         database_setup fails or a query can't be planned (the explanation is still printed, with the error).
 
-        130: Interrupted.
+        130: Interrupted (143: by SIGTERM).
 
     Usage examples:
 
