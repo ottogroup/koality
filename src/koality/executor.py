@@ -604,6 +604,192 @@ def _top_level_name(column: str) -> str:
         return column.split(".", maxsplit=1)[0].strip('"')
 
 
+def _is_plain_name(column: str) -> bool:
+    """Return whether `column` is a name or a struct field's path of names, which `quote_reserved` may quote."""
+    return all(_PLAIN_NAME.fullmatch(part) for part in column.split("."))
+
+
+@functools.lru_cache(maxsize=1024)
+def _parsed_condition(column: str) -> dict[str, Any] | str | None:
+    """Return a filter's condition on `column` as DuckDB parses it (JSON); why the run can't read it; or None.
+
+    Not `"amount" x` (an alias in a select list), `amount > 0` (a chained comparison with the value), more
+    than one expression (e.g. `d LIMIT 1`), a parameter (`$1`), a semicolon, an aggregate or a window function, or a
+    line comment, which hides the rest of the run's line. None if DuckDB can't take the text at all (e.g. a lone
+    surrogate).
+    """
+    try:
+        with duckdb.connect() as connection:
+
+            def parse(sql: str) -> dict[str, Any]:
+                (serialized,) = connection.execute("SELECT json_serialize_sql($sql)", {"sql": sql}).fetchone()  # ty:ignore[not-iterable]
+                return json.loads(serialized)
+
+            # As a filter compares it with its value
+            parsed = parse(f"SELECT 1 WHERE {column} = 1")
+            if parsed["error"]:
+                return str(parsed.get("error_message") or parsed.get("error_type"))
+            node = parsed["statements"][0]["node"]
+            condition = node.pop("where_clause", None)
+            bare = parse("SELECT 1 WHERE 1 = 1")["statements"][0]["node"]
+            bare.pop("where_clause", None)
+            # At byte offsets
+            encoded = column.encode()
+            tokens = [encoded[position:].decode(errors="replace") for position, _ in duckdb.tokenize(column)]
+            # Of DuckDB's own: not one also a scalar function's or a macro's name
+            aggregates = {"unnest", "grouping", "grouping_id"} | {
+                name
+                for (name,) in connection.execute(
+                    "SELECT function_name FROM duckdb_functions() GROUP BY function_name"
+                    " HAVING bool_and(function_type IN ('aggregate', 'window', 'table', 'table_macro'))"
+                    " AND bool_or(function_type IN ('aggregate', 'window'))",
+                ).fetchall()
+            }
+            problems = {
+                "more than one expression": len(parsed["statements"]) != 1 or node != bare,
+                "a parameter, which the run doesn't set": any(
+                    expression.get("class") == "PARAMETER" for expression in _json_objects(condition)
+                ),
+                "a semicolon, which ends the run's statement": any(token.startswith(";") for token in tokens),
+                # Not in a subquery, whose own SELECT may aggregate
+                "an aggregate or a window function, which a filter (WHERE) can't take": not any(
+                    expression.get("class") == "SUBQUERY" for expression in _json_objects(condition)
+                )
+                and any(
+                    expression.get("class") == "WINDOW"
+                    or (expression.get("class") == "FUNCTION" and expression.get("function_name") in aggregates)
+                    for expression in _json_objects(condition)
+                ),
+                # Not one ending at a line break in the column, e.g. of a YAML block
+                "a line comment hides the rest of the run's line": any(
+                    token.startswith("--") and not any(end in token for end in "\r\n") for token in tokens
+                ),
+            }
+            if problem := next((problem for problem, found in problems.items() if found), None):
+                return problem
+            return condition
+    except duckdb.Error:
+        return None
+
+
+def _is_column_reference(column: str) -> bool:
+    """Return whether DuckDB reads `column` as one column or struct field (e.g. `"my col"`), not an expression."""
+    parsed = _parsed_condition(column)
+    return not isinstance(parsed, dict) or (parsed.get("left") or {}).get("class") == "COLUMN_REF"
+
+
+@functools.lru_cache(maxsize=1024)
+def _binds_without_table(name: str) -> bool:
+    """Return whether DuckDB reads the unquoted `name` without a table, e.g. `current_date`."""
+    try:
+        with duckdb.connect() as connection:
+            connection.execute(f"SELECT {name}")
+    except duckdb.Error:
+        return False
+    return True
+
+
+def _referenced_columns(column: str) -> frozenset[tuple[str, ...]] | str:
+    """Return the lower-cased names of the columns `column`, as DuckDB reads it in a query, references; or why it can't.
+
+    For a column DuckDB reads as written (e.g. without a database_accessor), which may be an expression of the
+    table's columns, e.g. a filter's `"d"::DATE` or `CAST(d AS DATE)` (https://github.com/ottogroup/koality/issues/616).
+    Each as its parts, e.g. `("info", "shop")` of the struct field `info.shop` (or the table `info`'s column `shop`). In
+    an expression, not a lambda's parameter or a name DuckDB reads without a table (e.g. `current_date`); none of one
+    with a subquery or a star, whose names needn't be the table's.
+    """
+    if _is_plain_name(column):
+        # A keyword among its parts is quoted (`quote_reserved`), not read as written
+        return frozenset({tuple(column.lower().split("."))})
+    parsed = _parsed_condition(column)
+    if parsed is None:
+        return frozenset({(_top_level_column(column),)})
+    if isinstance(parsed, str):
+        return parsed
+    if any(expression.get("class") in {"SUBQUERY", "STAR"} for expression in _json_objects(parsed)):
+        return frozenset()
+    return frozenset(
+        tuple(name.lower() for name in names)
+        for names in _column_references(parsed, frozenset())
+        if not (len(names) == 1 and _PLAIN_NAME.fullmatch(names[0]) and _binds_without_table(names[0]))
+    )
+
+
+def _column_references(expression: object, parameters: frozenset[str]) -> Iterable[list[str]]:
+    """Yield the names of each column `expression` (DuckDB's parsed JSON) references, not of a lambda's `parameters`.
+
+    An arrow whose body doesn't read its left side is JSON's (`payload->'$.shop'`), not a lambda (`x -> x + 1`), which
+    DuckDB's parser doesn't tell apart.
+    """
+    if isinstance(expression, list):
+        for item in expression:
+            yield from _column_references(item, parameters)
+        return
+    if not isinstance(expression, dict):
+        return
+    if expression.get("class") == "COLUMN_REF":
+        names = expression["column_names"]
+        if names and names[0].lower() not in parameters:
+            yield names
+        return
+    # A method call's column, e.g. `nope` of `nope.upper()`, which DuckDB parses as a function of the schema `nope`
+    qualifiers = [part for part in (expression.get("catalog"), expression.get("schema")) if part]
+    if (
+        expression.get("class") == "FUNCTION"
+        and qualifiers
+        and qualifiers[0].lower() not in {*parameters, "main", "pg_catalog", "information_schema", "system", "temp"}
+    ):
+        yield qualifiers
+    if expression.get("class") == "LAMBDA":
+        left = {names[0].lower() for names in _column_references(expression.get("lhs"), frozenset())}
+        body = expression.get("expr")
+        if expression.get("syntax_type") == "LAMBDA_KEYWORD" or any(
+            names[0].lower() in left for names in _column_references(body, frozenset())
+        ):
+            yield from _column_references(body, parameters | left)
+            return
+    for value in expression.values():
+        yield from _column_references(value, parameters)
+
+
+def _has_column(path: tuple[str, ...], qualifiers: tuple[str, ...], available: set[str]) -> bool:
+    """Return whether DuckDB finds the column a name's lower-cased `path` reads, of `available` columns.
+
+    Its first part, or the part after the table's `qualifiers` it starts with (a suffix of them), e.g.
+    `orders.amount` or `main.orders.amount` of the table `orders` (https://github.com/ottogroup/koality/issues/621).
+    """
+    return path[0] in available or any(
+        len(path) > length and path[:length] == qualifiers[-length:] and path[length] in available
+        for length in range(1, len(qualifiers) + 1)
+    )
+
+
+def _table_qualifiers(table: str, *, direct: bool) -> tuple[str, ...]:
+    """Return the lower-cased names a column of `table` may be qualified with in its query, see `_has_column`.
+
+    Read `direct`ly by DuckDB, its name and schema (`main` if not given); otherwise, e.g. on a side's rows fetched from
+    another database and aliased so, its name alone.
+    """
+    try:
+        parts = tuple(part.lower() for part in split_table_name(table))
+    except ValueError:
+        return ()
+    if not direct:
+        return parts[-1:]
+    return ("main", *parts) if len(parts) == 1 else parts
+
+
+def _json_objects(value: object) -> Iterable[dict[str, Any]]:
+    """Yield each JSON object in `value` (parsed JSON), itself first."""
+    if isinstance(value, dict):
+        yield value
+        for item in value.values():
+            yield from _json_objects(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _json_objects(item)
+
+
 def _date_window_days(check: DataQualityCheck) -> int:
     """Return how many days before its date a check also reads (its rolling window), 0 for a single day."""
     if isinstance(check, (RelCountChangeCheck, RelChangeCheck)):
@@ -1405,21 +1591,12 @@ class CheckExecutor:
                         how,
                         format_sql(query),
                     )
-                relation = backend.query(query)  # noqa: F841
-                staged = self._staged_table(name)
+                relation = backend.query(query)
                 if of_rows:
-                    rows = self._staged_table(f"{name}_rows")
-                    self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {rows} AS SELECT * FROM relation")  # noqa: S608
-                    try:
-                        # Named as the source's table, which an aggregate may qualify a column with
-                        alias = quote_identifier(split_table_name(table)[-1])
-                        select_query = check.remote_query(side, DUCKDB_DIALECT, f"{rows} AS {alias}")
-                        if self.verbose:
-                            log.debug("Then in DuckDB, on those rows:\n%s", format_sql(select_query))
-                        self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {staged} AS {select_query}")
-                    finally:
-                        self.duckdb_client.sql(f"DROP TABLE IF EXISTS {rows}")
+                    if not self._stage_on_rows(check, side, accessor, name, relation):
+                        continue
                 else:
+                    staged = self._staged_table(name)
                     self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {staged} AS SELECT * FROM relation")  # noqa: S608
                 check.remote_staged[side] = name
             except (duckdb.Error, DatabaseError) as e:
@@ -1432,14 +1609,50 @@ class CheckExecutor:
                     msg = f"Failed to {check.remote_action} {table} at {accessor or 'DuckDB'}"
                     self._log_fatal(msg, e)
                     raise DatabaseError(msg) from e
-                log.warning(
-                    "Could not %s %s at %s: %s",
-                    check.remote_action,
-                    table,
-                    accessor or "DuckDB",
-                    self._error_text(e),
-                )
-                check.remote_error = e
+                self._remote_side_failed(check, table, accessor, e)
+
+    def _stage_on_rows(
+        self,
+        check: TwoTableCheck,
+        side: Literal["left", "right"],
+        accessor: str,
+        name: str,
+        relation: duckdb.DuckDBPyRelation,  # noqa: ARG002 (read by name in the SQL)
+    ) -> bool:
+        """Stage a side's `remote_query` computed in DuckDB on its rows read at `accessor` (`relation`).
+
+        False if the query failed, the check's error: its table was read, so a table the query names that DuckDB lacks
+        isn't the side's table missing (https://github.com/ottogroup/koality/issues/623).
+        """
+        table = check.left_table if side == "left" else check.right_table
+        rows = self._staged_table(f"{name}_rows")
+        self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {rows} AS SELECT * FROM relation")  # noqa: S608
+        try:
+            # Named as the source's table, which an aggregate may qualify a column with
+            alias = quote_identifier(split_table_name(table)[-1])
+            select_query = check.remote_query(side, DUCKDB_DIALECT, f"{rows} AS {alias}")
+            if self.verbose:
+                log.debug("Then in DuckDB, on those rows:\n%s", format_sql(select_query))
+            self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {self._staged_table(name)} AS {select_query}")
+        except duckdb.Error as e:
+            if _is_interruption(e):
+                raise
+            self._remote_side_failed(check, table, accessor, e)
+            return False
+        finally:
+            self.duckdb_client.sql(f"DROP TABLE IF EXISTS {rows}")
+        return True
+
+    def _remote_side_failed(self, check: TwoTableCheck, table: str, accessor: str, error: Exception) -> None:
+        """Log that a two-table check's side couldn't be computed at `accessor`, the check's own error."""
+        log.warning(
+            "Could not %s %s at %s: %s",
+            check.remote_action,
+            table,
+            accessor or "DuckDB",
+            self._error_text(error),
+        )
+        check.remote_error = error
 
     @staticmethod
     def aggregate_values(value_list: list[str]) -> str:
@@ -1998,6 +2211,10 @@ class CheckExecutor:
                 if types:
                     self.duckdb_client.executemany(f"INSERT INTO {staged_table} VALUES (?, ?)", list(types.items()))  # noqa: S608
             except (duckdb.Error, DatabaseError) as e:
+                # An interruption, also one a backend wraps, stops the run as it is, which wrapped once more wouldn't
+                # read as one (https://github.com/ottogroup/koality/issues/618)
+                if _is_interruption(e):
+                    raise
                 msg = f"Failed to load the column types of {check.table}"
                 self._log_fatal(msg, e)
                 raise DatabaseError(msg) from e
@@ -2066,7 +2283,8 @@ class CheckExecutor:
         Every check's check, filter, join and date columns are looked up in its tables through the backend
         (`Backend.columns`), and each problem names the bundle, the check (its index in the bundle) and the
         table or column, so all of them can be reported at once. Names are compared case-insensitively; for a
-        struct field such as `info.shop`, only the column (`info`) is looked up.
+        struct field such as `info.shop`, only the column (`info`) is looked up; without a database_accessor, of an
+        expression such as `CAST(d AS DATE)`, the columns it references (`_referenced_columns`).
         """
         tables: dict[tuple[str, str], set[str] | str] = {}
         problems = []
@@ -2096,13 +2314,82 @@ class CheckExecutor:
                 if isinstance(available, str):
                     problems.append(f"{label}: table '{table}'{where} can't be read: {available}")
                     continue
-                problems.extend(
-                    f"{label}: column '{column}' not found in table '{table}'{where}"
-                    for column in sorted(columns)
-                    if column != "*" and _top_level_column(column) not in available
-                )
+                as_written = self._as_written(check, accessor, fetched=fetched)
+                problems.extend(self._column_problems(label, table, where, columns, available, as_written=as_written))
         # Once per check: those of an identifier filter's `each` find the same (https://github.com/ottogroup/koality/issues/538)
         return list(dict.fromkeys([*problems, *self._write_problems(checks)]))
+
+    @staticmethod
+    def _column_problems(
+        label: str,
+        table: str,
+        where: str,
+        columns: Iterable[str],
+        available: set[str],
+        *,
+        as_written: Collection[str],
+    ) -> list[str]:
+        """Return a problem for each of `columns` that `table` (with the lower-cased `available` columns) lacks.
+
+        Of those DuckDB reads `as_written`, an expression's columns, or that the run can't read it
+        (https://github.com/ottogroup/koality/issues/616); of others, each one's top-level name.
+        """
+        in_table = f"table '{table}'{where}"
+        problems = []
+        for column in sorted(columns):
+            if column == "*":
+                continue
+            if column not in as_written:
+                if _top_level_column(column) not in available:
+                    problems.append(f"{label}: column '{column}' not found in {in_table}")
+                continue
+            read = _referenced_columns(column)
+            if isinstance(read, str):
+                problems.append(f"{label}: column '{column}' of {in_table} isn't valid SQL here: {read}")
+                continue
+            qualifiers = _table_qualifiers(table, direct=not where)
+            missing = sorted(".".join(path) for path in read if not _has_column(path, qualifiers, available))
+            if missing and (_is_plain_name(column) or _is_column_reference(column)):
+                problems.append(f"{label}: column '{column}' not found in {in_table}")
+            else:
+                problems.extend(f"{label}: column '{name}' (in '{column}') not found in {in_table}" for name in missing)
+        return problems
+
+    def _as_written(self, check: DataQualityCheck, accessor: str, *, fetched: bool) -> set[str]:
+        """Return the filter columns of `check` that DuckDB's SQL reads as written at `accessor`, expressions too.
+
+        Only filter columns: a check column (e.g. in a metric's alias) or a fetched one isn't read as an expression.
+        Of a table of database_accessor's if its rows aren't fetched (https://github.com/ottogroup/koality/issues/616);
+        of a two-table check's side in another database if its backend's SQL is DuckDB's (`Backend.parses_like_duckdb`)
+        and its rows, if fetched, are all of them, not its filter columns fetched as names
+        (https://github.com/ottogroup/koality/issues/624).
+        """
+        if accessor.lower() == self.config.database_accessor.lower():
+            if fetched:
+                return set()
+        elif isinstance(check, TwoTableCheck):
+            backend = self.backend_of(accessor)
+            if not backend.parses_like_duckdb or any(
+                fetches_remote_rows(check, side, backend)
+                and "*" not in check.side_columns(fetched=True)[0 if side == "left" else 1]
+                for side in check.remote_sides
+                if check.accessors[side] == accessor
+            ):
+                return set()
+        else:
+            return set()
+        filters = [getattr(check, name, None) or {} for name in ("filters", "filters_left", "filters_right")]
+        columns = {column for side in filters for column in _filter_columns(side, fetched=False)}
+        date_filter: dict[str, Any] | None = getattr(check, "date_filter", None)
+        if date_filter and date_filter.get("column"):
+            columns.add(str(date_filter["column"]))
+        # Not a column the check reads otherwise too, e.g. a DateGapCheck's date filter's as its check column
+        others = {getattr(check, name, None) for name in ("check_column", "start_column", "end_column")}
+        for name in ("check_columns", "columns", "sql_columns"):
+            others.update(getattr(check, name, None) or [])
+        if isinstance(check, TwoTableCheck):
+            others.update(*check.side_columns(fetched=False))
+        return columns - others - _key_columns(check)
 
     def _write_problems(self, checks: list[DataQualityCheck]) -> list[str]:
         """Return why the run's result_table or keys_table can't be written, before the checks query the source.
