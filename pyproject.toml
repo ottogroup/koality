@@ -75,7 +75,7 @@ dev = [
     "ruff>=0.15.14,<1",
     "ty>=0.0.40,<1",
     "types-pyyaml>=6.0.12.11,<7",
-    "zizmor>=1.2.2,<2",
+    "zizmor>=1.15.0,<2",
 ]
 
 docs = [
@@ -162,7 +162,7 @@ type = "ty check src/koality"
 # Security and dependency checks.
 check_vulnerable_dependencies = "uv audit"
 check_unused_dependencies = "deptry src/koality"
-check_githubactions = "zizmor .github/workflows/"
+check_githubactions = "zizmor .github/"
 # Testing.
 test_unit = "pytest -m unit"
 test_integration = "pytest -m \"integration and not services\""

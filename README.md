@@ -150,11 +150,11 @@ koality run --config_path checks.yaml -dsv PROJECT_ID=my-gcp-project
 
 | Database | Tested |
 |---|---|
-| DuckDB (in memory or a file), SQLite | in every CI run |
-| PostgreSQL, MySQL, MariaDB, SQL Server, files on S3, Iceberg via a REST catalog | in CI, against containers |
+| DuckDB (in memory or a file), SQLite, DuckLake, Delta tables at a path (local) | in every CI run |
+| PostgreSQL, MySQL, MariaDB, SQL Server, ClickHouse, files on S3, files on Azure Blob Storage, files on Google Cloud Storage, Iceberg tables via a REST catalog, Delta tables in Unity Catalog OSS | in CI, against containers |
 | Google BigQuery | in CI, against an emulator and live |
-| Amazon Athena, Iceberg in AWS Glue / S3 Tables and other databases DuckDB attaches | not tested live |
-| Snowflake (community `snowflake` extension) | not tested against Snowflake |
+| Amazon Athena, Snowflake, Amazon Redshift, Databricks through a SQL warehouse | not tested against the service: opt-in live tests, never run in CI |
+| Oracle, files on Azure Data Lake Storage Gen2, Delta tables at a path on object storage, Iceberg tables in AWS Glue, S3 Tables, Delta tables in Databricks' Unity Catalog, other databases DuckDB attaches | not tested |
 
 Setup, credentials and secrets: [Databases](https://ottogroup.github.io/koality/databases/).
 
@@ -167,6 +167,7 @@ Setup, credentials and secrets: [Databases](https://ottogroup.github.io/koality/
 | `koality validate` | Validates a config; with `--connect`, also that its tables and columns exist |
 | `koality explain` | Shows each check's filters, thresholds and SQL; with `--connect`, the plans (and BigQuery's cost) |
 | `koality setup`, `koality extensions install` | Installs DuckDB extensions ahead of a run, e.g. in a container image |
+| `koality print` | Prints the config as it's resolved, after the defaults are applied |
 | `koality schema` | Prints the config's JSON Schema |
 | `koality --version` | Shows koality's version and the DuckDB version it runs on |
 

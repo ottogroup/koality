@@ -1,5 +1,8 @@
 name: Docs
 
+# Each job grants its own permissions; a job without them gets none
+permissions: {}
+
 on:
   workflow_dispatch:
     inputs:

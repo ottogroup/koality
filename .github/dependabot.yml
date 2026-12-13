@@ -1,13 +1,19 @@
 version: 2
+# Each update waits a week after a version's release (cooldown), so a compromised release can be noticed and yanked
+# before it reaches a pull request (https://github.com/ottogroup/koality/issues/626)
 updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
   - package-ecosystem: uv
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     groups:
       uv:
         patterns:
