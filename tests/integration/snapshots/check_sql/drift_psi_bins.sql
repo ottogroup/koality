@@ -21,7 +21,8 @@ WITH
         ),
         edges AS (
             SELECT DISTINCT
-                UNNEST(QUANTILE_CONT(value, [0.5])) AS edge
+                UNNEST(QUANTILE_CONT(value, [0.5])) AS edge,
+                UNNEST(QUANTILE_CONT(TRY_CAST(value AS DOUBLE), [0.5])) AS number_edge
             FROM
                 days
             WHERE
@@ -30,7 +31,9 @@ WITH
         binned AS (
             SELECT
                 is_current,
-                (SELECT COUNT(*) FROM edges WHERE edge < value) AS value
+                (
+                    SELECT COUNT(*) FROM edges WHERE COALESCE(number_edge < TRY_CAST(value AS DOUBLE), edge < value)
+                ) AS value
             FROM
                 days
         ),
@@ -45,7 +48,7 @@ WITH
                 value
         )
             SELECT
-                ROUND(SUM((actual - expected) * LN(actual / expected)), 4) AS amount_psi_2_bins
+                SUM((actual - expected) * LN(actual / expected)) AS amount_psi_2_bins
             FROM
                 shares
 

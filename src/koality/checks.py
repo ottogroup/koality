@@ -263,8 +263,8 @@ def _quantile_name(quantile: float) -> str:
     return f"quantile_{format(Decimal(repr(quantile)).normalize(), 'f').replace('.', '_')}"
 
 
-def _epoch_utc(column: str) -> str:
-    """Return the seconds since 1970 of the timestamp or date `column`, as DuckDB SQL.
+def _epoch_us_utc(column: str) -> str:
+    """Return the microseconds since 1970 of the timestamp or date `column` (a BIGINT), as DuckDB SQL.
 
     A TIMESTAMPTZ as the instant it is, a timestamp without a time zone (or a date, from the start of its day) as UTC,
     in any session time zone (https://github.com/ottogroup/koality/issues/422); text (e.g. from SQLite) as a
@@ -274,9 +274,9 @@ def _epoch_utc(column: str) -> str:
     text = f"upper(trim(CAST({column} AS VARCHAR)))"
     has_zone = f"{is_text_sql(column)} AND regexp_matches({text}, '{TEXT_TIME_ZONE}')"
     branches = [
-        f"WHEN typeof({column}) = 'TIMESTAMP WITH TIME ZONE' THEN epoch(CAST({column} AS TIMESTAMPTZ))",
-        f"WHEN {has_zone} THEN epoch({text_timestamptz(text)})",
-        f"ELSE epoch(CAST({column} AS TIMESTAMP))",
+        f"WHEN typeof({column}) = 'TIMESTAMP WITH TIME ZONE' THEN epoch_us(CAST({column} AS TIMESTAMPTZ))",
+        f"WHEN {has_zone} THEN epoch_us({text_timestamptz(text)})",
+        f"ELSE epoch_us(CAST({column} AS TIMESTAMP))",
     ]
     return "CASE\n" + "".join(f"    {branch}\n" for branch in branches) + "END"
 
@@ -403,8 +403,17 @@ def _diagnostics_config(*, diagnostics: dict[str, Any] | bool | None) -> Diagnos
     return config if config.enabled else None
 
 
-def _format_diagnostic_value(value: object) -> str:
-    """Return `value` as a failure message shows it: NULL, a quoted (and shortened) text, or the value."""
+def _format_diagnostic_value(value: object, *, exact: bool = False) -> str:
+    """Return `value` as a failure message shows it: NULL, a quoted (and shortened) text, or the value.
+
+    A float with 15 significant digits, or with `exact`, where those aren't the value, its shortest text that is
+    (e.g. 0.6000000000000001).
+
+    >>> _format_diagnostic_value(40.0, exact=True), _format_diagnostic_value(0.1 + 0.2, exact=True)
+    ('40', '0.30000000000000004')
+    >>> _format_diagnostic_value(0.1 + 0.2)
+    '0.3'
+    """
     if value is None:
         return "NULL"
     if isinstance(value, str):
@@ -412,7 +421,8 @@ def _format_diagnostic_value(value: object) -> str:
             value = value[: _MAX_DIAGNOSTIC_VALUE_LENGTH - 1] + "…"
         return repr(value)
     if isinstance(value, float):
-        return f"{value:.15g}"
+        text = f"{value:.15g}"
+        return repr(value) if exact and float(text) != value else text
     return str(value)
 
 
@@ -562,7 +572,9 @@ class DataQualityCheck(abc.ABC):
     query_error_may_be_missing_table: ClassVar[bool] = True
     #: Whether its value is defined on filters that select no rows (e.g. a count's 0), so that with
     #: `missing_data: pass` it's computed and compared with the thresholds; other checks pass without a value
-    value_without_rows: ClassVar[bool] = False
+    value_without_rows: bool = False
+    #: Whether a failure message shows its diagnostics' floats exactly, not with 15 significant digits
+    exact_diagnostics: ClassVar[bool] = False
     #: Where the check is in the config, set by `create_checks` (None for a check created otherwise)
     origin: CheckOrigin | None = None
     #: With `aggregate_at_source`, its row in `aggregate_table` if that has one per identifier value
@@ -960,7 +972,11 @@ class DataQualityCheck(abc.ABC):
         rows = self.diagnostics["rows"]
         items = []
         for row in rows:
-            values = [_format_diagnostic_value(value) for key, value in row.items() if key != "count"]
+            values = [
+                _format_diagnostic_value(value, exact=self.exact_diagnostics)
+                for key, value in row.items()
+                if key != "count"
+            ]
             if "count" in row:
                 items.append(f"{', '.join(values)} ({row['count']})")
             else:
@@ -1118,7 +1134,7 @@ class DataQualityCheck(abc.ABC):
         try:
             check_value = float(check_value) if check_value is not None else None
         except (TypeError, ValueError):
-            # e.g. the quantile or maximum of a date column: an errored check, not a failed run
+            # e.g. the maximum of a date column: an errored check, not a failed run
             error = CheckError(f"the value {check_value!r} is not a number")
             check_value = None
         # The check's own error (a CheckError), or its query's (DuckDB's exception, or a subclass's text)
@@ -2753,13 +2769,22 @@ class AverageCheck(ColumnTransformationCheck):
     transformation_name = "avg"
 
     def transformation_statement(self) -> str:
-        """Return the SQL statement for computing the average."""
-        return f"AVG({self.in_memory_column}) AS {self.name}"
+        """Return the SQL statement for computing the average, as at the source (`average`)."""
+        return f"{self.average(self.in_memory_column)} AS {self.name}"
 
     def source_aggregate(self, dialect: SqlDialect) -> str | None:
-        """Return the AVG in `dialect`'s SQL."""
+        """Return the average in `dialect`'s SQL."""
         column = self.source_column(dialect)
-        return None if column is None else f"AVG({column} * 1e0)"
+        return None if column is None else self.average(column)
+
+    @staticmethod
+    def average(column: str) -> str:
+        """Return the average of `column` as DOUBLEs, in DuckDB as at the source.
+
+        So that `aggregate_at_source` doesn't change it (https://github.com/ottogroup/koality/issues/666); of DOUBLEs,
+        as a source's SUM of integers may overflow (e.g. BigQuery's INT64) and its AVG keep their type (SQL Server).
+        """
+        return f"AVG({column} * 1e0)"
 
 
 class MaxCheck(ColumnTransformationCheck):
@@ -2906,8 +2931,12 @@ class QuantileCheck(ColumnTransformationCheck):
         )
 
     def transformation_statement(self) -> str:
-        """Return the SQL statement for computing the quantile."""
-        return f"QUANTILE_CONT({self.in_memory_column}, {self.quantile!r}) AS {self.name}"
+        """Return the SQL statement for computing the quantile.
+
+        Of DOUBLEs: DuckDB interpolates a DECIMAL's in its own scale, cutting off e.g. the median 2.5 of 2 and 3 to 2,
+        and a FLOAT's in 32 bits (https://github.com/ottogroup/koality/issues/664).
+        """
+        return f"QUANTILE_CONT({self.in_memory_column} * 1e0, {self.quantile!r}) AS {self.name}"
 
 
 class StringLengthCheck(ColumnTransformationCheck):
@@ -3599,7 +3628,10 @@ class ReconciliationCheck(TwoTableCheck):
     `aggregate` (e.g. `COUNT(*)` or `SUM(amount)`, in DuckDB's SQL) is computed on each table's rows, those of its
     filters, and the value is the difference of the right one from the left one: relative, `(right - left) / |left|`
     (0 if both are 0, NULL if only the left one is, which fails), or absolute, `right - left`. A NULL aggregate (e.g.
-    the SUM of no values) also gives NULL.
+    the SUM of no values) also gives NULL. If an aggregate is a DOUBLE or FLOAT (e.g. a SUM of DOUBLEs, which depends on
+    the rows' order), a relative difference up to 1e-12 of the larger aggregate is 0, as floating-point error; that of
+    exact aggregates (e.g. COUNTs and DECIMAL SUMs) is as it is. The absolute difference isn't rounded, so that of
+    DOUBLEs needs a tolerance (https://github.com/ottogroup/koality/issues/644).
 
     Args:
         left_table: The table compared against, e.g. the source (e.g. "staging.orders").
@@ -3647,11 +3679,16 @@ class ReconciliationCheck(TwoTableCheck):
     """
 
     DIFFERENCES: ClassVar[tuple[str, ...]] = ("relative", "absolute")
+    #: A relative difference of DOUBLE aggregates up to this is floating-point error, 0: about 4500 times a DOUBLE's
+    #: precision
+    FLOAT_TOLERANCE: ClassVar[str] = "1e-12"
     remote_action: ClassVar[str] = "compute the aggregate of"
     remote_result: ClassVar[str] = "aggregate"
     remote_failure: ClassVar[str] = "an aggregate couldn't be computed at its source"
     #: Without rows on the left, the right one's aggregate may still differ, e.g. a COUNT(*) (see `missing_data`)
     value_without_rows = True
+    #: Aggregates that differ in their last digits show apart (https://github.com/ottogroup/koality/issues/644)
+    exact_diagnostics = True
 
     def __init__(
         self,
@@ -3778,10 +3815,15 @@ class ReconciliationCheck(TwoTableCheck):
         return self.metric_name
 
     def _side(self, side: Literal["left", "right"]) -> str:
-        """Return the query of a side's aggregate, `koality_value`, on its table's rows (or staged at its source)."""
+        """Return the query of a side's aggregate, `koality_value`, on its table's rows (or staged at its source).
+
+        And `koality_inexact`: whether it is a floating-point number (DOUBLE or FLOAT), with floating-point error,
+        rather than an exact one (e.g. a COUNT or a DECIMAL SUM).
+        """
+        inexact = "typeof(koality_value) IN ('DOUBLE', 'FLOAT') AS koality_inexact"
         if remote := self._remote(side):
             return f"""
-                SELECT CAST(koality_value AS DOUBLE) AS koality_value FROM {remote}"""
+                SELECT CAST(koality_value AS DOUBLE) AS koality_value, {inexact} FROM {remote}"""
         table = self.left_table if side == "left" else self.right_table
         aggregate = self.aggregate if side == "left" else self.aggregate_right or self.aggregate
         filters = self.filters_left if side == "left" else self.filters_right
@@ -3796,23 +3838,35 @@ class ReconciliationCheck(TwoTableCheck):
         # On lines of its own: a trailing comment in the aggregate ends at its line. As a scalar subquery: DuckDB
         # rejects more than one row (e.g. of a column that isn't aggregated) instead of comparing an arbitrary one
         return f"""
-                SELECT (
-                    SELECT
-                        CAST((
+                SELECT
+                    CAST(koality_value AS DOUBLE) AS koality_value,
+                    {inexact}
+                FROM (
+                    SELECT (
+                        SELECT
+                            (
 {aggregate}
-                        ) AS DOUBLE)
-                    FROM
-                        {self.table_ref(table)}
-                    {self._where(filters, table)}
-                ) AS koality_value"""
+                            )
+                        FROM
+                            {self.table_ref(table)}
+                        {self._where(filters, table)}
+                    ) AS koality_value
+                )"""
 
     def assemble_query(self) -> str:
         """Return the difference of the right table's aggregate from the left one's (relative or absolute)."""
         if self.difference == "absolute":
             value = "righty.koality_value - lefty.koality_value"
         else:
-            value = """CASE
+            # 0 within floating-point error of a DOUBLE aggregate, e.g. of the same DOUBLEs summed in another order;
+            # exact aggregates (e.g. COUNTs, DECIMAL SUMs) as they are (https://github.com/ottogroup/koality/issues/644)
+            value = f"""CASE
                     WHEN lefty.koality_value = 0 THEN IF(righty.koality_value = 0, 0.0, NULL)
+                    WHEN (lefty.koality_inexact OR righty.koality_inexact)
+                        AND isfinite(lefty.koality_value) AND isfinite(righty.koality_value)
+                        AND ABS(righty.koality_value - lefty.koality_value)
+                        <= {self.FLOAT_TOLERANCE} * GREATEST(ABS(lefty.koality_value), ABS(righty.koality_value))
+                        THEN 0.0
                     ELSE (righty.koality_value - lefty.koality_value) / ABS(lefty.koality_value)
                 END"""
         return f"""
@@ -4338,7 +4392,8 @@ class RelChangeCheck(DataQualityCheck):
     With `period` (e.g. 7), only every `period`th day before counts (the same weekday). Days without rows (or with a
     NULL aggregate) are left out of the average. From an average of 0, the change is 0 if the day's aggregate is 0
     too, otherwise infinite, with the aggregate's sign (https://github.com/ottogroup/koality/issues/443); without
-    history it is NULL, which fails.
+    history it is NULL, which fails. A day without rows has a `count` and `distinct_count` of 0, as in a
+    [`RelCountChangeCheck`][koality.checks.RelCountChangeCheck], and a NULL `sum`, `avg`, `min` and `max`.
 
     Args:
         table: The table to check (e.g. "orders", or "dataset.orders" in BigQuery).
@@ -4384,6 +4439,8 @@ class RelChangeCheck(DataQualityCheck):
         "min": "MIN({})",
         "max": "MAX({})",
     }
+    #: The aggregates that are 0 on a day without rows
+    COUNTS: ClassVar[tuple[str, ...]] = ("count", "distinct_count")
 
     def __init__(
         self,
@@ -4407,6 +4464,9 @@ class RelChangeCheck(DataQualityCheck):
             msg = f'check_column "*" (rows) can only be counted (aggregate "count"), not with {aggregate!r}'
             raise KoalityError(msg)
         self.aggregate = aggregate
+        #: A count is 0 on a day without rows, e.g. -100% from the days before, as a RelCountChangeCheck's (see
+        #: `missing_data`); another aggregate is NULL (https://github.com/ottogroup/koality/issues/638)
+        self.value_without_rows = aggregate in self.COUNTS
         self.rolling_days = _whole_number(rolling_days, "rolling_days")
         self.period = _whole_number(period, "period", maximum=self.rolling_days)
         super().__init__(
@@ -4464,6 +4524,8 @@ class RelChangeCheck(DataQualityCheck):
 
     def assemble_query(self) -> str:
         """Assemble the query of the day's aggregate's change from the average of the days compared with."""
+        # The day has no row in `days` without rows: a count is 0 then
+        checked = "COALESCE(MAX(koality_value), 0)" if self.aggregate in self.COUNTS else "MAX(koality_value)"
         return f"""
         WITH
             {self._days()},
@@ -4477,7 +4539,7 @@ class RelChangeCheck(DataQualityCheck):
             ),
             checked AS (
                 SELECT
-                    MAX(koality_value) AS koality_value
+                    {checked} AS koality_value
                 FROM
                     days
                 WHERE
@@ -4499,8 +4561,20 @@ class RelChangeCheck(DataQualityCheck):
     def diagnostics_query(self) -> tuple[str, str]:
         """Return the aggregate of the checked day and of each day it is compared with, the latest first.
 
-        Not of a day before whose aggregate is NULL, which the average leaves out.
+        Not of a day before whose aggregate is NULL, which the average leaves out; a count of a checked day without
+        rows is 0.
         """
+        empty_day = (
+            f"""
+        UNION ALL
+        SELECT
+            {self._day} AS day,
+            0.0 AS value
+        WHERE
+            NOT EXISTS (SELECT 1 FROM days WHERE koality_day = {self._day})"""
+            if self.aggregate in self.COUNTS
+            else ""
+        )
         return (
             f"The {self.aggregate} per day",
             f"""
@@ -4513,7 +4587,7 @@ class RelChangeCheck(DataQualityCheck):
             days
         WHERE
             koality_day = {self._day}
-            OR (koality_value IS NOT NULL AND {self._compared()})
+            OR (koality_value IS NOT NULL AND {self._compared()}){empty_day}
         ORDER BY day DESC
         LIMIT {self.diagnostics_sample_size}
         """,
@@ -5033,16 +5107,20 @@ class FreshnessCheck(SourceQueryCheck):
         # https://github.com/ottogroup/koality/issues/481)
         text = "upper(trim(latest))"
         latest = (
-            f"CASE WHEN regexp_matches({text}, '{TEXT_TIME_ZONE}') THEN epoch({text_timestamptz(text)}) "
-            "ELSE epoch(CAST(latest AS TIMESTAMP)) END"
+            f"CASE WHEN regexp_matches({text}, '{TEXT_TIME_ZONE}') THEN epoch_us({text_timestamptz(text)}) "
+            "ELSE epoch_us(CAST(latest AS TIMESTAMP)) END"
             if self._latest_is_text and self.text_as_instant
-            else "epoch(CAST(latest AS TIMESTAMP))"
+            else "epoch_us(CAST(latest AS TIMESTAMP))"
             if self._latest_is_text
-            else "epoch(latest)"
+            else "epoch_us(latest)"
         )
+        # Unrounded, so that a second over a threshold fails in any unit: whole microseconds (as HUGEINTs, which
+        # DuckDB's extreme timestamps don't overflow), divided once (`* 1e0`: also under `SET integer_division = true`)
+        # (https://github.com/ottogroup/koality/issues/643)
+        units = self.UNITS[self.unit] * 1_000_000
         return f"""
         SELECT
-            ROUND((epoch({reference}) - {latest}) / {self.UNITS[self.unit]}, 3) AS {self.name}
+            (CAST(epoch_us({reference}) AS HUGEINT) - {latest}) * 1e0 / {units} AS {self.name}
         FROM
             {self._latest()}
         """
@@ -5082,7 +5160,7 @@ class LagCheck(ColumnTransformationCheck):
     """Check a quantile of the time between two timestamp columns of a row, e.g. from an event to its row's load.
 
     The value is the `quantile` (interpolated, `QUANTILE_CONT`) of `end_column - start_column` in `unit` over the
-    filtered rows, rounded to 3 decimals; rows with a NULL in either column are left out, and an end before its start
+    filtered rows, unrounded; rows with a NULL in either column are left out, and an end before its start
     is a negative lag. A timestamp without a time zone is read as UTC, a TIMESTAMPTZ as the instant it is, in any
     session time zone (https://github.com/ottogroup/koality/issues/422); a date counts from the start of its day, and
     text (e.g. from SQLite) as a timestamp in UTC, or in its time zone (an offset or a name) if it has one after the
@@ -5172,10 +5250,13 @@ class LagCheck(ColumnTransformationCheck):
 
     def transformation_statement(self) -> str:
         """Return the SQL statement of the quantile of the lags in `unit`."""
-        start = _epoch_utc(self.read_name(self.start_column))
-        end = _epoch_utc(self.read_name(self.end_column))
-        lag = f"(\n{end}\n-\n{start}\n) / {FreshnessCheck.UNITS[self.unit]}"
-        return f"ROUND(QUANTILE_CONT({lag}, {self.quantile!r}), 3) AS {self.name}"
+        start = _epoch_us_utc(self.read_name(self.start_column))
+        end = _epoch_us_utc(self.read_name(self.end_column))
+        # Of whole microseconds (as HUGEINTs, which DuckDB's extreme timestamps don't overflow), divided once,
+        # unrounded (https://github.com/ottogroup/koality/issues/643)
+        lag = f"(\nCAST({end} AS HUGEINT)\n-\n{start}\n)"
+        units = FreshnessCheck.UNITS[self.unit] * 1_000_000
+        return f"QUANTILE_CONT({lag}, {self.quantile!r}) / {units} AS {self.name}"
 
 
 class DateGapCheck(SourceQueryCheck):
@@ -5680,7 +5761,7 @@ class DriftCheck(DataQualityCheck):
     #: The share a value without rows (or with fewer) on one side counts as, so that its PSI term is finite
     PSI_EPSILON: ClassVar[float] = 0.0001
     MIN_BINS: ClassVar[int] = 2
-    #: Each bin adds a quantile to the query (rounded to 6 digits, so far more bins would repeat them)
+    #: Each bin adds a quantile to the query
     MAX_BINS: ClassVar[int] = 1000
 
     def __init__(
@@ -5771,13 +5852,17 @@ class DriftCheck(DataQualityCheck):
         """
         groups = "days"
         if self.bins:
-            quantiles = ", ".join(str(round(i / self.bins, 6)) for i in range(1, self.bins))
-            # A bin is the number of edges below a value; equal edges (a frequent value) are one
+            # Exactly, so that an edge that is a value is it (https://github.com/ottogroup/koality/issues/665)
+            quantiles = ", ".join(repr(i / self.bins) for i in range(1, self.bins))
+            # A bin is the number of edges below a value; equal edges (a frequent value) are one. A number's edges
+            # are of DOUBLEs (`number_edge`): DuckDB cuts off a DECIMAL's at its scale; a date's or time's are of its
+            # values (https://github.com/ottogroup/koality/issues/664)
             groups = "binned"
             binning = f"""
         edges AS (
             SELECT DISTINCT
-                UNNEST(QUANTILE_CONT(value, [{quantiles}])) AS edge
+                UNNEST(QUANTILE_CONT(value, [{quantiles}])) AS edge,
+                UNNEST(QUANTILE_CONT(TRY_CAST(value AS DOUBLE), [{quantiles}])) AS number_edge
             FROM
                 days
             WHERE
@@ -5786,7 +5871,9 @@ class DriftCheck(DataQualityCheck):
         binned AS (
             SELECT
                 is_current,
-                (SELECT COUNT(*) FROM edges WHERE edge < value) AS value
+                (
+                    SELECT COUNT(*) FROM edges WHERE COALESCE(number_edge < TRY_CAST(value AS DOUBLE), edge < value)
+                ) AS value
             FROM
                 days
         ),"""
@@ -5855,30 +5942,37 @@ class DriftCheck(DataQualityCheck):
         return data, error
 
     def assemble_query(self) -> str:
-        """Assemble the query of the PSI or KS statistic of the checked day against the reference days."""
+        """Assemble the query of the PSI or KS statistic of the checked day against the reference days.
+
+        Unrounded, so that a drift just above a threshold fails it (https://github.com/ottogroup/koality/issues/643).
+        """
         if self.method == "psi":
             return f"""
             {self._psi_shares()}
             SELECT
-                ROUND(SUM((actual - expected) * LN(actual / expected)), 4) AS {self.name}
+                SUM((actual - expected) * LN(actual / expected)) AS {self.name}
             FROM
                 shares
             """
+        # The largest difference of the cumulative shares, |actual / current_rows - expected / reference_rows|, of
+        # whole numbers: no floating-point error before the division (`* 1e0`: also under integer_division)
         return f"""
         WITH
         {self._rows()},
         distributions AS (
             SELECT
-                SUM(COUNT(*) FILTER (WHERE is_current)) OVER (ORDER BY value) / ANY_VALUE(current_rows) AS actual,
-                SUM(COUNT(*) FILTER (WHERE NOT is_current)) OVER (ORDER BY value) / ANY_VALUE(reference_rows)
-                    AS expected
+                SUM(COUNT(*) FILTER (WHERE is_current)) OVER (ORDER BY value) AS actual,
+                SUM(COUNT(*) FILTER (WHERE NOT is_current)) OVER (ORDER BY value) AS expected,
+                ANY_VALUE(current_rows) AS current_rows,
+                ANY_VALUE(reference_rows) AS reference_rows
             FROM
                 days, counts
             GROUP BY
                 value
         )
         SELECT
-            ROUND(MAX(ABS(actual - expected)), 4) AS {self.name}
+            MAX(ABS(actual * reference_rows - expected * current_rows)) * 1e0
+                / (CAST(ANY_VALUE(current_rows) AS DOUBLE) * ANY_VALUE(reference_rows)) AS {self.name}
         FROM
             distributions
         """
@@ -6000,7 +6094,7 @@ class SchemaCheck(DataQualityCheck):
             msg = "forbidden is a list of column names, e.g. ['email', '*_ssn']"
             raise KoalityError(msg)
         try:
-            #: The names of forbidden columns in lower case (see `forbidden_columns`)
+            #: The names of forbidden columns (see `forbidden_columns`)
             self.forbidden = forbidden_columns(list(forbidden or []), self.expected)
         except ValueError as e:
             raise KoalityError(str(e)) from e
@@ -6042,7 +6136,7 @@ class SchemaCheck(DataQualityCheck):
         condition = "NOT EXISTS (SELECT 1 FROM expected WHERE LOWER(expected.column_name) = LOWER(actual.column_name))"
         if self.allow_extra_columns:
             forbidden = "\n                        OR ".join(
-                f"LOWER(actual.column_name) LIKE {sql_literal(_like_pattern(pattern))} ESCAPE '\\'"
+                f"LOWER(actual.column_name) LIKE LOWER({sql_literal(_like_pattern(pattern))}) ESCAPE '\\'"
                 for pattern in self.forbidden
             )
             condition += f"\n                    AND ({forbidden})"

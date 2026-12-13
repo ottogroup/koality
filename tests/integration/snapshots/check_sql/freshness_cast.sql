@@ -1,6 +1,6 @@
 -- query
 SELECT
-            ROUND((epoch(TIMESTAMP '2024-01-11 00:00:00') - epoch(latest)) / 3600, 3) AS ordered_at_as_timestamp_freshness_hours
+            (CAST(epoch_us(TIMESTAMP '2024-01-11 00:00:00') AS HUGEINT) - epoch_us(latest)) * 1e0 / 3600000000 AS ordered_at_as_timestamp_freshness_hours
         FROM
             (
         SELECT

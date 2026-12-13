@@ -122,7 +122,7 @@ def test_the_check_class_validates_forbidden(forbidden: Any, message: str) -> No
 
 
 def test_extra_and_forbidden_columns_reach_the_check() -> None:
-    """allow_extra_columns and forbidden (in lower case) reach the check; by default other columns don't count."""
+    """allow_extra_columns and forbidden (as written) reach the check; by default other columns don't count."""
     config = _config(
         {"check_type": "SchemaCheck", "expected": {"a": "INTEGER"}, "upper_threshold": 0},
         {
@@ -130,7 +130,7 @@ def test_extra_and_forbidden_columns_reach_the_check() -> None:
             "expected": {"a": "INTEGER"},
             "upper_threshold": 0,
             "allow_extra_columns": False,
-            "forbidden": ["Email", "*_SSN", "email"],
+            "forbidden": ["Email", "*_SSN", " email "],
             "metric_name": "strict_schema",
         },
     )
@@ -138,5 +138,5 @@ def test_extra_and_forbidden_columns_reach_the_check() -> None:
     default, strict = create_checks(config)
     assert (default.allow_extra_columns, default.forbidden) == (True, [])
     assert "UNION ALL" not in default.query
-    assert (strict.allow_extra_columns, strict.forbidden) == (False, ["email", "*_ssn"])
+    assert (strict.allow_extra_columns, strict.forbidden) == (False, ["Email", "*_SSN"])
     assert "NOT EXISTS" in strict.query
