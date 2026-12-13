@@ -5,8 +5,10 @@ An extension is only downloaded if it isn't installed in the extension directory
 access once `koality setup` installed the extensions, e.g. while building a Docker image.
 """
 
+import contextlib
 import logging
 import re
+import weakref
 from collections.abc import Iterable
 from dataclasses import dataclass
 
@@ -28,6 +30,9 @@ _RUN_INSTALL_HINT = (
     "beforehand with `koality setup` (into the same extension_directory)."
 )
 SETUP_INSTALL_HINT = "Check the extension's name and repository, and that the repository can be reached."
+
+# The connections `connect` made that are still in use, for `interrupt_connections`
+_connections: weakref.WeakSet[duckdb.DuckDBPyConnection] = weakref.WeakSet()
 
 
 class ExtensionError(KoalityError):
@@ -59,7 +64,21 @@ def connect(extension_directory: str | None = None) -> duckdb.DuckDBPyConnection
         connection.execute("SET TimeZone = 'UTC'")
     except duckdb.Error as e:
         log.warning("Could not set the DuckDB session's time zone to UTC: %s", e)
+    _connections.add(connection)
     return connection
+
+
+def interrupt_connections() -> None:
+    """Interrupt the queries running on the connections `connect` made, e.g. when the process is told to stop.
+
+    A KeyboardInterrupt raised from a signal handler alone may be lost while DuckDB runs a query, which then runs on
+    (https://github.com/ottogroup/koality/issues/563); an interrupted query raises `duckdb.InterruptException`. A
+    connection without a running query isn't affected.
+    """
+    for connection in list(_connections):
+        # A closed connection can't be interrupted, nor needs to be
+        with contextlib.suppress(duckdb.Error):
+            connection.interrupt()
 
 
 def load_extensions(

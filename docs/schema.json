@@ -438,6 +438,22 @@
           "default": null,
           "title": "Date Info"
         },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
+        },
         "drop_filters": {
           "anyOf": [
             {
@@ -842,6 +858,22 @@
           "default": null,
           "title": "Date Info"
         },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
+        },
         "drop_filters": {
           "anyOf": [
             {
@@ -1100,6 +1132,22 @@
           "default": null,
           "title": "Date Info"
         },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
+        },
         "drop_filters": {
           "anyOf": [
             {
@@ -1336,6 +1384,22 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
         },
         "drop_filters": {
           "anyOf": [
@@ -1586,6 +1650,22 @@
           "default": null,
           "title": "Date Info"
         },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
+        },
         "drop_filters": {
           "anyOf": [
             {
@@ -1829,6 +1909,22 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
         },
         "drop_filters": {
           "anyOf": [
@@ -2075,6 +2171,22 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
         },
         "drop_filters": {
           "anyOf": [
@@ -2334,6 +2446,22 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
         },
         "drop_filters": {
           "anyOf": [
@@ -2596,6 +2724,22 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
         },
         "drop_filters": {
           "anyOf": [
@@ -3354,6 +3498,22 @@
           "title": "Table",
           "type": "string"
         },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
+        },
         "unit": {
           "enum": [
             "minutes",
@@ -3565,6 +3725,22 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
         },
         "drop_filters": {
           "anyOf": [
@@ -3814,6 +3990,22 @@
           "default": null,
           "title": "Date Info"
         },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
+        },
         "drop_filters": {
           "anyOf": [
             {
@@ -4018,6 +4210,22 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
         },
         "drop_filters": {
           "anyOf": [
@@ -4760,6 +4968,22 @@
           "default": null,
           "title": "Date Info"
         },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
+        },
         "drop_filters": {
           "anyOf": [
             {
@@ -5049,6 +5273,22 @@
           "default": null,
           "title": "Date Info"
         },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
+        },
         "drop_filters": {
           "anyOf": [
             {
@@ -5294,6 +5534,22 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
         },
         "drop_filters": {
           "anyOf": [
@@ -5541,6 +5797,22 @@
           "default": null,
           "title": "Date Info"
         },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
+        },
         "drop_filters": {
           "anyOf": [
             {
@@ -5786,6 +6058,22 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
         },
         "drop_filters": {
           "anyOf": [
@@ -6041,6 +6329,22 @@
           "default": null,
           "title": "Date Info"
         },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
+        },
         "drop_filters": {
           "anyOf": [
             {
@@ -6292,6 +6596,22 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
         },
         "drop_filters": {
           "anyOf": [
@@ -6590,6 +6910,22 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
         },
         "drop_filters": {
           "anyOf": [
@@ -6923,6 +7259,22 @@
           "default": null,
           "title": "Date Info"
         },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
+        },
         "drop_filters": {
           "anyOf": [
             {
@@ -7202,6 +7554,22 @@
           "default": null,
           "title": "Date Info"
         },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
+        },
         "drop_filters": {
           "anyOf": [
             {
@@ -7457,6 +7825,22 @@
           "default": null,
           "title": "Date Info"
         },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
+        },
         "drop_filters": {
           "anyOf": [
             {
@@ -7698,6 +8082,22 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
         },
         "drop_filters": {
           "anyOf": [
@@ -7964,6 +8364,22 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
         },
         "drop_filters": {
           "anyOf": [
@@ -8256,6 +8672,22 @@
           "default": null,
           "title": "Date Info"
         },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
+        },
         "drop_filters": {
           "anyOf": [
             {
@@ -8493,6 +8925,22 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
         },
         "drop_filters": {
           "anyOf": [
@@ -8739,6 +9187,22 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
         },
         "drop_filters": {
           "anyOf": [
@@ -8995,6 +9459,22 @@
           "default": null,
           "title": "Date Info"
         },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
+        },
         "drop_filters": {
           "anyOf": [
             {
@@ -9240,6 +9720,22 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
         },
         "drop_filters": {
           "anyOf": [
@@ -9544,6 +10040,22 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
         },
         "drop_filters": {
           "anyOf": [

@@ -633,6 +633,9 @@ class _CheckDefaults(_Defaults):
     # Appended to failure messages
     extra_info: str | None = None
     date_info: str | None = None
+    # Names to select checks by (`koality run --tag`, `--exclude-tag`); a check's own replace the defaults'
+    # (https://github.com/ottogroup/koality/issues/537)
+    tags: list[Annotated[str, Field(min_length=1)]] | None = None
     # The names of the filters a check doesn't take from the defaults, e.g. the date filter for a table without its
     # column; see `Config.propagate_defaults_to_checks` (https://github.com/ottogroup/koality/issues/549)
     drop_filters: list[str] | None = None

@@ -18,6 +18,11 @@ Types of changes:
 
 ### Added
 
+- `koality run --from/--to` runs the checks once per day of a range, oldest first, in one call (backfills, the
+  history of `adaptive_thresholds`): each day moves the date filters to it and relative dates by as many days, and its
+  results are written before the next day runs, so its adaptive thresholds read them. One `database_setup`, report,
+  alert and `log_path` block of all days, and the worst day's exit code. `CheckExecutor.run(days)` and
+  `executor.day_configs` do the same in Python ([#539](https://github.com/ottogroup/koality/issues/539))
 - `adaptive_thresholds.exclude_failed`: leave the days whose result was `FAIL` or `WARN` (e.g. an anomaly the
   thresholds caught) out of a check's history, so that one anomaly doesn't widen its `zscore` thresholds for the next
   `window_days` days; off by default. A backend's `read_results` returns each row's `RESULT` too: `HISTORY_COLUMNS`
@@ -31,6 +36,15 @@ Types of changes:
 - Snowflake: the docs say which day a `TIMESTAMP_LTZ` or `TIMESTAMP_TZ` value may belong to (the session's or its
   offset's in Snowflake, the UTC day in DuckDB) and how to make them agree, and the opt-in live tests have a test of
   it; not verified against Snowflake ([#574](https://github.com/ottogroup/koality/issues/574))
+- `koality run --bundle/--check-type/--tag/--exclude-tag` runs some of the checks (e.g. an orchestrator task per
+  table, or the expensive checks nightly): only they are fetched for, run, written, reported and alerted about, with
+  their positions in the configuration; an unknown bundle or tag, or a selection without checks, exits with 2. A
+  check's `tags` (also from the `defaults`, a check's own replace them) select it, in `koality explain` too
+  ([#537](https://github.com/ottogroup/koality/issues/537))
+- `koality` commands stop on SIGTERM (e.g. `docker stop`, a Kubernetes pod's termination, an orchestrator's
+  timeout) as on SIGINT: the running query is interrupted, `log_path` says `INTERRUPTED`, and `koality run` exits with
+  143 instead of being killed with an earlier run's log file. Both signals now also interrupt the query DuckDB may
+  otherwise let run on ([#563](https://github.com/ottogroup/koality/issues/563))
 - `result_accessor`: the attached database `result_table` and `keys_table` are in, if not `database_accessor`'s. Its
   backend writes them and reads `result_table`'s history for adaptive thresholds, so a BigQuery or Snowflake source,
   which takes every table name as its own, can stay read-only while the results go to e.g. a DuckDB file
