@@ -285,6 +285,8 @@ def test_a_null_ratio_isn_t_rounded(accessor: str, at_source: bool) -> None:  # 
         (0.25, 0.5, 1, "0.2500"),
         (0.25, 0, 1, "0.2500"),
         (math.nan, 0, 1, "nan"),
+        (0.1 + 0.2, 0, 0.3, "0.30000000000000004"),
+        (1e-20, -math.inf, 0, "1e-20"),
     ],
 )
 def test_a_crossing_value_is_shown_with_the_decimals_that_cross(

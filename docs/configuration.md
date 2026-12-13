@@ -674,7 +674,7 @@ filters:
     value: null           # or ~ or empty
     operator: "="         # generates: deleted_at IS NULL
 
-  # IS NOT NULL (filter for existing values)
+  # IS NOT NULL (filter for existing values), also of an identifier filter
   has_email:
     column: email
     value: null

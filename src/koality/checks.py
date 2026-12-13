@@ -1746,9 +1746,10 @@ def _value_text(value: float, lower: float, upper: float) -> str:
         return text
     for decimals in range(FLOAT_PRECISION + 1, 16):
         if not lower <= float(text) <= upper:
-            break
+            return text
         text = f"{value:.{decimals}f}"
-    return text
+    # E.g. 0.30000000000000004 against 0.3, or 1e-20 against 0: the shortest text that is the value
+    return text if not lower <= float(text) <= upper else repr(float(value))
 
 
 def _as_text(value: object) -> object:

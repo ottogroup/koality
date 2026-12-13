@@ -116,8 +116,9 @@ Types of changes:
   ([#544](https://github.com/ottogroup/koality/issues/544))
 - A `ValueSetCheck` (and `ValuesInSetCheck`, `RollingValuesInSetCheck`) whose `value_set` has a number or boolean
   (e.g. `[1, 2]`) compares it as text with a text or ENUM column, as a set mixing text and numbers: DuckDB cast the
-  column to the numbers' type, counting `'01'` as `1` and erroring on text that isn't a number instead of failing.
-  Such a set is computed in DuckDB, not at the source with `aggregate_at_source`
+  column to the numbers' type, counting `'01'` as `1` and erroring on text that isn't a number instead of failing. A
+  boolean is the text `'true'` or `'false'` then (not `'True'` or `'t'`). Such a set is computed in DuckDB, not at
+  the source with `aggregate_at_source`
   ([#546](https://github.com/ottogroup/koality/issues/546))
 
 ### Deprecated

@@ -108,8 +108,8 @@ WHERE
 - Values are compared as written: `"NO"` and `"no"` differ. Unquoted `yes`, `no`, `on` and `off` stay text, but quote
   values that look like numbers or dates to keep them text.
 - A set with numbers or booleans (e.g. `[1, 2]` or `[x, 5]`) is compared as text with a text column
-  (`IN ('1', '2')`, so `'01'` isn't `1`, and `1.0` is `'1.0'`), as written with another column (on a number column,
-  its text must be numbers). It's computed in DuckDB, not at the source.
+  (`IN ('1', '2')`, so `'01'` isn't `1`, `1.0` is `'1.0'` and `true` is `'true'`), as written with another column (on
+  a number column, its text must be numbers). It's computed in DuckDB, not at the source.
 - A value that occurs only on some days (e.g. a shop that sells on weekdays) is missing on the others with
   `set_in_values`: lower `lower_threshold`.
 - With `reference_days` and no date filter, the check is a configuration error.
