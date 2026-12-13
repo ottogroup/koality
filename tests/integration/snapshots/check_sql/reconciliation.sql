@@ -61,4 +61,5 @@ AND
                 (SELECT * FROM lefty) > 0,
                 IF((SELECT * FROM righty) > 0, '', 'ShopOrders'),
                 'ShopOrders'
-            ) AS empty_table
+            ) AS empty_table,
+            IF((SELECT * FROM lefty) > 0, 'right', IF((SELECT * FROM righty) > 0, 'left', 'both')) AS empty_side
