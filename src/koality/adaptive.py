@@ -110,6 +110,14 @@ def apply_adaptive_thresholds(checks: Iterable[DataQualityCheck], backend: Backe
         sorted({check.name for check in adaptive}),
         (min(start for start, _ in windows.values()), max(end for _, end in windows.values())),
     )
+    excluding = any(
+        check.adaptive_thresholds is not None and check.adaptive_thresholds.exclude_failed for check in adaptive
+    )
+    if rows and excluding and all(row.get("RESULT") is None for row in rows):
+        log.warning(
+            "%s doesn't read the history's RESULT, so exclude_failed can't leave failed days out",
+            type(backend).__name__,
+        )
     # The last value per check (metric, table, column, identifier) and day, e.g. of a run that was repeated
     latest: dict[tuple, dict[dt.date, tuple]] = {}
     for row in rows:
@@ -135,9 +143,19 @@ def _apply(check: DataQualityCheck, history: dict[dt.date, tuple], window: tuple
     # With exclude_failed, a day whose last result failed or warned (e.g. an anomaly) doesn't widen the thresholds
     # (https://github.com/ottogroup/koality/issues/558)
     excluded = ("FAIL", "WARN") if config.exclude_failed else ()
-    values = [
-        value for date, (_, value, result) in sorted(history.items()) if start <= date < end and result not in excluded
-    ]
+    window_history = [(value, result) for date, (_, value, result) in sorted(history.items()) if start <= date < end]
+    values = [value for value, result in window_history if result not in excluded]
+    if len(values) < config.min_history <= len(window_history):
+        # Not a warm-up: the left-out days took the history below min_history (e.g. one does if it's window_days)
+        log.warning(
+            "%s: %d of its %d values are of days that failed or warned, which exclude_failed leaves out; fewer than "
+            "the %d its adaptive thresholds need are left, so only its configured thresholds apply",
+            _describe(check),
+            len(window_history) - len(values),
+            len(window_history),
+            config.min_history,
+        )
+        return
     if len(values) < config.min_history:
         log.info(
             "%s: %d of the %d values its adaptive thresholds need, so only its configured thresholds apply",

@@ -2,13 +2,15 @@
 """Unit tests for adaptive thresholds' configuration and bounds (`koality.adaptive`)."""
 
 import datetime as dt
+import logging
 import math
 
 import pytest
 from pydantic import ValidationError
 
-from koality.adaptive import adaptive_bounds, check_date
-from koality.checks import NullRatioCheck
+from koality.adaptive import adaptive_bounds, apply_adaptive_thresholds, check_date
+from koality.backends import DuckDBBackend
+from koality.checks import CountCheck, NullRatioCheck
 from koality.models import AdaptiveThresholdsConfig
 
 pytestmark = pytest.mark.unit
@@ -121,3 +123,83 @@ def test_a_date_filter_without_a_value_gives_today() -> None:
 
     # Either day, if the call crossed midnight UTC (https://github.com/ottogroup/koality/issues/382)
     assert day in {before, after}
+
+
+class _History(DuckDBBackend):
+    """A backend whose history is `rows` (see `Backend.read_results`), a day each before DAY."""
+
+    def __init__(self, rows: list[dict]) -> None:
+        self.rows = rows
+
+    def read_results(self, *_: object) -> list[dict]:
+        return self.rows
+
+
+DAY = dt.date(2024, 1, 20)
+
+
+def _rows(values: list[float], results: list[str | None]) -> list[dict]:
+    rows = []
+    for offset, (value, result) in enumerate(zip(values, results, strict=True), start=1):
+        row = {
+            "DATE": DAY - dt.timedelta(days=offset),
+            "METRIC_NAME": "row_count",
+            "TABLE": "orders",
+            "COLUMN": "*",
+            "IDENTIFIER": "ALL",
+            "VALUE": value,
+            "INSERT_TIMESTAMP": None,
+        }
+        if result is not None:
+            row["RESULT"] = result
+        rows.append(row)
+    return rows
+
+
+def _check(**adaptive: object) -> CountCheck:
+    return CountCheck(
+        database_accessor="",
+        database_provider=None,
+        table="orders",
+        check_column="*",
+        filters={"d": {"column": "d", "type": "date", "value": DAY.isoformat()}},
+        adaptive_thresholds={"method": "zscore", "window_days": 14, "min_history": 5, **adaptive},
+    )
+
+
+@pytest.mark.parametrize("exclude_failed", [False, True])
+def test_exclude_failed_leaves_out_failed_and_warned_days_only(*, exclude_failed: bool) -> None:
+    """FAIL and WARN days are left out with exclude_failed; MONITOR_ONLY and SUCCESS days stay."""
+    values = [*HISTORY[:6], 1000.0, 900.0, 5000.0]
+    results = ["SUCCESS"] * 5 + ["MONITOR_ONLY", "FAIL", "WARN", "FAIL"]
+    check = _check(exclude_failed=exclude_failed)
+
+    apply_adaptive_thresholds([check], _History(_rows(values, results)), "results")
+
+    kept = HISTORY[:6] if exclude_failed else values
+    config = AdaptiveThresholdsConfig(method="zscore", min_history=2)
+    assert (check.lower_threshold, check.upper_threshold) == adaptive_bounds(kept, config)
+
+
+def test_left_out_days_below_min_history_warn(caplog: pytest.LogCaptureFixture) -> None:
+    """Days left out that take the history below min_history aren't a silent warm-up."""
+    check = _check(exclude_failed=True, min_history=5)
+    rows = _rows([*HISTORY[:4], 1000.0], ["SUCCESS"] * 4 + ["FAIL"])
+
+    with caplog.at_level(logging.INFO, logger="koality.adaptive"):
+        apply_adaptive_thresholds([check], _History(rows), "results")
+
+    assert (check.lower_threshold, check.upper_threshold) == (-math.inf, math.inf)
+    assert "1 of its 5 values are of days that failed or warned" in caplog.text
+
+
+def test_a_history_without_result_warns_that_nothing_is_left_out(caplog: pytest.LogCaptureFixture) -> None:
+    """A third party's backend that doesn't read RESULT: every value counts, with a warning."""
+    check = _check(exclude_failed=True)
+    values = [*HISTORY[:6], 1000.0]
+
+    apply_adaptive_thresholds([check], _History(_rows(values, [None] * 7)), "results")
+
+    config = AdaptiveThresholdsConfig(method="zscore", min_history=2)
+    assert (check.lower_threshold, check.upper_threshold) == adaptive_bounds(values, config)
+    assert "doesn't read the history's RESULT" in caplog.text

@@ -209,10 +209,17 @@ From them, `method` sets the thresholds:
   configured thresholds apply.
 - **Earlier anomalies:** by default, a value that failed (or warned) stays in the history, so one anomaly widens the
   `zscore` thresholds (and, less so, `pct_change`'s) of the next `window_days` days, until later anomalies pass;
-  `iqr` barely moves. `exclude_failed: true` leaves out the days whose last result was `FAIL` or `WARN`; they count
-  as days without a value towards `min_history`. A lasting change of level then keeps failing until fewer than
-  `min_history` values without one remain in the window: then the configured thresholds apply, and the new level's
-  values make up the history from there on.
+  `iqr` barely moves, so it's the method to prefer for data with anomalies. `exclude_failed: true` leaves out the
+  days whose last result with a value was `FAIL` or `WARN` (not `MONITOR_ONLY`, which isn't compared, nor a later
+  `ERROR`); they count as days without
+  a value towards `min_history`, so leave room: with `min_history` equal to `window_days` (the default below 7 days),
+  a single failed day means only the configured thresholds apply for the next `window_days` days, with a warning.
+  Its trade-offs:
+    - The history loses the normal days that failed too: with `zscore` and a small `factor` (e.g. 2, which fails
+      about one normal day in 20), the thresholds narrow run by run. Keep `zscore`'s default `factor` of 3.
+    - A lasting change of level, or a recurring one (e.g. fewer rows on weekends), keeps failing until fewer than
+      `min_history` values remain in the window; then the configured thresholds apply, and the new level's values
+      make up the history from there on. A history of identical values (see below) thus stays locked at that value.
 - **Results:** the applied thresholds are the result's `LOWER_THRESHOLD` and `UPPER_THRESHOLD`, in the failure
   message, the [reports](../results.md#reports) and `result_table`. Rounded outwards to six significant digits.
   If those from history lie entirely outside the configured ones, the configured ones apply.

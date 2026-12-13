@@ -460,9 +460,10 @@ class AdaptiveThresholdsConfig(BaseModel):
 
     Before the checks run, each check with `adaptive_thresholds` reads its values of the `window_days` days before its
     date from `result_table` (its earlier runs: same metric, table, column and identifier; the last run per day,
-    errors left out) and sets its thresholds from them with `method`, within its `lower_threshold` and
-    `upper_threshold`. With fewer than `min_history` values (e.g. the first runs), only those fixed thresholds apply.
-    The applied thresholds are in the result and `result_table`. See `koality.adaptive`.
+    errors left out, and with `exclude_failed` the days that failed or warned) and sets its thresholds from them with
+    `method`, within its `lower_threshold` and `upper_threshold`. With fewer than `min_history` values (e.g. the first
+    runs), only those fixed thresholds apply. The applied thresholds are in the result and `result_table`. See
+    `koality.adaptive`.
     """
 
     model_config = ConfigDict(extra="forbid")
