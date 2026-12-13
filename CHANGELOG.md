@@ -133,6 +133,10 @@ Types of changes:
 - SQL Server: a `FreshnessCheck`'s latest value or a `DateGapCheck`'s rows per day with a filter on a text value
   followed SQL Server's collation (e.g. `'ok'` matched `'OK'`); the rows the filter selects there are fetched and
   computed in DuckDB instead ([#506](https://github.com/ottogroup/koality/issues/506))
+- SQL Server: a `!=`, `NOT IN`, `NOT LIKE` or range filter (`<`, `>=`, ...) on a text value dropped the rows SQL
+  Server's collation excludes but DuckDB keeps (e.g. `'OK'` for `!= 'ok'`), before DuckDB could filter the fetched rows
+  again. Such a filter is no longer sent to SQL Server with the query of a check's rows (also a `FreshnessCheck`'s or
+  `DateGapCheck`'s), only applied in DuckDB ([#526](https://github.com/ottogroup/koality/issues/526))
 - **BREAKING:** The checks reading a window of days ending on the date filter's day (`RollingValuesInSetCheck`,
   `ValueSetCheck` with `reference_days`, `RelCountChangeCheck`, `RelChangeCheck`, `IqrOutlierCheck`, `DriftCheck`,
   `DateGapCheck`) silently replaced a date filter with another operator than `=` (e.g. `>=`) by their window; they

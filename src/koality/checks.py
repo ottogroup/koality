@@ -346,6 +346,28 @@ def _is_missing_table(error: object) -> bool:
     return False
 
 
+def source_filters(filters: dict[str, dict[str, Any]], dialect: SqlDialect) -> dict[str, dict[str, Any]]:
+    """Return the `filters` a source applies to the rows it sends, which DuckDB then filters again exactly.
+
+    All of them, but at a source comparing text by a collation (`compares_text_exactly`, e.g. SQL Server's,
+    case-insensitive and ignoring trailing spaces) only the text filters that select there DuckDB's rows and maybe more:
+    `=`, `IN` and `LIKE`. The others (`!=`, `NOT IN`, `NOT LIKE`, a range) would drop rows there that DuckDB keeps, e.g.
+    'OK' for `!= 'ok'`, also a range with a date as text (e.g. of `parse_as_date`) on a text column, e.g. '2024-01-10 '
+    for `> '2024-01-10'`, as koality doesn't know the column's type (https://github.com/ottogroup/koality/issues/526).
+    """
+    if dialect.compares_text_exactly:
+        return filters
+
+    def narrows(cfg: dict[str, Any]) -> bool:
+        value = cfg.get("value")
+        values = value if isinstance(value, (list, tuple)) else [value]
+        if cfg.get("type") == "date" or not any(isinstance(item, str) for item in values):
+            return False
+        return cfg.get("operator", "=") not in ("=", "IN", "LIKE")
+
+    return {name: cfg for name, cfg in filters.items() if not narrows(cfg)}
+
+
 def _metric_name(metric_name: str | None) -> str | None:
     """Return a check's `metric_name` option, a name of letters, digits and _ (https://github.com/ottogroup/koality/issues/240).
 
@@ -4496,8 +4518,9 @@ class SourceQueryCheck(DataQualityCheck, abc.ABC):
     def source_where(self, dialect: SqlDialect = DUCKDB_DIALECT) -> str | None:  # noqa: ARG002
         """Return the WHERE statement of the rows `source_query` reads, in `dialect`'s SQL; None if not known.
 
-        The executor fetches those rows from a source comparing text by a collation (see `executor.source_fetch`); a
-        subclass returning None (e.g. of an extension) has its source query computed at the source then too.
+        The executor fetches those rows from a source comparing text by a collation (see `executor.source_fetch`), so a
+        subclass leaves out the text filters it would apply otherwise (with `source_filters`); one returning None (e.g.
+        of an extension) has its source query computed at the source then too.
         """
         return None
 
@@ -4684,7 +4707,10 @@ class FreshnessCheck(SourceQueryCheck):
 
     def source_where(self, dialect: SqlDialect = DUCKDB_DIALECT) -> str:
         """Return the WHERE statement of `source_query`'s rows, in `dialect`'s SQL."""
-        filters = {name: cfg for name, cfg in self.filters.items() if cfg.get("type") != "date"}
+        filters = source_filters(
+            {name: cfg for name, cfg in self.filters.items() if cfg.get("type") != "date"},
+            dialect,
+        )
         where = self.assemble_where_statement(filters, strip_dotted_columns=False, dialect=dialect)
         # Cast with the source's own safe cast, which may parse some text otherwise than DuckDB's: there are no rows
         # to compute it from in DuckDB (https://github.com/ottogroup/koality/issues/455)
@@ -4983,7 +5009,10 @@ class DateGapCheck(SourceQueryCheck):
 
     def source_where(self, dialect: SqlDialect = DUCKDB_DIALECT) -> str:
         """Return the WHERE statement of `source_query`'s rows, in `dialect`'s SQL."""
-        filters = {name: cfg for name, cfg in self.filters.items() if cfg.get("type") != "date"}
+        filters = source_filters(
+            {name: cfg for name, cfg in self.filters.items() if cfg.get("type") != "date"},
+            dialect,
+        )
         where = self.assemble_where_statement(filters, strip_dotted_columns=False, dialect=dialect)
         day = dialect.date_column(dialect.column(self.check_column))
         first, last = (dialect.date_literal(date.isoformat()) for date in (self.first_day, self.last_day))

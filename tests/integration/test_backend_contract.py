@@ -2310,6 +2310,90 @@ def test_values_at_a_postgres_column_of_a_nondeterministic_collation_are_duckdb_
 
 
 @pytest.mark.services
+@pytest.mark.parametrize("at_source", [False, True])
+def test_a_text_filter_selecting_fewer_rows_at_sql_server_selects_duckdb_s(
+    at_source: bool,  # noqa: FBT001
+    sqlserver_service: Service,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """A text filter that SQL Server's collation applies to fewer rows than DuckDB still selects DuckDB's rows.
+
+    A negation or a range: `!=`, `NOT IN` and `NOT LIKE` drop 'OK' and 'ok ' there, and `<` 'a' drops 'Z' and 'OK'
+    (https://github.com/ottogroup/koality/issues/526). A LIKE's `[b]`, a character class in T-SQL, matches '[b]' as in
+    DuckDB: the extension sends a prefix (as DuckDB rewrites `'a[b]%'`), suffix or infix match without the class, and
+    another LIKE (e.g. with `_`) not at all. A range with a date (not text) is sent.
+    """
+    setup = sqlserver_service.database_setup
+    conn = _connect(setup)
+    try:
+        for statement in (
+            "DROP TABLE IF EXISTS dbo.coll_fewer",
+            "CREATE TABLE dbo.coll_fewer (d DATE, s NVARCHAR(10), ts DATETIME2)",
+            (
+                "INSERT INTO dbo.coll_fewer VALUES ('2024-01-10', N'ok', '2024-01-10 10:00'), "
+                "('2024-01-10', N'OK', '2024-01-10 11:00'), ('2024-01-10', N'ok ', '2024-01-10 12:00'), "
+                "('2024-01-10', N'Z', '2024-01-10 08:00'), ('2024-01-10', N'a', '2024-01-10 09:00'), "
+                "('2024-01-10', N'a[b]', '2024-01-10 07:00'), ('2024-01-09', N'OK', '2024-01-09 10:00')"
+            ),
+        ):
+            conn.execute("SELECT mssql_exec('src', ?)", [statement]).fetchall()
+    finally:
+        conn.close()
+    filters = {
+        "not_equal": {"column": "s", "operator": "!=", "value": "ok"},
+        "not_in": {"column": "s", "operator": "NOT IN", "value": ["ok", "x"]},
+        "not_like": {"column": "s", "operator": "NOT LIKE", "value": "o%"},
+        "below": {"column": "s", "operator": "<", "value": "a"},
+        "like_bracket": {"column": "s", "operator": "LIKE", "value": "a[b]%"},
+        "like_bracket_suffix": {"column": "s", "operator": "LIKE", "value": "%[b]"},
+        "like_bracket_infix": {"column": "s", "operator": "LIKE", "value": "%[b]%"},
+        # A date, not text, which SQL Server compares the DATETIME2 column with (sent: see the unit tests)
+        "from_day": {"column": "ts", "operator": ">=", "value": dt.date(2024, 1, 10)},
+    }
+    checks = [
+        {"check_type": "CountCheck", "check_column": "*", "metric_name": name, "filters": {name: f}}
+        for name, f in filters.items()
+    ]
+    not_ok = {"not_equal": filters["not_equal"]}
+    checks += [
+        {"check_type": "FreshnessCheck", "check_column": "ts", "unit": "hours", "filters": not_ok},
+        {"check_type": "DateGapCheck", "window_days": 2, "filters": not_ok},
+    ]
+    executor = make_executor(
+        Config.model_validate(
+            {
+                "name": "collation-fewer",
+                "database_setup": setup,
+                "database_accessor": "src",
+                "defaults": {"table": "coll_fewer", "filters": DATE_FILTER, "aggregate_at_source": at_source},
+                "check_bundles": [
+                    {"name": "bundle", "checks": [{**check, "lower_threshold": 0} for check in checks]},
+                ],
+            },
+        ),
+    )
+    executor.run()
+
+    assert not executor.check_errored, executor.result_dicts
+    # DuckDB's: all but 'ok' aren't 'ok'; 'OK', 'Z', 'a' and 'a[b]' don't start with 'o'; 'OK' and 'Z' are below 'a'
+    # in its byte order; only 'a[b]' starts with, ends with or has '[b]'; the day's 6 rows are from 2024-01-10 on; the
+    # latest of the rows other than 'ok' is 'ok ' at 12:00, 12 hours before the day's end; 'OK' on 2024-01-09 leaves
+    # no gap
+    assert {result["METRIC_NAME"]: result["VALUE"] for result in executor.result_dicts} == {
+        "not_equal": 5.0,
+        "not_in": 5.0,
+        "not_like": 4.0,
+        "below": 2.0,
+        "like_bracket": 1.0,
+        "like_bracket_suffix": 1.0,
+        "like_bracket_infix": 1.0,
+        "from_day": 6.0,
+        "ts_freshness_hours": 12.0,
+        "d_gap_days": 0.0,
+    }
+
+
+@pytest.mark.services
 def test_sql_server_s_own_text_types_are_text(
     sqlserver_service: Service,
     make_executor: Callable[[Config], CheckExecutor],

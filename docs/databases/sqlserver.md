@@ -98,4 +98,10 @@ filters follow the collation. A `FreshnessCheck`'s latest value or a `DateGapChe
 source too, with or without `aggregate_at_source`, except with a filter on a text value: then the rows that filter
 selects in SQL Server (only the columns the check reads) are fetched, and the latest value or the rows per day are
 computed in DuckDB, which filters them again ([#506](https://github.com/ottogroup/koality/issues/506)). For a
-`FreshnessCheck`, those are the rows of every day up to the checked one.
+`FreshnessCheck`, those are the rows of every day up to the checked one. Of the filters on a text value, only `=`,
+`IN` and `LIKE` stay in the query of the rows a check reads, which the extension may push down to SQL Server, as they
+select there DuckDB's rows and maybe more. A `!=`, `NOT IN`, `NOT LIKE` or a range (`<`, `>=`, ...) would drop rows
+there that DuckDB keeps (`'OK'` for `!= 'ok'`), so it's applied in DuckDB only, and more rows are fetched
+([#526](https://github.com/ottogroup/koality/issues/526)). Koality tells a text value by the filter's value, not the
+column's type: a quoted date (`value: "2024-12-01"`) or number, and a `parse_as_date` filter's date, are text too. A
+range with an unquoted date (`value: 2024-12-01`) or number is sent.
