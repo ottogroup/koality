@@ -36,7 +36,8 @@ defaults:                       # Global default settings (optional)
       operator: string          # Comparison operator (default: "=")
       parse_as_date: bool       # Parse value as date (default: false)
 
-check_bundles:                  # List of check bundles
+include: [string]               # Files of more bundles: paths or glob patterns relative to this file (optional)
+check_bundles:                  # List of check bundles (optional with include)
   - name: string                # Bundle name, each bundle its own
     defaults:                   # Default arguments for checks in this bundle
       table: string
@@ -459,6 +460,51 @@ check_bundles:
         check_column: customer_id
         upper_threshold: 0.01
 ```
+
+### Bundles in files of their own
+
+`include` adds the bundles of other files to `check_bundles`, so that one file holds the connection and the
+defaults, and each table's (or team's) bundles are in files of their own:
+
+```yaml
+# checks.yaml
+name: ecommerce_dqm
+database_setup: |
+  ATTACH 'warehouse.duckdb' AS warehouse;
+database_accessor: warehouse
+defaults:
+  result_table: dqm_results
+  filters:
+    partition_date: {column: date, value: yesterday, type: date}
+include:
+  - bundles/*.yaml          # relative to this file
+```
+
+```yaml
+# bundles/orders.yaml: a bundle, or a list of bundles
+name: orders
+defaults:
+  table: orders
+checks:
+  - check_type: CountCheck
+    check_column: "*"
+    lower_threshold: 100
+```
+
+- `include` is a path or a glob pattern, or a list of them, relative to the directory of the file that includes them
+  (an absolute path is taken as it is); `**` matches any subdirectories (e.g. `teams/**/*.yaml`). A pattern that
+  matches no file is an error.
+- The included bundles follow the file's own `check_bundles` (which are optional then), in the order of the
+  patterns, each pattern's files sorted by path. A file matched twice is read once, and the including file itself,
+  which a pattern such as `*.yaml` matches, isn't read as a bundle.
+- An included file holds one bundle (a mapping) or a list of bundles, nothing else: no `defaults` of the whole
+  configuration and no `include` of its own.
+- The included bundles take the global defaults as the file's own do, and are validated with them: their names must
+  differ from all others, also across files. A validation error lists the files of the bundles it's about.
+- The CLI reads them as if they were written in `check_bundles`: `-o check_bundles.<name>...` reaches an included
+  bundle, `koality explain --bundle <name>` selects one, `koality validate` validates them all, and `koality print`
+  prints one configuration, with the included bundles in `check_bundles` and without `include`. In Python,
+  `Config.from_yaml(text, path)` reads them relative to `path`'s directory (the current one without a path).
 
 ## Check Types
 

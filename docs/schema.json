@@ -9263,12 +9263,43 @@
       },
       "title": "Check Bundles",
       "type": "array"
+    },
+    "include": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Files of bundles to add to check_bundles: paths or glob patterns relative to this file, each file a bundle or a list of bundles",
+      "title": "Include"
     }
   },
   "required": [
-    "name",
-    "check_bundles"
+    "name"
   ],
   "title": "Config",
-  "type": "object"
+  "type": "object",
+  "anyOf": [
+    {
+      "required": [
+        "check_bundles"
+      ]
+    },
+    {
+      "required": [
+        "include"
+      ]
+    }
+  ]
 }

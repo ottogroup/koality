@@ -62,6 +62,8 @@ from koality.models import (
     _GlobalDefaults,
     _YamlLoader,
     config_json_schema,
+    include_bundles,
+    included_bundles_note,
     load_yaml,
 )
 from koality.report import REPORT_FORMATS, ReportFormat, render
@@ -984,12 +986,25 @@ def _load_config_with_overwrites(
         msg = f"Configuration '{config_path}' must be a mapping, got {type(config_dict).__name__}."
         raise click.ClickException(msg)
 
+    # Before the overwrites, which reach the included bundles as the others (https://github.com/ottogroup/koality/issues/541)
+    try:
+        sources = include_bundles(config_dict, config_path)
+    except ValueError as e:
+        msg = f"Configuration '{config_path}' is invalid: {e}"
+        raise click.ClickException(msg) from e
+
     if overwrites:
         overwrite_dict = _parse_overwrites(overwrites)
         _apply_overwrites_to_dict(config_dict, overwrite_dict)
 
     # Substituted after validation, so validation errors never contain variable values
-    config = Config.model_validate(config_dict)
+    try:
+        config = Config.model_validate(config_dict)
+    except ValidationError as e:
+        if note := included_bundles_note(e, config_dict, sources):
+            msg = f"Configuration '{config_path}' is invalid:\n{e}\n{note}"
+            raise click.ClickException(msg) from e
+        raise
     try:
         database_setup = substitute_variables(config.database_setup, variables or {})
     except ValueError as e:
@@ -1552,8 +1567,7 @@ def setup(config_path: Path, force: bool) -> None:  # noqa: FBT001
 
     """
     try:
-        config_dict = load_yaml(Path(config_path).read_text(encoding="utf-8")) or {}
-        config = Config.model_validate(config_dict)
+        config = Config.from_yaml(Path(config_path).read_text(encoding="utf-8"), config_path)
     except (ValidationError, yaml.YAMLError) as e:
         msg = f"Configuration '{config_path}' is invalid:\n{e}"
         raise RunError(msg) from e

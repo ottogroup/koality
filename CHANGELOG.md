@@ -23,6 +23,11 @@ Types of changes:
   `window_days` days; off by default. A backend's `read_results` returns each row's `RESULT` too: `HISTORY_COLUMNS`
   has it, so a third party's backend that zips its own SELECT with it selects `RESULT` before `INSERT_TIMESTAMP`
   ([#558](https://github.com/ottogroup/koality/issues/558))
+- `include`: bundles in files of their own, next to one file with the connection and the defaults. It takes paths or
+  glob patterns relative to the including file, each file a bundle or a list of bundles, added to `check_bundles` in
+  sorted order; the CLI (`-o`, `explain`, `validate`, `print`) and `Config.from_yaml(text, path)` read them as if
+  written there, and a validation error names the files of its bundles
+  ([#541](https://github.com/ottogroup/koality/issues/541))
 - `drop_filters`: the names of the defaults' filters a check doesn't take, set on a check or in a bundle's defaults,
   e.g. the date filter for a table without its column; a check's own filter of a dropped name is its alone. A name
   that isn't a filter of the defaults is an error ([#549](https://github.com/ottogroup/koality/issues/549))

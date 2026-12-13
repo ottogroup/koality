@@ -2,12 +2,14 @@
 """Pydantic models for koality configuration validation."""
 
 import difflib
+import glob
 import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
+from pathlib import Path
 from typing import Annotated, Any, ClassVar, Literal, Self, get_args
 
 import yaml
@@ -17,6 +19,7 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    ValidationError,
     ValidationInfo,
     computed_field,
     field_serializer,
@@ -98,6 +101,94 @@ def load_yaml(text: str) -> Any:  # noqa: ANN401
 
     """
     return yaml.load(text, Loader=_YamlLoader)  # noqa: S506 (a SafeLoader)
+
+
+def include_bundles(data: object, path: Path | str | None = None) -> dict[int, Path]:
+    """Append the bundles of the files a configuration's `include` names to its `check_bundles`, and remove `include`.
+
+    `data` is the configuration read from the file at `path` (see `load_yaml`). `include` is a path or glob pattern
+    (`**` for any subdirectories), or a list of them, relative to `path`'s directory (the current directory without
+    `path`). Each pattern's files are taken in sorted order, after the configuration's own bundles; a file matched
+    twice, or the configuration's own file, is read once, resp. not at all. An included file holds a bundle (a
+    mapping, as an item of `check_bundles`) or a list of bundles; it can't include files itself. The included
+    bundles take the configuration's defaults as its own bundles do, and are validated with them: their names must
+    differ from all others (https://github.com/ottogroup/koality/issues/541).
+
+    Returns:
+        The file of each included bundle, by its index in `check_bundles`.
+
+    Raises:
+        ValueError: If `include` isn't a path or a list of them, a pattern matches no file, or an included file isn't
+            YAML or holds no bundle.
+        OSError: If an included file can't be read.
+
+    """
+    if not isinstance(data, dict) or "include" not in data:
+        return {}
+    files = _included_files(data.pop("include"), path)
+    bundles = data.get("check_bundles")
+    bundles = list(bundles) if isinstance(bundles, list) else [] if bundles is None else bundles
+    if not isinstance(bundles, list):
+        # Left for the validation to report
+        return {}
+    sources: dict[int, Path] = {}
+    for file in files:
+        try:
+            content = load_yaml(file.read_text(encoding="utf-8"))
+        except (yaml.YAMLError, ValueError) as e:
+            msg = f"Included file '{file}' is invalid: {e}"
+            raise ValueError(msg) from e
+        if not (isinstance(content, dict) and content) and not (isinstance(content, list) and content):
+            msg = f"Included file '{file}' holds no bundle: expected a bundle (a mapping) or a list of bundles"
+            raise ValueError(msg)
+        for bundle in content if isinstance(content, list) else [content]:
+            sources[len(bundles)] = file
+            bundles.append(bundle)
+    data["check_bundles"] = bundles
+    return sources
+
+
+def _included_files(patterns: object, path: Path | str | None) -> list[Path]:
+    """Return the files `include` (`patterns`) names, relative to the directory of `path`; see `include_bundles`."""
+    patterns = [patterns] if isinstance(patterns, str) else patterns or []
+    if not (isinstance(patterns, list) and all(isinstance(pattern, str) and pattern.strip() for pattern in patterns)):
+        msg = "include takes a file's path or a glob pattern, or a list of them, relative to the configuration's file"
+        raise ValueError(msg)
+    directory = Path(path).parent if path is not None else Path()
+    seen = {Path(path).resolve()} if path is not None else set()
+    files: list[Path] = []
+    for pattern in patterns:
+        matched = [
+            directory / name
+            for name in sorted(glob.glob(pattern, root_dir=directory, recursive=True))  # noqa: PTH207 (root_dir)
+            if (directory / name).is_file()
+        ]
+        if not matched:
+            msg = f"include {pattern!r} matches no file in {str(directory)!r}"
+            raise ValueError(msg)
+        for file in matched:
+            if (resolved := file.resolve()) not in seen:
+                seen.add(resolved)
+                files.append(file)
+    return files
+
+
+def included_bundles_note(error: ValidationError, data: object, sources: Mapping[int, Path]) -> str:
+    """Return the files of the included bundles (`sources`, see `include_bundles`) an error of `data` is about.
+
+    Those of its locations' `check_bundles` indices, and those named in its messages; empty if there are none.
+    """
+    locations = [details["loc"] for details in error.errors()]
+    indices = {loc[1] for loc in locations if loc[:1] == ("check_bundles",) and len(loc) > 1}
+    text = str(error)
+    bundles = data.get("check_bundles") if isinstance(data, dict) else None
+    lines = []
+    for index, file in sorted(sources.items()):
+        bundle = bundles[index] if isinstance(bundles, list) and index < len(bundles) else None
+        name = bundle.get("name") if isinstance(bundle, dict) else None
+        if index in indices or (isinstance(name, str) and f"'{name}'" in text):
+            lines.append(f"  check_bundles.{index}" + (f" ({name!r})" if isinstance(name, str) else "") + f": {file}")
+    return "\n".join(["Bundles from included files:", *lines]) if lines else ""
 
 
 # Supported SQL comparison operators
@@ -1626,14 +1717,19 @@ class Config(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     @classmethod
-    def from_yaml(cls, text: str) -> Self:
+    def from_yaml(cls, text: str, path: Path | str | None = None) -> Self:
         """Validate a configuration from YAML text, read as `koality run` reads it (see `load_yaml`).
 
+        With the bundles of the files its `include` names, relative to the directory of `path`, the file the text was
+        read from (the current directory without one); see `include_bundles`.
+
         Examples:
-            >>> Config.from_yaml(Path("checks.yaml").read_text())  # doctest: +SKIP
+            >>> Config.from_yaml(Path("checks.yaml").read_text(), path="checks.yaml")  # doctest: +SKIP
 
         """
-        return cls.model_validate(load_yaml(text) or {})
+        data = load_yaml(text) or {}
+        include_bundles(data, path)
+        return cls.model_validate(data)
 
     name: str
     # Installed if missing and loaded before database_setup runs, for connections koality creates
@@ -1658,6 +1754,18 @@ class Config(BaseModel):
     def no_defaults_for_null(cls, value: object) -> object:
         """Read an empty `defaults:` (null) as no defaults (https://github.com/ottogroup/koality/issues/550)."""
         return {} if value is None else value
+
+    @model_validator(mode="before")
+    @classmethod
+    def reject_include(cls, data: object) -> object:
+        """Reject an `include` left to read: it names files relative to the configuration's (see `include_bundles`)."""
+        if isinstance(data, dict) and "include" in data:
+            msg = (
+                "include is read with the configuration's file: read it with Config.from_yaml(text, path) or the "
+                "koality CLI, or add the included bundles with include_bundles(data, path) before validating"
+            )
+            raise ValueError(msg)
+        return data
 
     @field_validator("check_bundles")
     @classmethod
@@ -2147,4 +2255,17 @@ def config_json_schema() -> dict[str, Any]:
         for value in definition.get("properties", {}).values():
             if isinstance(value.get("default"), float) and not math.isfinite(value["default"]):
                 del value["default"]
+    # Read with the configuration's file, not a field of Config: its bundles may all be in the included files
+    # (https://github.com/ottogroup/koality/issues/541)
+    pattern = {"type": "string", "minLength": 1}
+    schema["properties"]["include"] = {
+        "anyOf": [pattern, {"type": "array", "items": pattern}, {"type": "null"}],
+        "description": (
+            "Files of bundles to add to check_bundles: paths or glob patterns relative to this file, each file a "
+            "bundle or a list of bundles"
+        ),
+        "title": "Include",
+    }
+    schema["required"] = [name for name in schema["required"] if name != "check_bundles"]
+    schema["anyOf"] = [{"required": ["check_bundles"]}, {"required": ["include"]}]
     return {"$schema": "https://json-schema.org/draft/2020-12/schema", "$id": SCHEMA_URL, **schema}
