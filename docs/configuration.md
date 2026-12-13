@@ -84,13 +84,27 @@ name: my-checks
 Without the comment, map your configuration files to the schema in the editor's settings, e.g. in VS Code:
 
 ```json
-"yaml.schemas": {"https://ottogroup.github.io/koality/schema.json": ["checks*.yaml", "dqm/*.yaml"]}
+"yaml.schemas": {
+  "https://ottogroup.github.io/koality/schema.json": ["checks*.yaml", "dqm/*.yaml"],
+  "https://ottogroup.github.io/koality/bundle-schema.json": ["dqm/bundles/*.yaml"]
+}
 ```
 
 In JetBrains IDEs, add the URL under Settings → Languages & Frameworks → Schemas and DTDs → JSON Schema Mappings.
 The schema follows koality's merging of defaults: a check's fields may come from its bundle's or the global defaults,
 so only `check_type` is required on every check (and a `check_type` set in the global or a bundle's defaults isn't
 understood by the schema, though koality accepts it).
+
+A file of bundles that `include` reads (see [Bundles in files of their own](#bundles-in-files-of-their-own)) has a
+[schema of its own](bundle-schema.json) (`koality schema --included`): a bundle or a list of bundles, with the same
+checks and defaults:
+
+```yaml
+# yaml-language-server: $schema=https://ottogroup.github.io/koality/bundle-schema.json
+name: orders
+checks:
+  - {check_type: CountCheck, table: orders, check_column: "*", lower_threshold: 1}
+```
 
 ## Database Connection
 
@@ -935,7 +949,17 @@ koality run --config_path checks.yaml -o defaults.monitor_only=true
 
 # Multiple overwrites
 koality run --config_path checks.yaml -o defaults.filters.partition_date=2023-06-15 -o defaults.filters.shop_id=SHOP02
+
+# A list of names, separated by commas
+koality run --config_path checks.yaml -o check_bundles.orders.tags=nightly,slow --tag nightly
 ```
+
+An option that is a list of names takes them separated by commas (also as YAML's list,
+`-o 'check_bundles.orders.tags=[nightly, slow]'`, where a pattern such as `*_ssn` is quoted as in YAML; an empty
+value is an empty list, which e.g. `tags` takes): `tags`, `drop_filters`, `check_columns`, `columns`, `join_columns`,
+`compare_columns`, `forbidden` and `diagnostics.key_columns` (and the `_left`/`_right` ones of a two-table check). A
+name with a comma in it is quoted in the YAML list (`'...check_columns=["total, net", id]'`); a `value_set`, of values
+rather than names, can't be set with `-o`.
 
 ### Overwrite Levels
 

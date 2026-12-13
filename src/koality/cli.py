@@ -43,7 +43,8 @@ import traceback
 import uuid
 from collections.abc import Callable, Iterable
 from pathlib import Path
-from typing import Any, NoReturn, get_args
+from types import UnionType
+from typing import Annotated, Any, Literal, NoReturn, Union, get_args, get_origin
 
 import click
 import duckdb
@@ -73,9 +74,12 @@ from koality.models import (
     CHECK,
     SCHEMA_URL,
     Config,
+    DiagnosticsConfig,
     ExtensionConfig,
     _GlobalDefaults,
+    _names,
     _YamlLoader,
+    bundle_json_schema,
     config_json_schema,
     include_bundles,
     included_bundles_note,
@@ -963,6 +967,7 @@ def _set_value_at_path(
     *,
     is_check_level: bool,
     path: str,
+    of_model: bool = True,
 ) -> None:
     """Set a value at a path within a target dict.
 
@@ -975,6 +980,8 @@ def _set_value_at_path(
         value: The value to set.
         is_check_level: Whether we're setting at check level (affects filter handling).
         path: The overwrite's whole path, for its error.
+        of_model: Whether `target`'s keys are a model's fields, not e.g. the columns of a `cast` or a SchemaCheck's
+            `expected`, which may be named like a list of names' field (e.g. `tags`).
 
     Raises:
         click.BadParameter: If the path names no field, leads into a value that isn't a mapping, or goes past a
@@ -1004,7 +1011,7 @@ def _set_value_at_path(
         return
 
     if len(parts) == 1:
-        _set_single_field(target, parts[0], value, is_check_level=is_check_level)
+        _set_single_field(target, parts[0], value, is_check_level=is_check_level, of_model=of_model)
         return
 
     # Nested path - navigate/create intermediate dicts
@@ -1017,7 +1024,14 @@ def _set_value_at_path(
         raise click.BadParameter(msg)
     # Inside a check's mapping (e.g. diagnostics), an unknown field isn't a filter's name
     # (https://github.com/ottogroup/koality/issues/438)
-    _set_value_at_path(target[parts[0]], parts[1:], value, is_check_level=False, path=path)
+    _set_value_at_path(
+        target[parts[0]],
+        parts[1:],
+        value,
+        is_check_level=False,
+        path=path,
+        of_model=of_model and parts[0] in _MODEL_MAPPING_FIELDS,
+    )
 
 
 def _set_filter_field(
@@ -1063,7 +1077,14 @@ def _set_filter_field(
         filters[filter_name] = {"value": filter_config, field_name: value}
 
 
-def _set_single_field(target: dict[str, Any], field_name: str, value: str, *, is_check_level: bool) -> None:
+def _set_single_field(
+    target: dict[str, Any],
+    field_name: str,
+    value: str,
+    *,
+    is_check_level: bool,
+    of_model: bool = True,
+) -> None:
     """Set a single field value, checking for filter name backward compatibility.
 
     Args:
@@ -1071,6 +1092,7 @@ def _set_single_field(target: dict[str, Any], field_name: str, value: str, *, is
         field_name: Name of the field to set.
         value: The value to set.
         is_check_level: Whether we're setting at check level.
+        of_model: Whether `target`'s keys are a model's fields (see `_set_value_at_path`).
 
     """
     # Check if this is a filter name (backward compatibility)
@@ -1093,7 +1115,7 @@ def _set_single_field(target: dict[str, Any], field_name: str, value: str, *, is
         _set_filter_field(target, field_name, "value", value)
     else:
         # Direct field assignment (e.g., identifier_format, monitor_only, table)
-        target[field_name] = _convert_value(field_name, value)
+        target[field_name] = _convert_value(field_name, value, of_model=of_model)
         if field_name == "result_table":
             # persist_results (e.g. in `koality print` output) is derived from result_table, so it must follow it
             target.pop("persist_results", None)
@@ -1110,6 +1132,8 @@ _KNOWN_CHECK_FIELDS = (
 )
 # Fields whose value is a mapping, which a path may go into
 _MAPPING_FIELDS = frozenset({"filters", "filters_left", "filters_right", "diagnostics", "adaptive_thresholds"})
+# Those of a model's mapping (of its fields, not e.g. of a `cast`'s columns)
+_MODEL_MAPPING_FIELDS = _MAPPING_FIELDS - {"filters", "filters_left", "filters_right"}
 # Each check type's own fields, also those it doesn't take from the defaults (e.g. a CustomSqlCheck's `sql`)
 _FIELDS_BY_CHECK_TYPE = {
     get_args(model.model_fields["check_type"].annotation)[0]: frozenset(model.model_fields)
@@ -1122,20 +1146,63 @@ _STRING_FIELDS = frozenset(
     for model in (*get_args(CHECK.__value__), _GlobalDefaults)
     for name, field in model.model_fields.items()
     if field.annotation in (str, str | None)
-) | {"drop_filters"}  # Names, e.g. of a filter named 2024
+)
 
 
-def _convert_value(field_name: str, value: str) -> str | bool | int | float:
+def _is_text_list(annotation: object) -> bool:
+    """Return whether a field's type (`annotation`) is a list of text, e.g. `list[str] | None` (of `tags`)."""
+    for option in get_args(annotation) if get_origin(annotation) in (Union, UnionType) else (annotation,):
+        if get_origin(option) is Annotated:
+            option = get_args(option)[0]  # noqa: PLW2901
+        if get_origin(option) is list:
+            (item,) = get_args(option)
+            if get_origin(item) is Annotated:
+                item = get_args(item)[0]
+            return item is str or (get_origin(item) is Literal and all(isinstance(arg, str) for arg in get_args(item)))
+    return False
+
+
+# Fields of names (e.g. tags, check_columns, drop_filters), which an overwrite gives separated by commas
+# (https://github.com/ottogroup/koality/issues/636)
+_LIST_FIELDS = frozenset(
+    name
+    for model in (*get_args(CHECK.__value__), _GlobalDefaults, DiagnosticsConfig)
+    for name, field in model.model_fields.items()
+    if _is_text_list(field.annotation)
+)
+
+
+def _list_of_names(value: str) -> list[str] | str:
+    """Return the names of `value` separated by commas, or written as YAML's list (`["a", b]`), each as its text.
+
+    E.g. a tag 2024; none for an empty value. A value in brackets that isn't YAML's list of names is returned as it
+    is, for the validation to report.
+    """
+    if not ((text := value.strip()).startswith("[") and text.endswith("]")):
+        return _names(value)  # ty:ignore[invalid-return-type] (a list, of text)
+    try:
+        node = yaml.compose(text, Loader=_YamlLoader)
+    except yaml.YAMLError:
+        return value
+    if isinstance(node, SequenceNode) and all(isinstance(item, ScalarNode) for item in node.value):
+        return [item.value for item in node.value]
+    return value
+
+
+def _convert_value(field_name: str, value: str, *, of_model: bool = True) -> str | int | float | list[str]:
     """Convert string value to appropriate type based on field name.
 
     Args:
         field_name: The name of the field being set.
         value: The string value to convert.
+        of_model: Whether `field_name` is a model's field, not e.g. a column of a `cast` (see `_set_value_at_path`).
 
     Returns:
-        Converted value (bool, int, float, or original string).
+        Converted value (int, float, the list of a list of names' field, or the original string).
 
     """
+    if of_model and field_name in _LIST_FIELDS:
+        return _list_of_names(value)
     # Booleans (e.g. monitor_only=on) are left to the config's validation, which rejects a typo instead of taking it
     # for false (https://github.com/ottogroup/koality/issues/437)
     if field_name in _STRING_FIELDS:
@@ -1556,22 +1623,34 @@ def explain(  # noqa: C901, PLR0912, PLR0915
 
 @cli.command()
 @click.option("--indent", default=2, type=int, help="Indentation of the JSON.")
-def schema(indent: int) -> None:
-    """Print the JSON Schema of a koality configuration.
+@click.option(
+    "--included",
+    is_flag=True,
+    default=False,
+    help="The schema of a file that include reads (a bundle or a list of bundles), not of a configuration.",
+)
+def schema(indent: int, *, included: bool) -> None:
+    """Print the JSON Schema of a koality configuration, or with --included of a file of bundles that include reads.
 
     Editors use it for completion and inline validation of a configuration file (VS Code's YAML extension, JetBrains
     IDEs and other editors using the YAML language server), with this first line in a YAML file, for example:
 
         # yaml-language-server: $schema=https://ottogroup.github.io/koality/schema.json
 
-    The docs publish the schema at that URL, for the latest release; print it to use the installed version's.
+    and in an included file:
+
+        # yaml-language-server: $schema=https://ottogroup.github.io/koality/bundle-schema.json
+
+    The docs publish the schemas at those URLs, for the latest release; print them to use the installed version's.
 
     Usage examples:
 
         koality schema > koality.schema.json
 
+        koality schema --included > koality.bundle-schema.json
+
     """
-    click.echo(json.dumps(config_json_schema(), indent=indent, allow_nan=False))
+    click.echo(json.dumps(bundle_json_schema() if included else config_json_schema(), indent=indent, allow_nan=False))
 
 
 @cli.command()

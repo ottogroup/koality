@@ -3,6 +3,7 @@
 
 import difflib
 import glob
+import json
 import math
 import re
 from collections.abc import Mapping
@@ -2453,6 +2454,7 @@ DEPRECATED_CHECK_TYPES = {"ValuesInSetCheck": "ValueSetCheck"}
 
 #: Where the docs publish the configuration's JSON Schema (`koality schema` writes it)
 SCHEMA_URL = "https://ottogroup.github.io/koality/schema.json"
+BUNDLE_SCHEMA_URL = "https://ottogroup.github.io/koality/bundle-schema.json"
 
 
 def _allow_repeated_items(schema: dict[str, Any]) -> None:
@@ -2531,3 +2533,28 @@ def config_json_schema() -> dict[str, Any]:
         {"required": ["include"], "properties": {"include": {"anyOf": [pattern, {"type": "array", "minItems": 1}]}}},
     ]
     return {"$schema": "https://json-schema.org/draft/2020-12/schema", "$id": SCHEMA_URL, **schema}
+
+
+def bundle_json_schema() -> dict[str, Any]:
+    """Return the JSON Schema of a file that a configuration's `include` reads: a bundle, or a list of bundles.
+
+    With the definitions of `config_json_schema` that a bundle uses, so its checks and defaults are those of a bundle
+    in `check_bundles` (https://github.com/ottogroup/koality/issues/641).
+    """
+    defs = config_json_schema()["$defs"]
+    bundle = {"$ref": "#/$defs/_CheckBundle"}
+    used: set[str] = set()
+    pending = ["_CheckBundle"]
+    while pending:
+        if (name := pending.pop()) not in used:
+            used.add(name)
+            pending.extend(re.findall(r'"#/\$defs/([^"]+)"', json.dumps(defs[name])))
+    return {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": BUNDLE_SCHEMA_URL,
+        "title": "koality bundle file",
+        "description": "A file of bundles that a koality configuration's include reads: a bundle or a list of bundles",
+        # Not an empty list, which holds no bundle
+        "anyOf": [bundle, {"type": "array", "items": bundle, "minItems": 1}],
+        "$defs": {name: definition for name, definition in defs.items() if name in used},
+    }
