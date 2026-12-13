@@ -14,7 +14,7 @@ from koality.backends import Backend, backend_for
 from koality.exceptions import KoalityError
 from koality.executor import CheckExecutor
 from koality.models import SCHEMA_URL, Config, ExtensionConfig
-from koality.utils import identify_database_provider
+from koality.utils import identify_database_provider, quote_identifier, split_table_name
 
 log = logging.getLogger(__name__)
 
@@ -73,7 +73,7 @@ check_bundles:
         upper_threshold: 0.5
 """
 
-# A column koality can name in a check as it is (no quoting, no dots for struct fields)
+# A column a check can name as it is; another one is quoted (see `_check_column`)
 _PLAIN_COLUMN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 # A text column with at most this many distinct values gets a ValueSetCheck
 _MAX_SET_VALUES = 10
@@ -83,40 +83,39 @@ _PROFILE_TABLE = "koality_init_profile"
 _MAX_DAYS_AHEAD = 366
 
 
-def _plain_column(name: str) -> bool:
-    """Return whether a check can name `name` as it is: letters, digits and `_`.
+def _check_column(name: str) -> str:
+    """Return the column `name` as a check names it: as it is if it's letters, digits and `_`, otherwise quoted.
 
-    A name like a keyword is quoted where needed (https://github.com/ottogroup/koality/issues/306,
+    E.g. `"my col"` or `"order-id"`, which were left out (https://github.com/ottogroup/koality/issues/565); a name like
+    a keyword is quoted where needed (https://github.com/ottogroup/koality/issues/306,
     https://github.com/ottogroup/koality/issues/305).
     """
-    return bool(_PLAIN_COLUMN.match(name))
+    return name if _PLAIN_COLUMN.match(name) else quote_identifier(name)
 
 
 def _date_columns(columns: dict[str, str], date_column: str | None) -> list[str]:
     """Return `date_column`, or else the table's DATE, DATETIME and TIMESTAMP columns, in order."""
     if date_column is not None:
-        # DuckDB matches column names case-insensitively
+        # Also quoted, as init names it in the configuration ("order date", or `order date` as in BigQuery); DuckDB
+        # matches names case-insensitively
+        if date_column.startswith(('"', "`")):
+            try:
+                parts = split_table_name(date_column)
+            except ValueError:
+                parts = []
+            date_column = parts[0] if len(parts) == 1 else date_column
         match = next((name for name in columns if name.lower() == date_column.lower()), None)
         if match is None:
             msg = f"Column {date_column!r} not found; the columns are {', '.join(columns)}"
             raise KoalityError(msg)
-        if not _plain_column(match):
-            msg = (
-                f"Column {match!r} can't be koality init's date column: checks name columns as they are, so only "
-                "letters, digits and _"
-            )
-            raise KoalityError(msg)
         return [match]
-    # Only a column a check can name as it is (see `_plain_column`)
     return [
         name
         for name, type_ in columns.items()
         # As the backend names the type (`Backend.column_types`), in any case: DATETIME is e.g. BigQuery's or MySQL's
         # name of a timestamp without a time zone; not a list of them (TIMESTAMP[], ARRAY<TIMESTAMP> starts otherwise)
         # (https://github.com/ottogroup/koality/issues/440)
-        if (type_.upper() == "DATE" or type_.upper().startswith(("TIMESTAMP", "DATETIME")))
-        and not type_.endswith("]")
-        and _plain_column(name)
+        if (type_.upper() == "DATE" or type_.upper().startswith(("TIMESTAMP", "DATETIME"))) and not type_.endswith("]")
     ]
 
 
@@ -156,30 +155,32 @@ def _candidates(duckdb_client: duckdb.DuckDBPyConnection, stats: list[dict[str, 
         checks.append({"check_type": "RelCountChangeCheck", "check_column": "*", "rolling_days": 7})
     for column in stats:
         name, type_ = column["column_name"], column["column_type"]
-        if name == date or not _plain_column(name):
+        if name == date:
             continue
-        checks.append({"check_type": "NullRatioCheck", "check_column": name})
+        check_column = _check_column(name)
+        checks.append({"check_type": "NullRatioCheck", "check_column": check_column})
         count, distinct = column["count"], column["approx_unique"] or 0
+        quoted = quote_identifier(name)
         if type_ == "VARCHAR" and 1 <= distinct <= _MAX_SET_VALUES:
             values = duckdb_client.execute(
-                f'SELECT DISTINCT "{name}" FROM {_PROFILE_TABLE} WHERE "{name}" IS NOT NULL ORDER BY 1',  # noqa: S608
+                f"SELECT DISTINCT {quoted} FROM {_PROFILE_TABLE} WHERE {quoted} IS NOT NULL ORDER BY 1",  # noqa: S608
             ).fetchall()
             if len(values) <= _MAX_SET_VALUES:
                 checks.append(
                     {
                         "check_type": "ValueSetCheck",
                         "direction": "values_in_set",
-                        "check_column": name,
+                        "check_column": check_column,
                         "value_set": [value for (value,) in values],
                     },
                 )
         # A key-like column (about one distinct value per row), if it really is unique
         if type_ in _KEY_TYPES and float(column["null_percentage"] or 0) == 0 and distinct >= 0.9 * count:
             [(unique,)] = duckdb_client.execute(
-                f'SELECT COUNT(DISTINCT "{name}") = COUNT(*) FROM {_PROFILE_TABLE}',  # noqa: S608
+                f"SELECT COUNT(DISTINCT {quoted}) = COUNT(*) FROM {_PROFILE_TABLE}",  # noqa: S608
             ).fetchall()
             if unique:
-                checks.append({"check_type": "DuplicateCheck", "check_column": name})
+                checks.append({"check_type": "DuplicateCheck", "check_column": check_column})
     return checks
 
 
@@ -226,16 +227,25 @@ def _column_types(backend: Backend, table: str) -> dict[str, str]:
     return {name: type_ for name, type_ in types.items() if name.upper() not in backend.pseudo_columns}
 
 
-def _choose_date(backend: Backend, table: str, dates: list[str]) -> tuple[str | None, str | None, str]:
+def _choose_date(
+    backend: Backend,
+    table: str,
+    dates: list[str],
+    *,
+    given: bool = False,
+) -> tuple[str | None, str | None, str]:
     """Return the date column of `dates` to profile, its latest date and the WHERE selecting it (or None, None, "").
 
     The first with a date that's not far ahead: one that's always NULL (e.g. deleted_at), whose dates can't be read,
-    or whose latest is a sentinel (valid_to = 9999-12-31) is passed over, unless it's the only one.
+    or whose latest is a sentinel (valid_to = 9999-12-31) is passed over, unless it's the only one. If none has a
+    date, there's none, and the whole table is profiled (https://github.com/ottogroup/koality/issues/560), unless the
+    date column was `given` (--date_column) or one's dates couldn't be read (it may have had some): that's an error.
     """
     found: list[tuple[str | None, str | None, str]] = []
+    unread = False
     for candidate in dates:
         # Quoted if named like a keyword (https://github.com/ottogroup/koality/issues/306)
-        date_expression = backend.date_column(backend.column(candidate))
+        date_expression = backend.date_column(backend.column(_check_column(candidate)))
         try:
             [(latest,)] = backend.query(
                 f"SELECT MAX({date_expression}) FROM {backend.table_ref(table)}",  # noqa: S608
@@ -244,6 +254,7 @@ def _choose_date(backend: Backend, table: str, dates: list[str]) -> tuple[str | 
             if len(dates) == 1:
                 raise
             log.warning("Could not read the dates of %s.%s, passing it over: %s", table, candidate, backend.masked(e))
+            unread = True
             continue
         if latest is not None:
             day = latest.isoformat() if isinstance(latest, dt.date) else str(latest)
@@ -253,7 +264,14 @@ def _choose_date(backend: Backend, table: str, dates: list[str]) -> tuple[str | 
         return next((choice for choice in found if (choice[1] or "") <= ahead), found[0])
     if dates:
         msg = f"Table {table!r} has no rows with a date in {', '.join(map(repr, dates))}"
-        raise KoalityError(msg)
+        if unread:
+            msg += (
+                " whose dates could be read (see the warnings); name its date column with --date_column, or profile "
+                "all rows with --no_date_column"
+            )
+        if given or unread:
+            raise KoalityError(msg)
+        log.warning("%s, so no date column: profiling all rows", msg)
     return None, None, ""
 
 
@@ -264,6 +282,7 @@ def propose_config(
     database_setup: str = "",
     database_accessor: str = "",
     date_column: str | None = None,
+    no_date_column: bool = False,
     name: str | None = None,
     extensions: list[ExtensionConfig] | None = None,
     masked_values: Iterable[str] = (),
@@ -273,8 +292,8 @@ def propose_config(
     `duckdb_client` must have loaded `extensions` and run `database_setup` already (both are only written into the
     configuration). With a date column (`date_column`, or else the table's first DATE, DATETIME or TIMESTAMP column
     with a date),
-    the rows of its latest date are profiled, and the configuration's date filter selects that date; without one, the
-    whole table. The proposed checks
+    the rows of its latest date are profiled, and the configuration's date filter selects that date; without one (or
+    with `no_date_column`), the whole table. The proposed checks
     (a `CountCheck`, a `RelCountChangeCheck` with a date column, a `NullRatioCheck` per column, a `ValueSetCheck`
     per text column with few values, a `DuplicateCheck` per unique key-like column) are run with koality on those
     rows, and each gets thresholds around its result, so the configuration passes on the data it was generated from.
@@ -282,7 +301,8 @@ def propose_config(
     (https://github.com/ottogroup/koality/issues/469).
 
     Raises:
-        KoalityError: If the table can't be read or has no rows, or `date_column` doesn't exist.
+        KoalityError: If the table can't be read or has no rows, or `date_column` doesn't exist or has no date.
+        ValueError: If both `date_column` and `no_date_column` are given.
         duckdb.Error: If a query fails.
 
     """
@@ -290,8 +310,11 @@ def propose_config(
     backend = backend_for(duckdb_client, database_accessor, provider)
     masked_values = (masked_values,) if isinstance(masked_values, str) else tuple(masked_values)
     backend.masked_values = masked_values
-    dates = _date_columns(_column_types(backend, table), date_column)
-    date, day, where = _choose_date(backend, table, dates)
+    if no_date_column and date_column is not None:
+        msg = "Give either a date column or none"
+        raise ValueError(msg)
+    dates = [] if no_date_column else _date_columns(_column_types(backend, table), date_column)
+    date, day, where = _choose_date(backend, table, dates, given=date_column is not None)
     stats = _profile(duckdb_client, backend, table, where)
     if not stats or not stats[0]["count"]:
         msg = f"Table {table!r} has no rows to profile"
@@ -300,7 +323,7 @@ def propose_config(
 
     defaults: dict[str, Any] = {}
     if date is not None:
-        defaults["filters"] = {"partition_date": {"column": date, "value": day, "type": "date"}}
+        defaults["filters"] = {"partition_date": {"column": _check_column(date), "value": day, "type": "date"}}
     bundle = table.rsplit(".", 1)[-1]
     config = {
         "name": name or f"{bundle}-checks",
