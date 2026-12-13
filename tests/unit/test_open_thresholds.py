@@ -97,3 +97,17 @@ def test_init_isnt_rejected_for_its_candidates(tmp_path: Path) -> None:
 
     assert result.exit_code == 0, result.output
     _validate(yaml.safe_load(output.read_text())["check_bundles"][0]["checks"])
+
+
+def test_open_thresholds_round_trip_through_json() -> None:
+    """A config's JSON reads back as the config: its open thresholds aren't null, which a threshold isn't.
+
+    In a check's and the bundle's defaults (https://github.com/ottogroup/koality/issues/690).
+    """
+    config = _validate([COUNT | {"lower_threshold": 1}, COUNT | {"monitor_only": True}])
+
+    text = config.model_dump_json()
+
+    assert '"upper_threshold":"Infinity"' in text
+    assert '"lower_threshold":"-Infinity"' in text
+    assert Config.model_validate_json(text) == config

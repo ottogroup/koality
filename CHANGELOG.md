@@ -269,6 +269,9 @@ Types of changes:
   the directory ([#656](https://github.com/ottogroup/koality/issues/656))
 - README: 29 check types, and `koality extensions list` among the commands; a unit test compares both with the code
   ([#660](https://github.com/ottogroup/koality/issues/660))
+- **BREAKING:** `CheckExecutor` takes only its documented arguments: an unknown keyword raises a `TypeError` instead
+  of being accepted and ignored since 0.x (e.g. a misspelled `send_alert=False`, which sent the alerts), and its
+  unused `kwargs` attribute is gone ([#695](https://github.com/ottogroup/koality/issues/695))
 
 ### Deprecated
 
@@ -683,6 +686,16 @@ Types of changes:
   Markdown (a value `[text](url)` was a link, `**x**` bold) and breaks a `{{DATE(...)}}` function's `{{`, and a Slack
   message sets their `*`, `_` (other than within a word), `~` and backticks apart with a zero-width space, as Slack
   has no escape for them ([#672](https://github.com/ottogroup/koality/issues/672))
+- **BREAKING:** A check with a `database_accessor` (or a two-table check's `left_accessor`/`right_accessor`) run on
+  its own (`check.check(con)`, e.g. one of `create_checks`) raises a `KoalityError` instead of reading the same-named
+  table of the connection's current database, also for an accessor naming that database (e.g. `memory`): only
+  `CheckExecutor` fetches the accessor's data, which the check reads ([#689](https://github.com/ottogroup/koality/issues/689))
+- `Config.model_dump_json()` reads back with `Config.model_validate_json()`: an open threshold is written as
+  `"-Infinity"` or `"Infinity"`, not as `null`, also by `model_dump(mode="json")` ([#690](https://github.com/ottogroup/koality/issues/690))
+- **BREAKING:** `Selection(bundles="orders_eu")` selects the bundle `orders_eu`, not every bundle whose name is part
+  of the text (a single name of any field is that one); and `CheckExecutor` refuses a selection naming what the
+  configuration doesn't have (e.g. a misspelled bundle, or an `exclude_tags` tag no check has), as `koality run
+  --bundle` does, instead of running no check and reading green ([#698](https://github.com/ottogroup/koality/issues/698))
 
 ### Security
 

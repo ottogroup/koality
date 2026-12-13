@@ -2222,7 +2222,8 @@ def print_config(
 def _config_json(config: Config, indent: int, *, ensure_ascii: bool = False) -> str:
     """Return `config` as JSON that koality reads back: an infinite number (an open threshold) as 1e999.
 
-    Pydantic writes infinity as null, which a threshold rejects, and JSON has no literal for it; 1e999 overflows to
+    Pydantic writes infinity as null, which a filter reads as IS NULL (an open threshold as the text "Infinity"), and
+    JSON has no literal for it; 1e999 overflows to
     infinity in readers that parse numbers as IEEE 754 doubles (Python's, JavaScript's, koality's YAML loader), while
     strict ones (e.g. Go's, serde_json) reject it (https://github.com/ottogroup/koality/issues/436). With
     `ensure_ascii`, non-ASCII text as escapes; a lone surrogate, which no encoding writes, always is
