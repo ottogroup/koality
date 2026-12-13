@@ -2094,6 +2094,9 @@ class ValuesInSetCheck(ValueSetCheck):
 
     """
 
+    #: Deprecated, as it was: a window is a ValueSetCheck's
+    takes_window_days = False
+
     def __init__(
         self,
         database_accessor: str,
