@@ -84,6 +84,12 @@ def _check(cls: type, **kwargs: Any) -> Any:  # noqa: ANN401
             [("B-4", 1)],
         ),
         (
+            # A format names itself (https://github.com/ottogroup/koality/issues/542)
+            _check(RegexMatchCheck, check_column="status", format="uuid", lower_threshold=1),
+            "Values not matching the uuid format",
+            [("open", 6), ("lost", 2), (None, 1), ("gone", 1)],
+        ),
+        (
             # NULLs count as duplicates, as in the check's value
             _check(DuplicateCheck, check_column="k", upper_threshold=0),
             "Repeated values",
@@ -105,7 +111,7 @@ def _check(cls: type, **kwargs: Any) -> Any:  # noqa: ANN401
             [(10, 1), (20, 1)],
         ),
     ],
-    ids=["values-in-set", "rolling-values-in-set", "regex", "duplicates", "occurrence", "max", "min"],
+    ids=["values-in-set", "rolling-values-in-set", "regex", "regex-format", "duplicates", "occurrence", "max", "min"],
 )
 def test_a_failed_check_reports_the_offending_values(
     conn: duckdb.DuckDBPyConnection,

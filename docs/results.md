@@ -118,9 +118,19 @@ koality run --config_path checks.yaml --format markdown >> "$GITHUB_STEP_SUMMARY
 
 | Format | What it is |
 |---|---|
-| `json` | `{"name", "summary": {"checks", "passed", "failed", "errored", "warned", "monitor_only"}, "checks": [...]}`, a record per check with its `bundle`, `index`, `check_type`, `metric`, `table`, `column`, `identifier`, `date`, `result`, `value`, `lower_threshold`, `upper_threshold`, `message` and `diagnostics`; open thresholds are `null` |
-| `junit` | JUnit XML: a test suite per bundle and a test case per check, a failed check as a `<failure>` and an errored one as an `<error>`, with its message (and the failed query), a warning as a passed test case with its message in `<system-out>`; CI systems such as GitLab, Jenkins or Azure DevOps show them as tests |
-| `markdown` | the counts, a table with a row per check, and the failures and warnings with their messages, e.g. for a GitHub Actions job summary or a pull request comment |
+| `json` | `{"name", "started_at", "duration_seconds", "koality_version", "insert_timestamp", "summary": {"checks", "passed", "failed", "errored", "warned", "monitor_only"}, "checks": [...]}`, a record per check with its `bundle`, `index`, `check_type`, `metric`, `table`, `column`, `identifier`, `date`, `result`, `value`, `lower_threshold`, `upper_threshold`, `duration_seconds`, `message` and `diagnostics`; open thresholds are `null` |
+| `junit` | JUnit XML: a test suite per bundle and a test case per check, a failed check as a `<failure>` and an errored one as an `<error>`, with its message (and the failed query), a warning as a passed test case with its message in `<system-out>`, each with its `time` (a suite's also its `timestamp`, in UTC); CI systems such as GitLab, Jenkins or Azure DevOps show them as tests |
+| `markdown` | the counts and the run's duration, a table with a row per check, and the failures and warnings with their messages, e.g. for a GitHub Actions job summary or a pull request comment |
+
+The run's `started_at` is in UTC; its `duration_seconds` is the time loading the data and running the checks took
+(not writing the results). A check's is that of its own query (and of the query whether its data exists, for the
+first check of that data), so the slow checks stand out; it leaves out what's staged for it before the checks run: the
+fetch of its table's rows, its aggregate computed at the source (`aggregate_at_source`), a two-table check's side in
+another database and a source query (e.g. a `FreshnessCheck`'s), and the fetch of its rows for diagnostics with
+`aggregate_at_source`. `insert_timestamp` is the `INSERT_TIMESTAMP` the run wrote its rows into `result_table` and
+`keys_table` with (`null` if none), to join the report to them; a table that stores timestamps less precisely (e.g.
+MySQL's `DATETIME`, whole seconds) has it rounded. A webhook alert's JSON report has these fields too; the checks'
+alert goes out before the results are written, so its `insert_timestamp` is `null`.
 
 The report is written after the checks ran, whether they passed or not, and the exit code stays the same, unless the
 report can't be written (exit code 2, e.g. a missing directory of `--output`). A run that
@@ -154,16 +164,19 @@ check_bundles:
 
 After the checks ran, each alert sends one message if a check has a result in its `on` (`fail`, which includes
 missing data, also of monitor-only checks, which otherwise don't fail, `error`, and `warn`, a check with
-`severity: warning` that crossed its thresholds, or missing data with `missing_data: warn`): the counts and a line per such check with its message, e.g.
+`severity: warning` that crossed its thresholds, or missing data with `missing_data: warn`): the counts and a line per
+such check with its message, missing data first, a line per table and date for all its checks (as in the log), e.g.
 
 ```text
 ❌ koality: orders-checks
-3 checks: 1 passed, 1 failed, 1 errored.
+9 checks: 1 passed, 7 failed, 1 errored.
+• No data in returns on 2024-01-10 for: shop=S2, shop=S4 (6 checks)
 • orders, check 1 (ValueSetCheck): ALL: Metric status_values_in_set_ratio failed on 2024-01-10 for orders. …
 • orders, check 2 (AverageCheck): ALL: Metric amount_average query errored with Binder Error: …
 ```
 
-A message that lists only warnings is titled `⚠️` instead of `❌`.
+A message lists 20 lines, then how many more checks there are. One that lists only warnings is titled `⚠️` instead
+of `❌`.
 
 | Type | `url` | Sends |
 |---|---|---|
@@ -294,7 +307,7 @@ Values not in the set: 'lost' (8), NULL (6).
 | `RangeRatioCheck` | the values outside the range (NULL included); above `upper_threshold`, those in it |
 | `IqrOutlierCheck` | the checked day's values outside the computed bounds |
 | `DriftCheck` | `psi` without `bins`: the values whose share changed the most, with their share and reference share |
-| `SchemaCheck` | the expected columns missing or of another type, with their expected and actual type |
+| `SchemaCheck` | the expected columns missing or of another type, with their expected and actual type; then the unexpected or forbidden columns, with their actual type |
 | `ReconciliationCheck` | both aggregates, `left` and `right` |
 | `RowDiffCheck` | the differing keys (NULL first) with the compared columns that differ, or the table a key is only in (with `count_missing`); none below `lower_threshold` |
 | `ConditionCheck` | with `columns`, the most frequent combinations of their values among the rows not meeting the condition; above `upper_threshold`, among those meeting it |

@@ -29,15 +29,39 @@ check_bundles:
 | Option | Required | Meaning |
 |---|---|---|
 | `expected` | yes | each expected column with its type, as the database names it (see below) |
+| `allow_extra_columns` | no | `false` to count each column of the table that isn't in `expected` (default `true`) |
+| `forbidden` | no | columns the table must not have, each counted, e.g. `[email, "*_ssn"]`: `*` stands for any characters, `?` for one, ignoring case |
 
 `check_column` isn't needed; set on the check, it is only shown in the results. Plus the
 [options every check has](index.md#options-of-every-check).
 
 ## Value
 
-The number of columns of `expected` that the table doesn't have, or has with another type; its other columns don't
-count. Named `schema_mismatches`. The check passes if `lower_threshold <= value <= upper_threshold`, so
-`upper_threshold: 0` requires all of them.
+The number of columns of `expected` that the table doesn't have, or has with another type; its other columns count
+only with `allow_extra_columns: false` (each of them) or when `forbidden` names them. Named `schema_mismatches`. The
+check passes if `lower_threshold <= value <= upper_threshold`, so `upper_threshold: 0` requires all of them, and no
+other column (`allow_extra_columns: false`) or no forbidden one:
+
+```yaml
+      - check_type: SchemaCheck
+        table: orders
+        expected:
+          order_id: BIGINT
+          shop: VARCHAR
+        allow_extra_columns: false   # exactly these columns: a new one fails the check
+        upper_threshold: 0
+      - check_type: SchemaCheck
+        table: customers
+        expected:
+          customer_id: BIGINT
+        forbidden: [email, "*_ssn"]  # other columns may come, but not these
+        upper_threshold: 0
+```
+
+An expected column can't be forbidden by its name, and a name with wildcards doesn't count the expected columns it
+matches (`*_ssn` and an expected `hashed_ssn`). With `allow_extra_columns: false`, a forbidden column is one of the unexpected
+ones and counts once. A source's pseudo-columns (BigQuery's `_PARTITIONTIME`, `_PARTITIONDATE` and `_TABLE_SUFFIX`)
+are neither unexpected nor forbidden.
 
 Column names are compared ignoring case, types ignoring case and spaces (`decimal(18, 2)` is `DECIMAL(18,2)`). The
 types are named as the source names them:
@@ -50,7 +74,9 @@ types are named as the source names them:
 
 A failed check lists the columns missing (without an actual type) or of another type, e.g.
 `Columns missing or of another type (expected type, actual type): 'revenue' ('DECIMAL(18,2)', 'DOUBLE'),
-'created_at' ('TIMESTAMP', NULL).` ([diagnostics](../results.md#diagnostics)).
+'created_at' ('TIMESTAMP', NULL).` ([diagnostics](../results.md#diagnostics)). The columns that count though not
+expected follow, by name, without an expected type: `... unexpected (expected type, actual type): ...,
+'coupon_code' (NULL, 'VARCHAR').`
 
 The check reads the table's columns, not its rows, so the filters only give the result its date and identifier, and a
 day without rows isn't missing data. With a `database_accessor`, koality fetches only the table's column types from
@@ -105,4 +131,5 @@ FROM
   `ENUM('OK','LATE')`.
 - **YAML keys:** quote a column named like a YAML boolean or number, e.g. `"on": BOOLEAN` or `"1": VARCHAR`; unquoted,
   it is not a name.
-- **Extra columns** pass: the check doesn't fail on a column it doesn't expect.
+- **Extra columns** pass unless `allow_extra_columns: false` or `forbidden` names them: by default the check doesn't
+  fail on a column it doesn't expect.

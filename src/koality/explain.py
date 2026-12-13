@@ -241,7 +241,7 @@ def _explain(
     source_queries = source_query_staging(checks) if fetched else {}
     # A SchemaCheck fetches its table's column types (`Backend.column_types`), which no fetch query lists
     if fetched:
-        schema_staging(checks)
+        schema_staging(checks, backend)
     _name_remote_aggregates(checks)
     explained = []
     selected: list[DataQualityCheck] = []

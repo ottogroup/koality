@@ -23,6 +23,14 @@ class AthenaBackend(DuckDBBackend):
 
     type: ClassVar[str] = "athena"
 
+    def is_text(self, column: str) -> str | None:  # noqa: ARG002
+        """Return None: a set with numbers is computed on fetched rows.
+
+        Whether the extension evaluates DuckDB's `typeof` on its rows is untested
+        (https://github.com/ottogroup/koality/issues/585).
+        """
+        return None
+
     def write_problem(self, table: str) -> str | None:
         """Return that a table in Athena's catalog can't be written, as Athena is read-only; another's as DuckDB's."""
         catalog, _ = split_catalog(self.database_accessor, table)

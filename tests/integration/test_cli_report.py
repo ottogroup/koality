@@ -1,7 +1,10 @@
 # Copyright (c) 2026 koality maintainers
 """`koality run --format json|junit|markdown [--output PATH]`: a report of the results, for tools, CI and people."""
 
+import datetime as dt
+import importlib.metadata
 import json
+import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -10,6 +13,9 @@ import yaml
 from click.testing import CliRunner
 
 from koality.cli import EXIT_CHECKS_FAILED, EXIT_ERROR, EXIT_OK, cli
+from koality.executor import CheckExecutor
+from koality.models import Config
+from koality.report import render
 
 pytestmark = pytest.mark.integration
 
@@ -131,6 +137,55 @@ def test_markdown_summarizes_and_lists_the_failures(tmp_path: Path) -> None:
     assert "### Failures" in out
     assert "- **orders, check 1:** ALL: Metric status_values_in_set_ratio failed" in out
     assert "  ```sql\n  SELECT\n" in out
+
+
+def test_reports_have_the_run_s_start_and_durations(tmp_path: Path) -> None:
+    """When the run started, how long it and each check took (https://github.com/ottogroup/koality/issues/566)."""
+    config_path = _config(tmp_path, CHECKS, empty_bundle=True)
+    before = dt.datetime.now(tz=dt.UTC)
+
+    report = json.loads(_run("--config_path", str(config_path), "--format", "json")[1])
+    suites = ET.fromstring(_run("--config_path", str(config_path), "--format", "junit")[1].encode())  # noqa: S314
+    markdown = _run("--config_path", str(config_path), "--format", "markdown")[1]
+
+    started_at = dt.datetime.fromisoformat(report["started_at"])
+    assert before <= started_at <= dt.datetime.now(tz=dt.UTC)
+    assert 0 < report["duration_seconds"] < 60
+    assert report["koality_version"] == importlib.metadata.version("koality")
+    assert report["insert_timestamp"] is None  # nothing persisted
+    durations = [check["duration_seconds"] for check in report["checks"]]
+    assert all(0 <= duration <= report["duration_seconds"] for duration in durations)
+    assert float(suites.get("time", "")) > 0
+    for suite in suites.findall("testsuite"):
+        assert dt.datetime.fromisoformat(suite.get("timestamp", "")).tzinfo is None
+        cases = [float(case.get("time", "")) for case in suite.findall("testcase")]
+        # Each rounded to milliseconds
+        assert float(suite.get("time", "")) == pytest.approx(sum(cases), abs=0.0005 * (len(cases) + 1))
+    assert re.search(r"6 checks: 1 passed, 3 failed, 1 errored, 1 monitor only\. Took \d+\.\d\d s\.\n", markdown)
+
+
+def test_json_has_the_insert_timestamp_of_persisted_results(tmp_path: Path) -> None:
+    """It joins the report to the run's rows in result_table."""
+    config = Config.model_validate(yaml.safe_load(_config(tmp_path, CHECKS).read_text()))
+    config.defaults.result_table = "dqm"
+    executor = CheckExecutor(config, send_alerts=False)
+    executor.run()
+
+    report = json.loads(render(executor, "json"))
+
+    inserted = executor.duckdb_client.sql("SELECT DISTINCT INSERT_TIMESTAMP FROM dqm").fetchall()
+    # Stored as a TIMESTAMP in UTC
+    assert [(dt.datetime.fromisoformat(report["insert_timestamp"]).replace(tzinfo=None),)] == inserted
+
+
+def test_json_has_no_insert_timestamp_without_rows_written(tmp_path: Path) -> None:
+    """A keys_table without failing rows' keys to write gets none, so the timestamp would join nothing."""
+    config = Config.model_validate(yaml.safe_load(_config(tmp_path, CHECKS[:1]).read_text()))
+    config.defaults.keys_table = "keys"
+    executor = CheckExecutor(config, send_alerts=False)
+    executor.run()
+
+    assert json.loads(render(executor, "json"))["insert_timestamp"] is None
 
 
 def test_output_writes_the_report_to_a_file_also_when_checks_fail(tmp_path: Path) -> None:

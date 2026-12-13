@@ -827,6 +827,31 @@ CASES = [
         },
         2,
     ),
+    # shop's type, and the columns not expected: d, amount, skuCode and status
+    # (https://github.com/ottogroup/koality/issues/540)
+    Case(
+        "schema_extra_columns",
+        {
+            "check_type": "SchemaCheck",
+            "table": "ShopOrders",
+            "expected": {"SHOP": "BOOLEAN"},
+            "allow_extra_columns": False,
+            "upper_threshold": 5,
+        },
+        5,
+    ),
+    # shop's type, and the forbidden skuCode and status (the patterns ignore case)
+    Case(
+        "schema_forbidden",
+        {
+            "check_type": "SchemaCheck",
+            "table": "ShopOrders",
+            "expected": {"SHOP": "BOOLEAN"},
+            "forbidden": ["SKU*", "stat?s", "nope"],
+            "upper_threshold": 3,
+        },
+        3,
+    ),
     # O'Brien's two rows on 2024-01-10, one with an amount of 30; all columns fetched
     Case(
         "custom_sql",
@@ -1058,6 +1083,19 @@ CASES = [
         },
         0.75,
     ),
+    # Three of the four ordered_at on 2024-01-10 are timestamps, not 'yesterday'
+    # (https://github.com/ottogroup/koality/issues/542)
+    Case(
+        "regex_format",
+        {
+            "check_type": "RegexMatchCheck",
+            "table": "raw_orders",
+            "check_column": "ordered_at",
+            "format": "iso_timestamp",
+            "lower_threshold": 0.5,
+        },
+        0.75,
+    ),
     Case(
         "values_in_set",
         {
@@ -1102,6 +1140,46 @@ CASES = [
             "table": "ShopOrders",
             "check_column": "skuCode",
             "reference_days": 3,
+            "direction": "set_in_values",
+        },
+        0.5,
+    ),
+    # A set with numbers: 10 and 40 of the day's amounts, not 50; at a source whose SQL is DuckDB's computed there
+    # too (https://github.com/ottogroup/koality/issues/585)
+    Case(
+        "value_set_numbers",
+        {
+            "check_type": "ValueSetCheck",
+            "lower_threshold": 0.5,
+            "table": "ShopOrders",
+            "check_column": "amount",
+            "value_set": [10, 40, 50],
+            "direction": "set_in_values",
+        },
+        2 / 3,
+    ),
+    # 10 and 40 of the day's amounts 10, NULL, 30 and 40 are in the set
+    Case(
+        "value_set_numbers_in_set",
+        {
+            "check_type": "ValueSetCheck",
+            "lower_threshold": 0.5,
+            "table": "ShopOrders",
+            "check_column": "amount",
+            "value_set": [10, 40],
+            "direction": "values_in_set",
+        },
+        0.5,
+    ),
+    # A set with text and a number, compared as text with the text column: A occurs, 5 doesn't
+    Case(
+        "value_set_numbers_on_text",
+        {
+            "check_type": "ValueSetCheck",
+            "lower_threshold": 0.5,
+            "table": "ShopOrders",
+            "check_column": "shop",
+            "value_set": ["A", 5],
             "direction": "set_in_values",
         },
         0.5,
@@ -1276,7 +1354,7 @@ CASES = [
             "rolling_days": 7,
             "aggregate": "sum",
         },
-        1.667,
+        (80 - 30) / 30,
     ),
     # 150 against 2024-01-03's 98 only, the one day 7 days apart (the same weekday) in the 9 before
     Case(
@@ -1290,7 +1368,7 @@ CASES = [
             "period": 7,
             "aggregate": "max",
         },
-        0.531,
+        (150 - 98) / 98,
         "FAIL",
     ),
     # Lags of 30, 60 (to a time an hour ahead of UTC) and 120 minutes (into the next day); a NULL left out

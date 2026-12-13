@@ -44,6 +44,8 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.tests == 'true') }}
     runs-on: ${{ matrix.os }}
+    # A hang (e.g. a test's subprocess) fails the job instead of running for 6 hours
+    timeout-minutes: 30
     permissions:
       contents: read
       # Workload Identity Federation for the live BigQuery tests
@@ -140,6 +142,8 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.tests == 'true') }}
     runs-on: ubuntu-latest
+    # A hang (e.g. a test's subprocess) fails the job instead of running for 6 hours
+    timeout-minutes: 30
     strategy:
       matrix:
         python-version: ["3.12", "3.15"]

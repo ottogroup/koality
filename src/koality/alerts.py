@@ -26,19 +26,17 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
+from koality.executor import _MISSING_DATA_MESSAGE, CheckExecutor
 from koality.models import AlertConfig, Config, alert_url_problem
-from koality.report import check_records, counts_line, json_report, summary
-
-if TYPE_CHECKING:
-    from koality.executor import CheckExecutor
+from koality.report import check_records, counts_line, json_report, run_metadata, summary
 
 log = logging.getLogger(__name__)
 
 #: Seconds to wait for a webhook to answer
 TIMEOUT = 10
-# A message lists this many checks, then how many more there are
+# A message lists this many checks (or tables missing data), then how many more checks there are
 _MAX_LISTED = 20
 _MAX_MESSAGE_LENGTH = 500
 # A path segment or query value is masked alone from this length: a secret (Slack's 24 characters), not a word
@@ -53,7 +51,7 @@ _VARIABLE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _RESULTS = {"fail": "FAIL", "error": "ERROR", "warn": "WARN"}
 
 
-def send_alerts(executor: "CheckExecutor") -> None:
+def send_alerts(executor: CheckExecutor) -> None:
     """Send the config's alerts about `executor`'s run, after it ran: a message per destination with checks to report.
 
     A destination gets a message if a check of a bundle that sends to it has a result in its `on`.
@@ -66,7 +64,7 @@ def send_alerts(executor: "CheckExecutor") -> None:
         alert_records = _bundles_records(executor.config, records, bundles)
         results = {_RESULTS[on] for on in alert.on}
         if any(record["result"] in results for record in alert_records):
-            _send(alert, payload(alert, executor.config.name, alert_records))
+            _send(alert, payload(alert, executor.config.name, alert_records, run=run_metadata(executor)))
 
 
 def send_run_error_alerts(
@@ -76,6 +74,7 @@ def send_run_error_alerts(
     checks_ran: bool = False,
     records: list[dict[str, Any]] | None = None,
     stopped_on: str | None = None,
+    run: dict[str, Any] | None = None,
 ) -> None:
     """Send `error`, which stopped a run, to the alerts with `error` in their `on`.
 
@@ -83,15 +82,24 @@ def send_run_error_alerts(
     https://github.com/ottogroup/koality/issues/216), or with `checks_ran`, after them, writing their results
     (`result_table` or `log_path`, https://github.com/ottogroup/koality/issues/217). Then a webhook's body has the
     `records` (`check_records`) of the bundles that send to it, as the checks' alert
-    (https://github.com/ottogroup/koality/issues/354). With `stopped_on`, it stopped a run of several days on that day,
-    after the `records` of the days before had results (https://github.com/ottogroup/koality/issues/539).
+    (https://github.com/ottogroup/koality/issues/354), and the `run`'s metadata (`run_metadata`), if given. With
+    `stopped_on`, it stopped a run of several days on that day, after the `records` of the days before had results
+    (https://github.com/ottogroup/koality/issues/539).
     """
     for alert, bundles in destinations(config):
         if "error" in alert.on:
             alert_records = [] if records is None else _bundles_records(config, records, bundles)
             _send(
                 alert,
-                payload(alert, config.name, alert_records, error=error, checks_ran=checks_ran, stopped_on=stopped_on),
+                payload(
+                    alert,
+                    config.name,
+                    alert_records,
+                    error=error,
+                    checks_ran=checks_ran,
+                    stopped_on=stopped_on,
+                    run=run,
+                ),
             )
 
 
@@ -152,8 +160,10 @@ def message(
 ) -> tuple[str, list[str]]:
     """Return an alert's title and lines: the counts, then a line per check with a result in `on`, or the error.
 
-    With `checks_ran`, the error stopped the run after its checks, writing their results; with `stopped_on`, a run of
-    several days on that day, after the `records` had results.
+    Missing data (or a missing table) is a line per table and date, with its identifiers and number of checks, as in
+    the log, before the other checks' lines (https://github.com/ottogroup/koality/issues/564). With `checks_ran`, the
+    error stopped the run after its checks, writing their results; with `stopped_on`, a run of several days on
+    that day, after the `records` had results.
     """
     if error is not None:
         if stopped_on is not None:
@@ -165,14 +175,32 @@ def message(
         return f"💥 koality: {name}", [line]
     results = {_RESULTS[result] for result in on}
     listed = [record for record in records if record["result"] in results]
-    lines = [counts_line(summary(records))]
-    lines += [
-        f"{record['bundle']}, check {record['index']} ({record['check_type']}): "
-        f"{_shorten(record['message'] or record['result'])}"
-        for record in listed[:_MAX_LISTED]
+    # Per what's missing and result: a FAIL, or a WARN with missing_data: warn
+    missing: dict[tuple[str, str], list[str]] = {}
+    items: list[tuple[str, int]] = []
+    for record in listed:
+        match = (
+            _MISSING_DATA_MESSAGE.fullmatch(record["message"] or "")
+            if record.get("metric") in ("data_exists", "table_exists")
+            else None
+        )
+        if match:
+            missing.setdefault((match[1], record["result"]), []).append(match[2].strip())
+        else:
+            text = f"{record['bundle']}, check {record['index']} ({record['check_type']}): "
+            items.append((text + _shorten(record["message"] or record["result"]), 1))
+    items[:0] = [
+        (
+            _shorten(f"{subject} for: {CheckExecutor.aggregate_values(identifiers)}")
+            + f" ({len(identifiers)} check{'s' if len(identifiers) > 1 else ''}"
+            + f"{', warned' if result == 'WARN' else ''})",
+            len(identifiers),
+        )
+        for (subject, result), identifiers in missing.items()
     ]
-    if len(listed) > _MAX_LISTED:
-        lines.append(f"… and {len(listed) - _MAX_LISTED} more")
+    lines = [counts_line(summary(records)), *(text for text, _ in items[:_MAX_LISTED])]
+    if len(items) > _MAX_LISTED:
+        lines.append(f"… and {sum(checks for _, checks in items[_MAX_LISTED:])} more")
     # Only warnings: none of the alert's checks failed the run
     icon = "⚠️" if listed and all(record["result"] == "WARN" for record in listed) else "❌"
     return f"{icon} koality: {name}", lines
@@ -186,8 +214,12 @@ def payload(
     *,
     checks_ran: bool = False,
     stopped_on: str | None = None,
+    run: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Return the JSON body that `alert` POSTs about `records` (or about `error`), in the format of its `type`."""
+    """Return the JSON body that `alert` POSTs about `records` (or about `error`), in the format of its `type`.
+
+    A webhook's has the JSON report, with the `run`'s metadata (`run_metadata`), if given.
+    """
     title, (first, *items) = message(name, records, alert.on, error, checks_ran=checks_ran, stopped_on=stopped_on)
     if alert.type == "slack":
         # Slack reads &, < and > as markup (e.g. <url|link>), unless escaped
@@ -213,7 +245,7 @@ def payload(
         }
     text = "\n".join([title, first, *(f"- {item}" for item in items)])
     extra = {} if error is None else {"error": _error_text(error)}
-    return {"text": text, **json_report(name, records), **extra}
+    return {"text": text, **json_report(name, records, run), **extra}
 
 
 def resolve_url(url: str) -> str:

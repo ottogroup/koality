@@ -304,3 +304,86 @@ def test_an_interrupted_range(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     assert header.endswith("INTERRUPTED: the run was interrupted on 2024-01-05, after 1 checks had results")
     assert "failed on 2024-01-04" in message
     assert sent == []
+
+
+def test_a_range_with_missing_data_and_run_metadata(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Days without data: missing_data: warn warns, the alert has a line per day; the run's time is all days'.
+
+    With https://github.com/ottogroup/koality/issues/564, https://github.com/ottogroup/koality/issues/566 and
+    https://github.com/ottogroup/koality/issues/569.
+    """
+    sent: list[dict[str, Any]] = []
+    monkeypatch.setattr("koality.alerts._send", lambda _alert, body: sent.append(body))
+    alerts = [{"type": "webhook", "url": "https://alerts.example/days", "on": ["fail", "warn"]}]
+    checks = [COUNT, {**COUNT, "metric_name": "warned", "missing_data": "warn"}]
+    exit_code, report = _run(_config(tmp_path, checks, alerts=alerts), "--from", "2024-01-06", "--to", "2024-01-08")
+    assert exit_code == EXIT_CHECKS_FAILED
+    assert [(check["date"], check["metric"], check["result"]) for check in report["checks"]] == [
+        ("2024-01-06", "row_count", "FAIL"),
+        ("2024-01-06", "warned", "FAIL"),
+        ("2024-01-07", "data_exists", "FAIL"),
+        ("2024-01-07", "data_exists", "WARN"),
+        ("2024-01-08", "data_exists", "FAIL"),
+        ("2024-01-08", "data_exists", "WARN"),
+    ]
+    durations = [check["duration_seconds"] for check in report["checks"]]
+    assert all(duration is not None for duration in durations)
+    assert report["duration_seconds"] >= sum(durations)
+    assert report["started_at"] is not None
+    (alert,) = sent
+    # A line per table and day without data, of the checks that fail, and of those that warn
+    assert alert["text"].splitlines()[2:6] == [
+        "- No data in orders on 2024-01-07 for: ALL (1 check)",
+        "- No data in orders on 2024-01-07 (warning) for: ALL (1 check, warned)",
+        "- No data in orders on 2024-01-08 for: ALL (1 check)",
+        "- No data in orders on 2024-01-08 (warning) for: ALL (1 check, warned)",
+    ]
+
+
+def test_included_bundles_tags_and_dropped_filters(tmp_path: Path) -> None:
+    """Included bundles inherit tags; a check that drops the date filter is left out of a range by its tag.
+
+    With https://github.com/ottogroup/koality/issues/541 and https://github.com/ottogroup/koality/issues/549.
+    """
+    config_path = _config(tmp_path, [COUNT])
+    config = yaml.safe_load(config_path.read_text())
+    config["defaults"]["tags"] = ["daily"]
+    config["include"] = ["bundles/*.yaml"]
+    (tmp_path / "bundles").mkdir()
+    (tmp_path / "bundles" / "totals.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "name": "totals",
+                "defaults": {"table": "orders", "tags": ["totals"]},
+                "checks": [
+                    {**COUNT, "metric_name": "day_total"},
+                    {
+                        **COUNT,
+                        "metric_name": "all_rows",
+                        "upper_threshold": 1000,
+                        "drop_filters": ["day"],
+                        "tags": ["static"],
+                    },
+                ],
+            },
+        ),
+    )
+    config_path.write_text(yaml.safe_dump(config))
+    days = ["--from", "2024-01-04", "--to", "2024-01-05"]
+
+    exit_code, output = _run(config_path, *days)
+    assert exit_code == EXIT_ERROR
+    assert "bundle 'totals', check 1 (CountCheck) has no date filter with a value" in output
+
+    exit_code, report = _run(config_path, *days, "--exclude-tag", "static")
+    assert exit_code == EXIT_OK
+    assert [(check["bundle"], check["index"], check["date"]) for check in report["checks"]] == [
+        ("orders", 0, "2024-01-04"),
+        ("totals", 0, "2024-01-04"),
+        ("orders", 0, "2024-01-05"),
+        ("totals", 0, "2024-01-05"),
+    ]
+
+    exit_code, report = _run(config_path, "--tag", "static")
+    assert exit_code == EXIT_OK
+    assert [(check["bundle"], check["index"], check["value"]) for check in report["checks"]] == [("totals", 1, 150.0)]

@@ -13,8 +13,8 @@ from typing import Any
 import duckdb
 import pytest
 
-from koality.backends import DuckDBBackend
-from koality.checks import CountCheck, NullRatioCheck
+from koality.backends import AthenaBackend, DuckDBBackend
+from koality.checks import CountCheck, NullRatioCheck, ValueSetCheck
 from koality.exceptions import DatabaseError, KoalityError
 from koality.executor import (
     CheckExecutor,
@@ -504,12 +504,16 @@ def _provider(catalog_type: str) -> DatabaseProvider:
 @pytest.mark.parametrize(
     ("catalog_type", "computed"),
     [
-        # A set of numbers is compared as text with a text column, in DuckDB
-        # (https://github.com/ottogroup/koality/issues/546)
-        ("duckdb", ["count", "shop_count", "values", "range", "duplicates", "number_duplicates"]),
-        ("postgres", ["count", "shop_count", "values", "range", "duplicates", "number_duplicates"]),
+        # A set of numbers is compared as text with a text column, by DuckDB's typeof on the catalog's rows
+        # (https://github.com/ottogroup/koality/issues/546, https://github.com/ottogroup/koality/issues/585)
+        ("duckdb", ["count", "shop_count", "values", "range", "duplicates", "number_values", "number_duplicates"]),
+        ("postgres", ["count", "shop_count", "values", "range", "duplicates", "number_values", "number_duplicates"]),
         # The extension compares with literals in a binary collation, but counts distinct values by the column's
-        ("mysql", ["count", "shop_count", "values", "range"]),
+        ("mysql", ["count", "shop_count", "values", "range", "number_values"]),
+        # The extension crashes on an aggregate over IN (https://github.com/ottogroup/koality/issues/580)
+        ("clickhouse", ["count", "shop_count", "values", "range", "duplicates", "number_duplicates"]),
+        # The extension computes the aggregate in Oracle
+        ("oracle", ["count", "shop_count", "values", "range", "duplicates", "number_duplicates"]),
         # Neither: only checks without a text filter, text values or distinct values
         ("mssql", ["count"]),
     ],
@@ -978,3 +982,12 @@ def test_day_configs_of_a_date_filter_of_the_tables_only() -> None:
     (check,) = moved.check_bundles[0].checks
     assert day == dt.date(2024, 1, 11)
     assert (check.filters_left["day"].value, check.filters_right["day"].value) == ("2024-01-10", "2024-01-09")
+
+
+@pytest.mark.unit
+def test_athena_computes_no_set_with_numbers_at_the_source() -> None:
+    """Untested whether the athena extension evaluates `typeof`: its rows are fetched (https://github.com/ottogroup/koality/issues/585)."""
+    check = ValueSetCheck("src", None, "t", "n", value_set=[1, 2], direction="values_in_set")
+
+    assert check.source_aggregate(AthenaBackend(duckdb.connect(), "src", _provider("athena"))) is None
+    assert check.source_aggregate(DuckDBBackend(duckdb.connect(), "src", _provider("duckdb"))) is not None
