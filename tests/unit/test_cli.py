@@ -24,15 +24,18 @@ from koality.cli import (
     EXIT_ERROR,
     _apply_overwrites_to_dict,
     _dump_yaml,
+    _echo_escaped,
     _get_variables_with_env,
     _parse_env_variables,
     _parse_overwrites,
     _parse_variables,
     _reads_as_false,
     _stdout_takes_unicode,
+    _with_causes,
     _YamlLoader,
     cli,
 )
+from koality.exceptions import DatabaseError
 from koality.models import Config
 
 pytestmark = pytest.mark.unit
@@ -252,6 +255,65 @@ class TestPrintCommand:
         assert printed.isascii()
         loaded = yaml.safe_load(printed.decode("ascii"))
         assert loaded["check_bundles"][0]["checks"][0]["value_set"] == ["Größe", "日本"]
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            ["explain"],
+            ["explain", "--format", "json"],
+            ["print", "--format", "model"],
+            ["print", "--format", "json"],
+            ["validate"],
+        ],
+    )
+    def test_the_output_escapes_what_a_standard_output_of_another_encoding_lacks(
+        self,
+        tmp_path: Path,
+        command: list[str],
+    ) -> None:
+        """Instead of a UnicodeEncodeError, e.g. 日本 in cp1252; JSON's are JSON's escapes, which read back.
+
+        https://github.com/ottogroup/koality/issues/598
+        """
+        config_path = tmp_path / "日本.yaml"
+        config_path.write_text(
+            VALID_CONFIG.replace(
+                "check_type: CountCheck",
+                'check_type: ValuesInSetCheck\n        value_set: ["Größe", "日本", "\\uDC80"]',
+            ),
+            encoding="utf-8",
+        )
+
+        result = subprocess.run(  # noqa: S603
+            [sys.executable, "-c", "from koality.cli import cli; cli()", *command, "--config_path", str(config_path)],
+            capture_output=True,
+            check=False,
+            env={**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"},
+        )
+
+        assert result.returncode == 0, result.stderr.decode(errors="replace")
+        printed = result.stdout.decode("cp1252")
+        assert "\\u65e5\\u672c" in printed
+        if command[-1] == "json":
+            assert "\\udc80" in printed
+            json.loads(printed)
+
+    def test_print_json_escapes_a_lone_surrogate(self, runner: CliRunner, tmp_path: Path) -> None:
+        r"""Which no encoding writes, YAML's "\uDC80" (https://github.com/ottogroup/koality/issues/598)."""
+        config_path = tmp_path / "checks.yaml"
+        config_path.write_text(
+            VALID_CONFIG.replace(
+                "check_type: CountCheck",
+                'check_type: ValuesInSetCheck\n        value_set: ["日本", "\\uDC80"]',
+            ),
+            encoding="utf-8",
+        )
+
+        result = runner.invoke(cli, ["print", "--format", "json", "--config_path", str(config_path)])
+
+        assert result.exit_code == 0, result.output
+        assert '"日本"' in result.output
+        assert json.loads(result.output)["check_bundles"][0]["checks"][0]["value_set"] == ["日本", "\udc80"]
 
     def test_print_writes_text_to_a_standard_output_without_bytes(self, tmp_path: Path) -> None:
         """E.g. one redirected to a StringIO, or a notebook's."""
@@ -2143,3 +2205,44 @@ def test_an_overwrite_into_diagnostics_turned_on_by_an_overwrite_inherits_nothin
     _apply_overwrites_to_dict(config, [("check_bundles.b.0.diagnostics.sample_size", "5"), ("diagnostics", "on")])
 
     assert config["check_bundles"][0]["checks"][0]["diagnostics"] == {"sample_size": 5}
+
+
+def test_an_error_names_its_causes_while_they_are_koality_s_with_causes() -> None:
+    """E.g. a backend's DatabaseError of DuckDB's that the run wraps (https://github.com/ottogroup/koality/issues/595)."""
+    source = DatabaseError("Could not read the source")
+    source.__cause__ = duckdb.CatalogException("Table with name missing does not exist")
+    error = DatabaseError("Failed to load data for table missing")
+    error.__cause__ = source
+
+    assert _with_causes(error) == (
+        "Failed to load data for table missing: Could not read the source: Table with name missing does not exist"
+    )
+    assert _with_causes(ValueError("plain")) == "plain"
+    # A chain that comes back to an error ends there
+    source.__cause__ = error
+    assert _with_causes(error) == "Failed to load data for table missing: Could not read the source"
+
+
+@pytest.mark.parametrize(
+    ("encoding", "errors", "written"),
+    [
+        ("cp1252", "strict", b"caf\\udce9 \\u65e5 \xf6\n"),
+        ("utf-8", "strict", b"caf\\udce9 \xe6\x97\xa5 \xc3\xb6\n"),
+        # A path's byte as Python reads it in a C locale is written back as the byte
+        ("utf-8", "surrogateescape", b"caf\xe9 \xe6\x97\xa5 \xc3\xb6\n"),
+    ],
+)
+def test_echo_escaped_escapes_what_standard_output_cant_write(
+    monkeypatch: pytest.MonkeyPatch,
+    encoding: str,
+    errors: str,
+    written: bytes,
+) -> None:
+    """E.g. 日本 in cp1252, or a lone surrogate (https://github.com/ottogroup/koality/issues/598)."""
+    output = io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(output, encoding=encoding, errors=errors))
+
+    _echo_escaped("caf\udce9 \u65e5 \xf6")
+    sys.stdout.flush()
+
+    assert output.getvalue() == written

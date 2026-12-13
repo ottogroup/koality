@@ -22,6 +22,7 @@ from koality.executor import (
     _fetched_select,
     _filter_key,
     _required_columns,
+    _top_level_name,
     aggregate_staging,
     create_checks,
     remote_fetch,
@@ -843,3 +844,22 @@ def test_alert_errors_are_logged_masked(
     assert caplog.text.count("Could not send the alerts") == 2  # the error alert's and the run's
     assert caplog.text.count("bad value ***") == 3
     assert "s3cr3t" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("column", "name"),
+    [
+        ("Info.shop", "Info"),
+        ('"my.col".x', "my.col"),
+        ('info."x"::INT', "info"),
+        ('"d', '"d'),
+        ('a."b', 'a."b'),
+        ('info.channel"', 'info.channel"'),
+    ],
+)
+def test_the_top_level_name_of_a_column(column: str, name: str) -> None:
+    """An expression's first name; one with an unterminated quoted name as written, which no table has.
+
+    https://github.com/ottogroup/koality/issues/599
+    """
+    assert _top_level_name(column) == name

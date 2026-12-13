@@ -140,6 +140,41 @@ def test_connect_only_checks_columns_the_checks_read(tmp_path: Path) -> None:
     )
 
 
+def test_a_column_with_an_unterminated_quote_is_reported_with_connect(tmp_path: Path, source: Path) -> None:
+    """Not as the column it starts with (`amount`, `info`), which the run would fail on.
+
+    https://github.com/ottogroup/koality/issues/599
+    """
+    checks = [
+        {"check_type": "NullRatioCheck", "check_column": '"amount'},
+        {"check_type": "CountCheck", "check_column": "*", "filters": {"x": {"column": 'info.channel"', "value": "A"}}},
+        {"check_type": "CountCheck", "check_column": "*", "filters": {"x": {"column": '"shop', "value": "A"}}}
+        | {"metric_name": "shops"},
+    ]
+    config_path = _write_config(tmp_path, checks, _attach(source))
+
+    exit_code, output = _validate(config_path, "--connect")
+
+    assert exit_code == EXIT_ERROR
+    assert "check 0 (NullRatioCheck): column '\"amount' not found in table 'orders'" in output
+    assert "check 1 (CountCheck): column 'info.channel\"' not found in table 'orders'" in output
+    assert "check 2 (CountCheck): column '\"shop' not found in table 'orders'" in output
+
+
+def test_a_quoted_name_and_more_is_reported_with_connect(tmp_path: Path, source: Path) -> None:
+    """E.g. `"amount" x`, which the run would fail on too (https://github.com/ottogroup/koality/issues/599)."""
+    config_path = _write_config(
+        tmp_path,
+        [{"check_type": "NullRatioCheck", "check_column": '"amount" x'}],
+        _attach(source),
+    )
+
+    exit_code, output = _validate(config_path, "--connect")
+
+    assert exit_code == EXIT_ERROR
+    assert "check 0 (NullRatioCheck): column '\"amount\" x' not found in table 'orders'" in output
+
+
 def test_without_connect_tables_are_not_checked(tmp_path: Path) -> None:
     """Without --connect, database_setup doesn't run and tables aren't looked up."""
     config_path = _write_config(
