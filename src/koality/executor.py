@@ -217,7 +217,7 @@ def _create_checks(config: Config, database_provider: DatabaseProvider | None) -
     for check_bundle in config.check_bundles:
         for index, check_config in enumerate(check_bundle.checks):
             check_factory = CHECK_MAP[check_config.check_type]
-            check_kwargs = check_config.model_dump(exclude={"check_type"}, exclude_none=True)
+            check_kwargs = check_config.model_dump(exclude={"check_type", "drop_filters"}, exclude_none=True)
             # A MatchRateCheck merges its table filters into the shared ones again: with a `value: null` dropped, a
             # filter would take the shared one's value (https://github.com/ottogroup/koality/issues/350)
             for side in ("filters_left", "filters_right"):
@@ -288,7 +288,7 @@ def _measured(check_config: CHECK, check: DataQualityCheck) -> dict[str, Any]:
     """
     # A date as its text, as the SQL writes it, so that an unquoted and a quoted YAML date are the same; a timestamp
     # stays one (its SQL isn't its ISO text's), unless the filter parses it as a date
-    measured = _dates_as_text(check_config.model_dump(exclude={*_REPORTING_OPTIONS, "cast"}))
+    measured = _dates_as_text(check_config.model_dump(exclude={*_REPORTING_OPTIONS, "cast", "drop_filters"}))
     for side in ("filters", "filters_left", "filters_right"):
         for config in (measured.get(side) or {}).values():
             if config.get("value") is not None and (config.get("type") == "date" or config.get("parse_as_date")):
