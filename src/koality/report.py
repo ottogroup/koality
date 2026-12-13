@@ -31,6 +31,7 @@ markdown = render(executor, "markdown")
 import datetime as dt
 import decimal
 import html
+import importlib.metadata
 import json
 import math
 import re
@@ -55,6 +56,9 @@ _MARKDOWN_SPECIAL = re.compile(r"[\\`*\[\]!#~$|]|(?<![^\W_])_|_(?![^\W_])")
 _MARKDOWN_REFERENCE = re.compile(r"[@#](?=[A-Za-z0-9_])|(?<![A-Za-z0-9_])GH-(?=[0-9])", re.IGNORECASE)
 _LINE_BREAK = re.compile(r"\r\n?|\n")
 
+# What `run_metadata` returns
+_RUN_FIELDS = ("started_at", "duration_seconds", "koality_version", "insert_timestamp")
+
 _MARKDOWN_ICONS = {"SUCCESS": "✅", "FAIL": "❌", "ERROR": "💥", "WARN": "⚠️", "MONITOR_ONLY": "👀"}
 
 
@@ -63,9 +67,9 @@ def check_records(executor: CheckExecutor) -> list[dict[str, Any]]:
 
     Each record has `bundle`, `index` (in the bundle), `check_type`, `metric`, `table`, `column`, `identifier`,
     `date`, `result` (SUCCESS, FAIL, ERROR, WARN or MONITOR_ONLY), `value`, `lower_threshold`,
-    `upper_threshold`, `message` (for a failed, errored or warning check) and `diagnostics` (see
-    `DataQualityCheck.diagnose`), None where they don't apply, e.g. a check without data has no value. Open
-    thresholds are None, not infinite.
+    `upper_threshold`, `duration_seconds` (its data-exists query and its own query), `message` (for a failed,
+    errored or warning check) and `diagnostics` (see `DataQualityCheck.diagnose`), None where they don't apply,
+    e.g. a check without data has no value. Open thresholds are None, not infinite.
     """
     positions = [
         (bundle.name, index) for bundle in executor.config.check_bundles for index in range(len(bundle.checks))
@@ -73,8 +77,19 @@ def check_records(executor: CheckExecutor) -> list[dict[str, Any]]:
     if not len(positions) == len(executor.checks) == len(executor.result_dicts):
         msg = "The executor hasn't run all its checks: render the report of an executor after its run()"
         raise ValueError(msg)
+    durations: list[float | None] = (
+        list(executor.check_durations)
+        if len(executor.check_durations) == len(executor.checks)
+        else [None] * len(executor.checks)
+    )
     records = []
-    for (bundle, index), check, result in zip(positions, executor.checks, executor.result_dicts, strict=True):
+    for (bundle, index), check, result, duration in zip(
+        positions,
+        executor.checks,
+        executor.result_dicts,
+        durations,
+        strict=True,
+    ):
         missing_data = result.get("METRIC_NAME") in ("data_exists", "table_exists")
         # Missing data is a FAIL (without RESULT), or a WARN with missing_data: warn
         status = (result.get("RESULT") or "FAIL") if missing_data else result.get("RESULT", check.status)
@@ -101,11 +116,31 @@ def check_records(executor: CheckExecutor) -> list[dict[str, Any]]:
                 # A check without data (or table) has no result thresholds: its configured ones
                 "lower_threshold": _finite(check.lower_threshold if missing_data else result.get("LOWER_THRESHOLD")),
                 "upper_threshold": _finite(check.upper_threshold if missing_data else result.get("UPPER_THRESHOLD")),
+                "duration_seconds": duration,
                 "message": message if status in ("FAIL", "ERROR", "WARN") else None,
                 "diagnostics": check.diagnostics,
             },
         )
     return records
+
+
+def run_metadata(executor: CheckExecutor) -> dict[str, Any]:
+    """Return what a report says about `executor`'s run itself (https://github.com/ottogroup/koality/issues/566).
+
+    `started_at` (UTC), `duration_seconds` (loading its data and running its checks, not writing their results),
+    `koality_version` and `insert_timestamp`, the INSERT_TIMESTAMP of the rows it wrote into `result_table` and
+    `keys_table` (None if it wrote none); None where unknown.
+    """
+    try:
+        version: str | None = importlib.metadata.version("koality")
+    except importlib.metadata.PackageNotFoundError:
+        version = None
+    return {
+        "started_at": executor.started_at,
+        "duration_seconds": executor.duration_seconds,
+        "koality_version": version,
+        "insert_timestamp": executor.written_insert_timestamp,
+    }
 
 
 def summary(records: list[dict[str, Any]]) -> dict[str, int]:
@@ -125,12 +160,13 @@ def render(executor: CheckExecutor, report_format: ReportFormat) -> str:
     """Return the report of `executor`'s run (after it has run) in `report_format`: json, junit or markdown."""
     records = check_records(executor)
     name = executor.config.name
+    run = run_metadata(executor)
     if report_format == "json":
-        return _json(name, records)
+        return _json(name, records, run)
     if report_format == "junit":
-        return _junit(name, records)
+        return _junit(name, records, run)
     if report_format == "markdown":
-        return _markdown(name, records)
+        return _markdown(name, records, run)
     msg = f"Unknown report format {report_format!r}; expected one of {', '.join(REPORT_FORMATS)}"
     raise ValueError(msg)
 
@@ -157,13 +193,18 @@ def _plain(value: object) -> object:
     return value if value is None or isinstance(value, str | int) else str(value)
 
 
-def json_report(name: str, records: list[dict[str, Any]]) -> dict[str, Any]:
-    """Return the JSON report of `records` as plain data: `name`, `summary` and `checks`, which JSON can write."""
-    return cast("dict[str, Any]", _plain({"name": name, "summary": summary(records), "checks": records}))
+def json_report(name: str, records: list[dict[str, Any]], run: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Return the JSON report of `records` as plain data, which JSON can write.
+
+    `name`, the `run`'s metadata (see `run_metadata`; null if not given, e.g. in an alert about a run's error),
+    `summary` and `checks`.
+    """
+    report = {"name": name, **dict.fromkeys(_RUN_FIELDS), **(run or {}), "summary": summary(records), "checks": records}
+    return cast("dict[str, Any]", _plain(report))
 
 
-def _json(name: str, records: list[dict[str, Any]]) -> str:
-    return json.dumps(json_report(name, records), indent=2, allow_nan=False) + "\n"
+def _json(name: str, records: list[dict[str, Any]], run: dict[str, Any] | None = None) -> str:
+    return json.dumps(json_report(name, records, run), indent=2, allow_nan=False) + "\n"
 
 
 def _value(value: object) -> str:
@@ -193,7 +234,14 @@ def _keys(keys: dict[str, Any]) -> str:
     )
 
 
-def _junit(name: str, records: list[dict[str, Any]]) -> str:
+def _set_time(element: ET.Element, seconds: float | None) -> None:
+    """Set a JUnit element's `time` to `seconds`, unless unknown."""
+    if seconds is not None:
+        element.set("time", f"{seconds:.3f}")
+
+
+def _junit(name: str, records: list[dict[str, Any]], run: dict[str, Any] | None = None) -> str:
+    run = run or {}
     totals = summary(records)
     suites = ET.Element(
         "testsuites",
@@ -202,9 +250,14 @@ def _junit(name: str, records: list[dict[str, Any]]) -> str:
         failures=str(totals["failed"]),
         errors=str(totals["errored"]),
     )
+    _set_time(suites, run.get("duration_seconds"))
+    # JUnit's timestamp has no time zone: UTC's
+    started_at = run.get("started_at")
+    timestamp = "" if started_at is None else started_at.astimezone(dt.UTC).strftime("%Y-%m-%dT%H:%M:%S")
     for bundle in dict.fromkeys(record["bundle"] for record in records):
         bundle_records = [record for record in records if record["bundle"] == bundle]
         bundle_totals = summary(bundle_records)
+        durations = [record["duration_seconds"] for record in bundle_records]
         suite = ET.SubElement(
             suites,
             "testsuite",
@@ -214,6 +267,9 @@ def _junit(name: str, records: list[dict[str, Any]]) -> str:
             errors=str(bundle_totals["errored"]),
             skipped="0",
         )
+        _set_time(suite, None if None in durations else sum(durations))
+        if timestamp:
+            suite.set("timestamp", timestamp)
         for record in bundle_records:
             case = ET.SubElement(
                 suite,
@@ -221,6 +277,7 @@ def _junit(name: str, records: list[dict[str, Any]]) -> str:
                 name=f"{record['index']}: {record['check_type']} {record['metric']} ({record['identifier']})",
                 classname=f"{name}.{bundle}",
             )
+            _set_time(case, record["duration_seconds"])
             if record["result"] in ("FAIL", "ERROR"):
                 element = ET.SubElement(
                     case,
@@ -270,13 +327,14 @@ def counts_line(totals: dict[str, int]) -> str:
     return f"{totals['checks']} checks: {', '.join(counts)}."
 
 
-def _markdown(name: str, records: list[dict[str, Any]]) -> str:
+def _markdown(name: str, records: list[dict[str, Any]], run: dict[str, Any] | None = None) -> str:
     totals = summary(records)
     icon = "❌" if totals["failed"] or totals["errored"] else "⚠️" if totals["warned"] else "✅"
+    duration = (run or {}).get("duration_seconds")
     lines = [
         f"## {icon} koality: {_cell(name)}",
         "",
-        counts_line(totals),
+        counts_line(totals) + ("" if duration is None else f" Took {duration:.2f} s."),
         "",
         "| | Bundle | Check | Metric | Table | Identifier | Date | Value | Thresholds |",
         "|---|---|---|---|---|---|---|---|---|",

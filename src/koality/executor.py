@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import re
+import time
 import traceback
 import uuid
 from collections import defaultdict
@@ -910,6 +911,14 @@ class CheckExecutor:
         self.keys_table = self.config.defaults.keys_table
         #: When the latest run persisted its results and keys (their INSERT_TIMESTAMP), None before
         self.insert_timestamp: dt.datetime | None = None
+        #: When the latest run started (UTC), how many seconds loading its data and running its checks took, and each
+        #: check's (its data-exists query and its own, in the order of `checks`), for the reports
+        #: (https://github.com/ottogroup/koality/issues/566); None and empty before
+        self.started_at: dt.datetime | None = None
+        self.duration_seconds: float | None = None
+        self.check_durations: list[float] = []
+        #: The INSERT_TIMESTAMP of the rows the latest run wrote into `result_table` or `keys_table`, None if none
+        self.written_insert_timestamp: dt.datetime | None = None
         try:
             _check_settings(config)
             self._check_log_path()
@@ -985,7 +994,7 @@ class CheckExecutor:
             return
         # Imported here: koality.alerts uses koality.report, which imports this module
         from koality.alerts import send_run_error_alerts  # noqa: PLC0415
-        from koality.report import check_records  # noqa: PLC0415
+        from koality.report import check_records, run_metadata  # noqa: PLC0415
 
         records = None
         if checks_ran:
@@ -995,7 +1004,7 @@ class CheckExecutor:
                 # Still sent, without the checks' records
                 self._log_traceback(logging.ERROR, "Could not collect the checks' records for the error alert", e)
         try:
-            send_run_error_alerts(self.config, error, checks_ran=checks_ran, records=records)
+            send_run_error_alerts(self.config, error, checks_ran=checks_ran, records=records, run=run_metadata(self))
         except Exception as e:  # noqa: BLE001 - logged with its traceback
             # An alert never changes the run's result
             self._log_traceback(logging.ERROR, "Could not send the alerts", e)
@@ -1804,6 +1813,8 @@ class CheckExecutor:
         and `check_failed` are True, so a run that raises doesn't read as a clean one
         (https://github.com/ottogroup/koality/issues/322).
         """
+        self.started_at, started = dt.datetime.now(tz=dt.UTC), time.perf_counter()
+        self.duration_seconds, self.check_durations, self.written_insert_timestamp = None, [], None
         self.checks = []
         self.result_dicts = []
         self.check_failed = self.check_errored = True
@@ -1848,6 +1859,7 @@ class CheckExecutor:
         self.check_warned = any(check.status == "WARN" for check in self.checks)
 
         self.result_dicts = results
+        self.duration_seconds = time.perf_counter() - started
 
     def _mask_checks(self, results: list[dict]) -> None:
         """Mask `masked_values` in the errored checks' messages and diagnostics and in `results`' DIAGNOSTICS.
@@ -1906,6 +1918,7 @@ class CheckExecutor:
         """Run all instantiated checks against the in-memory data and return their results."""
         results = []
         for check_instance in tqdm(self.checks, desc="Executing checks", unit="check"):
+            started = time.perf_counter()
             # From now on, we query the in-memory DB, so we don't need the accessor
             cache_key = self._get_dataset_cache_key(check_instance)
             if cache_key not in self._data_existence_cache:
@@ -1921,8 +1934,12 @@ class CheckExecutor:
                 results.append(data_check_result)
             else:
                 if self.verbose:
+                    logged = time.perf_counter()
                     log.debug("Check: %s\nQuery:\n%s", check_instance, format_sql(check_instance.query))
+                    # Formatting its query for the log isn't the check's time
+                    started += time.perf_counter() - logged
                 results.append(check_instance.check(self.duckdb_client))
+            self.check_durations.append(time.perf_counter() - started)
         return results
 
     def _aggregate_checks_msgs(self, msg_list: list[str]) -> list[str]:
@@ -2059,6 +2076,7 @@ class CheckExecutor:
         now = self.insert_timestamp or dt.datetime.now(tz=dt.UTC)
 
         target = self.result_backend.write_results(result_table, rows, identifier_column, now)
+        self.written_insert_timestamp = now
         log.info("%d entries were persisted to %s", len(rows), target)
 
     def write_failing_keys(self) -> None:
@@ -2100,6 +2118,7 @@ class CheckExecutor:
         identifier_column = self.checks[0].identifier_column
         now = self.insert_timestamp or dt.datetime.now(tz=dt.UTC)
         target = self.result_backend.write_keys(self.keys_table, rows, identifier_column, now)
+        self.written_insert_timestamp = now
         log.info("%d failing rows' keys were persisted to %s", len(rows), target)
 
     def __call__(self) -> list[dict]:

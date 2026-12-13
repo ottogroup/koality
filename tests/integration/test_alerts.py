@@ -125,6 +125,10 @@ def test_each_type_gets_one_message_in_its_format(tmp_path: Path, webhook: Webho
     assert [check["result"] for check in hook["checks"]] == ["SUCCESS", "FAIL", "ERROR"]
     assert hook["checks"][1]["diagnostics"]["rows"] == [{"value": "lost", "count": 1}]
     assert hook["text"].startswith("❌ koality: shop-checks\n")
+    # The run's metadata, but the INSERT_TIMESTAMP of results not written yet (https://github.com/ottogroup/koality/issues/566)
+    assert hook["started_at"] is not None
+    assert hook["duration_seconds"] > 0
+    assert hook["insert_timestamp"] is None
     assert all(headers["Content-Type"] == "application/json" for _, _, headers in webhook.requests)
 
 
@@ -377,6 +381,9 @@ def test_a_failing_result_table_write_alerts_after_the_checks(
     # The checks' records, as the checks' alert has them (https://github.com/ottogroup/koality/issues/354)
     assert error["summary"]["checks"] == 1
     assert [check["result"] for check in error["checks"]] == ["SUCCESS"]
+    # And the run's metadata (https://github.com/ottogroup/koality/issues/566)
+    assert error["started_at"] is not None
+    assert error["duration_seconds"] > 0
 
 
 def test_a_failing_result_table_write_alerts_without_records_it_cant_collect(

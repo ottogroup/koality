@@ -127,9 +127,16 @@ Types of changes:
   value (e.g. a count of 0) with its thresholds, any other check passes without a value; a two-table check with rows
   in one table runs as usual (but a `MatchRateCheck` without rows on the left passes). So a count that should be 0,
   or a table that is empty by design on some days, can pass ([#569](https://github.com/ottogroup/koality/issues/569))
+- Reports have the run's metadata and durations: the JSON report its `started_at` (UTC), `duration_seconds`,
+  `koality_version` and `insert_timestamp` (of its rows in `result_table` and `keys_table`), and each check's
+  `duration_seconds`; the JUnit XML a `time` per test case, suite and the run, and a suite's `timestamp`; the
+  Markdown report the run's duration ([#566](https://github.com/ottogroup/koality/issues/566))
 
 ### Changed
 
+- An alert lists missing data (or a missing table) once per table and date, with its identifiers and number of
+  checks, as the log does, before the other checks' lines: a late table's checks no longer fill its 20 lines
+  ([#564](https://github.com/ottogroup/koality/issues/564))
 - koality's own DuckDB connection runs in UTC (`SET TimeZone = 'UTC'`): a date filter on a TIMESTAMPTZ column selects
   its rows of the UTC day, not of the machine's time zone's day, as koality's dates (e.g. `today`) are UTC, and so
   do your own SQL's time functions (`current_date`, `date_trunc('day', …)` of a TIMESTAMPTZ) in a `CustomSqlCheck` or
