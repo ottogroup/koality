@@ -81,7 +81,8 @@ def test_without_own_bundles(tmp_path: Path) -> None:
     validator = jsonschema.Draft202012Validator(config_json_schema())
     data = load_yaml(config_path.read_text())
     assert list(validator.iter_errors(data)) == []
-    assert list(validator.iter_errors({**data, "include": None})) == []
+    # koality reads a null include as none, which leaves no bundle
+    assert len(list(validator.iter_errors({**data, "include": None}))) == 1
     del data["include"]
     assert [error.message for error in validator.iter_errors(data)] == [
         f"{data!r} is not valid under any of the given schemas",
@@ -183,12 +184,25 @@ def test_a_configuration_validated_with_include_left_to_read_is_an_error() -> No
 def test_an_include_that_adds_no_bundle_to_none_is_an_error(tmp_path: Path) -> None:
     """Rather than a configuration without checks, which would pass."""
     config_path = tmp_path / "checks.yaml"
-    config_path.write_text("name: x\ninclude: []\n")
-    with pytest.raises(ValueError, match=r"check_bundles\n\s+Field required"):
-        Config.from_yaml(config_path.read_text(), path=config_path)
+    for text, error in (
+        ("include: []\n", r"check_bundles\n\s+Field required"),
+        ("include:\ncheck_bundles:\n", r"check_bundles\n\s+Input should be a valid list"),
+    ):
+        config_path.write_text(f"name: x\n{text}")
+        with pytest.raises(ValueError, match=error):
+            Config.from_yaml(config_path.read_text(), path=config_path)
 
 
 def test_a_path_with_globs_special_characters(tmp_path: Path) -> None:
     """Is read as the path it is when no file matches it as a pattern."""
     config_path = _write(tmp_path, {"dqm/bundles/[eu].yaml": _bundle("eu")}, "['bundles/[eu].yaml']")
     assert _names(Config.from_yaml(config_path.read_text(), path=config_path)) == ["own", "eu"]
+
+
+def test_a_bundle_named_with_a_quote_is_listed(tmp_path: Path) -> None:
+    """Messages quote some names by hand ('o'reilly'), others with repr ("o'reilly")."""
+    check = "{check_type: CountCheck, table: t, check_column: '*', filters: {x: {type: other}}}"
+    config_path = _write(tmp_path, {"dqm/bundles/a.yaml": f"name: o'reilly\nchecks: [{check}]"})
+    result = CliRunner().invoke(cli, ["validate", "--config_path", str(config_path)])
+    assert result.exit_code == EXIT_ERROR
+    assert 'check_bundles.1 ("o\'reilly"): ' in result.output

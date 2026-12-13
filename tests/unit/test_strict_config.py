@@ -226,15 +226,20 @@ def test_printed_config_validates_again() -> None:
 
 
 @pytest.mark.parametrize("level", ["root", "bundle"])
-def test_null_defaults_are_a_validation_error(level: str) -> None:
-    """Test that an empty `defaults:` is reported as a validation error rather than crashing the merge."""
-    config = _config()
+def test_null_defaults_are_no_defaults(level: str) -> None:
+    """An empty `defaults:` is none, rather than crashing the merge (https://github.com/ottogroup/koality/issues/550)."""
+    config = _config(check={"lower_threshold": 1})
     if level == "root":
         config["defaults"] = None
     else:
         config["check_bundles"][0]["defaults"] = None
-    with pytest.raises(ValidationError):
-        Config.model_validate(config)
+    validated = Config.model_validate(config)
+    assert validated.check_bundles[0].defaults.filters == {}
+    assert validated.check_bundles[0].checks[0].lower_threshold == 1
+
+    # An overwrite of the bundle's defaults applies to an empty one too
+    _apply_overwrites_to_dict(config, [("check_bundles.orders.monitor_only", "true")])
+    assert Config.model_validate(config).check_bundles[0].checks[0].monitor_only
 
 
 def test_persist_results_must_match_result_table() -> None:

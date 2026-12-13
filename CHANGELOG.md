@@ -125,7 +125,8 @@ Types of changes:
 ### Changed
 
 - `database_setup`, `database_accessor` and `defaults` are optional: left out or empty (e.g. `database_accessor:`),
-  they're `""`, `""` and `{}`, as configs wrote them out for tables in DuckDB itself
+  they're `""`, `""` and `{}`, as configs wrote them out for tables in DuckDB itself; a bundle's empty `defaults:` is
+  none too
   ([#550](https://github.com/ottogroup/koality/issues/550))
 - koality's own DuckDB connection runs in UTC (`SET TimeZone = 'UTC'`): a date filter on a TIMESTAMPTZ column selects
   its rows of the UTC day, not of the machine's time zone's day, as koality's dates (e.g. `today`) are UTC, and so

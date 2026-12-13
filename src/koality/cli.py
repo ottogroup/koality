@@ -641,7 +641,7 @@ def _apply_single_overwrite(
             _set_value_at_path(check, remaining[1:], value, is_check_level=True, path=path)
         else:
             # Bundle-level defaults
-            if "defaults" not in bundle:
+            if bundle.get("defaults") is None:
                 bundle["defaults"] = {}
             # As for a check, from the global defaults (https://github.com/ottogroup/koality/issues/469)
             _inherit_mapping(bundle["defaults"], remaining, config_dict)

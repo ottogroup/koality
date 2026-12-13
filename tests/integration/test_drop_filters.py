@@ -119,6 +119,12 @@ def test_a_checks_own_filter_of_a_dropped_name_is_its_alone() -> None:
             id="the bundle's own",
         ),
         pytest.param("{}", "drop_filters: [1]", r"drop_filters\.0\n\s+Input should be a valid string", id="no name"),
+        pytest.param(
+            "{drop_filters: [nope]}",
+            "drop_filters: [day]",
+            r"drop_filters of the defaults of bundle 'b' names \['nope'\]",
+            id="the bundle's, with a check of its own",
+        ),
     ],
 )
 def test_a_name_that_is_no_filter_of_the_defaults_is_an_error(bundle_defaults: str, check: str, error: str) -> None:
@@ -188,3 +194,24 @@ def test_checks_dropping_filters_alike_measure_the_same() -> None:
         "{check_type: CountCheck, table: products, check_column: '*', drop_filters: [shop, day], monitor_only: true}",
     )
     assert [value for _, _, value, _ in _results(config)] == [2, 2]
+
+
+def test_a_bundles_drop_filters_is_checked_without_checks() -> None:
+    """Once per bundle, naming its defaults."""
+    with pytest.raises(ValueError, match=r"drop_filters of the defaults of bundle 'b' names \['nope'\]"):
+        Config.from_yaml(
+            f"name: dim\n{DEFAULTS}\ncheck_bundles:\n  - {{name: b, defaults: {{drop_filters: [nope]}}, checks: []}}",
+        )
+
+
+def test_a_dropped_filter_of_an_unknown_key_is_reported_as_such() -> None:
+    """The defaults' error, not drop_filters' naming no filter of the defaults."""
+    with pytest.raises(ValueError, match=r"defaults\.filters\.day\.typo\n\s+Extra inputs are not permitted"):
+        Config.from_yaml(
+            """
+name: dim
+defaults: {lower_threshold: 1, filters: {day: {column: d, value: '2024-01-01', typo: 1}}}
+check_bundles:
+  - {name: b, checks: [{check_type: CountCheck, table: t, check_column: '*', drop_filters: [day]}]}
+""",
+        )

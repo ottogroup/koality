@@ -516,7 +516,14 @@
           "type": "string"
         },
         "defaults": {
-          "$ref": "#/$defs/_LocalDefaults"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/_LocalDefaults"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "checks": {
           "items": {
@@ -9284,7 +9291,14 @@
     {
       "required": [
         "include"
-      ]
+      ],
+      "properties": {
+        "include": {
+          "not": {
+            "type": "null"
+          }
+        }
+      }
     }
   ]
 }

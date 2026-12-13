@@ -126,7 +126,7 @@ def include_bundles(data: object, path: Path | str | None = None) -> dict[int, P
     if not isinstance(data, dict) or "include" not in data:
         return {}
     files = _included_files(data.pop("include"), path)
-    if not files and "check_bundles" not in data:
+    if not files and data.get("check_bundles") is None:
         # Reported as missing, rather than a configuration without checks
         return {}
     bundles = data.get("check_bundles")
@@ -196,7 +196,9 @@ def included_bundles_note(error: ValidationError, data: object, sources: Mapping
         bundle = bundles[index] if isinstance(bundles, list) and index < len(bundles) else None
         name = bundle.get("name") if isinstance(bundle, dict) else None
         # As the messages name a bundle, e.g. "bundle 'orders'" or "both named 'orders'"
-        named = isinstance(name, str) and any(f"{word} {name!r}" in text for word in ("bundle", "named"))
+        named = isinstance(name, str) and any(
+            f"{word} {quoted}" in text for word in ("bundle", "named") for quoted in (repr(name), f"'{name}'")
+        )
         if index in indices or named:
             lines.append(f"  check_bundles.{index}" + (f" ({name!r})" if isinstance(name, str) else "") + f": {file}")
     return "\n".join(["Bundles from included files:", *lines]) if lines else ""
@@ -1647,38 +1649,27 @@ def _validate_date_value(config: FilterConfig, label: str) -> None:
             raise ValueError(msg) from None
 
 
-def _dropped_filters(
-    levels: tuple[dict, dict],
-    defaults_filters: tuple[dict, dict],
-    bundle: object,
-    index: int,
-) -> set[str]:
-    """Return the names of the defaults' filters a check drops: its `drop_filters`, from the nearest of `levels`.
+def _dropped_filters(names: object, defaults_filters: tuple[object, object], where: str) -> set[str]:
+    """Return the names of the defaults' filters a `drop_filters` (`names`) of a check or a bundle's defaults drops.
 
-    `levels` are the check and its bundle's defaults (the global defaults' drop_filters is rejected);
-    `defaults_filters` the global and the bundle's filters. A check's own filter of a dropped name stays, not merged
-    into the dropped one. Raises a ValueError for a name that isn't a filter of the defaults, or a filter dropped by
-    the bundle's defaults that set it; the
-    check is the `index`th of the bundle named `bundle` (https://github.com/ottogroup/koality/issues/549).
+    `defaults_filters` are the global and the bundle's filters as written; `where` names the drop_filters' check or
+    bundle defaults (the global defaults' drop_filters is rejected). Raises a ValueError for a name that isn't a filter
+    of the defaults, or a filter dropped by the bundle's defaults that set it
+    (https://github.com/ottogroup/koality/issues/549).
     """
-    level, names = next(
-        ((level, values["drop_filters"]) for level, values in enumerate(levels) if "drop_filters" in values),
-        (0, None),
-    )
     names = _names(names)
     if not (isinstance(names, list) and all(isinstance(name, str) for name in names)):
-        # None drops nothing; anything else than a list of names is reported by the check's validation
+        # None drops nothing; anything else than a list of names is reported by the model's validation
         return set()
-    inherited = {name for filters in defaults_filters for name in filters}
-    if unknown := sorted(set(names) - inherited):
+    global_names, bundle_names = (set(filters) if isinstance(filters, dict) else set() for filters in defaults_filters)
+    if unknown := sorted(set(names) - global_names - bundle_names):
         msg = (
-            f"drop_filters of check {index} of bundle {bundle!r} names {unknown}, but the defaults have no filter of "
-            f"that name; theirs are {sorted(inherited)}"
+            f"drop_filters of {where} names {unknown}, but the defaults have no filter of that name; theirs are "
+            f"{sorted(global_names | bundle_names)}"
         )
         raise ValueError(msg)
-    # The bundle's defaults drop a filter of their own
-    if level == 1 and (own := sorted(set(names) & set(defaults_filters[1]))):
-        msg = f"The defaults of bundle {bundle!r} both set and drop the filters {own}: remove them from filters instead"
+    if where.startswith("the defaults") and (own := sorted(set(names) & bundle_names)):
+        msg = f"The {where[4:]} both set and drop the filters {own}: remove them from filters instead"
         raise ValueError(msg)
     return set(names)
 
@@ -1705,6 +1696,12 @@ class _CheckBundle(BaseModel):
     name: str
     defaults: _LocalDefaults = Field(default_factory=_LocalDefaults)
     checks: list[Annotated[CHECK, Field(discriminator="check_type")]]
+
+    @field_validator("defaults", mode="before", json_schema_input_type=_LocalDefaults | None)
+    @classmethod
+    def no_defaults_for_null(cls, value: object) -> object:
+        """Read an empty `defaults:` (null) as no defaults (https://github.com/ottogroup/koality/issues/550)."""
+        return {} if value is None else value
 
 
 class ExtensionConfig(BaseModel):
@@ -1850,6 +1847,14 @@ class Config(BaseModel):
             bundle_defaults = _defaults_dict(bundle.get("defaults"))
             inherited = {**global_check_defaults, **_check_defaults(bundle_defaults)}
             bundle_filters = _valid_default_filters(bundle_defaults.get("filters"))
+            # The filters as written, also one of an unknown key, which the defaults' validation reports
+            defaults_filters = (defaults.get("filters"), bundle_defaults.get("filters"))
+            # Checked once, also for a bundle without checks
+            bundle_dropped = _dropped_filters(
+                bundle_defaults.get("drop_filters"),
+                defaults_filters,
+                f"the defaults of bundle {bundle.get('name')!r}",
+            )
 
             merged_checks = []
             for check in checks:
@@ -1866,11 +1871,14 @@ class Config(BaseModel):
                     _drop_replaced_defaults(merged, check, bundle_defaults)
 
                     # Deep merge for 'filters' dict, without the defaults' filters the check drops
-                    dropped = _dropped_filters(
-                        (check, bundle_defaults),
-                        (global_filters, bundle_filters),
-                        bundle.get("name"),
-                        len(merged_checks),
+                    dropped = (
+                        _dropped_filters(
+                            check["drop_filters"],
+                            defaults_filters,
+                            f"check {len(merged_checks)} of bundle {bundle.get('name')!r}",
+                        )
+                        if "drop_filters" in check
+                        else bundle_dropped
                     )
                     merged["filters"] = cls._merge_filters(
                         {name: config for name, config in global_filters.items() if name not in dropped},
@@ -2284,5 +2292,8 @@ def config_json_schema() -> dict[str, Any]:
         "title": "Include",
     }
     schema["required"] = [name for name in schema["required"] if name != "check_bundles"]
-    schema["anyOf"] = [{"required": ["check_bundles"]}, {"required": ["include"]}]
+    schema["anyOf"] = [
+        {"required": ["check_bundles"]},
+        {"required": ["include"], "properties": {"include": {"not": {"type": "null"}}}},
+    ]
     return {"$schema": "https://json-schema.org/draft/2020-12/schema", "$id": SCHEMA_URL, **schema}
