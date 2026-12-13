@@ -69,6 +69,16 @@ def test_the_schema_is_a_valid_json_schema() -> None:
         ),
         {**_config(defaults={"table": "t"}, checks=[]), "extensions": ["httpfs", {"name": "bigquery"}]},
         {**_config(defaults={"table": "t"}, checks=[]), "extensions": None},
+        # The defaults' window_days is a DateGapCheck's (from 1 day), not a column check's own
+        # (https://github.com/ottogroup/koality/issues/479)
+        _config(
+            defaults={
+                "table": "t",
+                "window_days": 1,
+                "filters": {"day": {"column": "d", "value": "today", "type": "date"}},
+            },
+            checks=[{"check_type": "DateGapCheck", "upper_threshold": 0}],
+        ),
         # A check's filter may be just its value
         _config(
             defaults={"table": "t", "filters": {"day": {"column": "d", "value": "today", "type": "date"}}},
@@ -99,6 +109,7 @@ def test_the_schema_is_a_valid_json_schema() -> None:
         "match-rate-from-defaults",
         "extension-names",
         "no-extensions",
+        "date-gap-window-from-defaults",
         "filter-shorthand",
         "no-filters",
         "repeated-set-value",

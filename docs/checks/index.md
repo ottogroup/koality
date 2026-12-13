@@ -121,6 +121,43 @@ without, it would pass on every non-NULL value, so the configuration is rejected
 ([#409](https://github.com/ottogroup/koality/issues/409)); `monitor_only: true` records the value on purpose, and
 [`adaptive_thresholds`](#adaptive-thresholds) set them from the check's history.
 
+## A window of days
+
+A check of a column's values or statistics computes its value from the date filter's day alone; with `window_days`,
+from the rows of a window of that many days instead, the date filter's day included, e.g. a `NullRatioCheck` over
+the last week where one day has too few rows to say much
+([#479](https://github.com/ottogroup/koality/issues/479)):
+
+```yaml
+checks:
+  - check_type: NullRatioCheck
+    table: orders
+    check_column: customer_id
+    window_days: 7          # the day and the 6 days before it
+    upper_threshold: 0.01
+    filters:
+      day:
+        column: order_date
+        value: yesterday
+        type: date
+```
+
+- The checks taking it: `NullRatioCheck`, `RegexMatchCheck`, `ValueSetCheck` with a `value_set`, `DistinctRatioCheck`,
+  `RangeRatioCheck`, `StringLengthCheck`, `DuplicateCheck`, `OccurrenceCheck`, `AverageCheck`, `MaxCheck`,
+  `MinCheck`, `SumCheck`, `StddevCheck`, `QuantileCheck` and `LagCheck`. Not a `CountCheck`, whose daily counts a
+  `RelCountChangeCheck` compares, nor the checks that read the days before of their own (e.g. a `ValueSetCheck` with
+  `reference_days`, a `RollingValuesInSetCheck` or an `IqrOutlierCheck`).
+- From 2 to 3660 days; it needs a filter with `type: date` of one day (operator `=`), with column and value.
+- The result's `DATE` is the date filter's day; its metric name ends in `_<window_days>d` (e.g.
+  `customer_id_null_ratio_7d`), so the windowed and the daily results of a column don't share a key in
+  `result_table`. A `metric_name` replaces the whole name.
+- Missing data is a window without rows: a day without rows in a window with some is checked, so a daily check
+  (e.g. a `CountCheck`) of the table notices a missing day.
+- The run fetches (or, with `aggregate_at_source`, computes at the source) the window's rows; the diagnostics list
+  those of the window too, as do a failed check's failing keys in `keys_table`: a row of an earlier day of the window
+  is listed again by a later day's run.
+- It isn't taken from the defaults (where it may be a `DateGapCheck`'s): set it on the check.
+
 ## Adaptive thresholds
 
 Instead of fixed thresholds, a check can learn them from its own earlier values, which every run appends to the
