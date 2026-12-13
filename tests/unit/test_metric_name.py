@@ -234,3 +234,40 @@ def test_a_match_rate_checks_table_filter_without_a_value_keeps_none() -> None:
 
     assert created.filters_left["day"]["value"] is None
     assert created.date_filter["value"] == "2024-01-09"
+
+
+@pytest.mark.parametrize(
+    "right",
+    [{"column": "shop_r"}, {"operator": "="}, None],
+    ids=["each table's column", "the right one only names", "the right one's missing"],
+)
+def test_a_match_rate_checks_is_not_null_identifier_filter_takes_each_tables_column(right: dict | None) -> None:
+    """A shared `value: null`, "!=" identifier filter needs no column when each table's filter of its name gives one.
+
+    Or doesn't select IS NOT NULL, e.g. only names the results (https://github.com/ottogroup/koality/issues/593).
+    """
+    check = _match_rate("2024-01-10")
+    check["filters"] = {"shop": {"value": None, "operator": "!=", "type": "identifier"}}
+    check["filters_left"] = {**check["filters_left"], "shop": {"column": "shop_l"}}
+    if right:
+        check["filters_right"] = {"shop": right}
+    config = {
+        "name": "match-rates",
+        "database_setup": "",
+        "database_accessor": "",
+        "defaults": {"lower_threshold": 0, "identifier_format": "filter_name"},
+        "check_bundles": [{"name": "b", "checks": [check]}],
+    }
+    if right is None:
+        with pytest.raises(
+            ValidationError,
+            match=r"Filter 'shop' in check 'MatchRateCheck' \(bundle 'b'\) is missing a column",
+        ):
+            Config.model_validate(config)
+        return
+
+    (match_rate,) = create_checks(Config.model_validate(config))
+
+    assert match_rate.identifier == "!=NULL"
+    assert "shop_l IS NOT NULL" in match_rate.query
+    assert ("shop_r IS NOT NULL" in match_rate.query) == ("column" in right)

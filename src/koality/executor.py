@@ -369,7 +369,14 @@ def _create_checks(config: Config, database_provider: DatabaseProvider | None) -
             check_kwargs["database_provider"] = database_provider
             check_kwargs["identifier_format"] = config.defaults.identifier_format
             check_kwargs["identifier_placeholder"] = config.defaults.identifier_placeholder
-            check = check_factory(**check_kwargs)
+            try:
+                check = check_factory(**check_kwargs)
+            except (KoalityError, ValueError) as e:
+                # Named as the config model's errors name a check (https://github.com/ottogroup/koality/issues/604)
+                if type(e) is not ValueError and not isinstance(e, KoalityError):
+                    raise
+                msg = f"Bundle {check_bundle.name!r}, check {index} ({check_config.check_type}): {e}"
+                raise type(e)(msg) from e
             # With the DATE its results are written with: results of another day can be told apart (e.g. a
             # MatchRateCheck's of filters_left), but a check without a date filter's value writes the run's day, as
             # one of `today` does, and so does a fixed date on that day (https://github.com/ottogroup/koality/issues/463)

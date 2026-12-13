@@ -41,17 +41,10 @@ class Redshift:
 
     @property
     def database_setup(self) -> str:
-        """Return the setup that loads AWS's extension and attaches the target as `rs`, with the AWS credential chain.
-
-        Loaded here, `FROM` its repository, rather than in the config's `extensions`: koality can't load an extension
-        from a named repository yet (https://github.com/ottogroup/koality/issues/582).
-        """
+        """Return the setup that attaches the target as `rs`, with the AWS credential chain."""
         options = {"REGION": self.region, **self.target, "DATABASE": self.database}
         settings = ", ".join(f"{name} {sql_literal(value)}" for name, value in options.items())
-        return (
-            "INSTALL redshift FROM 'aws.amazon.com'; LOAD redshift FROM 'aws.amazon.com'; "
-            f"ATTACH '' AS rs (TYPE redshift, {settings}, CREDENTIAL_PROVIDER 'aws_default_chain')"
-        )
+        return f"ATTACH '' AS rs (TYPE redshift, {settings}, CREDENTIAL_PROVIDER 'aws_default_chain')"
 
 
 @pytest.fixture

@@ -500,6 +500,55 @@ class TestAssembleWhereStatement:
 
         assert DataQualityCheck.assemble_where_statement(filters) == where
 
+    @staticmethod
+    def _is_not_null_config(shop: dict) -> Config:
+        return Config.model_validate(
+            {
+                "name": "n",
+                "database_setup": "",
+                "database_accessor": "",
+                "defaults": {
+                    "identifier_format": "filter_name",
+                    "filters": {"shop": {"value": None, "operator": "!=", "type": "identifier", **shop}},
+                },
+                "check_bundles": [
+                    {
+                        "name": "b",
+                        "checks": [
+                            {"check_type": "CountCheck", "table": "t", "check_column": "*", "lower_threshold": 1},
+                            # The same metric of every row, named with the placeholder
+                            {
+                                "check_type": "CountCheck",
+                                "table": "t",
+                                "check_column": "*",
+                                "lower_threshold": 1,
+                                "filters": {"shop": {"operator": "="}},
+                            },
+                        ],
+                    },
+                ],
+            },
+        )
+
+    def test_an_is_not_null_identifier_filter_is_told_apart_from_every_row(self) -> None:
+        """Its results are named !=NULL, not as the check over every row's (ALL).
+
+        https://github.com/ottogroup/koality/issues/593
+        """
+        from koality.executor import create_checks  # noqa: PLC0415
+
+        checks = create_checks(self._is_not_null_config({"column": "shop"}))
+
+        assert [check.identifier for check in checks] == ["!=NULL", "ALL"]
+
+    def test_an_is_not_null_identifier_filter_needs_a_column(self) -> None:
+        """Without a column, it would be ignored, selecting every row: rejected.
+
+        https://github.com/ottogroup/koality/issues/593
+        """
+        with pytest.raises(ValueError, match=r"Filter 'shop' in check 'CountCheck' \(bundle 'b'\) is missing a column"):
+            self._is_not_null_config({})
+
     def test_null_with_other_filters(self) -> None:
         """Test NULL filter combined with other filters."""
         filters = {
