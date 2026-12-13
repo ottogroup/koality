@@ -331,6 +331,9 @@ def _explain(
         "database_accessor": config.database_accessor,
         "staging_catalog": STAGING_CATALOG if fetched else None,
         "aggregate_at_source": config.defaults.aggregate_at_source,
+        # Unconnected, the checks computed at the source are those a DuckDB source computes, without the attached
+        # database's type (https://github.com/ottogroup/koality/issues/607)
+        "aggregates_assume_duckdb_source": not connected and any(name in staged for name in aggregates),
         "cost": None,
         "checks": explained,
         "fetch_queries": fetch_queries,
@@ -501,21 +504,30 @@ def _plan_lines(entry: dict[str, Any], backend: str, *, connected: bool) -> list
     return []
 
 
+def _data_lines(explanation: dict[str, Any]) -> list[str]:
+    """Return where the checks read the data, and which source the aggregates at the source assume, if any."""
+    if not explanation["staging_catalog"]:
+        return ["Data: the checks read their tables directly (no database_accessor)"]
+    accessor, catalog = explanation["database_accessor"], explanation["staging_catalog"]
+    data = f"Data: fetched from '{accessor}' into the staging catalog {catalog} (a run adds a unique suffix)"
+    lines = [f"{data}, where the checks read it"]
+    if explanation["aggregates_assume_duckdb_source"]:
+        lines.append(
+            "Aggregates at the source: as for a source like DuckDB; where the source compares text by a collation "
+            "(e.g. SQL Server, MySQL), casts otherwise (e.g. BigQuery) or computes none (Redshift), a run fetches "
+            "some or all of these checks' rows instead (--connect shows the source's own)",
+        )
+    return lines
+
+
 def to_text(explanation: dict[str, Any]) -> str:
     """Return `explanation` as text: a section per check, then the queries that fetch each source table."""
     backend = explanation["backend"]
-    accessor = explanation["database_accessor"]
     lines = [
         f"Backend: {backend}"
         + ("" if explanation["connected"] else " (not connected; --connect uses the attached database's)"),
+        *_data_lines(explanation),
     ]
-    if explanation["staging_catalog"]:
-        lines.append(
-            f"Data: fetched from '{accessor}' into the staging catalog {explanation['staging_catalog']} "
-            "(a run adds a unique suffix), where the checks read it",
-        )
-    else:
-        lines.append("Data: the checks read their tables directly (no database_accessor)")
 
     if not explanation["checks"]:
         lines += ["", "No checks match the selected bundles and check types."]

@@ -266,11 +266,16 @@ Fetch queries (one per source table, for all checks of the run):
     WHERE (CAST(d AS DATE) = DATE '2024-01-01')
 ```
 
-Without `--connect`, no database is contacted and the SQL is written for DuckDB. With `--connect`, `database_setup`
-runs as for `koality run`, the SQL is written for the attached database (e.g. BigQuery's own SQL and literals),
-and each fetch query (or, without a `database_accessor`, each check's query) gets DuckDB's plan (`EXPLAIN`, which
-doesn't run the query). For BigQuery, each fetch query gets a dry run instead, which BigQuery validates without
-running it, for free: its plan shows the bytes the query would process, which is what a run is billed for.
+Without `--connect`, no database is contacted and the SQL is written for DuckDB; with
+[`aggregate_at_source`](configuration.md#computing-aggregates-at-the-source), the checks computed at the source are
+those a DuckDB source computes (the text says so; in JSON, `aggregates_assume_duckdb_source`), while a run fetches some
+or all of their rows from a source that compares text by a collation (e.g. SQL Server, MySQL), casts otherwise (e.g.
+BigQuery) or computes none (Redshift) ([#607](https://github.com/ottogroup/koality/issues/607)).
+With `--connect`, `database_setup` runs as for `koality run`, the SQL is written for the attached database (e.g.
+BigQuery's own SQL and literals) with the checks the source computes, and each fetch query (or, without a
+`database_accessor`, each check's query) gets DuckDB's plan (`EXPLAIN`, which doesn't run the query). For BigQuery,
+each fetch query gets a dry run instead, which BigQuery validates without running it, for free: its plan shows the
+bytes the query would process, which is what a run is billed for.
 
 For BigQuery, the queries' plans are followed by the run's estimate: the bytes processed and billed (at least 10 MiB
 per query, as BigQuery's on-demand pricing bills). With `--price-per-tib` (e.g. `6.25`, your region's on-demand price

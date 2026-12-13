@@ -1115,3 +1115,69 @@ def test_iqr_outlier_check_failure_oven_2024_02_13(duckdb_client_iqr_oven: duckd
     result = check(duckdb_client_iqr_oven)
     assert result["VALUE"] == 583.0
     assert result["RESULT"] == "FAIL"
+
+
+@pytest.mark.parametrize(
+    ("value", "type_"),
+    [
+        ("uuid()", "UUID"),
+        ("DATE '2024-01-10'", "DATE"),
+        ("TIMESTAMP '2024-01-10 08:00'", "TIMESTAMP"),
+        ("1", "INTEGER"),
+    ],
+)
+def test_regex_match_check_of_a_column_that_isn_t_text_names_the_cast(value: str, type_: str) -> None:
+    """The check's error says to cast the column to VARCHAR, not DuckDB's binder error.
+
+    https://github.com/ottogroup/koality/issues/592
+    """
+    conn = duckdb.connect()
+    conn.execute(f"CREATE TABLE t AS SELECT {value} AS c")
+    check = RegexMatchCheck("", None, "t", "c", "^2024", lower_threshold=1)
+
+    assert check(conn)["RESULT"] == "ERROR"
+    assert check.message == (
+        f"ALL: Metric c_regex_match_ratio errored: c is {type_}, not text, which a regex matches: set "
+        "`cast: VARCHAR` on the check to match its text as DuckDB writes it (e.g. a DATE as 2024-01-31)"
+    )
+
+
+def test_regex_match_check_of_a_column_cast_to_varchar_matches_duckdb_s_text() -> None:
+    """A cast to VARCHAR matches the text DuckDB writes (https://github.com/ottogroup/koality/issues/592)."""
+    conn = duckdb.connect()
+    conn.execute("CREATE TABLE t AS SELECT DATE '2024-01-10' AS c")
+    check = RegexMatchCheck("", None, "t", "c", "^2024-01-10$", lower_threshold=1, cast={"c": "VARCHAR"})
+
+    assert (check(conn)["RESULT"], check.result["VALUE"]) == ("SUCCESS", 1.0)
+
+
+def test_regex_match_check_s_format_of_a_uuid_column_matches_once_cast() -> None:
+    """A `format` of a UUID column names the cast, which then matches (https://github.com/ottogroup/koality/issues/592)."""
+    conn = duckdb.connect()
+    conn.execute("CREATE TABLE t AS SELECT uuid() AS c")
+    check = RegexMatchCheck("", None, "t", "c", format="uuid", lower_threshold=1)
+    cast = RegexMatchCheck("", None, "t", "c", format="uuid", lower_threshold=1, cast={"c": "VARCHAR"})
+
+    assert check(conn)["RESULT"] == "ERROR"
+    assert "c is UUID, not text, which a regex matches: set `cast: VARCHAR`" in str(check.message)
+    assert (cast(conn)["RESULT"], cast.result["VALUE"]) == ("SUCCESS", 1.0)
+
+
+def test_regex_match_check_of_a_column_cast_to_another_type_names_the_cast() -> None:
+    """The type the check reads is its cast's, not the column's (https://github.com/ottogroup/koality/issues/592)."""
+    conn = duckdb.connect()
+    conn.execute("CREATE TABLE t AS SELECT '2024-01-10' AS c")
+    check = RegexMatchCheck("", None, "t", "c", "^2024", lower_threshold=1, cast={"c": "DATE"})
+
+    assert check(conn)["RESULT"] == "ERROR"
+    assert "c cast to DATE, not text, which a regex matches: set `cast: VARCHAR`" in str(check.message)
+
+
+def test_regex_match_check_of_a_missing_column_keeps_duckdb_s_error() -> None:
+    """Only a column that isn't text gets the cast's message."""
+    conn = duckdb.connect()
+    conn.execute("CREATE TABLE t AS SELECT 'x' AS c")
+    check = RegexMatchCheck("", None, "t", "missing", "x", lower_threshold=1)
+
+    assert check(conn)["RESULT"] == "ERROR"
+    assert 'Referenced column "missing" not found' in str(check.message)

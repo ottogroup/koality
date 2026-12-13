@@ -213,6 +213,14 @@ Types of changes:
 
 ### Fixed
 
+- A `RegexMatchCheck` of a column that isn't text (e.g. UUID, DATE, TIMESTAMP or a number) errored with DuckDB's
+  binder error; its error now names the column's type and `cast: VARCHAR`, which matches its text as DuckDB writes it.
+  The text isn't matched implicitly, as it differs by source and setting (e.g. a FLOAT64 `1.0` is `1` in BigQuery)
+  ([#592](https://github.com/ottogroup/koality/issues/592))
+- `koality explain` without `--connect` showed the checks a DuckDB source computes with `aggregate_at_source`, also for
+  a source that compares text by a collation, casts otherwise or computes none, where a run fetches some or all of their
+  rows: it now says so (in JSON, `aggregates_assume_duckdb_source`)
+  ([#607](https://github.com/ottogroup/koality/issues/607))
 - `adaptive_thresholds` couldn't read the history from a `result_table` in SQLite, which stores `DATE` and
   `INSERT_TIMESTAMP` as text: from the second run on, the run stopped before any check ran; both are now read as a
   date and a timestamp from any catalog ([#545](https://github.com/ottogroup/koality/issues/545))
