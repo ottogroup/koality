@@ -93,6 +93,12 @@ release = [
 services = [
     "testcontainers>=4.15.0,<5",
 ]
+# The uv every workflow's astral-sh/setup-uv installs: it reads this pin from pyproject.toml, so the release's
+# `build` and `publish` jobs, days apart, run the same uv; Dependabot bumps it. Keep it an exact `==` pin: setup-uv
+# installs the newest uv a range allows (https://github.com/ottogroup/koality/issues/519)
+ci = [
+    "uv==0.13.15",
+]
 
 [tool.ruff]
 include = ["pyproject.toml", "src/**/*.py", "tests/**/*.py"]
