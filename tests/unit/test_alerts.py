@@ -1,12 +1,20 @@
 # Copyright (c) 2026 koality maintainers
 """Unit tests for alerts (`koality.alerts`, `koality.models.AlertConfig`): config, messages and sending."""
 
+import base64
+import contextlib
 import io
 import logging
+import socket
+import ssl
+import threading
+import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable, Iterator
 from email.message import Message
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -633,3 +641,419 @@ def test_a_url_with_whitespace_around_it_is_the_same_destination() -> None:
     )
     ((_, bundles),) = alerts.destinations(config)
     assert bundles == {0, 1}
+
+
+def test_markup_from_the_data_and_names_is_shown_as_it_is_in_slack_and_teams() -> None:
+    """A value, a bundle's or the config's name styles nothing, links nothing (https://github.com/ottogroup/koality/issues/672).
+
+    koality's own formatting stays: Slack's bold title and bullets, Teams' list; an _ within a word stays as it is.
+    """
+    values = "'**URGENT** _see_ thread' (1), '[Fix it](https://evil.example/a)' (1), 'a*b' (1), '`x` ~y~' (1)"
+    record = {**_record(0, message=f"Metric status_values_in_set_ratio failed. Values not in the set: {values}")}
+    record["bundle"] = "*orders*"
+
+    slack = alerts.payload(AlertConfig(type="slack", url="https://x"), "shop*checks", [record])["text"]
+    teams = alerts.payload(AlertConfig(type="teams", url="https://x"), "shop*checks", [record])
+    title, _, items = teams["attachments"][0]["content"]["body"]
+
+    zwsp = "\u200b"
+    assert slack.startswith(f"*❌ koality: shop{zwsp}*{zwsp}checks*\n")
+    assert f"\n• {zwsp}*{zwsp}orders{zwsp}*{zwsp}, check 0" in slack
+    assert "status_values_in_set_ratio" in slack
+    assert f"'{zwsp}*{zwsp}{zwsp}*{zwsp}URGENT{zwsp}*{zwsp}{zwsp}*{zwsp} {zwsp}_{zwsp}see{zwsp}_{zwsp} thread'" in slack
+    assert f"'{zwsp}`{zwsp}x{zwsp}`{zwsp} {zwsp}~{zwsp}y{zwsp}~{zwsp}'" in slack
+    # Without the zero-width spaces, the text is the message's
+    assert slack.replace(zwsp, "").endswith(values)
+    assert title["text"] == r"❌ koality: shop\*checks"
+    assert items["text"].startswith(r"- \*orders\*, check 0 (CountCheck): Metric status_values_in_set_ratio failed.")
+    assert items["text"].endswith(
+        r"'\*\*URGENT\*\* \_see\_ thread' (1), '\[Fix it\](https://evil.example/a)' (1), 'a\*b' (1), '\`x\` \~y\~' (1)",
+    )
+
+
+def test_a_teams_date_function_from_the_data_is_not_formatted() -> None:
+    """An Adaptive Card formats {{DATE(...)}} and {{TIME(...)}}: its {{ is broken with a zero-width space."""
+    record = _record(
+        0,
+        message="Values: '{{DATE(2017-02-14T06:08:39Z, SHORT)}}' (1), '{{{TIME(2017-02-14T06:08:39Z)}}}'",
+    )
+
+    teams = alerts.payload(AlertConfig(type="teams", url="https://x"), "shop", [record])
+    _, _, items = teams["attachments"][0]["content"]["body"]
+
+    assert (
+        "'{\u200b{DATE(2017-02-14T06:08:39Z, SHORT)}}' (1), '{\u200b{\u200b{TIME(2017-02-14T06:08:39Z)}}}'"
+        in items["text"]
+    )
+
+
+@pytest.mark.parametrize(("bundle", "escaped"), [("- orders", r"\- orders"), ("1. orders", r"1\. orders")])
+def test_a_teams_item_starting_like_a_list_is_not_a_nested_one(bundle: str, escaped: str) -> None:
+    """A bundle's name is an item's start, after the list's own `- `."""
+    record = {**_record(0), "bundle": bundle}
+
+    teams = alerts.payload(AlertConfig(type="teams", url="https://x"), "shop", [record])
+    _, _, items = teams["attachments"][0]["content"]["body"]
+
+    assert items["text"].startswith(f"- {escaped}, check 0")
+
+
+def test_a_webhooks_body_is_not_escaped() -> None:
+    """Its text is read by a program, not shown as markup."""
+    body = alerts.payload(AlertConfig(type="webhook", url="https://x"), "a*b", [_record(0, message="[x](y) _z_")])
+
+    assert body["text"].startswith("❌ koality: a*b\n")
+    assert "[x](y) _z_" in body["text"]
+
+
+def _http_error(request: urllib.request.Request, status: int, retry_after: str | None = None) -> urllib.error.HTTPError:
+    headers = Message()
+    if retry_after is not None:
+        headers["Retry-After"] = retry_after
+    return urllib.error.HTTPError(request.full_url, status, "Nope", headers, io.BytesIO(b"busy"))
+
+
+@pytest.mark.parametrize(
+    ("answers", "waits", "sent"),
+    [
+        # A rate limit's Retry-After, up to 5 seconds (https://github.com/ottogroup/koality/issues/674)
+        ([(429, "2"), 200], [2], True),
+        ([(429, "120"), (429, None), 200], [5, 3], True),
+        ([(429, "soon"), 200], [1], True),
+        ([(503, None), (502, None), 200], [1, 3], True),
+        ([(503, "4"), 200], [4], True),
+        ([(500, None)] * 3, [1, 3], False),
+        ([(429, "nan"), 200], [1], True),
+        # A connection that failed before the request was sent, not while waiting for the answer: it may be taken
+        ([urllib.error.URLError(ConnectionRefusedError(61, "Connection refused")), 200], [1], True),
+        ([urllib.error.URLError(TimeoutError("timed out")), 200], [1], True),
+        ([TimeoutError("timed out")], [], False),
+        # Another 4xx stays wrong, as does a certificate that isn't trusted
+        ([(400, None)], [], False),
+        ([urllib.error.URLError(ssl.SSLCertVerificationError(1, "certificate verify failed"))], [], False),
+        ([urllib.error.URLError("unknown url type: socks5")], [], False),
+        # But not a connection closed during the TLS handshake
+        ([urllib.error.URLError(ssl.SSLEOFError(8, "EOF occurred in violation of protocol")), 200], [1], True),
+        ([(404, None)], [], False),
+    ],
+)
+def test_a_rate_limit_server_error_or_failed_connection_is_tried_again(
+    answers: list,
+    waits: list[float],
+    sent: bool,  # noqa: FBT001
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Up to three times, after a short wait; only the last failure is logged as an error."""
+    requests = []
+    slept: list[float] = []
+
+    def open_(_: object, request: urllib.request.Request, **__: object) -> io.BytesIO:
+        answer = answers[len(requests)]
+        requests.append(request)
+        if isinstance(answer, Exception):
+            raise answer
+        if isinstance(answer, tuple):
+            raise _http_error(request, *answer)
+        return io.BytesIO(b"ok")
+
+    monkeypatch.setattr(alerts.urllib.request.OpenerDirector, "open", open_)
+    # Only alerts' time: a server's thread of another test may still sleep
+    monkeypatch.setattr(alerts, "time", SimpleNamespace(monotonic=time.monotonic, sleep=slept.append))
+
+    with caplog.at_level(logging.INFO, logger="koality.alerts"):
+        alerts._send(AlertConfig(type="slack", url="https://hooks.example/x"), {"text": ""})  # noqa: SLF001
+
+    assert len(requests) == len(answers)
+    assert slept == waits
+    errors = [record.getMessage() for record in caplog.records if record.levelno == logging.ERROR]
+    assert ("Sent the slack alert to hooks.example" in caplog.text) is sent
+    assert len(errors) == (0 if sent else 1)
+
+
+def test_no_retry_waits_beyond_the_deadline(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    """A wait that would end after `DEADLINE` gives the alert up instead."""
+    requests = []
+
+    def open_(_: object, request: urllib.request.Request, **__: object) -> None:
+        requests.append(request)
+        raise _http_error(request, 429, "5")
+
+    monkeypatch.setattr(alerts.urllib.request.OpenerDirector, "open", open_)
+    monkeypatch.setattr(alerts, "DEADLINE", 3)
+
+    with caplog.at_level(logging.ERROR, logger="koality.alerts"):
+        alerts._send(AlertConfig(type="slack", url="https://hooks.example/x"), {"text": ""})  # noqa: SLF001
+
+    assert len(requests) == 1
+    assert "HTTP 429 Nope: busy" in caplog.text
+
+
+class _Server:
+    """A TCP server on a free local port that reads a request and then sends `answer`'s bytes, until they end."""
+
+    def __init__(self, answer: Callable[[], Iterator[bytes]]) -> None:
+        self.socket = socket.create_server(("127.0.0.1", 0))
+        self.url = f"http://127.0.0.1:{self.socket.getsockname()[1]}/hooks/SECRET0123456789ABCDEF"
+        self.connections = 0
+        self.requests: list[bytes] = []
+        # Whether a client read all of an answer
+        self.answered = False
+        # Set when the server's last connection ended: it can't send any more
+        self.ended = threading.Event()
+        self._answer = answer
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self) -> None:
+        while True:
+            try:
+                connection, _ = self.socket.accept()
+            except OSError:
+                return
+            self.connections += 1
+            self.ended.clear()
+            threading.Thread(target=self._send, args=(connection,), daemon=True).start()
+
+    def _send(self, connection: socket.socket) -> None:
+        with connection, contextlib.suppress(OSError):
+            self.requests.append(connection.recv(65536))
+            for chunk in self._answer():
+                connection.sendall(chunk)
+            self.answered = True
+        self.ended.set()
+
+
+@pytest.fixture
+def server() -> Iterator[Callable[[Callable[[], Iterator[bytes]]], _Server]]:
+    """Start `_Server`s, closed after the test."""
+    started: list[_Server] = []
+
+    def start(answer: Callable[[], Iterator[bytes]]) -> _Server:
+        started.append(_Server(answer))
+        return started[-1]
+
+    yield start
+    for each in started:
+        each.socket.close()
+
+
+def _drip() -> Iterator[bytes]:
+    """Send a status line a byte at a time, for 10 seconds (https://github.com/ottogroup/koality/issues/677)."""
+    for _ in range(100):
+        yield b"H"
+        time.sleep(0.1)
+
+
+def _endless(status: bytes) -> Callable[[], Iterator[bytes]]:
+    """Answer `status` with a body as good as endless: 64 MiB, which a client that reads it all gets."""
+
+    def answer() -> Iterator[bytes]:
+        yield b"HTTP/1.1 " + status + b"\r\n\r\n"
+        for _ in range(1024):
+            yield b"x" * 2**16
+
+    return answer
+
+
+def test_a_webhook_that_answers_a_byte_at_a_time_is_given_up_at_the_deadline(
+    server: Callable[[Callable[[], Iterator[bytes]]], _Server],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Each read gets a byte within `TIMEOUT`, but the send ends at `DEADLINE`, and so does its connection."""
+    monkeypatch.setattr(alerts, "DEADLINE", 1)
+    dripping = server(_drip)
+
+    started = time.monotonic()
+    with caplog.at_level(logging.ERROR, logger="koality.alerts"):
+        alerts._send(AlertConfig(type="slack", url=dripping.url), {"text": ""})  # noqa: SLF001
+
+    assert time.monotonic() - started < 5
+    assert "Could not send the slack alert to 127.0.0.1: no answer within 1 seconds" in caplog.text
+    assert dripping.connections == 1
+    # Its connection was shut down: the server couldn't send the rest
+    assert dripping.ended.wait(5)
+    assert not dripping.answered
+
+
+def test_a_success_with_an_endless_body_is_sent_without_reading_it(
+    server: Callable[[Callable[[], Iterator[bytes]]], _Server],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Its body isn't read: the alert was taken."""
+    endless = server(_endless(b"200 OK"))
+
+    with caplog.at_level(logging.INFO, logger="koality.alerts"):
+        alerts._send(AlertConfig(type="slack", url=endless.url), {"text": ""})  # noqa: SLF001
+
+    assert "Sent the slack alert to 127.0.0.1" in caplog.text
+    assert endless.ended.wait(10)
+    assert not endless.answered
+
+
+def test_an_error_with_an_endless_body_is_logged_with_its_start(
+    server: Callable[[Callable[[], Iterator[bytes]]], _Server],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Its body is read up to 8 KiB, and 200 characters of it logged, after each try."""
+    monkeypatch.setattr(alerts, "_RETRY_WAITS", (0, 0))
+    endless = server(_endless(b"503 Service Unavailable"))
+
+    with caplog.at_level(logging.ERROR, logger="koality.alerts"):
+        alerts._send(AlertConfig(type="slack", url=endless.url), {"text": ""})  # noqa: SLF001
+
+    (record,) = caplog.records
+    assert (
+        record.getMessage() == f"Could not send the slack alert to 127.0.0.1: HTTP 503 Service Unavailable: {'x' * 200}"
+    )
+    assert endless.connections == alerts._ATTEMPTS  # noqa: SLF001
+
+
+def test_a_proxys_credentials_it_repeats_are_masked(
+    server: Callable[[Callable[[], Iterator[bytes]]], _Server],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """HTTP_PROXY's user and password, sent as Proxy-Authorization (https://github.com/ottogroup/koality/issues/673)."""
+    credentials = base64.b64encode(b"proxyuser:Pr0xyPassw0rd").decode()
+
+    def answer() -> Iterator[bytes]:
+        body = f"Proxy auth required: Proxy-Authorization: Basic {credentials} (proxyuser:Pr0xyPassw0rd)".encode()
+        yield b"HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: %d\r\n\r\n%s" % (len(body), body)
+
+    proxy = server(answer)
+    for name in ("NO_PROXY", "no_proxy", "HTTPS_PROXY", "https_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    for name in ("HTTP_PROXY", "http_proxy"):
+        monkeypatch.setenv(name, proxy.url.replace("http://", "http://proxyuser:Pr0xyPassw0rd@").split("/hooks")[0])
+
+    with caplog.at_level(logging.ERROR, logger="koality.alerts"):
+        alerts._send(AlertConfig(type="slack", url="http://hooks.example.test/x"), {"text": ""})  # noqa: SLF001
+
+    assert proxy.connections == 1
+    assert (
+        "HTTP 407 Proxy Authentication Required: Proxy auth required: Proxy-Authorization: Basic <url>" in caplog.text
+    )
+    assert credentials not in caplog.text
+    assert "Pr0xyPassw0rd" not in caplog.text
+
+
+def test_an_errors_reason_phrase_is_cut(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    """A server's reason phrase can be as long as its body: neither is logged beyond 200 characters."""
+
+    def open_(_: object, request: urllib.request.Request, **__: object) -> None:
+        raise urllib.error.HTTPError(request.full_url, 400, "r" * 10_000, Message(), io.BytesIO(b"b" * 10_000))
+
+    monkeypatch.setattr(alerts.urllib.request.OpenerDirector, "open", open_)
+
+    with caplog.at_level(logging.ERROR, logger="koality.alerts"):
+        alerts._send(AlertConfig(type="slack", url="https://hooks.example/x"), {"text": ""})  # noqa: SLF001
+
+    assert caplog.records[0].getMessage().endswith(f"HTTP 400 {'r' * 200}: {'b' * 200}")
+
+
+def test_a_last_try_cut_short_by_the_deadline_logs_the_failure_before_it(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Not "no answer within": the 503 says why the alert wasn't sent."""
+    requests = []
+
+    def open_(_: object, request: urllib.request.Request, **__: object) -> io.BytesIO:
+        requests.append(request)
+        if len(requests) == 1:
+            raise _http_error(request, 503)
+        threading.Event().wait(5)
+        return io.BytesIO(b"ok")
+
+    monkeypatch.setattr(alerts.urllib.request.OpenerDirector, "open", open_)
+    monkeypatch.setattr(alerts, "DEADLINE", 1.5)
+    monkeypatch.setattr(alerts, "_RETRY_WAITS", (0, 0))
+
+    with caplog.at_level(logging.ERROR, logger="koality.alerts"):
+        alerts._send(AlertConfig(type="slack", url="https://hooks.example/x"), {"text": ""})  # noqa: SLF001
+
+    assert len(requests) == 2
+    assert caplog.records[0].getMessage().endswith("HTTP 503 Nope: busy")
+
+
+def test_each_try_through_an_https_proxy_tunnels_to_the_https_port(
+    server: Callable[[Callable[[], Iterator[bytes]]], _Server],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The proxy's handler changes the request it sends: a retry of the same one went out as plain HTTP to port 80."""
+
+    def answer() -> Iterator[bytes]:
+        yield b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n"
+
+    proxy = server(answer)
+    monkeypatch.setattr(alerts, "_RETRY_WAITS", (0, 0))
+    for name in ("NO_PROXY", "no_proxy", "HTTP_PROXY", "http_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    for name in ("HTTPS_PROXY", "https_proxy"):
+        monkeypatch.setenv(name, proxy.url.split("/hooks")[0])
+
+    with caplog.at_level(logging.ERROR, logger="koality.alerts"):
+        alerts._send(AlertConfig(type="slack", url="https://hooks.example.test/x"), {"text": ""})  # noqa: SLF001
+
+    assert [request.split(b"\r\n")[0] for request in proxy.requests] == [b"CONNECT hooks.example.test:443 HTTP/1.1"] * 3
+    assert "Tunnel connection failed: 502 Bad Gateway" in caplog.text
+
+
+def _drip_tls() -> Iterator[bytes]:
+    """Start a TLS handshake record of 1000 bytes, then send it a byte at a time, for 10 seconds."""
+    yield b"\x16\x03\x03\x03\xe8"
+    for _ in range(100):
+        yield b"\x00"
+        time.sleep(0.1)
+
+
+@pytest.mark.parametrize("proxy", [False, True], ids=["tls-handshake", "proxy-connect"])
+def test_a_connection_that_drips_its_setup_is_shut_down_at_the_deadline(
+    proxy: bool,  # noqa: FBT001
+    server: Callable[[Callable[[], Iterator[bytes]]], _Server],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A TLS handshake or an HTTPS proxy's answer to CONNECT: the try doesn't go on after the alert was given up."""
+    monkeypatch.setattr(alerts, "DEADLINE", 1)
+    dripping = server(_drip if proxy else _drip_tls)
+    origin = dripping.url.split("/hooks")[0]
+    for name in ("NO_PROXY", "no_proxy", "HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    if proxy:
+        monkeypatch.setenv("HTTPS_PROXY", origin)
+        monkeypatch.setenv("https_proxy", origin)
+    url = "https://hooks.example.test/x" if proxy else origin.replace("http://", "https://") + "/x"
+
+    with caplog.at_level(logging.ERROR, logger="koality.alerts"):
+        alerts._send(AlertConfig(type="slack", url=url), {"text": ""})  # noqa: SLF001
+
+    assert "no answer within 1 seconds" in caplog.text
+    assert dripping.ended.wait(5)
+    assert not dripping.answered
+
+
+def test_an_error_whose_body_drips_is_tried_again_without_waiting_for_it(
+    server: Callable[[Callable[[], Iterator[bytes]]], _Server],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Its body, only for the log, gets `_MAX_BODY_WAIT`, not the time left for the next tries."""
+    monkeypatch.setattr(alerts, "DEADLINE", 5)
+    monkeypatch.setattr(alerts, "_MAX_BODY_WAIT", 0.3)
+    monkeypatch.setattr(alerts, "_RETRY_WAITS", (0, 0))
+
+    def answer() -> Iterator[bytes]:
+        yield b"HTTP/1.1 503 Busy\r\nContent-Length: 100\r\n\r\n"
+        yield from _drip()
+
+    dripping = server(answer)
+
+    with caplog.at_level(logging.ERROR, logger="koality.alerts"):
+        alerts._send(AlertConfig(type="slack", url=dripping.url), {"text": ""})  # noqa: SLF001
+
+    assert dripping.connections == alerts._ATTEMPTS  # noqa: SLF001
+    assert caplog.records[0].getMessage().endswith("HTTP 503 Busy")

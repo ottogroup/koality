@@ -159,6 +159,10 @@ Types of changes:
   `koality_version` and `insert_timestamp` (of its rows in `result_table` and `keys_table`), and each check's
   `duration_seconds`; the JUnit XML a `time` per test case, suite and the run, and a suite's `timestamp`; the
   Markdown report the run's duration ([#566](https://github.com/ottogroup/koality/issues/566))
+- An alert to a webhook that answers `429` or a `5xx`, or that can't be reached, is tried again, three times in all
+  (after its `Retry-After`, up to 5 seconds, or after 1, then 3 seconds), within the alert's 30 seconds; another
+  `4xx`, a TLS error or a webhook that was sent the alert but didn't answer isn't
+  ([#674](https://github.com/ottogroup/koality/issues/674))
 
 ### Changed
 
@@ -530,6 +534,15 @@ Types of changes:
 - The README's databases table lists the databases the docs' support table has (DuckLake, ClickHouse, files on Azure
   and Google Cloud Storage, Delta, Unity Catalog, Redshift, Databricks, Oracle), as tested there, which a unit test
   keeps so, and its commands `koality print` ([#633](https://github.com/ottogroup/koality/issues/633))
+- An alert is given up after 30 seconds in all: a webhook (or a proxy) that answered a byte at a time kept the run
+  waiting for as long as it sent, before its results were written, as the 10 seconds were per read; and one that
+  answered with an endless body had it read into memory. A success's body isn't read now, an error's only its first
+  8 KiB within 2 seconds, and a server's reason phrase is logged cut to 200 characters as its body
+  ([#677](https://github.com/ottogroup/koality/issues/677))
+- Names and values from the data in an alert are shown as they are, not as markup: a Teams card escapes their
+  Markdown (a value `[text](url)` was a link, `**x**` bold) and breaks a `{{DATE(...)}}` function's `{{`, and a Slack
+  message sets their `*`, `_` (other than within a word), `~` and backticks apart with a zero-width space, as Slack
+  has no escape for them ([#672](https://github.com/ottogroup/koality/issues/672))
 
 ### Security
 
@@ -604,6 +617,9 @@ Types of changes:
   yanked first, and zizmor (`poe check_githubactions`) audits `.github/`, Dependabot's configuration too, not only the
   workflows. The Coverage, Docs and Release workflows grant no permissions at the workflow level (`permissions: {}`);
   each job grants its own ([#626](https://github.com/ottogroup/koality/issues/626))
+- An alert's failure logged a proxy's error that repeats the request's `Proxy-Authorization` with the proxy's
+  credentials (`HTTP_PROXY`'s or `HTTPS_PROXY`'s `user:password`, base64): they're masked as the alert URL's are
+  ([#673](https://github.com/ottogroup/koality/issues/673))
 
 ## [1.1.0] - 2026-12-08
 
