@@ -120,6 +120,13 @@ A SQL string that is executed when the `CheckExecutor` is initialized (if no cus
 - Create secrets
 - Configure connection settings
 
+A relative path in `database_setup` (e.g. `ATTACH 'shop.duckdb' AS shop`) is relative to the directory koality runs
+in, not to the configuration's file (unlike `include`). Run from another directory, DuckDB creates a new, empty
+database there, and the checks don't find their tables. koality warns when an `ATTACH` created a database at a
+relative path, but only on that run (or `validate --connect`, `explain --connect`): the next one finds the (empty)
+file. Attach a database you only read with `(READ_ONLY)` (`ATTACH 'shop.duckdb' AS shop (READ_ONLY)`): a missing
+file is then an error that names the path.
+
 Extensions are best declared in `extensions` (see [DuckDB extensions](#duckdb-extensions)) rather than with
 `INSTALL`/`LOAD` in `database_setup`, which downloads them again in every fresh environment, such as a new container.
 
