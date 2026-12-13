@@ -824,6 +824,19 @@ CASES = [
         0.25,
         "FAIL",
     ),
+    # The 3 days' 8 rows, of which the day's O'Brien is NULL (https://github.com/ottogroup/koality/issues/479)
+    Case(
+        "null_ratio_window",
+        {
+            "check_type": "NullRatioCheck",
+            "table": "ShopOrders",
+            "check_column": "amount",
+            "window_days": 3,
+            "upper_threshold": 0.1,
+        },
+        0.125,
+        "FAIL",
+    ),
     Case(
         "regex_match_mixed_case_column",
         {

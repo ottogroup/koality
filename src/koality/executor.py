@@ -21,6 +21,7 @@ from koality import checks
 from koality.adaptive import apply_adaptive_thresholds
 from koality.backends import Backend, backend_for
 from koality.checks import (
+    ColumnTransformationCheck,
     CustomSqlCheck,
     DataQualityCheck,
     DateGapCheck,
@@ -36,7 +37,6 @@ from koality.checks import (
     SchemaCheck,
     SourceQueryCheck,
     TwoTableCheck,
-    ValueSetCheck,
     _is_missing_table,
     cast_type_name,
     staged_schema,
@@ -258,7 +258,7 @@ def _measured(check_config: CHECK, check: DataQualityCheck) -> dict[str, Any]:
                     [parse_date(str(item)) for item in value] if isinstance(value, list) else parse_date(str(value))
                 )
     if replacement := DEPRECATED_CHECK_TYPES.get(check_config.check_type):
-        measured.update(check_type=replacement, direction="values_in_set", reference_days=None)
+        measured.update(check_type=replacement, direction="values_in_set", reference_days=None, window_days=None)
     if check.cast:
         # Its types as DuckDB names them, as its metric name does: `INT` and `INTEGER` are one
         measured["cast"] = {column: cast_type_name(type_) for column, type_ in check.cast.items()}
@@ -377,9 +377,10 @@ def _date_window_days(check: DataQualityCheck) -> int:
         return int(check.interval_days)
     if isinstance(check, DriftCheck):
         return check.reference_days
-    if isinstance(check, ValueSetCheck):
-        # Also a RollingValuesInSetCheck
-        return check.window_days
+    if isinstance(check, ColumnTransformationCheck):
+        # Its window_days (https://github.com/ottogroup/koality/issues/479), a ValueSetCheck's reference_days or a
+        # RollingValuesInSetCheck's rolling_days
+        return check.days_before
     if isinstance(check, DateGapCheck):
         return check.window_days - 1
     return 0
