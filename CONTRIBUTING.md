@@ -274,7 +274,7 @@ poe docs_build
 
 The docs publish the configuration's JSON Schema from `docs/schema.json`, and that of an included file of bundles
 from `docs/bundle-schema.json`. After changing a config model, regenerate them with
-`uv run koality schema > docs/schema.json` and `uv run koality schema --bundle > docs/bundle-schema.json`;
+`uv run koality schema > docs/schema.json` and `uv run koality schema --included > docs/bundle-schema.json`;
 `tests/unit/test_schema.py` fails while they are out of date.
 
 CI runs the same strict build on every pull request that changes the docs or the docstrings they show (the `Lint`

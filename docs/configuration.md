@@ -95,7 +95,7 @@ so only `check_type` is required on every check (and a `check_type` set in the g
 understood by the schema, though koality accepts it).
 
 A file of bundles that `include` reads (see [Bundles in files of their own](#bundles-in-files-of-their-own)) has a
-[schema of its own](bundle-schema.json) (`koality schema --bundle`): a bundle or a list of bundles, with the same
+[schema of its own](bundle-schema.json) (`koality schema --included`): a bundle or a list of bundles, with the same
 checks and defaults:
 
 ```yaml

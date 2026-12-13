@@ -163,13 +163,13 @@ def test_an_unknown_check_type_in_bundle_defaults_fails_the_schema() -> None:
 def test_the_published_bundle_schema_is_current() -> None:
     """docs/bundle-schema.json, the schema of an included file (https://github.com/ottogroup/koality/issues/641)."""
     assert json.loads(PUBLISHED_BUNDLE.read_text()) == bundle_json_schema(), (
-        "docs/bundle-schema.json is out of date: run `uv run koality schema --bundle > docs/bundle-schema.json`"
+        "docs/bundle-schema.json is out of date: run `uv run koality schema --included > docs/bundle-schema.json`"
     )
 
 
 def test_koality_schema_bundle_prints_the_bundle_schema() -> None:
-    """`koality schema --bundle` prints it, with its published URL as `$id`, a valid JSON Schema."""
-    result = CliRunner().invoke(cli, ["schema", "--bundle"])
+    """`koality schema --included` prints it, with its published URL as `$id`, a valid JSON Schema."""
+    result = CliRunner().invoke(cli, ["schema", "--included"])
 
     assert result.exit_code == 0, result.output
     assert json.loads(result.output) == bundle_json_schema()

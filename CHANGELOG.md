@@ -19,7 +19,7 @@ Types of changes:
 ### Added
 
 - A JSON Schema of the files `include` reads (a bundle or a list of bundles), for completion and validation in an
-  editor: `koality schema --bundle` prints it, and the docs publish it as
+  editor: `koality schema --included` prints it, and the docs publish it as
   https://ottogroup.github.io/koality/bundle-schema.json next to the configuration's
   ([#641](https://github.com/ottogroup/koality/issues/641))
 - `-o` sets an option that is a list of names (`tags`, `check_columns`, `columns`, `join_columns`,

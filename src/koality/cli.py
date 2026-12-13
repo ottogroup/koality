@@ -1621,13 +1621,13 @@ def explain(  # noqa: C901, PLR0912, PLR0915
 @cli.command()
 @click.option("--indent", default=2, type=int, help="Indentation of the JSON.")
 @click.option(
-    "--bundle",
+    "--included",
     is_flag=True,
     default=False,
     help="The schema of a file that include reads (a bundle or a list of bundles), not of a configuration.",
 )
-def schema(indent: int, *, bundle: bool) -> None:
-    """Print the JSON Schema of a koality configuration, or with --bundle of a file of bundles that include reads.
+def schema(indent: int, *, included: bool) -> None:
+    """Print the JSON Schema of a koality configuration, or with --included of a file of bundles that include reads.
 
     Editors use it for completion and inline validation of a configuration file (VS Code's YAML extension, JetBrains
     IDEs and other editors using the YAML language server), with this first line in a YAML file, for example:
@@ -1644,10 +1644,10 @@ def schema(indent: int, *, bundle: bool) -> None:
 
         koality schema > koality.schema.json
 
-        koality schema --bundle > koality.bundle-schema.json
+        koality schema --included > koality.bundle-schema.json
 
     """
-    click.echo(json.dumps(bundle_json_schema() if bundle else config_json_schema(), indent=indent, allow_nan=False))
+    click.echo(json.dumps(bundle_json_schema() if included else config_json_schema(), indent=indent, allow_nan=False))
 
 
 @cli.command()
