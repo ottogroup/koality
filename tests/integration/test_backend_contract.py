@@ -2,22 +2,28 @@
 """Contract suite: every check type gives the same results on every backend.
 
 The same fixture data and check configs run through `CheckExecutor` once per backend: the session's in-memory
-DuckDB database, an attached DuckDB file, an attached SQLite file and a DuckLake, and (marked `services`, opt-in with
-KOALITY_SERVICES=1) emulated services started with testcontainers: Postgres, MySQL, MariaDB, SQL Server, Parquet and
-CSV files on S3 (moto), Iceberg through a REST catalog, BigQuery (goccy/bigquery-emulator) and Delta tables in Unity
-Catalog OSS. The data is adversarial on purpose: quotes in values and filter values, NULLs, a mixed-case table and
-column, an empty table and (where the backend has structs) a dotted struct column.
+DuckDB database, an attached DuckDB file, an attached SQLite file, a DuckLake and Delta tables in a directory, and
+(marked `services`, opt-in with KOALITY_SERVICES=1) emulated services started with testcontainers: Postgres, MySQL,
+MariaDB, SQL Server, Parquet and CSV files on S3 (moto), Parquet files on Azure Blob Storage (Azurite) and Google
+Cloud Storage (fake-gcs-server), Iceberg through a REST catalog, BigQuery (goccy/bigquery-emulator) and Delta tables
+in Unity Catalog OSS. The data is adversarial on purpose: quotes in values and filter values, NULLs, a mixed-case
+table and column, an empty table and (where the backend has structs) a dotted struct column.
 """
 
+import base64
 import datetime as dt
 import difflib
+import email.utils
 import functools
+import hashlib
+import hmac
 import json
 import math
 import os
 import platform
 import statistics
 import time
+import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
@@ -36,6 +42,7 @@ from koality.backends import (
     duckdb_catalog,
     register_backend,
 )
+from koality.exceptions import DatabaseError
 from koality.executor import CHECK_MAP, CheckExecutor, create_checks, source_aggregate
 from koality.models import Config
 from koality.utils import DUCKDB_DIALECT, sql_literal
@@ -116,6 +123,21 @@ class Backend:
     table_prefix: str = ""
 
 
+def _setup_delta(tmp_path: Path) -> str:
+    """Write each fixture table as a Delta table (partitioned by its date `d`, if any); return views over them."""
+    conn = duckdb.connect()
+    conn.execute("LOAD delta")
+    conn.execute(_fixture_sql("", structs=True))
+    views = []
+    for (table,) in conn.execute("SHOW TABLES").fetchall():
+        path = tmp_path / "delta" / table
+        partitioned = "d" in conn.table(f'"{table}"').columns
+        conn.execute(f"COPY \"{table}\" TO '{path}' (FORMAT delta{', PARTITION_BY (d)' if partitioned else ''})")
+        views.append(f"CREATE VIEW \"{table}\" AS SELECT * FROM delta_scan('{path}')")  # noqa: S608
+    conn.close()
+    return "LOAD delta; " + "; ".join(views)
+
+
 def _setup_attached(attach: str, *, structs: bool) -> Callable[[Path], str]:
     def setup(tmp_path: Path) -> str:
         statement = attach.format(path=tmp_path / "source.db")
@@ -155,6 +177,9 @@ BACKENDS = [
         has_structs=True,
         database_setup=_setup_attached("ATTACH 'ducklake:{path}' AS src (DATA_PATH '{path}.files')", structs=True),
     ),
+    # A Delta table per fixture table in a local directory, read through views over delta_scan
+    # (https://github.com/ottogroup/koality/issues/570)
+    Backend("delta", accessor="memory", has_structs=True, database_setup=_setup_delta),
 ]
 
 
@@ -172,6 +197,11 @@ SQLSERVER_IMAGE = (
 # The container's throwaway sa password, which SQL Server requires to be complex
 SQLSERVER_PASSWORD = "Koality-1234"  # noqa: S105
 MOTO_IMAGE = "motoserver/moto:5.2.6"
+AZURITE_IMAGE = "mcr.microsoft.com/azure-storage/azurite:3.35.0"
+FAKE_GCS_IMAGE = "fsouza/fake-gcs-server:1.52.2"
+# Azurite's well-known development account and key
+AZURITE_ACCOUNT = "devstoreaccount1"
+AZURITE_KEY = "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw=="
 ICEBERG_REST_IMAGE = "apache/iceberg-rest-fixture:1.10.1"
 BIGQUERY_EMULATOR_IMAGE = "ghcr.io/goccy/bigquery-emulator:0.8.1"
 UNITY_CATALOG_IMAGE = "unitycatalog/unitycatalog:v0.7.0"
@@ -184,6 +214,8 @@ SERVICE_BACKENDS = [
     Backend("sqlserver", accessor="src", has_structs=False, service="sqlserver_service"),
     Backend("s3_parquet", accessor="", has_structs=True, service="s3_parquet_service"),
     Backend("s3_csv", accessor="", has_structs=False, service="s3_csv_service"),
+    Backend("azure_parquet", accessor="", has_structs=True, service="azure_parquet_service"),
+    Backend("gcs_parquet", accessor="", has_structs=True, service="gcs_parquet_service"),
     Backend("iceberg_rest", accessor="src", has_structs=True, service="iceberg_service", table_prefix="contract."),
     Backend("bigquery_emulator", accessor="bq", has_structs=True, service="bigquery_service", table_prefix="contract."),
     Backend("unity_catalog", accessor="src", has_structs=True, service="unity_catalog_service"),
@@ -205,6 +237,19 @@ class S3:
     endpoint: str
     network: "Network"
     secret_sql: str
+
+
+@dataclass(frozen=True)
+class FileStore:
+    """An object store with a bucket (container) `files`: the secret reaching it and the bucket's URL.
+
+    `upload` puts a local file at a path in the bucket, for a store DuckDB can't write to (the GCS emulator); without
+    it, DuckDB writes the files itself.
+    """
+
+    secret_sql: str
+    url: str
+    upload: Callable[[Path, str], None] | None = None
 
 
 class EmulatorBigQueryBackend(BigQueryBackend):
@@ -391,29 +436,158 @@ def s3_service(services_enabled: None) -> Iterator[S3]:  # noqa: ARG001
             yield S3(endpoint, network, secret_sql)
 
 
-def _s3_files_service(s3: S3, file_format: str, *, structs: bool) -> Service:
-    """Copy the fixture tables to S3 as `file_format` files, and return views over them."""
+def _files_service(store: FileStore, file_format: str, *, structs: bool, local: Path | None = None) -> Service:
+    """Copy the fixture tables to `store` as `file_format` files, and return views over them.
+
+    A store with `upload` gets the files written to the directory `local` first.
+    """
     conn = _fixture_tables(structs=structs)
-    conn.execute(s3.secret_sql)
+    conn.execute(store.secret_sql)
     views = []
     for (table,) in conn.execute("SHOW TABLES").fetchall():
-        path = f"s3://files/{table}.{file_format}"
-        conn.execute(f"COPY \"{table}\" TO '{path}' (FORMAT {file_format})")
-        views.append(f"CREATE VIEW \"{table}\" AS SELECT * FROM read_{file_format}('{path}')")  # noqa: S608
+        name = f"{table}.{file_format}"
+        if store.upload is None:
+            conn.execute(f"COPY \"{table}\" TO '{store.url}/{name}' (FORMAT {file_format})")
+        else:
+            assert local is not None
+            conn.execute(f"COPY \"{table}\" TO '{local / name}' (FORMAT {file_format})")
+            store.upload(local / name, name)
+        views.append(f"CREATE VIEW \"{table}\" AS SELECT * FROM read_{file_format}('{store.url}/{name}')")  # noqa: S608
     conn.close()
-    return Service(s3.secret_sql + "; ".join(views))
+    return Service(store.secret_sql + "; ".join(views))
 
 
 @pytest.fixture(scope="session")
 def s3_parquet_service(s3_service: S3) -> Service:
     """Put the fixture tables on S3 as Parquet files, read through views."""
-    return _s3_files_service(s3_service, "parquet", structs=True)
+    return _files_service(FileStore(s3_service.secret_sql, "s3://files"), "parquet", structs=True)
 
 
 @pytest.fixture(scope="session")
 def s3_csv_service(s3_service: S3) -> Service:
     """Put the fixture tables on S3 as CSV files, read through views."""
-    return _s3_files_service(s3_service, "csv", structs=False)
+    return _files_service(FileStore(s3_service.secret_sql, "s3://files"), "csv", structs=False)
+
+
+def _azurite_create_container(endpoint: str, container: str) -> None:
+    """Create a blob container in Azurite, with a request signed by the account's key (Shared Key authorization).
+
+    DuckDB's azure extension writes blobs, but creates no container.
+    """
+    headers = {
+        "Content-Type": "application/octet-stream",
+        "x-ms-date": email.utils.formatdate(usegmt=True),
+        "x-ms-version": "2021-08-06",
+    }
+    # https://learn.microsoft.com/en-us/rest/api/storageservices/authorize-with-shared-key: the verb, 11 standard
+    # headers (empty but Content-Type), the x-ms- headers, the resource (Azurite's has the account twice) and query
+    signed = "\n".join(
+        [
+            "PUT",
+            *[""] * 4,
+            headers["Content-Type"],
+            *[""] * 6,
+            *(f"{name}:{value}" for name, value in sorted(headers.items()) if name.startswith("x-ms-")),
+            f"/{AZURITE_ACCOUNT}/{AZURITE_ACCOUNT}/{container}\nrestype:container",
+        ],
+    )
+    signature = base64.b64encode(
+        hmac.new(base64.b64decode(AZURITE_KEY), signed.encode(), hashlib.sha256).digest(),
+    ).decode()
+    request = urllib.request.Request(  # noqa: S310
+        f"{endpoint}/{container}?restype=container",
+        data=b"",
+        method="PUT",
+        headers={**headers, "Authorization": f"SharedKey {AZURITE_ACCOUNT}:{signature}"},
+    )
+    with urllib.request.urlopen(request, timeout=30):  # noqa: S310
+        pass
+
+
+@pytest.fixture(scope="session")
+def azure_service(services_enabled: None) -> Iterator[FileStore]:  # noqa: ARG001
+    """Start Azurite (Azure Blob Storage's emulator) with a container `files`, reached through DuckDB's azure extension.
+
+    https://github.com/ottogroup/koality/issues/573
+    """
+    from testcontainers.core.container import DockerContainer  # noqa: PLC0415
+    from testcontainers.core.wait_strategies import LogMessageWaitStrategy  # noqa: PLC0415
+
+    container = (
+        DockerContainer(AZURITE_IMAGE)
+        .with_command("azurite-blob --blobHost 0.0.0.0 --skipApiVersionCheck --loose")
+        .with_exposed_ports(10000)
+        .waiting_for(LogMessageWaitStrategy("Azurite Blob service successfully listens on"))
+    )
+    with container:
+        endpoint = f"http://{container.get_container_host_ip()}:{container.get_exposed_port(10000)}/{AZURITE_ACCOUNT}"
+        _azurite_create_container(endpoint, "files")
+        connection_string = (
+            f"DefaultEndpointsProtocol=http;AccountName={AZURITE_ACCOUNT};AccountKey={AZURITE_KEY};"
+            f"BlobEndpoint={endpoint};"
+        )
+        secret_sql = f"INSTALL azure; LOAD azure; CREATE SECRET (TYPE azure, CONNECTION_STRING '{connection_string}'); "
+        yield FileStore(secret_sql, "az://files")
+
+
+@pytest.fixture(scope="session")
+def azure_parquet_service(azure_service: FileStore) -> Service:
+    """Put the fixture tables on Azure Blob Storage as Parquet files, read through views."""
+    return _files_service(azure_service, "parquet", structs=True)
+
+
+@pytest.fixture(scope="session")
+def gcs_service(services_enabled: None) -> Iterator[FileStore]:  # noqa: ARG001
+    """Start fake-gcs-server with a bucket `files`, reached through httpfs and a secret of type gcs.
+
+    The emulator serves the XML API's reads that httpfs sends (HEAD, ranged GET, listing), but not its uploads, so
+    files are uploaded through the emulator's JSON API (https://github.com/ottogroup/koality/issues/573). It serves
+    the XML API only to requests for its public host, Google's `storage.googleapis.com`, so DuckDB reaches it as its
+    HTTP proxy, over HTTP.
+    """
+    from testcontainers.core.container import DockerContainer  # noqa: PLC0415
+    from testcontainers.core.wait_strategies import HttpWaitStrategy  # noqa: PLC0415
+
+    container = (
+        DockerContainer(FAKE_GCS_IMAGE)
+        .with_command("-scheme http -port 4443")
+        .with_exposed_ports(4443)
+        .waiting_for(HttpWaitStrategy(4443, "/storage/v1/b"))
+    )
+    with container:
+        endpoint = f"{container.get_container_host_ip()}:{container.get_exposed_port(4443)}"
+        request = urllib.request.Request(
+            f"http://{endpoint}/storage/v1/b",
+            data=json.dumps({"name": "files"}).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=30):  # noqa: S310
+            pass
+
+        def upload(path: Path, name: str) -> None:
+            request = urllib.request.Request(
+                f"http://{endpoint}/upload/storage/v1/b/files/o?uploadType=media&name="
+                + urllib.parse.quote(name, safe=""),
+                data=path.read_bytes(),
+                headers={"Content-Type": "application/octet-stream"},
+                method="POST",
+            )
+            with urllib.request.urlopen(request, timeout=30):  # noqa: S310
+                pass
+
+        # The emulator accepts any HMAC key
+        secret_sql = (
+            f"INSTALL httpfs; LOAD httpfs; SET http_proxy = '{endpoint}'; "
+            "CREATE SECRET (TYPE gcs, KEY_ID 'koality', SECRET 'koality', USE_SSL false); "
+        )
+        yield FileStore(secret_sql, "gs://files", upload)
+
+
+@pytest.fixture(scope="session")
+def gcs_parquet_service(gcs_service: FileStore, tmp_path_factory: pytest.TempPathFactory) -> Service:
+    """Put the fixture tables on Google Cloud Storage as Parquet files, read through views."""
+    return _files_service(gcs_service, "parquet", structs=True, local=tmp_path_factory.mktemp("gcs"))
 
 
 @pytest.fixture(scope="session")
@@ -1213,7 +1387,7 @@ def _extension_unavailable(name: str) -> str | None:
 def backend(request: pytest.FixtureRequest) -> Backend:
     """Each backend, skipped if DuckDB cannot load its extension (a service is skipped by `services_enabled`)."""
     backend: Backend = request.param
-    if backend.name in ("sqlite", "ducklake") and (reason := _extension_unavailable(backend.name)):
+    if backend.name in ("sqlite", "ducklake", "delta") and (reason := _extension_unavailable(backend.name)):
         pytest.skip(f"DuckDB's {backend.name} extension is not available: {reason}")
     return backend
 
@@ -1725,6 +1899,69 @@ def test_results_persist_to_an_existing_postgres_table_with_only_insert(
 
 
 @pytest.mark.services
+@pytest.mark.parametrize("store", ["azure_service", "gcs_service"])
+def test_a_date_filter_reads_only_its_day_s_hive_partition_in_an_object_store(
+    store: str,
+    request: pytest.FixtureRequest,
+    tmp_path: Path,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """A view over hive-partitioned Parquet files on Azure or GCS reads only the date filter's day's files.
+
+    Another day's file isn't Parquet, so reading it would fail (https://github.com/ottogroup/koality/issues/573).
+    """
+    file_store: FileStore = request.getfixturevalue(store)
+    root = f"{file_store.url}/by_day"
+    conn = _fixture_tables(structs=False)
+    conn.execute(f"COPY \"ShopOrders\" TO '{tmp_path / 'by_day'}' (FORMAT parquet, PARTITION_BY (d))")
+    conn.close()
+    broken = tmp_path / "by_day" / "d=2024-01-09" / "data_0.parquet"
+    broken.write_bytes(b"not parquet")
+    conn = duckdb.connect()
+    try:
+        conn.execute(file_store.secret_sql)
+        for path in sorted((tmp_path / "by_day").rglob("*.parquet")):
+            name = path.relative_to(tmp_path).as_posix()
+            if file_store.upload is None:
+                # DuckDB copies a file's bytes as they are with a binary read
+                conn.execute(
+                    f"COPY (SELECT content FROM read_blob('{path}')) TO '{file_store.url}/{name}' (FORMAT blob)",  # noqa: S608
+                )
+            else:
+                file_store.upload(path, name)
+    finally:
+        conn.close()
+
+    def run(day: str) -> CheckExecutor:
+        config = Config.model_validate(
+            {
+                "name": "hive-partitions",
+                "database_setup": f"{file_store.secret_sql}CREATE VIEW orders AS SELECT * FROM "  # noqa: S608
+                f"read_parquet('{root}/*/*.parquet', hive_partitioning = true)",
+                "database_accessor": "memory",
+                "defaults": {"filters": {"d": {"column": "d", "value": day, "type": "date"}}},
+                "check_bundles": [
+                    {
+                        "name": "bundle",
+                        "checks": [
+                            {"check_type": "CountCheck", "table": "orders", "check_column": "*", "lower_threshold": 1},
+                        ],
+                    },
+                ],
+            },
+        )
+        executor = make_executor(config)
+        executor.run()
+        return executor
+
+    executor = run(DATE)
+    assert not executor.check_errored, executor.result_dicts
+    assert [result["VALUE"] for result in executor.result_dicts] == [4]
+    with pytest.raises(DatabaseError, match="Failed to load data for table orders"):
+        run("2024-01-09")
+
+
+@pytest.mark.services
 def test_s3_views_are_read_once_through_the_memory_accessor(
     s3_parquet_service: Service,
     make_executor: Callable[[Config], CheckExecutor],
@@ -1869,7 +2106,12 @@ def test_results_and_keys_persist_to_unity_catalog(
     assert keys == [("amount_null_ratio", '{"skuCode": "X 1"}')] * 2
 
 
-@pytest.mark.parametrize("local", [backend for backend in BACKENDS if backend.accessor], ids=lambda b: b.name)
+@pytest.mark.parametrize(
+    "local",
+    # An attached catalog's, not the session's views'
+    [backend for backend in BACKENDS if backend.accessor not in ("", "memory")],
+    ids=lambda b: b.name,
+)
 def test_results_and_keys_persist_to_a_local_catalog(
     local: Backend,
     tmp_path: Path,
@@ -1943,6 +2185,89 @@ def test_results_and_keys_persist_to_a_local_catalog(
     ]
     # The null amount's row, written once
     assert len(keys) == 1
+
+
+def test_an_attached_delta_table_is_named_like_its_catalog_and_results_go_to_tables_of_their_own(
+    tmp_path: Path,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """An attached Delta table is the one table `<name>.main.<name>` of its catalog `<name>`, so `table` is the name.
+
+    result_table and keys_table each need an attachment of their own, named like them, and are created, appended and
+    read back as adaptive history there (https://github.com/ottogroup/koality/issues/570).
+    """
+    if reason := _extension_unavailable("delta"):
+        pytest.skip(f"DuckDB's delta extension is not available: {reason}")
+    conn = _fixture_tables(structs=True)
+    conn.execute("LOAD delta")
+    conn.execute(f"COPY \"ShopOrders\" TO '{tmp_path / 'ShopOrders'}' (FORMAT delta, PARTITION_BY (d))")
+    conn.close()
+    setup = "; ".join(
+        f"ATTACH '{tmp_path / path}' AS {name} (TYPE delta)"
+        for path, name in (("ShopOrders", "orders"), ("results", "results"), ("keys", "failing_keys"))
+    )
+
+    def config(day: str, table: str = "orders", result_table: str = "results.main.results") -> Config:
+        return Config.model_validate(
+            {
+                "name": "delta-results",
+                "database_setup": f"LOAD delta; {setup}",
+                "database_accessor": "orders",
+                "defaults": {
+                    "table": table,
+                    "result_table": result_table,
+                    "keys_table": "failing_keys.main.failing_keys",
+                    "filters": {"d": {"column": "d", "value": day, "type": "date"}},
+                },
+                "check_bundles": [
+                    {
+                        "name": "bundle",
+                        "checks": [
+                            # 2 rows a day before 2024-01-10, 4 on it
+                            {
+                                "check_type": "CountCheck",
+                                "check_column": "*",
+                                "adaptive_thresholds": {"method": "pct_change", "factor": 0.5, "min_history": 2},
+                            },
+                            {
+                                "check_type": "NullRatioCheck",
+                                "check_column": "amount",
+                                "upper_threshold": 0,
+                                "diagnostics": {"key_columns": ["shop"]},
+                            },
+                        ],
+                    },
+                ],
+            },
+        )
+
+    days = ["2024-01-07", "2024-01-08", "2024-01-09", "2024-01-10"]
+    for day in days:
+        executor = make_executor(config(day))
+        executor.run()
+        assert not executor.check_errored, executor.result_dicts
+
+    # The last day's count's thresholds come from the three days before, read from the Delta table: 2 rows ± 50%
+    count = executor.checks[0]
+    assert (count.lower_threshold, count.upper_threshold) == (1.0, 3.0)
+    conn = executor.duckdb_client
+    results = conn.execute('SELECT "DATE", "METRIC_NAME", "RESULT" FROM results ORDER BY ALL').fetchall()
+    keys = conn.execute('SELECT "KEYS" FROM failing_keys').fetchall()
+    assert [(str(date), metric, result) for date, metric, result in results] == [
+        *((day, metric, "SUCCESS") for day in days[:-1] for metric in ("amount_null_ratio", "row_count")),
+        ("2024-01-10", "amount_null_ratio", "FAIL"),
+        ("2024-01-10", "row_count", "FAIL"),
+    ]
+    assert keys == [('{"shop": "O\'Brien"}',)]
+
+    # Not by its directory's name, which no table of the catalog has
+    executor = make_executor(config(days[-1], table="ShopOrders"))
+    with pytest.raises(DatabaseError, match="Failed to load data for table ShopOrders"):
+        executor.run()
+    # Nor results in the table's catalog under another name: a Delta catalog creates only the table it's named like
+    executor = make_executor(config(days[-1], result_table="dqm_results"))
+    with pytest.raises(DatabaseError, match=r'Could not persist results to "orders"\."dqm_results"'):
+        executor.run()
 
 
 @pytest.mark.services

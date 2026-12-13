@@ -62,7 +62,8 @@ check_bundles:
         upper_threshold: 0.01
 ```
 
-For CSV files, use `read_csv` instead of `read_parquet`. With hive partitioning, DuckDB reads only the files of the
+For CSV files, use `read_csv` instead of `read_parquet`; files on Azure or Google Cloud Storage and Delta tables follow
+the same recipe ([Files and Delta tables](files.md)). With hive partitioning, DuckDB reads only the files of the
 partitions that the date filter on the partition column selects. To write results, point `result_table` at a
 database that can store a table, e.g. a DuckDB file or Postgres attached in `database_setup`, as files on S3 can't
 take inserts. Name it as `catalog.schema.table` (e.g. `results.main.dqm_results`): with `database_accessor: memory`,

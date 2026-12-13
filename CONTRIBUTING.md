@@ -91,6 +91,8 @@ starts and removes for the test session:
 | MySQL, MariaDB | `mysql` and `mariadb` images, attached with DuckDB's `mysql` extension; results are also written to them |
 | SQL Server | `mssql/server` image (`azure-sql-edge` on arm64, where SQL Server's amd64-only image doesn't run), attached with the community `mssql` extension; results and failing keys are also written to it |
 | Parquet and CSV files on S3 | [moto](https://docs.getmoto.org/) server, read with `httpfs` |
+| Parquet files on Azure Blob Storage | Azurite, Azure's storage emulator, read with the `azure` extension |
+| Parquet files on Google Cloud Storage | [`fsouza/fake-gcs-server`](https://github.com/fsouza/fake-gcs-server), read with `httpfs` (as its HTTP proxy, since it serves only `storage.googleapis.com`'s requests) |
 | Iceberg | `apache/iceberg-rest-fixture` with its warehouse on moto, attached with the `iceberg` extension; results are also written to it |
 | BigQuery | [`goccy/bigquery-emulator`](https://github.com/goccy/bigquery-emulator), attached with the `bigquery` extension |
 | Unity Catalog | `unitycatalog/unitycatalog` (OSS) with its managed storage in a local directory, attached with the `unity_catalog` extension; results are also written to it |

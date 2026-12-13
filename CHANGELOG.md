@@ -22,6 +22,12 @@ Types of changes:
   backend writes them and reads `result_table`'s history for adaptive thresholds, so a BigQuery or Snowflake source,
   which takes every table name as its own, can stay read-only while the results go to e.g. a DuckDB file
   ([#561](https://github.com/ottogroup/koality/issues/561))
+- Files on Azure Blob Storage and Google Cloud Storage, and Delta tables at a path (outside Unity Catalog), have a docs
+  page with their secrets and recipes: a view per table with `database_accessor: memory`, and for Delta also an
+  attached table, which is named like its attachment and needs results in an attachment of their own. Every test run
+  runs every check type against Delta tables in a directory, and the contract suite against emulated services against
+  Parquet files on Azurite and fake-gcs-server, where it also pins that a date filter reads only its hive partition
+  ([#570](https://github.com/ottogroup/koality/issues/570), [#573](https://github.com/ottogroup/koality/issues/573))
 - `window_days`: a check of a column's values or statistics (e.g. a `NullRatioCheck`, `SumCheck` or `ValueSetCheck`
   with a `value_set`) computes its value over a window of that many days, the date filter's day included, instead of
   the day's rows alone; its metric name ends in `_<window_days>d`. Not for a `CountCheck` or the checks with a window
