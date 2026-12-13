@@ -175,6 +175,10 @@ Types of changes:
   `compare_columns`, `forbidden`, `diagnostics.key_columns`, ...) from names separated by commas, as `drop_filters`,
   e.g. `-o check_bundles.orders.tags=nightly,slow` (or `[nightly, slow]`); an empty value is an empty list
   ([#636](https://github.com/ottogroup/koality/issues/636))
+- An alert to a webhook that answers `429` or a `5xx`, or that can't be reached, is tried again, three times in all
+  (after its `Retry-After`, up to 5 seconds, or after 1, then 3 seconds), within the alert's 30 seconds; another
+  `4xx`, a TLS error or a webhook that was sent the alert but didn't answer isn't
+  ([#674](https://github.com/ottogroup/koality/issues/674))
 
 ### Changed
 
@@ -243,7 +247,6 @@ Types of changes:
   `log_path`). If writing the results fails, the checks' alert still goes out, then the error's; if it's interrupted,
   none, as from any interrupted run (before, the checks' alert had gone out). The webhook's JSON report of the checks'
   alert now has the run's `insert_timestamp` ([#647](https://github.com/ottogroup/koality/issues/647))
-
 - A misspelled `check_type` (also of the defaults), option or key names the closest valid one (`Did you mean
   'NullRatioCheck'?`, also for `null_ratio`) and the check by its bundle and index, and links the check types' docs
   instead of listing all 30;
@@ -260,7 +263,6 @@ Types of changes:
   `<unicode string>`, and `koality run` names the configuration as the other commands do; an unquoted `*` (e.g.
   `check_column: *`) gets a hint that YAML reads it as an alias
   ([#661](https://github.com/ottogroup/koality/issues/661))
-
 - A relative path in `database_setup` (e.g. `ATTACH 'shop.duckdb'`) is relative to the directory koality runs in, not
   to the configuration's file: the docs say so and advise `(READ_ONLY)` for a database only read, and an `ATTACH`
   that created a new, empty database at a relative path (also one with `sqlite:` or `ducklake:`) is warned of, naming
@@ -663,7 +665,6 @@ Types of changes:
 - `koality explain --bundle/--check-type/--tag` showed fetch and aggregate queries that read the columns, rows and
   aggregates of the checks it left out, and estimated their cost; it now stages and fetches for the selected checks
   only, as a run of them ([#642](https://github.com/ottogroup/koality/issues/642))
-
 - `koality init --table` no longer proposes a threshold that can't fail: a `NullRatioCheck` with
   `upper_threshold: 1.0` (a column NULL in (nearly) all profiled rows; one NULL in 95% gets 0.99) or a
   `ValueSetCheck` with `lower_threshold: 0.0` isn't proposed, and a `RelCountChangeCheck` gets a `lower_threshold` of
@@ -672,6 +673,16 @@ Types of changes:
 - `koality init --table` profiles a date column's latest date that isn't far ahead (e.g. not `9999-12-31`) when every
   date column's latest is, with a warning, and warns of a latest day with more than 50% fewer rows than the 7 days
   before (it may be incomplete) ([#658](https://github.com/ottogroup/koality/issues/658))
+- An alert is given up after 30 seconds in all: a webhook (or a proxy) that answered a byte at a time kept the run
+  waiting for as long as it sent, before its results were written, as the 10 seconds were per read; and one that
+  answered with an endless body had it read into memory. A success's body isn't read now, an error's only its first
+  8 KiB within 2 seconds; a server's reason phrase is logged cut to 200 characters as its body, and an answer cut
+  short or that isn't HTTP (e.g. a status line received in part) not at all
+  ([#677](https://github.com/ottogroup/koality/issues/677))
+- Names and values from the data in an alert are shown as they are, not as markup: a Teams card escapes their
+  Markdown (a value `[text](url)` was a link, `**x**` bold) and breaks a `{{DATE(...)}}` function's `{{`, and a Slack
+  message sets their `*`, `_` (other than within a word), `~` and backticks apart with a zero-width space, as Slack
+  has no escape for them ([#672](https://github.com/ottogroup/koality/issues/672))
 
 ### Security
 
@@ -755,6 +766,9 @@ Types of changes:
   yanked first, and zizmor (`poe check_githubactions`) audits `.github/`, Dependabot's configuration too, not only the
   workflows. The Coverage, Docs and Release workflows grant no permissions at the workflow level (`permissions: {}`);
   each job grants its own ([#626](https://github.com/ottogroup/koality/issues/626))
+- An alert's failure logged a proxy's error that repeats the request's `Proxy-Authorization` with the proxy's
+  credentials (`HTTP_PROXY`'s or `HTTPS_PROXY`'s `user:password`, base64): they're masked as the alert URL's are
+  ([#673](https://github.com/ottogroup/koality/issues/673))
 
 ## [1.1.0] - 2026-12-08
 

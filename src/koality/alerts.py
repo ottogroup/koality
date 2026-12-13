@@ -18,15 +18,22 @@ defaults:
 
 import base64
 import contextlib
+import http.client
 import json
 import logging
+import math
 import os
 import re
+import socket
+import ssl
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Sequence
-from typing import Any
+from http import HTTPStatus
+from typing import Any, NamedTuple
 
 from koality.executor import _MISSING_DATA_MESSAGE, CheckExecutor, run_error_text
 from koality.models import AlertConfig, Config, alert_url_problem
@@ -34,8 +41,15 @@ from koality.report import check_records, counts_line, json_report, run_metadata
 
 log = logging.getLogger(__name__)
 
-#: Seconds to wait for a webhook to answer
+#: Seconds to wait for a webhook to connect, and for each read of its answer
 TIMEOUT = 10
+#: Seconds an alert is sent for in all, tries again included: a webhook that hasn't answered by then has failed
+DEADLINE = 30
+# Tries of a webhook that answers 429 or 5xx, or can't be reached; the seconds to wait before the second and third,
+# or a 429's Retry-After, up to _MAX_RETRY_WAIT
+_ATTEMPTS = 3
+_RETRY_WAITS = (1, 3)
+_MAX_RETRY_WAIT = 5
 # A message lists this many checks (or tables missing data), then how many more checks there are
 _MAX_LISTED = 20
 _MAX_MESSAGE_LENGTH = 500
@@ -44,11 +58,16 @@ _MIN_MASKED_PART = 16
 _MIN_MASKED_PATH = 8
 # A shorter part (a user, a password, or a path segment or query value like a secret) is masked as a whole word
 _MIN_MASKED_WORD = 4
-# An HTTP error's body: read, masked, then cut to what's logged
-_MAX_ERROR_READ = 8 * 1024
-_MAX_ERROR_BODY = 200
+# An HTTP error's body (and a reason phrase or error): read, masked, then cut to what's logged
+_MAX_READ = 8 * 1024
+_MAX_BODY_WAIT = 2
+_MAX_LOGGED = 200
 _VARIABLE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _RESULTS = {"fail": "FAIL", "error": "ERROR", "warn": "WARN"}
+# Markup characters of Slack's mrkdwn and Teams' Markdown; an _ within a word (snake_case) is none
+_UNDERSCORE = r"(?<![^\W_])_|_(?![^\W_])"
+_SLACK_MARKUP = re.compile(rf"[*~`]|{_UNDERSCORE}")
+_TEAMS_MARKUP = re.compile(rf"[\\*~`\[\]]|{_UNDERSCORE}")
 
 
 def send_alerts(executor: CheckExecutor) -> None:
@@ -222,16 +241,15 @@ def payload(
     """
     title, (first, *items) = message(name, records, alert.on, error, checks_ran=checks_ran, stopped_on=stopped_on)
     if alert.type == "slack":
-        # Slack reads &, < and > as markup (e.g. <url|link>), unless escaped
         lines = [f"*{_slack(title)}*", _slack(first), *(f"• {_slack(item)}" for item in items)]
         return {"text": "\n".join(lines)}
     if alert.type == "teams":
         body = [
-            {"type": "TextBlock", "text": title, "weight": "Bolder", "size": "Medium", "wrap": True},
-            {"type": "TextBlock", "text": first, "wrap": True},
+            {"type": "TextBlock", "text": _teams(title), "weight": "Bolder", "size": "Medium", "wrap": True},
+            {"type": "TextBlock", "text": _teams(first), "wrap": True},
         ]
         if items:
-            body.append({"type": "TextBlock", "text": "\n".join(f"- {item}" for item in items), "wrap": True})
+            body.append({"type": "TextBlock", "text": "\n".join(f"- {_teams(item)}" for item in items), "wrap": True})
         card = {
             "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
             "type": "AdaptiveCard",
@@ -262,7 +280,12 @@ def resolve_url(url: str) -> str:
 
 
 def _send(alert: AlertConfig, body: dict[str, Any]) -> None:
-    """POST `body` to `alert`'s URL; log, but don't raise, if that fails. The URL, a secret, is never logged."""
+    """POST `body` to `alert`'s URL; log, but don't raise, if that fails. The URL, a secret, is never logged.
+
+    Within `DEADLINE` seconds in all (https://github.com/ottogroup/koality/issues/677), a `429`, a `5xx` or a
+    webhook that can't be reached is tried again, `_ATTEMPTS` times in all, after its `Retry-After` or `_RETRY_WAITS`
+    (https://github.com/ottogroup/koality/issues/674); the last failure is logged.
+    """
     url, host = "", "?"
     try:
         url = resolve_url(alert.url).strip()
@@ -276,37 +299,243 @@ def _send(alert: AlertConfig, body: dict[str, Any]) -> None:
             url_sent = urllib.parse.urlunsplit(parts._replace(netloc=parts.netloc.rpartition("@")[2]))
         else:
             url_sent = url
-        request = urllib.request.Request(  # noqa: S310 - http(s) only, checked above
-            url_sent,
-            data=json.dumps(body).encode("utf-8"),
-            headers=headers,
-            method="POST",
-        )
-        # Not redirected: urllib would turn the POST into a GET without its body
-        with urllib.request.build_opener(_NoRedirect).open(request, timeout=TIMEOUT) as response:
-            response.read()
-    except urllib.error.HTTPError as e:
-        detail = ""
-        with contextlib.suppress(Exception):  # only for the log
-            # A server may repeat the requested path (e.g. "Cannot POST /hooks/<secret>")
-            response = e.read(_MAX_ERROR_READ).decode("utf-8", errors="replace").strip()
-            detail = _mask_url(response, url)[:_MAX_ERROR_BODY]
-        e.close()
-        # The reason phrase is the server's too (https://github.com/ottogroup/koality/issues/466)
-        reason = _mask_url(str(e.reason), url)
-        _log_failure(alert, host, f"HTTP {e.code} {reason}" + (f": {detail}" if detail else ""))
+        answer = _post(alert, host, url_sent, json.dumps(body).encode("utf-8"), headers)
     except _UrlError as e:
         _log_failure(alert, host, str(e))
     except Exception as e:  # noqa: BLE001 - an alert never fails the run
-        _log_failure(alert, host, _mask_url(str(e) or type(e).__name__, url))
+        _log_failure(alert, host, _masked(str(e) or type(e).__name__, url))
     else:
-        log.info("Sent the %s alert to %s", alert.type, host)
+        if answer is None:
+            log.info("Sent the %s alert to %s", alert.type, host)
+        elif isinstance(answer, _Answer):
+            # The reason phrase is the server's too (https://github.com/ottogroup/koality/issues/466), and a server
+            # may repeat the requested path (e.g. "Cannot POST /hooks/<secret>") in its body
+            detail = _masked(answer.body.decode("utf-8", errors="replace").strip(), url)
+            reason = f"HTTP {answer.status} {_masked(answer.reason, url)}"
+            _log_failure(alert, host, reason + (f": {detail}" if detail else ""))
+        else:
+            _log_failure(alert, host, _failure_text(answer, url))
+
+
+class _Answer(NamedTuple):
+    """A webhook's answer other than a success: its status, reason phrase, `Retry-After` and its body's start."""
+
+    status: int
+    reason: str
+    retry_after: str | None
+    body: bytes
+
+
+class _DeadlineError(TimeoutError):
+    """The webhook didn't answer within `DEADLINE`."""
+
+
+def _post(alert: AlertConfig, host: str, url: str, data: bytes, headers: dict[str, str]) -> _Answer | Exception | None:
+    """POST `data` to `url` until it's sent, fails for good, or `DEADLINE` passed: None if it was sent, else why not."""
+    deadline = time.monotonic() + DEADLINE
+    answer: _Answer | Exception | None = None
+    for attempt in range(1, _ATTEMPTS + 1):
+        # A new request each time: a proxy's handler changes the one it sends (an HTTPS one's to plain HTTP)
+        request = urllib.request.Request(url, data=data, headers=headers, method="POST")  # noqa: S310 - http(s) only
+        previous, answer = answer, _attempt(request, deadline)
+        wait = _retry_wait(answer, attempt)
+        if wait is None or time.monotonic() + wait >= deadline:
+            # A last try that timed out, e.g. with little time left: the failure before it says more
+            return previous if previous is not None and _timed_out(answer) else answer
+        log.info("The %s alert to %s failed (%s), trying again in %g s", alert.type, host, _status(answer), wait)
+        time.sleep(wait)
+    return answer
+
+
+def _attempt(request: urllib.request.Request, deadline: float) -> _Answer | Exception | None:
+    """POST `request` once by `deadline` (`time.monotonic()`): None if it was sent, else its answer or error.
+
+    A socket's timeout is per read, so a server that answers a byte at a time never reaches it: the request runs in a
+    thread that is given up at the deadline, its connection shut down (https://github.com/ottogroup/koality/issues/677).
+    A success's body isn't read, an error's only its start.
+    """
+    sockets = _Sockets()
+    outcome: dict[str, _Answer | Exception | None] = {}
+
+    def post() -> None:
+        try:
+            opener = urllib.request.build_opener(_NoRedirect, _HTTPHandler(sockets), _HTTPSHandler(sockets))
+            timeout = max(min(TIMEOUT, deadline - time.monotonic()), 0.001)
+            try:
+                with opener.open(request, timeout=timeout):
+                    outcome["answer"] = None
+            except urllib.error.HTTPError as e:
+                with contextlib.closing(e):
+                    # Its status first: a body that doesn't come within the deadline is left out
+                    answer = _Answer(e.code, str(e.reason), (e.headers or {}).get("Retry-After"), b"")
+                    outcome["answer"] = answer
+                    answered.set()
+                    with contextlib.suppress(Exception):  # only for the log
+                        outcome["answer"] = answer._replace(body=e.read(_MAX_READ))
+        except Exception as e:  # noqa: BLE001 - logged by _send
+            outcome["answer"] = e
+        finally:
+            answered.set()
+
+    answered = threading.Event()
+    thread = threading.Thread(target=post, name="koality-alert", daemon=True)
+    thread.start()
+    answered.wait(max(deadline - time.monotonic(), 0))
+    # An error's body, for the log, gets a few seconds more, not the time left to try again
+    thread.join(max(min(_MAX_BODY_WAIT, deadline - time.monotonic()), 0))
+    if not thread.is_alive():
+        return outcome.get("answer", _DeadlineError())
+    # Given up: what the thread makes of its connection shut down (e.g. a status line cut short) isn't the answer
+    answer = outcome.get("answer")
+    sockets.shut_down()
+    return answer if isinstance(answer, _Answer) else _DeadlineError()
+
+
+def _retry_wait(answer: _Answer | Exception | None, attempt: int) -> float | None:
+    """Return the seconds to wait before trying `answer`'s request again after `attempt`, or None not to.
+
+    For a `429` or a `5xx` its `Retry-After` in seconds (capped), or a connection that failed before the request was
+    sent (urllib's `URLError`), but for TLS's errors, e.g. a certificate that isn't trusted, which stay. Not for one
+    that failed or timed out while waiting for the answer: the webhook may have taken the alert.
+    """
+    if answer is None or attempt >= _ATTEMPTS:
+        return None
+    wait = _RETRY_WAITS[attempt - 1]
+    if isinstance(answer, _Answer):
+        if answer.status != HTTPStatus.TOO_MANY_REQUESTS and answer.status < HTTPStatus.INTERNAL_SERVER_ERROR:
+            return None
+        with contextlib.suppress(ValueError):
+            retry_after = float((answer.retry_after or "").strip())
+            wait = min(max(retry_after, 0), _MAX_RETRY_WAIT) if math.isfinite(retry_after) else wait
+        return wait
+    # Not one of the configuration (e.g. a socks5:// proxy urllib can't use), whose reason is a text
+    if not isinstance(answer, urllib.error.URLError) or not isinstance(answer.reason, OSError):
+        return None
+    # TLS's errors stay, but for a connection closed during the handshake, as one reset before it
+    closed = isinstance(answer.reason, ssl.SSLEOFError | ssl.SSLZeroReturnError)
+    return None if isinstance(answer.reason, ssl.SSLError) and not closed else wait
+
+
+def _timed_out(answer: _Answer | Exception | None) -> bool:
+    """Return whether `answer` is a timeout: of the whole send, of a read, of connecting, or of the TLS handshake."""
+    reason = answer.reason if isinstance(answer, urllib.error.URLError) else answer
+    return isinstance(reason, TimeoutError)
+
+
+def _failure_text(error: Exception, url: str) -> str:
+    """Return why a try failed with `error`, for the log; never with the bytes of an answer cut short or not HTTP."""
+    if _timed_out(error):
+        return f"no answer in time ({TIMEOUT} seconds to connect and for each read, {DEADLINE} seconds in all)"
+    if isinstance(error, http.client.RemoteDisconnected):
+        return "the connection was closed without an answer"
+    if isinstance(error, http.client.HTTPException):
+        # E.g. BadStatusLine, whose text is the line received
+        return f"an answer that isn't HTTP ({type(error).__name__})"
+    return _masked(str(error) or type(error).__name__, url)
+
+
+def _status(answer: _Answer | Exception | None) -> str:
+    return f"HTTP {answer.status}" if isinstance(answer, _Answer) else type(answer).__name__
+
+
+class _Sockets:
+    """The sockets of a try's connection, shut down when it's given up: the reads waiting on them end."""
+
+    def __init__(self) -> None:
+        self._sockets: list[socket.socket] = []
+        self._lock = threading.Lock()
+        self._given_up = False
+
+    def add(self, sock: socket.socket) -> socket.socket:
+        """Add `sock`, a new one, and return it; shut down if the try was given up meanwhile."""
+        with self._lock:
+            self._sockets.append(sock)
+            if self._given_up:
+                _shut_down(sock)
+        return sock
+
+    def shut_down(self) -> None:
+        """Shut the sockets down, and any added later."""
+        with self._lock:
+            self._given_up = True
+            for sock in self._sockets:
+                _shut_down(sock)
+
+
+def _shut_down(sock: socket.socket) -> None:
+    with contextlib.suppress(OSError):
+        # The base class's: an SSLSocket's own would drop its TLS state under the thread reading it
+        socket.socket.shutdown(sock, socket.SHUT_RDWR)
+
+
+class _HTTPConnection(http.client.HTTPConnection):
+    """An HTTP connection that adds its socket to `sockets` (a proxy's too), for `_attempt` to shut it down."""
+
+    def __init__(self, *args: Any, sockets: _Sockets, **kwargs: Any) -> None:  # noqa: ANN401
+        super().__init__(*args, **kwargs)
+        create = self._create_connection
+        self._create_connection = lambda *args, **kwargs: sockets.add(create(*args, **kwargs))
+
+
+class _HTTPSConnection(http.client.HTTPSConnection):
+    """An HTTPS connection that adds its sockets, TCP's (a proxy's too) and TLS's, to `sockets`, for `_attempt`.
+
+    The TLS handshake in between ends within `TIMEOUT` (Python's limit for all of it, not for each read).
+    """
+
+    def __init__(self, *args: Any, sockets: _Sockets, **kwargs: Any) -> None:  # noqa: ANN401
+        super().__init__(*args, **kwargs)
+        self._sockets = sockets
+        create = self._create_connection
+        self._create_connection = lambda *args, **kwargs: sockets.add(create(*args, **kwargs))
+
+    def connect(self) -> None:
+        super().connect()
+        self._sockets.add(self.sock)
+
+
+class _HTTPHandler(urllib.request.HTTPHandler):
+    def __init__(self, sockets: _Sockets) -> None:
+        super().__init__()
+        self._sockets = sockets
+
+    def http_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
+        return self.do_open(_HTTPConnection, req, sockets=self._sockets)
+
+
+class _HTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, sockets: _Sockets) -> None:
+        super().__init__()
+        self._sockets = sockets
+
+    def https_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
+        return self.do_open(_HTTPSConnection, req, sockets=self._sockets)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *_: object, **__: object) -> None:
         """Don't follow a redirect: its HTTPError is logged as a failure to send."""
         return
+
+
+def _masked(text: str, url: str) -> str:
+    """Return `text`, a server's or an error's, for the log: `url` and the proxies' credentials masked, then cut.
+
+    The credentials of `HTTP_PROXY`, `HTTPS_PROXY` and the like, which urllib sends to the proxy as
+    `Proxy-Authorization`, a proxy may repeat (https://github.com/ottogroup/koality/issues/673).
+    """
+    text = _mask_url(text, url)
+    proxies = {}
+    with contextlib.suppress(Exception):  # a platform's settings urllib couldn't read either
+        proxies = urllib.request.getproxies()
+    for scheme, proxy in proxies.items():
+        if scheme != "no" and "@" in proxy:
+            proxy_url = proxy if "://" in proxy else f"http://{proxy}"
+            with contextlib.suppress(ValueError):
+                # One that doesn't split isn't used for a request: not all of the text masked for it
+                urllib.parse.urlsplit(proxy_url)
+                text = _mask_url(text, proxy_url)
+    return text[:_MAX_LOGGED]
 
 
 def _mask_url(text: str, url: str) -> str:
@@ -417,4 +646,24 @@ def _shorten(text: str) -> str:
 
 
 def _slack(text: str) -> str:
-    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    """Return `text` (with names and values from the data) shown as it is in Slack's mrkdwn.
+
+    Slack reads &, < and > as markup (e.g. <url|link>), unless escaped. It has no escape for `*`, `_`, `~` and
+    backticks, so these get a zero-width space on each side, which keeps them from starting or ending bold, italics,
+    strikethrough or code (https://github.com/ottogroup/koality/issues/672).
+    """
+    text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return _SLACK_MARKUP.sub(lambda match: f"\u200b{match[0]}\u200b", text)
+
+
+def _teams(text: str) -> str:
+    """Return `text` (with names and values from the data) shown as it is in a Teams card's Markdown.
+
+    Its characters that start or end bold, italics, strikethrough, code or a link are backslash-escaped, and a `{{`,
+    which starts a date or time function, broken with a zero-width space
+    (https://github.com/ottogroup/koality/issues/672).
+    """
+    # A {{DATE(...)}} or {{TIME(...)}} would be formatted
+    text = re.sub(r"\{(?=\{)", "{\u200b", _TEAMS_MARKUP.sub(r"\\\g<0>", text))
+    # A list's marker at its start (an item's bundle "- orders" or "1. orders")
+    return re.sub(r"^(?:([-+])|(\d+)\.)(?=\s)", lambda match: match[2] + "\\." if match[2] else "\\" + match[1], text)
