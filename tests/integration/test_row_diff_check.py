@@ -261,6 +261,34 @@ def test_a_missing_table_in_the_other_database_stops_the_run() -> None:
         _across(right_table="nope").run()
 
 
+@pytest.mark.parametrize(
+    ("cause", "stops"),
+    [(None, False), (duckdb.CatalogException("Catalog Error: Table with name sales does not exist!"), True)],
+    ids=["another error", "a missing table"],
+)
+def test_a_backend_s_database_error_from_the_other_database(cause: duckdb.Error | None, stops: bool) -> None:  # noqa: FBT001
+    """It's the check's error, unless its cause is a missing table, which stops the run as a duckdb.Error's does.
+
+    https://github.com/ottogroup/koality/issues/533
+    """
+    error = DatabaseError("Could not read the rows")
+    error.__cause__ = cause
+    executor = _across()
+
+    def failing(sql: str) -> duckdb.DuckDBPyRelation:  # noqa: ARG001
+        raise error
+
+    executor.backend_of("mart").query = failing  # ty: ignore[invalid-assignment]
+
+    if stops:
+        with pytest.raises(DatabaseError, match="Failed to read the rows of sales at mart"):
+            executor.run()
+    else:
+        (result,) = executor.run()
+        assert result["RESULT"] == "ERROR"
+        assert "rows couldn't be read at its source" in result["DIAGNOSTICS"]["error"]
+
+
 def test_explain_and_validate_read_the_other_database() -> None:
     """`explain` lists its rows' query; `validate --connect` looks its columns up there."""
     executor = _across()
@@ -302,10 +330,7 @@ def test_a_side_at_a_source_comparing_text_by_a_collation_is_filtered_in_duckdb(
 
     assert (result["VALUE"], result["RESULT"]) == (0.0, "SUCCESS")
     assert queries == [
-        (
-            'SELECT "amount", "day", "order_id", "s" FROM "mart"."sales" WHERE\n'
-            "    CAST(day AS DATE) = DATE '2024-01-10'"
-        ),
+        ('SELECT amount, day, order_id, s FROM "mart"."sales" WHERE\n    CAST(day AS DATE) = DATE \'2024-01-10\''),
     ]
     assert "sales (rows read for row_diff_ratio at mart)" in [entry["table"] for entry in explanation["fetch_queries"]]
 

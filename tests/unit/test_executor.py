@@ -599,12 +599,41 @@ def test_a_source_query_s_rows_at_a_source_comparing_text_by_a_collation_get_onl
 
 
 @pytest.mark.unit
+def test_a_source_query_s_rows_are_fetched_with_quoted_columns() -> None:
+    """A configured name that needs its quotes keeps them (https://github.com/ottogroup/koality/issues/532).
+
+    A column named twice (`shop`, `SHOP`) is fetched once, as DuckDB names it.
+    """
+    filters = {
+        "day": {"column": "d", "value": "2024-01-10", "type": "date"},
+        "shop": {"column": "shop", "value": "ok"},
+        "shops": {"column": "SHOP", "operator": "IN", "value": ["ok", "x"]},
+    }
+    freshness = {"check_type": "FreshnessCheck", "check_column": '"load time"', "unit": "hours", "upper_threshold": 1}
+    config = Config.model_validate(
+        {
+            "name": "quoted",
+            "database_setup": "",
+            "database_accessor": "src",
+            "defaults": {"table": "t", "filters": filters},
+            "check_bundles": [{"name": "b", "checks": [freshness]}],
+        },
+    )
+    (check,) = create_checks(config)
+
+    query, of_rows = source_fetch(check, DuckDBBackend(duckdb.connect(), "src", _provider("mssql")))
+
+    assert of_rows
+    assert query.startswith('SELECT d, "load time", SHOP FROM')
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize(
     ("check", "selected"),
     [
         (
-            {"check_type": "RowDiffCheck", "join_columns": ["k"], "compare_columns": ["Amount", '"my col"']},
-            'SELECT "Amount", "d", "k", "my col", "shop", "status" FROM',
+            {"check_type": "RowDiffCheck", "join_columns": ["k"], "compare_columns": ["Amount", '"my col"', "my-col"]},
+            'SELECT Amount, d, k, "my col", "my-col", shop, status FROM',
         ),
         ({"check_type": "ReconciliationCheck", "name": "n", "aggregate": "COUNT(*)"}, "SELECT * FROM"),
     ],
