@@ -35,7 +35,7 @@ from collections.abc import Sequence
 from http import HTTPStatus
 from typing import Any, NamedTuple
 
-from koality.executor import _MISSING_DATA_MESSAGE, CheckExecutor
+from koality.executor import _MISSING_DATA_MESSAGE, CheckExecutor, run_error_text
 from koality.models import AlertConfig, Config, alert_url_problem
 from koality.report import check_records, counts_line, json_report, run_metadata, summary
 
@@ -186,11 +186,11 @@ def message(
     """
     if error is not None:
         if stopped_on is not None:
-            line = f"The run failed on {stopped_on}, after {len(records)} checks had results: {_error_text(error)}"
+            line = f"The run failed on {stopped_on}, after {len(records)} checks had results: {run_error_text(error)}"
         elif checks_ran:
-            line = f"The run's checks ran, but writing their results failed: {_error_text(error)}"
+            line = f"The run's checks ran, but writing their results failed: {run_error_text(error)}"
         else:
-            line = f"The run failed before its checks had results: {_error_text(error)}"
+            line = f"The run failed before its checks had results: {run_error_text(error)}"
         return f"💥 koality: {name}", [line]
     results = {_RESULTS[result] for result in on}
     listed = [record for record in records if record["result"] in results]
@@ -262,7 +262,7 @@ def payload(
             "attachments": [{"contentType": "application/vnd.microsoft.card.adaptive", "content": card}],
         }
     text = "\n".join([title, first, *(f"- {item}" for item in items)])
-    extra = {} if error is None else {"error": _error_text(error)}
+    extra = {} if error is None else {"error": run_error_text(error)}
     return {"text": text, **json_report(name, records, run), **extra}
 
 
@@ -618,12 +618,6 @@ def _http_host(url: str) -> str:
 
 def _log_failure(alert: AlertConfig, host: str, reason: str) -> None:
     log.error("Could not send the %s alert to %s: %s", alert.type, host, reason)
-
-
-def _error_text(error: BaseException) -> str:
-    # Only the type: the error's text may repeat database_setup's variables (e.g. a password in a connection string),
-    # which the executor can't mask (https://github.com/ottogroup/koality/issues/216)
-    return f"{type(error).__name__} (see the run's log)"
 
 
 def _shorten(text: str) -> str:

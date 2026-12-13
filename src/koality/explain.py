@@ -6,12 +6,12 @@ import json
 import math
 import textwrap
 from collections.abc import Callable, Collection
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import duckdb
 
 from koality.backends import Backend, backend_for
-from koality.checks import DataQualityCheck, SchemaCheck, SourceQueryCheck, TwoTableCheck
+from koality.checks import CheckOrigin, DataQualityCheck, SchemaCheck, SourceQueryCheck, TwoTableCheck
 from koality.exceptions import DatabaseError
 from koality.executor import (
     CheckExecutor,
@@ -19,6 +19,7 @@ from koality.executor import (
     _date_window_days,
     _required_columns,
     aggregate_staging,
+    configured_check,
     create_checks,
     data_requirements,
     fetch_query,
@@ -212,6 +213,13 @@ def _explain(
     selection: Selection,
     backend_of: Callable[[str], Backend],
 ) -> dict[str, Any]:
+    # Only the selected checks are staged and fetched for, as in a run of them
+    # (https://github.com/ottogroup/koality/issues/642)
+    checks = [
+        check
+        for check in checks
+        if selection.selects(cast("CheckOrigin", check.origin).bundle, configured_check(config, check))
+    ]
     # With a database_accessor, a run fetches the source rows into a staging catalog and the checks read them there
     fetched = bool(config.database_accessor)
     # With aggregate_at_source, the aggregate checks' values are computed at the source instead of fetching their rows
@@ -232,11 +240,6 @@ def _explain(
         table: fetched_names(fetched_columns(table_requirements), table_columns[table])
         for table, table_requirements in requirements.items()
     }
-    labels = [
-        (bundle.name, index, check, [name for name, spec in check.filters.items() if spec.type == "date"])
-        for bundle in config.check_bundles
-        for index, check in enumerate(bundle.checks)
-    ]
     # A FreshnessCheck fetches only its latest value, a DateGapCheck its rows per day, into a staged table of its own
     source_queries = source_query_staging(checks) if fetched else {}
     # A SchemaCheck fetches its table's column types (`Backend.column_types`), which no fetch query lists
@@ -244,18 +247,19 @@ def _explain(
         schema_staging(checks, backend)
     _name_remote_aggregates(checks)
     explained = []
-    selected: list[DataQualityCheck] = []
     tables: dict[str, None] = {}
     # The staged latest values the selected checks read
     staged: set[str | None] = set()
-    for (bundle, index, check_config, date_filters), check in zip(labels, checks, strict=True):
-        if not selection.selects(bundle, check_config):
-            continue
+    for check in checks:
+        # Where it is in the config: an identifier filter's `each` makes a check per value
+        # (https://github.com/ottogroup/koality/issues/538)
+        check_config = configured_check(config, check)
+        bundle, _, index = cast("CheckOrigin", check.origin)
+        date_filters = [name for name, spec in check_config.filters.items() if spec.type == "date"]
         check_type = check_config.check_type
         if fetched:
             check.staging_catalog = STAGING_CATALOG
             check.fetched_names = {table: names.get(table, {}) for table in check.source_tables()}
-        selected.append(check)
         check_tables = list(_required_columns(check, fetched=fetched))
         if isinstance(check, SourceQueryCheck):
             staged.add(check.staged_table)
@@ -317,7 +321,7 @@ def _explain(
         [_fetch_entry(table, query, backend, connected=connected) for table, query in sources] if fetched else []
     ) + [
         _remote_entry(check, side, backend_of, connected=connected)
-        for check in selected
+        for check in checks
         if isinstance(check, TwoTableCheck)
         for side in check.remote_sides
     ]

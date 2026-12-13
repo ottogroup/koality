@@ -67,13 +67,17 @@ def check_records(executor: CheckExecutor) -> list[dict[str, Any]]:
 
     Each record has `bundle`, `index` (in the bundle), `check_type`, `metric`, `table`, `column`, `identifier`,
     `date`, `result` (SUCCESS, FAIL, ERROR, WARN or MONITOR_ONLY), `value`, `lower_threshold`,
-    `upper_threshold`, `duration_seconds` (its data-exists query and its own query), `message` (for a failed,
-    errored or warning check) and `diagnostics` (see `DataQualityCheck.diagnose`), None where they don't apply,
-    e.g. a check without data has no value. Open thresholds are None, not infinite.
+    `upper_threshold`, `duration_seconds` (its data-exists query and its own query), `insert_timestamp` (of its rows
+    in `result_table` and `keys_table`: a run of several days writes each day's with its own,
+    https://github.com/ottogroup/koality/issues/649), `message` (for a failed, errored or warning check) and
+    `diagnostics` (see `DataQualityCheck.diagnose`), None where they don't apply, e.g. a check without data has no
+    value. Open thresholds are None, not infinite.
     """
-    positions = executor.check_positions
-    if positions is None:
-        # An executor that didn't create its checks (`CheckExecutor._instantiate_checks`): all of the config's
+    # Where each check is in the config (`DataQualityCheck.origin`): several checks share one with an identifier
+    # filter's `each` (https://github.com/ottogroup/koality/issues/538)
+    positions = [(check.origin.bundle, check.origin.index) for check in executor.checks if check.origin is not None]
+    if executor.started_at is None or len(positions) < len(executor.checks):
+        # Before a run, or checks not created by `create_checks`: all of the config's, in its order
         positions = [
             (bundle.name, index) for bundle in executor.config.check_bundles for index in range(len(bundle.checks))
         ]
@@ -85,12 +89,18 @@ def check_records(executor: CheckExecutor) -> list[dict[str, Any]]:
         if len(executor.check_durations) == len(executor.checks)
         else [None] * len(executor.checks)
     )
+    insert_timestamps = (
+        list(executor.check_insert_timestamps)
+        if len(executor.check_insert_timestamps) == len(executor.checks)
+        else [executor.written_insert_timestamp] * len(executor.checks)
+    )
     records = []
-    for (bundle, index), check, result, duration in zip(
+    for (bundle, index), check, result, duration, insert_timestamp in zip(
         positions,
         executor.checks,
         executor.result_dicts,
         durations,
+        insert_timestamps,
         strict=True,
     ):
         missing_data = result.get("METRIC_NAME") in ("data_exists", "table_exists")
@@ -120,6 +130,7 @@ def check_records(executor: CheckExecutor) -> list[dict[str, Any]]:
                 "lower_threshold": _finite(check.lower_threshold if missing_data else result.get("LOWER_THRESHOLD")),
                 "upper_threshold": _finite(check.upper_threshold if missing_data else result.get("UPPER_THRESHOLD")),
                 "duration_seconds": duration,
+                "insert_timestamp": insert_timestamp,
                 "message": message if status in ("FAIL", "ERROR", "WARN") else None,
                 "diagnostics": check.diagnostics,
             },
@@ -132,7 +143,7 @@ def run_metadata(executor: CheckExecutor) -> dict[str, Any]:
 
     `started_at` (UTC), `duration_seconds` (loading its data and running its checks, not writing their results),
     `koality_version` and `insert_timestamp`, the INSERT_TIMESTAMP of the rows it wrote into `result_table` and
-    `keys_table` (None if it wrote none); None where unknown.
+    `keys_table` (None if it wrote none; of a run of several days, the latest day's); None where unknown.
     """
     try:
         version: str | None = importlib.metadata.version("koality")
@@ -144,6 +155,30 @@ def run_metadata(executor: CheckExecutor) -> dict[str, Any]:
         "koality_version": version,
         "insert_timestamp": executor.written_insert_timestamp,
     }
+
+
+def run_stop(executor: CheckExecutor) -> dict[str, Any]:
+    """Return how `executor`'s run stopped after (some of) its checks had results, for its report.
+
+    `error` (`CheckExecutor.run_error`: its type, or `interrupted`) and `stopped_on`, the day a run of several days
+    stopped on; None if the run went through (https://github.com/ottogroup/koality/issues/648).
+    """
+    return {"error": executor.run_error, "stopped_on": executor.stopped_on}
+
+
+def stop_line(run: dict[str, Any], records: list[dict[str, Any]]) -> str | None:
+    """Return the sentence that says the `run` (`run_stop`'s fields) stopped after `records` had results, or None."""
+    error, day = run.get("error"), run.get("stopped_on")
+    if error is None:
+        return None
+    # Without a day: writing the results or log_path, after the checks ran
+    if error == "interrupted":
+        if day is None:
+            return "The run was interrupted after its checks ran."
+        return f"The run was interrupted on {day}, after {len(records)} checks had results."
+    if day is None:
+        return f"The run's checks ran, but the run failed after them: {error}"
+    return f"The run failed on {day}, after {len(records)} checks had results: {error}"
 
 
 def summary(records: list[dict[str, Any]]) -> dict[str, int]:
@@ -163,7 +198,7 @@ def render(executor: CheckExecutor, report_format: ReportFormat) -> str:
     """Return the report of `executor`'s run (after it has run) in `report_format`: json, junit or markdown."""
     records = check_records(executor)
     name = executor.config.name
-    run = run_metadata(executor)
+    run = {**run_metadata(executor), **run_stop(executor)}
     if report_format == "json":
         return _json(name, records, run)
     if report_format == "junit":
@@ -246,16 +281,18 @@ def _set_time(element: ET.Element, seconds: float | None) -> None:
 def _junit(name: str, records: list[dict[str, Any]], run: dict[str, Any] | None = None) -> str:
     run = run or {}
     totals = summary(records)
+    stopped = stop_line(run, records)
     suites = ET.Element(
         "testsuites",
         name=name,
-        tests=str(totals["checks"]),
+        tests=str(totals["checks"] + (stopped is not None)),
         failures=str(totals["failed"]),
-        errors=str(totals["errored"]),
+        errors=str(totals["errored"] + (stopped is not None)),
     )
     # A check of several days (`koality run --from/--to`) has a record each, told apart by the date, as CI systems merge
-    # test cases of the same name (https://github.com/ottogroup/koality/issues/539)
-    repeated = len({(record["bundle"], record["index"]) for record in records}) < len(records)
+    # test cases of the same name (https://github.com/ottogroup/koality/issues/539); those of an identifier filter's
+    # `each` are told apart by their identifier
+    repeated = len({(record["bundle"], record["index"], record["identifier"]) for record in records}) < len(records)
     _set_time(suites, run.get("duration_seconds"))
     # JUnit's timestamp has no time zone: UTC's
     started_at = run.get("started_at")
@@ -297,6 +334,14 @@ def _junit(name: str, records: list[dict[str, Any]], run: dict[str, Any] | None 
                 ET.SubElement(case, "system-out").text = f"Warning: {_details(record)}\n"
             elif record["result"] == "MONITOR_ONLY":
                 ET.SubElement(case, "system-out").text = f"Monitor only: value {_value(record['value'])}\n"
+    if stopped is not None:
+        # The run's own test case, so that a run that stopped isn't read as one of passed checks
+        # (https://github.com/ottogroup/koality/issues/648)
+        suite = ET.SubElement(suites, "testsuite", name="koality run", tests="1", failures="0", errors="1", skipped="0")
+        if timestamp:
+            suite.set("timestamp", timestamp)
+        case = ET.SubElement(suite, "testcase", name="run", classname=name)
+        ET.SubElement(case, "error", message=stopped, type="ERROR").text = stopped + "\n"
     ET.indent(suites)
     return _XML_ILLEGAL.sub("\ufffd", ET.tostring(suites, encoding="unicode", xml_declaration=True)) + "\n"
 
@@ -336,11 +381,14 @@ def counts_line(totals: dict[str, int]) -> str:
 
 def _markdown(name: str, records: list[dict[str, Any]], run: dict[str, Any] | None = None) -> str:
     totals = summary(records)
+    stopped = stop_line(run or {}, records)
     icon = "❌" if totals["failed"] or totals["errored"] else "⚠️" if totals["warned"] else "✅"
     duration = (run or {}).get("duration_seconds")
     lines = [
-        f"## {icon} koality: {_cell(name)}",
+        # A run that stopped is no clean one, whatever its checks' results (https://github.com/ottogroup/koality/issues/648)
+        f"## {'💥' if stopped is not None else icon} koality: {_cell(name)}",
         "",
+        *([] if stopped is None else [f"**{_cell(stopped)}**", ""]),
         counts_line(totals) + ("" if duration is None else f" Took {duration:.2f} s."),
         "",
         "| | Bundle | Check | Metric | Table | Identifier | Date | Value | Thresholds |",

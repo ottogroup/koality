@@ -362,3 +362,53 @@ def test_an_interrupted_query_in_the_other_database_stops_the_run() -> None:
 
     with pytest.raises(duckdb.InterruptException):
         executor.run()
+
+
+def test_a_missing_table_in_the_query_on_fetched_rows_is_the_check_s_error() -> None:
+    """Not the side's table missing, which stops the run: its table was read (https://github.com/ottogroup/koality/issues/623)."""
+    conn, config = _across(aggregate_right="SUM({column:revenue}) + (SELECT COUNT(*) FROM nowhere)")
+    executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
+    # Its rows are fetched, and its aggregate computed in DuckDB, as at a source aggregating otherwise
+    executor.backend_of("mart").aggregates_like_duckdb = False  # ty: ignore[invalid-assignment]
+
+    (result,) = executor.run()
+
+    assert result["RESULT"] == "ERROR"
+    assert "nowhere" in result["DIAGNOSTICS"]["error"]
+
+    # Without it, computed on those rows: (42 - 40) / 40
+    conn, config = _across()
+    executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
+    executor.backend_of("mart").aggregates_like_duckdb = False  # ty: ignore[invalid-assignment]
+    (result,) = executor.run()
+    assert (result["VALUE"], result["RESULT"]) == (pytest.approx(0.05), "FAIL")
+
+
+def test_validate_reads_an_expression_on_the_other_database_s_side() -> None:
+    """Its columns, as its query there reads it, also on its rows fetched (https://github.com/ottogroup/koality/issues/624)."""
+
+    def problems(column: str, *, fetched_rows: bool = False, **options: Any) -> list[str]:  # noqa: ANN401
+        day = {"day": {"column": column, "value": "2024-01-10", "type": "date"}}
+        conn, config = _across(filters_right=day, **options)
+        executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
+        if fetched_rows:
+            executor.backend_of("mart").aggregates_like_duckdb = False  # ty: ignore[invalid-assignment]
+        return executor.find_missing_columns()
+
+    assert problems("CAST(day AS DATE)") == []
+    assert problems('"day"::DATE') == []
+    (problem,) = problems("CAST(nope AS DATE)")
+    assert "column 'nope' (in 'CAST(nope AS DATE)') not found in table 'sales' (in 'mart')" in problem
+    assert problems("CAST(day AS DATE)", fetched_rows=True) == []
+    # Its rows fetched by name, which the expression isn't
+    (problem,) = problems("CAST(day AS DATE)", fetched_rows=True, columns_right=["revenue"])
+    assert "column 'CAST(day AS DATE)' not found in table 'sales' (in 'mart')" in problem
+
+    # And the run computes it, there or on its rows: (42 - 40) / 40
+    for fetched_rows in (False, True):
+        day = {"day": {"column": "CAST(day AS DATE)", "value": "2024-01-10", "type": "date"}}
+        conn, config = _across(filters_right=day)
+        executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
+        executor.backend_of("mart").aggregates_like_duckdb = not fetched_rows  # ty: ignore[invalid-assignment]
+        (result,) = executor.run()
+        assert result["VALUE"] == pytest.approx(0.05)
