@@ -201,3 +201,44 @@ def test_unchanged_doubles_are_no_change(accessor: str, aggregate: str) -> None:
     result = _run(accessor, check, sql)
 
     assert (result["VALUE"], result["RESULT"]) == (0, "SUCCESS")
+
+
+@pytest.mark.parametrize(
+    ("check", "value", "result"),
+    [
+        # A count of 0 against the days before, as a RelCountChangeCheck's
+        ({"check_column": "*", "aggregate": "count"}, -1.0, "FAIL"),
+        ({"check_column": "customer", "aggregate": "distinct_count"}, -1.0, "FAIL"),
+        # NULL without rows: passes without a value
+        ({"check_column": "amount", "aggregate": "sum"}, None, "SUCCESS"),
+        ({"check_column": "amount", "aggregate": "max"}, None, "SUCCESS"),
+    ],
+)
+def test_a_count_of_a_day_without_rows_is_0_with_missing_data_pass(
+    accessor: str,
+    check: dict[str, Any],
+    value: float | None,
+    result: str,
+) -> None:
+    """With `missing_data: pass`, a count is compared as -100%, as in a RelCountChangeCheck.
+
+    https://github.com/ottogroup/koality/issues/638
+    """
+    history = ORDERS[: ORDERS.index("INSERT INTO {p}orders VALUES")]
+
+    checked = _run(accessor, {**check, "missing_data": "pass"}, sql=history)
+
+    assert (checked["VALUE"], checked["RESULT"]) == (value, result)
+
+
+def test_diagnostics_show_a_count_of_0_on_a_day_without_rows(accessor: str) -> None:
+    """The checked day the count failed on is in the diagnostics, as 0 (https://github.com/ottogroup/koality/issues/638)."""
+    history = ORDERS[: ORDERS.index("INSERT INTO {p}orders VALUES")]
+
+    checked = _run(accessor, {"check_column": "*", "aggregate": "count", "missing_data": "pass"}, sql=history)
+
+    assert checked["RESULT"] == "FAIL"
+    assert checked["DIAGNOSTICS"]["rows"][:2] == [
+        {"day": dt.date(2024, 1, 29), "value": 0.0},
+        {"day": dt.date(2024, 1, 28), "value": 2.0},
+    ]

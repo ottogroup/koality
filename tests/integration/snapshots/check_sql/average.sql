@@ -1,6 +1,6 @@
 -- query
 SELECT
-            AVG(amount) AS amount_avg
+            AVG(amount * 1e0) AS amount_avg
         FROM
             "koality_stage"."koality_23c44ce3"."ShopOrders"
 

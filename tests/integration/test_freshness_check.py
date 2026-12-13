@@ -78,7 +78,7 @@ def test_age_of_the_latest_row_up_to_the_checked_day(accessor: str) -> None:
     ("check", "value"),
     [
         ({"check_column": "ts", "unit": "minutes"}, 2490.0),
-        ({"check_column": "ts", "unit": "days"}, 1.729),
+        ({"check_column": "ts", "unit": "days"}, 2490 / 1440),
         # A DATE counts from the start of its day
         ({"check_column": "d"}, 48.0),
         # Only shop A's rows
@@ -232,7 +232,7 @@ def test_without_an_accessor_the_latest_value_is_computed_once() -> None:
     results = executor.run()
 
     assert len(recording.latest_queries) == 1
-    assert [result["VALUE"] for result in results] == [41.5, 1.729]
+    assert [result["VALUE"] for result in results] == [41.5, 2490 / 1440]
     # The staging catalog is gone after the run
     assert executor.staging_catalog not in {name for (name,) in conn.execute("SHOW DATABASES").fetchall()}
 
@@ -707,7 +707,7 @@ def test_a_backend_cutting_by_date_reads_text_by_its_written_time() -> None:
     check.text_as_instant = ByDate.reads_text_offsets
     check.staging_catalog, check.staged_table = "staging", "latest"
     check._latest_is_text = True  # noqa: SLF001
-    assert "epoch(CAST(latest AS TIMESTAMP))" in check.assemble_query()
+    assert "epoch_us(CAST(latest AS TIMESTAMP))" in check.assemble_query()
     assert "TIMESTAMPTZ" not in check.assemble_query()
 
 
@@ -729,3 +729,32 @@ def test_every_check_sharing_a_fetched_latest_value_reads_it_as_the_backend_cut_
     executor.run()
 
     assert [check.text_as_instant for check in executor.checks] == [False, False]
+
+
+@pytest.mark.parametrize(("unit", "threshold"), [("minutes", 1440), ("hours", 24), ("days", 1)])
+@pytest.mark.parametrize(
+    ("latest", "result"),
+    [("2024-01-10 00:00:00", "SUCCESS"), ("2024-01-09 23:59:59.999999", "FAIL"), ("2024-01-09 23:59:59", "FAIL")],
+)
+def test_an_age_just_over_the_threshold_fails_in_any_unit(
+    accessor: str,
+    unit: str,
+    threshold: float,
+    latest: str,
+    result: str,
+) -> None:
+    """Unrounded: a day's age passes 24 hours, a microsecond more fails in every unit, not only in minutes.
+
+    https://github.com/ottogroup/koality/issues/643
+    """
+    conn = duckdb.connect()
+    if accessor:
+        conn.execute(f"ATTACH ':memory:' AS {accessor}")
+    table = f"{accessor}.events" if accessor else "events"
+    conn.execute(f"CREATE TABLE {table} AS SELECT DATE '2024-01-09' AS d, TIMESTAMP '{latest}' AS ts")
+    check = {"check_type": "FreshnessCheck", "check_column": "ts", "unit": unit, "upper_threshold": threshold}
+
+    (freshness,) = CheckExecutor(_config(accessor, check), duckdb_client=conn, send_alerts=False).run()
+
+    assert freshness["RESULT"] == result
+    assert (freshness["VALUE"] == threshold) is (result == "SUCCESS")
