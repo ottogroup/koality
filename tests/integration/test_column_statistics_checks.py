@@ -190,13 +190,21 @@ def test_diagnostics_beside_a_value_column() -> None:
 
 
 def test_a_value_that_is_no_number_errors() -> None:
-    """The quantile of a date column is a date, which errors the check instead of stopping the run."""
-    (result,) = _run("", {"check_type": "QuantileCheck", "check_column": "delivered", "quantile": 0.5})
+    """The maximum of a date column is a date, which errors the check instead of stopping the run."""
+    (result,) = _run("", {"check_type": "MaxCheck", "check_column": "delivered"})
 
     assert (result["RESULT"], result["VALUE"]) == ("ERROR", None)
     assert "is not a number" in result["DIAGNOSTICS"]["error"]
     # The check's own error: its query ran
     assert result["DIAGNOSTICS"]["description"] == "The check errored"
+
+
+def test_the_quantile_of_a_date_column_errors() -> None:
+    """A quantile is of numbers (as DOUBLEs: https://github.com/ottogroup/koality/issues/664): the query fails."""
+    (result,) = _run("", {"check_type": "QuantileCheck", "check_column": "delivered", "quantile": 0.5})
+
+    assert (result["RESULT"], result["VALUE"]) == ("ERROR", None)
+    assert result["DIAGNOSTICS"]["description"] == "The check's query failed"
 
 
 def test_a_value_that_is_no_number_errors_even_if_it_reads_not_found() -> None:
@@ -253,3 +261,50 @@ def test_a_key_column_named_count_keeps_its_values_in_the_diagnostics() -> None:
 
     # Equally often repeated combinations ordered by their values, `count` first
     assert result["DIAGNOSTICS"]["rows"] == [{"count_1": 1, "b": "z", "count": 2}, {"count_1": 9, "b": "a", "count": 2}]
+
+
+def _run_on(accessor: str, setup: str, *checks: dict[str, Any], defaults: dict[str, Any] | None = None) -> list[dict]:
+    conn = duckdb.connect()
+    if accessor:
+        conn.execute(f"ATTACH ':memory:' AS {accessor}")
+    conn.execute(setup.format(p=f"{accessor}." if accessor else ""))
+    return CheckExecutor(_config(accessor, *checks, defaults=defaults), duckdb_client=conn, send_alerts=False).run()
+
+
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [("quantity", 2.5), ("price", 0.175), ("negative", -2.5), ("weight", 2.5)],
+)
+def test_the_quantile_of_a_decimal_or_float_column_is_interpolated_as_a_double(
+    accessor: str,
+    column: str,
+    value: float,
+) -> None:
+    """Not cut off at a DECIMAL's scale (2.5, not 2), nor in 32 bits (https://github.com/ottogroup/koality/issues/664)."""
+    setup = """
+    CREATE TABLE {p}orders (
+        d DATE, quantity DECIMAL(10, 0), price DECIMAL(10, 2), negative DECIMAL(10, 0), weight FLOAT
+    );
+    INSERT INTO {p}orders VALUES ('2024-01-10', 2, 0.10, -2, 2), ('2024-01-10', 3, 0.25, -3, 3);
+    """
+    check = {"check_type": "QuantileCheck", "check_column": column, "quantile": 0.5, "lower_threshold": -10}
+
+    (result,) = _run_on(accessor, setup, check)
+
+    assert result["VALUE"] == pytest.approx(value, abs=1e-15)
+
+
+@pytest.mark.parametrize("column_type", ["DECIMAL(10, 2)", "DECIMAL(38, 10)", "HUGEINT", "DOUBLE"])
+def test_an_average_is_the_same_at_the_source(column_type: str) -> None:
+    """The fetched rows' AVG is of DOUBLEs, as at the source (https://github.com/ottogroup/koality/issues/666)."""
+    values = "(1), (2), (4)" if column_type == "HUGEINT" else "(0.10), (0.20), (0.30)"
+    setup = f"""
+    CREATE TABLE {{p}}orders AS
+    SELECT DATE '2024-01-10' AS d, CAST(v AS {column_type}) AS price FROM (VALUES {values}) t(v);
+    """  # noqa: S608
+    check = {"check_type": "AverageCheck", "check_column": "price"}
+
+    (fetched,) = _run_on("src", setup, check)
+    (at_source,) = _run_on("src", setup, check, defaults={"aggregate_at_source": True})
+
+    assert fetched["VALUE"] == at_source["VALUE"]

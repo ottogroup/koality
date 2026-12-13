@@ -188,7 +188,113 @@ def test_validate_names_unknown_key_and_check(tmp_path: Path) -> None:
 
     assert result.exit_code == 2
     assert "check_bundles.0.checks.0.CountCheck.uper_threshold" in result.output
-    assert "Extra inputs are not permitted" in result.output
+    assert (
+        "Bundle 'orders', check 0 (CountCheck): unknown option 'uper_threshold'. Did you mean 'upper_threshold'?"
+        in result.output
+    )
+
+
+@pytest.mark.parametrize(
+    ("patch", "location", "message"),
+    [
+        (
+            {"check": {"check_type": "CountChek"}},
+            "check_bundles.0.checks.0",
+            (
+                "Bundle 'orders', check 0: unknown check_type 'CountChek'. Did you mean 'CountCheck'? (All check "
+                "types: https://ottogroup.github.io/koality/checks/)"
+            ),
+        ),
+        # Ignoring case and _, and not the deprecated ValuesInSetCheck
+        (
+            {"check": {"check_type": "value_set"}},
+            "check_bundles.0.checks.0",
+            "unknown check_type 'value_set'. Did you mean 'ValueSetCheck'?",
+        ),
+        (
+            {"check": {"column": "id"}},
+            "check_bundles.0.checks.0.CountCheck.column",
+            "Bundle 'orders', check 0 (CountCheck): unknown option 'column'. Did you mean 'check_column'?",
+        ),
+        ({"check_bundle": []}, "check_bundle", "Unknown key 'check_bundle'. Did you mean 'check_bundles'?"),
+        ({"default": {}}, "default", "Unknown key 'default'. Did you mean 'defaults'?"),
+        (
+            {"defaults": {"filters": {"day": {"column": "d", "val": "2024-01-01", "type": "date"}}}},
+            "defaults.filters.day.val",
+            "Unknown key 'val'. Did you mean 'value'?",
+        ),
+        (
+            {"bundle": {"defualts": {}}},
+            "check_bundles.0.defualts",
+            "Unknown key 'defualts'. Did you mean 'defaults'?",
+        ),
+        # No suggestion without a close name
+        ({"bundle": {"xyz": 1}}, "check_bundles.0.xyz", "Unknown key 'xyz'. ["),
+        # Of a union's member
+        (
+            {"check": {"diagnostics": {"sample_sise": 3}}},
+            "check_bundles.0.checks.0.CountCheck.diagnostics.DiagnosticsConfig.sample_sise",
+            "Bundle 'orders', check 0 (CountCheck): unknown key 'sample_sise'. Did you mean 'sample_size'?",
+        ),
+    ],
+    ids=[
+        "check type",
+        "check type's spelling",
+        "option",
+        "root key",
+        "defaults",
+        "filter key",
+        "bundle key",
+        "far",
+        "union member",
+    ],
+)
+def test_unknown_names_suggest_the_closest(patch: dict, location: str, message: str) -> None:
+    """A misspelled check_type or key names the closest valid name (https://github.com/ottogroup/koality/issues/654).
+
+    Instead of pydantic's list of all check types, resp. "Extra inputs are not permitted", and its link.
+    """
+    config = _config(**{key: value for key, value in patch.items() if key in ("check", "bundle", "defaults")})
+    config |= {key: value for key, value in patch.items() if key not in ("check", "bundle", "defaults")}
+
+    with pytest.raises(ValidationError) as excinfo:
+        Config.model_validate(config)
+
+    text = str(excinfo.value)
+    assert f"{location}\n  " in text
+    assert message in text
+    assert "errors.pydantic.dev" not in text.split(location)[1].split("\n")[1]
+    assert location in [".".join(map(str, error["loc"])) for error in excinfo.value.errors()]
+    assert any(message.removesuffix(" [") in error["msg"] for error in excinfo.value.errors())
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        _config(defaults={"check_type": "NullRatioChek"}),
+        _config(bundle={"defaults": {"check_type": "NullRatioChek"}}),
+    ],
+    ids=["defaults", "bundle defaults"],
+)
+def test_an_unknown_check_type_of_the_defaults_suggests_the_closest(config: dict) -> None:
+    """As a check's (https://github.com/ottogroup/koality/issues/654)."""
+    with pytest.raises(ValidationError) as excinfo:
+        Config.model_validate(config)
+
+    assert (
+        "Unknown check_type 'NullRatioChek'. Did you mean 'NullRatioCheck'? (All check types: "
+        "https://ottogroup.github.io/koality/checks/)"
+    ) in str(excinfo.value)
+    assert "'AverageCheck'" not in str(excinfo.value)
+
+
+def test_unknown_names_keep_the_other_errors() -> None:
+    """The other errors stay as pydantic writes them, with their type."""
+    with pytest.raises(ValidationError) as excinfo:
+        Config.model_validate(_config(check={"uper_threshold": 5, "lower_threshold": "x"}))
+
+    assert [error["type"] for error in excinfo.value.errors()] == ["float_parsing", "extra_forbidden"]
+    assert "Input should be a valid number" in str(excinfo.value)
 
 
 def test_shorthand_filter_values_stay_per_check() -> None:
@@ -678,3 +784,48 @@ def test_database_setup_accessor_and_defaults_are_optional(text: str, tmp_path: 
         "2024-01-10",
         "d",
     )
+
+
+@pytest.mark.parametrize("command", ["run", "validate", "print", "explain", "setup"])
+def test_a_yaml_syntax_error_names_the_file(tmp_path: Path, command: str) -> None:
+    """Not "<unicode string>", and `run` too says which file (https://github.com/ottogroup/koality/issues/661)."""
+    config_path = tmp_path / "checks.yaml"
+    config_path.write_text("name: t\ncheck_bundles:\n  - name: b\n    checks: [\n", encoding="utf-8")
+
+    result = CliRunner().invoke(cli, [command, "--config_path", str(config_path)])
+
+    assert result.exit_code == EXIT_ERROR, result.output
+    assert f"Configuration '{config_path}' is invalid:\n" in result.output
+    assert f'in "{config_path}", line ' in result.output
+    assert "<unicode string>" not in result.output
+    assert "Hint" not in result.output
+
+
+@pytest.mark.parametrize("included", [False, True], ids=["own file", "included file"])
+def test_an_unquoted_star_explains_yaml_s_alias(tmp_path: Path, included: bool) -> None:  # noqa: FBT001
+    """A CountCheck's check_column: * without its quotes (https://github.com/ottogroup/koality/issues/661)."""
+    bundle = "  - name: b\n    checks:\n      - check_type: CountCheck\n        check_column: *\n"
+    if included:
+        (tmp_path / "bundle.yaml").write_text(bundle.replace("\n    ", "\n  ").replace("  - name", "- name"))
+        text = "name: t\ninclude: bundle.yaml\n"
+    else:
+        text = f"name: t\ncheck_bundles:\n{bundle}"
+    config_path = tmp_path / "checks.yaml"
+    config_path.write_text(text, encoding="utf-8")
+
+    result = CliRunner().invoke(cli, ["run", "--config_path", str(config_path)])
+
+    assert result.exit_code == EXIT_ERROR, result.output
+    assert "while scanning an alias" in result.output
+    assert f'in "{tmp_path / "bundle.yaml" if included else config_path}", line ' in result.output
+    assert 'Hint: YAML reads an unquoted * as an alias (*name); quote it, e.g. check_column: "*"' in result.output
+
+
+def test_load_yaml_names_the_path() -> None:
+    """In the error's location (https://github.com/ottogroup/koality/issues/661), also of a control character."""
+    with pytest.raises(yaml.YAMLError, match=r'in "checks\.yaml", line 1, column 7'):
+        load_yaml("name: [a", "checks.yaml")
+    with pytest.raises(yaml.YAMLError, match=r'(?s)unacceptable character #x0007.*in "checks\.yaml", position 3'):
+        load_yaml("a: \x07b\n", "checks.yaml")
+    with pytest.raises(yaml.YAMLError, match=r'in "<unicode string>"'):
+        load_yaml("name: [a")

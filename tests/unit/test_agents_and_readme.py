@@ -1,12 +1,14 @@
 # Copyright (c) 2026 koality maintainers
-"""AGENTS.md names every check type and the commands as they are; README's databases agree with the docs' table."""
+"""AGENTS.md names every check type and the commands as they are; README's databases, check types and commands too."""
 
 import re
 from pathlib import Path
 
 import pytest
 
+from koality.cli import cli
 from koality.executor import CHECK_MAP
+from koality.models import DEPRECATED_CHECK_TYPES
 
 pytestmark = pytest.mark.unit
 
@@ -72,3 +74,23 @@ def test_the_readme_lists_the_databases_of_the_docs_as_tested_there() -> None:
         if (name, _tested(tested)) not in {(n, where) for names, where in readme_names for n in names}
     ]
     assert mismatched == []
+
+
+def test_the_readme_counts_the_check_types() -> None:
+    """Without the deprecated ones (https://github.com/ottogroup/koality/issues/660)."""
+    count = len([name for name in CHECK_MAP if name not in DEPRECATED_CHECK_TYPES])
+
+    assert f"**{count} check types:**" in (ROOT / "README.md").read_text()
+
+
+def test_the_readme_lists_every_command() -> None:
+    """Each command and subcommand of `koality --help` (https://github.com/ottogroup/koality/issues/660)."""
+    commands = _table_rows((ROOT / "README.md").read_text(), "| Command | What it does |")
+    listed = " ".join(cell for cell, _ in commands)
+    names = [
+        f"koality {name}{f' {sub}' if sub else ''}"
+        for name, command in cli.commands.items()
+        for sub in getattr(command, "commands", None) or [None]
+    ]
+
+    assert [name for name in names if f"`{name}`" not in listed] == []

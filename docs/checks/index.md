@@ -91,7 +91,7 @@ isn't compared, so it doesn't warn either (e.g. in a trial run with `-o defaults
 |---|---|
 | `fail` (default) | the check fails as `data_exists` (`FAIL`), also with `monitor_only` or `severity: warning` |
 | `warn` | a `data_exists` warning (`WARN`): reported, alerted (`on: [warn]`) and written to the log file, without failing the run |
-| `pass` | the check runs on no rows: a `CountCheck` (0), `RelCountChangeCheck` (−100% from the days before), `CustomSqlCheck` (its query's value, e.g. a `COUNT(*)`'s 0), `ReconciliationCheck` or `RowDiffCheck` (e.g. the right table's rows against none on the left) compares its value with its thresholds; a NULL value, and any other check, passes (`SUCCESS`, or `MONITOR_ONLY`) without a value |
+| `pass` | the check runs on no rows: a `CountCheck` (0), `RelCountChangeCheck` or a `RelChangeCheck` of `count` or `distinct_count` (−100% from the days before), `CustomSqlCheck` (its query's value, e.g. a `COUNT(*)`'s 0), `ReconciliationCheck` or `RowDiffCheck` (e.g. the right table's rows against none on the left) compares its value with its thresholds; a NULL value, and any other check, passes (`SUCCESS`, or `MONITOR_ONLY`) without a value |
 
 For example, a count that should be 0, or a table without rows on weekends:
 
@@ -255,7 +255,8 @@ From them, `method` sets the thresholds:
       `min_history` values remain in the window; then the configured thresholds apply, and the new level's values
       make up the history from there on. A history of identical values (see below) thus stays locked at that value.
 - **Results:** the applied thresholds are the result's `LOWER_THRESHOLD` and `UPPER_THRESHOLD`, in the failure
-  message, the [reports](../results.md#reports) and `result_table`. Rounded outwards to six significant digits.
+  message, the [reports](../results.md#reports) and `result_table`. Rounded outwards to six significant digits,
+  without counting a bound's floating-point error (e.g. 0.105, not 0.105001).
   If those from history lie entirely outside the configured ones, the configured ones apply.
 - **Values that never change:** for `iqr` and `zscore`, a history of identical values (e.g. a NULL ratio that is
   always 0) gives that value as both thresholds, so any change fails; use `pct_change` (for a value other than 0,

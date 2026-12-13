@@ -1,6 +1,7 @@
 # Copyright (c) 2026 koality maintainers
 """Integration tests for `koality init`: a generated configuration validates and passes on its data."""
 
+import math
 import os
 import subprocess
 import sys
@@ -360,6 +361,85 @@ def test_a_far_date_a_list_and_a_null_date_column_dont_stop_init(tmp_path: Path)
     assert "value: '2024-01-02'" in config
 
 
+def test_a_sole_date_columns_far_date_isnt_profiled(caplog: pytest.LogCaptureFixture) -> None:
+    """Its latest date that isn't far ahead is, with a warning (https://github.com/ottogroup/koality/issues/658)."""
+    conn = duckdb.connect()
+    conn.execute(
+        "CREATE TABLE t AS SELECT DATE '2024-03-01' + CAST(i % 5 AS INTEGER) AS d FROM range(10) r(i) "
+        "UNION ALL SELECT DATE '9999-12-31'",
+    )
+
+    choice = init._choose_date(DuckDBBackend(conn, "", None), "t", ["d"])  # noqa: SLF001
+
+    assert choice == ("d", "2024-03-05", "WHERE CAST(d AS DATE) = DATE '2024-03-05'")
+    assert (
+        "The latest date in 'd' is 9999-12-31, far ahead: profiling the rows of 2024-03-05 instead (or name the date "
+        "column with --date_column, or profile all rows with --no_date_column)"
+    ) in caplog.text
+    caplog.clear()
+    # Not advising the option given
+    assert init._choose_date(DuckDBBackend(conn, "", None), "t", ["d"], given=True) == choice  # noqa: SLF001
+    assert "2024-03-05 instead (or profile all rows with --no_date_column)" in caplog.text
+
+
+def test_checks_whose_thresholds_couldnt_fail_arent_proposed(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """But named in the header, and an incomplete day is warned of (https://github.com/ottogroup/koality/issues/657).
+
+    A column that's always NULL, and a latest day with far fewer rows than the days before
+    (https://github.com/ottogroup/koality/issues/658).
+    """
+    path = tmp_path / "shop.duckdb"
+    conn = duckdb.connect(str(path))
+    conn.execute(
+        "CREATE TABLE sparse AS SELECT DATE '2024-03-01' + CAST(i % 5 AS INTEGER) AS d, i AS id, "
+        'NULL::VARCHAR AS never, NULL::VARCHAR AS "a\x07b" '
+        "FROM range(1000) t(i) UNION ALL SELECT DATE '2024-03-09', 9999, NULL, NULL",
+    )
+    conn.close()
+    config_path = tmp_path / "checks.yaml"
+
+    text = _init(path, config_path, "sparse")
+
+    assert (
+        "# 2024-03-09 has nearly 100% fewer rows than the average of the 7 days before, the RelCountChangeCheck has "
+        "no lower_threshold\n"
+        "# never: NULL in 100% of the profiled rows, no NullRatioCheck proposed\n"
+        '# "a\\x07b": NULL in 100% of the profiled rows, no NullRatioCheck proposed\n'
+        "name: sparse-checks\n"
+    ) in text
+    checks = Config.from_yaml(text).check_bundles[0].checks
+    proposed = {(check.check_type, check.check_column) for check in checks}
+    assert ("NullRatioCheck", "never") not in proposed
+    assert ("NullRatioCheck", "id") in proposed
+    rel_count_change = next(check for check in checks if check.check_type == "RelCountChangeCheck")
+    assert (rel_count_change.lower_threshold, rel_count_change.upper_threshold) == (-math.inf, 0.5)
+    assert (
+        "2024-03-09 has nearly 100% fewer rows than the average of the 7 days before (it may be incomplete): the "
+        "checks' "
+        "thresholds are set from it."
+    ) in caplog.text
+    assert _invoke("run", "--config_path", str(config_path))[0] == EXIT_OK
+
+
+def test_a_column_nearly_always_null_keeps_a_null_ratio_that_can_fail(tmp_path: Path) -> None:
+    """Below 100%; its ValueSetCheck, whose share couldn't be below 0%, isn't proposed.
+
+    https://github.com/ottogroup/koality/issues/657.
+    """
+    path = tmp_path / "shop.duckdb"
+    conn = duckdb.connect(str(path))
+    conn.execute("CREATE TABLE t AS SELECT DATE '2024-03-01' AS d, IF(i = 0, 'a', NULL) AS rare FROM range(100) r(i)")
+    conn.close()
+
+    text = _init(path, tmp_path / "checks.yaml", "t")
+
+    assert "# rare: its value in 1% of the profiled rows (the others are NULL), no ValueSetCheck proposed\n" in text
+    checks = Config.from_yaml(text).check_bundles[0].checks
+    assert [(check.check_type, check.upper_threshold) for check in checks if check.check_column == "rare"] == [
+        ("NullRatioCheck", 0.99),
+    ]
+
+
 def _dates_table() -> DuckDBBackend:
     conn = duckdb.connect()
     conn.execute(
@@ -393,6 +473,7 @@ def test_date_columns_without_a_date_mean_the_whole_table(caplog: pytest.LogCapt
     with pytest.raises(KoalityError, match="has no rows with a date in 'gone'"):
         init._choose_date(backend, "t", ["gone"], given=True)  # noqa: SLF001
     assert init._choose_date(backend, "t", ["gone", "valid_to"])[:2] == ("valid_to", "9999-12-31")  # noqa: SLF001
+    assert "The latest date in 'valid_to' is 9999-12-31, far ahead, and it has no other date" in caplog.text
     assert init._choose_date(backend, "t", []) == (None, None, "")  # noqa: SLF001
 
 
