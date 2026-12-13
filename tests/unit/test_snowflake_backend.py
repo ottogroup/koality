@@ -91,6 +91,20 @@ def test_query_sends_the_sql_through_snowflake_query_with_the_secret() -> None:
     assert relation.fetchall() == [("SELECT 'O''Brien' AS name", "my_secret")]
 
 
+def test_plan_sends_snowflake_s_explain_through_snowflake_query() -> None:
+    """EXPLAIN USING TEXT compiles the query without running it; its rows are the plan's text.
+
+    For `koality validate --connect` and `koality explain --connect` (https://github.com/ottogroup/koality/issues/650).
+    """
+    client = duckdb.connect()
+    client.execute("CREATE MACRO snowflake_query(sql, profile) AS TABLE SELECT sql, profile")
+    backend = SnowflakeBackend(client, "sf", _provider())
+
+    assert backend.plan("SELECT 1") == "EXPLAIN USING TEXT SELECT 1"
+    # Bound, but its columns unknown without running it
+    assert backend.bind("SELECT 1") is None
+
+
 @pytest.mark.parametrize(
     ("value", "literal"),
     [

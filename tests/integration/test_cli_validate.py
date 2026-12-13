@@ -8,7 +8,10 @@ import pytest
 import yaml
 from click.testing import CliRunner
 
+from koality.backends import DuckDBBackend
 from koality.cli import EXIT_ERROR, EXIT_OK, cli
+from koality.executor import CheckExecutor
+from koality.models import Config
 
 pytestmark = pytest.mark.integration
 
@@ -47,6 +50,11 @@ def _attach(source: Path) -> str:
     return f"ATTACH '{source}' AS src (READ_ONLY)"
 
 
+def _problems(output: str) -> list[str]:
+    """Return the problems `koality validate --connect` listed in `output`, without their dashes."""
+    return [line.removeprefix("- ") for line in output.splitlines()[1:]]
+
+
 def _validate(config_path: Path, *args: str) -> tuple[int, str]:
     result = CliRunner().invoke(cli, ["validate", "--config_path", str(config_path), *args])
     return result.exit_code, result.output
@@ -77,12 +85,16 @@ def test_connect_passes_when_tables_and_columns_exist(tmp_path: Path, source: Pa
 
     assert (exit_code, output) == (
         EXIT_OK,
-        f"Configuration '{config_path}' is valid, and all its tables and columns exist.\n",
+        f"Configuration '{config_path}' is valid, and its queries bind on its database.\n",
     )
 
 
 def test_connect_reports_every_missing_table_and_column(tmp_path: Path, source: Path) -> None:
-    """All missing tables and check, filter and join columns are reported at once, naming bundle, check and column."""
+    """All missing tables and check, filter and join columns are reported at once, naming bundle and check.
+
+    Each as the fetch of its rows fails at the source, for the check whose own rows fail it
+    (https://github.com/ottogroup/koality/issues/650).
+    """
     config_path = _write_config(
         tmp_path,
         [
@@ -104,11 +116,20 @@ def test_connect_reports_every_missing_table_and_column(tmp_path: Path, source: 
     exit_code, output = _validate(config_path, "--connect")
 
     assert exit_code == EXIT_ERROR
-    assert f"Configuration '{config_path}' reads tables or columns that don't exist or can't be read:" in output
-    assert "- bundle 'orders', check 0 (NullRatioCheck): column 'amout' not found in table 'orders'" in output
-    assert "- bundle 'orders', check 1 (CountCheck): column 'shop_id' not found in table 'orders'" in output
-    assert "- bundle 'orders', check 2 (CountCheck): table 'returns' can't be read: Catalog Error" in output
-    assert "- bundle 'orders', check 3 (MatchRateCheck): column 'shop' not found in table 'shops'" in output
+    missing = "Binder Error: Referenced column {} not found in FROM clause! Candidate bindings: {}"
+    assert _problems(output) == [
+        "bundle 'orders', check 0 (NullRatioCheck): Failed to load data for table orders: "
+        + missing.format('"amout"', '"amount"'),
+        "bundle 'orders', check 1 (CountCheck): Failed to load data for table orders: "
+        + missing.format('"shop_id"', '"shop"'),
+        (
+            "bundle 'orders', check 2 (CountCheck): Failed to load data for table returns: "
+            'Catalog Error: Table with name returns does not exist! Did you mean "orders"?'
+        ),
+        "bundle 'orders', check 3 (MatchRateCheck): Failed to load data for table shops: "
+        + missing.format('"shop"', '"shop_code"'),
+    ]
+    assert output.startswith(f"Error: Configuration '{config_path}' would fail when run:\n")
 
 
 def test_connect_only_checks_columns_the_checks_read(tmp_path: Path) -> None:
@@ -136,7 +157,7 @@ def test_connect_only_checks_columns_the_checks_read(tmp_path: Path) -> None:
 
     assert (exit_code, output) == (
         EXIT_OK,
-        f"Configuration '{config_path}' is valid, and all its tables and columns exist.\n",
+        f"Configuration '{config_path}' is valid, and its queries bind on its database.\n",
     )
 
 
@@ -156,9 +177,10 @@ def test_a_column_with_an_unterminated_quote_is_reported_with_connect(tmp_path: 
     exit_code, output = _validate(config_path, "--connect")
 
     assert exit_code == EXIT_ERROR
-    assert "check 0 (NullRatioCheck): column '\"amount' not found in table 'orders'" in output
-    assert "check 1 (CountCheck): column 'info.channel\"' not found in table 'orders'" in output
-    assert "check 2 (CountCheck): column '\"shop' not found in table 'orders'" in output
+    fetch = "Failed to load data for table orders: Parser Error:"
+    assert f"check 0 (NullRatioCheck): {fetch} unterminated quoted identifier" in output
+    assert f'check 1 (CountCheck): {fetch} syntax error at or near "info_channel"' in output
+    assert f'check 2 (CountCheck): {fetch} syntax error at or near "".""' in output
 
 
 def test_a_quoted_name_and_more_is_reported_with_connect(tmp_path: Path, source: Path) -> None:
@@ -172,7 +194,7 @@ def test_a_quoted_name_and_more_is_reported_with_connect(tmp_path: Path, source:
     exit_code, output = _validate(config_path, "--connect")
 
     assert exit_code == EXIT_ERROR
-    assert "check 0 (NullRatioCheck): column '\"amount\" x' not found in table 'orders'" in output
+    assert 'check 0 (NullRatioCheck): query errored with Parser Error: syntax error at or near "x"' in output
 
 
 def _write_direct_config(tmp_path: Path, checks: list[dict]) -> Path:
@@ -191,8 +213,8 @@ def _write_direct_config(tmp_path: Path, checks: list[dict]) -> Path:
 def test_an_expression_s_columns_are_looked_up_with_connect(tmp_path: Path) -> None:
     """Without an accessor, a filter's column may be an expression, which the run reads as written.
 
-    Its columns are looked up, not the expression as a name; an expression whose names needn't be the table's (a
-    lambda's, `current_date`) has none looked up (https://github.com/ottogroup/koality/issues/616).
+    The check's query is bound, not the expression looked up as a name (https://github.com/ottogroup/koality/issues/616,
+    https://github.com/ottogroup/koality/issues/650).
     """
 
     def count(name: str, column: str) -> dict:
@@ -227,10 +249,14 @@ def test_an_expression_s_columns_are_looked_up_with_connect(tmp_path: Path) -> N
     exit_code, output = _validate(config_path, "--connect")
 
     assert exit_code == EXIT_ERROR
-    nopes = ["CAST(nope AS DATE)", "len(list_filter(nope, lambda x: x > 0))", "nope.channel || ''"]
-    assert output.split("can't be read:\n", 1)[1].splitlines() == [
-        f"- bundle 'orders', check {index} (CountCheck): column '{name}' (in '{column}') not found in table 'orders'"
-        for index, (name, column) in enumerate(zip(["nope", "nope", "nope.channel"], nopes, strict=True), start=5)
+    missing = 'query errored with Binder Error: Referenced column "nope" not found in FROM clause!'
+    assert _problems(output) == [
+        f"bundle 'orders', check 5 (CountCheck): {missing} Candidate bindings: \"info\"",
+        f"bundle 'orders', check 6 (CountCheck): {missing} Candidate bindings: \"info\"",
+        (
+            "bundle 'orders', check 7 (CountCheck): query errored with Binder Error: "
+            'Referenced table "nope" not found! Candidate tables: "orders"'
+        ),
     ]
 
 
@@ -255,15 +281,19 @@ def test_a_column_qualified_with_its_table_is_looked_up_with_connect(tmp_path: P
     exit_code, output = _validate(config_path, "--connect")
 
     assert exit_code == EXIT_ERROR
-    assert output.split("can't be read:\n", 1)[1].splitlines() == [
-        "- bundle 'orders', check 2 (NullRatioCheck): column 'orders.nope' not found in table 'orders'",
+    assert _problems(output) == [
+        (
+            "bundle 'orders', check 2 (NullRatioCheck): query errored with Binder Error: "
+            'Table "orders" does not have a column named "nope" Candidate bindings: : "info", "d", "l"'
+        ),
     ]
 
 
 def test_a_filter_column_that_isn_t_valid_sql_is_reported_with_connect(tmp_path: Path) -> None:
     """Without an accessor, as DuckDB's parser reads it in the run: not as the column it starts with.
 
-    https://github.com/ottogroup/koality/issues/616
+    Its query is bound, and fails; one with more than one expression binds, but the run reads it otherwise
+    (https://github.com/ottogroup/koality/issues/616, https://github.com/ottogroup/koality/issues/650).
     """
     columns = ["info.channel = 'A", '"amount" x', "amount LIMIT 1", "d;", "my col"]
     checks = [
@@ -276,22 +306,23 @@ def test_a_filter_column_that_isn_t_valid_sql_is_reported_with_connect(tmp_path:
     exit_code, output = _validate(config_path, "--connect")
 
     assert exit_code == EXIT_ERROR
-    assert [line.split(": ", 1)[1].split(" isn't valid SQL here: ") for line in output.splitlines()[1:]] == [
-        ["column 'info.channel = 'A' of table 'orders'", "unterminated string literal"],
-        ["column '\"amount\" x' of table 'orders'", 'syntax error at or near "x"'],
-        ["column 'amount LIMIT 1' of table 'orders'", "more than one expression"],
-        ["column 'd;' of table 'orders'", 'syntax error at or near "="'],
-        ["column 'my col' of table 'orders'", 'syntax error at or near "col"'],
+    assert [line.split(": ", 1)[1] for line in output.splitlines()[1:]] == [
+        "query errored with Parser Error: unterminated string literal",
+        'query errored with Parser Error: syntax error at or near "x"',
+        "column 'amount LIMIT 1' of table 'orders' isn't valid SQL here: more than one expression",
+        'query errored with Parser Error: syntax error at or near ";"',
+        'query errored with Parser Error: syntax error at or near "col"',
     ]
 
 
-def test_another_column_is_looked_up_as_a_name_with_connect(tmp_path: Path) -> None:
-    """Not as an expression, which a check column, read in a metric's name too, can't be; as written if malformed.
+def test_another_column_that_the_run_can_t_read_is_reported_with_connect(tmp_path: Path) -> None:
+    """A check column that is an expression, which the run can't read (it's in the metric's name too), and malformed
+    `{column:...}` placeholders of a CustomSqlCheck's sql, a ConditionCheck's condition and a ReconciliationCheck's
+    aggregate, as their queries fail to bind (https://github.com/ottogroup/koality/issues/616,
+    https://github.com/ottogroup/koality/issues/617, https://github.com/ottogroup/koality/issues/650).
 
-    Also a `{column:...}` placeholder of a CustomSqlCheck's sql, a ConditionCheck's condition and a
-    ReconciliationCheck's aggregate (https://github.com/ottogroup/koality/issues/616,
-    https://github.com/ottogroup/koality/issues/617).
-    """
+    A date filter's column `CAST(d AS DATE)` that is also the check column binds, as in the run.
+    """  # noqa: D205
     checks = [
         {"check_type": "NullRatioCheck", "check_column": "CAST(amount AS INT)"},
         # Its check column the date filter's column, which isn't read as an expression there
@@ -312,14 +343,17 @@ def test_another_column_is_looked_up_as_a_name_with_connect(tmp_path: Path) -> N
     exit_code, output = _validate(config_path, "--connect")
 
     assert exit_code == EXIT_ERROR
-    assert "check 0 (NullRatioCheck): column 'CAST(amount AS INT)' not found in table 'orders'" in output
-    assert "check 1 (NullRatioCheck): column 'CAST(d AS DATE)' not found in table 'orders'" in output
-    for index, check_type in ((2, "CustomSqlCheck"), (3, "ConditionCheck"), (4, "ReconciliationCheck")):
-        assert f"check {index} ({check_type}): column '\"amount' not found in table 'orders'" in output
+    parser_error = "query errored with Parser Error:"
+    assert _problems(output) == [
+        f"bundle 'orders', check 0 (NullRatioCheck): {parser_error} syntax error at or near \"(\"",
+        f"bundle 'orders', check 2 (CustomSqlCheck): {parser_error} unterminated quoted identifier",
+        f"bundle 'orders', check 3 (ConditionCheck): {parser_error} unterminated quoted identifier",
+        f"bundle 'orders', check 4 (ReconciliationCheck): {parser_error} syntax error at or near \"orders\"",
+    ]
 
 
 def test_a_malformed_placeholder_is_reported_with_connect(tmp_path: Path, source: Path) -> None:
-    """With an accessor, a `{column:...}` placeholder's unterminated quote as written, which the fetch fails on.
+    """With an accessor, a `{column:...}` placeholder's unterminated quote, which the checks' queries fail on.
 
     https://github.com/ottogroup/koality/issues/617
     """
@@ -339,8 +373,242 @@ def test_a_malformed_placeholder_is_reported_with_connect(tmp_path: Path, source
     exit_code, output = _validate(config_path, "--connect")
 
     assert exit_code == EXIT_ERROR
-    for index, check_type in enumerate(("CustomSqlCheck", "ConditionCheck", "ReconciliationCheck")):
-        assert f"check {index} ({check_type}): column '\"amount' not found in table 'orders'" in output
+    assert "check 0 (CustomSqlCheck): query errored with Parser Error: unterminated quoted identifier" in output
+    assert "check 1 (ConditionCheck): query errored with Parser Error: unterminated quoted identifier" in output
+    assert "check 2 (ReconciliationCheck): query errored with Parser Error: syntax error" in output
+
+
+def test_an_expression_filter_column_computed_at_the_source_binds_with_connect(tmp_path: Path, source: Path) -> None:
+    """With aggregate_at_source, the source reads a filter column as written, also an expression, as the run does.
+
+    Also a FreshnessCheck's source query computed there (https://github.com/ottogroup/koality/issues/650).
+    """
+    day = {"d": {**DATE_FILTER["d"], "column": "CAST(d AS DATE)"}}
+    config_path = _write_config(
+        tmp_path,
+        [
+            {"check_type": "NullRatioCheck", "check_column": "amount", "filters": day},
+            {"check_type": "FreshnessCheck", "check_column": "d", "unit": "days", "filters": day},
+        ],
+        _attach(source),
+    )
+    config = yaml.safe_load(config_path.read_text())
+    config["defaults"]["aggregate_at_source"] = True
+    config_path.write_text(yaml.safe_dump(config))
+
+    assert _validate(config_path, "--connect") == (
+        EXIT_OK,
+        f"Configuration '{config_path}' is valid, and its queries bind on its database.\n",
+    )
+
+
+def test_a_schema_qualified_macro_binds_with_connect(tmp_path: Path) -> None:
+    """DuckDB reads `util.norm(shop)` as the schema util's macro, not as a column util's method.
+
+    https://github.com/ottogroup/koality/issues/668
+    """
+    config_path = _write_config(
+        tmp_path,
+        [
+            {
+                "check_type": "CountCheck",
+                "check_column": "*",
+                "filters": {"shop": {"column": "util.norm(shop)", "value": "A"}},
+            },
+        ],
+        "CREATE SCHEMA util; CREATE MACRO util.norm(x) AS upper(x); "
+        "CREATE TABLE orders AS SELECT DATE '2024-01-01' AS d, 'a' AS shop",
+    )
+    config = yaml.safe_load(config_path.read_text())
+    config_path.write_text(yaml.safe_dump({**config, "database_accessor": ""}))
+
+    exit_code, output = _validate(config_path, "--connect")
+
+    assert (exit_code, output) == (
+        EXIT_OK,
+        f"Configuration '{config_path}' is valid, and its queries bind on its database.\n",
+    )
+
+
+def test_a_query_that_fails_on_the_column_s_type_is_reported_with_connect(tmp_path: Path, source: Path) -> None:
+    """Not only missing names: the check's own query, bound on the fetched columns' types, as the run reports it.
+
+    E.g. a regex of a number, or a function DuckDB lacks (https://github.com/ottogroup/koality/issues/650).
+    """
+    checks = [
+        {"check_type": "RegexMatchCheck", "check_column": "amount", "regex_to_match": "^1"},
+        {"check_type": "CustomSqlCheck", "name": "v", "sql": "SELECT SUMM(amount) FROM {table} {where}"},
+        {"check_type": "NullRatioCheck", "check_column": "amount"},
+    ]
+    config_path = _write_config(tmp_path, checks, _attach(source))
+
+    exit_code, output = _validate(config_path, "--connect")
+
+    assert exit_code == EXIT_ERROR
+    problems = _problems(output)
+    assert len(problems) == 2
+    assert problems[0].startswith(
+        "bundle 'orders', check 0 (RegexMatchCheck): errored: amount is DECIMAL(2,1), not text, which a regex matches",
+    )
+    assert problems[1].startswith(
+        "bundle 'orders', check 1 (CustomSqlCheck): query errored with Catalog Error: Scalar Function with name summ",
+    )
+
+
+def test_an_error_s_variable_values_are_masked_with_connect(tmp_path: Path) -> None:
+    """As in a run's messages (https://github.com/ottogroup/koality/issues/434): e.g. a column named after one."""
+    config_path = _write_config(
+        tmp_path,
+        [{"check_type": "NullRatioCheck", "check_column": "nope"}],
+        "CREATE TABLE orders AS SELECT DATE '2024-01-01' AS d, 1 AS ${COLUMN}",
+    )
+    config = yaml.safe_load(config_path.read_text())
+    config_path.write_text(yaml.safe_dump({**config, "database_accessor": ""}))
+
+    exit_code, output = _validate(config_path, "--connect", "-dsv", "COLUMN=hunter2")
+
+    assert exit_code == EXIT_ERROR
+    assert 'Referenced column "nope" not found' in output
+    assert "hunter2" not in output
+    assert "***" in output
+
+
+def test_a_missing_diagnostics_key_column_is_reported_with_connect(tmp_path: Path, source: Path) -> None:
+    """Looked up by name, as the run fetches only the key columns the table has (with a warning)."""
+    check = {"check_type": "NullRatioCheck", "check_column": "amount", "diagnostics": {"key_columns": ["order_id"]}}
+    config_path = _write_config(tmp_path, [check], _attach(source))
+
+    exit_code, output = _validate(config_path, "--connect")
+
+    assert (exit_code, _problems(output)) == (
+        EXIT_ERROR,
+        ["bundle 'orders', check 0 (NullRatioCheck): column 'order_id' not found in table 'orders'"],
+    )
+
+
+def _executor(tmp_path: Path, source: Path, checks: list[dict]) -> CheckExecutor:
+    config_path = _write_config(tmp_path, checks, _attach(source))
+    return CheckExecutor(Config.model_validate(yaml.safe_load(config_path.read_text())), send_alerts=False)
+
+
+TYPE_AND_NAME_ERRORS = [
+    {"check_type": "RegexMatchCheck", "check_column": "amount", "regex_to_match": "^1"},
+    {"check_type": "NullRatioCheck", "check_column": "amout"},
+]
+
+
+def test_a_source_that_binds_without_telling_the_columns_binds_its_queries_there(tmp_path: Path, source: Path) -> None:
+    """E.g. BigQuery's dry run: the fetch's missing column is reported, the checks' own queries aren't bound."""
+    executor = _executor(tmp_path, source, TYPE_AND_NAME_ERRORS)
+    sent: list[str] = []
+
+    def bind(sql: str) -> None:
+        sent.append(sql)
+        DuckDBBackend.bind(executor.backend, sql)
+
+    executor.backend.bind = bind  # ty: ignore[invalid-assignment]
+    try:
+        problems = executor.find_missing_columns()
+    finally:
+        executor.duckdb_client.close()
+
+    assert len(problems) == 1
+    assert (
+        'check 1 (NullRatioCheck): Failed to load data for table orders: Binder Error: Referenced column "amout"'
+        in (problems[0])
+    )
+    assert sent
+
+
+def test_a_source_that_can_t_bind_has_its_columns_looked_up_by_name(tmp_path: Path, source: Path) -> None:
+    """A backend without a plan (`Backend.bind` raises NotImplementedError), e.g. one reading through an API."""
+    executor = _executor(tmp_path, source, TYPE_AND_NAME_ERRORS)
+
+    def bind(sql: str) -> None:
+        raise NotImplementedError(sql)
+
+    executor.backend.bind = bind  # ty: ignore[invalid-assignment]
+    try:
+        problems = executor.find_missing_columns()
+    finally:
+        executor.duckdb_client.close()
+
+    assert problems == ["bundle 'orders', check 1 (NullRatioCheck): column 'amout' not found in table 'orders'"]
+
+
+@pytest.mark.parametrize("method", ["bind", "columns"])
+def test_an_interruption_stops_the_validation(tmp_path: Path, source: Path, method: str) -> None:
+    """Of a source's binding, or of a lookup by name where it can't bind: not a problem of the checks.
+
+    https://github.com/ottogroup/koality/issues/393, https://github.com/ottogroup/koality/issues/650
+    """
+    executor = _executor(tmp_path, source, TYPE_AND_NAME_ERRORS)
+    calls: list[str] = []
+
+    def interrupting(sql: str) -> duckdb.DuckDBPyRelation:
+        if method == "columns":
+            raise NotImplementedError(sql)
+        calls.append(sql)
+        if len(calls) > 1:
+            # The interruption reached only the first query, e.g. as its KeyboardInterrupt was lost
+            return DuckDBBackend.bind(executor.backend, sql)
+        msg = "INTERRUPT Error: Interrupted!"
+        raise duckdb.InterruptException(msg)
+
+    def interrupted_columns(table: str) -> None:
+        msg = f"INTERRUPT Error: Interrupted! ({table})"
+        raise duckdb.InterruptException(msg)
+
+    executor.backend.bind = interrupting  # ty: ignore[invalid-assignment]
+    executor.backend.columns = interrupted_columns  # ty: ignore[invalid-assignment]
+    try:
+        with pytest.raises(duckdb.InterruptException):
+            executor.find_missing_columns()
+    finally:
+        executor.duckdb_client.close()
+
+
+def test_a_side_in_a_database_that_isn_t_attached_is_reported_with_connect(tmp_path: Path, source: Path) -> None:
+    """With the other problems, not as validate's own error."""
+    checks = [
+        {
+            "check_type": "ReconciliationCheck",
+            "name": "r",
+            "left_table": "orders",
+            "right_table": "orders",
+            "right_accessor": "nope",
+            "aggregate": "SUM({column:amount})",
+        },
+        {"check_type": "NullRatioCheck", "check_column": "amout"},
+    ]
+    config_path = _write_config(tmp_path, checks, _attach(source))
+
+    exit_code, output = _validate(config_path, "--connect")
+
+    assert exit_code == EXIT_ERROR
+    problems = _problems(output)
+    assert len(problems) == 2
+    assert problems[0].startswith("bundle 'orders', check 0 (ReconciliationCheck): Database accessor 'nope' isn't")
+    # The other check fetches all of the table's columns, so this one's own query fails, as in the run
+    assert problems[1].startswith("bundle 'orders', check 1 (NullRatioCheck): query errored with Binder Error:")
+
+
+def test_duckdb_binds_a_query_without_running_another_statement_in_it() -> None:
+    """In a subquery with LIMIT 0, which DuckDB plans as an empty result; a semicolon in it is a parser error."""
+    client = duckdb.connect()
+    client.execute("CREATE TABLE t AS SELECT 1 AS a, 'x' AS b")
+    backend = DuckDBBackend(client, "", None)
+
+    relation = backend.bind("SELECT a, b FROM t")
+    with pytest.raises(duckdb.ParserException):
+        backend.bind("SELECT a FROM t; CREATE TABLE u AS SELECT 1")
+
+    assert (relation.columns, [str(type_) for type_ in relation.types], relation.fetchall()) == (
+        ["a", "b"],
+        ["INTEGER", "VARCHAR"],
+        [],
+    )
+    assert client.sql("SELECT COUNT(*) FROM duckdb_tables() WHERE table_name = 'u'").fetchall() == [(0,)]
 
 
 def test_without_connect_tables_are_not_checked(tmp_path: Path) -> None:
@@ -361,7 +629,7 @@ def test_overwrites_are_applied_before_checking(tmp_path: Path, source: Path) ->
     exit_code, output = _validate(config_path, "--connect", "-o", "check_bundles.orders.0.check_column=amout")
 
     assert exit_code == EXIT_ERROR
-    assert "column 'amout' not found in table 'orders'" in output
+    assert 'Referenced column "amout" not found' in output
 
 
 def test_variables_are_substituted_and_required(
@@ -397,7 +665,7 @@ def test_failing_database_setup_is_reported_with_variables_masked(tmp_path: Path
     exit_code, output = _validate(config_path, "--connect", "-dsv", f"SOURCE_PATH={secret_path}")
 
     assert exit_code == EXIT_ERROR
-    assert f"Could not check the tables and columns of '{config_path}'" in output
+    assert f"Could not check the queries of '{config_path}' on its database" in output
     assert secret_path not in output
 
 

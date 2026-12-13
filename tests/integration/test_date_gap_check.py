@@ -169,14 +169,19 @@ def test_with_an_accessor_only_the_rows_per_day_are_fetched() -> None:
 
 
 def test_validate_reads_the_date_filter_column() -> None:
-    """`koality validate --connect` looks the date filter's column up in the table."""
+    """`koality validate --connect` binds the query of the date filter's column on the table."""
     conn = duckdb.connect()
     conn.execute("CREATE TABLE orders (day DATE)")
     config = _config("", {"check_type": "DateGapCheck", "window_days": 7})
 
     problems = CheckExecutor(config, duckdb_client=conn, send_alerts=False).find_missing_columns()
 
-    assert problems == ["bundle 'b', check 0 (DateGapCheck): column 'd' not found in table 'orders'"]
+    assert problems == [
+        (
+            "bundle 'b', check 0 (DateGapCheck): query errored with Binder Error: "
+            'Referenced column "d" not found in FROM clause! Candidate bindings: "day"'
+        ),
+    ]
 
 
 def test_a_column_that_is_not_a_date_errors_only_its_check(accessor: str) -> None:

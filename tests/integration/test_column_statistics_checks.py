@@ -164,7 +164,7 @@ def test_a_composite_key_replaces_a_default_check_column() -> None:
 
 
 def test_validate_looks_up_the_key_columns() -> None:
-    """`koality validate --connect` reports a missing column of a composite key."""
+    """`koality validate --connect` reports a missing column of a composite key, as its query doesn't bind."""
     conn = duckdb.connect()
     conn.execute(ORDERS.format(p=""))
     config = _config("", {"check_type": "DuplicateCheck", "check_columns": ["a", "nope"]})
@@ -172,7 +172,7 @@ def test_validate_looks_up_the_key_columns() -> None:
     problems = CheckExecutor(config, duckdb_client=conn, send_alerts=False).find_missing_columns()
 
     assert len(problems) == 1
-    assert "column 'nope' not found" in problems[0]
+    assert 'Referenced column "nope" not found' in problems[0]
 
 
 def test_diagnostics_beside_a_value_column() -> None:

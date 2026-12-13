@@ -1540,11 +1540,15 @@ def test_check_gives_the_same_result_on_every_backend(
     database_setup: str,
     make_executor: Callable[[Config], CheckExecutor],
 ) -> None:
-    """The check's value and result match the expectation computed by hand from the fixture data."""
+    """The check's value and result match the expectation computed by hand from the fixture data.
+
+    And `koality validate --connect`, binding its queries, finds no problem (https://github.com/ottogroup/koality/issues/650).
+    """
     if case.needs_structs and not backend.has_structs:
         pytest.skip(f"{backend.name} has no STRUCT type")
     executor = make_executor(_config(backend, database_setup, case.check))
 
+    assert executor.find_missing_columns() == []
     results = executor.run()
 
     assert not executor.check_errored, executor.result_dicts
@@ -1587,6 +1591,8 @@ def test_check_computed_at_the_source_gives_the_same_result(
         pytest.skip("Without a database_accessor, the checks read the source directly")
     executor = make_executor(_config(backend, database_setup, case.check, aggregate_at_source=True))
 
+    # Binding its source's aggregate (https://github.com/ottogroup/koality/issues/650)
+    assert executor.find_missing_columns() == []
     results = executor.run()
 
     assert not executor.check_errored, executor.result_dicts

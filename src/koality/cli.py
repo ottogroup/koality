@@ -1367,7 +1367,7 @@ def _load_config_with_overwrites(
     "connect_database",
     is_flag=True,
     default=False,
-    help="Also run database_setup and check that every table and column the checks read exists.",
+    help="Also run database_setup and bind the queries a run sends, at the source and in DuckDB, without reading data.",
 )
 def validate(  # noqa: C901, PLR0912, PLR0915
     config_path: Path,
@@ -1381,17 +1381,19 @@ def validate(  # noqa: C901, PLR0912, PLR0915
     every ${VAR_NAME} in database_setup must be defined through -dsv or the DATABASE_SETUP_VARIABLES
     environment variable.
 
-    With --connect, database_setup runs (as for `koality run`, including `extensions`), and each table the
-    checks read is looked up in the database, with each check, filter, join and date column. All missing tables
-    and columns are reported at once, naming the bundle, the check (its index in the bundle) and the column,
-    with a result_table, keys_table or log_path that can't be written. No data is read.
+    With --connect, database_setup runs (as for `koality run`, including `extensions`), and the queries a run
+    sends are bound without reading data: at the source each fetch, aggregate, source and remote side's query
+    (DuckDB's binder, BigQuery's dry run, Snowflake's and Redshift's EXPLAIN), then each check's own queries in
+    DuckDB, on empty tables with the columns and types those return. All errors are reported at once, naming the
+    bundle, the check (its index in the bundle) and the error, with a result_table, keys_table or log_path that
+    can't be written. A source that can't bind a query has its tables and columns looked up by name.
 
     Exit codes:
 
-        0: Configuration is valid (and, with --connect, its tables and columns exist).
+        0: Configuration is valid (and, with --connect, its queries bind).
 
-        2: Configuration is invalid, a variable is undefined, or (with --connect) database_setup fails or a table
-        or column is missing.
+        2: Configuration is invalid, a variable is undefined, or (with --connect) database_setup fails or a query
+        doesn't bind (e.g. a table or column is missing).
 
         130: Validation was interrupted (143: by SIGTERM).
 
@@ -1452,7 +1454,7 @@ def validate(  # noqa: C901, PLR0912, PLR0915
         if _is_interruption(e):
             _exit_interrupted()
         cause = f": {e.__cause__}" if isinstance(e, DatabaseError) and e.__cause__ else ""
-        msg = f"Could not check the tables and columns of '{config_path}': {e}{cause}"
+        msg = f"Could not check the queries of '{config_path}' on its database: {e}{cause}"
         raise RunError(_mask_variables(msg, variables)) from e
     except KeyboardInterrupt:
         _exit_interrupted()
@@ -1465,13 +1467,13 @@ def validate(  # noqa: C901, PLR0912, PLR0915
         raise SystemExit(EXIT_ERROR) from e
     if problems:
         listed = "\n".join(f"- {problem}" for problem in problems)
-        msg = f"Configuration '{config_path}' reads tables or columns that don't exist or can't be read:\n{listed}"
+        msg = f"Configuration '{config_path}' would fail when run:\n{listed}"
         raise RunError(_mask_variables(msg, variables))
-    _echo_escaped(f"Configuration '{config_path}' is valid, and all its tables and columns exist.")
+    _echo_escaped(f"Configuration '{config_path}' is valid, and its queries bind on its database.")
 
 
 def _find_missing_columns(config: Config, variables: dict[str, str]) -> list[str]:
-    """Run the config's setup and return its missing tables and columns (`CheckExecutor.find_missing_columns`).
+    """Run the config's setup and return what its run would fail on there (`CheckExecutor.find_missing_columns`).
 
     Also a log_path that can't be written.
 
@@ -1527,7 +1529,8 @@ def _find_missing_columns(config: Config, variables: dict[str, str]) -> list[str
     default=False,
     help="Also run database_setup, write the SQL for the attached database's backend, and add DuckDB's plan "
     "(EXPLAIN, which doesn't run the query) of each fetch query (or, without a database_accessor, each check's query); "
-    "for BigQuery, a dry run with the bytes it would process, and their total.",
+    "for Snowflake and Redshift, their EXPLAIN; for BigQuery, a dry run with the bytes it would process, and their "
+    "total.",
 )
 @click.option(
     "--price-per-tib",
