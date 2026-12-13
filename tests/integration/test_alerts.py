@@ -1,6 +1,7 @@
 # Copyright (c) 2026 koality maintainers
 """Alerts: a run's failed checks POSTed to Slack, Microsoft Teams or a webhook (here: a local HTTP server)."""
 
+import gc
 import json
 import logging
 import threading
@@ -14,7 +15,7 @@ import pytest
 import yaml
 from click.testing import CliRunner
 
-from koality.cli import EXIT_CHECKS_FAILED, EXIT_ERROR, EXIT_OK, cli
+from koality.cli import EXIT_CHECKS_FAILED, EXIT_ERROR, EXIT_INTERRUPTED, EXIT_OK, cli
 from koality.exceptions import DatabaseError
 from koality.executor import CheckExecutor
 from koality.models import Config
@@ -436,3 +437,48 @@ def test_an_interrupted_result_table_write_sends_nothing(
         executor.run()
 
     assert webhook.bodies("/errors") == []
+
+
+@pytest.mark.parametrize("days", [[], ["--from", "2024-01-10", "--to", "2024-01-11"]], ids=["a day", "a range"])
+def test_an_interrupted_alert_keeps_the_finished_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    days: list[str],
+) -> None:
+    """The results are persisted, log_path written and the report too, before the alert, which a SIGTERM may cut short.
+
+    https://github.com/ottogroup/koality/issues/647
+    """
+
+    def interrupted(*_: object) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("koality.alerts._send", interrupted)
+    config = yaml.safe_load(
+        _config(
+            tmp_path,
+            [{"type": "webhook", "url": "https://alerts.example/hook"}],
+            [{"name": "o", "checks": [FAILING]}],
+        ).read_text(),
+    )
+    config["database_setup"] += f"ATTACH '{tmp_path / 'results.duckdb'}' AS res;"
+    log_path, report_path = tmp_path / "koality.log", tmp_path / "report.json"
+    config["defaults"] |= {"result_table": "res.main.results", "log_path": str(log_path)}
+    config_path = tmp_path / "checks.yaml"
+    config_path.write_text(yaml.safe_dump(config))
+    log_path.write_text("an earlier run's block\n")
+
+    exit_code = _run(config_path, "--format", "json", "--output", str(report_path), *days)
+
+    assert exit_code == EXIT_INTERRUPTED
+    checks = 2 if days else 1  # 2024-01-11 has no data
+    assert f": FAIL ({checks} checks, {checks} failed, 0 errored)" in log_path.read_text().splitlines()[0]
+    # Closes the run's connection, which the interruption's traceback kept, with the file attached
+    gc.collect()
+    with duckdb.connect(str(tmp_path / "results.duckdb")) as results:
+        assert results.sql("SELECT count(*) FROM results").fetchall() == [(checks,)]
+    report = json.loads(report_path.read_text())
+    assert report["summary"]["failed"] == checks
+    # The run went through: only its alert was interrupted
+    assert report["error"] is None
+    assert report["insert_timestamp"] is not None

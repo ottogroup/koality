@@ -1,12 +1,15 @@
 # Copyright (c) 2026 koality maintainers
 """Integration tests for reading source tables from an attached (non-BigQuery) database."""
 
+from pathlib import Path
+
 import duckdb
 import pytest
 
 from koality.exceptions import DatabaseError, KoalityError
 from koality.executor import CheckExecutor
 from koality.models import Config
+from koality.utils import identify_database_provider
 
 pytestmark = pytest.mark.integration
 
@@ -125,6 +128,83 @@ def test_missing_table_still_fails() -> None:
     """When neither the accessor catalog nor the default lookup has the table, the run fails."""
     with pytest.raises(DatabaseError, match="Failed to load data for table missing"):
         _run(_config("missing"))
+
+
+def test_a_missing_tables_error_is_logged_without_traceback(caplog: pytest.LogCaptureFixture) -> None:
+    """Its traceback only at debug level (`koality run -v`): the error says it (https://github.com/ottogroup/koality/issues/655)."""
+    with caplog.at_level("DEBUG", logger="koality.executor"), pytest.raises(DatabaseError):
+        _run(_config("missing"))
+
+    records = [record for record in caplog.records if record.getMessage() == "Failed to load data for table missing"]
+    assert [(record.levelname, record.exc_info is not None) for record in records] == [("DEBUG", True)]
+
+
+def test_a_misspelled_database_accessor_names_the_attached_databases() -> None:
+    """https://github.com/ottogroup/koality/issues/659."""
+    with pytest.raises(
+        DatabaseError,
+        match=r"^Database accessor 'warehose' isn't an attached database; attached databases: warehouse\.$",
+    ):
+        _run(_config("orders", database_accessor="warehose"))
+
+
+@pytest.mark.parametrize(
+    ("setup", "notes"),
+    [
+        (
+            WAREHOUSE_SETUP,
+            [
+                (
+                    "Without a database_accessor, the tables are read from the current database (memory); attached "
+                    "databases: warehouse. Set e.g. `database_accessor: warehouse` to read the tables there."
+                ),
+            ],
+        ),
+        # Nothing attached: nothing to name
+        ("", []),
+        # Not the database it was read from
+        (
+            "ATTACH ':memory:' AS warehouse; ATTACH ':memory:' AS shop; USE warehouse;",
+            [
+                (
+                    "Without a database_accessor, the tables are read from the current database (warehouse); "
+                    "attached databases: shop. Set e.g. `database_accessor: shop` to read the tables there."
+                ),
+            ],
+        ),
+    ],
+    ids=["attached", "none attached", "used"],
+)
+def test_a_missing_table_without_database_accessor_names_the_attached_databases(setup: str, notes: list[str]) -> None:
+    """The table may be in an attached database (https://github.com/ottogroup/koality/issues/659)."""
+    with pytest.raises(DatabaseError, match="Error while executing data check query on orders") as excinfo:
+        _run(_config("orders", setup, database_accessor=""))
+
+    assert getattr(excinfo.value, "__notes__", []) == notes
+
+
+def test_a_missing_table_of_a_database_has_no_note_of_the_attached_databases() -> None:
+    """Its database is named: database_accessor wouldn't find it (https://github.com/ottogroup/koality/issues/659)."""
+    with pytest.raises(DatabaseError, match=r"Error while executing data check query on warehouse\.nope") as excinfo:
+        _run(_config("warehouse.nope", database_accessor=""))
+
+    assert not hasattr(excinfo.value, "__notes__")
+
+
+def test_a_misspelled_database_accessor_names_the_connections_database_file(tmp_path: Path) -> None:
+    """Which is an accessor too, unlike an in-memory connection's `memory` (https://github.com/ottogroup/koality/issues/659)."""
+    conn = duckdb.connect(str(tmp_path / "warehouse.duckdb"))
+    try:
+        with pytest.raises(DatabaseError, match=r"attached databases: warehouse\.$"):
+            identify_database_provider(conn, "warehose")
+    finally:
+        conn.close()
+
+
+def test_a_misspelled_database_accessor_names_a_used_database_but_not_duckdbs_own() -> None:
+    """Also after `USE` (https://github.com/ottogroup/koality/issues/659)."""
+    with pytest.raises(DatabaseError, match=r"attached databases: warehouse\.$"):
+        _run(_config("orders", WAREHOUSE_SETUP + "USE warehouse;", database_accessor="warehose"))
 
 
 def _with_wrapped_queries(executor: CheckExecutor) -> list[str]:

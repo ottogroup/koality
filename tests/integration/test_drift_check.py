@@ -31,7 +31,7 @@ INSERT INTO {p}events VALUES
 
 def _psi(pairs: list[tuple[float, float]]) -> float:
     """Return the PSI of (actual, expected) shares, with a share of 0 counted as 0.0001."""
-    return round(sum((a - e) * math.log(a / e) for a, e in ((max(a, 1e-4), max(e, 1e-4)) for a, e in pairs)), 4)
+    return sum((a - e) * math.log(a / e) for a, e in ((max(a, 1e-4), max(e, 1e-4)) for a, e in pairs))
 
 
 def _config(accessor: str, *checks: dict[str, Any], day: str = "2024-01-10") -> Config:
@@ -92,7 +92,7 @@ def test_value_against_the_reference_days(accessor: str, check: dict[str, Any], 
     """The checked day's values of shop A (without NULLs) against those of the 3 days before."""
     (result,) = _run(accessor, _drift(upper_threshold=0.1, **check))
 
-    assert (result["METRIC_NAME"], result["VALUE"], result["RESULT"]) == (name, value, "FAIL")
+    assert (result["METRIC_NAME"], result["VALUE"], result["RESULT"]) == (name, pytest.approx(value), "FAIL")
 
 
 @pytest.mark.parametrize("check", [{}, {"check_column": "x", "bins": 4}, {"check_column": "x", "method": "ks"}])
@@ -109,7 +109,7 @@ def test_a_new_value_counts_with_a_small_share(accessor: str) -> None:
 
     (result,) = _run(accessor, _drift(reference_days=1, upper_threshold=0.2), more_rows=new_value)
 
-    assert result["VALUE"] == _psi([(0.2, 0.5), (0.6, 0.5), (0.2, 0)])
+    assert result["VALUE"] == pytest.approx(_psi([(0.2, 0.5), (0.6, 0.5), (0.2, 0)]))
 
 
 def test_diagnostics_list_the_values_whose_share_changed_most() -> None:
@@ -224,3 +224,85 @@ def test_bins_on_a_misspelled_column_are_the_querys_error() -> None:
     assert result["RESULT"] == "ERROR"
     assert 'Referenced column "catt" not found' in str(check.message)
     assert "bins need" not in str(check.message)
+
+
+def _run_on(accessor: str, rows: str, *checks: dict[str, Any]) -> list[dict]:
+    """Run the checks on shop A's `rows` (a query of d, cat and x) as the table events."""
+    conn = duckdb.connect()
+    if accessor:
+        conn.execute(f"ATTACH ':memory:' AS {accessor}")
+    table = f"{accessor}.events" if accessor else "events"
+    conn.execute(f"CREATE TABLE {table} AS SELECT d, 'A' AS shop, cat, CAST(x AS DOUBLE) AS x FROM ({rows})")  # noqa: S608
+    return CheckExecutor(_config(accessor, *checks), duckdb_client=conn, send_alerts=False).run()
+
+
+def _day(day: str, first: int, rows: int) -> str:
+    """Return a query of `rows` rows of `day`: the `first` ones with cat 'a' and x 1, the others 'b' and 2."""
+    return (
+        f"SELECT DATE '{day}' AS d, IF(i < {first}, 'a', 'b') AS cat, IF(i < {first}, 1, 2) AS x "  # noqa: S608
+        f"FROM range({rows}) t(i)"
+    )
+
+
+@pytest.mark.parametrize("method", ["psi", "ks"])
+def test_a_drift_just_above_the_threshold_fails(accessor: str, method: str) -> None:
+    """Unrounded: 30001 of 100000 rows against 30000 of 100000 the day before is a drift above 0.
+
+    https://github.com/ottogroup/koality/issues/643
+    """
+    rows = f"{_day('2024-01-09', 30000, 100000)} UNION ALL {_day('2024-01-10', 30001, 100000)}"
+    check = _drift(check_column="cat" if method == "psi" else "x", method=method, reference_days=1, upper_threshold=0)
+
+    (result,) = _run_on(accessor, rows, check)
+
+    assert result["RESULT"] == "FAIL"
+    assert 0 < result["VALUE"] < 1e-4
+
+
+@pytest.mark.parametrize(("threshold", "status"), [(0.1, "SUCCESS"), (0.0999999, "FAIL")])
+def test_a_ks_statistic_is_exact(accessor: str, threshold: float, status: str) -> None:
+    """4 of 10 values up to 1 against 3 of 10 is a KS statistic of 0.1, not 0.4 - 0.3 (0.10000000000000003).
+
+    https://github.com/ottogroup/koality/issues/643
+    """
+    rows = f"{_day('2024-01-09', 3, 10)} UNION ALL {_day('2024-01-10', 4, 10)}"
+
+    check = _drift(check_column="x", method="ks", reference_days=1, upper_threshold=threshold)
+
+    (result,) = _run_on(accessor, rows, check)
+
+    assert (result["VALUE"], result["RESULT"]) == (0.1, status)
+
+
+@pytest.mark.parametrize(("bins", "value"), [(3, 5.0298), (6, 4.7155)])
+def test_bin_edges_are_the_exact_quantiles(bins: int, value: float) -> None:
+    """Tertiles of 1 to 7 are 3 and 5, not 2.999998 and 5.000002 (https://github.com/ottogroup/koality/issues/665)."""
+    reference = " UNION ALL ".join(f"SELECT DATE '2024-01-09' AS d, 'a' AS cat, {x} AS x" for x in range(1, 8))
+    checked = " UNION ALL ".join(f"SELECT DATE '2024-01-10', 'a', {x}" for x in (1, 2, 3, 3))
+    check = _drift(check_column="x", bins=bins, reference_days=1, upper_threshold=3)
+
+    (result,) = _run_on("", f"{reference} UNION ALL {checked}", check)
+
+    assert result["VALUE"] == pytest.approx(value, abs=1e-4)
+
+
+@pytest.mark.parametrize("column_type", ["DECIMAL(10, 0)", "DECIMAL(10, 1)", "FLOAT", "DATE"])
+def test_bin_edges_of_any_column_type_are_its_quantiles(column_type: str) -> None:
+    """A DECIMAL's edges aren't cut off at its scale: -1 to -4 split at -2.5, not -2, as INTEGERs and dates do.
+
+    https://github.com/ottogroup/koality/issues/664
+    """
+    as_type = "DATE '2024-01-01' + CAST(x AS INTEGER)" if column_type == "DATE" else f"CAST(x AS {column_type})"
+    rows = (
+        f"SELECT d, cat, {as_type} AS x FROM ("  # noqa: S608
+        "SELECT DATE '2024-01-09' AS d, 'a' AS cat, -1 - i AS x FROM range(4) t(i) "
+        "UNION ALL SELECT DATE '2024-01-10', 'a', -2 FROM range(2))"
+    )
+    conn = duckdb.connect()
+    conn.execute(f"CREATE TABLE events AS SELECT d, 'A' AS shop, cat, x FROM ({rows})")  # noqa: S608
+    check = _drift(check_column="x", bins=2, reference_days=1, upper_threshold=3)
+
+    (result,) = CheckExecutor(_config("", check), duckdb_client=conn, send_alerts=False).run()
+
+    # Both of the checked day's -2 are in the upper bin, against half of the reference days' values
+    assert result["VALUE"] == pytest.approx(_psi([(0, 0.5), (1, 0.5)]))

@@ -29,7 +29,8 @@ Plus the [options every check has](index.md#options-of-every-check).
 
 ## Value
 
-`AVG(column)` over the day's rows; NULLs are left out. Named `<column>_avg`. The check passes if `lower_threshold <= value <= upper_threshold`.
+`AVG(column * 1e0)` over the day's rows, of DOUBLEs, as with `aggregate_at_source`, so that both give the same value
+([#666](https://github.com/ottogroup/koality/issues/666)); NULLs are left out. Named `<column>_avg`. The check passes if `lower_threshold <= value <= upper_threshold`.
 
 ## Generated SQL
 
@@ -37,7 +38,7 @@ The query koality runs for the example above, on the rows it fetched for the che
 
 ```sql
 SELECT
-    AVG(amount) AS amount_avg
+    AVG(amount * 1e0) AS amount_avg
 FROM
     "orders"
 WHERE

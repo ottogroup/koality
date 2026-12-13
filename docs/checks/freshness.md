@@ -37,8 +37,9 @@ day (or now, while that day lasts, e.g. for `value: today`), and only rows up to
 by the date filter's column, so a run for an earlier day (e.g. a backfill) gives that day's age; with
 `reference: now` or without a date filter, the time the check runs (UTC). A run for a past day
 (`create_checks(config, day=...)`) measures that to the end of its day, and only rows up to it count
-([#492](https://github.com/ottogroup/koality/issues/492)). Named `<column>_freshness_<unit>`. The check
-passes if `lower_threshold <= value <= upper_threshold`.
+([#492](https://github.com/ottogroup/koality/issues/492)). It isn't rounded, so a second over an `upper_threshold`
+fails it in any unit ([#643](https://github.com/ottogroup/koality/issues/643)). Named `<column>_freshness_<unit>`.
+The check passes if `lower_threshold <= value <= upper_threshold`.
 
 The date filter doesn't select the day's rows (the latest one may be older than the checked day), it only bounds them;
 the other filters, e.g. an identifier filter, select them. koality computes the latest value once per run (checks of
@@ -52,7 +53,7 @@ latest value koality computed once instead of the subquery:
 
 ```sql
 SELECT
-    ROUND((epoch(TIMESTAMP '2024-02-01 00:00:00') - epoch(latest)) / 3600, 3) AS updated_at_freshness_hours
+    (CAST(epoch_us(TIMESTAMP '2024-02-01 00:00:00') AS HUGEINT) - epoch_us(latest)) * 1e0 / 3600000000 AS updated_at_freshness_hours
 FROM
     (
         SELECT

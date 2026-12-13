@@ -76,6 +76,7 @@ from koality.models import (
     Config,
     DiagnosticsConfig,
     ExtensionConfig,
+    _did_you_mean,
     _GlobalDefaults,
     _names,
     _YamlLoader,
@@ -444,12 +445,14 @@ def run(
     adaptive_thresholds read them. A day that stops with an error stops the run (exit code 2): the earlier days'
     results are written, and the report, the alerts and log_path have them.
 
-    The configuration's alerts (defaults.alerts) are sent after the checks ran, unless --no-alerts is given.
+    The configuration's alerts (defaults.alerts) are sent after the checks ran and their results were written,
+    unless --no-alerts is given.
 
     A report (--format) has every check's result, value, thresholds and, for a failed check, its message and
-    diagnostics. It's written after the checks ran, also when they failed; not if the run stopped with an error
-    before (exit code 2 from the configuration, database setup or data loading), and then a file at --output from
-    an earlier run is removed.
+    diagnostics. It's written after the checks ran, also when they failed, or when the run stopped with an error or
+    was interrupted after them: before their results were written, it says so; while the alerts were sent, after
+    them, it's that of a run that went through. Not if the run stopped before (exit code 2 from the configuration,
+    database setup or data loading), and then a file at --output from an earlier run is removed.
 
     Exit codes:
 
@@ -596,8 +599,9 @@ def _run_and_report(
     try:
         # Without days as before, e.g. for a subclass's run() without them
         check_executor.run(days) if days else check_executor.run()
-    except Exception:
-        # The checks ran, but persisting their results or writing log_path failed: still report them
+    except (Exception, KeyboardInterrupt):
+        # The checks (or some days') ran, but the run stopped after them, e.g. persisting their results failed or an
+        # alert was interrupted: still report them (https://github.com/ottogroup/koality/issues/647)
         if report_format is not None and check_executor.result_dicts:
             with contextlib.suppress(Exception):
                 _write_report(check_executor, report_format, output)
@@ -615,6 +619,7 @@ def _with_causes(error: BaseException) -> str:
     table ..." (https://github.com/ottogroup/koality/issues/595). An ExtensionError's message already repeats its cause.
     """
     text = str(error)
+    top = error
     seen = {id(error)}
     while isinstance(error, KoalityError) and error.__cause__ and not isinstance(error, ExtensionError):
         error = error.__cause__
@@ -625,7 +630,8 @@ def _with_causes(error: BaseException) -> str:
         # the check's own error (https://github.com/ottogroup/koality/issues/639)
         if not text.endswith(f": {error}"):
             text += f": {error}"
-    return text
+    # E.g. the attached databases of a missing table's (https://github.com/ottogroup/koality/issues/659)
+    return "\n".join([text, *getattr(top, "__notes__", [])])
 
 
 def _write_report(check_executor: CheckExecutor, report_format: ReportFormat, output: Path | None) -> None:
@@ -870,13 +876,58 @@ def _apply_single_overwrite(
         # Also an empty `defaults:` (https://github.com/ottogroup/koality/issues/550)
         if config_dict.get("defaults") is None:
             config_dict["defaults"] = {}
+        _reject_unknown_name(config_dict, parts[1:], path)
         _set_value_at_path(config_dict["defaults"], parts[1:], value, is_check_level=False, path=path)
         return
 
     # Default: apply to global defaults (implicit)
     if config_dict.get("defaults") is None:
         config_dict["defaults"] = {}
+    _reject_unknown_name(config_dict, parts, path)
     _set_value_at_path(config_dict["defaults"], parts, value, is_check_level=False, path=path)
+
+
+def _reject_unknown_name(config_dict: dict[str, Any], parts: list[str], path: str) -> None:
+    """Raise BadParameter if `parts` name neither a filter of the global defaults nor a setting.
+
+    Naming the closest name, rather than the defaults' "Unknown key(s)" (https://github.com/ottogroup/koality/issues/654).
+    """
+    defaults = config_dict.get("defaults")
+    filters = defaults.get("filters", {}) if isinstance(defaults, dict) else None
+    if not isinstance(filters, dict) or len(parts) != 1 or parts[0] in filters or parts[0] in _KNOWN_CHECK_FIELDS:
+        # Left for the validation to report, resp. set
+        return
+    name = parts[0]
+    if name in Config.model_fields:
+        msg = f"Can't set {path}: -o sets the defaults' settings and filters, not the configuration's {name}"
+        raise click.BadParameter(msg)
+    if paths := _filter_paths(config_dict, name):
+        msg = f"Can't set {path}: {name!r} is a filter of a bundle or check: set {' or '.join(paths)}"
+        raise click.BadParameter(msg)
+    names = [str(filter_name) for filter_name in filters]
+    msg = (
+        f"Can't set {path}: no filter or setting named {name!r} "
+        f"(the defaults' filters: {', '.join(repr(filter_name) for filter_name in names) or 'none'})."
+        f"{_did_you_mean(name, [*names, *_KNOWN_CHECK_FIELDS])}"
+    )
+    raise click.BadParameter(msg)
+
+
+def _filter_paths(config_dict: dict[str, Any], name: str) -> list[str]:
+    """Return the `-o` paths of the bundles' and checks' filters named `name`, e.g. check_bundles.b.0.shop."""
+    paths = []
+    bundles = config_dict.get("check_bundles")
+    for bundle in bundles if isinstance(bundles, list) else []:
+        if not isinstance(bundle, dict):
+            continue
+        defaults, checks = bundle.get("defaults"), bundle.get("checks")
+        owners = [("", defaults), *((f".{index}", check) for index, check in enumerate(checks or []))]
+        paths += [
+            f"check_bundles.{bundle.get('name')}{where}.{name}"
+            for where, owner in owners
+            if isinstance(owner, dict) and isinstance(owner.get("filters"), dict) and name in owner["filters"]
+        ]
+    return paths
 
 
 def _inherit_mapping(target: object, parts: list[str], *levels: dict[str, Any]) -> None:
@@ -1234,8 +1285,10 @@ def _read_config(config_path: Path, overwrites: tuple[str, ...], variables: dict
     except (OSError, UnicodeDecodeError) as e:
         msg = f"Configuration '{config_path}' could not be read: {e}"
         raise RunError(msg) from e
-    except ValidationError:
-        raise
+    except (ValidationError, yaml.YAMLError) as e:
+        # Naming the file, as the other commands do (https://github.com/ottogroup/koality/issues/661)
+        msg = f"Configuration '{config_path}' is invalid:\n{e}"
+        raise RunError(msg) from e
     except ValueError as e:
         msg = f"Configuration '{config_path}' is invalid: {e}"
         raise RunError(msg) from e
@@ -1262,7 +1315,7 @@ def _load_config_with_overwrites(
         Parsed and validated Config object with overwrites and variables applied.
 
     """
-    config_dict = load_yaml(Path(config_path).read_text(encoding="utf-8")) or {}
+    config_dict = load_yaml(Path(config_path).read_text(encoding="utf-8"), config_path) or {}
     if not isinstance(config_dict, dict):
         msg = f"Configuration '{config_path}' must be a mapping, got {type(config_dict).__name__}."
         raise click.ClickException(msg)

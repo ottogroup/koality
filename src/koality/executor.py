@@ -63,6 +63,7 @@ from koality.models import (
 from koality.utils import (
     _PLAIN_NAME,
     DUCKDB_DIALECT,
+    attached_databases,
     fixed_run_day,
     flat_column,
     format_sql,
@@ -147,6 +148,15 @@ def _is_interruption(error: BaseException) -> bool:
     return (isinstance(error, RuntimeError) and str(error) == "Query interrupted") or any(
         isinstance(cause, duckdb.InterruptException) for cause in (error, error.__cause__)
     )
+
+
+def run_error_text(error: BaseException) -> str:
+    """Return how reports and alerts name `error`, which stopped a run: `interrupted`, or its type only.
+
+    Not its text, which may repeat database_setup's variables (e.g. a password in a connection string), which the
+    executor can't mask (https://github.com/ottogroup/koality/issues/216).
+    """
+    return "interrupted" if _is_interruption(error) else f"{type(error).__name__} (see the run's log)"
 
 
 def _write_run_error(config: Config, log_path: str, error: BaseException, *, interrupted: bool = False) -> None:
@@ -1371,6 +1381,14 @@ class CheckExecutor:
         self.check_durations: list[float] = []
         #: The INSERT_TIMESTAMP of the rows the latest run wrote into `result_table` or `keys_table`, None if none
         self.written_insert_timestamp: dt.datetime | None = None
+        #: Each check's (in the order of `checks`) of a run of several days, whose days each write their own; empty
+        #: otherwise, when all have `written_insert_timestamp` (https://github.com/ottogroup/koality/issues/649)
+        self.check_insert_timestamps: list[dt.datetime | None] = []
+        #: The error (`run_error_text`: its type, or `interrupted`) that stopped the latest run after (some of) its
+        #: checks had results: writing them or log_path, or on the day `stopped_on` of a run of several days; None if
+        #: none, for the reports (https://github.com/ottogroup/koality/issues/648). Not the error itself, whose
+        #: traceback would keep the executor and its connection alive.
+        self.run_error: str | None = None
         try:
             _check_settings(config)
             self._check_log_path()
@@ -1488,6 +1506,11 @@ class CheckExecutor:
         """Write to `log_path`, if any, that the run stopped with `error` before its checks had results."""
         if self.log_path:
             _write_run_error(self.config, self.log_path, error, interrupted=_is_interruption(error))
+
+    @property
+    def stopped_on(self) -> dt.date | None:
+        """The day of a run of several days that stopped with `run_error`, None if none."""
+        return self._stopped_on if self.run_error is not None else None
 
     @property
     def backend(self) -> Backend:
@@ -2495,6 +2518,7 @@ class CheckExecutor:
         """
         self.started_at, started = dt.datetime.now(tz=dt.UTC), time.perf_counter()
         self.duration_seconds, self.check_durations, self.written_insert_timestamp = None, [], None
+        self.check_insert_timestamps, self.run_error = [], None
         self.checks = []
         self.result_dicts = []
         self.check_failed = self.check_errored = True
@@ -2569,8 +2593,12 @@ class CheckExecutor:
                 )
 
     def _log_fatal(self, msg: str, error: BaseException) -> None:
-        """Log `msg` about `error`, which stops the run, with its traceback, masked_values masked."""
-        self._log_traceback(logging.ERROR, msg, error)
+        """Log `msg` about `error`, which stops the run, with its traceback, masked_values masked.
+
+        At debug level (`koality run -v`): the error raised for it says it, and a user's mistake such as a misspelled
+        column doesn't need koality's traceback (https://github.com/ottogroup/koality/issues/655).
+        """
+        self._log_traceback(logging.DEBUG, msg, error)
 
     def _log_traceback(self, level: int, msg: str, error: BaseException) -> None:
         """Log `msg` about `error` at `level`, with its traceback, masked_values masked.
@@ -2602,7 +2630,11 @@ class CheckExecutor:
             # From now on, we query the in-memory DB, so we don't need the accessor
             cache_key = self._get_dataset_cache_key(check_instance)
             if cache_key not in self._data_existence_cache:
-                self._data_existence_cache[cache_key] = check_instance.find_empty_table(self.duckdb_client)
+                try:
+                    self._data_existence_cache[cache_key] = check_instance.find_empty_table(self.duckdb_client)
+                except DatabaseError as e:
+                    self._note_missing_accessor(e, check_instance.table)
+                    raise
                 self._data_check_errors[cache_key] = check_instance.data_check_error
             else:
                 # Its filters' or column's error too, which its own query may not read
@@ -2811,7 +2843,10 @@ class CheckExecutor:
             log.warning("Deprecated: %s", deprecation)
 
     def run(self, days: Sequence[dt.date] = ()) -> list[dict]:
-        """Execute all checks, send the config's alerts, persist the results and write the log; return the results.
+        """Execute all checks, persist the results, write the log and send the config's alerts; return the results.
+
+        The alerts go last, so that one interrupted (e.g. by a SIGTERM while a webhook answers slowly) doesn't lose the
+        results (https://github.com/ottogroup/koality/issues/647); a run interrupted before them sends none.
 
         With `days` (`koality run --from/--to`), the checks run once per day, oldest first, the config moved to it
         (`day_configs`). A day's results and keys are persisted before the next day's checks run, so that the next
@@ -2823,14 +2858,12 @@ class CheckExecutor:
             >>> results = CheckExecutor(config).run()  # doctest: +SKIP
 
         """
-        # Imported here: koality.alerts uses koality.report, which imports this module
-        from koality.alerts import send_alerts  # noqa: PLC0415
-
         self._warn_deprecations()
         if not any(bundle.checks for bundle in self.config.check_bundles):
             # Its run is green, which reads as "all checks passed" (https://github.com/ottogroup/koality/issues/635)
             log.warning("The configuration has no checks, so the run checks nothing")
         self._stopped_on = None
+        self.run_error = None
         try:
             if days:
                 self._execute_days(days)
@@ -2840,14 +2873,6 @@ class CheckExecutor:
             self._report_stopped_run(e)
             raise
         log.info("Ran %d checks", len(self.checks))
-        # Before persisting the results, so that an alert goes out even if that fails
-        if self.send_alerts:
-            try:
-                send_alerts(self)
-            except Exception as e:  # noqa: BLE001 - logged with its traceback
-                # An alert never changes the run's result
-                self._log_traceback(logging.ERROR, "Could not send the alerts", e)
-
         if self.check_failed or self.check_warned:
             log.info(self.get_failed_checks_msg())
 
@@ -2857,46 +2882,77 @@ class CheckExecutor:
         try:
             # The days' results were persisted as they ran
             self._persist_and_write_log(persist=not days)
-        except Exception as e:
-            # The checks' alert went out, but the run fails (https://github.com/ottogroup/koality/issues/217);
-            # an interruption isn't an error to alert about
+        except (Exception, KeyboardInterrupt) as e:
+            self.run_error = run_error_text(e)
+            # The checks' alert still goes out, then the error's: the run fails
+            # (https://github.com/ottogroup/koality/issues/217); an interruption isn't an error to alert about
             if not _is_interruption(e):
+                self._send_checks_alerts()
                 self._send_run_error_alerts(e, checks_ran=True)
             raise
+        # After the results are persisted and log_path is written, so that an alert interrupted (e.g. by a SIGTERM
+        # while waiting for a webhook) doesn't lose them (https://github.com/ottogroup/koality/issues/647)
+        self._send_checks_alerts()
 
         return self.result_dicts
 
-    def _report_stopped_run(self, error: BaseException) -> None:
-        """Report `error`, which stopped the run, to `log_path` and the alerts.
+    def _note_missing_accessor(self, error: DatabaseError, table: str) -> None:
+        """Add a note to `error` of reading `table` naming the attached databases, if it's missing from DuckDB's own.
 
-        A day of `run(days)` after checks had results (`_stopped_on`): the checks' alert of their results, then the
-        error's, and a `log_path` block that says the run failed on that day, with their failures. An interruption, or
-        an error before any results, as before them (`_report_run_error`).
+        Without a database_accessor, a table without a catalog is read from the current database (DuckDB's own, unless
+        database_setup has a `USE`), though database_setup may attach the one that has it (https://github.com/ottogroup/koality/issues/659).
         """
-        if self._stopped_on is None or not self.result_dicts:
-            self._report_run_error(error)
+        if self.config.database_accessor or len(split_table_name(table)) > 1 or not _is_missing_table(error.__cause__):
             return
-        if _is_interruption(error):
-            # Not alerted, as any interruption
-            if self.log_path:
-                try:
-                    self._write_log_file(self.log_path, stopped=(error, self._stopped_on))
-                except OSError:
-                    log.exception("Could not write the log file %s", self.log_path)
+        try:
+            (current,) = self.duckdb_client.execute("SELECT current_database()").fetchone() or (None,)
+            attached = [name for name in attached_databases(self.duckdb_client) if name != current]
+        except duckdb.Error:
+            return
+        if attached:
+            error.add_note(
+                f"Without a database_accessor, the tables are read from the current database ({current}); attached "
+                f"databases: {', '.join(attached)}. Set e.g. `database_accessor: {attached[0]}` to read the tables "
+                "there.",
+            )
+
+    def _send_checks_alerts(self) -> None:
+        """Send the config's alerts about the checks' results (`koality.alerts.send_alerts`), if `send_alerts`.
+
+        A failure to send is logged: an alert never changes the run's result.
+        """
+        if not self.send_alerts:
             return
         # Imported here: koality.alerts uses koality.report, which imports this module
         from koality.alerts import send_alerts  # noqa: PLC0415
 
+        try:
+            send_alerts(self)
+        except Exception as e:  # noqa: BLE001 - logged with its traceback
+            self._log_traceback(logging.ERROR, "Could not send the alerts", e)
+
+    def _report_stopped_run(self, error: BaseException) -> None:
+        """Report `error`, which stopped the run, to `log_path` and the alerts.
+
+        A day of `run(days)` after checks had results (`_stopped_on`): `run_error` for the report, a `log_path` block
+        that says the run failed (or was interrupted) on that day, with their failures, then, unless interrupted, the
+        checks' alert of their results and the error's. An error or interruption before any results as any such
+        (`_report_run_error`).
+        """
+        if self._stopped_on is None or not self.result_dicts:
+            self._report_run_error(error)
+            return
+        # First, so that the report says it also if an alert is interrupted
+        self.run_error = run_error_text(error)
         if self.log_path:
             try:
                 self._write_log_file(self.log_path, stopped=(error, self._stopped_on))
             except OSError:
                 log.exception("Could not write the log file %s", self.log_path)
-        if self.send_alerts:
-            try:
-                send_alerts(self)
-            except Exception as e:  # noqa: BLE001 - logged with its traceback
-                self._log_traceback(logging.ERROR, "Could not send the alerts", e)
+        if _is_interruption(error):
+            # Not alerted, as any interruption
+            return
+        self._send_checks_alerts()
         self._send_run_error_alerts(error, stopped_on=self._stopped_on)
 
     def _execute_days(self, days: Sequence[dt.date]) -> None:
@@ -2905,7 +2961,8 @@ class CheckExecutor:
         If a day stops with an error, it is `_stopped_on`, and `checks` and `result_dicts` are those that had results:
         the earlier days', and the day's if writing them failed. `started_at` is the first day's start, and
         `duration_seconds` and `check_durations` are all days' (loading the data and running the checks, as a day's), so
-        that the reports' run covers the range; `written_insert_timestamp` is the latest day's that wrote rows.
+        that the reports' run covers the range; `written_insert_timestamp` is the latest day's that wrote rows, and
+        `check_insert_timestamps` each check's day's.
         """
         self._stopped_on = None
         plan = day_configs(self.config, days, self.selection)
@@ -2916,6 +2973,7 @@ class CheckExecutor:
         duration = 0.0
         durations: list[float] = []
         written: dt.datetime | None = None
+        timestamps: list[dt.datetime | None] = []
         try:
             for day, (day_config, run_day_) in zip(sorted(set(days)), plan, strict=True):
                 self._stopped_on = day
@@ -2929,17 +2987,21 @@ class CheckExecutor:
                 checks_ += self.checks
                 results += self.result_dicts
                 durations += self.check_durations
+                # With the checks, so that the lists stay alike, then the day's once written
+                day_checks = len(self.checks)
+                timestamps += [None] * day_checks
                 self.insert_timestamp = dt.datetime.now(tz=dt.UTC)
                 try:
                     self._persist()
                 finally:
                     written = self.written_insert_timestamp or written
+                    timestamps[len(timestamps) - day_checks :] = [self.written_insert_timestamp] * day_checks
             self._stopped_on = None
         finally:
             self.config = config
             self.checks, self.result_dicts = checks_, results
             self.started_at, self.duration_seconds, self.check_durations = started_at, duration, durations
-            self.written_insert_timestamp = written
+            self.written_insert_timestamp, self.check_insert_timestamps = written, timestamps
         self.check_errored = any(check.status == "ERROR" for check in self.checks)
         self.check_failed = self.check_errored or any(check.status == "FAIL" for check in self.checks)
         self.check_warned = any(check.status == "WARN" for check in self.checks)
@@ -2954,26 +3016,33 @@ class CheckExecutor:
     def _persist_and_write_log(self, *, persist: bool = True) -> None:
         """Persist the results and keys, then write `log_path`: also if persisting fails, whose error is then raised.
 
-        Written also then, so that an earlier run's file doesn't report its failures as this run's.
+        Written also then, so that an earlier run's file doesn't report its failures as this run's; if persisting was
+        interrupted, its header says so, not the checks' result of a run that went through.
         """
         try:
             if persist:
                 self._persist()
-        except BaseException:
+        except BaseException as e:
             if self.log_path:
-                self._write_log(self.log_path, raises=False)
+                self._write_log(self.log_path, raises=False, stopped=(e, None) if _is_interruption(e) else None)
             raise
         if self.log_path:
             self._write_log(self.log_path)
 
-    def _write_log(self, log_path: str, *, raises: bool = True) -> None:
+    def _write_log(
+        self,
+        log_path: str,
+        *,
+        raises: bool = True,
+        stopped: tuple[BaseException, dt.date | None] | None = None,
+    ) -> None:
         """Write the run's block to `log_path` (`_write_log_file`), or raise a KoalityError that says it couldn't.
 
         A KoalityError, which the CLI reports without a traceback (https://github.com/ottogroup/koality/issues/556);
         only logged without `raises`, e.g. after persisting the results failed, whose error the run raises.
         """
         try:
-            self._write_log_file(log_path)
+            self._write_log_file(log_path, stopped=stopped)
         except OSError as e:
             msg = f"Could not write the log file '{log_path}'"
             if not raises:
@@ -2981,13 +3050,14 @@ class CheckExecutor:
                 return
             raise KoalityError(msg) from e
 
-    def _write_log_file(self, log_path: str, stopped: tuple[BaseException, dt.date] | None = None) -> None:
+    def _write_log_file(self, log_path: str, stopped: tuple[BaseException, dt.date | None] | None = None) -> None:
         """Write the run's block to `log_path`: a header line with its result, then the failure messages.
 
         Overwritten (`log_mode: overwrite`), the file holds the latest run's failures, and is removed after a run
         without, so that it never reports an earlier run's (https://github.com/ottogroup/koality/issues/198); appended
         (`log_mode: append`), every run adds its block. With `stopped`, the error that stopped a run of several days
-        on a day, after the checks had results: the header says so (`_report_stopped_run`).
+        on a day, after the checks had results: the header says so (`_report_stopped_run`); with no day, an interruption
+        while writing the results (`_persist_and_write_log`).
         """
         # As koality.report's check_records
         results = [
@@ -3014,12 +3084,17 @@ class CheckExecutor:
         header = f"{status} ({counts})"
         if stopped is not None:
             error, day = stopped
-            header = (
-                f"INTERRUPTED: the run was interrupted on {day}, after {len(results)} checks had results"
-                if _is_interruption(error)
-                else f"ERROR: the run failed with {type(error).__name__} on {day}, after {len(results)} checks had "
-                "results (see the run's log)"
-            )
+            if not _is_interruption(error):
+                # Without a day, as a run that went through: writing its results failed, which the run's log says
+                if day is not None:
+                    header = (
+                        f"ERROR: the run failed with {type(error).__name__} on {day}, after {len(results)} checks had "
+                        "results (see the run's log)"
+                    )
+            elif day is None:
+                header = f"INTERRUPTED: the run was interrupted after {len(results)} checks had results, writing them"
+            else:
+                header = f"INTERRUPTED: the run was interrupted on {day}, after {len(results)} checks had results"
         lines = [_log_header(self.config, header), *messages]
         _write_log_block(self.config, log_path, "".join(f"{line}\n" for line in lines))
         log.info("DQM outputs were written to %s", log_path)
