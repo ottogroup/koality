@@ -79,8 +79,8 @@ def test_the_github_actions_recipe_pins_its_actions_as_the_workflows_do() -> Non
     """The recipe pins each action by commit SHA, an action the workflows use at their SHA and version.
 
     Dependabot updates only the workflows' pins, so its pull request bumping such an action fails here until the
-    recipe is updated alike (https://github.com/ottogroup/koality/issues/489). The recipe's other actions
-    (actions/cache, actions/upload-artifact) are only checked to be pinned.
+    recipe is updated alike (https://github.com/ottogroup/koality/issues/489). The recipe's other action
+    (actions/cache) is only checked to be pinned.
     """
     recipe = _USES.findall((DOCS / "recipes" / "github-actions.md").read_text())
     workflows: dict[str, set[tuple[str, str]]] = {}

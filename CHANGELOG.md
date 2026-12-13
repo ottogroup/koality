@@ -62,10 +62,6 @@ Types of changes:
 - SQL Server is tested: the services suite runs every check type against SQL Server 2022 through the community `mssql`
   extension, and writes results and failing keys to it; the docs have a setup page
   ([#450](https://github.com/ottogroup/koality/issues/450))
-- The MySQL docs say how a `TIMESTAMP` is read on a server whose time zone isn't UTC (as the connection's local time)
-  and recommend `SET mysql_session_time_zone = '+00:00'` before the `ATTACH`, which the services suite tests
-  ([#485](https://github.com/ottogroup/koality/issues/485))
-
 - `RowDiffCheck`: the share of keys whose rows differ between two tables in their `compare_columns` (NULL-safe),
   joined on `join_columns`, e.g. a migrated or loaded table against its source; `count_missing` counts the keys in
   only one table too. A failed check lists the differing keys with the columns that differ, and appends them to
@@ -79,6 +75,9 @@ Types of changes:
   DuckDB reads, but from fetched rows for BigQuery, whose `SAFE_CAST` converts some text otherwise; a
   `FreshnessCheck`'s latest value is read with it there
   ([#455](https://github.com/ottogroup/koality/issues/455))
+- The MySQL docs say how a `TIMESTAMP` is read on a server whose time zone isn't UTC (as the connection's local time)
+  and recommend `SET mysql_session_time_zone = '+00:00'` before the `ATTACH`, which the services suite tests
+  ([#485](https://github.com/ottogroup/koality/issues/485))
 
 ### Changed
 
@@ -115,18 +114,6 @@ Types of changes:
 
 ### Fixed
 
-- With `aggregate_at_source`, a value computed at a source comparing text by a case-insensitive collation differed
-  from DuckDB's (a filter on `'ok'` also counted `'OK'` and `'ok '`). Now a check isn't computed in SQL Server if it
-  has a filter on a text value, a `ValueSetCheck`'s text values or a `RangeRatioCheck`'s text bound, nor in SQL
-  Server, MySQL or MariaDB if it counts distinct values; their rows are fetched
-  ([#476](https://github.com/ottogroup/koality/issues/476))
-- A text column the `mssql` extension types as `MSSQL_VARCHAR(n)` or `MSSQL_NVARCHAR(n)` (its default) is text: a
-  `FreshnessCheck` on it failed, and `koality init` proposed no `ValueSetCheck` or `DuplicateCheck` for it
-  ([#477](https://github.com/ottogroup/koality/issues/477))
-- With `identifier_format: column_name`, an identifier filter on a struct's field (`META.SHOP`) named a column BigQuery
-  rejects in a BigQuery `result_table` or `keys_table`: there it is `META_SHOP`. A `ReconciliationCheck`'s aggregate
-  computed in BigQuery kept a trailing semicolon before a `#` comment
-  ([#472](https://github.com/ottogroup/koality/issues/472))
 - A filter's `value: null` with the `=` operator, documented as IS NULL, was rejected as missing a value; a check's
   own explicit `null` is now IS NULL. A value left out, or a `null` in the defaults (a value left for each check to
   set), is still an error ([#430](https://github.com/ottogroup/koality/issues/430))
@@ -218,6 +205,26 @@ Types of changes:
 - A run across midnight UTC mixed two days: today was taken again for each relative date filter, result's `DATE`,
   missing data message and adaptive thresholds' history. A run now has one day, the one its checks were created on
   ([#464](https://github.com/ottogroup/koality/issues/464))
+- A bundle-level `-o` into a mapping (e.g. `check_bundles.b.diagnostics.sample_size=5`, or `filters_left`/
+  `filters_right`) dropped the rest of the mapping the bundle inherits from the global defaults (e.g. its
+  `key_columns`); it keeps it, as a check-level one does ([#469](https://github.com/ottogroup/koality/issues/469))
+- A release's docs weren't deployed when its `pypi` deployment was approved more than 10 minutes after it was
+  published: the Docs workflow waited that long for its version on PyPI. The Release workflow now deploys them itself
+  once it has published the version, however late the approval; a pre-release promoted to a release gets its docs
+  from the Docs workflow, or from its Release run if that still awaits approval
+  ([#502](https://github.com/ottogroup/koality/issues/502))
+- With `aggregate_at_source`, a value computed at a source comparing text by a case-insensitive collation differed
+  from DuckDB's (a filter on `'ok'` also counted `'OK'` and `'ok '`). Now a check isn't computed in SQL Server if it
+  has a filter on a text value, a `ValueSetCheck`'s text values or a `RangeRatioCheck`'s text bound, nor in SQL
+  Server, MySQL or MariaDB if it counts distinct values; their rows are fetched
+  ([#476](https://github.com/ottogroup/koality/issues/476))
+- A text column the `mssql` extension types as `MSSQL_VARCHAR(n)` or `MSSQL_NVARCHAR(n)` (its default) is text: a
+  `FreshnessCheck` on it failed, and `koality init` proposed no `ValueSetCheck` or `DuplicateCheck` for it
+  ([#477](https://github.com/ottogroup/koality/issues/477))
+- With `identifier_format: column_name`, an identifier filter on a struct's field (`META.SHOP`) named a column BigQuery
+  rejects in a BigQuery `result_table` or `keys_table`: there it is `META_SHOP`. A `ReconciliationCheck`'s aggregate
+  computed in BigQuery kept a trailing semicolon before a `#` comment
+  ([#472](https://github.com/ottogroup/koality/issues/472))
 
 ### Security
 
@@ -255,6 +262,24 @@ Types of changes:
 - zizmor runs in CI with the workflow's read-only token, so its online audits check the SHA pins too (that a commit
   belongs to the action's repository and matches its version comment)
   ([#490](https://github.com/ottogroup/koality/issues/490))
+- Releases carry attestations that their wheel and sdist were built from this repository by its release workflow: PEP
+  740 attestations uploaded with them to PyPI, and a build-provenance attestation on GitHub; "Verifying a release" in
+  the docs shows how to check them with `pypi-attestations verify pypi` and `gh attestation verify`
+  ([#496](https://github.com/ottogroup/koality/issues/496))
+- `database_setup` variable values (`-dsv`) are masked in what backends log (BigQuery's warning that it retries a
+  failed query, Snowflake's about a `result_table` it can't find; `Backend.masked_values`, set by the executor)
+  ([#465](https://github.com/ottogroup/koality/issues/465)), and in what `koality init`, `validate --connect` and
+  `explain --connect` log, as `koality run` does ([#469](https://github.com/ottogroup/koality/issues/469))
+- A server's error about an alert masks the alert URL's user (e.g. a token as `https://<token>@host/…`) and the HTTP
+  reason phrase too. A short user, path segment or query value (under 16 characters) with a letter and a digit, as a
+  secret has, is masked alone, as a whole word (`invalid key Ab3x9Q` for `?key=Ab3x9Q`); a short password without
+  both only as a whole word (a password `pass` garbled `password`), others anywhere, as before. `koality validate`
+  warns about an alert that won't be sent for the guess of a user (an `@` after a host without a dot, e.g.
+  `http://relay:8080/notify?to=team@corp.example`), also for a `${VAR}` URL whose variable is set
+  ([#466](https://github.com/ottogroup/koality/issues/466))
+- The release builds the wheel and sdist in a job that can't get an OIDC token, so the build backend and its
+  dependencies can't publish or attest anything; a job in the `pypi` environment attests and publishes them, running
+  none of their build code ([#503](https://github.com/ottogroup/koality/issues/503))
 
 ## [1.1.0] - 2026-12-08
 
