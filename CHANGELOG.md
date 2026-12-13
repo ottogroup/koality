@@ -237,6 +237,14 @@ Types of changes:
   rejects in a BigQuery `result_table` or `keys_table`: there it is `META_SHOP`. A `ReconciliationCheck`'s aggregate
   computed in BigQuery kept a trailing semicolon before a `#` comment
   ([#472](https://github.com/ottogroup/koality/issues/472))
+- A stale `uv.lock` failed a release only after the `pypi` environment's approval, in its signing step, having already
+  stored a build-provenance attestation of the unpublished files. The release's `build` job now checks the lock
+  (`uv lock --check`), as does the Checks workflow on every pull request that changes the dependencies
+  (`uv sync --locked`), and the build-provenance attestation is made after the PEP 740 signing
+  ([#512](https://github.com/ottogroup/koality/issues/512))
+- The docs workflow ordered release tags with `sort -V`, which ranks `v1.2.0rc1` above `v1.2.0`, so after a promoted
+  pre-release the final release's docs wouldn't have been deployed; tags are now compared as PEP 440 versions (a tag
+  that isn't one is ignored) ([#513](https://github.com/ottogroup/koality/issues/513))
 - A bundle- or check-level `-o` into a mapping it inherits (e.g. `check_bundles.b.diagnostics.sample_size=5`) no
   longer drops a global `-o` on that mapping given after it (e.g. `-o diagnostics.key_columns=id`): global overwrites
   apply first, then bundles', then checks', whatever their order on the command line
@@ -296,6 +304,9 @@ Types of changes:
 - The release builds the wheel and sdist in a job that can't get an OIDC token, so the build backend and its
   dependencies can't publish or attest anything; a job in the `pypi` environment attests and publishes them, running
   none of their build code ([#503](https://github.com/ottogroup/koality/issues/503))
+- The docs workflow builds the site in a job that can't get an OIDC token and deploys it from a job in the
+  `github-pages` environment that runs none of the docs toolchain
+  ([#514](https://github.com/ottogroup/koality/issues/514))
 - A server's error about an alert masks the base64 credentials of the basic authentication an alert URL's
   `user:password@` is sent with (also JSON-escaped or percent-encoded), which a server echoing the request's headers
   repeats ([#498](https://github.com/ottogroup/koality/issues/498))
