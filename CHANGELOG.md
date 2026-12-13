@@ -155,9 +155,9 @@ Types of changes:
   do, and store it unrounded in `result_table` (e.g. `0.0004`, not `0.0`): rounded to 3 decimals, a strict threshold
   (`upper_threshold: 0`, `lower_threshold: 1`) passed with up to 0.05% offending rows
   ([#544](https://github.com/ottogroup/koality/issues/544))
-- `RelCountChangeCheck` and `RelChangeCheck` compare their unrounded change with the thresholds and store it
-  unrounded (e.g. `0.0004`, not `0.0`): rounded to 3 decimals, `lower_threshold: 0` or `upper_threshold: 0` passed a
-  change of up to ±0.0005 ([#584](https://github.com/ottogroup/koality/issues/584))
+- `RelCountChangeCheck` compares its unrounded change with the thresholds and stores it unrounded (e.g. `0.0004`, not
+  `0.0`), `RelChangeCheck` rounded to 9 decimals, which leaves out only floating-point error: rounded to 3 decimals,
+  `lower_threshold: 0` or `upper_threshold: 0` passed a change of up to ±0.0005 ([#584](https://github.com/ottogroup/koality/issues/584))
 - With `aggregate_at_source`, a `ValueSetCheck` (and `ValuesInSetCheck`, `RollingValuesInSetCheck`) whose `value_set`
   has a number or boolean is computed at a source DuckDB reads (e.g. a DuckDB file, Postgres or MySQL) again, its
   text comparison with a text column included; its rows are fetched only where the source's SQL can't tell a text

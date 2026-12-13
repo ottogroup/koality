@@ -1120,6 +1120,19 @@ CASES = [
         },
         2 / 3,
     ),
+    # 10 and 40 of the day's amounts 10, NULL, 30 and 40 are in the set
+    Case(
+        "value_set_numbers_in_set",
+        {
+            "check_type": "ValueSetCheck",
+            "lower_threshold": 0.5,
+            "table": "ShopOrders",
+            "check_column": "amount",
+            "value_set": [10, 40],
+            "direction": "values_in_set",
+        },
+        0.5,
+    ),
     # A set with text and a number, compared as text with the text column: A occurs, 5 doesn't
     Case(
         "value_set_numbers_on_text",

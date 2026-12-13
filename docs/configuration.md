@@ -143,8 +143,9 @@ defaults:
 ```
 
 It applies to `CountCheck`, `NullRatioCheck`, `AverageCheck`, `MinCheck`, `MaxCheck`, `SumCheck`, `StddevCheck`,
-`StringLengthCheck`, `ValueSetCheck` (but with `reference_days` and `values_in_set`, or a `value_set` with a number
-or boolean, which is compared by the column's type in DuckDB; also the deprecated `ValuesInSetCheck`),
+`StringLengthCheck`, `ValueSetCheck` (but with `reference_days` and `values_in_set`, nor, in BigQuery, Snowflake and
+SQL Server, with a `value_set` with a number or boolean, which is compared as text with a text column; also the
+deprecated `ValuesInSetCheck`),
 `RollingValuesInSetCheck` (with a query of its own over its window's days), `RangeRatioCheck`,
 `RegexMatchCheck`, `DistinctRatioCheck` and `DuplicateCheck`; the other checks' rows are fetched as before, for a table
 only with the columns those checks read. The values are the same (the contract suite compares them on every source),

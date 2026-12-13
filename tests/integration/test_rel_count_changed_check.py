@@ -225,8 +225,7 @@ def test_rel_count_change_check_with_timestamp_column(
     # - 2023-01-03: 2 distinct products (PROD-001, PROD-002)
     # Rolling window includes 2023-01-01, 2023-01-02, 2023-01-03
     # Historic avg (2023-01-01 and 2023-01-02): (3 + 3) / 2 = 3.0
-    # Current day 2023-01-03 appears to return 0 due to CAST behavior in dist_cnt_helper
-    # This results in: (0 - 3) / 3 = -1.0
+    # This results in: (2 - 3) / 3
     assert result["VALUE"] == pytest.approx(-1 / 3)
 
 

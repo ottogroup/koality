@@ -181,3 +181,23 @@ def test_a_small_change_is_not_rounded_away(accessor: str) -> None:
     result = _run(accessor, check, sql)
 
     assert (result["VALUE"], result["RESULT"]) == (pytest.approx(0.0004), "FAIL")
+
+
+@pytest.mark.parametrize("aggregate", ["avg", "max", "sum"])
+def test_unchanged_doubles_are_no_change(accessor: str, aggregate: str) -> None:
+    """The floating-point error of an average of DOUBLEs isn't a change (https://github.com/ottogroup/koality/issues/584)."""
+    sql = """
+    CREATE TABLE {p}orders (d DATE, amount DOUBLE);
+    INSERT INTO {p}orders SELECT DATE '{day}' - CAST(i AS INTEGER), 0.1 FROM range(4) t(i);
+    """
+    check = {
+        "aggregate": aggregate,
+        "check_column": "amount",
+        "rolling_days": 3,
+        "lower_threshold": 0,
+        "upper_threshold": 0,
+    }
+
+    result = _run(accessor, check, sql)
+
+    assert (result["VALUE"], result["RESULT"]) == (0, "SUCCESS")
