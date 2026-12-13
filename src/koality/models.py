@@ -945,7 +945,18 @@ class _RegexMatchCheck(_WindowedCheck):
     """Config model for RegexMatchCheck."""
 
     check_type: Literal["RegexMatchCheck"]
-    regex_to_match: str
+    regex_to_match: str | None = None
+    # A format with a vetted pattern instead (`koality.checks.REGEX_FORMATS`,
+    # https://github.com/ottogroup/koality/issues/542)
+    format: Literal["email", "uuid", "url", "ipv4", "ipv6", "iso_date", "iso_timestamp"] | None = None
+
+    @model_validator(mode="after")
+    def validate_pattern(self) -> Self:
+        """Require exactly one of regex_to_match and format."""
+        if (self.regex_to_match is None) == (self.format is None):
+            msg = "RegexMatchCheck takes either regex_to_match or format"
+            raise ValueError(msg)
+        return self
 
 
 # A value_set's values: float, or 0.0 and 1.0 became booleans and 0.5 was rejected
@@ -1493,6 +1504,11 @@ class _SchemaCheck(_Check):
     not_from_defaults: ClassVar[frozenset[str]] = frozenset({"expected", "check_column"})
     # Each expected column with its type, as the source names it
     expected: dict[str, str] = Field(min_length=1)
+    # Whether the table may have columns not in `expected`; if not, each counts
+    # (https://github.com/ottogroup/koality/issues/540)
+    allow_extra_columns: bool = True
+    # Columns the table must not have (`*` and `?` as wildcards, ignoring case), each counted
+    forbidden: list[str] | None = None
     # Only shown in the results
     reads_check_column: ClassVar[bool] = False
 
@@ -1507,6 +1523,35 @@ class _SchemaCheck(_Check):
             msg = "expected names a column twice (column names are compared ignoring case)"
             raise ValueError(msg)
         return value
+
+    @model_validator(mode="after")
+    def validate_forbidden(self) -> Self:
+        """Reject a blank forbidden column, and an expected column that is forbidden."""
+        forbidden_columns(self.forbidden, self.expected)
+        return self
+
+
+def forbidden_columns(forbidden: list[str] | None, expected: Mapping[str, str]) -> list[str]:
+    """Return a SchemaCheck's forbidden column names in lower case, once each.
+
+    `*` stands for any characters, `?` for one; a name with them doesn't forbid an expected column it matches (e.g.
+    `*_ssn` and an expected `hashed_ssn`), but an expected column can't be forbidden by its name.
+
+    >>> forbidden_columns(["Email", "*_SSN", "email"], {"hashed_ssn": "VARCHAR"})
+    ['email', '*_ssn']
+
+    Raises:
+        ValueError: If a name is blank, or an expected column is forbidden by its name.
+
+    """
+    patterns = list(dict.fromkeys(pattern.strip().lower() for pattern in forbidden or []))
+    if any(not pattern for pattern in patterns):
+        msg = "forbidden columns can't be blank"
+        raise ValueError(msg)
+    if clashes := [column for column in expected if column.lower() in patterns]:
+        msg = f"expected columns can't be forbidden: {', '.join(clashes)}"
+        raise ValueError(msg)
+    return patterns
 
 
 # The keys each check type accepts, and every key some check type accepts (defaults may set any of them)
@@ -1553,13 +1598,21 @@ def _overrides_composite_key(*levels: dict) -> bool:
 def _drop_replaced_defaults(merged: dict, check: dict, bundle_defaults: dict) -> None:
     """Drop from a check's `merged` defaults what its own options replace.
 
-    A check_column of its own replaces check_columns (a composite key), and a ValueSetCheck's own reference_days a
-    value_set, its other set (https://github.com/ottogroup/koality/issues/452).
+    A check_column of its own replaces check_columns (a composite key), a ValueSetCheck's own reference_days a
+    value_set, its other set (https://github.com/ottogroup/koality/issues/452), and a RegexMatchCheck's own format a
+    regex_to_match or the other way round (https://github.com/ottogroup/koality/issues/542): the most specific of the
+    check and its bundle's defaults that sets one of them, as a global default's is replaced by the bundle's.
     """
     if _overrides_composite_key(check, bundle_defaults):
         merged.pop("check_columns", None)
     if "reference_days" in check and "value_set" not in check:
         merged.pop("value_set", None)
+    for level in (check, bundle_defaults):
+        patterns = {key for key in ("format", "regex_to_match") if level.get(key) is not None}
+        if len(patterns) == 1:
+            merged.pop(({"format", "regex_to_match"} - patterns).pop(), None)
+        if patterns:
+            break
 
 
 def merge_table_filters(shared: object, own: Mapping[str, object]) -> dict[str, object]:

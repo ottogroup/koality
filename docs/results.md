@@ -292,7 +292,7 @@ Values not in the set: 'lost' (8), NULL (6).
 | `RangeRatioCheck` | the values outside the range (NULL included); above `upper_threshold`, those in it |
 | `IqrOutlierCheck` | the checked day's values outside the computed bounds |
 | `DriftCheck` | `psi` without `bins`: the values whose share changed the most, with their share and reference share |
-| `SchemaCheck` | the expected columns missing or of another type, with their expected and actual type |
+| `SchemaCheck` | the expected columns missing or of another type, with their expected and actual type; then the unexpected or forbidden columns, with their actual type |
 | `ReconciliationCheck` | both aggregates, `left` and `right` |
 | `RowDiffCheck` | the differing keys (NULL first) with the compared columns that differ, or the table a key is only in (with `count_missing`); none below `lower_threshold` |
 | `ConditionCheck` | with `columns`, the most frequent combinations of their values among the rows not meeting the condition; above `upper_threshold`, among those meeting it |

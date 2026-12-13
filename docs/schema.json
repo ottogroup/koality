@@ -2871,6 +2871,11 @@
           "title": "Aggregate",
           "type": "string"
         },
+        "allow_extra_columns": {
+          "default": true,
+          "title": "Allow Extra Columns",
+          "type": "boolean"
+        },
         "bins": {
           "anyOf": [
             {
@@ -3081,6 +3086,42 @@
           "default": null,
           "title": "Filters Right"
         },
+        "forbidden": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Forbidden"
+        },
+        "format": {
+          "anyOf": [
+            {
+              "enum": [
+                "email",
+                "uuid",
+                "url",
+                "ipv4",
+                "ipv6",
+                "iso_date",
+                "iso_timestamp"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Format"
+        },
         "how": {
           "enum": [
             "both",
@@ -3272,8 +3313,16 @@
           "type": "integer"
         },
         "regex_to_match": {
-          "title": "Regex To Match",
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Regex To Match"
         },
         "right_accessor": {
           "anyOf": [
@@ -4074,6 +4123,11 @@
           "title": "Aggregate",
           "type": "string"
         },
+        "allow_extra_columns": {
+          "default": true,
+          "title": "Allow Extra Columns",
+          "type": "boolean"
+        },
         "bins": {
           "anyOf": [
             {
@@ -4236,6 +4290,42 @@
           ],
           "default": null,
           "title": "Filters Right"
+        },
+        "forbidden": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Forbidden"
+        },
+        "format": {
+          "anyOf": [
+            {
+              "enum": [
+                "email",
+                "uuid",
+                "url",
+                "ipv4",
+                "ipv6",
+                "iso_date",
+                "iso_timestamp"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Format"
         },
         "how": {
           "enum": [
@@ -4420,8 +4510,16 @@
           "type": "integer"
         },
         "regex_to_match": {
-          "title": "Regex To Match",
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Regex To Match"
         },
         "right_accessor": {
           "anyOf": [
@@ -6899,8 +6997,37 @@
           "type": "string"
         },
         "regex_to_match": {
-          "title": "Regex To Match",
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Regex To Match"
+        },
+        "format": {
+          "anyOf": [
+            {
+              "enum": [
+                "email",
+                "uuid",
+                "url",
+                "ipv4",
+                "ipv6",
+                "iso_date",
+                "iso_timestamp"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Format"
         }
       },
       "required": [
@@ -8173,6 +8300,26 @@
           "minProperties": 1,
           "title": "Expected",
           "type": "object"
+        },
+        "allow_extra_columns": {
+          "default": true,
+          "title": "Allow Extra Columns",
+          "type": "boolean"
+        },
+        "forbidden": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Forbidden"
         }
       },
       "required": [
