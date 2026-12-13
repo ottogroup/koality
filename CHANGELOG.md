@@ -660,6 +660,15 @@ Types of changes:
   aggregates of the checks it left out, and estimated their cost; it now stages and fetches for the selected checks
   only, as a run of them ([#642](https://github.com/ottogroup/koality/issues/642))
 
+- `koality init --table` no longer proposes a threshold that can't fail: a `NullRatioCheck` with
+  `upper_threshold: 1.0` (a column NULL in (nearly) all profiled rows; one NULL in 95% gets 0.99) or a
+  `ValueSetCheck` with `lower_threshold: 0.0` isn't proposed, and a `RelCountChangeCheck` gets a `lower_threshold` of
+  at least -0.99, or none for a day whose count fell by more than 99%; the file's header names them, as
+  `init.propose_config` does in its new `notes` ([#657](https://github.com/ottogroup/koality/issues/657))
+- `koality init --table` profiles a date column's latest date that isn't far ahead (e.g. not `9999-12-31`) when every
+  date column's latest is, with a warning, and warns of a latest day with more than 50% fewer rows than the 7 days
+  before (it may be incomplete) ([#658](https://github.com/ottogroup/koality/issues/658))
+
 ### Security
 
 - An alert URL that Python's `urlsplit` rejects (e.g. an unclosed `[`, a character NFKC changes in a

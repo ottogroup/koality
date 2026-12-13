@@ -1761,12 +1761,15 @@ def init(  # noqa: C901, PLR0912, PLR0915
     """Generate a starter configuration: from a table's data, or as a commented template.
 
     With --table, database_setup runs (with -dsv variables) and the table's data is profiled: with a date column, the
-    rows of its latest date, which the configuration's date filter then selects; otherwise (or with --no_date_column)
-    all rows. koality proposes a CountCheck, a RelCountChangeCheck (with a date column), a NullRatioCheck per column,
-    a ValueSetCheck per text column with few values and a DuplicateCheck per unique key-like column, runs them on
-    those rows and sets each threshold around its result, so the configuration validates and passes on the data it was
-    generated from. A column whose name isn't letters, digits and _ is named quoted, e.g. '"my col"'. Review the checks
-    and thresholds, and set the date filter's value to e.g. `yesterday` for daily runs.
+    rows of its latest date (not one far ahead, e.g. 9999-12-31), which the configuration's date filter then selects;
+    otherwise (or with --no_date_column) all rows. koality proposes a CountCheck, a RelCountChangeCheck (with a date
+    column), a NullRatioCheck per column, a ValueSetCheck per text column with few values and a DuplicateCheck per
+    unique key-like column, runs them on those rows and sets each threshold around its result, so the configuration
+    validates and passes on the data it was generated from. A check whose thresholds couldn't fail (e.g. a
+    NullRatioCheck of a column that's always NULL) isn't proposed, and a RelCountChangeCheck of a day whose count fell
+    by more than 99% gets no lower threshold; the header names them. A column whose name isn't letters, digits and _
+    is named quoted, e.g. '"my col"'. Review the checks and thresholds, and set the date filter's value to e.g.
+    `yesterday` for daily runs.
 
     With --template, a commented example configuration is written, without connecting to a database.
 
@@ -1828,6 +1831,7 @@ def init(  # noqa: C901, PLR0912, PLR0915
             setup = substitute_variables(database_setup, variables)
             with warning_of_created_databases(setup, variables.values()):
                 duckdb_client.execute(setup)
+            notes: list[str] = []
             config, day = propose_config(
                 duckdb_client,
                 table=table,
@@ -1837,6 +1841,7 @@ def init(  # noqa: C901, PLR0912, PLR0915
                 no_date_column=no_date_column,
                 extensions=extensions,
                 masked_values=variables.values(),
+                notes=notes,
             )
         except click.UsageError:
             raise
@@ -1867,6 +1872,9 @@ def init(  # noqa: C901, PLR0912, PLR0915
             "# Review the checks and thresholds"
             + (", and set the date filter's value to e.g. `yesterday` for daily runs." if day else ".")
             + "\n"
+            # The checks left out, as their thresholds couldn't fail (https://github.com/ottogroup/koality/issues/657)
+            # A column's name as YAML can read it in a comment: without a line break or control character
+            + "".join(f"# {''.join(c if c.isprintable() else repr(c)[1:-1] for c in note)}\n" for note in notes)
             + _dump_yaml(config, allow_unicode=output is not None or _stdout_takes_unicode())
         )
     if output is None:
