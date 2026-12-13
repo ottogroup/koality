@@ -36,10 +36,11 @@ defaults:
 Outside BigQuery, `VALUE`, `LOWER_THRESHOLD` and `UPPER_THRESHOLD` are `DOUBLE` (open thresholds are `±inf`, as
 DuckDB and PostgreSQL store them; MySQL, MariaDB and SQL Server, which have no infinity, store them and a NaN value as
 `NULL`), `DATE` is a `DATE`, `INSERT_TIMESTAMP` is a
-UTC `TIMESTAMP`, and the other fields are `VARCHAR`. The identifier column is named as in the result dictionary
-(`IDENTIFIER`, or per `identifier_format`).
+UTC `TIMESTAMP` (SQLite, which has neither type, stores both as text), and the other fields are `VARCHAR`. The
+identifier column is named as in the result dictionary (`IDENTIFIER`, or per `identifier_format`).
 
-For BigQuery, `result_table` is passed to BigQuery as written (`dataset.table` or `project.dataset.table`) and the
+For BigQuery, `result_table` (`dataset.table` or `project.dataset.table`) is put in backticks as a check's `table` is,
+so a dash or a quoted part works there too, and the
 attached database must not be `READ_ONLY`. The table uses the corresponding BigQuery types (`FLOAT64`, `DATE`,
 `TIMESTAMP`, `STRING`). koality inserts into it and creates it only if BigQuery doesn't find it (e.g. on the first run),
 so an account that may insert into an existing table needn't be allowed to create tables.

@@ -122,6 +122,15 @@ Types of changes:
 
 ### Fixed
 
+- `adaptive_thresholds` couldn't read the history from a `result_table` in SQLite, which stores `DATE` and
+  `INSERT_TIMESTAMP` as text: from the second run on, the run stopped before any check ran; both are now read as a
+  date and a timestamp from any catalog ([#545](https://github.com/ottogroup/koality/issues/545))
+- `keys_table` outside BigQuery and Snowflake was written in one INSERT of a parameter per value, which took DuckDB
+  about 20 KB of memory per row to prepare (about 2 GB for 100,000 keys); it's now one INSERT of a list per column
+  ([#553](https://github.com/ottogroup/koality/issues/553))
+- BigQuery: `result_table` and `keys_table` were sent as written, so one with a dash in its table name or a
+  double-quoted part failed after every check ran; they're now put in backticks as a check's `table` is
+  ([#554](https://github.com/ottogroup/koality/issues/554))
 - `FreshnessCheck` measured the age to the time the check was created, so a row loaded before its latest value was
   fetched could have a negative age; it's now measured when the check runs, to the microsecond. A run for a past day
   (`create_checks(config, day=...)`) without a date filter (or with `reference: now`) measured to the real now; it now

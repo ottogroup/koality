@@ -90,14 +90,22 @@ class DuckDBBackend(Backend):
     ) -> list[dict]:
         """Read `result_table` (as `write_results` writes it) with bound parameters; see `Backend.read_results`."""
         target = qualify_table_name(self.database_accessor, result_table)
+        # Cast, since a catalog without these types stores them as text, e.g. SQLite; a row whose text isn't one is
+        # skipped (https://github.com/ottogroup/koality/issues/545). A no-op on a DATE or TIMESTAMP column
+        casts = {"DATE": "DATE", "INSERT_TIMESTAMP": "TIMESTAMP"}
         selected = ", ".join(
-            f"{quote_identifier(identifier_column)} AS IDENTIFIER" if name == "IDENTIFIER" else quote_identifier(name)
+            f"{quote_identifier(identifier_column)} AS IDENTIFIER"
+            if name == "IDENTIFIER"
+            else f"TRY_CAST({quote_identifier(name)} AS {casts[name]}) AS {quote_identifier(name)}"
+            if name in casts
+            else quote_identifier(name)
             for name in HISTORY_COLUMNS
         )
         metric_placeholders = ", ".join("?" for _ in metric_names)
         sql = (
             f"SELECT {selected} FROM {target} "  # noqa: S608
-            f'WHERE "DATE" >= ? AND "DATE" < ? AND "METRIC_NAME" IN ({metric_placeholders}) '
+            'WHERE TRY_CAST("DATE" AS DATE) >= ? AND TRY_CAST("DATE" AS DATE) < ? '
+            f'AND "METRIC_NAME" IN ({metric_placeholders}) '
             """AND "RESULT" <> 'ERROR' AND "VALUE" IS NOT NULL"""
         )
         try:
@@ -122,11 +130,11 @@ class DuckDBBackend(Backend):
     }
 
     def write_results(self, result_table: str, rows: list[dict], identifier_column: str, now: dt.datetime) -> str:
-        """Append `rows` to `result_table` in one INSERT with bound parameters."""
+        """Append `rows` to `result_table` in one INSERT with a bound list per column."""
         return self._append(result_table, rows, result_columns(identifier_column, self.TYPE_NAMES), now, "results")
 
     def write_keys(self, keys_table: str, rows: list[dict], identifier_column: str, now: dt.datetime) -> str:
-        """Append failing rows' keys to `keys_table` in one INSERT with bound parameters."""
+        """Append failing rows' keys to `keys_table` in one INSERT with a bound list per column."""
         return self._append(keys_table, rows, keys_columns(identifier_column, self.TYPE_NAMES), now, "keys")
 
     def _append(self, table: str, rows: list[dict], columns: dict[str, str], now: dt.datetime, what: str) -> str:
@@ -134,11 +142,16 @@ class DuckDBBackend(Backend):
         target = qualify_table_name(self.database_accessor, table)
         column_definitions = ", ".join(f"{quote_identifier(name)} {type_}" for name, type_ in columns.items())
         column_list = ", ".join(quote_identifier(name) for name in columns)
-        row_placeholders = "(" + ", ".join("?" for _ in columns) + ")"
+        # A list parameter per column, unnested into the rows: a statement of one parameter per value takes DuckDB
+        # about 20 KB of memory per row to prepare, gigabytes for a keys_table's many rows
+        # (https://github.com/ottogroup/koality/issues/553)
+        selected = ", ".join(
+            "?::TIMESTAMP" if name == "INSERT_TIMESTAMP" else f"UNNEST(?::{type_}[])" for name, type_ in columns.items()
+        )
         # Stored as naive UTC
         insert_timestamp = now.replace(tzinfo=None)
         try:
-            # One multi-row INSERT, so a failing row persists nothing and attached databases get a single statement
+            # One INSERT, so a failing row persists nothing and attached databases get a single statement
             # A database without infinity (MySQL's DOUBLE, SQL Server's FLOAT) stores an open threshold as NULL
             # (https://github.com/ottogroup/koality/issues/447, https://github.com/ottogroup/koality/issues/450)
             database = self._database_of(table)
@@ -147,10 +160,7 @@ class DuckDBBackend(Backend):
             values = [
                 insert_timestamp
                 if name == "INSERT_TIMESTAMP"
-                else _finite(row.get(name))
-                if finite_only
-                else row.get(name)
-                for row in rows
+                else [_finite(row.get(name)) if finite_only else row.get(name) for row in rows]
                 for name in columns
             ]
             # Only if it doesn't exist: Postgres checks CREATE on the schema even for CREATE TABLE IF NOT EXISTS, which
@@ -158,7 +168,7 @@ class DuckDBBackend(Backend):
             if not self._table_exists(target):
                 self.duckdb_client.sql(f"CREATE TABLE IF NOT EXISTS {target} ({column_definitions})")
             self.duckdb_client.execute(
-                f"INSERT INTO {target} ({column_list}) VALUES {', '.join(row_placeholders for _ in rows)}",  # noqa: S608
+                f"INSERT INTO {target} ({column_list}) SELECT {selected}",
                 values,
             ).fetchall()
         except duckdb.Error as e:

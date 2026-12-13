@@ -10,7 +10,7 @@ import duckdb
 import pytest
 from pydantic import ValidationError
 
-from koality.backends import BigQueryBackend
+from koality.backends import BigQueryBackend, DuckDBBackend
 from koality.executor import CheckExecutor
 from koality.models import Config
 
@@ -153,6 +153,28 @@ def test_history_is_the_last_value_per_day_of_the_same_check_without_errors(conn
     assert (result["LOWER_THRESHOLD"], result["UPPER_THRESHOLD"]) == (93.0, 107.0)
 
 
+def test_history_is_read_from_text_dates(conn: duckdb.DuckDBPyConnection) -> None:
+    """A catalog without DATE or TIMESTAMP stores them as text, e.g. SQLite.
+
+    https://github.com/ottogroup/koality/issues/545
+    """
+    _history(conn, 10)
+    conn.execute('ALTER TABLE dqm_results ALTER "DATE" TYPE VARCHAR')
+    conn.execute("ALTER TABLE dqm_results ALTER INSERT_TIMESTAMP TYPE VARCHAR")
+    # Text that isn't a date, e.g. written by another tool: skipped
+    conn.execute(
+        """INSERT INTO dqm_results ("DATE", METRIC_NAME, VALUE, RESULT) VALUES ('yesterday', 'row_count', 1, 'OK')""",
+    )
+    backend = DuckDBBackend(conn, "", None)
+
+    rows = backend.read_results("dqm_results", "IDENTIFIER", ["row_count"], (DAY - dt.timedelta(days=3), DAY))
+
+    assert [(row["DATE"], type(row["INSERT_TIMESTAMP"])) for row in rows] == [
+        (DAY - dt.timedelta(days=days), dt.datetime) for days in (3, 2, 1)
+    ]
+    assert _run(conn, DAY, {"method": "iqr", "window_days": 14})["RESULT"] == "FAIL"
+
+
 def test_adaptive_thresholds_need_a_result_table() -> None:
     """Without result_table there's no history: a configuration error, not a silent warm-up forever."""
     config = _config(DAY, {}).model_dump(exclude={"defaults": {"persist_results"}})
@@ -276,7 +298,7 @@ def test_bigquery_reads_the_history_through_bigquery(monkeypatch: pytest.MonkeyP
 
     (sql,) = queries
     assert sql.startswith("SELECT `DATE`, `METRIC_NAME`, `TABLE`, `COLUMN`, `SHOP_ID` AS IDENTIFIER, `VALUE`, ")
-    assert "FROM dqm.results " in sql
+    assert "FROM `dqm.results` " in sql
     assert "`DATE` >= DATE '2024-01-13' AND `DATE` < DATE '2024-01-20'" in sql
     assert r"`METRIC_NAME` IN ('row_count', 'it\'s')" in sql
     assert rows == [

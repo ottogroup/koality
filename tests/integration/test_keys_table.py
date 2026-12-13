@@ -7,13 +7,14 @@ https://github.com/ottogroup/koality/issues/368
 import datetime as dt
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import duckdb
 import pytest
 from pydantic import ValidationError
 
 from koality.backends import Backend, BigQueryBackend, DuckDBBackend
+from koality.backends.base import keys_columns
 from koality.exceptions import DatabaseError
 from koality.executor import CheckExecutor
 from koality.models import Config
@@ -154,6 +155,36 @@ def test_bigquery_writes_the_keys_in_batches(monkeypatch: pytest.MonkeyPatch) ->
 
     assert target == "bq.dqm.keys"
     assert [query.count('{"id": ') for query in queries] == [2, 2, 1]
+
+
+def test_duckdb_writes_the_keys_in_one_insert_of_a_list_per_column() -> None:
+    """A parameter per value takes DuckDB about 20 KB of memory per row to prepare, gigabytes for many keys.
+
+    https://github.com/ottogroup/koality/issues/553
+    """
+    conn = duckdb.connect()
+    statements: list[tuple[str, list]] = []
+
+    class Recording:
+        def __getattr__(self, name: str) -> object:
+            return getattr(conn, name)
+
+        def execute(self, sql: str, parameters: list | None = None) -> duckdb.DuckDBPyConnection:
+            statements.append((sql, parameters or []))
+            return conn.execute(sql, parameters)
+
+    backend = DuckDBBackend(cast("duckdb.DuckDBPyConnection", Recording()), "", None)
+    rows = [{"DATE": "2024-01-10", "METRIC_NAME": "m", "KEYS": json.dumps({"id": key})} for key in range(10_000)]
+
+    backend.write_keys("failing_keys", rows, "IDENTIFIER", dt.datetime(2024, 1, 11, tzinfo=dt.UTC))
+
+    (insert,) = [parameters for sql, parameters in statements if sql.startswith("INSERT")]
+    assert len(insert) == len(keys_columns("IDENTIFIER", DuckDBBackend.TYPE_NAMES))
+    written = conn.execute(
+        'SELECT COUNT(*), COUNT(DISTINCT "KEYS"), MIN("DATE"), MIN("INSERT_TIMESTAMP"), COUNT("COLUMN") '
+        "FROM failing_keys",
+    ).fetchone()
+    assert written == (10_000, 10_000, dt.date(2024, 1, 10), dt.datetime(2024, 1, 11), 0)  # noqa: DTZ001
 
 
 def test_the_keys_are_strict_json() -> None:
