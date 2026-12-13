@@ -15,7 +15,7 @@ import uuid
 from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, Literal, NamedTuple, cast
+from typing import Any, Literal, NamedTuple, Self, cast
 
 import duckdb
 from tqdm import tqdm
@@ -206,17 +206,46 @@ def _filter_key(filters: dict[str, dict[str, Any]]) -> frozenset:
     )
 
 
-class Selection(NamedTuple):
-    """The checks a run selects (`koality run --bundle/--check-type/--tag/--exclude-tag`), all by default.
-
-    A check is selected if it is in one of `bundles`, of one of `check_types` and has one of `tags` (each: any if
-    empty), and has none of `exclude_tags` (https://github.com/ottogroup/koality/issues/537).
-    """
-
+class _SelectionFields(NamedTuple):
     bundles: Collection[str] = ()
     check_types: Collection[str] = ()
     tags: Collection[str] = ()
     exclude_tags: Collection[str] = ()
+
+
+def _names(values: Collection[str] | None) -> tuple[str, ...]:
+    """Return `values` as a tuple; a single name as one, not its characters."""
+    if not values:
+        # As before, e.g. an unset option passed on (None or ""): any
+        return ()
+    return (values,) if isinstance(values, str) else tuple(values)
+
+
+class Selection(_SelectionFields):
+    """The checks a run selects (`koality run --bundle/--check-type/--tag/--exclude-tag`), all by default.
+
+    A check is selected if it is in one of `bundles`, of one of `check_types` and has one of `tags` (each: any if
+    empty), and has none of `exclude_tags` (https://github.com/ottogroup/koality/issues/537). Each is kept as a tuple:
+    a single name, e.g. `Selection(bundles="orders_eu")`, is that one, not every bundle whose name is part of it
+    (https://github.com/ottogroup/koality/issues/698).
+    """
+
+    __slots__ = ()
+
+    def __new__(
+        cls,
+        bundles: Collection[str] = (),
+        check_types: Collection[str] = (),
+        tags: Collection[str] = (),
+        exclude_tags: Collection[str] = (),
+    ) -> Self:
+        """Create the selection, each of its fields as a tuple of names."""
+        return super().__new__(cls, _names(bundles), _names(check_types), _names(tags), _names(exclude_tags))
+
+    @classmethod
+    def _make(cls, iterable: Iterable[Collection[str]]) -> Self:
+        """Create the selection of the fields `iterable`, as `__new__` does (also for `_replace`)."""
+        return cls(*iterable)
 
     def check(self, config: Config) -> None:
         """Raise KoalityError for a bundle, check type or tag that `config` doesn't have.
@@ -352,7 +381,8 @@ def create_checks(
 
     All of them run for one day, `day` (by default today, UTC): the day of their relative date filters (e.g.
     `yesterday`) and, without a date filter's value, of their results' DATE, also in a run across midnight UTC
-    (https://github.com/ottogroup/koality/issues/464).
+    (https://github.com/ottogroup/koality/issues/464). With the config's `database_accessor`, they read the data
+    `CheckExecutor` fetches, so only it runs them (https://github.com/ottogroup/koality/issues/689).
 
     Raises:
         KoalityError: If a check's settings don't work together (e.g. a distinct count of `*`), or two checks measure
@@ -1329,8 +1359,9 @@ class CheckExecutor:
         verbose: Whether to log each check's query (default: the config's `defaults.verbose`), at DEBUG level on the
             `koality.executor` logger, which `koality run` shows then; in Python, configure that logger's level.
         send_alerts: Whether a run sends the config's `alerts` (see `koality.alerts`), e.g. False for a trial run.
-        selection: The checks to run (`Selection`), all by default; the caller checks that it names what the config has
-            (`Selection.check`). Only they are created, fetched for, run, written, reported and alerted.
+        selection: The checks to run (`Selection`), all by default. Only they are created, fetched for, run, written,
+            reported and alerted. One naming what the config doesn't have (e.g. a misspelled bundle) is refused here
+            (`Selection.check`), before connecting (https://github.com/ottogroup/koality/issues/698).
         writes_log: Whether the executor writes the config's `log_path`, also when its `database_setup` fails here:
             False for one that doesn't run the checks (e.g. to call `find_missing_columns()`), so that it doesn't
             replace the run's log file (https://github.com/ottogroup/koality/issues/303), nor alert that it failed.
@@ -1350,7 +1381,6 @@ class CheckExecutor:
         writes_log: bool = True,
         masked_values: Iterable[str] = (),
         selection: Selection = Selection(),  # noqa: B008 - immutable
-        **kwargs: object,
     ) -> None:
         """Initialize the check executor with configuration and optional DuckDB client.
 
@@ -1387,6 +1417,7 @@ class CheckExecutor:
         #: none, for the reports (https://github.com/ottogroup/koality/issues/648). Not the error itself, whose
         #: traceback would keep the executor and its connection alive.
         self.run_error: str | None = None
+        self._check_selection()
         try:
             _check_settings(config)
             self._check_log_path()
@@ -1419,8 +1450,6 @@ class CheckExecutor:
         self._accessor_backends: dict[str, Backend] = {}
         self._backend_key: tuple = ()
         self._backend_assigned = False
-
-        self.kwargs = kwargs
 
         self.checks: list[DataQualityCheck] = []
         # The day of `run(days)` that stopped with an error (see `_report_stopped_run`)
@@ -1498,6 +1527,18 @@ class CheckExecutor:
         except Exception as e:  # noqa: BLE001 - logged with its traceback
             # An alert never changes the run's result
             self._log_traceback(logging.ERROR, "Could not send the alerts", e)
+
+    def _check_selection(self) -> None:
+        """Raise `selection`'s KoalityError if it names what the config doesn't have (`Selection.check`).
+
+        Written to `log_path`, so that no earlier run's file stays, but not alerted, as `koality run --bundle` with a
+        typo isn't (https://github.com/ottogroup/koality/issues/698).
+        """
+        try:
+            self.selection.check(self.config)
+        except KoalityError as e:
+            self._write_run_error(e)
+            raise
 
     def _write_run_error(self, error: BaseException) -> None:
         """Write to `log_path`, if any, that the run stopped with `error` before its checks had results."""
@@ -2283,6 +2324,9 @@ class CheckExecutor:
         """Free staged data once checks have run."""
         for check in self.checks:
             check.staging_catalog = None
+            if isinstance(check, TwoTableCheck):
+                # So that the check, run on its own, refuses its remote sides again, not repeating this run's error
+                check.remote_catalog, check.remote_staged, check.remote_error = None, {}, None
         try:
             self.duckdb_client.sql(f'DETACH DATABASE IF EXISTS "{self.staging_catalog}"')
         except duckdb.Error as e:
@@ -2520,6 +2564,8 @@ class CheckExecutor:
         self.result_dicts = []
         self.check_failed = self.check_errored = True
         self.check_warned = False
+        # Also when it's called on its own, without run()
+        self._check_selection()
         self._data_existence_cache = {}
         self._data_check_errors = {}
         self.checks = self._instantiate_checks()
@@ -2848,6 +2894,12 @@ class CheckExecutor:
 
         """
         self._warn_deprecations()
+        # Not a clean run's state while it raises before its checks ran, as in `execute_checks`
+        self.checks, self.result_dicts = [], []
+        self.check_failed = self.check_errored = True
+        self.check_warned = False
+        # Also one set after creating the executor
+        self._check_selection()
         if not any(bundle.checks for bundle in self.config.check_bundles):
             # Its run is green, which reads as "all checks passed" (https://github.com/ottogroup/koality/issues/635)
             log.warning("The configuration has no checks, so the run checks nothing")

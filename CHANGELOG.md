@@ -178,6 +178,9 @@ Types of changes:
 
 ### Changed
 
+- **BREAKING:** `CheckExecutor` takes only its documented arguments: an unknown keyword raises a `TypeError` instead
+  of being accepted and ignored since 0.x (e.g. a misspelled `send_alert=False`, which sent the alerts), and its
+  unused `kwargs` attribute is gone ([#695](https://github.com/ottogroup/koality/issues/695))
 - koality's own DuckDB connection runs in UTC (`SET TimeZone = 'UTC'`): a date filter on a TIMESTAMPTZ column selects
   its rows of the UTC day, not of the machine's time zone's day, as koality's dates (e.g. `today`) are UTC, and so
   do your own SQL's time functions (`current_date`, `date_trunc('day', …)` of a TIMESTAMPTZ) in a `CustomSqlCheck` or
@@ -259,6 +262,16 @@ Types of changes:
 
 ### Fixed
 
+- **BREAKING:** A check with a `database_accessor` (or a two-table check's `left_accessor`/`right_accessor`) run on
+  its own (`check.check(con)`, e.g. one of `create_checks`) raises a `KoalityError` instead of reading the same-named
+  table of the connection's current database, also for an accessor naming that database (e.g. `memory`): only
+  `CheckExecutor` fetches the accessor's data, which the check reads ([#689](https://github.com/ottogroup/koality/issues/689))
+- `Config.model_dump_json()` reads back with `Config.model_validate_json()`: an open threshold is written as
+  `"-Infinity"` or `"Infinity"`, not as `null`, also by `model_dump(mode="json")` ([#690](https://github.com/ottogroup/koality/issues/690))
+- **BREAKING:** `Selection(bundles="orders_eu")` selects the bundle `orders_eu`, not every bundle whose name is part
+  of the text (a single name of any field is that one); and `CheckExecutor` refuses a selection naming what the
+  configuration doesn't have (e.g. a misspelled bundle, or an `exclude_tags` tag no check has), as `koality run
+  --bundle` does, instead of running no check and reading green ([#698](https://github.com/ottogroup/koality/issues/698))
 - A key written twice in a mapping of a configuration or an included file (e.g. a second `checks:` of a bundle,
   which dropped the first one's checks) is a configuration error naming the key and its line, not the last one kept
   silently ([#634](https://github.com/ottogroup/koality/issues/634))

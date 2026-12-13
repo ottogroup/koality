@@ -552,7 +552,9 @@ class DataQualityCheck(abc.ABC):
 
     Provides generic methods relevant to all data quality check classes. `koality run` creates the checks from the
     YAML configuration (see [`create_checks`][koality.executor.create_checks]); the checks' examples create one
-    directly, for a table in DuckDB itself (an empty `database_accessor`).
+    directly, for a table in DuckDB itself (an empty `database_accessor`). A check with a `database_accessor` reads the
+    data `CheckExecutor` fetches from that database, so it can't run on its own: its `check()` raises a `KoalityError`
+    then (https://github.com/ottogroup/koality/issues/689).
 
     Args:
         database_accessor: The attached database the check reads from (e.g. "bq"); empty for tables in DuckDB itself.
@@ -927,6 +929,7 @@ class DataQualityCheck(abc.ABC):
         the diagnostics query itself fails, `{"description": ..., "error": ...}`, so a failing diagnostics query
         never stops a run.
         """
+        self._require_staged_data()
         if self.diagnostics_sample_size is None:
             return None
         if error is not None:
@@ -988,6 +991,25 @@ class DataQualityCheck(abc.ABC):
 
         return f"{self.identifier}_{self.name}"
 
+    def _require_staged_data(self) -> None:
+        """Raise a KoalityError if the check reads an attached database whose data `CheckExecutor` didn't fetch.
+
+        Its queries read the executor's staged copy (`staging_catalog`); without it they would read the same-named
+        table of the connection's current database instead (https://github.com/ottogroup/koality/issues/689).
+        """
+        if self.database_accessor and not self.staging_catalog:
+            self._refuse_unstaged([self.database_accessor], "an empty database_accessor")
+
+    def _refuse_unstaged(self, accessors: list[str], without: str) -> None:
+        """Raise the KoalityError that the check reads `accessors`' data, which only `CheckExecutor` fetches."""
+        tables = ", ".join(self.source_tables())
+        names = ", ".join(map(repr, dict.fromkeys(accessors)))
+        msg = (
+            f"The check of {tables} reads the database {names}, whose data CheckExecutor fetches: run it with "
+            f"CheckExecutor, or create it with {without} for a table of the connection itself"
+        )
+        raise KoalityError(msg)
+
     def data_check(self, duckdb_client: duckdb.DuckDBPyConnection) -> dict:
         """Check if database tables used in the actual check contain data.
 
@@ -1010,6 +1032,7 @@ class DataQualityCheck(abc.ABC):
 
         An error of its filters or column is kept as `data_check_error` (then None), the check's error.
         """
+        self._require_staged_data()
         # Nothing of an earlier call's
         self.data_check_error = None
         try:
@@ -1108,6 +1131,7 @@ class DataQualityCheck(abc.ABC):
             A dict containing all information and the result of the check
 
         """
+        self._require_staged_data()
         self.diagnostics = None
         self.failing_keys = []
         self.crossed = None
@@ -3387,6 +3411,13 @@ class TwoTableCheck(DataQualityCheck, abc.ABC):
         empty_table, side = rows[0][:2]
         return MissingRows(empty_table, no_own_rows=side != "right", any_rows=side != "both")
 
+    def _require_staged_data(self) -> None:
+        """Also refuse a side in another database (`left_accessor`, `right_accessor`) that the executor didn't stage."""
+        super()._require_staged_data()
+        if self.remote_sides and self.remote_catalog is None and self.remote_error is None:
+            accessors = [self.accessors[side] for side in self.remote_sides]
+            self._refuse_unstaged(accessors, "neither left_accessor nor right_accessor")
+
     def find_empty_table(self, duckdb_client: duckdb.DuckDBPyConnection) -> MissingRows | None:
         """Check that both tables have rows, unless a side couldn't be read at its source: then that's its error."""
         self.data_check_error = None
@@ -4892,6 +4923,7 @@ class SourceQueryCheck(DataQualityCheck, abc.ABC):
         error, not the run's (https://github.com/ottogroup/koality/issues/327). So is a result that couldn't be
         fetched; a missing table stops the run, as for other checks.
         """
+        self._require_staged_data()
         self.data_check_error = None
         if self.source_error is not None:
             return None
@@ -5118,6 +5150,8 @@ class FreshnessCheck(SourceQueryCheck):
 
     def check(self, duckdb_client: duckdb.DuckDBPyConnection) -> dict:
         """Look up the latest value's type (a source without date types, e.g. SQLite, gives text), then check it."""
+        # Before reading the connection's same-named table
+        self._require_staged_data()
         types = []
         if self.source_error is None:
             try:

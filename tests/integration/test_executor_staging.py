@@ -1,13 +1,15 @@
 # Copyright (c) 2026 koality maintainers
 """Integration tests ensuring fetched data is staged without modifying source tables."""
 
+from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import patch
 
 import duckdb
 import pytest
 
-from koality.checks import CountCheck
+from koality.checks import CountCheck, ReconciliationCheck
+from koality.exceptions import KoalityError
 from koality.executor import CheckExecutor
 from koality.models import Config
 
@@ -154,10 +156,10 @@ def test_executors_on_same_connection_are_isolated(duckdb_client: duckdb.DuckDBP
 
 @pytest.mark.integration
 def test_directly_constructed_check_reads_unstaged_table(duckdb_client: duckdb.DuckDBPyConnection) -> None:
-    """Checks used without the executor query the given table, even with a database_accessor."""
+    """A check used without the executor queries the given table of the connection, without a database_accessor."""
     _create_orders(duckdb_client)
     check = CountCheck(
-        database_accessor="memory",
+        database_accessor="",
         database_provider=None,
         table="orders",
         check_column="*",
@@ -165,3 +167,94 @@ def test_directly_constructed_check_reads_unstaged_table(duckdb_client: duckdb.D
     )
 
     assert check(duckdb_client)["VALUE"] == ROWS_PER_DATE
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("run", [lambda check, conn: check(conn), lambda check, conn: check.check(conn)])
+def test_directly_constructed_check_with_accessor_refuses_to_run(
+    duckdb_client: duckdb.DuckDBPyConnection,
+    run: Callable[[CountCheck, duckdb.DuckDBPyConnection], dict],
+) -> None:
+    """Without the executor's fetched data, a check with a database_accessor raises instead of reading another table.
+
+    The same-named table of the connection's own database isn't the accessor's
+    (https://github.com/ottogroup/koality/issues/689).
+    """
+    duckdb_client.sql("ATTACH ':memory:' AS shop")
+    duckdb_client.sql("CREATE TABLE shop.orders AS SELECT i FROM range(100) t(i)")
+    duckdb_client.sql("CREATE TABLE orders AS SELECT 1 AS i")
+
+    # Also one naming the connection's own database
+    for accessor in ("shop", "memory"):
+        check = CountCheck(accessor, None, "orders", "*", lower_threshold=1)
+        with pytest.raises(KoalityError, match=f"reads the database '{accessor}', whose data CheckExecutor fetches"):
+            run(check, duckdb_client)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("side", ["left_accessor", "right_accessor"])
+def test_directly_constructed_two_table_check_with_a_side_elsewhere_refuses_to_run(
+    duckdb_client: duckdb.DuckDBPyConnection,
+    side: str,
+) -> None:
+    """A side in another database isn't read from the connection's same-named table either."""
+    duckdb_client.sql("ATTACH ':memory:' AS shop")
+    duckdb_client.sql("CREATE TABLE shop.orders AS SELECT i FROM range(100) t(i)")
+    duckdb_client.sql("CREATE TABLE orders AS SELECT 1 AS i")
+    check = ReconciliationCheck("", None, "orders", "orders", "rows", "COUNT(*)", upper_threshold=0, **{side: "shop"})
+
+    with pytest.raises(KoalityError, match=r"The check of orders, orders reads the database 'shop'.* neither left_"):
+        check(duckdb_client)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("aggregate", ["COUNT(*)", "nope_fn(i)"])
+def test_two_table_check_of_a_run_refuses_to_run_on_its_own_afterwards(
+    duckdb_client: duckdb.DuckDBPyConnection,
+    aggregate: str,
+) -> None:
+    """After the run, its remote side isn't staged: neither read from the detached catalog nor the run's error."""
+    duckdb_client.sql("ATTACH ':memory:' AS shop")
+    duckdb_client.sql("CREATE TABLE shop.orders AS SELECT i FROM range(100) t(i)")
+    duckdb_client.sql("CREATE TABLE orders AS SELECT i FROM range(100) t(i)")
+    check = {
+        "check_type": "ReconciliationCheck",
+        "left_table": "orders",
+        "right_table": "orders",
+        "right_accessor": "shop",
+        "name": "rows",
+        "aggregate": aggregate,
+        "upper_threshold": 0,
+    }
+    config = Config.model_validate({"name": "two", "check_bundles": [{"name": "b", "checks": [check]}]})
+    executor = CheckExecutor(config, duckdb_client=duckdb_client, send_alerts=False)
+    executor.run()
+
+    with pytest.raises(KoalityError, match="reads the database 'shop', whose data CheckExecutor fetches"):
+        executor.checks[0](duckdb_client)
+
+
+@pytest.mark.integration
+def test_check_with_accessor_reads_its_table_in_the_executor(duckdb_client: duckdb.DuckDBPyConnection) -> None:
+    """Run by the executor, the check with the accessor reads the accessor's table, not the same-named one."""
+    duckdb_client.sql("ATTACH ':memory:' AS shop")
+    duckdb_client.sql("CREATE TABLE shop.orders AS SELECT i FROM range(100) t(i)")
+    duckdb_client.sql("CREATE TABLE orders AS SELECT 1 AS i")
+    config = Config.model_validate(
+        {
+            "name": "shop",
+            "database_accessor": "shop",
+            "check_bundles": [
+                {
+                    "name": "orders",
+                    "checks": [
+                        {"check_type": "CountCheck", "table": "orders", "check_column": "*", "lower_threshold": 1},
+                    ],
+                },
+            ],
+        },
+    )
+
+    (result,) = CheckExecutor(config, duckdb_client=duckdb_client, send_alerts=False).run()
+
+    assert result["VALUE"] == 100
