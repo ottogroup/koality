@@ -95,6 +95,12 @@ Types of changes:
   ([#485](https://github.com/ottogroup/koality/issues/485))
 - `koality init --table ... --no_date_column` profiles all rows of a table though it has a date column (e.g. a
   dimension table's `created_at`), with no date filter ([#560](https://github.com/ottogroup/koality/issues/560))
+- Files on Azure Blob Storage and Google Cloud Storage, and Delta tables at a path (outside Unity Catalog), have a docs
+  page with their secrets and recipes: a view per table with `database_accessor: memory`, and for Delta also an
+  attached table, which is named like its attachment and needs results in an attachment of their own. Every test run
+  runs every check type against Delta tables in a directory, and the contract suite against emulated services against
+  Parquet files on Azurite and fake-gcs-server, where it also pins that a date filter reads only its hive partition
+  ([#570](https://github.com/ottogroup/koality/issues/570), [#573](https://github.com/ottogroup/koality/issues/573))
 
 ### Changed
 

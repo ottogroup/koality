@@ -23,6 +23,11 @@ koality's contract suite runs every check type against each tested database belo
 | ClickHouse | the community `clickhouse_scanner` extension | CI, emulated (ClickHouse 25.8) | [ClickHouse](clickhouse.md) |
 | Oracle | the community `oracle_scanner` or `oracle` extension | not tested: the services suite has no Oracle yet ([#571](https://github.com/ottogroup/koality/issues/571)) | [Oracle](oracle.md) |
 | Files on S3 (Parquet, CSV, JSON) | the `httpfs` extension | CI, emulated (moto) | [AWS](aws.md) |
+| Files on Azure Blob Storage | the `azure` extension | CI, emulated (Azurite) | [Files and Delta tables](files.md) |
+| Files on Azure Data Lake Storage Gen2 (`abfss://`) | the `azure` extension | not tested | [Files and Delta tables](files.md) |
+| Files on Google Cloud Storage | the `httpfs` extension | CI, emulated (fake-gcs-server) | [Files and Delta tables](files.md) |
+| Delta tables at a path (local) | the `delta` extension | every run | [Files and Delta tables](files.md#delta-tables) |
+| Delta tables at a path on object storage | the `delta` extension | not tested | [Files and Delta tables](files.md#delta-tables) |
 | Iceberg tables via a REST catalog | the `iceberg` extension | CI, emulated (Iceberg REST fixture) | [AWS](aws.md) |
 | Iceberg tables in AWS Glue, S3 Tables | the `iceberg` extension | not tested; follows DuckDB's docs | [AWS](aws.md) |
 | Delta tables in Unity Catalog OSS | the `unity_catalog` and `delta` extensions | CI, emulated (Unity Catalog OSS 0.7.0) | [Databricks and Unity Catalog](unity-catalog.md) |
