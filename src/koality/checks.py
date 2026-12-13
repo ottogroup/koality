@@ -1753,7 +1753,7 @@ class RegexMatchCheck(ColumnTransformationCheck):
             msg = "RegexMatchCheck takes either regex_to_match or format"
             raise KoalityError(msg)
         if format is not None:
-            if format not in REGEX_FORMATS:
+            if not isinstance(format, str) or format not in REGEX_FORMATS:
                 msg = f"Unknown format {format!r}; one of {', '.join(REGEX_FORMATS)}"
                 raise KoalityError(msg)
             # Not the name of a regex check of the column
@@ -5819,7 +5819,7 @@ class SchemaCheck(DataQualityCheck):
             msg = "expected names a column twice (column names are compared ignoring case)"
             raise KoalityError(msg)
         self.expected = dict(expected)
-        if isinstance(forbidden, str):
+        if isinstance(forbidden, str) or not all(isinstance(name, str) for name in forbidden or []):
             msg = "forbidden is a list of column names, e.g. ['email', '*_ssn']"
             raise KoalityError(msg)
         try:

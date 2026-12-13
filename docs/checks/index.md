@@ -48,7 +48,7 @@ generates for the example and the pitfalls to know.
 | [`MatchRateCheck`](matchrate.md) | the share of a table's rows with a match in another table |
 | [`ReconciliationCheck`](reconciliation.md) | the difference of an aggregate (e.g. the row count or a sum) between two tables, e.g. a load's target and its source |
 | [`RowDiffCheck`](row_diff.md) | the share of keys whose rows differ between two tables, e.g. a migrated table and its source |
-| [`SchemaCheck`](schema.md) | the number of expected columns a table lacks or has with another type |
+| [`SchemaCheck`](schema.md) | the number of expected columns a table lacks or has with another type, optionally also of its unexpected or forbidden columns |
 
 **Your own**
 

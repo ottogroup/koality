@@ -226,6 +226,7 @@ def test_a_format_check_names_its_metric_and_uses_the_pattern() -> None:
         ({}, "either regex_to_match or format"),
         ({"regex_to_match": "^a", "format": "email"}, "either regex_to_match or format"),
         ({"format": "phone"}, "Unknown format 'phone'"),
+        ({"format": ["email"]}, "Unknown format"),
     ],
 )
 def test_the_check_takes_one_pattern(kwargs: dict[str, str], message: str) -> None:
