@@ -3,6 +3,7 @@
 
 import contextlib
 import importlib.metadata
+import io
 import json
 import logging
 import os
@@ -10,6 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 from textwrap import dedent
+from types import SimpleNamespace
 
 import click
 import duckdb
@@ -21,11 +23,14 @@ from koality.cli import (
     DATABASE_SETUP_VARIABLES_ENV,
     EXIT_ERROR,
     _apply_overwrites_to_dict,
+    _dump_yaml,
     _get_variables_with_env,
     _parse_env_variables,
     _parse_overwrites,
     _parse_variables,
     _reads_as_false,
+    _stdout_takes_unicode,
+    _YamlLoader,
     cli,
 )
 from koality.models import Config
@@ -205,6 +210,79 @@ class TestPrintCommand:
         assert outputs[0] == outputs[1] == outputs[2]
         printed = yaml.safe_load(outputs[0])  # JSON is YAML too
         assert printed["check_bundles"][0]["checks"][0]["value_set"] == [True, 3, "cancelled", "open", "shipped"]
+
+    def test_print_yaml_writes_non_ascii_text_as_it_is(self, runner: CliRunner, tmp_path: Path) -> None:
+        r"""Not as escapes such as `\xF6` (https://github.com/ottogroup/koality/issues/577)."""
+        config_path = tmp_path / "checks.yaml"
+        config_path.write_text(
+            VALID_CONFIG.replace(
+                "check_type: CountCheck",
+                'check_type: ValuesInSetCheck\n        value_set: ["Größe", "Maß", "\\x07"]',
+            ),
+            encoding="utf-8",
+        )
+
+        result = runner.invoke(cli, ["print", "--config_path", str(config_path)])
+
+        assert result.exit_code == 0, result.output
+        assert "- Größe\n" in result.output
+        assert "- Maß\n" in result.output
+        assert '- "\\a"\n' in result.output  # a control character still escaped
+        printed = yaml.safe_load(result.output)
+        assert printed["check_bundles"][0]["checks"][0]["value_set"] == ["\x07", "Größe", "Maß"]
+
+    def test_print_yaml_escapes_non_ascii_text_on_a_standard_output_of_another_encoding(self, tmp_path: Path) -> None:
+        """Which can't take it, e.g. a redirected one on Windows (cp1252, without 日本); escapes are ASCII."""
+        config_path = tmp_path / "checks.yaml"
+        config_path.write_text(
+            VALID_CONFIG.replace(
+                "check_type: CountCheck",
+                'check_type: ValuesInSetCheck\n        value_set: ["Größe", "日本"]',
+            ),
+            encoding="utf-8",
+        )
+
+        printed = subprocess.run(  # noqa: S603
+            [sys.executable, "-c", "from koality.cli import cli; cli()", "print", "--config_path", str(config_path)],
+            capture_output=True,
+            check=True,
+            env={**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"},
+        ).stdout
+
+        assert printed.isascii()
+        loaded = yaml.safe_load(printed.decode("ascii"))
+        assert loaded["check_bundles"][0]["checks"][0]["value_set"] == ["Größe", "日本"]
+
+    def test_print_writes_text_to_a_standard_output_without_bytes(self, tmp_path: Path) -> None:
+        """E.g. one redirected to a StringIO, or a notebook's."""
+        config_path = tmp_path / "checks.yaml"
+        config_path.write_text(VALID_CONFIG.replace("name: test_config", "name: Größe"), encoding="utf-8")
+        printed = io.StringIO()
+
+        with contextlib.redirect_stdout(printed):
+            cli(["print", "--config_path", str(config_path)], standalone_mode=False)
+
+        assert yaml.safe_load(printed.getvalue())["name"] == "Größe"
+
+    @pytest.mark.parametrize(
+        ("encoding", "takes_unicode"),
+        [(None, True), ("UTF-8", True), ("cp1252", False), ("", False)],
+    )
+    def test_print_yaml_as_it_is_only_to_an_output_that_takes_unicode(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        encoding: str | None,
+        takes_unicode: bool,  # noqa: FBT001
+    ) -> None:
+        """A text stream without an encoding (a StringIO) takes any text; one koality doesn't know gets escapes."""
+        monkeypatch.setattr(sys, "stdout", SimpleNamespace(encoding=encoding))
+
+        assert _stdout_takes_unicode() is takes_unicode
+
+    @pytest.mark.parametrize("value", ["a\x85b", "x\n\x85y", "a\u2028b", "x\n\u2029y"])
+    def test_print_yaml_keeps_unicode_line_breaks(self, value: str) -> None:
+        """Escaped in double quotes: written as they are, YAML reads NEL back as a newline or space."""
+        assert yaml.load(_dump_yaml({"k": value}), Loader=_YamlLoader) == {"k": value}  # noqa: S506
 
     def test_print_invalid_config(self, runner: CliRunner, invalid_config_file: Path) -> None:
         """Test print command with invalid configuration."""

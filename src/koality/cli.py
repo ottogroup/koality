@@ -26,6 +26,7 @@ Commands:
 
 """
 
+import codecs
 import contextlib
 import copy
 import inspect
@@ -33,6 +34,7 @@ import json
 import logging
 import math
 import os
+import sys
 import traceback
 import uuid
 from collections.abc import Iterable
@@ -1503,7 +1505,7 @@ def init(  # noqa: C901, PLR0912, PLR0915
             "# Review the checks and thresholds"
             + (", and set the date filter's value to e.g. `yesterday` for daily runs." if day else ".")
             + "\n"
-            + _dump_yaml(config)
+            + _dump_yaml(config, allow_unicode=output is not None or _stdout_takes_unicode())
         )
     if output is None:
         click.echo(text, nl=False)
@@ -1838,7 +1840,7 @@ def print_config(
     elif output_format == "json":
         click.echo(_config_json(config, indent))
     else:  # yaml
-        click.echo(_dump_yaml(config.model_dump(), indent=indent))
+        click.echo(_dump_yaml(config.model_dump(), indent=indent, allow_unicode=_stdout_takes_unicode()))
 
 
 def _config_json(config: Config, indent: int) -> str:
@@ -1882,7 +1884,13 @@ _LiteralBlockDumper.yaml_implicit_resolvers = {
 
 
 def _literal_str_representer(dumper: yaml.Dumper, data: str) -> ScalarNode:
-    """Represent multiline strings using literal block style (|)."""
+    """Represent multiline strings using literal block style (|).
+
+    One with a Unicode line break (NEL, LS, PS), which YAML may read back as a newline or space, double-quoted, where
+    it's escaped (https://github.com/ottogroup/koality/issues/577).
+    """
+    if any(char in data for char in "\x85\u2028\u2029"):
+        return dumper.represent_scalar("tag:yaml.org,2002:str", data, style='"')
     if "\n" in data:
         return dumper.represent_scalar("tag:yaml.org,2002:str", data, style="|")
     return dumper.represent_scalar("tag:yaml.org,2002:str", data)
@@ -1904,6 +1912,32 @@ _LiteralBlockDumper.add_representer(set, _sorted_list_representer)  # ty:ignore[
 _LiteralBlockDumper.add_representer(frozenset, _sorted_list_representer)  # ty:ignore[invalid-argument-type]
 
 
-def _dump_yaml(data: dict, *, indent: int = 2) -> str:
-    """Dump data to YAML with proper multiline string handling."""
-    return yaml.dump(data, Dumper=_LiteralBlockDumper, default_flow_style=False, sort_keys=False, indent=indent)
+def _stdout_takes_unicode() -> bool:
+    """Return whether standard output takes any text: a UTF encoding's, or a text stream without one (a StringIO).
+
+    Otherwise (e.g. cp1252, a redirected one's on Windows), YAML is written with ASCII escapes, which any encoding
+    takes (https://github.com/ottogroup/koality/issues/577).
+    """
+    encoding = getattr(sys.stdout, "encoding", None)
+    if encoding is None:
+        return True
+    try:
+        return codecs.lookup(encoding).name.startswith("utf")
+    except LookupError:
+        # e.g. "" of a wrapper
+        return False
+
+
+def _dump_yaml(data: dict, *, indent: int = 2, allow_unicode: bool = True) -> str:
+    r"""Dump data to YAML with proper multiline string handling; with `allow_unicode`, non-ASCII text as it is.
+
+    Without it, as escapes (e.g. `"Gr\xF6\xDFe"`).
+    """
+    return yaml.dump(
+        data,
+        Dumper=_LiteralBlockDumper,
+        default_flow_style=False,
+        sort_keys=False,
+        indent=indent,
+        allow_unicode=allow_unicode,
+    )
