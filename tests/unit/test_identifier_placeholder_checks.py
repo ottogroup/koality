@@ -204,3 +204,32 @@ def test_null_ratio_check_uses_identifier_placeholder() -> None:
     )
     assert chk.identifier == "PH11"
     assert chk.identifier_column == "SHOP_ID"
+
+
+@pytest.mark.parametrize(
+    ("identifier_format", "identifier", "identifier_column"),
+    [
+        ("identifier", "shop_id!=NULL", "IDENTIFIER"),
+        ("filter_name", "!=NULL", "SHOP"),
+        ("column_name", "!=NULL", "SHOP_ID"),
+    ],
+)
+def test_an_is_not_null_identifier_filter_is_named_so(
+    identifier_format: str,
+    identifier: str,
+    identifier_column: str,
+) -> None:
+    """`value: null` with "!=" selects IS NOT NULL: not named as every row.
+
+    https://github.com/ottogroup/koality/issues/593
+    """
+    chk = CountCheck(
+        database_accessor="",
+        database_provider=None,
+        table="t",
+        check_column="*",
+        filters={"shop": {"column": "shop_id", "value": None, "operator": "!=", "type": "identifier"}},
+        identifier_format=identifier_format,
+    )
+    assert chk.identifier == identifier
+    assert chk.identifier_column == identifier_column

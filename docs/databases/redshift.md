@@ -33,9 +33,9 @@ there rather than fail. For the same reason, a `ReconciliationCheck` or `RowDiff
 
 ## Setup
 
-1. **The extension** comes from AWS's repository, `aws.amazon.com`. Until koality loads an extension from a named
-   repository ([#582](https://github.com/ottogroup/koality/issues/582)), install and load it in `database_setup`
-   (below) rather than in `extensions`. The ODBC driver it bundles is installed on the first `ATTACH`.
+1. **The extension** comes from AWS's repository, `aws.amazon.com`: declare it in `extensions` (below), and
+   `koality setup` (or `koality extensions install redshift@aws.amazon.com`) installs it ahead of a run. The ODBC
+   driver it bundles is installed on the first `ATTACH`.
 2. **Credentials:** IAM only, no user and password. `CREDENTIAL_PROVIDER 'aws_default_chain'` reads the environment,
    `~/.aws` (e.g. after `aws sso login`) and instance or task roles; `CREDENTIAL_PROVIDER 'profile', PROFILE '...'`
    a named profile; `SECRET` a DuckDB `aws` secret. The IAM permissions the identity needs are in AWS's
@@ -44,8 +44,6 @@ there rather than fail. For the same reason, a `ReconciliationCheck` or `RowDiff
 3. **The handle** in `database_setup`. A Serverless workgroup:
 
    ```sql
-   INSTALL redshift FROM 'aws.amazon.com';
-   LOAD redshift FROM 'aws.amazon.com';
    ATTACH '' AS rs (TYPE redshift, REGION 'eu-central-1', WORKGROUP 'analytics', ACCOUNT_ID '123456789012',
        DATABASE 'dev', CREDENTIAL_PROVIDER 'aws_default_chain');
    ```
@@ -59,9 +57,10 @@ there rather than fail. For the same reason, a `ReconciliationCheck` or `RowDiff
 
 ```yaml
 name: orders-dqm
+extensions:
+  - name: redshift
+    repository: aws.amazon.com
 database_setup: |
-  INSTALL redshift FROM 'aws.amazon.com';
-  LOAD redshift FROM 'aws.amazon.com';
   ATTACH '' AS rs (TYPE redshift, REGION 'eu-central-1', WORKGROUP 'analytics', ACCOUNT_ID '123456789012',
       DATABASE 'dev', CREDENTIAL_PROVIDER 'aws_default_chain');
 database_accessor: rs

@@ -9,6 +9,7 @@ import pytest
 
 from koality.checks import (
     AverageCheck,
+    CountCheck,
     DuplicateCheck,
     IqrOutlierCheck,
     MaxCheck,
@@ -302,6 +303,34 @@ def test_a_rerun_check_drops_its_earlier_diagnostics(conn: duckdb.DuckDBPyConnec
     check.lower_threshold = 0
 
     assert "DIAGNOSTICS" not in check(conn)
+
+
+def test_a_rerun_check_drops_its_earlier_message() -> None:
+    """A check that failed on missing data, then passes, has no message.
+
+    https://github.com/ottogroup/koality/issues/602
+    """
+    conn = duckdb.connect()
+    conn.execute("CREATE TABLE t (d DATE)")
+    check = _check(CountCheck, check_column="*", lower_threshold=1)
+    check(conn)
+    assert check.status == "FAIL"
+    assert check.message
+    conn.execute("INSERT INTO t VALUES (?::DATE)", [DAY])
+
+    assert check(conn)["RESULT"] == "SUCCESS"
+    assert check.message is None
+
+
+def test_a_check_checked_again_drops_its_earlier_message(conn: duckdb.DuckDBPyConnection) -> None:
+    """Also check() alone: a failure's message is gone once it passes (https://github.com/ottogroup/koality/issues/602)."""
+    check = _check(CountCheck, check_column="*", lower_threshold=100)
+    assert check.check(conn)["RESULT"] == "FAIL"
+    assert check.message
+    check.lower_threshold = 1
+
+    assert check.check(conn)["RESULT"] == "SUCCESS"
+    assert check.message is None
 
 
 def test_a_float_value_is_shown_in_full() -> None:

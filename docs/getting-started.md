@@ -178,6 +178,70 @@ koality run --config_path checks.yaml -o check_bundles.orders_checks.0.table=ord
 
 Overwrites applied to global defaults propagate to all checks automatically.
 
+#### Run Some of the Checks
+
+`--bundle`, `--check-type` and `--tag` select the checks to run, e.g. an orchestrator task per table, or the cheap
+checks hourly and the expensive ones nightly from one configuration; `--exclude-tag` leaves checks out:
+
+```bash
+koality run --config_path checks.yaml --bundle orders --bundle products
+koality run --config_path checks.yaml --check-type FreshnessCheck
+koality run --config_path checks.yaml --tag nightly
+koality run --config_path checks.yaml --exclude-tag nightly
+```
+
+Each option can be given several times (a check matches one of its values), and a check has to match each option
+given. Only the selected checks are fetched for, run, written to `result_table`, reported and alerted about. A
+bundle, check type or tag the configuration doesn't have, or a selection without checks, is an error (exit code `2`),
+as a typo would otherwise run nothing, or everything. A check's `tags` are names of your own, set on the check or in
+the `defaults` (a check's own replace them):
+
+```yaml
+check_bundles:
+  - name: orders
+    defaults:
+      table: orders
+      filters:
+        day: {column: order_date, value: yesterday, type: date}
+      tags: [hourly]
+    checks:
+      - check_type: CountCheck
+        check_column: "*"
+        lower_threshold: 100
+      - check_type: DriftCheck
+        check_column: revenue
+        method: psi
+        reference_days: 28
+        upper_threshold: 0.2
+        tags: [nightly]
+```
+
+`koality explain` takes the same options; `koality validate` validates the whole configuration.
+
+#### Run a Range of Days
+
+`--from` and `--to` run the checks once per day of a range, oldest first, in one call: a backfill after an outage, a
+first look at how the thresholds would have done, or the history `adaptive_thresholds` need (`min_history` earlier
+results), e.g. without alerts:
+
+```bash
+koality run --config_path checks.yaml --from 2024-01-01 --to 2024-01-31 --no-alerts
+koality run --config_path checks.yaml --from today-30 --to yesterday
+```
+
+- **The days:** each day moves the run by the days between it and the checks' date filter (`type: date`), which every
+  selected check needs, with a value on one day (leave others out with `--bundle`, `--check-type` or
+  `--exclude-tag`). The date filters' values (also a `MatchRateCheck`'s `filters_left` and `filters_right`) move to
+  the day, and relative dates (e.g. `today-7` of a `parse_as_date` filter) by as many days, so they keep their
+  distance to the date filter's day; fixed dates of other filters stay. A `SchemaCheck` reads the table's current
+  columns on each day.
+- **Adaptive thresholds:** a day's results are written to `result_table` before the next day's checks run, so the
+  later days' `adaptive_thresholds` read the earlier days'.
+- **One run:** one `database_setup`, one report (`--format`; a JUnit test case's name ends with its day) and one
+  alert of all days' checks, one block in `log_path`, and the exit code of the worst day. A day that stops with an
+  error stops the run with `2`: the earlier days' results are written, and the report, the checks' alert, the error's
+  alert and `log_path` (`ERROR: the run failed with <error type> on <day>, ...`) have them.
+
 ### 4. Validate Configuration
 
 Validate your configuration file without executing checks:
@@ -288,17 +352,16 @@ Estimated cost (from the dry runs; each query billed for at least the source's m
   Not included: the transfer of the fetched rows (BigQuery's Storage Read API), the rows a check computed at the source fetches when it fails, for its diagnostics, and the metadata (INFORMATION_SCHEMA) and result_table queries of a run (e.g. a SchemaCheck's column types, adaptive thresholds' history).
 ```
 
-It estimates the queries' processing only (of the selected checks, with `--bundle` or `--check-type`): a query
+It estimates the queries' processing only (of the selected checks, with `--bundle`, `--check-type` or `--tag`): a query
 BigQuery answers from its cache is free in a run (a dry run of it processes no bytes, so none are billed), the transfer
 of the fetched rows (the Storage Read API) is billed apart, a check computed at the source that fails fetches its rows
 afterwards, and a run's metadata queries (e.g. a `SchemaCheck`'s column types) and reads of `result_table` (adaptive
 thresholds) aren't planned. With `--format json`, `cost` has the same numbers (`compared` for the other setting), and
-each query's entry its `bytes_processed` and `bytes_billed`
-([#405](https://github.com/ottogroup/koality/issues/405)).
+each query's entry its `bytes_processed` and `bytes_billed` ([#405](https://github.com/ottogroup/koality/issues/405)).
 
-`koality explain` exits with `0`, or `2` for an invalid configuration, an unknown `--bundle`, or (with `--connect`)
-a failing `database_setup` or a query that can't be planned, e.g. because of a missing column; the explanation is
-still printed, with the error at that query.
+`koality explain` exits with `0`, or `2` for an invalid configuration, an unknown `--bundle` or `--tag`, or (with
+`--connect`) a failing `database_setup` or a query that can't be planned, e.g. because of a missing column; the
+explanation is still printed, with the error at that query.
 
 ## Understanding Check Results
 

@@ -96,3 +96,61 @@ def test_a_repository_name_or_host_is_installed_from_by_name_a_url_or_path_by_ur
     load_extensions(client, [ExtensionConfig(name="athena", repository=repository)])  # ty: ignore[invalid-argument-type]
 
     assert client.installs == [("athena", {"force_install": False, **options})]
+
+
+class _Installed(_Installing):
+    """A connection with installed copies of athena: (installed_from, whether it's a user-provided repository)."""
+
+    def __init__(self, *installs: tuple[str, bool]) -> None:
+        super().__init__()
+        self.installed = [("athena", [], repository, user_provided) for repository, user_provided in installs]
+        self.rows: list = []
+        self.loads: list[str] = []
+
+    def execute(self, sql: str, *args: object) -> "_Installed":  # noqa: ARG002
+        if sql.startswith("LOAD"):
+            self.loads.append(sql)
+        # The install mode's query, or the load's with the repositories
+        repositories = "duckdb_extension_repositories" in sql
+        self.rows = [row if repositories else (*row[:2], "REPOSITORY") for row in self.installed]
+        return self
+
+    def fetchall(self) -> list:
+        return self.rows
+
+    def load_extension(self, name: str) -> None:
+        self.loads.append(f"LOAD {name}")
+
+
+@pytest.mark.parametrize(
+    ("repository", "installs", "load"),
+    [
+        ("aws.amazon.com", [("aws.amazon.com", True)], "LOAD ATHENA FROM 'aws.amazon.com'"),
+        (None, [("aws.amazon.com", True)], "LOAD ATHENA FROM 'aws.amazon.com'"),
+        # Reinstalled from a mirror with --force: the copy outside the repository's directory
+        (
+            "https://mirror.example.com",
+            [("aws.amazon.com", True), ("https://mirror.example.com", False)],
+            "LOAD ATHENA",
+        ),
+        ("AWS.amazon.com", [("core", False), ("aws.amazon.com", True)], "LOAD ATHENA FROM 'aws.amazon.com'"),
+        ("core", [("core", False)], "LOAD ATHENA"),
+        # Not another repository's copy, unless the config names none
+        ("https://mirror.example.com", [("aws.amazon.com", True)], "LOAD ATHENA"),
+    ],
+    ids=["the configured one", "the only one", "another copy", "the configured one of two", "core", "not another's"],
+)
+def test_an_extension_from_a_user_provided_repository_is_loaded_from_it(
+    repository: str | None,
+    installs: list[tuple[str, bool]],
+    load: str,
+) -> None:
+    """DuckDB installs it into the repository's own directory, which a plain LOAD doesn't search.
+
+    https://github.com/ottogroup/koality/issues/582
+    """
+    client = _Installed(*installs)
+
+    load_extensions(client, [ExtensionConfig(name="ATHENA", repository=repository)])  # ty: ignore[invalid-argument-type]
+
+    assert client.loads == [load]

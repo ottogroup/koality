@@ -13,9 +13,9 @@ import time
 import traceback
 import uuid
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 import duckdb
 from tqdm import tqdm
@@ -51,7 +51,14 @@ from koality.checks import (
 )
 from koality.exceptions import DatabaseError, KoalityError
 from koality.extensions import connect, load_extensions
-from koality.models import _CHECK_FIELDS_BY_TYPE, CHECK, DEPRECATED_CHECK_TYPES, Config, DatabaseProvider
+from koality.models import (
+    _CHECK_FIELDS_BY_TYPE,
+    CHECK,
+    DEPRECATED_CHECK_TYPES,
+    Config,
+    DatabaseProvider,
+    _all_filters,
+)
 from koality.utils import (
     _PLAIN_NAME,
     DUCKDB_DIALECT,
@@ -188,6 +195,136 @@ def _filter_key(filters: dict[str, dict[str, Any]]) -> frozenset:
     )
 
 
+class Selection(NamedTuple):
+    """The checks a run selects (`koality run --bundle/--check-type/--tag/--exclude-tag`), all by default.
+
+    A check is selected if it is in one of `bundles`, of one of `check_types` and has one of `tags` (each: any if
+    empty), and has none of `exclude_tags` (https://github.com/ottogroup/koality/issues/537).
+    """
+
+    bundles: Collection[str] = ()
+    check_types: Collection[str] = ()
+    tags: Collection[str] = ()
+    exclude_tags: Collection[str] = ()
+
+    def check(self, config: Config) -> None:
+        """Raise KoalityError for a bundle, check type or tag that `config` doesn't have.
+
+        A typo would select no check, or, excluded, every check; so would a check type the config doesn't use.
+        """
+        if unknown := set(self.bundles) - {bundle.name for bundle in config.check_bundles}:
+            names = ", ".join(repr(bundle.name) for bundle in config.check_bundles)
+            msg = f"No bundle named {', '.join(map(repr, sorted(unknown)))}; the bundles are {names}"
+            raise KoalityError(msg)
+        if unknown := set(self.check_types) - set(CHECK_MAP):
+            msg = f"No check type {', '.join(map(repr, sorted(unknown)))}; the types are {', '.join(sorted(CHECK_MAP))}"
+            raise KoalityError(msg)
+        types = {check.check_type for bundle in config.check_bundles for check in bundle.checks}
+        if unknown := set(self.check_types) - types:
+            msg = (
+                f"No check of type {', '.join(map(repr, sorted(unknown)))}; the configuration's types are "
+                f"{', '.join(sorted(types))}"
+            )
+            raise KoalityError(msg)
+        known = {tag for bundle in config.check_bundles for check in bundle.checks for tag in check.tags or ()}
+        if unknown := (set(self.tags) | set(self.exclude_tags)) - known:
+            names = ", ".join(map(repr, sorted(known))) if known else "none"
+            msg = f"No check has the tag {', '.join(map(repr, sorted(unknown)))}; the checks' tags are {names}"
+            raise KoalityError(msg)
+
+    def selects(self, bundle: str, check: CHECK) -> bool:
+        """Return whether the check `check` of the bundle named `bundle` is selected."""
+        check_tags = set(check.tags or ())
+        return (
+            (not self.bundles or bundle in self.bundles)
+            and (not self.check_types or check.check_type in self.check_types)
+            and (not self.tags or bool(check_tags & set(self.tags)))
+            and not check_tags & set(self.exclude_tags)
+        )
+
+    def positions(self, config: Config) -> list[tuple[str, int]]:
+        """Return the selected checks of `config` as their bundle's name and index in the bundle."""
+        return [
+            (bundle.name, index)
+            for bundle in config.check_bundles
+            for index, check in enumerate(bundle.checks)
+            if self.selects(bundle.name, check)
+        ]
+
+    def options(self) -> str:
+        """Return the selection as `koality run` options, e.g. for a message."""
+        return " ".join(
+            f"{option} {value}"
+            for option, values in zip(("--bundle", "--check-type", "--tag", "--exclude-tag"), self, strict=True)
+            for value in values
+        )
+
+
+def day_configs(
+    config: Config,
+    days: Iterable[dt.date],
+    selection: Selection = Selection(),  # noqa: B008 - immutable
+) -> list[tuple[Config, dt.date]]:
+    """Return, per day of `days`, oldest first, `config` moved to that day and the day the run is moved to.
+
+    For `koality run --from/--to` (https://github.com/ottogroup/koality/issues/539). The selected checks' date filters
+    have a value on one day, as of the run's day (`run_day`, today): a day of `days` moves the run by the days between
+    them. The date filters' values (also a MatchRateCheck's `filters_left` and `filters_right`) move by as many days,
+    and relative dates (e.g. `today-7` of a `parse_as_date` filter, or a FreshnessCheck's day) are of the moved run's
+    day, so that they keep their distance to the date filter's day; fixed dates of other filters stay.
+
+    Raises:
+        KoalityError: If a selected check has no date filter with a value, or the date filters are on several days.
+
+    """
+    today = run_day()
+    with fixed_run_day(today):
+        anchor = _date_filter_day(config, selection)
+        return [(_moved(config, day - anchor), today + (day - anchor)) for day in sorted(set(days))]
+
+
+def _date_filter_day(config: Config, selection: Selection) -> dt.date:
+    """Return the day of the selected checks' date filters, their results' DATE, for `day_configs`.
+
+    A two-table check's is its left table's, else its right table's (see `TwoTableCheck`).
+    """
+    found: dict[dt.date, str] = {}
+    configs = [
+        (bundle.name, index, check) for bundle in config.check_bundles for index, check in enumerate(bundle.checks)
+    ]
+    for (name, index, check_config), check in zip(configs, create_checks(config), strict=True):
+        if not selection.selects(name, check_config):
+            continue
+        label = f"bundle {name!r}, check {index} ({check_config.check_type})"
+        if not check.date_filter or check.date_filter.get("value") is None:
+            msg = (
+                f"--from/--to set the day of the checks' date filter, but {label} has no date filter with a value: "
+                "give it one, or leave it out with --bundle, --check-type or --exclude-tag"
+            )
+            raise KoalityError(msg)
+        found.setdefault(dt.date.fromisoformat(str(check.date_filter["value"])), label)
+    if len(found) > 1:
+        on = "; ".join(f"{label} on {day}" for day, label in sorted(found.items()))
+        msg = f"--from/--to move the checks' date filter, which must be on one day, but it's on several: {on}"
+        raise KoalityError(msg)
+    if not found:
+        msg = "--from/--to need a selected check"
+        raise KoalityError(msg)
+    return next(iter(found))
+
+
+def _moved(config: Config, shift: dt.timedelta) -> Config:
+    """Return a copy of `config` whose date filters' values are `shift` later, for `day_configs`."""
+    moved = config.model_copy(deep=True)
+    for bundle, original_bundle in zip(moved.check_bundles, config.check_bundles, strict=True):
+        for check, original in zip(bundle.checks, original_bundle.checks, strict=True):
+            for (_, _, spec), (_, _, original_spec) in zip(_all_filters(check), _all_filters(original), strict=True):
+                if original_spec.type == "date" and original_spec.value is not None:
+                    day = dt.date.fromisoformat(parse_date(str(original_spec.value)))
+                    spec.value = (day + shift).isoformat()
+    return moved
+
+
 def create_checks(
     config: Config,
     database_provider: DatabaseProvider | None = None,
@@ -218,7 +355,7 @@ def _create_checks(config: Config, database_provider: DatabaseProvider | None) -
     for check_bundle in config.check_bundles:
         for index, check_config in enumerate(check_bundle.checks):
             check_factory = CHECK_MAP[check_config.check_type]
-            check_kwargs = check_config.model_dump(exclude={"check_type", "drop_filters"}, exclude_none=True)
+            check_kwargs = check_config.model_dump(exclude={"check_type", "tags", "drop_filters"}, exclude_none=True)
             # A MatchRateCheck merges its table filters into the shared ones again: with a `value: null` dropped, a
             # filter would take the shared one's value (https://github.com/ottogroup/koality/issues/350)
             for side in ("filters_left", "filters_right"):
@@ -233,7 +370,14 @@ def _create_checks(config: Config, database_provider: DatabaseProvider | None) -
             check_kwargs["database_provider"] = database_provider
             check_kwargs["identifier_format"] = config.defaults.identifier_format
             check_kwargs["identifier_placeholder"] = config.defaults.identifier_placeholder
-            check = check_factory(**check_kwargs)
+            try:
+                check = check_factory(**check_kwargs)
+            except (KoalityError, ValueError) as e:
+                # Named as the config model's errors name a check (https://github.com/ottogroup/koality/issues/604)
+                if type(e) is not ValueError and not isinstance(e, KoalityError):
+                    raise
+                msg = f"Bundle {check_bundle.name!r}, check {index} ({check_config.check_type}): {e}"
+                raise type(e)(msg) from e
             # With the DATE its results are written with: results of another day can be told apart (e.g. a
             # MatchRateCheck's of filters_left), but a check without a date filter's value writes the run's day, as
             # one of `today` does, and so does a fixed date on that day (https://github.com/ottogroup/koality/issues/463)
@@ -269,6 +413,7 @@ _REPORTING_OPTIONS = frozenset(
         "metric_name",
         "severity",
         "missing_data",
+        "tags",
         # A CustomSqlCheck's or ConditionCheck's: what's fetched (one fetch per table for all its checks) and what the
         # diagnostics show (https://github.com/ottogroup/koality/issues/363)
         "columns",
@@ -892,6 +1037,8 @@ class CheckExecutor:
         verbose: Whether to log each check's query (default: the config's `defaults.verbose`), at DEBUG level on the
             `koality.executor` logger, which `koality run` shows then; in Python, configure that logger's level.
         send_alerts: Whether a run sends the config's `alerts` (see `koality.alerts`), e.g. False for a trial run.
+        selection: The checks to run (`Selection`), all by default; the caller checks that it names what the config has
+            (`Selection.check`). Only they are created, fetched for, run, written, reported and alerted.
         writes_log: Whether the executor writes the config's `log_path`, also when its `database_setup` fails here:
             False for one that doesn't run the checks (e.g. to call `find_missing_columns()`), so that it doesn't
             replace the run's log file (https://github.com/ottogroup/koality/issues/303), nor alert that it failed.
@@ -901,7 +1048,7 @@ class CheckExecutor:
 
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0915 - the attributes of a run
         self,
         config: Config,
         duckdb_client: duckdb.DuckDBPyConnection | None = None,
@@ -910,6 +1057,7 @@ class CheckExecutor:
         send_alerts: bool = True,
         writes_log: bool = True,
         masked_values: Iterable[str] = (),
+        selection: Selection = Selection(),  # noqa: B008 - immutable
         **kwargs: object,
     ) -> None:
         """Initialize the check executor with configuration and optional DuckDB client.
@@ -919,6 +1067,7 @@ class CheckExecutor:
         what the executor and its backends (`Backend.masked_values`) log.
         """
         self.send_alerts = send_alerts
+        self.selection = selection
         # A single value is one, not its characters
         self.masked_values = (masked_values,) if isinstance(masked_values, str) else tuple(masked_values)
         self.verbose = config.defaults.verbose if verbose is None else verbose
@@ -974,6 +1123,10 @@ class CheckExecutor:
         self.kwargs = kwargs
 
         self.checks: list[DataQualityCheck] = []
+        # The day of `run(days)` that stopped with an error (see `_report_stopped_run`)
+        self._stopped_on: dt.date | None = None
+        #: Where each of `checks` is in the config: its bundle's name and its index in the bundle; None before a run
+        self.check_positions: list[tuple[str, int]] | None = None
         self.check_failed = False
         self.check_errored = False
         # A check with severity: warning crossed its thresholds (WARN), or missing_data: warn found none, which doesn't
@@ -1007,7 +1160,13 @@ class CheckExecutor:
         if alert and not _is_interruption(error):
             self._send_run_error_alerts(error)
 
-    def _send_run_error_alerts(self, error: BaseException, *, checks_ran: bool = False) -> None:
+    def _send_run_error_alerts(
+        self,
+        error: BaseException,
+        *,
+        checks_ran: bool = False,
+        stopped_on: dt.date | None = None,
+    ) -> None:
         """Send `error`, its type only, to the alerts with `error` in their `on` (see `send_run_error_alerts`)."""
         if not self.send_alerts:
             return
@@ -1016,14 +1175,28 @@ class CheckExecutor:
         from koality.report import check_records, run_metadata  # noqa: PLC0415
 
         records = None
-        if checks_ran:
+        if checks_ran or stopped_on is not None:
             try:
                 records = check_records(self)
             except Exception as e:  # noqa: BLE001 - logged with its traceback
                 # Still sent, without the checks' records
                 self._log_traceback(logging.ERROR, "Could not collect the checks' records for the error alert", e)
+        config = self.config
+        if any(self.selection):
+            # Not to the destinations of bundles the run left out
+            names = {name for name, _ in self.selection.positions(config)}
+            config = config.model_copy(
+                update={"check_bundles": [bundle for bundle in config.check_bundles if bundle.name in names]},
+            )
         try:
-            send_run_error_alerts(self.config, error, checks_ran=checks_ran, records=records, run=run_metadata(self))
+            send_run_error_alerts(
+                config,
+                error,
+                checks_ran=checks_ran,
+                records=records,
+                stopped_on=None if stopped_on is None else str(stopped_on),
+                run=run_metadata(self),
+            )
         except Exception as e:  # noqa: BLE001 - logged with its traceback
             # An alert never changes the run's result
             self._log_traceback(logging.ERROR, "Could not send the alerts", e)
@@ -1690,8 +1863,23 @@ class CheckExecutor:
             self._log_traceback(logging.WARNING, f"Could not detach staging catalog {self.staging_catalog}", e)
 
     def _instantiate_checks(self) -> list[DataQualityCheck]:
-        """Create the checks of all bundles, with their merged defaults and the executor's settings."""
-        return create_checks(self.config, self.database_provider)
+        """Create the selected checks (`selection`), with their merged defaults and the executor's settings."""
+        # All of them, also those the selection leaves out: their settings are checked together (e.g. that two checks'
+        # metrics can be told apart), as in a run of all of them
+        created = create_checks(self.config, self.database_provider)
+        configs = [
+            (bundle.name, index, check)
+            for bundle in self.config.check_bundles
+            for index, check in enumerate(bundle.checks)
+        ]
+        kept = [
+            ((name, index), check)
+            for (name, index, config), check in zip(configs, created, strict=True)
+            if self.selection.selects(name, config)
+        ]
+        # Reported with the checks (`check_records`)
+        self.check_positions = [position for position, _ in kept]
+        return [check for _, check in kept]
 
     def find_missing_columns(self) -> list[str]:
         """Return a problem for each source table or column the checks read that the database doesn't have.
@@ -1701,15 +1889,18 @@ class CheckExecutor:
         table or column, so all of them can be reported at once. Names are compared case-insensitively; for a
         struct field such as `info.shop`, only the column (`info`) is looked up.
         """
-        labels = [
-            f"bundle '{bundle.name}', check {index} ({check.check_type})"
-            for bundle in self.config.check_bundles
-            for index, check in enumerate(bundle.checks)
-        ]
         tables: dict[tuple[str, str], set[str] | str] = {}
         problems = []
         fetched = bool(self.config.database_accessor)
+        # Not the positions of the run's checks, which its report names them by
+        positions = self.check_positions
         checks = self._instantiate_checks()
+        # Of the selected checks only
+        labels = [
+            f"bundle '{name}', check {index} ({type(check).__name__})"
+            for (name, index), check in zip(self.check_positions or [], checks, strict=True)
+        ]
+        self.check_positions = positions
         for label, check in zip(labels, checks, strict=True):
             for (accessor, table), columns in self._read_columns(check, fetched=fetched).items():
                 if (accessor, table) not in tables:
@@ -1842,6 +2033,7 @@ class CheckExecutor:
         self.started_at, started = dt.datetime.now(tz=dt.UTC), time.perf_counter()
         self.duration_seconds, self.check_durations, self.written_insert_timestamp = None, [], None
         self.checks = []
+        self.check_positions = None
         self.result_dicts = []
         self.check_failed = self.check_errored = True
         self.check_warned = False
@@ -2156,8 +2348,14 @@ class CheckExecutor:
         for deprecation in self.config.deprecations():
             log.warning("Deprecated: %s", deprecation)
 
-    def run(self) -> list[dict]:
+    def run(self, days: Sequence[dt.date] = ()) -> list[dict]:
         """Execute all checks, send the config's alerts, persist the results and write the log; return the results.
+
+        With `days` (`koality run --from/--to`), the checks run once per day, oldest first, the config moved to it
+        (`day_configs`). A day's results and keys are persisted before the next day's checks run, so that the next
+        days' adaptive thresholds read them; `checks` and `result_dicts` are all days', which one alert, report and
+        `log_path` block cover. A day that stops with an error stops the run, the earlier days' results persisted
+        (https://github.com/ottogroup/koality/issues/539).
 
         Examples:
             >>> results = CheckExecutor(config).run()  # doctest: +SKIP
@@ -2167,10 +2365,14 @@ class CheckExecutor:
         from koality.alerts import send_alerts  # noqa: PLC0415
 
         self._warn_deprecations()
+        self._stopped_on = None
         try:
-            self.execute_checks()
+            if days:
+                self._execute_days(days)
+            else:
+                self.execute_checks()
         except (Exception, KeyboardInterrupt) as e:
-            self._report_run_error(e)
+            self._report_stopped_run(e)
             raise
         log.info("Ran %d checks", len(self.checks))
         # Before persisting the results, so that an alert goes out even if that fails
@@ -2184,10 +2386,12 @@ class CheckExecutor:
         if self.check_failed or self.check_warned:
             log.info(self.get_failed_checks_msg())
 
-        # One INSERT_TIMESTAMP for the run's results and keys
-        self.insert_timestamp = dt.datetime.now(tz=dt.UTC)
+        # One INSERT_TIMESTAMP for the run's results and keys; each day's was set as it was written
+        if not days:
+            self.insert_timestamp = dt.datetime.now(tz=dt.UTC)
         try:
-            self._persist_and_write_log()
+            # The days' results were persisted as they ran
+            self._persist_and_write_log(persist=not days)
         except Exception as e:
             # The checks' alert went out, but the run fails (https://github.com/ottogroup/koality/issues/217);
             # an interruption isn't an error to alert about
@@ -2197,16 +2401,101 @@ class CheckExecutor:
 
         return self.result_dicts
 
-    def _persist_and_write_log(self) -> None:
+    def _report_stopped_run(self, error: BaseException) -> None:
+        """Report `error`, which stopped the run, to `log_path` and the alerts.
+
+        A day of `run(days)` after checks had results (`_stopped_on`): the checks' alert of their results, then the
+        error's, and a `log_path` block that says the run failed on that day, with their failures. An interruption, or
+        an error before any results, as before them (`_report_run_error`).
+        """
+        if self._stopped_on is None or not self.result_dicts:
+            self._report_run_error(error)
+            return
+        if _is_interruption(error):
+            # Not alerted, as any interruption
+            if self.log_path:
+                try:
+                    self._write_log_file(self.log_path, stopped=(error, self._stopped_on))
+                except OSError:
+                    log.exception("Could not write the log file %s", self.log_path)
+            return
+        # Imported here: koality.alerts uses koality.report, which imports this module
+        from koality.alerts import send_alerts  # noqa: PLC0415
+
+        if self.log_path:
+            try:
+                self._write_log_file(self.log_path, stopped=(error, self._stopped_on))
+            except OSError:
+                log.exception("Could not write the log file %s", self.log_path)
+        if self.send_alerts:
+            try:
+                send_alerts(self)
+            except Exception as e:  # noqa: BLE001 - logged with its traceback
+                self._log_traceback(logging.ERROR, "Could not send the alerts", e)
+        self._send_run_error_alerts(error, stopped_on=self._stopped_on)
+
+    def _execute_days(self, days: Sequence[dt.date]) -> None:
+        """Execute the checks once per day of `days` and persist each day's results, for `run(days)`.
+
+        If a day stops with an error, it is `_stopped_on`, and `checks` and `result_dicts` are those that had results:
+        the earlier days', and the day's if writing them failed. `started_at` is the first day's start, and
+        `duration_seconds` and `check_durations` are all days' (loading the data and running the checks, as a day's), so
+        that the reports' run covers the range; `written_insert_timestamp` is the latest day's that wrote rows.
+        """
+        self._stopped_on = None
+        plan = day_configs(self.config, days, self.selection)
+        config = self.config
+        checks_: list[DataQualityCheck] = []
+        positions: list[tuple[str, int]] = []
+        results: list[dict] = []
+        started_at: dt.datetime | None = None
+        duration = 0.0
+        durations: list[float] = []
+        written: dt.datetime | None = None
+        try:
+            for day, (day_config, run_day_) in zip(sorted(set(days)), plan, strict=True):
+                self._stopped_on = day
+                self.config = day_config
+                try:
+                    with fixed_run_day(run_day_):
+                        self.execute_checks()
+                finally:
+                    started_at = started_at or self.started_at
+                    duration += self.duration_seconds or 0.0
+                checks_ += self.checks
+                positions += self.check_positions or []
+                results += self.result_dicts
+                durations += self.check_durations
+                self.insert_timestamp = dt.datetime.now(tz=dt.UTC)
+                try:
+                    self._persist()
+                finally:
+                    written = self.written_insert_timestamp or written
+            self._stopped_on = None
+        finally:
+            self.config = config
+            self.checks, self.check_positions, self.result_dicts = checks_, positions, results
+            self.started_at, self.duration_seconds, self.check_durations = started_at, duration, durations
+            self.written_insert_timestamp = written
+        self.check_errored = any(check.status == "ERROR" for check in self.checks)
+        self.check_failed = self.check_errored or any(check.status == "FAIL" for check in self.checks)
+        self.check_warned = any(check.status == "WARN" for check in self.checks)
+
+    def _persist(self) -> None:
+        """Append the results to `result_table` and the failing rows' keys to `keys_table`, if set."""
+        if self.persist_results:
+            self.load_to_database()
+        if self.keys_table is not None:
+            self.write_failing_keys()
+
+    def _persist_and_write_log(self, *, persist: bool = True) -> None:
         """Persist the results and keys, then write `log_path`: also if persisting fails, whose error is then raised.
 
         Written also then, so that an earlier run's file doesn't report its failures as this run's.
         """
         try:
-            if self.persist_results:
-                self.load_to_database()
-            if self.keys_table is not None:
-                self.write_failing_keys()
+            if persist:
+                self._persist()
         except BaseException:
             if self.log_path:
                 self._write_log(self.log_path, raises=False)
@@ -2229,12 +2518,13 @@ class CheckExecutor:
                 return
             raise KoalityError(msg) from e
 
-    def _write_log_file(self, log_path: str) -> None:
+    def _write_log_file(self, log_path: str, stopped: tuple[BaseException, dt.date] | None = None) -> None:
         """Write the run's block to `log_path`: a header line with its result, then the failure messages.
 
         Overwritten (`log_mode: overwrite`), the file holds the latest run's failures, and is removed after a run
         without, so that it never reports an earlier run's (https://github.com/ottogroup/koality/issues/198); appended
-        (`log_mode: append`), every run adds its block.
+        (`log_mode: append`), every run adds its block. With `stopped`, the error that stopped a run of several days
+        on a day, after the checks had results: the header says so (`_report_stopped_run`).
         """
         # As koality.report's check_records
         results = [
@@ -2246,7 +2536,7 @@ class CheckExecutor:
         failed, errored, warned = results.count("FAIL"), results.count("ERROR"), results.count("WARN")
         failed_checks_msg = self.get_failed_checks_msg()
         path = Path(log_path)
-        if not failed_checks_msg and self.config.defaults.log_mode == "overwrite":
+        if not failed_checks_msg and self.config.defaults.log_mode == "overwrite" and stopped is None:
             if path.is_file():
                 path.unlink(missing_ok=True)
                 log.info("No failed checks, so the earlier run's log file %s was removed.", log_path)
@@ -2258,6 +2548,15 @@ class CheckExecutor:
         counts += f", {warned} warned" if warned else ""
         # Not splitlines(), which also splits a message at e.g. a \r or \u2028 in a value
         messages = failed_checks_msg.split("\n") if failed_checks_msg else []
-        lines = [_log_header(self.config, f"{status} ({counts})"), *messages]
+        header = f"{status} ({counts})"
+        if stopped is not None:
+            error, day = stopped
+            header = (
+                f"INTERRUPTED: the run was interrupted on {day}, after {len(results)} checks had results"
+                if _is_interruption(error)
+                else f"ERROR: the run failed with {type(error).__name__} on {day}, after {len(results)} checks had "
+                "results (see the run's log)"
+            )
+        lines = [_log_header(self.config, header), *messages]
         _write_log_block(self.config, log_path, "".join(f"{line}\n" for line in lines))
         log.info("DQM outputs were written to %s", log_path)

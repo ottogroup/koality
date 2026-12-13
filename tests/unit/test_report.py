@@ -137,6 +137,7 @@ def test_render_needs_an_executor_that_ran() -> None:
     executor = SimpleNamespace(
         config=SimpleNamespace(name="checks", check_bundles=[SimpleNamespace(name="orders", checks=[object()])]),
         checks=[],
+        check_positions=None,
         result_dicts=[],
     )
 

@@ -276,7 +276,7 @@ def test_a_selection_without_checks_says_so(tmp_path: Path, source: Path) -> Non
     )
 
     assert exit_code == EXIT_OK, output
-    assert "No checks match the selected bundles and check types." in output
+    assert "No checks match the selected bundles, check types and tags." in output
 
 
 def test_plans_hide_database_setup_variable_values(tmp_path: Path, source: Path) -> None:

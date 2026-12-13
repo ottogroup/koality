@@ -250,7 +250,10 @@ def test_check_settings_that_dont_work_together_are_invalid(tmp_path: Path) -> N
     exit_code, output = _validate(config_path)
 
     assert exit_code == EXIT_ERROR
-    assert f"Configuration '{config_path}' is invalid: Cannot COUNT(DISTINCT *)" in output
+    assert (
+        f"Configuration '{config_path}' is invalid: Bundle 'orders', check 0 (CountCheck): Cannot COUNT(DISTINCT *)"
+        in output
+    )
 
 
 def test_unparsable_date_filter_is_invalid(tmp_path: Path) -> None:
