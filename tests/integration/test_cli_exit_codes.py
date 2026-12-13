@@ -265,6 +265,26 @@ class TestRunExitCodes:
         assert result.exit_code == EXIT_INTERRUPTED, result.output
         assert "Aborted!" not in result.output
 
+    def test_interrupted_query_of_another_command(
+        self,
+        runner: CliRunner,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Test that a query a stop signal interrupted exits with 130, not as the command's error (2)."""
+
+        def interrupted(*_args: object, **_kwargs: object) -> None:
+            msg = "INTERRUPT Error: Interrupted!"
+            raise duckdb.InterruptException(msg)
+
+        monkeypatch.setattr("koality.cli._find_missing_columns", interrupted)
+        config_path = str(_run_config(tmp_path, PASSING))
+        result = runner.invoke(cli, ["validate", "--config_path", config_path, "--connect"])
+        assert result.exit_code == EXIT_INTERRUPTED, result.output
+        monkeypatch.setattr("koality.cli.connect", interrupted)
+        result = runner.invoke(cli, ["extensions", "list"])
+        assert result.exit_code == EXIT_INTERRUPTED, result.output
+
     def test_undefined_variable(self, runner: CliRunner, tmp_path: Path) -> None:
         """Test that an undefined database_setup variable exits with 2."""
         config_path = _run_config(tmp_path, PASSING, database_setup="${UNDEFINED_VAR}")

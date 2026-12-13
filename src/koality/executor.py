@@ -1856,12 +1856,15 @@ class CheckExecutor:
         tables: dict[tuple[str, str], set[str] | str] = {}
         problems = []
         fetched = bool(self.config.database_accessor)
+        # Not the positions of the run's checks, which its report names them by
+        positions = self.check_positions
         checks = self._instantiate_checks()
         # Of the selected checks only
         labels = [
             f"bundle '{name}', check {index} ({type(check).__name__})"
             for (name, index), check in zip(self.check_positions or [], checks, strict=True)
         ]
+        self.check_positions = positions
         for label, check in zip(labels, checks, strict=True):
             for (accessor, table), columns in self._read_columns(check, fetched=fetched).items():
                 if (accessor, table) not in tables:
@@ -2359,8 +2362,16 @@ class CheckExecutor:
         error's, and a `log_path` block that says the run failed on that day, with their failures. An interruption, or
         an error before any results, as before them (`_report_run_error`).
         """
-        if self._stopped_on is None or not self.result_dicts or _is_interruption(error):
+        if self._stopped_on is None or not self.result_dicts:
             self._report_run_error(error)
+            return
+        if _is_interruption(error):
+            # Not alerted, as any interruption
+            if self.log_path:
+                try:
+                    self._write_log_file(self.log_path, stopped=(error, self._stopped_on))
+                except OSError:
+                    log.exception("Could not write the log file %s", self.log_path)
             return
         # Imported here: koality.alerts uses koality.report, which imports this module
         from koality.alerts import send_alerts  # noqa: PLC0415
@@ -2479,8 +2490,10 @@ class CheckExecutor:
         if stopped is not None:
             error, day = stopped
             header = (
-                f"ERROR: the run failed with {type(error).__name__} on {day}, after {len(results)} checks had results "
-                "(see the run's log)"
+                f"INTERRUPTED: the run was interrupted on {day}, after {len(results)} checks had results"
+                if _is_interruption(error)
+                else f"ERROR: the run failed with {type(error).__name__} on {day}, after {len(results)} checks had "
+                "results (see the run's log)"
             )
         lines = [_log_header(self.config, header), *messages]
         _write_log_block(self.config, log_path, "".join(f"{line}\n" for line in lines))

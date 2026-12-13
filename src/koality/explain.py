@@ -107,7 +107,10 @@ def failed_plans(explanation: dict[str, Any]) -> int:
 
 
 def check_bundle_names(config: Config, bundles: Collection[str]) -> None:
-    """Raise KoalityError if a bundle in `bundles` doesn't exist in `config` (see `Selection.check`)."""
+    """Raise KoalityError if a bundle in `bundles` doesn't exist in `config`; kept for callers of earlier versions.
+
+    `Selection.check` checks a whole selection.
+    """
     Selection(bundles=bundles).check(config)
 
 

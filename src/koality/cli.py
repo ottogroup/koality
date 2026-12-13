@@ -1218,7 +1218,7 @@ def _load_config_with_overwrites(
     default=False,
     help="Also run database_setup and check that every table and column the checks read exists.",
 )
-def validate(  # noqa: C901, PLR0912
+def validate(  # noqa: C901, PLR0912, PLR0915
     config_path: Path,
     overwrites: tuple[str, ...],
     database_setup_variable: tuple[str, ...],
@@ -1294,6 +1294,9 @@ def validate(  # noqa: C901, PLR0912
     try:
         problems = _find_missing_columns(config, variables)
     except (KoalityError, duckdb.Error) as e:
+        # DuckDB's interruption, e.g. of the connections a stop signal interrupts (`_stop_on_signals`)
+        if _is_interruption(e):
+            _exit_interrupted()
         cause = f": {e.__cause__}" if isinstance(e, DatabaseError) and e.__cause__ else ""
         msg = f"Could not check the tables and columns of '{config_path}': {e}{cause}"
         raise RunError(_mask_variables(msg, variables)) from e
@@ -1666,6 +1669,9 @@ def init(  # noqa: C901, PLR0912, PLR0915
         except click.ClickException as e:
             raise RunError(_mask_variables(e.format_message(), variables)) from e
         except (KoalityError, ValueError, duckdb.Error) as e:
+            # DuckDB's interruption, e.g. of the connections a stop signal interrupts (`_stop_on_signals`)
+            if _is_interruption(e):
+                _exit_interrupted()
             cause = f": {e.__cause__}" if isinstance(e, DatabaseError) and e.__cause__ else ""
             msg = f"Could not generate a configuration from {table!r}: {e}{cause}"
             raise RunError(_mask_variables(msg, variables)) from e
@@ -1773,6 +1779,9 @@ def _install_extensions(
         finally:
             duckdb_client.close()
     except (ExtensionError, duckdb.Error) as e:
+        # DuckDB's interruption, e.g. of the connections a stop signal interrupts (`_stop_on_signals`)
+        if _is_interruption(e):
+            _exit_interrupted()
         raise RunError(str(e)) from e
     except RuntimeError as e:
         # DuckDB turns SIGINT during a query into RuntimeError("Query interrupted") instead of KeyboardInterrupt
@@ -1889,6 +1898,9 @@ def extensions_list(extension_directory: str | None) -> None:
         finally:
             duckdb_client.close()
     except duckdb.Error as e:
+        # DuckDB's interruption, e.g. of the connections a stop signal interrupts (`_stop_on_signals`)
+        if _is_interruption(e):
+            _exit_interrupted()
         raise RunError(str(e)) from e
     for name, version, source, mode in rows:
         if mode == "STATICALLY_LINKED":

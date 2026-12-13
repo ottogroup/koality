@@ -11,7 +11,7 @@ import pytest
 import yaml
 from click.testing import CliRunner
 
-from koality.cli import EXIT_CHECKS_FAILED, EXIT_ERROR, EXIT_OK, cli
+from koality.cli import EXIT_CHECKS_FAILED, EXIT_ERROR, EXIT_INTERRUPTED, EXIT_OK, cli
 from koality.exceptions import DatabaseError
 from koality.executor import CheckExecutor
 
@@ -276,3 +276,30 @@ def test_a_check_settings_error_is_alerted(tmp_path: Path, monkeypatch: pytest.M
     assert "couldn't be told apart" in output
     (error_alert,) = sent
     assert "KoalityError" in error_alert["error"]
+
+
+def test_an_interrupted_range(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """log_path says on which day, after how many checks' results, the run was interrupted; nothing is alerted."""
+    run_checks = CheckExecutor._run_checks  # noqa: SLF001
+    calls: list[None] = []
+
+    def interrupt_on_the_second_day(executor: CheckExecutor) -> list[dict]:
+        calls.append(None)
+        if len(calls) == 2:
+            raise KeyboardInterrupt
+        return run_checks(executor)
+
+    sent: list[dict[str, Any]] = []
+    monkeypatch.setattr(CheckExecutor, "_run_checks", interrupt_on_the_second_day)
+    monkeypatch.setattr("koality.alerts._send", lambda _alert, body: sent.append(body))
+    log_path = tmp_path / "koality.log"
+    alerts = [{"type": "webhook", "url": "https://alerts.example/days"}]
+    config_path = _config(tmp_path, [{**COUNT, "upper_threshold": 5}], log_path=str(log_path), alerts=alerts)
+    result = CliRunner().invoke(
+        cli, ["run", "--config_path", str(config_path), "--from", "2024-01-04", "--to", "2024-01-06"],
+    )
+    assert result.exit_code == EXIT_INTERRUPTED
+    header, message = log_path.read_text().splitlines()
+    assert header.endswith("INTERRUPTED: the run was interrupted on 2024-01-05, after 1 checks had results")
+    assert "failed on 2024-01-04" in message
+    assert sent == []
