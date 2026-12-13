@@ -7,6 +7,7 @@ import duckdb
 import pytest
 
 from koality.backends import DuckDBBackend
+from koality.exceptions import DatabaseError
 from koality.executor import CheckExecutor
 from koality.explain import explain
 from koality.models import Config
@@ -211,6 +212,22 @@ def test_a_missing_table() -> None:
     executor = CheckExecutor(_config("src", check), duckdb_client=_connect("src"), send_alerts=False)
     with pytest.raises(Exception, match="column types of returns"):
         executor.run()
+
+
+def test_an_interruption_a_backend_wraps_stops_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    """As it is, not as a failure to load the column types (https://github.com/ottogroup/koality/issues/618)."""
+    check = {"check_type": "SchemaCheck", "expected": {"a": "INTEGER"}, "upper_threshold": 0}
+    executor = CheckExecutor(_config("src", check), duckdb_client=_connect("src"), send_alerts=False)
+
+    def interrupted(_self: DuckDBBackend, _table: str) -> dict[str, str]:
+        msg = "Could not read the types"
+        raise DatabaseError(msg) from duckdb.InterruptException("INTERRUPT Error: Interrupted!")
+
+    monkeypatch.setattr(DuckDBBackend, "column_types", interrupted)
+
+    with pytest.raises(DatabaseError, match=r"^Could not read the types$") as raised:
+        executor.run()
+    assert isinstance(raised.value.__cause__, duckdb.InterruptException)
 
 
 def test_explain_fetches_no_rows() -> None:

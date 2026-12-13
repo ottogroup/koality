@@ -216,11 +216,11 @@ Types of changes:
   ([#604](https://github.com/ottogroup/koality/issues/604))
 - **BREAKING:** Result identifiers change for two kinds of checks, so their history in `result_table` (of
   `adaptive_thresholds`) starts anew: an identifier filter with another operator than `=` names its results with it,
-  `shop!=DE`, `shop>=3`, `shop IN (AT, DE)` (a list sorted, without duplicates), `shop LIKE D%` (`!=DE`,
-  `IN (AT, DE)` and so on with `filter_name` or `column_name` as `identifier_format`), no longer as `=` (`shop=DE`, a
-  list as `shop=['DE', 'AT']`), the results of `shop = 'DE'`; and a two-table check is named after the table whose identifier filter selects rows, no longer
-  after a left table's filter that only names the results (`ALL`), and after both tables' (`shop_l=DE vs shop_r=AT`)
-  when both select other rows ([#608](https://github.com/ottogroup/koality/issues/608),
+  `shop!=DE`, `shop>=3`, `shop IN (AT, DE)` (a list sorted, without duplicates), `shop LIKE D%` (`!=DE`, `IN (AT, DE)`
+  and so on with `filter_name` or `column_name` as `identifier_format`), no longer as `=` (`shop=DE`, a list as
+  `shop=['DE', 'AT']`), the results of `shop = 'DE'`; and a two-table check is named after the table whose identifier
+  filter selects rows, no longer after a left table's filter that only names the results (`ALL`), and after both tables'
+  (`shop_l=DE vs shop_r=AT`) when both select other rows ([#608](https://github.com/ottogroup/koality/issues/608),
   [#610](https://github.com/ottogroup/koality/issues/610))
 
 ### Deprecated
@@ -269,6 +269,27 @@ Types of changes:
 - An extension from a repository DuckDB installs into its own directory (e.g. `athena` or `redshift` from
   `aws.amazon.com`) loads, as `LOAD <name> FROM <repository>`; it was installed, then not found
   ([#582](https://github.com/ottogroup/koality/issues/582))
+- `koality validate --connect` reported a filter column that's an expression of the table's columns (e.g. `"d"::DATE`
+  or `CAST(d AS DATE)`), which the run reads as written without a `database_accessor`, as a missing column: it now
+  looks up the columns the expression references (not a lambda's parameters; none of one with a subquery), and
+  reports a filter column the run can't read as written (one DuckDB's parser rejects, e.g. `info.channel = 'A` or
+  `amount > 0` compared with the value, more than one expression, a parameter, a semicolon, an aggregate or a line
+  comment) as invalid SQL instead of looking up the name it starts with
+  ([#616](https://github.com/ottogroup/koality/issues/616))
+- `koality validate --connect` reported a filter column qualified with its table's name (e.g. `orders.amount` or
+  `main.orders.amount` of the table `orders`), which DuckDB reads as the table's column without a `database_accessor`,
+  as the missing column `orders` ([#621](https://github.com/ottogroup/koality/issues/621))
+- `koality validate --connect` reported an expression filter column (e.g. `CAST(d AS DATE)`) of a two-table check's
+  side in another database as missing, though the run computes the side there: a side whose backend runs DuckDB's SQL
+  (`Backend.parses_like_duckdb`, e.g. any catalog DuckDB attaches) has the expression's columns looked up, as without a
+  `database_accessor`, unless its rows are fetched by name ([#624](https://github.com/ottogroup/koality/issues/624))
+- A two-table check's side whose rows are fetched from another database (e.g. SQL Server with a text filter) and
+  whose query, computed on them in DuckDB, names a table DuckDB lacks stopped the run as the side's table missing: it's
+  now the check's error ([#623](https://github.com/ottogroup/koality/issues/623))
+- An interruption while staging a SchemaCheck's column types, wrapped in a backend's `DatabaseError`, was reported as
+  a fatal `Failed to load the column types` (exit code 2, with error alerts) instead of stopping the run as
+  interrupted (exit code 130), as during the other staging steps
+  ([#618](https://github.com/ottogroup/koality/issues/618))
 - `adaptive_thresholds` couldn't read the history from a `result_table` in SQLite, which stores `DATE` and
   `INSERT_TIMESTAMP` as text: from the second run on, the run stopped before any check ran; both are now read as a
   date and a timestamp from any catalog ([#545](https://github.com/ottogroup/koality/issues/545))
