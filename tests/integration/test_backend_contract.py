@@ -3,10 +3,10 @@
 
 The same fixture data and check configs run through `CheckExecutor` once per backend: the session's in-memory
 DuckDB database, an attached DuckDB file, an attached SQLite file and a DuckLake, and (marked `services`, opt-in with
-KOALITY_SERVICES=1) emulated services started with testcontainers: Postgres, MySQL, MariaDB, SQL Server, Parquet and
-CSV files on S3 (moto), Iceberg through a REST catalog, BigQuery (goccy/bigquery-emulator) and Delta tables in Unity
-Catalog OSS. The data is adversarial on purpose: quotes in values and filter values, NULLs, a mixed-case table and
-column, an empty table and (where the backend has structs) a dotted struct column.
+KOALITY_SERVICES=1) emulated services started with testcontainers: Postgres, MySQL, MariaDB, SQL Server, ClickHouse,
+Parquet and CSV files on S3 (moto), Iceberg through a REST catalog, BigQuery (goccy/bigquery-emulator) and Delta
+tables in Unity Catalog OSS. The data is adversarial on purpose: quotes in values and filter values, NULLs, a
+mixed-case table and column, an empty table and (where the backend has structs) a dotted struct column.
 """
 
 import datetime as dt
@@ -175,6 +175,7 @@ MOTO_IMAGE = "motoserver/moto:5.2.6"
 ICEBERG_REST_IMAGE = "apache/iceberg-rest-fixture:1.10.1"
 BIGQUERY_EMULATOR_IMAGE = "ghcr.io/goccy/bigquery-emulator:0.8.1"
 UNITY_CATALOG_IMAGE = "unitycatalog/unitycatalog:v0.7.0"
+CLICKHOUSE_IMAGE = "clickhouse/clickhouse-server:25.8-alpine"
 S3_KEY = "koality"
 
 SERVICE_BACKENDS = [
@@ -187,6 +188,7 @@ SERVICE_BACKENDS = [
     Backend("iceberg_rest", accessor="src", has_structs=True, service="iceberg_service", table_prefix="contract."),
     Backend("bigquery_emulator", accessor="bq", has_structs=True, service="bigquery_service", table_prefix="contract."),
     Backend("unity_catalog", accessor="src", has_structs=True, service="unity_catalog_service"),
+    Backend("clickhouse", accessor="src", has_structs=False, service="clickhouse_service"),
 ]
 
 
@@ -356,6 +358,40 @@ def sqlserver_service(services_enabled: None) -> Iterator[Service]:  # noqa: ARG
         setup = f"INSTALL mssql FROM community; LOAD mssql; ATTACH '{login};Database=koality' AS src (TYPE mssql)"
         conn = _connect(setup, retry_on=not_ready)
         try:
+            _execute_each(conn, _fixture_sql("src.", structs=False))
+        finally:
+            conn.close()
+        yield Service(setup)
+
+
+@pytest.fixture(scope="session")
+def clickhouse_service(services_enabled: None) -> Iterator[Service]:  # noqa: ARG001
+    """Start ClickHouse with the fixture tables, attached through the community clickhouse_scanner extension.
+
+    https://github.com/ottogroup/koality/issues/568
+    """
+    from testcontainers.core.container import DockerContainer  # noqa: PLC0415
+    from testcontainers.core.wait_strategies import HttpWaitStrategy  # noqa: PLC0415
+
+    container = (
+        DockerContainer(CLICKHOUSE_IMAGE)
+        .with_envs(**{f"CLICKHOUSE_{name}": "koality" for name in ("DB", "USER", "PASSWORD")})
+        .with_exposed_ports(8123, 9000)
+        .waiting_for(HttpWaitStrategy(8123, "/ping"))
+    )
+    with container:
+        host, port = container.get_container_host_ip(), container.get_exposed_port(9000)
+        setup = (
+            "INSTALL clickhouse_scanner FROM community; LOAD clickhouse_scanner; "
+            f"CREATE SECRET clickhouse (TYPE clickhouse, HOST '{host}', PORT {port}, USER 'koality', "
+            "PASSWORD 'koality', DATABASE 'koality'); "
+            "ATTACH '' AS src (TYPE clickhouse, SECRET clickhouse)"
+        )
+        conn = _connect(setup)
+        try:
+            # The extension writes a TIMESTAMP as the session time zone's local time, which koality's connection
+            # has in UTC: write in UTC too, so the fixture's instants don't depend on the machine's time zone
+            conn.execute("SET TimeZone = 'UTC'")
             _execute_each(conn, _fixture_sql("src.", structs=False))
         finally:
             conn.close()
@@ -1273,6 +1309,13 @@ def _computed_at_the_source(case: Case) -> bool:
 
 
 AGGREGATE_CASES = [case for case in CASES if _computed_at_the_source(case)]
+# A backend's extension that fails on a case's source aggregate, by (backend, case); strict, so a fixed extension's
+# XPASS says to remove its entries (and the caveat in its docs page)
+SOURCE_AGGREGATE_FAILURES = {
+    # clickhouse_scanner crashes on an aggregate over `IN` (https://github.com/ottogroup/koality/issues/580)
+    ("clickhouse", "values_in_set"): "https://github.com/ottogroup/koality/issues/580",
+    ("clickhouse", "rolling_values_in_set"): "https://github.com/ottogroup/koality/issues/580",
+}
 
 
 @pytest.mark.parametrize("case", AGGREGATE_CASES, ids=lambda case: case.id)
@@ -1281,10 +1324,13 @@ def test_check_computed_at_the_source_gives_the_same_result(
     case: Case,
     database_setup: str,
     make_executor: Callable[[Config], CheckExecutor],
+    request: pytest.FixtureRequest,
 ) -> None:
     """With aggregate_at_source, the value is computed in the source's SQL, and equals the one from fetched rows."""
     if case.needs_structs and not backend.has_structs:
         pytest.skip(f"{backend.name} has no STRUCT type")
+    if reason := SOURCE_AGGREGATE_FAILURES.get((backend.name, case.id)):
+        request.applymarker(pytest.mark.xfail(reason=reason, strict=True))
     if not backend.accessor:
         pytest.skip("Without a database_accessor, the checks read the source directly")
     executor = make_executor(_config(backend, database_setup, case.check, aggregate_at_source=True))
@@ -2133,6 +2179,169 @@ def test_results_and_keys_persist_to_sqlserver(
     assert keys == [("amount_null_ratio", '{"skuCode": "X 1"}')] * 2
     assert [(row["DATE"], row["VALUE"]) for row in history] == [(dt.date(2024, 1, 10), 4.0)] * 2
     assert (types["DATE"], types["VALUE"], types["INSERT_TIMESTAMP"]) == ("date", "float", "datetime2")
+
+
+def _clickhouse_query(conn: duckdb.DuckDBPyConnection, sql: str) -> list[tuple]:
+    """Return the rows of `sql`, run in ClickHouse."""
+    return conn.execute("SELECT * FROM clickhouse_query('src', ?)", [sql]).fetchall()
+
+
+@pytest.mark.services
+def test_results_and_keys_persist_to_clickhouse(
+    clickhouse_service: Service,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """Results and failing keys are written to ClickHouse tables, appended, and read back as adaptive history.
+
+    https://github.com/ottogroup/koality/issues/568
+    """
+    setup = clickhouse_service.database_setup
+    conn = _connect(setup)
+    try:
+        for table in ("results", "failing_keys"):
+            conn.execute(f"DROP TABLE IF EXISTS src.{table}")
+    finally:
+        conn.close()
+
+    def config(day: str) -> Config:
+        return Config.model_validate(
+            {
+                "name": "clickhouse-results",
+                "database_setup": setup,
+                "database_accessor": "src",
+                "defaults": {
+                    "result_table": "results",
+                    "keys_table": "failing_keys",
+                    "filters": {"d": {"column": "d", "value": day, "type": "date"}},
+                },
+                "check_bundles": [
+                    {
+                        "name": "bundle",
+                        "defaults": {"table": "ShopOrders"},
+                        "checks": [
+                            # 2 rows a day before 2024-01-10, 4 on it
+                            {
+                                "check_type": "CountCheck",
+                                "check_column": "*",
+                                "adaptive_thresholds": {"method": "pct_change", "factor": 0.5, "min_history": 2},
+                            },
+                            # Its open lower threshold is -inf; it fails on 2024-01-10, writing its failing row's key
+                            {
+                                "check_type": "NullRatioCheck",
+                                "check_column": "amount",
+                                "upper_threshold": 0,
+                                "diagnostics": {"key_columns": ["skuCode"]},
+                            },
+                        ],
+                    },
+                ],
+            },
+        )
+
+    days = ["2024-01-07", "2024-01-08", "2024-01-09", "2024-01-10"]
+    for day in days:
+        executor = make_executor(config(day))
+        executor.run()
+        assert not executor.check_errored, executor.result_dicts
+
+    # The last day's count's thresholds come from the three days before, read from ClickHouse: 2 rows ± 50%
+    count = executor.checks[0]
+    assert (count.lower_threshold, count.upper_threshold) == (1.0, 3.0)
+    conn = _connect(setup)
+    try:
+        results = conn.execute(
+            'SELECT "DATE", "METRIC_NAME", "LOWER_THRESHOLD", "UPPER_THRESHOLD", "RESULT" FROM src.results '
+            'WHERE "DATE" = ? ORDER BY ALL',
+            [days[-1]],
+        ).fetchall()
+        keys = conn.execute('SELECT "METRIC_NAME", "KEYS" FROM src.failing_keys').fetchall()
+        [(inserted,)] = conn.execute(
+            'SELECT DISTINCT "INSERT_TIMESTAMP" FROM src.results WHERE "DATE" = ?',
+            [days[-1]],
+        ).fetchall()
+        engines = dict(
+            _clickhouse_query(
+                conn,
+                "SELECT name, engine FROM system.tables "
+                "WHERE database = 'koality' AND name IN ('results', 'failing_keys')",
+            ),
+        )
+        types = dict(
+            _clickhouse_query(
+                conn,
+                "SELECT name, type FROM system.columns WHERE database = 'koality' AND table = 'results'",
+            ),
+        )
+    finally:
+        conn.close()
+
+    # ClickHouse's Float64 has infinity, so an open threshold is stored as it is
+    assert results == [
+        (dt.date(2024, 1, 10), "amount_null_ratio", -math.inf, 0.0, "FAIL"),
+        (dt.date(2024, 1, 10), "row_count", 1.0, 3.0, "FAIL"),
+    ]
+    assert keys == [("amount_null_ratio", '{"skuCode": "X 1"}')]
+    # Created by the extension as MergeTree tables of Nullable columns; the run's time, in UTC
+    assert engines == {"results": "MergeTree", "failing_keys": "MergeTree"}
+    assert (types["DATE"], types["VALUE"], types["INSERT_TIMESTAMP"]) == (
+        "Nullable(Date32)",
+        "Nullable(Float64)",
+        "Nullable(DateTime64(6, 'UTC'))",
+    )
+    assert inserted == executor.insert_timestamp
+
+
+@pytest.mark.services
+def test_a_null_in_a_clickhouse_column_without_nullable_is_its_type_s_default(
+    clickhouse_service: Service,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """A ClickHouse column that isn't `Nullable` stores a NULL as its type's default, e.g. '' or 0: not NULL in koality.
+
+    https://github.com/ottogroup/koality/issues/568
+    """
+    setup = clickhouse_service.database_setup
+    conn = _connect(setup)
+    try:
+        for statement in (
+            "DROP TABLE IF EXISTS plain",
+            "CREATE TABLE plain (d Date, s String, n Float64, ns Nullable(String)) ENGINE = MergeTree ORDER BY d",
+            "INSERT INTO plain VALUES ('2024-01-10', 'a', 1, 'a'), ('2024-01-10', NULL, NULL, NULL)",
+        ):
+            conn.execute("CALL clickhouse_execute('src', ?)", [statement])
+    finally:
+        conn.close()
+    checks = [
+        {"check_type": "NullRatioCheck", "check_column": column, "upper_threshold": 1} for column in ("s", "n", "ns")
+    ] + [
+        {
+            "check_type": "ConditionCheck",
+            "name": "s_empty",
+            "condition": "s = ''",
+            "columns": ["s"],
+            "upper_threshold": 1,
+        },
+    ]
+    config = Config.model_validate(
+        {
+            "name": "clickhouse-defaults",
+            "database_setup": setup,
+            "database_accessor": "src",
+            "defaults": {"table": "plain", "filters": DATE_FILTER},
+            "check_bundles": [{"name": "bundle", "checks": checks}],
+        },
+    )
+    executor = make_executor(config)
+
+    results = executor.run()
+
+    assert not executor.check_errored, executor.result_dicts
+    assert {result["METRIC_NAME"]: result["VALUE"] for result in results} == {
+        "s_null_ratio": 0.0,
+        "n_null_ratio": 0.0,
+        "ns_null_ratio": 0.5,
+        "s_empty": 0.5,
+    }
 
 
 # Text a case-insensitive collation (SQL Server's, MySQL's and MariaDB's defaults) compares otherwise than DuckDB
