@@ -36,6 +36,7 @@ defaults:                       # Global default settings (optional)
       type: date | identifier | other  # Filter type
       operator: string          # Comparison operator (default: "=")
       parse_as_date: bool       # Parse value as date (default: false)
+      each: bool                # An identifier filter's result per listed value (default: false)
 
 include: [string]               # Files of more bundles: paths or glob patterns relative to this file (optional)
 check_bundles:                  # List of check bundles (optional with include)
@@ -152,11 +153,14 @@ is quoted.
 
 ### Computing aggregates at the source
 
-With a `database_accessor`, koality fetches the rows its checks read (a day's partition, the columns they name) into
-an in-memory staging catalog and computes every check there. Set `defaults.aggregate_at_source: true` to compute the
-values of aggregate checks at the source instead: one query per table and filters, in the source's SQL (e.g.
-BigQuery's), returns all of them in one row, so their rows are never transferred or held in memory. It's off by
-default, as whether it saves or costs depends on the configuration ([below](#does-it-cost-more)).
+With a `database_accessor`, koality fetches the rows its checks read (a day's partition, the columns they name) into an
+in-memory staging catalog and computes every check there. Set `defaults.aggregate_at_source: true` to compute the values
+of aggregate checks at the source instead: one query per table and filters, in the source's SQL (e.g. BigQuery's),
+returns all of them in one row, so their rows are never transferred or held in memory. Checks whose filters differ only
+in their identifier filter's value (e.g. those of [`each`](identifier_filters.md#a-result-per-value-each)) share one
+query, with a row per value (`GROUP BY`); a value without rows has missing data without another query (with
+`missing_data: pass`, a check whose value is defined on no rows, e.g. a count's 0, fetches its rows instead). It's off
+by default, as whether it saves or costs depends on the configuration ([below](#does-it-cost-more)).
 
 ```yaml
 defaults:
@@ -640,6 +644,7 @@ Each filter has the following properties:
 | `operator`      | string | No       | SQL operator: `=`, `!=`, `>`, `>=`, `<`, `<=`, `IN`, `NOT IN`, `LIKE`, `NOT LIKE`. Default: `=`                                        |
 | `type`          | string | No       | Filter type: `date`, `identifier`, or `other`. Default: `other`                                                                        |
 | `parse_as_date` | bool   | No       | If `true`, parse the value as a date (supports relative dates). Default: `false`                                                       |
+| `each`          | bool   | No       | Of an identifier filter: a result per value of its list ([details](identifier_filters.md#a-result-per-value-each)). Default: `false`   |
 
 *`column` and `value` are optional in defaults (global or bundle level) but must be set after merging. This allows defining partial filters in defaults that are completed at the check level.
 
@@ -666,6 +671,9 @@ filters:
 ```
 
 The identifier value appears in check results and failure messages. How it's formatted depends on the `identifier_format` global setting.
+
+With `each: true`, a check gives a result per value of the filter's list, as if written once per value:
+see [A result per value](identifier_filters.md#a-result-per-value-each).
 
 For more details about naming-only identifier filters and the `identifier_placeholder` option, see the guides:
 [Naming-only identifier filters](identifier_filters.md#naming-only-identifier-filters) and

@@ -1,0 +1,217 @@
+# Copyright (c) 2026 koality maintainers
+"""An identifier filter's `each` makes a check per listed value (https://github.com/ottogroup/koality/issues/538)."""
+
+import datetime as dt
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+
+from koality.checks import MatchRateCheck
+from koality.executor import CheckExecutor, Selection, create_checks, day_configs
+from koality.explain import explain
+from koality.models import Config
+from koality.report import check_records
+
+pytestmark = pytest.mark.unit
+
+SHOPS = {"shop": {"column": "shop", "value": ["A", "B"], "type": "identifier", "each": True}}
+COUNT = {"check_type": "CountCheck", "table": "orders", "check_column": "*", "lower_threshold": 1}
+
+
+def _config(*checks: dict[str, Any], filters: dict[str, Any] | None = None) -> Config:
+    return Config.model_validate(
+        {
+            "name": "each",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {"filters": SHOPS if filters is None else filters},
+            "check_bundles": [{"name": "first", "checks": [COUNT]}, {"name": "b", "checks": list(checks)}],
+        },
+    )
+
+
+def test_a_check_per_value() -> None:
+    """Each with its value alone (operator "="), its own identifier and the check's place in the config."""
+    checks = create_checks(_config(COUNT, {**COUNT, "drop_filters": ["shop"]}))
+
+    assert [(check.identifier, check.origin) for check in checks] == [
+        ("shop=A", ("first", 0, 0)),
+        ("shop=B", ("first", 0, 0)),
+        ("shop=A", ("b", 1, 0)),
+        ("shop=B", ("b", 1, 0)),
+        ("ALL", ("b", 1, 1)),
+    ]
+    assert checks[0].filters["shop"] == {"column": "shop", "value": "A", "operator": "=", "type": "identifier"}
+
+
+def test_a_value_listed_twice_gives_one_check() -> None:
+    """A repeated value would only repeat its result; a single value (e.g. from `-o`) gives one check."""
+    listed = {
+        "shop": {"column": "shop", "value": ["A", "B", "A"], "operator": "IN", "type": "identifier", "each": True},
+    }
+    assert [check.identifier for check in create_checks(_config(filters=listed))] == ["shop=A", "shop=B"]
+    single = {"shop": {"column": "shop", "value": "A", "operator": "IN", "type": "identifier", "each": True}}
+    assert [check.identifier for check in create_checks(_config(filters=single))] == ["shop=A"]
+
+
+def test_a_two_table_check_s_tables_take_each_value() -> None:
+    """A table filter of the shared filter's name (e.g. its column in that table) gets the value too."""
+    match = {
+        "check_type": "MatchRateCheck",
+        "left_table": "orders",
+        "right_table": "shops",
+        "join_columns": ["shop"],
+        "check_column": "shop",
+        "lower_threshold": 1,
+        "filters_right": {"shop": {"column": "shop_code"}},
+    }
+    checks = [check for check in create_checks(_config(match)) if isinstance(check, MatchRateCheck)]
+
+    assert [check.identifier for check in checks] == ["shop=A", "shop=B"]
+    assert [(check.filters_left["shop"]["value"], check.filters_right["shop"]["value"]) for check in checks] == [
+        ("A", "A"),
+        ("B", "B"),
+    ]
+    assert checks[1].filters_right["shop"]["column"] == "shop_code"
+
+
+@pytest.mark.parametrize(
+    ("check", "filters", "error"),
+    [
+        (COUNT, {"shop": {"column": "shop", "value": ["A"], "each": True}}, "only an identifier filter"),
+        (COUNT, {"shop": {"column": "shop", "type": "identifier", "each": True}}, "no values to give a result each"),
+        (COUNT, {"shop": {"column": "shop", "value": "*", "type": "identifier", "each": True}}, "no values"),
+        (COUNT, {"shop": {"column": "shop", "value": [], "type": "identifier", "each": True}}, "no values"),
+        (
+            COUNT,
+            {"shop": {"column": "shop", "value": ["A"], "operator": "NOT IN", "type": "identifier", "each": True}},
+            'each takes the operator "=" or "IN"',
+        ),
+        (
+            {"check_type": "SchemaCheck", "table": "orders", "expected": {"id": "INTEGER"}},
+            SHOPS,
+            "which a SchemaCheck doesn't take",
+        ),
+        (
+            {
+                "check_type": "MatchRateCheck",
+                "left_table": "orders",
+                "right_table": "shops",
+                "join_columns": ["shop"],
+                "check_column": "shop",
+                "filters_left": {"shop": {"value": ["C"]}},
+            },
+            SHOPS,
+            "sets its own value",
+        ),
+        (
+            {
+                "check_type": "MatchRateCheck",
+                "left_table": "orders",
+                "right_table": "shops",
+                "join_columns": ["shop"],
+                "check_column": "shop",
+                "filters_left": {"shop": {"column": "shop", "value": ["A"], "type": "identifier", "each": True}},
+            },
+            {},
+            "goes on the shared filter",
+        ),
+        (
+            {
+                "check_type": "MatchRateCheck",
+                "left_table": "orders",
+                "right_table": "shops",
+                "join_columns": ["shop"],
+                "check_column": "shop",
+                "filters_left": {"shop": {"each": False, "operator": "IN", "value": ["X"]}},
+            },
+            SHOPS,
+            "sets its own value or each",
+        ),
+        (
+            {
+                "check_type": "MatchRateCheck",
+                "left_table": "orders",
+                "right_table": "shops",
+                "join_columns": ["shop"],
+                "check_column": "shop",
+                "filters_right": {"shop": {"each": False}},
+            },
+            SHOPS,
+            "sets its own value or each",
+        ),
+        (
+            COUNT,
+            {"shop": {"column": "shop", "value": [1, "1"], "type": "identifier", "each": True}},
+            "lists 1 and '1', whose results would both be named 'shop=1'",
+        ),
+        (
+            COUNT,
+            {"shop": {"column": "shop", "value": ["A", "*"], "type": "identifier", "each": True}},
+            'lists "\\*", which names a result of every row',
+        ),
+        (
+            COUNT,
+            {"shop": {"column": "shop", "value": [0, False], "type": "identifier", "each": True}},
+            "lists 0 and False: list values of one type",
+        ),
+    ],
+)
+def test_each_is_validated(check: dict[str, Any], filters: dict[str, Any], error: str) -> None:
+    """On an identifier filter of listed values, shared by a two-table check's tables; not on a SchemaCheck."""
+    with pytest.raises(ValidationError, match=error):
+        Config.model_validate(
+            {
+                "name": "each",
+                "database_setup": "",
+                "database_accessor": "",
+                "defaults": {},
+                "check_bundles": [{"name": "b", "checks": [{**check, "filters": filters}]}],
+            },
+        )
+
+
+def test_selection_and_days_take_every_value() -> None:
+    """A selected check's values are all selected, and `--from/--to` move them (no pairing by position)."""
+    filters = {**SHOPS, "day": {"column": "d", "value": "2024-01-10", "type": "date"}}
+    config = _config({**COUNT, "tags": ["shops"]}, filters=filters)
+
+    selected = CheckExecutor(config, selection=Selection(tags=["shops"]))._instantiate_checks()  # noqa: SLF001
+
+    assert [(check.origin, check.identifier) for check in selected] == [
+        (("b", 1, 0), "shop=A"),
+        (("b", 1, 0), "shop=B"),
+    ]
+    ((moved, _),) = day_configs(config, [dt.date(2024, 1, 11)], Selection(tags=["shops"]))
+    assert {str(check.result_date) for check in create_checks(moved)} == {"2024-01-11"}
+
+
+def test_explain_lists_each_value() -> None:
+    """With the check's bundle and index, and its value's filter."""
+    explanation = explain(_config(COUNT), bundles=["b"])
+
+    assert [
+        (entry["bundle"], entry["index"], entry["filters"]["shop"]["value"]) for entry in explanation["checks"]
+    ] == [
+        ("b", 0, "A"),
+        ("b", 0, "B"),
+    ]
+
+
+def test_each_false_gives_one_result_over_the_listed_values() -> None:
+    """A check opts out of a default `each`, also a SchemaCheck, which doesn't take it; its list is then an IN."""
+    schema = {"check_type": "SchemaCheck", "table": "orders", "expected": {"id": "INTEGER"}, "upper_threshold": 0}
+    opt_out = {"filters": {"shop": {"each": False}}}
+    checks = create_checks(_config({**COUNT, **opt_out}, {**schema, **opt_out}))
+
+    assert [check.identifier for check in checks[2:]] == ["shop IN (A, B)"] * 2
+    assert checks[2].filters["shop"]["operator"] == "IN"
+
+
+def test_a_run_without_selected_checks_reports_none() -> None:
+    """The report of a run is its checks', none if its selection has none (Python doesn't reject one, the CLI does)."""
+    executor = CheckExecutor(_config(COUNT), selection=Selection(bundles=["b"], check_types=["SchemaCheck"]))
+
+    assert executor.run() == []
+    assert check_records(executor) == []

@@ -175,6 +175,174 @@ def test_a_quoted_name_and_more_is_reported_with_connect(tmp_path: Path, source:
     assert "check 0 (NullRatioCheck): column '\"amount\" x' not found in table 'orders'" in output
 
 
+def _write_direct_config(tmp_path: Path, checks: list[dict]) -> Path:
+    """Write a config of `checks` on an `orders` table in DuckDB itself, which reads its columns as written."""
+    config_path = _write_config(
+        tmp_path,
+        checks,
+        "CREATE TABLE orders AS SELECT DATE '2024-01-01' AS d, 1.0 AS amount, {'channel': 'web'} AS info, [1] AS l, "
+        "'A' AS \"my col\"",
+    )
+    config = yaml.safe_load(config_path.read_text())
+    config_path.write_text(yaml.safe_dump({**config, "database_accessor": ""}))
+    return config_path
+
+
+def test_an_expression_s_columns_are_looked_up_with_connect(tmp_path: Path) -> None:
+    """Without an accessor, a filter's column may be an expression, which the run reads as written.
+
+    Its columns are looked up, not the expression as a name; an expression whose names needn't be the table's (a
+    lambda's, `current_date`) has none looked up (https://github.com/ottogroup/koality/issues/616).
+    """
+
+    def count(name: str, column: str) -> dict:
+        return {
+            "check_type": "CountCheck",
+            "check_column": "*",
+            "metric_name": name,
+            "filters": {"x": {"column": column, "value": 1}},
+        }
+
+    checks = [
+        {
+            "check_type": "NullRatioCheck",
+            "check_column": "amount",
+            "filters": {"d": {**DATE_FILTER["d"], "column": '"d"::DATE'}},
+        },
+        {
+            "check_type": "NullRatioCheck",
+            "check_column": "amount",
+            "metric_name": "amounts",
+            "filters": {"d": {**DATE_FILTER["d"], "column": "CAST(d AS DATE)"}},
+        },
+        count("days", "date_diff('day', d, current_date)"),
+        count("lists", "len(list_filter(l, lambda x: x > 0))"),
+        count("channels", "info.channel || ''"),
+        count("nopes", "CAST(nope AS DATE)"),
+        count("nope_lists", "len(list_filter(nope, lambda x: x > 0))"),
+        count("nope_channels", "nope.channel || ''"),
+    ]
+    config_path = _write_direct_config(tmp_path, checks)
+
+    exit_code, output = _validate(config_path, "--connect")
+
+    assert exit_code == EXIT_ERROR
+    nopes = ["CAST(nope AS DATE)", "len(list_filter(nope, lambda x: x > 0))", "nope.channel || ''"]
+    assert output.split("can't be read:\n", 1)[1].splitlines() == [
+        f"- bundle 'orders', check {index} (CountCheck): column '{name}' (in '{column}') not found in table 'orders'"
+        for index, (name, column) in enumerate(zip(["nope", "nope", "nope.channel"], nopes, strict=True), start=5)
+    ]
+
+
+def test_a_column_qualified_with_its_table_is_looked_up_with_connect(tmp_path: Path) -> None:
+    """Without an accessor, DuckDB reads `orders.amount` as the table's column (https://github.com/ottogroup/koality/issues/621).
+
+    And a CustomSqlCheck's `columns` entry the table has as written isn't SQL the run reads.
+    """
+    checks = [
+        {"check_type": "CountCheck", "check_column": "*", "filters": {"x": {"column": "orders.amount", "value": 1}}},
+        {
+            "check_type": "CountCheck",
+            "check_column": "*",
+            "filters": {"x": {"column": "main.orders.amount + 0", "value": 1}},
+        }
+        | {"metric_name": "positive"},
+        {"check_type": "NullRatioCheck", "check_column": "orders.nope"},
+        {"check_type": "CustomSqlCheck", "name": "v", "sql": "SELECT COUNT(*) FROM {table}", "columns": ["my col"]},
+    ]
+    config_path = _write_direct_config(tmp_path, checks)
+
+    exit_code, output = _validate(config_path, "--connect")
+
+    assert exit_code == EXIT_ERROR
+    assert output.split("can't be read:\n", 1)[1].splitlines() == [
+        "- bundle 'orders', check 2 (NullRatioCheck): column 'orders.nope' not found in table 'orders'",
+    ]
+
+
+def test_a_filter_column_that_isn_t_valid_sql_is_reported_with_connect(tmp_path: Path) -> None:
+    """Without an accessor, as DuckDB's parser reads it in the run: not as the column it starts with.
+
+    https://github.com/ottogroup/koality/issues/616
+    """
+    columns = ["info.channel = 'A", '"amount" x', "amount LIMIT 1", "d;", "my col"]
+    checks = [
+        {"check_type": "CountCheck", "check_column": "*", "metric_name": f"c{index}"}
+        | {"filters": {"x": {"column": column, "value": 1}}}
+        for index, column in enumerate(columns)
+    ]
+    config_path = _write_direct_config(tmp_path, checks)
+
+    exit_code, output = _validate(config_path, "--connect")
+
+    assert exit_code == EXIT_ERROR
+    assert [line.split(": ", 1)[1].split(" isn't valid SQL here: ") for line in output.splitlines()[1:]] == [
+        ["column 'info.channel = 'A' of table 'orders'", "unterminated string literal"],
+        ["column '\"amount\" x' of table 'orders'", 'syntax error at or near "x"'],
+        ["column 'amount LIMIT 1' of table 'orders'", "more than one expression"],
+        ["column 'd;' of table 'orders'", 'syntax error at or near "="'],
+        ["column 'my col' of table 'orders'", 'syntax error at or near "col"'],
+    ]
+
+
+def test_another_column_is_looked_up_as_a_name_with_connect(tmp_path: Path) -> None:
+    """Not as an expression, which a check column, read in a metric's name too, can't be; as written if malformed.
+
+    Also a `{column:...}` placeholder of a CustomSqlCheck's sql, a ConditionCheck's condition and a
+    ReconciliationCheck's aggregate (https://github.com/ottogroup/koality/issues/616,
+    https://github.com/ottogroup/koality/issues/617).
+    """
+    checks = [
+        {"check_type": "NullRatioCheck", "check_column": "CAST(amount AS INT)"},
+        # Its check column the date filter's column, which isn't read as an expression there
+        {"check_type": "NullRatioCheck", "check_column": "CAST(d AS DATE)", "metric_name": "days"}
+        | {"filters": {"d": {**DATE_FILTER["d"], "column": "CAST(d AS DATE)"}}},
+        {"check_type": "CustomSqlCheck", "name": "v", "sql": 'SELECT SUM({column:"amount}) FROM {table}'},
+        {"check_type": "ConditionCheck", "name": "c", "condition": '{column:"amount} > 0'},
+        {
+            "check_type": "ReconciliationCheck",
+            "name": "r",
+            "left_table": "orders",
+            "right_table": "orders",
+            "aggregate": 'SUM({column:"amount})',
+        },
+    ]
+    config_path = _write_direct_config(tmp_path, checks)
+
+    exit_code, output = _validate(config_path, "--connect")
+
+    assert exit_code == EXIT_ERROR
+    assert "check 0 (NullRatioCheck): column 'CAST(amount AS INT)' not found in table 'orders'" in output
+    assert "check 1 (NullRatioCheck): column 'CAST(d AS DATE)' not found in table 'orders'" in output
+    for index, check_type in ((2, "CustomSqlCheck"), (3, "ConditionCheck"), (4, "ReconciliationCheck")):
+        assert f"check {index} ({check_type}): column '\"amount' not found in table 'orders'" in output
+
+
+def test_a_malformed_placeholder_is_reported_with_connect(tmp_path: Path, source: Path) -> None:
+    """With an accessor, a `{column:...}` placeholder's unterminated quote as written, which the fetch fails on.
+
+    https://github.com/ottogroup/koality/issues/617
+    """
+    checks = [
+        {"check_type": "CustomSqlCheck", "name": "v", "sql": 'SELECT SUM({column:"amount}) FROM {table}'},
+        {"check_type": "ConditionCheck", "name": "c", "condition": '{column:"amount} > 0'},
+        {
+            "check_type": "ReconciliationCheck",
+            "name": "r",
+            "left_table": "orders",
+            "right_table": "orders",
+            "aggregate": 'SUM({column:"amount})',
+        },
+    ]
+    config_path = _write_config(tmp_path, checks, _attach(source))
+
+    exit_code, output = _validate(config_path, "--connect")
+
+    assert exit_code == EXIT_ERROR
+    for index, check_type in enumerate(("CustomSqlCheck", "ConditionCheck", "ReconciliationCheck")):
+        assert f"check {index} ({check_type}): column '\"amount' not found in table 'orders'" in output
+
+
 def test_without_connect_tables_are_not_checked(tmp_path: Path) -> None:
     """Without --connect, database_setup doesn't run and tables aren't looked up."""
     config_path = _write_config(

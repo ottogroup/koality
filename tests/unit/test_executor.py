@@ -22,7 +22,10 @@ from koality.executor import (
     _fetch_where,
     _fetched_select,
     _filter_key,
+    _has_column,
+    _referenced_columns,
     _required_columns,
+    _table_qualifiers,
     _top_level_name,
     aggregate_staging,
     create_checks,
@@ -961,7 +964,7 @@ def test_executor_creates_the_selected_checks() -> None:
     executor = CheckExecutor(_tagged_config(), selection=Selection(tags=["nightly", "daily"]))
     checks = executor._instantiate_checks()  # noqa: SLF001
     assert [check.table for check in checks] == ["orders", "products"]
-    assert executor.check_positions == [("orders", 1), ("products", 0)]
+    assert [check.origin for check in checks] == [("orders", 0, 1), ("products", 1, 0)]
 
 
 def test_day_configs_move_the_date_filters() -> None:
@@ -1035,6 +1038,76 @@ def test_day_configs_of_a_date_filter_of_the_tables_only() -> None:
     (check,) = moved.check_bundles[0].checks
     assert day == dt.date(2024, 1, 11)
     assert (check.filters_left["day"].value, check.filters_right["day"].value) == ("2024-01-10", "2024-01-09")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("column", "read"),
+    [
+        ("Info.shop", {("info", "shop")}),
+        ("order", {("order",)}),
+        ('"d"::DATE', {("d",)}),
+        ("CAST(D AS DATE)", {("d",)}),
+        ('"my col" || info.shop', {("my col",), ("info", "shop")}),
+        ("date_diff('day', d, current_date)", {("d",)}),
+        ('"Info"."shop"', {("info", "shop")}),
+        ("list_filter(l, lambda x: x > n)", {("l",), ("n",)}),
+        ("list_transform(l, (x, i) -> x + i)", {("l",)}),
+        ("list_sum(list_transform(items, lambda s: s.price))", {("items",)}),
+        ("len(list_filter(l, x -> x > 0)) + x", {("l",), ("x",)}),
+        ("list_transform(l, lambda x: 0)", {("l",)}),
+        ("payload->'$.shop'", {("payload",)}),
+        ("ts::DATE -- local\n", {("ts",)}),
+        ("ts::DATE -- local\r", {("ts",)}),
+        ("(SELECT max(d) FROM t)", set()),
+        ("d ORDER BY 1", "more than one expression"),
+        ("d; SELECT 1", "more than one expression"),
+        ("d + $1", "a parameter, which the run doesn't set"),
+        ("amount > 0", "Chained comparisons are not supported, use AND to combine comparisons"),
+        ("SUM(amount)", "an aggregate or a window function, which a filter (WHERE) can't take"),
+        ("row_number() OVER ()", "an aggregate or a window function, which a filter (WHERE) can't take"),
+        ("list_sum(l) + greatest(1, 2)", {("l",)}),
+        ("nope.upper()", {("nope",)}),
+        ("info.channel.upper()", {("info", "channel")}),
+        ("main.upper(shop)", {("shop",)}),
+        ("lag(k)", "an aggregate or a window function, which a filter (WHERE) can't take"),
+        ("unnest(l)", "an aggregate or a window function, which a filter (WHERE) can't take"),
+        ("d -- why", "a line comment hides the rest of the run's line"),
+        ("d;", 'syntax error at or near "="'),
+        ("d; --", "a semicolon, which ends the run's statement"),
+        ("replace(\"menge_ä\", ';', ',')", {("menge_ä",)}),
+        ('concat("ä") -- c', "a line comment hides the rest of the run's line"),
+        ("info.channel = 'A", "unterminated string literal"),
+        ('"amount" x', 'syntax error at or near "x"'),
+        ('"amount', "unterminated quoted identifier"),
+    ],
+)
+def test_the_columns_an_expression_references(column: str, read: set[tuple[str, ...]] | str) -> None:
+    """As DuckDB reads a column as written: an expression's columns, or why it can't parse it.
+
+    https://github.com/ottogroup/koality/issues/616
+    """
+    assert _referenced_columns(column) == (read if isinstance(read, str) else frozenset(read))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("path", "table", "direct", "found"),
+    [
+        (("amount",), "orders", True, True),
+        (("orders", "amount"), "orders", True, True),
+        (("main", "orders", "amount"), "orders", True, True),
+        (("s", "orders", "amount"), "s.orders", True, True),
+        (("other", "orders", "amount"), "orders", True, False),
+        (("main", "orders", "amount"), "s.orders", True, False),
+        (("orders", "nope"), "orders", True, False),
+        (("orders", "amount"), "dbo.orders", False, True),
+        (("dbo", "orders", "amount"), "dbo.orders", False, False),
+    ],
+)
+def test_a_column_qualified_with_its_table(path: tuple[str, ...], table: str, direct: bool, found: bool) -> None:  # noqa: FBT001
+    """As DuckDB binds it in the table's query, a side's rows aliased by the table's name (https://github.com/ottogroup/koality/issues/621)."""
+    assert _has_column(path, _table_qualifiers(table, direct=direct), {"amount"}) is found
 
 
 @pytest.mark.unit

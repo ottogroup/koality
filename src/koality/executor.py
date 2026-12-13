@@ -15,7 +15,7 @@ import uuid
 from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, Literal, NamedTuple
+from typing import Any, Literal, NamedTuple, cast
 
 import duckdb
 from tqdm import tqdm
@@ -25,6 +25,7 @@ from koality.adaptive import apply_adaptive_thresholds
 from koality.backends import Backend, backend_for
 from koality.backends.base import keys_columns, result_columns
 from koality.checks import (
+    CheckOrigin,
     ColumnTransformationCheck,
     CustomSqlCheck,
     DataQualityCheck,
@@ -66,6 +67,7 @@ from koality.utils import (
     flat_column,
     format_sql,
     has_unterminated_name,
+    identifier_selects,
     identify_database_provider,
     mask_values,
     parse_date,
@@ -289,13 +291,12 @@ def _date_filter_day(config: Config, selection: Selection) -> dt.date:
     A two-table check's is its left table's, else its right table's (see `TwoTableCheck`).
     """
     found: dict[dt.date, str] = {}
-    configs = [
-        (bundle.name, index, check) for bundle in config.check_bundles for index, check in enumerate(bundle.checks)
-    ]
-    for (name, index, check_config), check in zip(configs, create_checks(config), strict=True):
-        if not selection.selects(name, check_config):
+    for check in create_checks(config):
+        origin = cast("CheckOrigin", check.origin)
+        check_config = configured_check(config, check)
+        if not selection.selects(origin.bundle, check_config):
             continue
-        label = f"bundle {name!r}, check {index} ({check_config.check_type})"
+        label = f"bundle {origin.bundle!r}, check {origin.index} ({check_config.check_type})"
         if not check.date_filter or check.date_filter.get("value") is None:
             msg = (
                 f"--from/--to set the day of the checks' date filter, but {label} has no date filter with a value: "
@@ -325,6 +326,14 @@ def _moved(config: Config, shift: dt.timedelta) -> Config:
     return moved
 
 
+def configured_check(config: Config, check: DataQualityCheck) -> CHECK:
+    """Return the config's check that `create_checks` created `check` from (see `DataQualityCheck.origin`)."""
+    if check.origin is None:
+        msg = "The check wasn't created from a configuration (create_checks)"
+        raise ValueError(msg)
+    return config.check_bundles[check.origin.bundle_position].checks[check.origin.index]
+
+
 def create_checks(
     config: Config,
     database_provider: DatabaseProvider | None = None,
@@ -352,8 +361,12 @@ def _create_checks(config: Config, database_provider: DatabaseProvider | None) -
     # The first check of each result's key (metric, table, column, identifier, DATE): its bundle, index and what it
     # measures. Checks measuring the same value, e.g. once monitor_only and once failing the run, may share a key
     seen: dict[tuple[str, str, str, str, str], tuple[str, int, dict[str, Any]]] = {}
-    for check_bundle in config.check_bundles:
-        for index, check_config in enumerate(check_bundle.checks):
+    for bundle_position, check_bundle in enumerate(config.check_bundles):
+        for index, check_config in (
+            (index, segment)
+            for index, configured in enumerate(check_bundle.checks)
+            for segment in _segments(configured)
+        ):
             check_factory = CHECK_MAP[check_config.check_type]
             check_kwargs = check_config.model_dump(exclude={"check_type", "tags", "drop_filters"}, exclude_none=True)
             # A MatchRateCheck merges its table filters into the shared ones again: with a `value: null` dropped, a
@@ -396,8 +409,32 @@ def _create_checks(config: Config, database_provider: DatabaseProvider | None) -
                     f"give one {rename} (https://github.com/ottogroup/koality/issues/240)"
                 )
                 raise KoalityError(msg)
+            check.origin = CheckOrigin(check_bundle.name, bundle_position, index)
             checks.append(check)
     return checks
+
+
+def _segments(check_config: CHECK) -> list[CHECK]:
+    """Return the check `check_config` once per value of its identifier filter with `each`, else as it is.
+
+    Each copy's filter has one of the values with "=", and so has a two-table check's table filter of its name, as if
+    the check were written once per value (https://github.com/ottogroup/koality/issues/538).
+    """
+    each = next(((name, spec) for name, spec in check_config.filters.items() if spec.each), None)
+    if each is None:
+        return [check_config]
+    name, spec = each
+    values = spec.value if isinstance(spec.value, list) else [spec.value]
+    segments = []
+    # Each value once: a value listed twice would give the same result twice
+    for value in {repr(value): value for value in values}.values():
+        segment = check_config.model_copy(deep=True)
+        for side in ("filters", "filters_left", "filters_right"):
+            filters = getattr(segment, side, None) or {}
+            if name in filters and (side == "filters" or filters[name].value == spec.value):
+                filters[name] = filters[name].model_copy(update={"value": value, "operator": "=", "each": False})
+        segments.append(segment)
+    return segments
 
 
 # A check's options that don't change the value it measures (see `_measured`)
@@ -567,6 +604,192 @@ def _top_level_name(column: str) -> str:
         return column.split(".", maxsplit=1)[0].strip('"')
 
 
+def _is_plain_name(column: str) -> bool:
+    """Return whether `column` is a name or a struct field's path of names, which `quote_reserved` may quote."""
+    return all(_PLAIN_NAME.fullmatch(part) for part in column.split("."))
+
+
+@functools.lru_cache(maxsize=1024)
+def _parsed_condition(column: str) -> dict[str, Any] | str | None:
+    """Return a filter's condition on `column` as DuckDB parses it (JSON); why the run can't read it; or None.
+
+    Not `"amount" x` (an alias in a select list), `amount > 0` (a chained comparison with the value), more
+    than one expression (e.g. `d LIMIT 1`), a parameter (`$1`), a semicolon, an aggregate or a window function, or a
+    line comment, which hides the rest of the run's line. None if DuckDB can't take the text at all (e.g. a lone
+    surrogate).
+    """
+    try:
+        with duckdb.connect() as connection:
+
+            def parse(sql: str) -> dict[str, Any]:
+                (serialized,) = connection.execute("SELECT json_serialize_sql($sql)", {"sql": sql}).fetchone()  # ty:ignore[not-iterable]
+                return json.loads(serialized)
+
+            # As a filter compares it with its value
+            parsed = parse(f"SELECT 1 WHERE {column} = 1")
+            if parsed["error"]:
+                return str(parsed.get("error_message") or parsed.get("error_type"))
+            node = parsed["statements"][0]["node"]
+            condition = node.pop("where_clause", None)
+            bare = parse("SELECT 1 WHERE 1 = 1")["statements"][0]["node"]
+            bare.pop("where_clause", None)
+            # At byte offsets
+            encoded = column.encode()
+            tokens = [encoded[position:].decode(errors="replace") for position, _ in duckdb.tokenize(column)]
+            # Of DuckDB's own: not one also a scalar function's or a macro's name
+            aggregates = {"unnest", "grouping", "grouping_id"} | {
+                name
+                for (name,) in connection.execute(
+                    "SELECT function_name FROM duckdb_functions() GROUP BY function_name"
+                    " HAVING bool_and(function_type IN ('aggregate', 'window', 'table', 'table_macro'))"
+                    " AND bool_or(function_type IN ('aggregate', 'window'))",
+                ).fetchall()
+            }
+            problems = {
+                "more than one expression": len(parsed["statements"]) != 1 or node != bare,
+                "a parameter, which the run doesn't set": any(
+                    expression.get("class") == "PARAMETER" for expression in _json_objects(condition)
+                ),
+                "a semicolon, which ends the run's statement": any(token.startswith(";") for token in tokens),
+                # Not in a subquery, whose own SELECT may aggregate
+                "an aggregate or a window function, which a filter (WHERE) can't take": not any(
+                    expression.get("class") == "SUBQUERY" for expression in _json_objects(condition)
+                )
+                and any(
+                    expression.get("class") == "WINDOW"
+                    or (expression.get("class") == "FUNCTION" and expression.get("function_name") in aggregates)
+                    for expression in _json_objects(condition)
+                ),
+                # Not one ending at a line break in the column, e.g. of a YAML block
+                "a line comment hides the rest of the run's line": any(
+                    token.startswith("--") and not any(end in token for end in "\r\n") for token in tokens
+                ),
+            }
+            if problem := next((problem for problem, found in problems.items() if found), None):
+                return problem
+            return condition
+    except duckdb.Error:
+        return None
+
+
+def _is_column_reference(column: str) -> bool:
+    """Return whether DuckDB reads `column` as one column or struct field (e.g. `"my col"`), not an expression."""
+    parsed = _parsed_condition(column)
+    return not isinstance(parsed, dict) or (parsed.get("left") or {}).get("class") == "COLUMN_REF"
+
+
+@functools.lru_cache(maxsize=1024)
+def _binds_without_table(name: str) -> bool:
+    """Return whether DuckDB reads the unquoted `name` without a table, e.g. `current_date`."""
+    try:
+        with duckdb.connect() as connection:
+            connection.execute(f"SELECT {name}")
+    except duckdb.Error:
+        return False
+    return True
+
+
+def _referenced_columns(column: str) -> frozenset[tuple[str, ...]] | str:
+    """Return the lower-cased names of the columns `column`, as DuckDB reads it in a query, references; or why it can't.
+
+    For a column DuckDB reads as written (e.g. without a database_accessor), which may be an expression of the
+    table's columns, e.g. a filter's `"d"::DATE` or `CAST(d AS DATE)` (https://github.com/ottogroup/koality/issues/616).
+    Each as its parts, e.g. `("info", "shop")` of the struct field `info.shop` (or the table `info`'s column `shop`). In
+    an expression, not a lambda's parameter or a name DuckDB reads without a table (e.g. `current_date`); none of one
+    with a subquery or a star, whose names needn't be the table's.
+    """
+    if _is_plain_name(column):
+        # A keyword among its parts is quoted (`quote_reserved`), not read as written
+        return frozenset({tuple(column.lower().split("."))})
+    parsed = _parsed_condition(column)
+    if parsed is None:
+        return frozenset({(_top_level_column(column),)})
+    if isinstance(parsed, str):
+        return parsed
+    if any(expression.get("class") in {"SUBQUERY", "STAR"} for expression in _json_objects(parsed)):
+        return frozenset()
+    return frozenset(
+        tuple(name.lower() for name in names)
+        for names in _column_references(parsed, frozenset())
+        if not (len(names) == 1 and _PLAIN_NAME.fullmatch(names[0]) and _binds_without_table(names[0]))
+    )
+
+
+def _column_references(expression: object, parameters: frozenset[str]) -> Iterable[list[str]]:
+    """Yield the names of each column `expression` (DuckDB's parsed JSON) references, not of a lambda's `parameters`.
+
+    An arrow whose body doesn't read its left side is JSON's (`payload->'$.shop'`), not a lambda (`x -> x + 1`), which
+    DuckDB's parser doesn't tell apart.
+    """
+    if isinstance(expression, list):
+        for item in expression:
+            yield from _column_references(item, parameters)
+        return
+    if not isinstance(expression, dict):
+        return
+    if expression.get("class") == "COLUMN_REF":
+        names = expression["column_names"]
+        if names and names[0].lower() not in parameters:
+            yield names
+        return
+    # A method call's column, e.g. `nope` of `nope.upper()`, which DuckDB parses as a function of the schema `nope`
+    qualifiers = [part for part in (expression.get("catalog"), expression.get("schema")) if part]
+    if (
+        expression.get("class") == "FUNCTION"
+        and qualifiers
+        and qualifiers[0].lower() not in {*parameters, "main", "pg_catalog", "information_schema", "system", "temp"}
+    ):
+        yield qualifiers
+    if expression.get("class") == "LAMBDA":
+        left = {names[0].lower() for names in _column_references(expression.get("lhs"), frozenset())}
+        body = expression.get("expr")
+        if expression.get("syntax_type") == "LAMBDA_KEYWORD" or any(
+            names[0].lower() in left for names in _column_references(body, frozenset())
+        ):
+            yield from _column_references(body, parameters | left)
+            return
+    for value in expression.values():
+        yield from _column_references(value, parameters)
+
+
+def _has_column(path: tuple[str, ...], qualifiers: tuple[str, ...], available: set[str]) -> bool:
+    """Return whether DuckDB finds the column a name's lower-cased `path` reads, of `available` columns.
+
+    Its first part, or the part after the table's `qualifiers` it starts with (a suffix of them), e.g.
+    `orders.amount` or `main.orders.amount` of the table `orders` (https://github.com/ottogroup/koality/issues/621).
+    """
+    return path[0] in available or any(
+        len(path) > length and path[:length] == qualifiers[-length:] and path[length] in available
+        for length in range(1, len(qualifiers) + 1)
+    )
+
+
+def _table_qualifiers(table: str, *, direct: bool) -> tuple[str, ...]:
+    """Return the lower-cased names a column of `table` may be qualified with in its query, see `_has_column`.
+
+    Read `direct`ly by DuckDB, its name and schema (`main` if not given); otherwise, e.g. on a side's rows fetched from
+    another database and aliased so, its name alone.
+    """
+    try:
+        parts = tuple(part.lower() for part in split_table_name(table))
+    except ValueError:
+        return ()
+    if not direct:
+        return parts[-1:]
+    return ("main", *parts) if len(parts) == 1 else parts
+
+
+def _json_objects(value: object) -> Iterable[dict[str, Any]]:
+    """Yield each JSON object in `value` (parsed JSON), itself first."""
+    if isinstance(value, dict):
+        yield value
+        for item in value.values():
+            yield from _json_objects(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _json_objects(item)
+
+
 def _date_window_days(check: DataQualityCheck) -> int:
     """Return how many days before its date a check also reads (its rolling window), 0 for a single day."""
     if isinstance(check, (RelCountChangeCheck, RelChangeCheck)):
@@ -667,33 +890,60 @@ def source_aggregate(check: DataQualityCheck, backend: Backend) -> str | None:
 def aggregate_staging(
     checks: Iterable[DataQualityCheck],
     backend: Backend,
-) -> dict[str, tuple[Callable[[], str], list[DataQualityCheck]]]:
+) -> dict[str, tuple[Callable[..., str], list[DataQualityCheck]]]:
     """Return a staged table name per table and filters whose checks' values are computed at the source.
 
     Each name has a function returning the query, in `backend`'s SQL, that computes the aggregates
     (`source_aggregate`) of those checks, one column each (the same aggregate once), and the rows as `koality_rows`,
     and the checks that read it; their `aggregate_table` and `aggregate_column` are set
     (https://github.com/ottogroup/koality/issues/238). The query is written when called: a connected backend looks the
-    table up (`table_ref`), which can fail, e.g. on a broken view.
+    table up (`table_ref`), which can fail, e.g. on a broken view. Its `aggregates` (column: aggregate) select others.
+
+    Checks whose filters differ only in their identifier filter's value (operator "="), e.g. those of an identifier
+    filter's `each`, share one query with a row per value, `koality_segment` (`GROUP BY`): each reads its row
+    (`aggregate_segment`, https://github.com/ottogroup/koality/issues/538).
     """
     groups: dict[tuple[str, frozenset], list[tuple[DataQualityCheck, str]]] = {}
     for check in checks:
         if (aggregate := source_aggregate(check, backend)) is not None:
             # Its own rows, e.g. a rolling window's days
             groups.setdefault((check.table, _row_group(check)), []).append((check, aggregate))
-    staging: dict[str, tuple[Callable[[], str], list[DataQualityCheck]]] = {}
-    for index, ((table, filters), members) in enumerate(groups.items()):
+    segmented: dict[tuple[str, frozenset], list[frozenset]] = {}
+    for table, filters in groups:
+        segmented.setdefault((table, _without_identifier_value(filters)), []).append(filters)
+    staging: dict[str, tuple[Callable[..., str], list[DataQualityCheck]]] = {}
+    for index, ((table, _), segments) in enumerate(segmented.items()):
         name = f"koality_aggregates_{index}"
         columns: dict[str, str] = {}
-        for check, aggregate in members:
-            check.aggregate_table = name
-            check.aggregate_column = columns.setdefault(aggregate, f"koality_value_{len(columns)}")
-        selected = ",\n                ".join(
-            ["COUNT(*) AS koality_rows", *(f"{aggregate} AS {column}" for aggregate, column in columns.items())],
-        )
-        query = functools.partial(_aggregate_query, table, filters, selected, backend)
-        staging[name] = (query, [check for check, _ in members])
+        members = []
+        for segment, filters in enumerate(segments):
+            for check, aggregate in groups[table, filters]:
+                check.aggregate_table = name
+                check.aggregate_column = columns.setdefault(aggregate, f"koality_value_{len(columns)}")
+                check.aggregate_segment = segment if len(segments) > 1 else None
+                members.append(check)
+        aggregates = {column: aggregate for aggregate, column in columns.items()}
+        query = functools.partial(_aggregate_query, table, tuple(segments), backend, aggregates=aggregates)
+        staging[name] = (query, members)
     return staging
+
+
+def _identifier_value_filter(filter_group: frozenset) -> tuple[str, frozenset] | None:
+    """Return the identifier filter of `filter_group` (see `_row_group`) that selects one value with "=", if any."""
+    for name, cfg_items in filter_group:
+        cfg = dict(cfg_items)
+        if cfg.get("type") == "identifier" and cfg.get("operator", "=") == "=" and identifier_selects(cfg):
+            return name, cfg_items
+    return None
+
+
+def _without_identifier_value(filter_group: frozenset) -> frozenset:
+    """Return `filter_group` without its identifier filter's value, if it selects one (`_identifier_value_filter`)."""
+    if (found := _identifier_value_filter(filter_group)) is None:
+        return filter_group
+    name, cfg_items = found
+    without = frozenset((key, value) for key, value in cfg_items if key != "value")
+    return (filter_group - {found}) | {(name, without)}
 
 
 def _has_text_filter(filter_group: frozenset) -> bool:
@@ -709,14 +959,47 @@ def _has_text_filter(filter_group: frozenset) -> bool:
     return False
 
 
-def _aggregate_query(table: str, filters: frozenset, selected: str, backend: Backend) -> str:
-    """Return the query of `selected` (the aggregates of `aggregate_staging`) on the rows of `table` and `filters`."""
-    condition, _ = _group_condition(filters, backend)
+def _aggregate_query(
+    table: str,
+    filter_groups: tuple[frozenset, ...],
+    backend: Backend,
+    *,
+    aggregates: Mapping[str, str],
+    segment: int | None = None,
+    without_values: bool = False,
+) -> str:
+    """Return the query of `aggregates` (column: aggregate, see `aggregate_staging`) on the rows of `table`.
+
+    Those of the one filter group in `filter_groups` (or of the one at the position `segment`; `without_values`: of
+    the rows of all values, without the identifier filter, for a count), or of several that
+    differ only in their identifier filter's value: then a row per group, its position as `koality_segment`, selected
+    by its identifier filter's condition, and `koality_matches`, the values its rows match (more than its rows where a
+    source takes two values as one, e.g. `1` and `"01"` of a number column, see `_stage_grouped_values`).
+    """
+    selected = ["COUNT(*) AS koality_rows", *(f"{aggregate} AS {column}" for column, aggregate in aggregates.items())]
+    if segment is not None:
+        filter_groups = (filter_groups[segment],)
+    elif without_values and (identifier := _identifier_value_filter(filter_groups[0])) is not None:
+        filter_groups = (filter_groups[0] - {identifier},)
+    if len(filter_groups) == 1:
+        condition, _ = _group_condition(filter_groups[0], backend)
+        group_by = ""
+    else:
+        found = [cast("tuple[str, frozenset]", _identifier_value_filter(filters)) for filters in filter_groups]
+        condition, _ = _group_condition(filter_groups[0] - {found[0]}, backend)
+        values = [_group_condition(frozenset({identifier}), backend)[0] for identifier in found]
+        grouped = "CASE " + " ".join(f"WHEN {value} THEN {index}" for index, value in enumerate(values)) + " END"
+        matches = " + ".join(f"CASE WHEN {value} THEN 1 ELSE 0 END" for value in values)
+        selected[:0] = [f"{grouped} AS koality_segment", f"SUM({matches}) AS koality_matches"]
+        any_value = " OR ".join(values)
+        condition = f"{condition} AND ({any_value})" if condition else any_value
+        group_by = f"\n            GROUP BY {grouped}"
+    columns = ",\n                ".join(selected)
     return f"""
             SELECT
-                {selected}
+                {columns}
             FROM {backend.table_ref(table)}
-            {f"WHERE {condition}" if condition else ""}
+            {f"WHERE {condition}" if condition else ""}{group_by}
             """  # noqa: S608
 
 
@@ -1125,8 +1408,6 @@ class CheckExecutor:
         self.checks: list[DataQualityCheck] = []
         # The day of `run(days)` that stopped with an error (see `_report_stopped_run`)
         self._stopped_on: dt.date | None = None
-        #: Where each of `checks` is in the config: its bundle's name and its index in the bundle; None before a run
-        self.check_positions: list[tuple[str, int]] | None = None
         self.check_failed = False
         self.check_errored = False
         # A check with severity: warning crossed its thresholds (WARN), or missing_data: warn found none, which doesn't
@@ -1310,21 +1591,12 @@ class CheckExecutor:
                         how,
                         format_sql(query),
                     )
-                relation = backend.query(query)  # noqa: F841
-                staged = self._staged_table(name)
+                relation = backend.query(query)
                 if of_rows:
-                    rows = self._staged_table(f"{name}_rows")
-                    self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {rows} AS SELECT * FROM relation")  # noqa: S608
-                    try:
-                        # Named as the source's table, which an aggregate may qualify a column with
-                        alias = quote_identifier(split_table_name(table)[-1])
-                        select_query = check.remote_query(side, DUCKDB_DIALECT, f"{rows} AS {alias}")
-                        if self.verbose:
-                            log.debug("Then in DuckDB, on those rows:\n%s", format_sql(select_query))
-                        self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {staged} AS {select_query}")
-                    finally:
-                        self.duckdb_client.sql(f"DROP TABLE IF EXISTS {rows}")
+                    if not self._stage_on_rows(check, side, accessor, name, relation):
+                        continue
                 else:
+                    staged = self._staged_table(name)
                     self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {staged} AS SELECT * FROM relation")  # noqa: S608
                 check.remote_staged[side] = name
             except (duckdb.Error, DatabaseError) as e:
@@ -1337,14 +1609,50 @@ class CheckExecutor:
                     msg = f"Failed to {check.remote_action} {table} at {accessor or 'DuckDB'}"
                     self._log_fatal(msg, e)
                     raise DatabaseError(msg) from e
-                log.warning(
-                    "Could not %s %s at %s: %s",
-                    check.remote_action,
-                    table,
-                    accessor or "DuckDB",
-                    self._error_text(e),
-                )
-                check.remote_error = e
+                self._remote_side_failed(check, table, accessor, e)
+
+    def _stage_on_rows(
+        self,
+        check: TwoTableCheck,
+        side: Literal["left", "right"],
+        accessor: str,
+        name: str,
+        relation: duckdb.DuckDBPyRelation,  # noqa: ARG002 (read by name in the SQL)
+    ) -> bool:
+        """Stage a side's `remote_query` computed in DuckDB on its rows read at `accessor` (`relation`).
+
+        False if the query failed, the check's error: its table was read, so a table the query names that DuckDB lacks
+        isn't the side's table missing (https://github.com/ottogroup/koality/issues/623).
+        """
+        table = check.left_table if side == "left" else check.right_table
+        rows = self._staged_table(f"{name}_rows")
+        self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {rows} AS SELECT * FROM relation")  # noqa: S608
+        try:
+            # Named as the source's table, which an aggregate may qualify a column with
+            alias = quote_identifier(split_table_name(table)[-1])
+            select_query = check.remote_query(side, DUCKDB_DIALECT, f"{rows} AS {alias}")
+            if self.verbose:
+                log.debug("Then in DuckDB, on those rows:\n%s", format_sql(select_query))
+            self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {self._staged_table(name)} AS {select_query}")
+        except duckdb.Error as e:
+            if _is_interruption(e):
+                raise
+            self._remote_side_failed(check, table, accessor, e)
+            return False
+        finally:
+            self.duckdb_client.sql(f"DROP TABLE IF EXISTS {rows}")
+        return True
+
+    def _remote_side_failed(self, check: TwoTableCheck, table: str, accessor: str, error: Exception) -> None:
+        """Log that a two-table check's side couldn't be computed at `accessor`, the check's own error."""
+        log.warning(
+            "Could not %s %s at %s: %s",
+            check.remote_action,
+            table,
+            accessor or "DuckDB",
+            self._error_text(error),
+        )
+        check.remote_error = error
 
     @staticmethod
     def aggregate_values(value_list: list[str]) -> str:
@@ -1576,7 +1884,99 @@ class CheckExecutor:
                     msg = f"Failed to compute aggregates at the source for {members[0].table}"
                     self._log_fatal(msg, e)
                     raise DatabaseError(msg) from e
-                self._stage_aggregate_parts(backend, staged, members, e)
+                self._stage_aggregate_parts(backend, staged, make_query, members, e)
+            self._stage_grouped_values(backend, make_query, staged, members)
+
+    def _stage_grouped_values(
+        self,
+        backend: Backend,
+        make_query: Callable[..., str],
+        staged: str,
+        members: list[DataQualityCheck],
+    ) -> None:
+        """Complete the staged aggregates (`staged`) of `members` that have a row per identifier value.
+
+        A value without rows has no row in a `GROUP BY`: it gets one of no rows (`koality_rows` 0), so that its checks
+        have missing data, as with a query of their own, without another query at the source; those that compare their
+        value of no rows with their thresholds (`missing_data: pass` and `value_without_rows`, e.g. a count's 0) fetch
+        their (no) rows instead, as without `aggregate_at_source`. If a row matched several values (`koality_matches`),
+        e.g. `1` and `"01"` of a number column, which the `CASE` gave the first, each value's aggregates are computed in
+        a query of its own (https://github.com/ottogroup/koality/issues/538).
+        """
+        grouped = [
+            check for check in members if check.aggregate_table is not None and check.aggregate_segment is not None
+        ]
+        # Its table, or the parts it was split into (see `_stage_aggregate_parts`)
+        found: dict[str, set[int]] = {}
+        overlap = False
+        for table in dict.fromkeys(cast("str", check.aggregate_table) for check in grouped):
+            relation = self._staged_table(table)
+            query = f"SELECT BOOL_OR(koality_matches > koality_rows), LIST(koality_segment) FROM {relation}"  # noqa: S608
+            ((overlapping, segments),) = self.duckdb_client.execute(query).fetchall()
+            overlap, found[table] = overlap or bool(overlapping), set(segments or [])
+        if overlap:
+            log.info(
+                "Rows of %s match several identifier values: computing each value's aggregates apart",
+                grouped[0].table,
+            )
+            self._stage_values_apart(backend, make_query, staged, grouped)
+            return
+        missing: set[tuple[str, int]] = set()
+        for check in grouped:
+            table, segment = cast("str", check.aggregate_table), cast("int", check.aggregate_segment)
+            if segment not in found[table] and (table, segment) not in missing:
+                self.duckdb_client.execute(
+                    f"INSERT INTO {self._staged_table(table)} (koality_segment, koality_rows) VALUES (?, 0)",  # noqa: S608
+                    [segment],
+                )
+                missing.add((table, segment))
+        for check in grouped:
+            if (check.aggregate_table, check.aggregate_segment) in missing and (
+                check.missing_data == "pass" and check.value_without_rows
+            ):
+                check.aggregate_table, check.aggregate_column, check.aggregate_segment = None, "", None
+
+    def _stage_values_apart(
+        self,
+        backend: Backend,
+        make_query: Callable[..., str],
+        staged: str,
+        grouped: list[DataQualityCheck],
+    ) -> None:
+        """Stage the aggregates of `grouped` (checks of the staged `staged`) in a query per identifier value.
+
+        A value's query that fails is split up as one of a table and filters (`_stage_aggregate_parts`). After about
+        twice the halvings of the values' number of failing values (e.g. each times out), the others fetch rows.
+        """
+        segments = sorted({cast("int", check.aggregate_segment) for check in grouped})
+        failures_left = 2 * len(segments).bit_length()
+        skipped: list[DataQualityCheck] = []
+        for segment in segments:
+            name = f"{staged}_value_{segment}"
+            of_value = [check for check in grouped if check.aggregate_segment == segment]
+            aggregates = {check.aggregate_column: source_aggregate(check, backend) or "" for check in of_value}
+            query = functools.partial(make_query, segment=segment)
+            for check in of_value:
+                check.aggregate_table, check.aggregate_segment = name, None
+            if failures_left <= 0:
+                skipped += of_value
+                continue
+            try:
+                self._stage_aggregate_query(backend, name, query(aggregates=aggregates))
+            except (duckdb.Error, DatabaseError) as e:
+                if _is_interruption(e):
+                    raise
+                failures_left -= 1
+                self._stage_aggregate_parts(backend, name, query, of_value, e)
+        if skipped:
+            log.warning(
+                "Could not compute aggregates at the source for %s for %d identifier values, fetching rows for the "
+                "other values' checks without trying them",
+                grouped[0].table,
+                2 * len(segments).bit_length(),
+            )
+            for check in skipped:
+                check.aggregate_table, check.aggregate_column = None, ""
 
     def _stage_aggregate_query(self, backend: Backend, staged: str, query: str) -> None:
         """Run `query` (of aggregates, see `aggregate_staging`) at the source and stage its row as `staged`."""
@@ -1590,6 +1990,7 @@ class CheckExecutor:
         self,
         backend: Backend,
         staged: str,
+        make_query: Callable[..., str],
         members: list[DataQualityCheck],
         error: duckdb.Error | DatabaseError,
     ) -> None:
@@ -1612,7 +2013,14 @@ class CheckExecutor:
             aggregates.setdefault(check.aggregate_column, source_aggregate(check, backend) or "")
         failed: dict[str, BaseException] = {}
         pending: list[tuple[list[str], BaseException]] = []
-        if counting_error := self._stage_aggregate_part(backend, f"{staged}_rows", members[0], {}):
+        if counting_error := self._stage_aggregate_part(backend, f"{staged}_rows", make_query, {}):
+            grouped = [check for check in members if check.aggregate_segment is not None]
+            without_values = functools.partial(make_query, without_values=True)
+            if grouped and not self._stage_aggregate_part(backend, f"{staged}_all", without_values, {}):
+                # Rows of several identifier values that can't be counted, though those of all can (e.g. a value the
+                # column can't be compared with): a query per value, so that only a failing value's checks fetch rows
+                self._stage_values_apart(backend, make_query, staged, grouped)
+                return
             failed = dict.fromkeys(aggregates, counting_error)
         else:
             pending.append((list(aggregates), error))
@@ -1628,7 +2036,7 @@ class CheckExecutor:
                 name = f"{staged}_{index}"
                 index += 1
                 selected = {column: aggregates[column] for column in part}
-                if part_error := self._stage_aggregate_part(backend, name, members[0], selected):
+                if part_error := self._stage_aggregate_part(backend, name, make_query, selected):
                     pending.append((part, part_error))
                     failures_left -= 1
                     continue
@@ -1647,7 +2055,7 @@ class CheckExecutor:
             log.warning(
                 "Could not compute aggregates at the source for %s, fetching rows for %s: %s",
                 members[0].table,
-                ", ".join(check.name for check in failing),
+                ", ".join(dict.fromkeys(check.name for check in failing)),
                 error_text,
             )
             for check in failing:
@@ -1657,19 +2065,12 @@ class CheckExecutor:
         self,
         backend: Backend,
         staged: str,
-        check: DataQualityCheck,
+        make_query: Callable[..., str],
         aggregates: dict[str, str],
     ) -> duckdb.Error | DatabaseError | None:
-        """Stage `aggregates` (column: aggregate) of the rows of `check`'s table and filters as `staged`; its error."""
-        selected = ",\n                ".join(
-            ["COUNT(*) AS koality_rows", *(f"{aggregate} AS {column}" for column, aggregate in aggregates.items())],
-        )
+        """Stage `aggregates` (column: aggregate) of `make_query`'s rows (see `aggregate_staging`) as `staged`."""
         try:
-            self._stage_aggregate_query(
-                backend,
-                staged,
-                _aggregate_query(check.table, _row_group(check), selected, backend),
-            )
+            self._stage_aggregate_query(backend, staged, make_query(aggregates=aggregates))
         except (duckdb.Error, DatabaseError) as e:
             if _is_interruption(e):
                 raise
@@ -1810,6 +2211,10 @@ class CheckExecutor:
                 if types:
                     self.duckdb_client.executemany(f"INSERT INTO {staged_table} VALUES (?, ?)", list(types.items()))  # noqa: S608
             except (duckdb.Error, DatabaseError) as e:
+                # An interruption, also one a backend wraps, stops the run as it is, which wrapped once more wouldn't
+                # read as one (https://github.com/ottogroup/koality/issues/618)
+                if _is_interruption(e):
+                    raise
                 msg = f"Failed to load the column types of {check.table}"
                 self._log_fatal(msg, e)
                 raise DatabaseError(msg) from e
@@ -1866,20 +2271,11 @@ class CheckExecutor:
         """Create the selected checks (`selection`), with their merged defaults and the executor's settings."""
         # All of them, also those the selection leaves out: their settings are checked together (e.g. that two checks'
         # metrics can be told apart), as in a run of all of them
-        created = create_checks(self.config, self.database_provider)
-        configs = [
-            (bundle.name, index, check)
-            for bundle in self.config.check_bundles
-            for index, check in enumerate(bundle.checks)
+        return [
+            check
+            for check in create_checks(self.config, self.database_provider)
+            if self.selection.selects(cast("CheckOrigin", check.origin).bundle, configured_check(self.config, check))
         ]
-        kept = [
-            ((name, index), check)
-            for (name, index, config), check in zip(configs, created, strict=True)
-            if self.selection.selects(name, config)
-        ]
-        # Reported with the checks (`check_records`)
-        self.check_positions = [position for position, _ in kept]
-        return [check for _, check in kept]
 
     def find_missing_columns(self) -> list[str]:
         """Return a problem for each source table or column the checks read that the database doesn't have.
@@ -1887,21 +2283,16 @@ class CheckExecutor:
         Every check's check, filter, join and date columns are looked up in its tables through the backend
         (`Backend.columns`), and each problem names the bundle, the check (its index in the bundle) and the
         table or column, so all of them can be reported at once. Names are compared case-insensitively; for a
-        struct field such as `info.shop`, only the column (`info`) is looked up.
+        struct field such as `info.shop`, only the column (`info`) is looked up; without a database_accessor, of an
+        expression such as `CAST(d AS DATE)`, the columns it references (`_referenced_columns`).
         """
         tables: dict[tuple[str, str], set[str] | str] = {}
         problems = []
         fetched = bool(self.config.database_accessor)
-        # Not the positions of the run's checks, which its report names them by
-        positions = self.check_positions
         checks = self._instantiate_checks()
-        # Of the selected checks only
-        labels = [
-            f"bundle '{name}', check {index} ({type(check).__name__})"
-            for (name, index), check in zip(self.check_positions or [], checks, strict=True)
-        ]
-        self.check_positions = positions
-        for label, check in zip(labels, checks, strict=True):
+        for check in checks:
+            origin = cast("CheckOrigin", check.origin)
+            label = f"bundle '{origin.bundle}', check {origin.index} ({type(check).__name__})"
             for (accessor, table), columns in self._read_columns(check, fetched=fetched).items():
                 if (accessor, table) not in tables:
                     try:
@@ -1923,12 +2314,82 @@ class CheckExecutor:
                 if isinstance(available, str):
                     problems.append(f"{label}: table '{table}'{where} can't be read: {available}")
                     continue
-                problems.extend(
-                    f"{label}: column '{column}' not found in table '{table}'{where}"
-                    for column in sorted(columns)
-                    if column != "*" and _top_level_column(column) not in available
-                )
-        return [*problems, *self._write_problems(checks)]
+                as_written = self._as_written(check, accessor, fetched=fetched)
+                problems.extend(self._column_problems(label, table, where, columns, available, as_written=as_written))
+        # Once per check: those of an identifier filter's `each` find the same (https://github.com/ottogroup/koality/issues/538)
+        return list(dict.fromkeys([*problems, *self._write_problems(checks)]))
+
+    @staticmethod
+    def _column_problems(
+        label: str,
+        table: str,
+        where: str,
+        columns: Iterable[str],
+        available: set[str],
+        *,
+        as_written: Collection[str],
+    ) -> list[str]:
+        """Return a problem for each of `columns` that `table` (with the lower-cased `available` columns) lacks.
+
+        Of those DuckDB reads `as_written`, an expression's columns, or that the run can't read it
+        (https://github.com/ottogroup/koality/issues/616); of others, each one's top-level name.
+        """
+        in_table = f"table '{table}'{where}"
+        problems = []
+        for column in sorted(columns):
+            if column == "*":
+                continue
+            if column not in as_written:
+                if _top_level_column(column) not in available:
+                    problems.append(f"{label}: column '{column}' not found in {in_table}")
+                continue
+            read = _referenced_columns(column)
+            if isinstance(read, str):
+                problems.append(f"{label}: column '{column}' of {in_table} isn't valid SQL here: {read}")
+                continue
+            qualifiers = _table_qualifiers(table, direct=not where)
+            missing = sorted(".".join(path) for path in read if not _has_column(path, qualifiers, available))
+            if missing and (_is_plain_name(column) or _is_column_reference(column)):
+                problems.append(f"{label}: column '{column}' not found in {in_table}")
+            else:
+                problems.extend(f"{label}: column '{name}' (in '{column}') not found in {in_table}" for name in missing)
+        return problems
+
+    def _as_written(self, check: DataQualityCheck, accessor: str, *, fetched: bool) -> set[str]:
+        """Return the filter columns of `check` that DuckDB's SQL reads as written at `accessor`, expressions too.
+
+        Only filter columns: a check column (e.g. in a metric's alias) or a fetched one isn't read as an expression.
+        Of a table of database_accessor's if its rows aren't fetched (https://github.com/ottogroup/koality/issues/616);
+        of a two-table check's side in another database if its backend's SQL is DuckDB's (`Backend.parses_like_duckdb`)
+        and its rows, if fetched, are all of them, not its filter columns fetched as names
+        (https://github.com/ottogroup/koality/issues/624).
+        """
+        if accessor.lower() == self.config.database_accessor.lower():
+            if fetched:
+                return set()
+        elif isinstance(check, TwoTableCheck):
+            backend = self.backend_of(accessor)
+            if not backend.parses_like_duckdb or any(
+                fetches_remote_rows(check, side, backend)
+                and "*" not in check.side_columns(fetched=True)[0 if side == "left" else 1]
+                for side in check.remote_sides
+                if check.accessors[side] == accessor
+            ):
+                return set()
+        else:
+            return set()
+        filters = [getattr(check, name, None) or {} for name in ("filters", "filters_left", "filters_right")]
+        columns = {column for side in filters for column in _filter_columns(side, fetched=False)}
+        date_filter: dict[str, Any] | None = getattr(check, "date_filter", None)
+        if date_filter and date_filter.get("column"):
+            columns.add(str(date_filter["column"]))
+        # Not a column the check reads otherwise too, e.g. a DateGapCheck's date filter's as its check column
+        others = {getattr(check, name, None) for name in ("check_column", "start_column", "end_column")}
+        for name in ("check_columns", "columns", "sql_columns"):
+            others.update(getattr(check, name, None) or [])
+        if isinstance(check, TwoTableCheck):
+            others.update(*check.side_columns(fetched=False))
+        return columns - others - _key_columns(check)
 
     def _write_problems(self, checks: list[DataQualityCheck]) -> list[str]:
         """Return why the run's result_table or keys_table can't be written, before the checks query the source.
@@ -2033,7 +2494,6 @@ class CheckExecutor:
         self.started_at, started = dt.datetime.now(tz=dt.UTC), time.perf_counter()
         self.duration_seconds, self.check_durations, self.written_insert_timestamp = None, [], None
         self.checks = []
-        self.check_positions = None
         self.result_dicts = []
         self.check_failed = self.check_errored = True
         self.check_warned = False
@@ -2449,7 +2909,6 @@ class CheckExecutor:
         plan = day_configs(self.config, days, self.selection)
         config = self.config
         checks_: list[DataQualityCheck] = []
-        positions: list[tuple[str, int]] = []
         results: list[dict] = []
         started_at: dt.datetime | None = None
         duration = 0.0
@@ -2466,7 +2925,6 @@ class CheckExecutor:
                     started_at = started_at or self.started_at
                     duration += self.duration_seconds or 0.0
                 checks_ += self.checks
-                positions += self.check_positions or []
                 results += self.result_dicts
                 durations += self.check_durations
                 self.insert_timestamp = dt.datetime.now(tz=dt.UTC)
@@ -2477,7 +2935,7 @@ class CheckExecutor:
             self._stopped_on = None
         finally:
             self.config = config
-            self.checks, self.check_positions, self.result_dicts = checks_, positions, results
+            self.checks, self.result_dicts = checks_, results
             self.started_at, self.duration_seconds, self.check_durations = started_at, duration, durations
             self.written_insert_timestamp = written
         self.check_errored = any(check.status == "ERROR" for check in self.checks)

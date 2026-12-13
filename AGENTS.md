@@ -15,9 +15,10 @@ Purpose: Guide Copilot to produce accurate, minimal, and maintainable changes fo
   - `executor.CHECK_MAP` has every check type; `tests/unit/test_agents_and_readme.py` checks that the list above names each
   - Each check assembles SQL, runs via DuckDB, then compares against thresholds
   - Filters: `DataQualityCheck.get_filters()` resolves a check's `filters` (relative dates, the `date` and `identifier` filters) and `DataQualityCheck.assemble_where_statement()` builds the WHERE clause from them
-  - With `defaults.aggregate_at_source`, a check whose `source_aggregate(dialect)` isn't None gets its value computed at the source: `executor.aggregate_staging` groups them per table and filters into one query in the backend's SQL (`SqlDialect.regex_match`/`row_value` where sources differ), staged as one row the check reads
+  - With `defaults.aggregate_at_source`, a check whose `source_aggregate(dialect)` isn't None gets its value computed at the source: `executor.aggregate_staging` groups them per table and filters into one query in the backend's SQL (`SqlDialect.regex_match`/`row_value` where sources differ), staged as one row the check reads (checks differing only in their identifier filter's value: one `GROUP BY` query, a row per value, `aggregate_segment`)
 - src/koality/executor.py
   - CheckExecutor loads YAML config, instantiates checks from CHECK_MAP, runs them, aggregates results, can persist results
+  - `create_checks` makes a check per value of an identifier filter with `each: true` (`_segments`); each check's `origin` (bundle, position, index) is how reports, explain and selection find its config check, never pairing by position
 - src/koality/models.py
   - Pydantic models validate YAML; defaults propagate from `defaults` → `check_bundles.defaults` → individual checks
 - src/koality/cli.py
