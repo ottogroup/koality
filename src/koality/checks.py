@@ -1744,12 +1744,17 @@ def _value_text(value: float, lower: float, upper: float) -> str:
     text = f"{value:.{FLOAT_PRECISION}f}"
     if lower <= value <= upper:
         return text
+
+    def crosses(text: str) -> bool:
+        # On the side the value crossed, not e.g. above `upper` for a value below `lower`
+        return float(text) < lower if value < lower else float(text) > upper if value > upper else True
+
     for decimals in range(FLOAT_PRECISION + 1, 16):
-        if not lower <= float(text) <= upper:
+        if crosses(text):
             return text
         text = f"{value:.{decimals}f}"
     # E.g. 0.30000000000000004 against 0.3, or 1e-20 against 0: the shortest text that is the value
-    return text if not lower <= float(text) <= upper else repr(float(value))
+    return text if crosses(text) else repr(float(value))
 
 
 def _as_text(value: object) -> object:
@@ -1968,7 +1973,8 @@ class ValueSetCheck(ColumnTransformationCheck):
         """Return the check's value in `dialect`'s SQL; None for the known values, which aren't one aggregate.
 
         None too where the source compares text otherwise than DuckDB: with `reference_days`, distinct values
-        (`counts_distinct_exactly`), else a text value of the set (`compares_text_exactly`).
+        (`counts_distinct_exactly`), else a text value of the set (`compares_text_exactly`); and for a set with a
+        number or boolean, compared by the column's type in DuckDB (`_matches`).
         """
         if (column := self.source_column(dialect)) is None:
             return None
