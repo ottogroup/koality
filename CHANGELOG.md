@@ -135,6 +135,12 @@ Types of changes:
 - `drop_filters`: the names of the defaults' filters a check doesn't take, set on a check or in a bundle's defaults,
   e.g. the date filter for a table without its column; a check's own filter of a dropped name is its alone. A name
   that isn't a filter of the defaults is an error ([#549](https://github.com/ottogroup/koality/issues/549))
+- `SchemaCheck`: `allow_extra_columns: false` counts each column of the table that isn't in `expected`, `forbidden`
+  each column the table must not have (names with `*` and `?` as wildcards, e.g. `"*_ssn"`); the diagnostics list
+  them after the expected ones ([#540](https://github.com/ottogroup/koality/issues/540))
+- `RegexMatchCheck`: `format` instead of `regex_to_match`, one of `email`, `uuid`, `url`, `ipv4`, `ipv6`, `iso_date`
+  and `iso_timestamp`, each a vetted pattern that DuckDB, BigQuery and Snowflake match alike; its metric is named
+  `<column>_<format>_format_ratio` ([#542](https://github.com/ottogroup/koality/issues/542))
 - Reports have the run's metadata and durations: the JSON report its `started_at` (UTC), `duration_seconds`,
   `koality_version` and `insert_timestamp` (of its rows in `result_table` and `keys_table`), and each check's
   `duration_seconds`; the JUnit XML a `time` per test case, suite and the run, and a suite's `timestamp`; the
