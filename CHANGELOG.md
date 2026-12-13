@@ -306,6 +306,11 @@ Types of changes:
 - `-o diagnostics=false` (or `off`, `no`, `0`), global or a bundle's, was turned on again for a bundle or check with an
   `-o` into its diagnostics (e.g. `check_bundles.b.0.diagnostics.sample_size=5`), as `diagnostics: false` in the
   configuration isn't ([#516](https://github.com/ottogroup/koality/issues/516))
+- The package ships a `py.typed` marker (PEP 561), as its `Typing :: Typed` classifier says: type checkers read
+  koality's annotations instead of treating it as untyped; a test checks that the wheel and the sdist contain it
+  ([#536](https://github.com/ottogroup/koality/issues/536))
+- The identifier filters and identifier placeholder docs pages have headings, so their sections are in the table of
+  contents and can be linked ([#543](https://github.com/ottogroup/koality/issues/543))
 
 ### Security
 
