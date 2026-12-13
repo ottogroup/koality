@@ -38,6 +38,11 @@ jobs:
           # (https://github.com/ottogroup/koality/issues/462)
           enable-cache: false
 
+      # `publish` signs with the locked `release` group (`uv run --locked`); a stale uv.lock fails here, before the
+      # `pypi` environment's approval, rather than there (https://github.com/ottogroup/koality/issues/512)
+      - name: Check that uv.lock is up to date
+        run: uv lock --check
+
       - name: Build
         run: uv build
 
@@ -51,7 +56,7 @@ jobs:
             dist/*.tar.gz
           if-no-files-found: error
 
-  # Attests and publishes the dists `build` made, running none of their build code
+  # Signs, attests and publishes the dists `build` made, running none of their build code
   publish:
     needs: build
     runs-on: ubuntu-latest
@@ -81,19 +86,21 @@ jobs:
           name: dist
           path: dist
 
+      # PEP 740 attestations, which `uv publish` uploads with the dists it finds them next to but doesn't create
+      # (https://github.com/ottogroup/koality/issues/496)
+      - name: Sign PEP 740 attestations
+        run: uv run --locked --only-group release pypi-attestations sign dist/*.whl dist/*.tar.gz
+
       # A SLSA build-provenance attestation of the dists, verifiable with `gh attestation verify`
-      # (actions/attest; actions/attest-build-provenance is now only a wrapper of it)
+      # (actions/attest; actions/attest-build-provenance is now only a wrapper of it). After signing, so a signing step
+      # that fails (e.g. on a stale uv.lock) leaves none; before publishing, so nothing reaches PyPI without it
+      # (https://github.com/ottogroup/koality/issues/512)
       - name: Attest build provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: |
             dist/*.whl
             dist/*.tar.gz
-
-      # PEP 740 attestations, which `uv publish` uploads with the dists it finds them next to but doesn't create
-      # (https://github.com/ottogroup/koality/issues/496)
-      - name: Sign PEP 740 attestations
-        run: uv run --locked --only-group release pypi-attestations sign dist/*.whl dist/*.tar.gz
 
       # Skips the files already on PyPI, so re-running a publish that failed partway works
       - name: Publish

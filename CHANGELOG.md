@@ -237,6 +237,14 @@ Types of changes:
   rejects in a BigQuery `result_table` or `keys_table`: there it is `META_SHOP`. A `ReconciliationCheck`'s aggregate
   computed in BigQuery kept a trailing semicolon before a `#` comment
   ([#472](https://github.com/ottogroup/koality/issues/472))
+- A stale `uv.lock` failed a release only after the `pypi` environment's approval, in its signing step, having already
+  stored a build-provenance attestation of the unpublished files. The release's `build` job now checks the lock
+  (`uv lock --check`), as does the Checks workflow on every pull request that changes the dependencies
+  (`uv sync --locked`), and the build-provenance attestation is made after the PEP 740 signing
+  ([#512](https://github.com/ottogroup/koality/issues/512))
+- The docs workflow ordered release tags with `sort -V`, which ranks `v1.2.0rc1` above `v1.2.0`, so after a promoted
+  pre-release the final release's docs wouldn't have been deployed; tags are now compared as PEP 440 versions (a tag
+  that isn't one is ignored) ([#513](https://github.com/ottogroup/koality/issues/513))
 
 ### Security
 
@@ -292,6 +300,9 @@ Types of changes:
 - The release builds the wheel and sdist in a job that can't get an OIDC token, so the build backend and its
   dependencies can't publish or attest anything; a job in the `pypi` environment attests and publishes them, running
   none of their build code ([#503](https://github.com/ottogroup/koality/issues/503))
+- The docs workflow builds the site in a job that can't get an OIDC token and deploys it from a job in the
+  `github-pages` environment that runs none of the docs toolchain
+  ([#514](https://github.com/ottogroup/koality/issues/514))
 
 ## [1.1.0] - 2026-12-08
 

@@ -243,7 +243,10 @@ a pre-release) to PyPI, its `docs` job builds the docs and deploys them to GitHu
 `.github/workflows/docs.yml`), so https://ottogroup.github.io/koality/ shows the newest release, however late the
 `pypi` environment's deployment was approved. A pre-release promoted to a release gets its docs deployed then (the
 `Docs` workflow runs on `released`), or after its Release run publishes it if that run still awaits approval. A
-release older than the newest one (e.g. a backport) doesn't replace the docs. A release's docs show its version in the
+release older than the newest one (e.g. a backport) doesn't replace the docs; tags are compared as PEP 440 versions
+(with `packaging`, from the `release` dependency group), so `v1.2.0` is newer than `v1.2.0rc1`. The `Docs` workflow
+builds the site in its `build` job, which can't get an OIDC token, and deploys it from its `deploy` job, in the
+`github-pages` environment, which runs none of the docs toolchain. A release's docs show its version in the
 header; docs built from another ref (e.g. a manual run from `main`) show a banner saying they describe the development
 version, and local builds (`poe docs_serve`) one saying they're a local build (`overrides/main.html`). This needs the
 repository's Pages source set to "GitHub Actions" (Settings → Pages) and the `github-pages` environment's deployment
@@ -262,12 +265,15 @@ may not match the files already on PyPI), which also deploys the docs, or deploy
 `Docs` workflow (`--ref main -f tag=<tag>`).
 
 `Release` builds the wheel and sdist in its `build` job, which can't get an OIDC token, so the build backend and its
-dependencies can't publish or attest anything; the `publish` job, in the `pypi` environment, downloads them, attests
-them and publishes them, running none of their build code (PyPA's recommended layout). The attestations are a
-build-provenance attestation stored in the repository (`actions/attest`) and PEP 740 attestations
-(`pypi-attestations sign`, from the `release` dependency group), which `uv publish` uploads with them to PyPI. Both are
-signed with the `publish` job's GitHub OIDC identity; the docs' "Verifying a release" (`docs/getting-started.md`) shows
-how users check them.
+dependencies can't publish or attest anything; the `publish` job, in the `pypi` environment, downloads them, signs
+them, attests them and publishes them, running none of their build code (PyPA's recommended layout). The attestations
+are PEP 740 attestations (`pypi-attestations sign`, from the `release` dependency group), which `uv publish` uploads
+with them to PyPI, and a build-provenance attestation stored in the repository (`actions/attest`), made after signing,
+so that a signing step that fails leaves none. Both are signed with the `publish` job's GitHub OIDC identity; the
+docs' "Verifying a release" (`docs/getting-started.md`) shows how users check them. The signing step runs
+`uv run --locked`, so `uv.lock` must match `pyproject.toml`: after changing `pyproject.toml` (its version or
+dependencies), run `uv lock`. The `Checks` workflow (`uv sync --locked`) fails a pull request that leaves the lock
+stale, and the `build` job (`uv lock --check`) a release, before the `pypi` environment's approval.
 
 ## Pull Request Guidelines
 

@@ -667,6 +667,7 @@ docs = [
     { name = "zensical" },
 ]
 release = [
+    { name = "packaging" },
     { name = "pypi-attestations" },
 ]
 services = [
@@ -700,7 +701,10 @@ docs = [
     { name = "mkdocstrings-python", specifier = ">=2.0,<3" },
     { name = "zensical", specifier = ">=0.1.5,<1" },
 ]
-release = [{ name = "pypi-attestations", specifier = ">=0.0.32,<0.1" }]
+release = [
+    { name = "packaging", specifier = ">=24,<27" },
+    { name = "pypi-attestations", specifier = ">=0.0.32,<0.1" },
+]
 services = [{ name = "testcontainers", specifier = ">=4.15.0,<5" }]
 
 [[package]]
