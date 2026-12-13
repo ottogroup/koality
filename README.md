@@ -168,7 +168,7 @@ Setup, credentials and secrets: [Databases](https://ottogroup.github.io/koality/
 | `koality explain` | Shows each check's filters, thresholds and SQL; with `--connect`, the plans (and BigQuery's cost) |
 | `koality setup`, `koality extensions install` | Installs DuckDB extensions ahead of a run, e.g. in a container image |
 | `koality print` | Prints the config as it's resolved, after the defaults are applied |
-| `koality schema` | Prints the config's JSON Schema |
+| `koality schema` | Prints the config's JSON Schema (`--included`: that of an included file of bundles) |
 | `koality --version` | Shows koality's version and the DuckDB version it runs on |
 
 Recipes: [GitHub Actions](https://ottogroup.github.io/koality/recipes/github-actions/),

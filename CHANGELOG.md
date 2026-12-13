@@ -167,6 +167,14 @@ Types of changes:
   `koality_version` and `insert_timestamp` (of its rows in `result_table` and `keys_table`), and each check's
   `duration_seconds`; the JUnit XML a `time` per test case, suite and the run, and a suite's `timestamp`; the
   Markdown report the run's duration ([#566](https://github.com/ottogroup/koality/issues/566))
+- A JSON Schema of the files `include` reads (a bundle or a list of bundles), for completion and validation in an
+  editor: `koality schema --included` prints it, and the docs publish it as
+  https://ottogroup.github.io/koality/bundle-schema.json next to the configuration's
+  ([#641](https://github.com/ottogroup/koality/issues/641))
+- `-o` sets an option that is a list of names (`tags`, `check_columns`, `columns`, `join_columns`,
+  `compare_columns`, `forbidden`, `diagnostics.key_columns`, ...) from names separated by commas, as `drop_filters`,
+  e.g. `-o check_bundles.orders.tags=nightly,slow` (or `[nightly, slow]`); an empty value is an empty list
+  ([#636](https://github.com/ottogroup/koality/issues/636))
 
 ### Changed
 
