@@ -325,6 +325,29 @@ def test_a_missing_table_stops_the_run() -> None:
         executor.run()
 
 
+def test_a_missing_table_a_backend_wraps_stops_the_run(caplog: pytest.LogCaptureFixture) -> None:
+    """In a DatabaseError (see `Backend`): no fallback to fetching rows (https://github.com/ottogroup/koality/issues/579)."""
+    executor = _executor(_config({**NULLS, "table": "nope"}))
+    original = executor.backend.query
+    queries = []
+
+    def wrapping(sql: str) -> duckdb.DuckDBPyRelation:
+        queries.append(sql)
+        try:
+            return original(sql)
+        except duckdb.Error as e:
+            msg = "Could not read the source"
+            raise DatabaseError(msg) from e
+
+    executor.backend.query = wrapping  # ty: ignore[invalid-assignment]
+
+    with pytest.raises(DatabaseError, match="Failed to compute aggregates at the source for nope"):
+        executor.run()
+
+    assert "fetching rows" not in caplog.text
+    assert len(queries) == 1
+
+
 def test_without_a_database_accessor_the_setting_changes_nothing() -> None:
     """The checks read the source directly then, so there are no rows to save fetching."""
     conn = duckdb.connect()
