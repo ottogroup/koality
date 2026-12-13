@@ -207,6 +207,7 @@ of `❌`.
 | `1`  | At least one check failed: its value is outside its thresholds, or its data is missing.                   |
 | `2`  | At least one check errored (e.g. its query failed), the configuration or database setup is invalid, a table is missing, or data could not be loaded from the `database_accessor` database. |
 | `130`| The run was interrupted (e.g. Ctrl-C or SIGINT).                                                       |
+| `143`| The run was stopped by SIGTERM (e.g. `docker stop`, a Kubernetes pod's termination, an orchestrator's timeout): as on SIGINT, the running query is interrupted and `log_path` says `INTERRUPTED`. |
 
 Checks with `monitor_only: true` or `severity: warning` never fail a run because of their thresholds, but missing
 data still fails it (unless their [`missing_data`](checks/index.md#missing-data) is `warn` or `pass`) and errors still
@@ -256,7 +257,8 @@ whose checks ran but whose `result_table` can't be written exits with 2, but its
 | a check failed (also missing data) | `1` | `FAIL (<n> checks, <failed> failed, <errored> errored)`, and `, <warned> warned` if one did |
 | a check errored | `2` | `ERROR (<n> checks, <failed> failed, <errored> errored)` |
 | the run stopped before its checks had results, e.g. `database_setup` failed or a table couldn't be fetched | `2` | `ERROR: the run failed with <error type> before its checks had results (see the run's log)`, without messages |
-| the run was interrupted before its checks had results | `130` | `INTERRUPTED: the run was interrupted before its checks had results` |
+| a run of several days (`--from/--to`) failed on a day, after checks had results | `2` | `ERROR: the run failed with <error type> on <day>, after <n> checks had results (see the run's log)`, with their messages |
+| the run was interrupted before its checks had results | `130` (`143` by SIGTERM) | `INTERRUPTED: the run was interrupted before its checks had results` |
 
 The error's type only: its text may repeat `database_setup`'s variables, e.g. a password, which the run's log masks.
 A run whose configuration can't be loaded doesn't know its `log_path` and writes nothing.

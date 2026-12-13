@@ -236,8 +236,12 @@ def test_unconnected_aggregates_at_the_source_say_they_assume_a_duckdb_source(
 
 def test_a_selection_without_aggregates_at_the_source_assumes_no_source() -> None:
     """The note is about the explained checks only (https://github.com/ottogroup/koality/issues/607)."""
-    config = _config({"check_type": "DuplicateCheck", "check_column": "x", "upper_threshold": 0})
+    config = _config(
+        {"check_type": "DuplicateCheck", "check_column": "x", "upper_threshold": 0},
+        # Its rows are fetched from any source
+        {"check_type": "QuantileCheck", "check_column": "x", "quantile": 0.5, "upper_threshold": 0},
+    )
     config.database_accessor = "src"
     config.defaults.aggregate_at_source = True
 
-    assert explain(config, check_types=["NullRatioCheck"])["aggregates_assume_duckdb_source"] is False
+    assert explain(config, check_types=["QuantileCheck"])["aggregates_assume_duckdb_source"] is False

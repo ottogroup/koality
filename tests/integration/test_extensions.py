@@ -2,8 +2,8 @@
 """Integration tests for installing and loading declared DuckDB extensions, and `koality setup`.
 
 Installing the sqlite extension downloads it from DuckDB's repository (the sanctioned exception to "no external
-services", as in the contract suite); those tests are skipped when that's impossible. The error tests use an
-unreachable repository and run offline.
+services", as in the contract suite), and AWS's athena from aws.amazon.com; those tests are skipped when that's
+impossible. The error tests use an unreachable repository and run offline.
 """
 
 import functools
@@ -19,7 +19,7 @@ from click.testing import CliRunner
 
 from koality.cli import EXIT_ERROR, EXIT_OK, cli
 from koality.executor import CheckExecutor
-from koality.extensions import ExtensionError, connect, load_extensions
+from koality.extensions import ExtensionError, connect, interrupt_connections, load_extensions
 from koality.models import Config, ExtensionConfig
 
 pytestmark = pytest.mark.integration
@@ -90,6 +90,28 @@ def test_installed_extensions_are_loaded_without_network(tmp_path: Path) -> None
 
     assert _loaded(executor.duckdb_client, "sqlite_scanner")
     executor.duckdb_client.close()
+
+
+def test_extension_from_a_user_provided_repository(tmp_path: Path) -> None:
+    """An extension from a repository DuckDB installs into its own directory loads, then and in a later run.
+
+    DuckDB installs AWS's athena into the extension directory's repositories/aws.amazon.com/, where a plain LOAD
+    doesn't look (https://github.com/ottogroup/koality/issues/582). Downloads it from AWS; skipped when impossible.
+    """
+    extension_directory = str(tmp_path / "extensions")
+    athena = ExtensionConfig(name="athena", repository="aws.amazon.com")
+    for run in ("installs", "loads"):
+        duckdb_client = connect(extension_directory)
+        try:
+            (status,) = load_extensions(duckdb_client, [athena])
+            assert status.installed == (run == "installs")
+            assert _loaded(duckdb_client, "athena")
+        except ExtensionError as e:
+            if str(e).startswith("Could not install"):
+                pytest.skip(f"AWS's athena extension can't be downloaded: {e}")
+            raise
+        finally:
+            duckdb_client.close()
 
 
 def test_extension_that_cannot_be_installed(tmp_path: Path) -> None:
@@ -341,3 +363,31 @@ def test_extensions_list_rejects_a_missing_extension_directory(tmp_path: Path) -
 
     assert result.exit_code == EXIT_ERROR
     assert "does not exist" in result.output
+
+
+def test_interrupt_connections() -> None:
+    """Test that interrupt_connections interrupts a running query, and that a closed connection is skipped."""
+    closed = connect()
+    closed.close()
+    duckdb_client = connect()
+    errors: list[BaseException] = []
+
+    def run_query() -> None:
+        try:
+            duckdb_client.execute("SELECT COUNT(*) FROM range(1000000000000) r WHERE hash(r.range) = 1").fetchall()
+        except duckdb.Error as e:
+            errors.append(e)
+
+    thread = threading.Thread(target=run_query)
+    thread.start()
+    try:
+        # Until the query runs: interrupting before it starts doesn't stop it
+        while thread.is_alive() and not errors:
+            interrupt_connections()
+            thread.join(timeout=0.2)
+    finally:
+        thread.join(timeout=60)
+        duckdb_client.close()
+    assert not thread.is_alive()
+    assert len(errors) == 1
+    assert isinstance(errors[0], duckdb.InterruptException)

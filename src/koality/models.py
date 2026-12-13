@@ -633,6 +633,9 @@ class _CheckDefaults(_Defaults):
     # Appended to failure messages
     extra_info: str | None = None
     date_info: str | None = None
+    # Names to select checks by (`koality run --tag`, `--exclude-tag`); a check's own replace the defaults'
+    # (https://github.com/ottogroup/koality/issues/537)
+    tags: list[Annotated[str, Field(min_length=1)]] | None = None
     # The names of the filters a check doesn't take from the defaults, e.g. the date filter for a table without its
     # column; see `Config.propagate_defaults_to_checks` (https://github.com/ottogroup/koality/issues/549)
     drop_filters: list[str] | None = None
@@ -1640,9 +1643,21 @@ def _all_filters(check: _Check) -> list[tuple[str, str, FilterConfig]]:
 
 
 def _sides_give_column(check: _Check, name: str) -> bool:
-    """Return whether a two-table check's table filters both give a shared filter (`name`) its column."""
+    """Return whether a two-table check's table filters both replace a shared filter's (`name`) missing column.
+
+    Each with a column, or by only naming its results (operator "=", no value), so that its table has no condition
+    (https://github.com/ottogroup/koality/issues/586, https://github.com/ottogroup/koality/issues/593).
+    """
     sides = (getattr(check, "filters_left", None), getattr(check, "filters_right", None))
-    return all(side is not None and name in side and side[name].column is not None for side in sides)
+    return all(
+        side is not None
+        and name in side
+        and (
+            side[name].column is not None
+            or ("operator" in side[name].model_fields_set and side[name].operator == "=" and side[name].value is None)
+        )
+        for side in sides
+    )
 
 
 def _identifier_filters(check: _Check) -> list[tuple[str, FilterConfig]]:

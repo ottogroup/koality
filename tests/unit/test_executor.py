@@ -15,19 +15,22 @@ import pytest
 
 from koality.backends import AthenaBackend, DuckDBBackend
 from koality.checks import CountCheck, NullRatioCheck, ValueSetCheck
-from koality.exceptions import DatabaseError
+from koality.exceptions import DatabaseError, KoalityError
 from koality.executor import (
     CheckExecutor,
+    Selection,
     _fetch_where,
     _fetched_select,
     _filter_key,
     _required_columns,
     aggregate_staging,
     create_checks,
+    day_configs,
     remote_fetch,
     source_fetch,
 )
 from koality.models import Config, DatabaseProvider
+from koality.utils import fixed_run_day
 
 
 @pytest.fixture
@@ -847,6 +850,171 @@ def test_alert_errors_are_logged_masked(
     assert caplog.text.count("Could not send the alerts") == 2  # the error alert's and the run's
     assert caplog.text.count("bad value ***") == 3
     assert "s3cr3t" not in caplog.text
+
+
+def test_an_error_creating_a_check_names_its_bundle_and_index() -> None:
+    """As the config model's errors do, in a config of many bundles (https://github.com/ottogroup/koality/issues/604)."""
+    config = Config.model_validate(
+        {
+            "name": "n",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {},
+            "check_bundles": [
+                {
+                    "name": "orders",
+                    "checks": [
+                        {"check_type": "CountCheck", "table": "t", "check_column": "*", "lower_threshold": 1},
+                        {
+                            "check_type": "RelCountChangeCheck",
+                            "table": "t",
+                            "check_column": "*",
+                            "rolling_days": 3,
+                            "upper_threshold": 1,
+                        },
+                    ],
+                },
+            ],
+        },
+    )
+
+    with pytest.raises(
+        KoalityError,
+        match=r"^Bundle 'orders', check 1 \(RelCountChangeCheck\): RelCountChangeCheck requires a filter with type=",
+    ):
+        create_checks(config)
+
+
+def _tagged_config() -> Config:
+    return Config.model_validate(
+        {
+            "name": "tags",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {"tags": ["daily"], "lower_threshold": 0},
+            "check_bundles": [
+                {
+                    "name": "orders",
+                    "defaults": {"table": "orders", "tags": ["hourly"]},
+                    "checks": [
+                        {"check_type": "CountCheck", "check_column": "*"},
+                        {"check_type": "CountCheck", "check_column": "*", "tags": ["nightly"], "lower_threshold": 1},
+                    ],
+                },
+                {
+                    "name": "products",
+                    "defaults": {"table": "products"},
+                    "checks": [{"check_type": "CountCheck", "check_column": "*"}],
+                },
+            ],
+        },
+    )
+
+
+def test_tags_are_inherited_and_replaced() -> None:
+    """A check's tags come from the nearest defaults, its own replace them (https://github.com/ottogroup/koality/issues/537)."""
+    config = _tagged_config()
+    assert [[check.tags for check in bundle.checks] for bundle in config.check_bundles] == [
+        [["hourly"], ["nightly"]],
+        [["daily"]],
+    ]
+    # Not what a check measures: the two counts of orders are the same metric, only their thresholds differ
+    assert len(create_checks(config)) == 3
+
+
+def test_selection() -> None:
+    """A check matches one of each option's values, and every option given."""
+    config = _tagged_config()
+    assert Selection().positions(config) == [("orders", 0), ("orders", 1), ("products", 0)]
+    assert Selection(tags=["hourly", "daily"]).positions(config) == [("orders", 0), ("products", 0)]
+    assert Selection(bundles=["orders"], exclude_tags=["hourly"]).positions(config) == [("orders", 1)]
+    assert Selection(check_types=["NullRatioCheck"]).positions(config) == []
+    assert Selection(bundles=["orders"], tags=["nightly"]).options() == "--bundle orders --tag nightly"
+    with pytest.raises(KoalityError, match="No check has the tag 'weekly'; the checks' tags are 'daily', 'hourly'"):
+        Selection(exclude_tags=["weekly"]).check(config)
+    with pytest.raises(KoalityError, match="No check type 'Count'"):
+        Selection(check_types=["Count"]).check(config)
+
+
+def test_executor_creates_the_selected_checks() -> None:
+    """With their positions in the configuration, which the report names them by."""
+    executor = CheckExecutor(_tagged_config(), selection=Selection(tags=["nightly", "daily"]))
+    checks = executor._instantiate_checks()  # noqa: SLF001
+    assert [check.table for check in checks] == ["orders", "products"]
+    assert executor.check_positions == [("orders", 1), ("products", 0)]
+
+
+def test_day_configs_move_the_date_filters() -> None:
+    """Each day moves every date filter by its distance to the date filter's day, a table's own too, and the run's day.
+
+    https://github.com/ottogroup/koality/issues/539
+    """
+    config = Config.model_validate(
+        {
+            "name": "days",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {"filters": {"day": {"column": "d", "value": "yesterday", "type": "date"}}},
+            "check_bundles": [
+                {
+                    "name": "orders",
+                    "checks": [
+                        {
+                            "check_type": "MatchRateCheck",
+                            "left_table": "orders",
+                            "right_table": "customers",
+                            "check_column": "customer_id",
+                            "join_columns": ["customer_id"],
+                            "filters_right": {"day": {"value": "yesterday-1"}},
+                            "lower_threshold": 0.99,
+                        },
+                    ],
+                },
+            ],
+        },
+    )
+    with fixed_run_day(dt.date(2024, 3, 1)):
+        moved = day_configs(config, [dt.date(2024, 1, 11), dt.date(2024, 1, 10)])
+    assert [day for _, day in moved] == [dt.date(2024, 1, 11), dt.date(2024, 1, 12)]
+    (first, _), _ = moved
+    (check,) = first.check_bundles[0].checks
+    assert (check.filters["day"].value, check.filters_right["day"].value) == ("2024-01-10", "2024-01-09")
+    # The configuration itself stays
+    assert config.check_bundles[0].checks[0].filters["day"].value == "yesterday"
+
+
+def test_day_configs_of_a_date_filter_of_the_tables_only() -> None:
+    """A two-table check's day is its left table's date filter's, without a shared one."""
+    config = Config.model_validate(
+        {
+            "name": "days",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {},
+            "check_bundles": [
+                {
+                    "name": "orders",
+                    "checks": [
+                        {
+                            "check_type": "MatchRateCheck",
+                            "left_table": "orders",
+                            "right_table": "customers",
+                            "check_column": "customer_id",
+                            "join_columns": ["customer_id"],
+                            "filters_left": {"day": {"column": "d", "value": "yesterday", "type": "date"}},
+                            "filters_right": {"day": {"column": "d", "value": "yesterday-1", "type": "date"}},
+                            "lower_threshold": 0.99,
+                        },
+                    ],
+                },
+            ],
+        },
+    )
+    with fixed_run_day(dt.date(2024, 3, 1)):
+        ((moved, day),) = day_configs(config, [dt.date(2024, 1, 10)])
+    (check,) = moved.check_bundles[0].checks
+    assert day == dt.date(2024, 1, 11)
+    assert (check.filters_left["day"].value, check.filters_right["day"].value) == ("2024-01-10", "2024-01-09")
 
 
 @pytest.mark.unit

@@ -1,6 +1,6 @@
 # Identifier placeholder
 
-When an identifier-type filter (type: identifier) is defined but the filter's value is missing or explicitly `null`, Koality uses a configurable placeholder string to fill the result IDENTIFIER column and logging messages. This avoids `None` or empty identifiers in persisted results and monitoring UIs.
+When an identifier-type filter (type: identifier) is defined but the filter's value is missing or explicitly `null` (except with `operator: "!="`, which selects `IS NOT NULL` and is named so, e.g. `shop_code!=NULL`), Koality uses a configurable placeholder string to fill the result IDENTIFIER column and logging messages. This avoids `None` or empty identifiers in persisted results and monitoring UIs.
 
 ## Configuration
 

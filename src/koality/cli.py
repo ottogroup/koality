@@ -29,15 +29,18 @@ Commands:
 import codecs
 import contextlib
 import copy
+import datetime as dt
 import inspect
 import json
 import logging
 import math
 import os
+import signal
 import sys
+import threading
 import traceback
 import uuid
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any, NoReturn, get_args
 
@@ -50,10 +53,19 @@ from yaml.nodes import ScalarNode, SequenceNode
 from koality.alerts import url_warnings
 from koality.checks import validate_table_name
 from koality.exceptions import DatabaseError, KoalityError
-from koality.executor import CHECK_MAP, CheckExecutor, _is_interruption, _log_path_problem, create_checks
-from koality.explain import check_bundle_names, failed_plans, to_json, to_text
+from koality.executor import (
+    CHECK_MAP,
+    CheckExecutor,
+    Selection,
+    _is_interruption,
+    _log_path_problem,
+    _write_run_error,
+    create_checks,
+    day_configs,
+)
 from koality.explain import explain as explain_config
-from koality.extensions import SETUP_INSTALL_HINT, ExtensionError, connect, load_extensions
+from koality.explain import failed_plans, to_json, to_text
+from koality.extensions import SETUP_INSTALL_HINT, ExtensionError, connect, interrupt_connections, load_extensions
 from koality.init import TEMPLATE, propose_config
 from koality.models import (
     _CHECK_FIELDS,
@@ -69,7 +81,7 @@ from koality.models import (
     load_yaml,
 )
 from koality.report import REPORT_FORMATS, ReportFormat, render
-from koality.utils import mask_values, sorted_values, substitute_variables
+from koality.utils import mask_values, parse_date, sorted_values, substitute_variables
 
 DATABASE_SETUP_VARIABLES_ENV = "DATABASE_SETUP_VARIABLES"
 
@@ -78,6 +90,11 @@ EXIT_OK = 0
 EXIT_CHECKS_FAILED = 1
 EXIT_ERROR = 2
 EXIT_INTERRUPTED = 130
+# A run stopped by SIGTERM (128 + 15), e.g. by `docker stop`, a Kubernetes pod's termination or a task's timeout
+EXIT_TERMINATED = 143
+
+# Whether SIGTERM stopped the command (see `_stop_on_signals`)
+_terminated = False
 
 
 class RunError(click.ClickException):
@@ -191,6 +208,16 @@ class _Group(click.Group):
         if self.help:
             self.help = _format_help(self.help)
 
+    def invoke(self, ctx: click.Context) -> Any:  # noqa: ANN401
+        """Invoke the command; an interruption a command doesn't handle itself exits with 130, or 143 for SIGTERM.
+
+        Not with Click's "Aborted!" and 1, which `koality run` exits with for failed checks.
+        """
+        try:
+            return super().invoke(ctx)
+        except KeyboardInterrupt:
+            _exit_interrupted()
+
 
 @click.group(cls=_Group)
 @click.version_option(
@@ -198,7 +225,8 @@ class _Group(click.Group):
     message=f"koality %(version)s (DuckDB {duckdb.__version__})",
     help="Show koality's version and the DuckDB version it runs on, and exit.",
 )
-def cli() -> None:
+@click.pass_context
+def cli(ctx: click.Context) -> None:
     """Koality - Data quality monitoring CLI.
 
     Koality provides commands to run, validate, and inspect data quality
@@ -207,6 +235,73 @@ def cli() -> None:
     # Here, not when koality is imported, which mustn't change an application's logging
     # (https://github.com/ottogroup/koality/issues/555)
     logging.basicConfig(level=logging.INFO)
+    _stop_on_signals(ctx)
+
+
+def _stop_on_signals(ctx: click.Context) -> None:
+    """Make SIGTERM stop the command as SIGINT does, until `ctx` closes; `_exit_interrupted` then exits with 143.
+
+    SIGTERM is what stops a run in production (`docker stop`, a Kubernetes pod's termination, an orchestrator's
+    timeout): raised as KeyboardInterrupt, the running query is interrupted and `log_path` says INTERRUPTED, instead
+    of the process dying with an earlier run's log file (https://github.com/ottogroup/koality/issues/563). Both signals
+    also interrupt the connections' queries, as DuckDB may lose the KeyboardInterrupt. Not a signal that is ignored
+    (e.g. SIGINT of a background job), and only in the main thread, the only one Python lets handle signals.
+    """
+    global _terminated  # noqa: PLW0603
+    _terminated = False
+    if threading.current_thread() is not threading.main_thread():
+        return
+
+    def stop(signum: int, _frame: object) -> None:
+        global _terminated  # noqa: PLW0603
+        _terminated = signum == signal.SIGTERM
+        interrupt_connections()
+        raise KeyboardInterrupt
+
+    for signum, default in ((signal.SIGTERM, signal.SIG_DFL), (signal.SIGINT, signal.default_int_handler)):
+        previous = signal.getsignal(signum)
+        if previous != default:
+            continue
+        signal.signal(signum, stop)
+        ctx.call_on_close(lambda signum=signum, previous=previous: signal.signal(signum, previous))
+
+
+def _selection_options(verb: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """Return the options that select checks (`executor.Selection`): --bundle, --check-type, --tag, --exclude-tag."""
+    options = [
+        click.option(
+            "--bundle",
+            "bundles",
+            multiple=True,
+            help=f"Only {verb} the checks of this bundle. Can be used multiple times.",
+        ),
+        click.option(
+            "--check-type",
+            "check_types",
+            multiple=True,
+            type=click.Choice(sorted(CHECK_MAP)),
+            help=f"Only {verb} checks of this type. Can be used multiple times.",
+        ),
+        click.option(
+            "--tag",
+            "tags",
+            multiple=True,
+            help=f"Only {verb} checks with this tag (a check's `tags`). Can be used multiple times: any of them.",
+        ),
+        click.option(
+            "--exclude-tag",
+            "exclude_tags",
+            multiple=True,
+            help=f"Don't {verb} checks with this tag. Can be used multiple times.",
+        ),
+    ]
+
+    def decorate(function: Callable[..., Any]) -> Callable[..., Any]:
+        for option in reversed(options):
+            function = option(function)
+        return function
+
+    return decorate
 
 
 @cli.command()
@@ -266,6 +361,14 @@ def cli() -> None:
     default=False,
     help="Don't send the configuration's alerts, e.g. for a trial run.",
 )
+@_selection_options("run")
+@click.option(
+    "--from",
+    "first_day",
+    help="Run the checks once per day from this day to --to's, oldest first, with the date filter on that day, e.g. "
+    "2024-01-01 or today-30 (see the description).",
+)
+@click.option("--to", "last_day", help="The last day of --from's range, e.g. 2024-01-31 or yesterday.")
 def run(
     config_path: Path,
     overwrites: tuple[str, ...],
@@ -275,6 +378,12 @@ def run(
     report_format: ReportFormat | None,
     output: Path | None,
     no_alerts: bool,  # noqa: FBT001
+    bundles: tuple[str, ...],
+    check_types: tuple[str, ...],
+    tags: tuple[str, ...],
+    exclude_tags: tuple[str, ...],
+    first_day: str | None,
+    last_day: str | None,
 ) -> None:
     """Run koality checks from a configuration file.
 
@@ -306,6 +415,24 @@ def run(
 
         koality run --config_path checks.yaml --no-alerts
 
+        koality run --config_path checks.yaml --bundle orders --check-type FreshnessCheck
+
+        koality run --config_path checks.yaml --tag nightly
+
+        koality run --config_path checks.yaml --from 2024-01-01 --to 2024-01-31 --no-alerts
+
+    --bundle, --check-type, --tag and --exclude-tag select the checks to run (each option: any of its values; all of
+    the options: a check has to match each): only those are fetched for, run, written to result_table, reported and
+    alerted. A bundle, check type or tag the configuration doesn't have, or a selection without checks, is an error.
+
+    --from and --to run the checks once per day of a range (e.g. a backfill, or to fill adaptive_thresholds' history),
+    oldest first, in one call: one database_setup, one report, one alert and one log_path block of all days, and the
+    exit code of the worst day. Each day moves the run by the days between it and the checks' date filter (which all
+    selected checks need, on one day): the date filters' values move to it, and relative dates (e.g. today-7) by as
+    many days. A day's results are written to result_table before the next day's checks run, so that their
+    adaptive_thresholds read them. A day that stops with an error stops the run (exit code 2): the earlier days'
+    results are written, and the report, the alerts and log_path have them.
+
     The configuration's alerts (defaults.alerts) are sent after the checks ran, unless --no-alerts is given.
 
     A report (--format) has every check's result, value, thresholds and, for a failed check, its message and
@@ -321,25 +448,31 @@ def run(
 
         2: At least one check errored, the configuration or database setup is invalid, or a table is missing.
 
-        130: The run was interrupted.
+        130: The run was interrupted (Ctrl-C, SIGINT).
+
+        143: The run was stopped by SIGTERM (e.g. docker stop, a Kubernetes pod's termination).
 
     """
     if output is not None and report_format is None:
         msg = "--output needs --format: the report's format (json, junit or markdown)"
         raise click.UsageError(msg)
+    days = _days(first_day, last_day)
     _remove_earlier_report(output, config_path)
     # Error messages may repeat database_setup (e.g. a DuckDB syntax error), so variable values are masked
     variables: dict[str, str] = {}
     try:
         variables = _get_variables_with_env(database_setup_variable)
         config = _read_config(config_path, overwrites, variables)
+        selection = Selection(bundles, check_types, tags, exclude_tags)
+        _check_run(config, selection, days)
         check_executor = CheckExecutor(
             config=config,
+            selection=selection,
             verbose=verbose,
             send_alerts=not no_alerts,
             masked_values=variables.values(),
         )
-        _run_and_report(check_executor, report_format, output)
+        _run_and_report(check_executor, report_format, output, days)
     except click.UsageError:
         raise
     except click.ClickException as e:
@@ -370,6 +503,57 @@ def run(
         raise SystemExit(exit_code)
 
 
+def _check_run(config: Config, selection: Selection, days: list[dt.date]) -> None:
+    """Raise KoalityError if `selection` names what `config` doesn't have or selects no check, or `days` don't fit.
+
+    Before database_setup runs, so a mistyped --bundle doesn't wait for (or change) the database; `log_path` says the
+    run failed, so that an earlier run's file doesn't read as this run's.
+    """
+    try:
+        _check_selection(config, selection)
+        if days and _checks_can_be_created(config):
+            day_configs(config, days, selection)
+    except KoalityError as e:
+        if config.defaults.log_path:
+            _write_run_error(config, config.defaults.log_path, e)
+        raise
+
+
+def _checks_can_be_created(config: Config) -> bool:
+    """Return whether `config`'s checks can be created; if not, the run reports it, alerting it as any run's error."""
+    try:
+        create_checks(config)
+    except KoalityError:
+        return False
+    return True
+
+
+def _check_selection(config: Config, selection: Selection) -> None:
+    """Raise KoalityError if `selection` names what `config` doesn't have, or selects no check."""
+    selection.check(config)
+    if any(selection) and not selection.positions(config):
+        msg = f"No check matches the selection ({selection.options()})"
+        raise KoalityError(msg)
+
+
+def _days(first_day: str | None, last_day: str | None) -> list[dt.date]:
+    """Return the days from `first_day` to `last_day` (--from, --to), none without them."""
+    if first_day is None and last_day is None:
+        return []
+    if first_day is None or last_day is None:
+        msg = "--from and --to go together: the first and the last day of the range"
+        raise click.UsageError(msg)
+    try:
+        first, last = (dt.date.fromisoformat(parse_date(day)) for day in (first_day, last_day))
+    except ValueError as e:
+        msg = f"--from and --to take a date, e.g. 2024-01-31 or yesterday-7: {e}"
+        raise click.UsageError(msg) from None
+    if first > last:
+        msg = f"--from ({first}) is after --to ({last})"
+        raise click.UsageError(msg)
+    return [first + dt.timedelta(days=offset) for offset in range((last - first).days + 1)]
+
+
 def _remove_earlier_report(output: Path | None, config_path: Path | str) -> None:
     """Remove the file at `output`, so that an earlier run's report doesn't pass for this run's.
 
@@ -392,15 +576,21 @@ def _same_file(path: Path, other: Path | str) -> bool:
         return False
 
 
-def _run_and_report(check_executor: CheckExecutor, report_format: ReportFormat | None, output: Path | None) -> None:
-    """Run the checks, then write the report if `report_format` is given."""
+def _run_and_report(
+    check_executor: CheckExecutor,
+    report_format: ReportFormat | None,
+    output: Path | None,
+    days: list[dt.date],
+) -> None:
+    """Run the checks, of `days` if any, then write the report if `report_format` is given."""
     executor_log = logging.getLogger("koality.executor")
     level = executor_log.level
     if check_executor.verbose:
         # It logs its queries at DEBUG level (https://github.com/ottogroup/koality/issues/555)
         executor_log.setLevel(logging.DEBUG)
     try:
-        check_executor.run()
+        # Without days as before, e.g. for a subclass's run() without them
+        check_executor.run(days) if days else check_executor.run()
     except Exception:
         # The checks ran, but persisting their results or writing log_path failed: still report them
         if report_format is not None and check_executor.result_dicts:
@@ -433,9 +623,9 @@ def _mask_variables(text: str, variables: dict[str, str]) -> str:
 
 
 def _exit_interrupted() -> NoReturn:
-    """Exit with the conventional code for SIGINT; Click's default (1) would read as "checks failed"."""
-    click.echo("Interrupted.", err=True)
-    raise SystemExit(EXIT_INTERRUPTED) from None
+    """Exit with the conventional code for SIGINT, or SIGTERM's; Click's default (1) would read as "checks failed"."""
+    click.echo("Terminated." if _terminated else "Interrupted.", err=True)
+    raise SystemExit(EXIT_TERMINATED if _terminated else EXIT_INTERRUPTED) from None
 
 
 def _exit_code(check_executor: CheckExecutor) -> int:
@@ -1044,7 +1234,7 @@ def _load_config_with_overwrites(
     default=False,
     help="Also run database_setup and check that every table and column the checks read exists.",
 )
-def validate(  # noqa: C901, PLR0912
+def validate(  # noqa: C901, PLR0912, PLR0915
     config_path: Path,
     overwrites: tuple[str, ...],
     database_setup_variable: tuple[str, ...],
@@ -1068,7 +1258,7 @@ def validate(  # noqa: C901, PLR0912
         2: Configuration is invalid, a variable is undefined, or (with --connect) database_setup fails or a table
         or column is missing.
 
-        130: Validation was interrupted.
+        130: Validation was interrupted (143: by SIGTERM).
 
     Usage examples:
 
@@ -1120,6 +1310,9 @@ def validate(  # noqa: C901, PLR0912
     try:
         problems = _find_missing_columns(config, variables)
     except (KoalityError, duckdb.Error) as e:
+        # DuckDB's interruption, e.g. of the connections a stop signal interrupts (`_stop_on_signals`)
+        if _is_interruption(e):
+            _exit_interrupted()
         cause = f": {e.__cause__}" if isinstance(e, DatabaseError) and e.__cause__ else ""
         msg = f"Could not check the tables and columns of '{config_path}': {e}{cause}"
         raise RunError(_mask_variables(msg, variables)) from e
@@ -1181,19 +1374,7 @@ def _find_missing_columns(config: Config, variables: dict[str, str]) -> list[str
     "Can be used multiple times. Also reads from DATABASE_SETUP_VARIABLES env var "
     "(format: VAR1=value1,VAR2=value2). CLI options override env vars.",
 )
-@click.option(
-    "--bundle",
-    "bundles",
-    multiple=True,
-    help="Only explain the checks of this bundle. Can be used multiple times.",
-)
-@click.option(
-    "--check-type",
-    "check_types",
-    multiple=True,
-    type=click.Choice(sorted(CHECK_MAP)),
-    help="Only explain checks of this type. Can be used multiple times.",
-)
+@_selection_options("explain")
 @click.option(
     "--format",
     "output_format",
@@ -1229,6 +1410,8 @@ def explain(  # noqa: C901, PLR0912, PLR0915
     database_setup_variable: tuple[str, ...],
     bundles: tuple[str, ...],
     check_types: tuple[str, ...],
+    tags: tuple[str, ...],
+    exclude_tags: tuple[str, ...],
     output_format: str,
     connect_database: bool,  # noqa: FBT001
     price_per_tib: float | None,
@@ -1255,10 +1438,10 @@ def explain(  # noqa: C901, PLR0912, PLR0915
 
         0: The configuration was explained.
 
-        2: The configuration is invalid, a variable is undefined, a bundle doesn't exist, or (with --connect)
+        2: The configuration is invalid, a variable is undefined, a bundle or tag doesn't exist, or (with --connect)
         database_setup fails or a query can't be planned (the explanation is still printed, with the error).
 
-        130: Interrupted.
+        130: Interrupted (143: by SIGTERM).
 
     Usage examples:
 
@@ -1285,7 +1468,7 @@ def explain(  # noqa: C901, PLR0912, PLR0915
         variables = _get_variables_with_env(database_setup_variable)
         config = _load_config_with_overwrites(config_path, overwrites, variables)
         # Before database_setup runs, so a mistyped --bundle doesn't wait for (or change) the database
-        check_bundle_names(config, bundles)
+        Selection(bundles, check_types, tags, exclude_tags).check(config)
         if connect_database:
             # Masking the variables' values in what it logs (https://github.com/ottogroup/koality/issues/469)
             executor = CheckExecutor(config=config, writes_log=False, masked_values=variables.values())
@@ -1294,6 +1477,8 @@ def explain(  # noqa: C901, PLR0912, PLR0915
             executor,
             bundles=bundles,
             check_types=check_types,
+            tags=tags,
+            exclude_tags=exclude_tags,
             price_per_tib=price_per_tib,
             compare_aggregate_at_source=compare_aggregate_at_source,
         )
@@ -1500,6 +1685,9 @@ def init(  # noqa: C901, PLR0912, PLR0915
         except click.ClickException as e:
             raise RunError(_mask_variables(e.format_message(), variables)) from e
         except (KoalityError, ValueError, duckdb.Error) as e:
+            # DuckDB's interruption, e.g. of the connections a stop signal interrupts (`_stop_on_signals`)
+            if _is_interruption(e):
+                _exit_interrupted()
             cause = f": {e.__cause__}" if isinstance(e, DatabaseError) and e.__cause__ else ""
             msg = f"Could not generate a configuration from {table!r}: {e}{cause}"
             raise RunError(_mask_variables(msg, variables)) from e
@@ -1606,6 +1794,9 @@ def _install_extensions(
         finally:
             duckdb_client.close()
     except (ExtensionError, duckdb.Error) as e:
+        # DuckDB's interruption, e.g. of the connections a stop signal interrupts (`_stop_on_signals`)
+        if _is_interruption(e):
+            _exit_interrupted()
         raise RunError(str(e)) from e
     except RuntimeError as e:
         # DuckDB turns SIGINT during a query into RuntimeError("Query interrupted") instead of KeyboardInterrupt
@@ -1722,6 +1913,9 @@ def extensions_list(extension_directory: str | None) -> None:
         finally:
             duckdb_client.close()
     except duckdb.Error as e:
+        # DuckDB's interruption, e.g. of the connections a stop signal interrupts (`_stop_on_signals`)
+        if _is_interruption(e):
+            _exit_interrupted()
         raise RunError(str(e)) from e
     for name, version, source, mode in rows:
         if mode == "STATICALLY_LINKED":

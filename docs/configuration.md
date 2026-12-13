@@ -53,6 +53,7 @@ check_bundles:                  # List of check bundles (optional with include)
         cast: string | {...}    # Read columns as types, TRY_CAST: a type of check_column, or column: type (optional)
         extra_info: string      # Appended to the failure message (optional)
         date_info: string       # Shown after the date in the failure message (optional)
+        tags: [string]          # Names to select checks by: koality run --tag, --exclude-tag (optional)
         diagnostics:            # What a failed check reports about its data (optional; or false to turn off)
           enabled: bool         # Default: true
           sample_size: int      # How many values to list (default: 10)
@@ -658,6 +659,8 @@ A value that isn't a date is a configuration error. The date filter's value is i
 date, not a list; without a value (e.g. `value: null` with `operator: "!="`, any date), the results' `DATE` is the
 day the check runs (UTC). A run has one day, the one its checks are created on as it starts, which relative dates
 are of too, also when it runs past midnight UTC ([#464](https://github.com/ottogroup/koality/issues/464)).
+`koality run --from/--to` runs a range of days, the date filter on each
+([details](getting-started.md#run-a-range-of-days)).
 
 ```yaml
 filters:

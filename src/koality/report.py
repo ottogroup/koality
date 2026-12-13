@@ -71,9 +71,12 @@ def check_records(executor: CheckExecutor) -> list[dict[str, Any]]:
     errored or warning check) and `diagnostics` (see `DataQualityCheck.diagnose`), None where they don't apply,
     e.g. a check without data has no value. Open thresholds are None, not infinite.
     """
-    positions = [
-        (bundle.name, index) for bundle in executor.config.check_bundles for index in range(len(bundle.checks))
-    ]
+    positions = executor.check_positions
+    if positions is None:
+        # An executor that didn't create its checks (`CheckExecutor._instantiate_checks`): all of the config's
+        positions = [
+            (bundle.name, index) for bundle in executor.config.check_bundles for index in range(len(bundle.checks))
+        ]
     if not len(positions) == len(executor.checks) == len(executor.result_dicts):
         msg = "The executor hasn't run all its checks: render the report of an executor after its run()"
         raise ValueError(msg)
@@ -250,6 +253,9 @@ def _junit(name: str, records: list[dict[str, Any]], run: dict[str, Any] | None 
         failures=str(totals["failed"]),
         errors=str(totals["errored"]),
     )
+    # A check of several days (`koality run --from/--to`) has a record each, told apart by the date, as CI systems merge
+    # test cases of the same name (https://github.com/ottogroup/koality/issues/539)
+    repeated = len({(record["bundle"], record["index"]) for record in records}) < len(records)
     _set_time(suites, run.get("duration_seconds"))
     # JUnit's timestamp has no time zone: UTC's
     started_at = run.get("started_at")
@@ -274,7 +280,8 @@ def _junit(name: str, records: list[dict[str, Any]], run: dict[str, Any] | None 
             case = ET.SubElement(
                 suite,
                 "testcase",
-                name=f"{record['index']}: {record['check_type']} {record['metric']} ({record['identifier']})",
+                name=f"{record['index']}: {record['check_type']} {record['metric']} ({record['identifier']})"
+                + (f" on {record['date']}" if repeated else ""),
                 classname=f"{name}.{bundle}",
             )
             _set_time(case, record["duration_seconds"])
