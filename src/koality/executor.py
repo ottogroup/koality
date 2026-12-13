@@ -616,14 +616,21 @@ def _fetched_select(columns: Iterable[str], backend: Backend) -> str:
 
     Compared ignoring case, as DuckDB does (`TS` and `ts` are one; the first spelling in sorted order is kept). A name
     configured quoted, or that isn't a plain name (e.g. `my-col`), is quoted (e.g. `"load time"`,
-    https://github.com/ottogroup/koality/issues/532); each is written as the backend writes a column.
+    https://github.com/ottogroup/koality/issues/532); each is written as the backend writes a column. A malformed
+    name (e.g. `"my col`, an unbalanced quote) is kept as written, so the fetch fails on it rather than the check's
+    query on the fetched rows (https://github.com/ottogroup/koality/issues/575).
     """
     names: dict[str, str] = {}
+    malformed: list[str] = []
     for column in sorted(columns):
-        name = _top_level_name(column)
+        try:
+            name = split_table_name(column)[0]
+        except ValueError:
+            malformed.append(column)
+            continue
         quoted = column.lstrip().startswith('"') or not _PLAIN_NAME.fullmatch(name)
         names.setdefault(name.lower(), backend.column(quote_identifier(name) if quoted else name))
-    return ", ".join(names[key] for key in sorted(names))
+    return ", ".join([*(names[key] for key in sorted(names)), *malformed])
 
 
 def schema_staging(checks: Iterable[DataQualityCheck]) -> dict[str, SchemaCheck]:
@@ -1359,7 +1366,7 @@ class CheckExecutor:
                 if _is_interruption(e):
                     raise
                 # A backend may raise a DatabaseError too (see `Backend`); a missing table is then its fetch's error
-                if _is_missing_table(e):
+                if _is_missing_table(e) or _is_missing_table(e.__cause__):
                     msg = f"Failed to compute aggregates at the source for {members[0].table}"
                     self._log_fatal(msg, e)
                     raise DatabaseError(msg) from e

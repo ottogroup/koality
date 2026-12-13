@@ -146,6 +146,22 @@ def test_columns_named_like_keywords_are_checked_and_nothing_is_written(tmp_path
     assert run_code == EXIT_OK, run_out
 
 
+def test_non_ascii_names_and_values_are_written_as_they_are(tmp_path: Path) -> None:
+    r"""Not as YAML escapes such as `\xF6`, to a file or to the output (https://github.com/ottogroup/koality/issues/577)."""
+    setup = "CREATE TABLE t AS SELECT i AS \"größe\", IF(i % 2 = 0, 'Größe', 'Maß') AS kind FROM range(50) t(i)"
+    config_path = tmp_path / "checks.yaml"
+
+    exit_code, out = _invoke("init", "--table", "t", "--database_setup", setup, "--output", str(config_path))
+    printed = CliRunner().invoke(cli, ["init", "--table", "t", "--database_setup", setup])
+
+    assert exit_code == EXIT_OK, out
+    written = config_path.read_text(encoding="utf-8")
+    assert printed.stdout == written
+    assert "- Größe\n" in written
+    assert "check_column: '\"größe\"'\n" in written
+    assert "\\x" not in written
+
+
 def test_the_template_is_a_valid_configuration(tmp_path: Path) -> None:
     """`koality init --template` writes a commented configuration that `koality validate` accepts."""
     config_path = tmp_path / "checks.yaml"
