@@ -265,6 +265,7 @@ def test_unknown_names_suggest_the_closest(patch: dict, location: str, message: 
     assert message in text
     assert "errors.pydantic.dev" not in text.split(location)[1].split("\n")[1]
     assert location in [".".join(map(str, error["loc"])) for error in excinfo.value.errors()]
+    assert any(message in error["msg"] for error in excinfo.value.errors())
 
 
 @pytest.mark.parametrize(

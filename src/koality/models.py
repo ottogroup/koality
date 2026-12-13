@@ -20,7 +20,6 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
-    ModelWrapValidatorHandler,
     ValidationError,
     ValidationInfo,
     computed_field,
@@ -28,7 +27,6 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-from pydantic_core import InitErrorDetails, PydanticCustomError
 
 
 class _YamlLoader(yaml.SafeLoader):
@@ -2366,17 +2364,18 @@ class Config(BaseModel):
             raise ValueError(msg)
         return self
 
-    @model_validator(mode="wrap")
     @classmethod
-    def suggest_names(cls, data: object, handler: ModelWrapValidatorHandler[Self]) -> Self:
-        """Name the closest valid name for a misspelled check_type or key (https://github.com/ottogroup/koality/issues/654).
+    def model_validate(cls, obj: Any, *args: Any, **kwargs: Any) -> Self:  # noqa: ANN401 - as BaseModel.model_validate
+        """Validate `obj`, an error naming the closest valid name for a misspelled check_type or key.
 
-        Pydantic's own messages list all check types, resp. say "Extra inputs are not permitted".
+        Pydantic's own messages list all check types, resp. say "Extra inputs are not permitted"
+        (https://github.com/ottogroup/koality/issues/654). Not in a validator: pydantic makes a ValidationError raised
+        there its own.
         """
         try:
-            return handler(data)
+            return super().model_validate(obj, *args, **kwargs)
         except ValidationError as e:
-            raise _with_suggestions(e, data) from None
+            raise _with_suggestions(e, obj) from None
 
     def deprecations(self) -> list[str]:
         """Return a warning per check of a deprecated type, naming it and what replaces it.
@@ -2404,10 +2403,39 @@ SCHEMA_URL = "https://ottogroup.github.io/koality/schema.json"
 CHECKS_URL = "https://ottogroup.github.io/koality/checks/"
 
 
+class _SuggestingValidationError(ValidationError):
+    """A Config's ValidationError whose messages of unknown check types and keys name the closest valid name.
+
+    Its `errors()` and text have them instead of pydantic's (and without its link to the error type's explanation); the
+    errors' types and locations are pydantic's (https://github.com/ottogroup/koality/issues/654).
+    """
+
+    # By the index of the error in errors()
+    messages: dict[int, str]
+
+    def errors(self, *args: Any, **kwargs: Any) -> list[Any]:  # noqa: ANN401 - as ValidationError.errors
+        """Return the errors, with the suggesting messages."""
+        errors = super().errors(*args, **kwargs)
+        for index, message in self.messages.items():
+            errors[index]["msg"] = message
+        return errors
+
+    def __str__(self) -> str:
+        """Return pydantic's text, with the suggesting messages."""
+        text = super().__str__()
+        for index, detail in enumerate(super().errors()):
+            if (message := self.messages.get(index)) is not None:
+                # E.g. "  Extra inputs are not permitted [type=extra_forbidden]\n    For further information visit ..."
+                original = f"  {detail['msg']} [type={detail['type']}]"
+                link = f"\n    For further information visit {detail['url']}" if "url" in detail else ""
+                text = text.replace(original + link, f"  {message} [type={detail['type']}]", 1)
+        return text
+
+
 def _with_suggestions(error: ValidationError, data: object) -> ValidationError:
     """Return `error` of validating `data` as a Config, its unknown check types and keys with the closest valid name."""
-    details: list[InitErrorDetails] = []
-    for detail in error.errors():
+    messages = {}
+    for index, detail in enumerate(error.errors()):
         loc = detail["loc"]
         tag = (detail.get("ctx") or {}).get("tag")
         if detail["type"] == "union_tag_invalid" and isinstance(tag, str):
@@ -2416,25 +2444,24 @@ def _with_suggestions(error: ValidationError, data: object) -> ValidationError:
                 f"{_check_label(data, loc)}unknown check_type {tag!r}.{_did_you_mean(tag, names)} "
                 f"(All check types: {CHECKS_URL})"
             )
-            custom = PydanticCustomError(
-                "union_tag_invalid",
-                "{message}",
-                {"message": message[:1].upper() + message[1:]},
-            )
         elif detail["type"] == "extra_forbidden" and loc:
             model = _model_at(loc[:-1])
             names = list(model.model_fields) if model is not None else []
             kind = "option" if model in _CHECK_MODELS_BY_TYPE.values() else "key"
             message = f"{_check_label(data, loc)}unknown {kind} {loc[-1]!r}.{_did_you_mean(str(loc[-1]), names)}"
-            custom = PydanticCustomError("extra_forbidden", "{message}", {"message": message[:1].upper() + message[1:]})
         else:
-            details.append({"type": detail["type"], "loc": loc, "input": detail["input"]})
-            if "ctx" in detail:
-                details[-1]["ctx"] = detail["ctx"]
             continue
-        # A custom error, which pydantic shows without its link to the error type's explanation
-        details.append({"type": custom, "loc": loc, "input": detail["input"]})
-    return ValidationError.from_exception_data(error.title, details, hide_input=True)
+        messages[index] = message[:1].upper() + message[1:]
+    if not messages:
+        return error
+    details: list[Any] = [
+        {"type": detail["type"], "loc": detail["loc"], "input": detail["input"]}
+        | ({"ctx": detail["ctx"]} if "ctx" in detail else {})
+        for detail in error.errors()
+    ]
+    suggesting = _SuggestingValidationError.from_exception_data(error.title, details, hide_input=True)
+    suggesting.messages = messages
+    return suggesting
 
 
 def _did_you_mean(name: str, names: Iterable[str]) -> str:
