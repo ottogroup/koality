@@ -18,6 +18,7 @@ each check runs as usual, against the thresholds set from its history; they're i
 """
 
 import datetime as dt
+import inspect
 import logging
 import math
 import statistics
@@ -103,13 +104,19 @@ def apply_adaptive_thresholds(checks: Iterable[DataQualityCheck], backend: Backe
     if not adaptive:
         return
     windows = {id(check): _window(check) for check in adaptive}
-    rows = backend.read_results(
+    arguments = (
         result_table,
         # As `CheckExecutor.load_to_database` writes it
         checks[0].identifier_column,
         sorted({check.name for check in adaptive}),
         (min(start for start, _ in windows.values()), max(end for _, end in windows.values())),
     )
+    # Only these checks' rows, not those of every table and identifier with the metric
+    # (https://github.com/ottogroup/koality/issues/671); a third party's backend may not take them
+    if _takes_result_keys(backend):
+        rows = backend.read_results(*arguments, result_keys=list(dict.fromkeys(_key(check) for check in adaptive)))
+    else:
+        rows = backend.read_results(*arguments)
     excluding = any(
         check.adaptive_thresholds is not None and check.adaptive_thresholds.exclude_failed for check in adaptive
     )
@@ -182,6 +189,19 @@ def _apply(check: DataQualityCheck, history: dict[dt.date, tuple], window: tuple
         check.lower_threshold,
         check.upper_threshold,
         len(values),
+    )
+
+
+def _takes_result_keys(backend: Backend) -> bool:
+    """Return whether the backend's `read_results` takes `result_keys`, which a third party's may predate."""
+    try:
+        parameters = inspect.signature(backend.read_results).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    # Named: one taking **kwargs may pass them on to something that doesn't take it
+    return any(
+        parameter.name == "result_keys" and parameter.kind is not inspect.Parameter.POSITIONAL_ONLY
+        for parameter in parameters
     )
 
 

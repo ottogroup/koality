@@ -6,13 +6,20 @@ import datetime as dt
 import logging
 import re
 import time
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from types import MappingProxyType
 from typing import ClassVar
 
 import duckdb
 
-from koality.backends.base import HISTORY_COLUMNS, Backend, keys_columns, result_columns
+from koality.backends.base import (
+    HISTORY_COLUMNS,
+    Backend,
+    ResultKey,
+    keys_columns,
+    result_columns,
+    result_key_conditions,
+)
 from koality.exceptions import DatabaseError
 from koality.utils import (
     format_bytes,
@@ -431,6 +438,8 @@ class BigQueryBackend(Backend):
         identifier_column: str,
         metric_names: list[str],
         dates: tuple[dt.date, dt.date],
+        *,
+        result_keys: Iterable[ResultKey] | None = None,
     ) -> list[dict]:
         """Read `result_table` through BigQuery, as `write_results` writes it; see `Backend.read_results`."""
         selected = ", ".join(
@@ -438,11 +447,16 @@ class BigQueryBackend(Backend):
             for name in HISTORY_COLUMNS
         )
         metrics = ", ".join(bigquery_literal(name) for name in metric_names)
+        keys = result_key_conditions(
+            result_keys,
+            {"TABLE": "`TABLE`", "COLUMN": "`COLUMN`", "IDENTIFIER": f"`{_column_name(identifier_column)}`"},
+            bigquery_literal,
+        )
         sql = (
             f"SELECT {selected} FROM {self.table_ref(result_table)} "  # noqa: S608
             f"WHERE `DATE` >= DATE {bigquery_literal(dates[0].isoformat())} "
             f"AND `DATE` < DATE {bigquery_literal(dates[1].isoformat())} "
-            f"AND `METRIC_NAME` IN ({metrics}) AND `RESULT` <> 'ERROR' AND `VALUE` IS NOT NULL"
+            f"AND `METRIC_NAME` IN ({metrics}){keys} AND `RESULT` <> 'ERROR' AND `VALUE` IS NOT NULL"
         )
         try:
             rows = self.query(sql).fetchall()
@@ -469,7 +483,7 @@ class BigQueryBackend(Backend):
     #: Rows per INSERT into keys_table: keys_limit rows per check would exceed BigQuery's limit of a query's length
     KEYS_BATCH_SIZE: ClassVar[int] = 1_000
 
-    def write_keys(self, keys_table: str, rows: list[dict], identifier_column: str, now: dt.datetime) -> str:
+    def write_keys(self, keys_table: str, rows: Sequence[dict], identifier_column: str, now: dt.datetime) -> str:
         """Append failing rows' keys to `keys_table` through BigQuery, as `write_results` does, in batches."""
         columns = keys_columns(identifier_column, self.TYPE_NAMES)
         target = f"{self.database_accessor}.{keys_table}"
@@ -477,7 +491,7 @@ class BigQueryBackend(Backend):
             target = self._append(keys_table, rows[start : start + self.KEYS_BATCH_SIZE], columns, now)
         return target
 
-    def _append(self, result_table: str, rows: list[dict], columns: dict[str, str], now: dt.datetime) -> str:
+    def _append(self, result_table: str, rows: Sequence[dict], columns: dict[str, str], now: dt.datetime) -> str:
         """Append `rows` (their values of `columns`, `now` as INSERT_TIMESTAMP) to a table, creating it if needed."""
         column_definitions = ", ".join(f"`{_column_name(name)}` {type_}" for name, type_ in columns.items())
         column_list = ", ".join(f"`{_column_name(name)}`" for name in columns)

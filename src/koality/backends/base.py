@@ -3,6 +3,7 @@
 
 import abc
 import datetime as dt
+from collections.abc import Callable, Iterable, Sequence
 from typing import ClassVar
 
 import duckdb
@@ -13,6 +14,51 @@ from koality.utils import SqlDialect, mask_values
 
 # The result_table columns adaptive thresholds read (see `Backend.read_results`), the identifier's as IDENTIFIER
 HISTORY_COLUMNS = ("DATE", "METRIC_NAME", "TABLE", "COLUMN", "IDENTIFIER", "VALUE", "RESULT", "INSERT_TIMESTAMP")
+# A check's key in result_table (see `Backend.read_results`): its METRIC_NAME, TABLE, COLUMN and identifier
+ResultKey = tuple[str, str | None, str | None, str | None]
+
+
+def result_key_conditions(
+    result_keys: Iterable[ResultKey] | None,
+    columns: dict[str, str],
+    literal: Callable[[str], str],
+    max_values: int = 1_000,
+) -> str:
+    """Return the conditions, each after " AND ", that select the history rows of `result_keys` (see `read_results`).
+
+    A condition per key part: TABLE, COLUMN and IDENTIFIER (`columns` maps each to its SQL) are each in the keys'
+    values of it, as `literal` writes them (a literal, or a bound parameter's placeholder), or NULL where a key's is
+    None. METRIC_NAME is `read_results`' `metric_names`. Rows of other combinations of these values may match, which
+    `koality.adaptive` leaves out. None (no keys given) selects all rows, and a part with more than `max_values`
+    values isn't filtered, which keeps the query short (e.g. BigQuery's and Snowflake's are limited to 1 MB).
+
+    Examples:
+        >>> print(
+        ...     result_key_conditions(
+        ...         [("row_count", "orders", "*", "shop=A"), ("row_count", "orders", None, "shop=B")],
+        ...         {"TABLE": "tbl", "COLUMN": "col", "IDENTIFIER": "shop"},
+        ...         lambda value: f"'{value}'",
+        ...     )
+        ... )
+         AND tbl IN ('orders') AND (col IN ('*') OR col IS NULL) AND shop IN ('shop=A', 'shop=B')
+
+    """
+    if result_keys is None:
+        return ""
+    keys = list(result_keys)
+    if not keys:
+        return " AND 1 = 0"
+    conditions = []
+    for position, name in enumerate(("TABLE", "COLUMN", "IDENTIFIER"), start=1):
+        column = columns[name]
+        values = sorted({str(key[position]) for key in keys if key[position] is not None})
+        if len(values) > max_values:
+            continue
+        parts = [f"{column} IN ({', '.join(literal(value) for value in values)})"] if values else []
+        if any(key[position] is None for key in keys):
+            parts.append(f"{column} IS NULL")
+        conditions.append(parts[0] if len(parts) == 1 else f"({' OR '.join(parts)})")
+    return "".join(f" AND {condition}" for condition in conditions)
 
 
 def result_columns(identifier_column: str, type_names: dict[str, str]) -> dict[str, str]:
@@ -188,6 +234,8 @@ class Backend(SqlDialect, abc.ABC):
         identifier_column: str,  # noqa: ARG002
         metric_names: list[str],  # noqa: ARG002
         dates: tuple[dt.date, dt.date],  # noqa: ARG002
+        *,
+        result_keys: Iterable[ResultKey] | None = None,  # noqa: ARG002
     ) -> list[dict]:
         """Return the rows of `result_table` that adaptive thresholds learn from (see `koality.adaptive`).
 
@@ -196,6 +244,12 @@ class Backend(SqlDialect, abc.ABC):
         METRIC_NAME, TABLE, COLUMN, IDENTIFIER (the value of `identifier_column`), VALUE, RESULT and
         INSERT_TIMESTAMP (`HISTORY_COLUMNS`). No rows if `result_table` doesn't exist yet. A backend that doesn't
         override this can't use adaptive thresholds.
+
+        `result_keys`, the (METRIC_NAME, TABLE, COLUMN, identifier) of the checks whose history is read, may leave
+        out the rows of other checks, e.g. with `result_key_conditions`: without, a run reads the rows of every
+        table and identifier that has one of the metrics (https://github.com/ottogroup/koality/issues/671). Rows
+        of other keys may still be returned; `koality.adaptive` matches each check's own. A backend whose
+        `read_results` doesn't take `result_keys` gets all rows of the metrics.
         """
         msg = f"{type(self).__name__} can't read result_table, which adaptive_thresholds need"
         raise DatabaseError(msg)
@@ -223,7 +277,7 @@ class Backend(SqlDialect, abc.ABC):
     def write_keys(
         self,
         keys_table: str,  # noqa: ARG002
-        rows: list[dict],  # noqa: ARG002
+        rows: Sequence[dict],  # noqa: ARG002
         identifier_column: str,  # noqa: ARG002
         now: dt.datetime,  # noqa: ARG002
     ) -> str:
