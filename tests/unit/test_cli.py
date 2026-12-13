@@ -26,6 +26,7 @@ from koality.cli import (
     _parse_variables,
     cli,
 )
+from koality.models import Config
 
 pytestmark = pytest.mark.unit
 
@@ -1969,3 +1970,38 @@ def test_a_check_level_overwrite_doesnt_bring_back_what_its_bundle_turned_off() 
     _apply_overwrites_to_dict(config, [("check_bundles.b.0.diagnostics.sample_size", "5")])
 
     assert config["check_bundles"][0]["checks"][0] == {"diagnostics": {"enabled": False, "sample_size": 5}}
+
+
+@pytest.mark.parametrize("off", ["false", "off", "NO", "0"])
+@pytest.mark.parametrize(
+    ("turned_off", "path"),
+    [
+        ("diagnostics", "check_bundles.b.diagnostics.sample_size"),
+        ("diagnostics", "check_bundles.b.0.diagnostics.sample_size"),
+        ("check_bundles.b.diagnostics", "check_bundles.b.0.diagnostics.sample_size"),
+    ],
+)
+def test_an_overwrite_into_diagnostics_keeps_them_off_as_an_overwrite_turned_them(
+    off: str,
+    turned_off: str,
+    path: str,
+) -> None:
+    """An overwrite leaves `false` as text, as the config reads it (https://github.com/ottogroup/koality/issues/516)."""
+    config = {
+        "name": "x",
+        "database_setup": "",
+        "database_accessor": "",
+        "defaults": {},
+        "check_bundles": [
+            {
+                "name": "b",
+                "checks": [{"check_type": "CountCheck", "table": "t", "check_column": "*", "lower_threshold": 1}],
+            },
+        ],
+    }
+
+    _apply_overwrites_to_dict(config, [(path, "5"), (turned_off, off)])
+
+    diagnostics = Config.model_validate(config).check_bundles[0].checks[0].diagnostics
+    assert diagnostics.enabled is False
+    assert diagnostics.sample_size == 5

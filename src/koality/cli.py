@@ -41,7 +41,7 @@ from typing import Any, NoReturn, get_args
 import click
 import duckdb
 import yaml
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 from yaml.nodes import ScalarNode, SequenceNode
 
 from koality.alerts import url_warnings
@@ -668,10 +668,25 @@ def _inherit_mapping(target: object, parts: list[str], *levels: dict[str, Any]) 
             inherited = defaults[key]
             if isinstance(inherited, dict):
                 target[key] = copy.deepcopy(inherited)
-            elif key == "diagnostics" and inherited is False:
+            elif key == "diagnostics" and _reads_as_false(inherited):
                 # The shorthand of diagnostics turned off, which a mapping of its own would turn on again
                 target[key] = {"enabled": False}
             return
+
+
+# As the config reads a boolean (e.g. diagnostics: false)
+_BOOL = TypeAdapter(bool)
+
+
+def _reads_as_false(value: object) -> bool:
+    """Return whether the config reads `value` as false, also as an overwrite leaves it (e.g. "false", "off", 0).
+
+    https://github.com/ottogroup/koality/issues/516
+    """
+    try:
+        return _BOOL.validate_python(value) is False
+    except ValidationError:
+        return False
 
 
 def _bundle_end(config_dict: dict[str, Any], parts: list[str], bundle_lookup: dict[str, int], path: str) -> int | None:
