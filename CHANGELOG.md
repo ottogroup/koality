@@ -86,6 +86,8 @@ Types of changes:
 - The MySQL docs say how a `TIMESTAMP` is read on a server whose time zone isn't UTC (as the connection's local time)
   and recommend `SET mysql_session_time_zone = '+00:00'` before the `ATTACH`, which the services suite tests
   ([#485](https://github.com/ottogroup/koality/issues/485))
+- `koality init --table ... --no_date_column` profiles all rows of a table though it has a date column (e.g. a
+  dimension table's `created_at`), with no date filter ([#560](https://github.com/ottogroup/koality/issues/560))
 
 ### Changed
 
@@ -325,6 +327,16 @@ Types of changes:
   ([#548](https://github.com/ottogroup/koality/issues/548))
 - An identifier filter with `value: null` and the operator `!=` selects `IS NOT NULL`, as other filters do; it was
   dropped, so the check read the rows with a NULL too ([#551](https://github.com/ottogroup/koality/issues/551))
+- The Markdown report (`--format markdown`) shows Markdown in values and names as it is written: an image, a link or
+  emphasis (e.g. in a value not in a check's set) is escaped, and a `@mention` or an issue reference such as `#1` is
+  broken with a zero-width space, so posting the report doesn't notify anyone; a carriage return no longer ends a table
+  row ([#562](https://github.com/ottogroup/koality/issues/562))
+- `koality init --table` profiles a table none of whose date columns has a date (e.g. an always-NULL `deleted_at`) as
+  one without a date column, all rows, instead of stopping; a `--date_column` without a date is still an error
+  ([#560](https://github.com/ottogroup/koality/issues/560))
+- `koality init --table` proposes checks for columns whose names need quoting (e.g. `my col` or `order-id`), named
+  quoted (`check_column: '"my col"'`), also as the date column; they were left out without a word
+  ([#565](https://github.com/ottogroup/koality/issues/565))
 - The package ships a `py.typed` marker (PEP 561), as its `Typing :: Typed` classifier says: type checkers read
   koality's annotations instead of treating it as untyped; a test checks that the wheel and the sdist contain it
   ([#536](https://github.com/ottogroup/koality/issues/536))

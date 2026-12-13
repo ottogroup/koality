@@ -4,7 +4,7 @@
 import pytest
 
 from koality.exceptions import KoalityError
-from koality.init import _date_columns, _thresholds
+from koality.init import _check_column, _date_columns, _thresholds
 
 pytestmark = pytest.mark.unit
 
@@ -13,11 +13,11 @@ def _date_column(columns: dict[str, str], date_column: str | None) -> str | None
     return next(iter(_date_columns(columns, date_column)), None)
 
 
-def test_the_first_plain_date_column_is_chosen() -> None:
-    """A date column a filter can't name unquoted is passed over."""
+def test_the_first_date_column_is_chosen() -> None:
+    """Also one whose name needs quoting (https://github.com/ottogroup/koality/issues/565)."""
     columns = {"id": "BIGINT", "Order Date": "DATE", "created_at": "TIMESTAMP WITH TIME ZONE"}
 
-    assert _date_column(columns, None) == "created_at"
+    assert _date_columns(columns, None) == ["Order Date", "created_at"]
     assert _date_column({"id": "BIGINT"}, None) is None
 
 
@@ -31,18 +31,36 @@ def test_a_date_column_is_found_by_the_sources_name_of_its_type() -> None:
 def test_a_given_date_column_is_matched_case_insensitively() -> None:
     """--date_column names the column as DuckDB would match it, and a missing one is an error."""
     assert _date_column({"Order_Date": "DATE"}, "order_date") == "Order_Date"
+    # Also quoted, as init names it in the configuration (https://github.com/ottogroup/koality/issues/565)
+    assert _date_column({"Order Date": "DATE", 'say "hi"': "DATE"}, '"order date"') == "Order Date"
+    assert _date_column({"Order Date": "DATE"}, "`order date`") == "Order Date"
+    assert _date_column({"Order Date": "DATE", 'say "hi"': "DATE"}, '"say ""hi"""') == 'say "hi"'
+    with pytest.raises(KoalityError, match=r"""Column '"info"."created"' not found"""):
+        _date_column({"created": "DATE"}, '"info"."created"')
     with pytest.raises(KoalityError, match="not found"):
         _date_column({"id": "BIGINT"}, "order_date")
 
 
-def test_a_date_column_must_be_nameable_as_it_is() -> None:
-    """A name that needs quoting (e.g. with a space) can't be a filter's column; one named like a keyword can.
+@pytest.mark.parametrize(
+    ("name", "check_column"),
+    [
+        ("order_id", "order_id"),
+        ("Order_ID2", "Order_ID2"),
+        ("order", "order"),
+        ("my col", '"my col"'),
+        ("order-id", '"order-id"'),
+        ("a.b", '"a.b"'),
+        ('say "hi"', '"say ""hi"""'),
+        ("1st", '"1st"'),
+    ],
+)
+def test_a_column_whose_name_needs_quoting_is_named_quoted(name: str, check_column: str) -> None:
+    """Rather than being left out (https://github.com/ottogroup/koality/issues/565).
 
-    A keyword is quoted where needed (https://github.com/ottogroup/koality/issues/306).
+    A name like a keyword stays as it is: it's quoted where needed (https://github.com/ottogroup/koality/issues/306).
     """
-    assert _date_column({"order": "DATE", "day": "DATE"}, None) == "order"
-    with pytest.raises(KoalityError, match="as they are"):
-        _date_column({"Order Date": "DATE"}, "order date")
+    assert _check_column(name) == check_column
+    assert _date_column({name.upper(): "DATE"}, name) == name.upper()
 
 
 @pytest.mark.parametrize(
