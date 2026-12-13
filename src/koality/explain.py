@@ -26,6 +26,7 @@ from koality.executor import (
     fetched_names,
     remote_staging,
     schema_staging,
+    source_fetch,
     source_query_staging,
 )
 from koality.models import Config
@@ -351,7 +352,8 @@ def _shown_tables(check: DataQualityCheck, check_tables: list[str]) -> list[str]
 
 
 def _source_query(check: SourceQueryCheck, backend: Backend) -> str:
-    return check.source_query(backend, backend.table_ref(check.table))
+    """Return the query a run sends to the source for `check`'s source query (see `executor.source_fetch`)."""
+    return source_fetch(check, backend)[0]
 
 
 def _fetch_entry(table: str, query: Callable[[], str], backend: Backend, *, connected: bool) -> dict[str, Any]:

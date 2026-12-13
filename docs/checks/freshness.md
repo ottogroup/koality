@@ -35,7 +35,9 @@ Plus the [options every check has](index.md#options-of-every-check).
 The time from `MAX(column)` to the reference: with `reference: date` and a date filter, the end of the date filter's
 day (or now, while that day lasts, e.g. for `value: today`), and only rows up to that day count, by the column and
 by the date filter's column, so a run for an earlier day (e.g. a backfill) gives that day's age; with
-`reference: now` or without a date filter, the time of the run (UTC). Named `<column>_freshness_<unit>`. The check
+`reference: now` or without a date filter, the time the check runs (UTC). A run for a past day
+(`create_checks(config, day=...)`) measures that to the end of its day, and only rows up to it count
+([#492](https://github.com/ottogroup/koality/issues/492)). Named `<column>_freshness_<unit>`. The check
 passes if `lower_threshold <= value <= upper_threshold`.
 
 The date filter doesn't select the day's rows (the latest one may be older than the checked day), it only bounds them;
@@ -81,8 +83,13 @@ FROM
 - **No data at all:** a table without any value up to the checked day fails as missing data (`data_exists`), not with
   a value.
 - **`reference: now`:** the value changes with the time of the run, so a re-run gives a different result. "Now" is
-  when the run starts, before the data is fetched.
+  when the check runs, after its latest value was fetched, so a row loaded meanwhile doesn't have a negative age
+  ([#492](https://github.com/ottogroup/koality/issues/492)). A run that starts before midnight UTC and creates its
+  checks after it counts as one for a past day.
 - **Text timestamps:** a source without date types (e.g. SQLite) gives text; the latest is the text that sorts last,
   so timestamps stored as text must be ISO formatted (`2024-01-09 08:00:00`), in one time zone (with several, the
   latest text isn't always the latest instant). Epoch numbers aren't supported.
 - **The date filter's operator** is ignored: the rows up to its day count, whatever the operator.
+- **SQL Server** compares text by a collation: with a filter on a text value, the rows it selects there are fetched
+  (of every day up to the checked one) and the latest value is found in DuckDB
+  ([#506](https://github.com/ottogroup/koality/issues/506)).

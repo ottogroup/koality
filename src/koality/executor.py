@@ -358,10 +358,15 @@ def _staged_check_columns(check: SourceQueryCheck | SchemaCheck) -> set[str]:
 
 def _top_level_column(column: str) -> str:
     """Return the lower-cased column that `column` names, e.g. `info` for the struct field `info.shop`."""
+    return _top_level_name(column).lower()
+
+
+def _top_level_name(column: str) -> str:
+    """Return the column that `column` names, as written, e.g. `Info` for the struct field `Info.shop`."""
     try:
-        return split_table_name(column)[0].lower()
+        return split_table_name(column)[0]
     except ValueError:
-        return column.split(".", maxsplit=1)[0].strip('"').lower()
+        return column.split(".", maxsplit=1)[0].strip('"')
 
 
 def _date_window_days(check: DataQualityCheck) -> int:
@@ -534,6 +539,23 @@ def source_query_staging(checks: Iterable[DataQualityCheck]) -> dict[str, Source
 
 #: Its name before DateGapCheck's rows per day were staged too, kept so that existing code keeps working
 freshness_staging = source_query_staging
+
+
+def source_fetch(check: SourceQueryCheck, backend: Backend) -> tuple[str, bool]:
+    """Return the query a run sends to the source for `check`'s source query, and whether it fetches rows.
+
+    Its source query, in `backend`'s SQL; but at a source comparing text by a collation (`compares_text_exactly`), e.g.
+    SQL Server, whose extension sends a text filter to it as it is and where it may select more rows (e.g. 'OK' for
+    'ok'), a check with a text filter fetches the rows it selects there (only the columns it reads), and its source
+    query is computed on them in DuckDB, which compares exactly (https://github.com/ottogroup/koality/issues/506).
+    """
+    table_ref = backend.table_ref(check.table)
+    exact = backend.compares_text_exactly or not _has_text_filter(_filter_key(check.filters))
+    if exact or (where := check.source_where(backend)) is None:
+        return check.source_query(backend, table_ref), False
+    columns = sorted({_top_level_name(column) for column in _staged_check_columns(check)}, key=str.lower)
+    select = ", ".join(backend.column(column) for column in columns)
+    return f"SELECT {select} FROM {table_ref} {where}", True  # noqa: S608
 
 
 def schema_staging(checks: Iterable[DataQualityCheck]) -> dict[str, SchemaCheck]:
@@ -1302,28 +1324,15 @@ class CheckExecutor:
                         other.source_error = e
 
     def _stage_fetched_source_query(self, check: SourceQueryCheck, staged: str, backend: Backend) -> None:
-        """Stage `check`'s source query computed at the source, as `staged`.
-
-        At a source comparing text by a collation (`compares_text_exactly`), e.g. SQL Server, whose extension sends a
-        text filter to it as it is, the filter may select more rows there (e.g. 'OK' for 'ok'): with a text filter, the
-        rows it selects there are fetched (only the columns the check reads), and the source query is computed on them
-        in DuckDB, which compares exactly (https://github.com/ottogroup/koality/issues/506).
-        """
-        if backend.compares_text_exactly or not _has_text_filter(_filter_key(check.filters)):
-            select_query = check.source_query(backend, backend.table_ref(check.table))
-            if self.verbose:
-                log.debug("Fetching %s for %s\nQuery:\n%s", check.source_label, staged, format_sql(select_query))
-            relation = backend.query(select_query)
+        """Stage `check`'s source query computed at the source, or on the rows fetched from it (see `source_fetch`)."""
+        query, of_rows = source_fetch(check, backend)
+        if self.verbose:
+            what = f"the rows of {check.source_label}" if of_rows else check.source_label
+            log.debug("Fetching %s for %s\nQuery:\n%s", what, staged, format_sql(query))
+        relation = backend.query(query)  # noqa: F841
+        if not of_rows:
             self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {self._staged_table(staged)} AS SELECT * FROM relation")  # noqa: S608
             return
-        columns = sorted({_top_level_column(column) for column in _staged_check_columns(check)})
-        rows_query = (
-            f"SELECT {', '.join(quote_identifier(column) for column in columns)} "  # noqa: S608
-            f"FROM {backend.table_ref(check.table)} {check.source_where(backend)}"
-        )
-        if self.verbose:
-            log.debug("Fetching the rows of %s for %s\nQuery:\n%s", check.source_label, staged, format_sql(rows_query))
-        relation = backend.query(rows_query)  # noqa: F841
         rows = self._staged_table(f"{staged}_rows")
         self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {rows} AS SELECT * FROM relation")  # noqa: S608
         try:

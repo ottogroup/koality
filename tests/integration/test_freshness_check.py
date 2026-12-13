@@ -480,9 +480,12 @@ def test_a_source_comparing_text_by_a_collation_gives_the_rows_to_duckdb(check: 
 
     assert result["VALUE"] == value
     (fetched,) = queries
-    assert fetched.startswith('SELECT "d", "shop"')
+    assert fetched.startswith("SELECT d, shop")
     assert "GROUP BY" not in fetched
     assert "MAX(" not in fetched
+    # `koality explain` shows that query
+    (shown,) = explain(config, executor)["fetch_queries"]
+    assert shown["query"].startswith("SELECT d, shop")
 
 
 @pytest.mark.parametrize(

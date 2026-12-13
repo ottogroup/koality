@@ -4431,9 +4431,13 @@ class SourceQueryCheck(DataQualityCheck, abc.ABC):
     def source_query(self, dialect: SqlDialect = DUCKDB_DIALECT, table_ref: str | None = None) -> str:
         """Return the query whose result the check reads, in `dialect`'s SQL; `table_ref` names the table there."""
 
-    @abc.abstractmethod
-    def source_where(self, dialect: SqlDialect = DUCKDB_DIALECT) -> str:
-        """Return the WHERE statement of the rows `source_query` reads, in `dialect`'s SQL."""
+    def source_where(self, dialect: SqlDialect = DUCKDB_DIALECT) -> str | None:  # noqa: ARG002
+        """Return the WHERE statement of the rows `source_query` reads, in `dialect`'s SQL; None if not known.
+
+        The executor fetches those rows from a source comparing text by a collation (see `executor.source_fetch`); a
+        subclass returning None (e.g. of an extension) has its source query computed at the source then too.
+        """
+        return None
 
     @property
     @abc.abstractmethod
@@ -4481,13 +4485,15 @@ class SourceQueryCheck(DataQualityCheck, abc.ABC):
 class FreshnessCheck(SourceQueryCheck):
     """Check how long ago a table's latest data arrived: the time since the newest value of a timestamp column.
 
-    The value is the time, in `unit`, from the latest value of `check_column` to the reference time: the end of the
-    date filter's day (rows after that day don't count), or, with `reference="now"` or without a date filter, now
-    (UTC). The date filter doesn't select the rows, so a table whose latest data is older than the checked day gives
-    its age instead of missing data; the other filters (e.g. an identifier filter) do. A table without any value
-    fails as missing data. Timestamps without a time zone are read as UTC; a DATE counts from the start of its day.
-    A TIMESTAMPTZ's rows are cut at midnight UTC, in any session time zone. Read through DuckDB, text (e.g. from
-    SQLite) with a time zone after its time (an offset or a name) is read in that zone, as a LagCheck reads it.
+    The value is the time, in `unit`, from the latest value of `check_column` to the reference time: the end of the date
+    filter's day (rows after that day don't count), or, with `reference="now"` or without a date filter, now (UTC) when
+    the check runs, or the end of a past `run_day`, after which rows don't count
+    (https://github.com/ottogroup/koality/issues/492). The date filter doesn't select the rows, so a table whose latest
+    data is older than the checked day gives its age instead of missing data; the other filters (e.g. an identifier
+    filter) do. A table without any value fails as missing data. Timestamps without a time zone are read as UTC; a DATE
+    counts from the start of its day. A TIMESTAMPTZ's rows are cut at midnight UTC, in any session time zone. Read
+    through DuckDB, text (e.g. from SQLite) with a time zone after its time (an offset or a name) is read in that zone,
+    as a LagCheck reads it.
 
     Args:
         table: The table to check (e.g. "orders", or "dataset.orders" in BigQuery).
