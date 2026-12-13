@@ -18,6 +18,10 @@ Types of changes:
 
 ### Added
 
+- `window_days`: a check of a column's values or statistics (e.g. a `NullRatioCheck`, `SumCheck` or `ValueSetCheck`
+  with a `value_set`) computes its value over a window of that many days, the date filter's day included, instead of
+  the day's rows alone; its metric name ends in `_<window_days>d`. Not for a `CountCheck` or the checks with a window
+  of their own ([#479](https://github.com/ottogroup/koality/issues/479))
 - DuckLake is tested: every test run runs every check type against a DuckLake (metadata in a DuckDB file, data in a
   local directory) and writes `result_table` and `keys_table` to it; the docs have a DuckLake setup page
   ([#446](https://github.com/ottogroup/koality/issues/446))

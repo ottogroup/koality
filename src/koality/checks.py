@@ -460,6 +460,18 @@ class CheckOptions(TypedDict, total=False):
     cast: dict[str, str] | str | None
 
 
+class ColumnCheckOptions(CheckOptions, total=False):
+    """The options of [`CheckOptions`][koality.checks.CheckOptions] and a column check's `window_days`.
+
+    Attributes:
+        window_days: The days of the window the check reads, the date filter's day included (see
+            [`ColumnTransformationCheck`][koality.checks.ColumnTransformationCheck]).
+
+    """
+
+    window_days: int | None
+
+
 class DataQualityCheck(abc.ABC):
     """Abstract class for all data quality checks.
 
@@ -1345,6 +1357,10 @@ class ColumnTransformationCheck(DataQualityCheck, abc.ABC):
         lower_threshold: The check fails if its result is below this.
         upper_threshold: The check fails if its result is above this.
         transformation_name: Overrides the class's `transformation_name`.
+        window_days: The days of the window the check reads, the date filter's day included (e.g. 7 for a week),
+            instead of the day's rows alone; its metric name ends in `_<window_days>d` (e.g.
+            `order_id_null_ratio_7d`). Needs a filter with `type: date`, with column and value
+            (https://github.com/ottogroup/koality/issues/479). Not every check takes it (`takes_window_days`).
 
     Further keyword options: see [`CheckOptions`][koality.checks.CheckOptions].
 
@@ -1352,6 +1368,11 @@ class ColumnTransformationCheck(DataQualityCheck, abc.ABC):
 
     #: Name of the metric (combined with check_column); set by subclasses or passed as `transformation_name`
     transformation_name: str
+    #: Whether the check takes `window_days`: not a CountCheck, whose daily counts a RelCountChangeCheck compares, nor
+    #: a check reading days before its day of its own (e.g. an IqrOutlierCheck's history)
+    takes_window_days: ClassVar[bool] = True
+    #: The longest window, ten years (as a DateGapCheck's)
+    MAX_WINDOW_DAYS: ClassVar[int] = 3660
 
     def __init__(
         self,
@@ -1363,6 +1384,7 @@ class ColumnTransformationCheck(DataQualityCheck, abc.ABC):
         upper_threshold: float = math.inf,
         *,
         transformation_name: str | None = None,
+        window_days: int | None = None,
         **options: Unpack[CheckOptions],
     ) -> None:
         """Initialize the column transformation check."""
@@ -1371,6 +1393,15 @@ class ColumnTransformationCheck(DataQualityCheck, abc.ABC):
         if not getattr(self, "transformation_name", None):
             msg = f"{type(self).__name__} must set 'transformation_name'"
             raise KoalityError(msg)
+        if window_days is not None and not self.takes_window_days:
+            msg = f"{type(self).__name__} takes no window_days"
+            raise KoalityError(msg)
+        #: The days of the window the check reads, its day included; None for the day's rows alone
+        self.window_days = (
+            _whole_number(window_days, "window_days", minimum=2, maximum=self.MAX_WINDOW_DAYS)
+            if window_days is not None
+            else None
+        )
 
         super().__init__(
             database_accessor=database_accessor,
@@ -1381,6 +1412,20 @@ class ColumnTransformationCheck(DataQualityCheck, abc.ABC):
             upper_threshold=upper_threshold,
             **options,
         )
+        if self.window_days and not _metric_name(options.get("metric_name")):
+            # Not the key of the day's results of the column (https://github.com/ottogroup/koality/issues/479)
+            self.name = f"{self.name}_{self.window_days}d"
+        #: The filters of the date filter's day, also where the check reads a window of days
+        self.day_filters = self.filters
+        if self.days_before:
+            self._require_date_filter(type(self).__name__)
+            # The window's days replace the date filter's day (see `diagnostics_where`)
+            self.filters = {name: cfg for name, cfg in self.filters.items() if cfg.get("type") != "date"}
+
+    @property
+    def days_before(self) -> int:
+        """Return how many days before the date filter's day the check reads rows of (0: the day's only)."""
+        return self.window_days - 1 if self.window_days else 0
 
     def assemble_name(self) -> str:
         """Return the check name combining column and transformation."""
@@ -1414,7 +1459,7 @@ class ColumnTransformationCheck(DataQualityCheck, abc.ABC):
         """
         main_query = self.query_boilerplate(self.transformation_statement())
 
-        if where_statement := self._where(self.filters):
+        if where_statement := self.diagnostics_where():
             return main_query + "\n" + where_statement
 
         return main_query
@@ -1465,10 +1510,27 @@ class ColumnTransformationCheck(DataQualityCheck, abc.ABC):
             {self.table_ref(self.table)}
         """
 
-        if where_statement := self._where(self.filters):
+        # With a window, only its days, not the whole table (https://github.com/ottogroup/koality/issues/390), so it
+        # reports missing data as when computed at the source, where its rows are its window's
+        if where_statement := self.diagnostics_where():
             return f"{data_exists_query}\n{where_statement}"
 
         return data_exists_query
+
+    def diagnostics_where(self) -> str:
+        """Return the WHERE statement of the check's rows: with a window, its days (the day and the days before)."""
+        if not self.days_before:
+            return super().diagnostics_where()
+        date_col = self.in_memory_date_column
+        date_val = str((self.date_filter or {}).get("value"))
+        where = (
+            "WHERE\n    "
+            f"CAST({date_col} AS DATE) BETWEEN (DATE '{date_val}' - INTERVAL {self.days_before} DAY) "
+            f"AND DATE '{date_val}'"
+        )
+        if where_statement := self._where(self.filters):
+            return where + "\nAND\n" + where_statement.removeprefix("WHERE\n")
+        return where
 
 
 class NullRatioCheck(ColumnTransformationCheck):
@@ -1576,7 +1638,7 @@ class RegexMatchCheck(ColumnTransformationCheck):
         regex_to_match: str,
         lower_threshold: float = -math.inf,
         upper_threshold: float = math.inf,
-        **options: Unpack[CheckOptions],
+        **options: Unpack[ColumnCheckOptions],
     ) -> None:
         """Initialize the regex match check."""
         self.regex_to_match = regex_to_match
@@ -1706,6 +1768,7 @@ class ValueSetCheck(ColumnTransformationCheck):
         direction: Literal["values_in_set", "set_in_values"],
         reference_days: int | None = None,
         transformation_name: str | None = None,
+        window_days: int | None = None,
         **options: Unpack[CheckOptions],
     ) -> None:
         """Initialize the value set check."""
@@ -1717,6 +1780,9 @@ class ValueSetCheck(ColumnTransformationCheck):
                 "ValueSetCheck takes exactly one of value_set (a fixed set) and reference_days (the days before's "
                 "values)"
             )
+            raise KoalityError(msg)
+        if reference_days is not None and window_days is not None:
+            msg = "ValueSetCheck takes window_days with a value_set only: reference_days reads the days before already"
             raise KoalityError(msg)
         self.direction = direction
         self.reference_days = _whole_number(reference_days, "reference_days") if reference_days is not None else None
@@ -1737,23 +1803,18 @@ class ValueSetCheck(ColumnTransformationCheck):
             database_accessor=database_accessor,
             database_provider=database_provider,
             transformation_name=transformation_name or name,
+            window_days=window_days,
             table=table,
             check_column=check_column,
             lower_threshold=lower_threshold,
             upper_threshold=upper_threshold,
             **options,
         )
-        #: The filters of the date filter's day, also where the check reads a window of days
-        self.day_filters = self.filters
-        if self.window_days:
-            self._require_date_filter(type(self).__name__)
-            # The window's days replace the date filter's day (see `diagnostics_where`)
-            self.filters = {name: cfg for name, cfg in self.filters.items() if cfg.get("type") != "date"}
 
     @property
-    def window_days(self) -> int:
-        """Return how many days before the date filter's day the check reads rows of (0: the day's only)."""
-        return self.reference_days or 0
+    def days_before(self) -> int:
+        """Return how many days before the date filter's day the check reads rows of: its `reference_days`, if any."""
+        return self.reference_days or super().days_before
 
     @property
     def _known(self) -> bool:
@@ -1881,8 +1942,6 @@ class ValueSetCheck(ColumnTransformationCheck):
         WHERE
             koality_day = {date}
         """
-        if self.window_days:
-            return self.query_boilerplate(self.transformation_statement()) + self.diagnostics_where()
         return super().assemble_query()
 
     def diagnostics_query(self) -> tuple[str, str]:
@@ -1979,33 +2038,14 @@ class ValueSetCheck(ColumnTransformationCheck):
         in_set = f"COALESCE({self._matches(self.in_memory_column, sorted_values(self.value_set), 'IN')}, FALSE)"
         return in_set if self.crossed == "upper" else f"NOT {in_set}"
 
-    def diagnostics_where(self) -> str:
-        """Return the WHERE statement of the check's rows: with a window, its days (the day and the days before)."""
-        if not self.window_days:
-            return super().diagnostics_where()
-        if not self.date_filter:
-            msg = f"{type(self).__name__} requires a filter with type='date'"
-            raise KoalityError(msg)
-        date_col = self.in_memory_date_column
-        date_val = self.date_filter_value
-        where = (
-            "WHERE\n    "
-            f"CAST({date_col} AS DATE) BETWEEN (DATE '{date_val}' - INTERVAL {self.window_days} DAY) "
-            f"AND DATE '{date_val}'"
-        )
-        if where_statement := self._where(self.filters):
-            return where + "\nAND\n" + where_statement.removeprefix("WHERE\n")
-        return where
-
     def assemble_data_exists_query(self) -> str:
-        """Find missing data: the day without rows, or with a window, a window without rows.
+        """Find missing data: the day without rows, or with a window, a window without rows (see the base's).
 
-        Only its days, not the whole table (https://github.com/ottogroup/koality/issues/390), so it reports missing
-        data as when computed at the source, where its rows are its window's. The known values are the day's rows'.
+        The known values are the day's rows'.
         """
-        if self._aggregated() or not self.window_days:
+        if self._aggregated() or not self._known:
             return super().assemble_data_exists_query()
-        where = self._where(self.day_filters) if self._known else self.diagnostics_where()
+        where = self._where(self.day_filters)
         return f"""
         SELECT
             IF(COUNT(*) > 0, '', {sql_literal(self.table)}) AS empty_table
@@ -2103,6 +2143,8 @@ class RollingValuesInSetCheck(ValueSetCheck):
     """
 
     transformation_name = "rolling_values_in_set_ratio"
+    #: Its window is its `rolling_days`
+    takes_window_days = False
 
     def __init__(
         self,
@@ -2132,7 +2174,7 @@ class RollingValuesInSetCheck(ValueSetCheck):
         )
 
     @property
-    def window_days(self) -> int:
+    def days_before(self) -> int:
         """Return the `rolling_days` days before the date filter's day, whose rows count too."""
         return self.rolling_days
 
@@ -2182,7 +2224,7 @@ class DuplicateCheck(ColumnTransformationCheck):
         upper_threshold: float = math.inf,
         *,
         check_columns: list[str] | None = None,
-        **options: Unpack[CheckOptions],
+        **options: Unpack[ColumnCheckOptions],
     ) -> None:
         """Initialize the duplicate check."""
         if check_columns is not None:
@@ -2361,6 +2403,9 @@ class CountCheck(ColumnTransformationCheck):
         ```
 
     """
+
+    #: Its daily counts are what a RelCountChangeCheck compares (https://github.com/ottogroup/koality/issues/479)
+    takes_window_days = False
 
     def __init__(
         self,
@@ -2562,7 +2607,7 @@ class QuantileCheck(ColumnTransformationCheck):
         upper_threshold: float = math.inf,
         *,
         quantile: float,
-        **options: Unpack[CheckOptions],
+        **options: Unpack[ColumnCheckOptions],
     ) -> None:
         """Initialize the quantile check."""
         self.quantile = _quantile(quantile)
@@ -2619,7 +2664,7 @@ class StringLengthCheck(ColumnTransformationCheck):
         upper_threshold: float = math.inf,
         *,
         aggregate: Literal["min", "max", "avg"],
-        **options: Unpack[CheckOptions],
+        **options: Unpack[ColumnCheckOptions],
     ) -> None:
         """Initialize the string length check."""
         if aggregate not in self.AGGREGATES:
@@ -2702,7 +2747,7 @@ class RangeRatioCheck(ColumnTransformationCheck):
         *,
         min_value: float | str | dt.date | None = None,
         max_value: float | str | dt.date | None = None,
-        **options: Unpack[CheckOptions],
+        **options: Unpack[ColumnCheckOptions],
     ) -> None:
         """Initialize the range ratio check."""
         if min_value is None and max_value is None:
@@ -2825,7 +2870,7 @@ class OccurrenceCheck(ColumnTransformationCheck):
         check_column: str,
         lower_threshold: float = -math.inf,
         upper_threshold: float = math.inf,
-        **options: Unpack[CheckOptions],
+        **options: Unpack[ColumnCheckOptions],
     ) -> None:
         """Initialize the occurrence check."""
         if max_or_min not in ("max", "min"):
@@ -2854,7 +2899,7 @@ class OccurrenceCheck(ColumnTransformationCheck):
         order = {"max": "DESC", "min": "ASC"}[self.max_or_min]
         return f"""
             {self.query_boilerplate(self.transformation_statement())}
-            {self._where(self.filters)}
+            {self.diagnostics_where()}
             GROUP BY {self.in_memory_column}
             ORDER BY {quote_reserved(self.name)} {order}
             LIMIT 1  -- only the first entry is needed
@@ -4205,6 +4250,8 @@ class IqrOutlierCheck(ColumnTransformationCheck):
 
     """
 
+    #: It reads the `interval_days` days before as its history
+    takes_window_days = False
     MIN_IQR_FACTOR = 1.5
     #: Tukey's far-out factor; a larger one flags hardly any row (https://github.com/ottogroup/koality/issues/444)
     MAX_IQR_FACTOR = 3.0
@@ -4719,7 +4766,7 @@ class LagCheck(ColumnTransformationCheck):
         *,
         quantile: float,
         unit: Literal["minutes", "hours", "days"],
-        **options: Unpack[CheckOptions],
+        **options: Unpack[ColumnCheckOptions],
     ) -> None:
         """Initialize the lag check."""
         if unit not in FreshnessCheck.UNITS:

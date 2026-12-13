@@ -462,6 +462,20 @@
           "default": null,
           "title": "Cast"
         },
+        "window_days": {
+          "anyOf": [
+            {
+              "maximum": 3660,
+              "minimum": 2,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Window Days"
+        },
         "check_type": {
           "const": "AverageCheck",
           "title": "Check Type",
@@ -1708,6 +1722,20 @@
           "default": null,
           "title": "Cast"
         },
+        "window_days": {
+          "anyOf": [
+            {
+              "maximum": 3660,
+              "minimum": 2,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Window Days"
+        },
         "check_type": {
           "const": "DistinctRatioCheck",
           "title": "Check Type",
@@ -2148,6 +2176,20 @@
           ],
           "default": null,
           "title": "Cast"
+        },
+        "window_days": {
+          "anyOf": [
+            {
+              "maximum": 3660,
+              "minimum": 2,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Window Days"
         },
         "check_type": {
           "const": "DuplicateCheck",
@@ -3042,10 +3084,18 @@
           "type": "array"
         },
         "window_days": {
-          "maximum": 3660,
-          "minimum": 1,
-          "title": "Window Days",
-          "type": "integer"
+          "anyOf": [
+            {
+              "maximum": 3660,
+              "minimum": 2,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Window Days"
         },
         "persist_results": {
           "type": "boolean"
@@ -3463,6 +3513,20 @@
           ],
           "default": null,
           "title": "Cast"
+        },
+        "window_days": {
+          "anyOf": [
+            {
+              "maximum": 3660,
+              "minimum": 2,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Window Days"
         },
         "check_type": {
           "const": "LagCheck",
@@ -4089,10 +4153,18 @@
           "type": "array"
         },
         "window_days": {
-          "maximum": 3660,
-          "minimum": 1,
-          "title": "Window Days",
-          "type": "integer"
+          "anyOf": [
+            {
+              "maximum": 3660,
+              "minimum": 2,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Window Days"
         }
       },
       "title": "_LocalDefaults",
@@ -4557,6 +4629,20 @@
           "default": null,
           "title": "Cast"
         },
+        "window_days": {
+          "anyOf": [
+            {
+              "maximum": 3660,
+              "minimum": 2,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Window Days"
+        },
         "check_type": {
           "const": "MaxCheck",
           "title": "Check Type",
@@ -4763,6 +4849,20 @@
           ],
           "default": null,
           "title": "Cast"
+        },
+        "window_days": {
+          "anyOf": [
+            {
+              "maximum": 3660,
+              "minimum": 2,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Window Days"
         },
         "check_type": {
           "const": "MinCheck",
@@ -4971,6 +5071,20 @@
           "default": null,
           "title": "Cast"
         },
+        "window_days": {
+          "anyOf": [
+            {
+              "maximum": 3660,
+              "minimum": 2,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Window Days"
+        },
         "check_type": {
           "const": "NullRatioCheck",
           "title": "Check Type",
@@ -5177,6 +5291,20 @@
           ],
           "default": null,
           "title": "Cast"
+        },
+        "window_days": {
+          "anyOf": [
+            {
+              "maximum": 3660,
+              "minimum": 2,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Window Days"
         },
         "check_type": {
           "const": "OccurrenceCheck",
@@ -5393,6 +5521,20 @@
           "default": null,
           "title": "Cast"
         },
+        "window_days": {
+          "anyOf": [
+            {
+              "maximum": 3660,
+              "minimum": 2,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Window Days"
+        },
         "check_type": {
           "const": "QuantileCheck",
           "title": "Check Type",
@@ -5605,6 +5747,20 @@
           ],
           "default": null,
           "title": "Cast"
+        },
+        "window_days": {
+          "anyOf": [
+            {
+              "maximum": 3660,
+              "minimum": 2,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Window Days"
         },
         "check_type": {
           "const": "RangeRatioCheck",
@@ -6171,6 +6327,20 @@
           ],
           "default": null,
           "title": "Cast"
+        },
+        "window_days": {
+          "anyOf": [
+            {
+              "maximum": 3660,
+              "minimum": 2,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Window Days"
         },
         "check_type": {
           "const": "RegexMatchCheck",
@@ -7530,6 +7700,20 @@
           "default": null,
           "title": "Cast"
         },
+        "window_days": {
+          "anyOf": [
+            {
+              "maximum": 3660,
+              "minimum": 2,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Window Days"
+        },
         "check_type": {
           "const": "StddevCheck",
           "title": "Check Type",
@@ -7736,6 +7920,20 @@
           ],
           "default": null,
           "title": "Cast"
+        },
+        "window_days": {
+          "anyOf": [
+            {
+              "maximum": 3660,
+              "minimum": 2,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Window Days"
         },
         "check_type": {
           "const": "StringLengthCheck",
@@ -7953,6 +8151,20 @@
           "default": null,
           "title": "Cast"
         },
+        "window_days": {
+          "anyOf": [
+            {
+              "maximum": 3660,
+              "minimum": 2,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Window Days"
+        },
         "check_type": {
           "const": "SumCheck",
           "title": "Check Type",
@@ -8159,6 +8371,20 @@
           ],
           "default": null,
           "title": "Cast"
+        },
+        "window_days": {
+          "anyOf": [
+            {
+              "maximum": 3660,
+              "minimum": 2,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Window Days"
         },
         "value_set": {
           "anyOf": [

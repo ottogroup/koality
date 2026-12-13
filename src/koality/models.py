@@ -758,13 +758,22 @@ class _SingleTableCheck(_Check):
         return self
 
 
-class _NullRatioCheck(_SingleTableCheck):
+class _WindowedCheck(_SingleTableCheck):
+    """Base model of a column check that takes `window_days` (https://github.com/ottogroup/koality/issues/479)."""
+
+    # The days of the window the check reads, the date filter's day included, instead of the day's rows alone
+    window_days: Annotated[int, Field(ge=2, le=3660), NotABool] | None = None
+    # Each check's own: it changes the metric name, and a DateGapCheck's window_days in the defaults is another's
+    not_from_defaults: ClassVar[frozenset[str]] = frozenset({"window_days"})
+
+
+class _NullRatioCheck(_WindowedCheck):
     """Config model for NullRatioCheck."""
 
     check_type: Literal["NullRatioCheck"]
 
 
-class _RegexMatchCheck(_SingleTableCheck):
+class _RegexMatchCheck(_WindowedCheck):
     """Config model for RegexMatchCheck."""
 
     check_type: Literal["RegexMatchCheck"]
@@ -821,7 +830,7 @@ class _RollingValuesInSetCheck(_BaseValuesInSetCheck):
     not_from_defaults: ClassVar[frozenset[str]] = frozenset({"rolling_days"})
 
 
-class _ValueSetCheck(_BaseValuesInSetCheck):
+class _ValueSetCheck(_BaseValuesInSetCheck, _WindowedCheck):
     """Config model for ValueSetCheck (https://github.com/ottogroup/koality/issues/452)."""
 
     check_type: Literal["ValueSetCheck"]
@@ -831,7 +840,7 @@ class _ValueSetCheck(_BaseValuesInSetCheck):
     # Required, on the check itself: the share of rows whose value is in the set, or of the set's values that occur
     direction: ValuesInSetDirection
     # Each check's own, as RollingValuesInSetCheck's rolling_days
-    not_from_defaults: ClassVar[frozenset[str]] = frozenset({"direction", "reference_days"})
+    not_from_defaults: ClassVar[frozenset[str]] = frozenset({"direction", "reference_days", "window_days"})
 
     @field_serializer("value_set", when_used="json-unless-none")
     def _sorted_value_set(self, value_set: ValueSetValues) -> list[str | bool | int | float | date | datetime]:
@@ -850,10 +859,13 @@ class _ValueSetCheck(_BaseValuesInSetCheck):
         if self.value_set is not None and not self.value_set:
             msg = "value_set must not be empty"
             raise ValueError(msg)
+        if self.reference_days is not None and self.window_days is not None:
+            msg = "ValueSetCheck takes window_days with a value_set only: reference_days reads the days before already"
+            raise ValueError(msg)
         return self
 
 
-class _DuplicateCheck(_SingleTableCheck):
+class _DuplicateCheck(_WindowedCheck):
     """Config model for DuplicateCheck."""
 
     check_type: Literal["DuplicateCheck"]
@@ -869,7 +881,7 @@ class _DuplicateCheck(_SingleTableCheck):
         return data
 
 
-class _DistinctRatioCheck(_SingleTableCheck):
+class _DistinctRatioCheck(_WindowedCheck):
     """Config model for DistinctRatioCheck."""
 
     check_type: Literal["DistinctRatioCheck"]
@@ -883,44 +895,44 @@ class _CountCheck(_SingleTableCheck):
     counts_rows: ClassVar[bool] = True
 
 
-class _AverageCheck(_SingleTableCheck):
+class _AverageCheck(_WindowedCheck):
     """Config model for AverageCheck."""
 
     check_type: Literal["AverageCheck"]
 
 
-class _MaxCheck(_SingleTableCheck):
+class _MaxCheck(_WindowedCheck):
     """Config model for MaxCheck."""
 
     check_type: Literal["MaxCheck"]
 
 
-class _MinCheck(_SingleTableCheck):
+class _MinCheck(_WindowedCheck):
     """Config model for MinCheck."""
 
     check_type: Literal["MinCheck"]
 
 
-class _SumCheck(_SingleTableCheck):
+class _SumCheck(_WindowedCheck):
     """Config model for SumCheck."""
 
     check_type: Literal["SumCheck"]
 
 
-class _StddevCheck(_SingleTableCheck):
+class _StddevCheck(_WindowedCheck):
     """Config model for StddevCheck."""
 
     check_type: Literal["StddevCheck"]
 
 
-class _QuantileCheck(_SingleTableCheck):
+class _QuantileCheck(_WindowedCheck):
     """Config model for QuantileCheck."""
 
     check_type: Literal["QuantileCheck"]
     quantile: Annotated[float, Field(ge=0, le=1), NotABool]
 
 
-class _StringLengthCheck(_SingleTableCheck):
+class _StringLengthCheck(_WindowedCheck):
     """Config model for StringLengthCheck."""
 
     check_type: Literal["StringLengthCheck"]
@@ -928,7 +940,7 @@ class _StringLengthCheck(_SingleTableCheck):
     aggregate: Literal["min", "max", "avg"]
 
 
-class _RangeRatioCheck(_SingleTableCheck):
+class _RangeRatioCheck(_WindowedCheck):
     """Config model for RangeRatioCheck."""
 
     check_type: Literal["RangeRatioCheck"]
@@ -958,7 +970,7 @@ class _RangeRatioCheck(_SingleTableCheck):
         return self
 
 
-class _OccurrenceCheck(_SingleTableCheck):
+class _OccurrenceCheck(_WindowedCheck):
     """Config model for OccurrenceCheck."""
 
     check_type: Literal["OccurrenceCheck"]
@@ -1100,13 +1112,13 @@ class _RelChangeCheck(_SingleTableCheck):
         return self
 
 
-class _LagCheck(_SingleTableCheck):
+class _LagCheck(_WindowedCheck):
     """Config model for LagCheck."""
 
     check_type: Literal["LagCheck"]
     # It reads start_column and end_column, which the results show as its column; unit and quantile are the check's
     # own: a FreshnessCheck's unit or a QuantileCheck's quantile in the defaults would change its thresholds' meaning
-    not_from_defaults: ClassVar[frozenset[str]] = frozenset({"check_column", "unit", "quantile"})
+    not_from_defaults: ClassVar[frozenset[str]] = frozenset({"check_column", "unit", "quantile", "window_days"})
     reads_check_column: ClassVar[bool] = False
     start_column: str = Field(pattern=r"\S")
     end_column: str = Field(pattern=r"\S")
