@@ -650,13 +650,14 @@ def _apply_single_overwrite(
 
     # Handle explicit defaults prefix (optional but supported)
     if parts[0] == "defaults":
-        if "defaults" not in config_dict:
+        # Also an empty `defaults:` (https://github.com/ottogroup/koality/issues/550)
+        if config_dict.get("defaults") is None:
             config_dict["defaults"] = {}
         _set_value_at_path(config_dict["defaults"], parts[1:], value, is_check_level=False, path=path)
         return
 
     # Default: apply to global defaults (implicit)
-    if "defaults" not in config_dict:
+    if config_dict.get("defaults") is None:
         config_dict["defaults"] = {}
     _set_value_at_path(config_dict["defaults"], parts, value, is_check_level=False, path=path)
 
@@ -911,7 +912,7 @@ _STRING_FIELDS = frozenset(
     for model in (*get_args(CHECK.__value__), _GlobalDefaults)
     for name, field in model.model_fields.items()
     if field.annotation in (str, str | None)
-)
+) | {"drop_filters"}  # Names, e.g. of a filter named 2024
 
 
 def _convert_value(field_name: str, value: str) -> str | bool | int | float:

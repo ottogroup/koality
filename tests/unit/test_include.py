@@ -93,6 +93,7 @@ def test_without_own_bundles(tmp_path: Path) -> None:
     [
         pytest.param({}, "[bundles/*.yaml]", r"include 'bundles/\*.yaml' matches no file in '.*dqm'", id="no file"),
         pytest.param({}, "[1]", "include takes a file's path or a glob pattern", id="no pattern"),
+        pytest.param({}, "'*.yaml'", r"include '\*.yaml' matches no file", id="only the configuration's own"),
         pytest.param(
             {"dqm/bundles/a.yaml": "just text"},
             "[bundles/*.yaml]",
@@ -139,6 +140,16 @@ def test_a_validation_error_names_the_file_of_the_bundle(tmp_path: Path) -> None
     assert f"Bundles from included files:\n  check_bundles.2 ('broken'): {bundles / 'b.yaml'}\n" in result.output
     assert "c.yaml" not in result.output
 
+    # A bundle named like what a message quotes isn't listed, only one it names as a bundle
+    (bundles / "b.yaml").write_text(_bundle("day"))
+    own = config_path.read_text()
+    config_path.write_text(own.replace('check_column: "*"}', 'check_column: "*", drop_filters: [x]}'))
+    result = CliRunner().invoke(cli, ["validate", "--config_path", str(config_path)])
+    assert result.exit_code == EXIT_ERROR
+    assert "theirs are ['day']" in result.output
+    assert "Bundles from included files" not in result.output
+    config_path.write_text(own)
+
     (bundles / "b.yaml").write_text(_bundle("orders"))
     result = CliRunner().invoke(cli, ["run", "--config_path", str(config_path)])
     assert result.exit_code == EXIT_ERROR
@@ -167,3 +178,17 @@ def test_a_configuration_validated_with_include_left_to_read_is_an_error() -> No
     """Its patterns are relative to the configuration's file, which a mapping doesn't know."""
     with pytest.raises(ValueError, match=r"include is read with the configuration's file: read it with"):
         Config.model_validate({"name": "x", "include": ["bundles/*.yaml"], "check_bundles": []})
+
+
+def test_an_include_that_adds_no_bundle_to_none_is_an_error(tmp_path: Path) -> None:
+    """Rather than a configuration without checks, which would pass."""
+    config_path = tmp_path / "checks.yaml"
+    config_path.write_text("name: x\ninclude: []\n")
+    with pytest.raises(ValueError, match=r"check_bundles\n\s+Field required"):
+        Config.from_yaml(config_path.read_text(), path=config_path)
+
+
+def test_a_path_with_globs_special_characters(tmp_path: Path) -> None:
+    """Is read as the path it is when no file matches it as a pattern."""
+    config_path = _write(tmp_path, {"dqm/bundles/[eu].yaml": _bundle("eu")}, "['bundles/[eu].yaml']")
+    assert _names(Config.from_yaml(config_path.read_text(), path=config_path)) == ["own", "eu"]

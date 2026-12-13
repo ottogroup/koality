@@ -126,6 +126,9 @@ def include_bundles(data: object, path: Path | str | None = None) -> dict[int, P
     if not isinstance(data, dict) or "include" not in data:
         return {}
     files = _included_files(data.pop("include"), path)
+    if not files and "check_bundles" not in data:
+        # Reported as missing, rather than a configuration without checks
+        return {}
     bundles = data.get("check_bundles")
     bundles = list(bundles) if isinstance(bundles, list) else [] if bundles is None else bundles
     if not isinstance(bundles, list):
@@ -155,7 +158,8 @@ def _included_files(patterns: object, path: Path | str | None) -> list[Path]:
         msg = "include takes a file's path or a glob pattern, or a list of them, relative to the configuration's file"
         raise ValueError(msg)
     directory = Path(path).parent if path is not None else Path()
-    seen = {Path(path).resolve()} if path is not None else set()
+    own = Path(path).resolve() if path is not None else None
+    seen: set[Path] = set()
     files: list[Path] = []
     for pattern in patterns:
         matched = [
@@ -163,6 +167,11 @@ def _included_files(patterns: object, path: Path | str | None) -> list[Path]:
             for name in sorted(glob.glob(pattern, root_dir=directory, recursive=True))  # noqa: PTH207 (root_dir)
             if (directory / name).is_file()
         ]
+        if not matched and (directory / pattern).is_file():
+            # A path with glob's special characters, e.g. bundles/[eu].yaml
+            matched = [directory / pattern]
+        # Without the configuration's own file, which e.g. *.yaml matches
+        matched = [file for file in matched if file.resolve() != own]
         if not matched:
             msg = f"include {pattern!r} matches no file in {str(directory)!r}"
             raise ValueError(msg)
@@ -176,7 +185,7 @@ def _included_files(patterns: object, path: Path | str | None) -> list[Path]:
 def included_bundles_note(error: ValidationError, data: object, sources: Mapping[int, Path]) -> str:
     """Return the files of the included bundles (`sources`, see `include_bundles`) an error of `data` is about.
 
-    Those of its locations' `check_bundles` indices, and those named in its messages; empty if there are none.
+    Those of its locations' `check_bundles` indices, and those its messages name as a bundle; empty if there are none.
     """
     locations = [details["loc"] for details in error.errors()]
     indices = {loc[1] for loc in locations if loc[:1] == ("check_bundles",) and len(loc) > 1}
@@ -186,7 +195,9 @@ def included_bundles_note(error: ValidationError, data: object, sources: Mapping
     for index, file in sorted(sources.items()):
         bundle = bundles[index] if isinstance(bundles, list) and index < len(bundles) else None
         name = bundle.get("name") if isinstance(bundle, dict) else None
-        if index in indices or (isinstance(name, str) and f"'{name}'" in text):
+        # As the messages name a bundle, e.g. "bundle 'orders'" or "both named 'orders'"
+        named = isinstance(name, str) and any(f"{word} {name!r}" in text for word in ("bundle", "named"))
+        if index in indices or named:
             lines.append(f"  check_bundles.{index}" + (f" ({name!r})" if isinstance(name, str) else "") + f": {file}")
     return "\n".join(["Bundles from included files:", *lines]) if lines else ""
 
@@ -749,6 +760,10 @@ class _GlobalDefaults(_Defaults):
     def reject_unknown_keys(cls, data: object) -> object:
         """Allow run-level settings and any key of any check type, since defaults are merged into all checks."""
         _reject_unknown_keys(data, _CHECK_FIELDS | frozenset(cls.model_fields) | frozenset(cls.model_computed_fields))
+        if isinstance(data, dict) and data.get("drop_filters") is not None:
+            # https://github.com/ottogroup/koality/issues/549
+            msg = "drop_filters is for a bundle's defaults or a check: leave a filter out of the defaults instead"
+            raise ValueError(msg)
         # persist_results is derived from result_table; it is only accepted so that printed configs validate again
         if isinstance(data, dict) and "persist_results" in data:
             if data["persist_results"] != (data.get("result_table") is not None):
@@ -1633,16 +1648,17 @@ def _validate_date_value(config: FilterConfig, label: str) -> None:
 
 
 def _dropped_filters(
-    levels: tuple[dict, dict, dict],
+    levels: tuple[dict, dict],
     defaults_filters: tuple[dict, dict],
     bundle: object,
     index: int,
 ) -> set[str]:
     """Return the names of the defaults' filters a check drops: its `drop_filters`, from the nearest of `levels`.
 
-    `levels` are the check, its bundle's defaults and the global defaults; `defaults_filters` the global and the
-    bundle's filters. A check's own filter of a dropped name stays, not merged into the dropped one. Raises a
-    ValueError for a name that isn't a filter of the defaults, or a filter dropped by the defaults that define it; the
+    `levels` are the check and its bundle's defaults (the global defaults' drop_filters is rejected);
+    `defaults_filters` the global and the bundle's filters. A check's own filter of a dropped name stays, not merged
+    into the dropped one. Raises a ValueError for a name that isn't a filter of the defaults, or a filter dropped by
+    the bundle's defaults that set it; the
     check is the `index`th of the bundle named `bundle` (https://github.com/ottogroup/koality/issues/549).
     """
     level, names = next(
@@ -1660,10 +1676,9 @@ def _dropped_filters(
             f"that name; theirs are {sorted(inherited)}"
         )
         raise ValueError(msg)
-    # The bundle's (1) or global (2) defaults drop a filter of their own
-    if level and (own := sorted(set(names) & set(defaults_filters[2 - level]))):
-        where = f"The defaults of bundle {bundle!r}" if level == 1 else "The defaults"
-        msg = f"{where} both set and drop the filters {own}: remove them from their filters instead"
+    # The bundle's defaults drop a filter of their own
+    if level == 1 and (own := sorted(set(names) & set(defaults_filters[1]))):
+        msg = f"The defaults of bundle {bundle!r} both set and drop the filters {own}: remove them from filters instead"
         raise ValueError(msg)
     return set(names)
 
@@ -1852,7 +1867,7 @@ class Config(BaseModel):
 
                     # Deep merge for 'filters' dict, without the defaults' filters the check drops
                     dropped = _dropped_filters(
-                        (check, bundle_defaults, defaults),
+                        (check, bundle_defaults),
                         (global_filters, bundle_filters),
                         bundle.get("name"),
                         len(merged_checks),
@@ -2249,6 +2264,8 @@ def config_json_schema() -> dict[str, Any]:
         for key, value in {**{key: check_properties[key] for key in sorted(_CHECK_FIELDS)}, **extra}.items():
             properties.setdefault(key, value)
         defs[name]["additionalProperties"] = False
+    # Only a bundle's defaults or a check drop the global defaults' filters
+    defs["_GlobalDefaults"]["properties"].pop("drop_filters", None)
     for name in ("_GlobalDefaults", "_LocalDefaults"):
         defs[name]["properties"]["check_type"] = {"anyOf": [check_properties["check_type"], {"type": "null"}]}
     for definition in defs.values():

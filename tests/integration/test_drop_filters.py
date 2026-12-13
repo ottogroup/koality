@@ -127,9 +127,9 @@ def test_a_name_that_is_no_filter_of_the_defaults_is_an_error(bundle_defaults: s
         _config(bundle_defaults, f"{{check_type: CountCheck, table: products, check_column: '*', {check}}}")
 
 
-def test_the_global_defaults_cant_drop_their_own_filters() -> None:
+def test_the_global_defaults_cant_drop_filters() -> None:
     """They'd better leave them out."""
-    with pytest.raises(ValueError, match=r"The defaults both set and drop the filters \['shop'\]"):
+    with pytest.raises(ValueError, match=r"drop_filters is for a bundle's defaults or a check: leave a filter out"):
         Config.from_yaml(
             f"""
 name: dim
@@ -168,6 +168,16 @@ check_bundles:
     assert overwritten.exit_code == 0, overwritten.output
     check = Config.model_validate(load_yaml(overwritten.output)).check_bundles[0].checks[0]
     assert (check.drop_filters, check.filters) == (["day", "shop"], {})
+
+    # A name like a number stays text
+    config_path.write_text(config_path.read_text().replace("day:", "'2024':").replace("[day]", "['2024']"))
+    overwritten = CliRunner().invoke(
+        cli,
+        ["print", "--config_path", str(config_path), "-o", "check_bundles.products.1.drop_filters=2024"],
+    )
+    assert overwritten.exit_code == 0, overwritten.output
+    check = Config.model_validate(load_yaml(overwritten.output)).check_bundles[0].checks[1]
+    assert (check.drop_filters, sorted(check.filters)) == (["2024"], ["shop"])
 
 
 def test_checks_dropping_filters_alike_measure_the_same() -> None:

@@ -2927,21 +2927,6 @@
           "title": "Distinct",
           "type": "boolean"
         },
-        "drop_filters": {
-          "anyOf": [
-            {
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Drop Filters"
-        },
         "end_column": {
           "pattern": "\\S",
           "title": "End Column",

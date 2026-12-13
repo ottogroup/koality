@@ -605,5 +605,24 @@ def test_database_setup_accessor_and_defaults_are_optional(text: str, tmp_path: 
     assert config.defaults.result_table is None
     config_path = tmp_path / "checks.yaml"
     config_path.write_text(f"name: minimal\n{text}{checks}")
-    result = CliRunner().invoke(cli, ["validate", "--config_path", str(config_path), "-o", "monitor_only=true"])
+    # The overwrites of the defaults apply, also to an empty `defaults:`
+    overwrites = [
+        "-o",
+        "monitor_only=true",
+        "-o",
+        "defaults.result_table=res",
+        "-o",
+        "filters.day=2024-01-10",
+        "-o",
+        "filters.day.column=d",
+    ]
+    result = CliRunner().invoke(cli, ["print", "--config_path", str(config_path), *overwrites])
     assert result.exit_code == 0, result.output
+    defaults = load_yaml(result.output)["defaults"]
+    day = defaults["filters"]["day"]
+    assert (defaults["monitor_only"], defaults["result_table"], str(day["value"]), day["column"]) == (
+        True,
+        "res",
+        "2024-01-10",
+        "d",
+    )
