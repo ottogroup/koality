@@ -1900,6 +1900,53 @@ def test_a_bundle_level_overwrite_keeps_the_rest_of_an_inherited_mapping(
     assert config["defaults"][key] == inherited
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+def test_an_inherited_mapping_has_the_global_overwrite_whatever_the_order(reverse: bool) -> None:  # noqa: FBT001
+    """Global overwrites apply before bundles' and checks' (https://github.com/ottogroup/koality/issues/493)."""
+    config = {
+        "defaults": {"diagnostics": {"sample_size": 3}},
+        "check_bundles": [{"name": "b", "checks": [{}]}, {"name": "c", "checks": [{}]}],
+    }
+    overwrites = [
+        ("check_bundles.c.0.diagnostics.sample_size", "7"),
+        ("check_bundles.b.diagnostics.sample_size", "5"),
+        ("diagnostics.key_columns", "id"),
+    ]
+
+    _apply_overwrites_to_dict(config, overwrites[::-1] if reverse else overwrites)
+
+    assert config["check_bundles"][0]["defaults"]["diagnostics"] == {"sample_size": 5, "key_columns": "id"}
+    assert config["check_bundles"][1]["checks"][0]["diagnostics"] == {"sample_size": 7, "key_columns": "id"}
+
+
+def test_a_check_level_overwrite_has_its_bundles_overwrite_whatever_the_order() -> None:
+    """A bundle's overwrites apply before its checks' (https://github.com/ottogroup/koality/issues/493)."""
+    config = {"check_bundles": [{"name": "b", "checks": [{}]}]}
+
+    _apply_overwrites_to_dict(
+        config,
+        [("check_bundles.b.0.diagnostics.sample_size", "7"), ("check_bundles.b.diagnostics.key_columns", "id")],
+    )
+
+    assert config["check_bundles"][0]["checks"][0]["diagnostics"] == {"key_columns": "id", "sample_size": 7}
+
+
+def test_overwrites_of_the_same_path_apply_in_their_order() -> None:
+    """Within a level, the last one wins."""
+    config = {"check_bundles": [{"name": "b", "checks": [{}]}]}
+
+    _apply_overwrites_to_dict(
+        config,
+        [
+            ("check_bundles.b.0.lower_threshold", "1"),
+            ("monitor_only", "true"),
+            ("check_bundles.b.0.lower_threshold", "2"),
+        ],
+    )
+
+    assert config["check_bundles"][0]["checks"][0] == {"lower_threshold": 2}
+
+
 def test_a_bundle_level_overwrite_keeps_its_own_mapping() -> None:
     """A bundle's own mapping isn't replaced with the global one."""
     config = {

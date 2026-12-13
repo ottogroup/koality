@@ -558,9 +558,20 @@ def _apply_overwrites_to_dict(config_dict: dict[str, Any], overwrites: list[tupl
         if isinstance(bundle_name, str) and bundle_name:
             bundle_lookup[bundle_name] = idx
 
-    for path, value in overwrites:
-        parts = path.split(".")
+    # By level, global ones first, then bundles', then checks' (in their order within a level): a bundle- or
+    # check-level one into a mapping copies the mapping it inherits (`_inherit_mapping`), which a global one on it
+    # given later would no longer reach (https://github.com/ottogroup/koality/issues/493)
+    split = [(path.split("."), value) for path, value in overwrites]
+    for parts, value in sorted(split, key=lambda overwrite: _overwrite_level(config_dict, overwrite[0], bundle_lookup)):
         _apply_single_overwrite(config_dict, parts, value, bundle_lookup)
+
+
+def _overwrite_level(config_dict: dict[str, Any], parts: list[str], bundle_lookup: dict[str, int]) -> int:
+    """Return the level an overwrite's path sets: 0 for the global defaults, 1 for a bundle's, 2 for a check."""
+    if parts[0] != "check_bundles" or len(parts) < 2:  # noqa: PLR2004 - check_bundles.<bundle_name>
+        return 0
+    end = _bundle_end(config_dict, parts, bundle_lookup, ".".join(parts))
+    return 2 if end is not None and parts[end:] and parts[end].isdecimal() else 1
 
 
 def _apply_single_overwrite(

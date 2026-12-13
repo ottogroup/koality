@@ -223,11 +223,9 @@ def _send(alert: AlertConfig, body: dict[str, Any]) -> None:
         host = _http_host(url)
         headers = {"Content-Type": "application/json", "User-Agent": "koality"}
         parts = urllib.parse.urlsplit(url)
-        if "@" in parts.netloc:
+        if credentials := _basic_credentials(parts):
             # urllib would take user:password@host for the host: sent as basic authentication instead
-            user = urllib.parse.unquote(parts.username or "")
-            password = urllib.parse.unquote(parts.password or "")
-            headers["Authorization"] = "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode("ascii")
+            headers["Authorization"] = f"Basic {credentials}"
         if "@" in parts.netloc:
             url_sent = urllib.parse.urlunsplit(parts._replace(netloc=parts.netloc.rpartition("@")[2]))
         else:
@@ -269,10 +267,12 @@ def _mask_url(text: str, url: str) -> str:
     """Return `text` with `url` and the parts of it a server or http.client repeats as `<url>`.
 
     That's the selector (path and query, also quoted), the path or the query alone, a path segment or a query value
-    alone, the user and the password, also percent-decoded. A part shorter than 16 characters is masked alone if it is
-    like a secret (`_like_a_secret`: Ab3x9Q, not a word such as services or a date such as 2016-06-01), as a whole
-    word, but a password like one anywhere; a password that isn't, as a whole word too (not `pass` in `password`)
-    (https://github.com/ottogroup/koality/issues/466). Otherwise a short part is masked only within a longer one.
+    alone, the user and the password, also percent-decoded, and the basic authentication's credentials as sent
+    (base64, which a server echoing the request's headers repeats: https://github.com/ottogroup/koality/issues/498).
+    A part shorter than 16 characters is masked alone if it is like a secret (`_like_a_secret`: Ab3x9Q, not a word
+    such as services or a date such as 2016-06-01), as a whole word, but a password like one anywhere; a password that
+    isn't, as a whole word too (not `pass` in `password`) (https://github.com/ottogroup/koality/issues/466). Otherwise
+    a short part is masked only within a longer one.
     """
     try:
         parts = urllib.parse.urlsplit(url)
@@ -286,6 +286,12 @@ def _mask_url(text: str, url: str) -> str:
     credentials = {parts.username or "", parts.password or ""}
     pieces = {piece for piece in (parts.path, parts.query) if len(piece) >= _MIN_MASKED_PATH}
     pieces |= {piece for piece in alone | credentials if len(piece) >= _MIN_MASKED_PART}
+    if basic := _basic_credentials(parts):
+        # A short one only alone, not within other base64, but after a percent-encoded character (%20YTo%3D)
+        short = len(basic) < _MIN_MASKED_PATH
+        before = r"(?:(?<![0-9A-Za-z+/])|(?<=%[0-9A-Fa-f]{2}))" if short else ""
+        after = r"(?![0-9A-Za-z+/=])" if short else ""
+        text = re.sub(before + _escaped_pattern(basic) + after, "<url>", text)
     secrets = {url, selector, repr(selector)[1:-1], *pieces}
     secrets |= {decoded for decoded in _decoded(pieces | {selector}) if len(decoded) >= _MIN_MASKED_PATH}
     password = _decoded({parts.password}) if parts.password else set()
@@ -300,6 +306,33 @@ def _mask_url(text: str, url: str) -> str:
         # After a percent-encoded character too (%3Apass), as in a URL the server repeats encoded
         text = re.sub(rf"(?:(?<![0-9A-Za-z])|(?<=%[0-9A-Fa-f]{{2}})){re.escape(word)}(?![0-9A-Za-z])", "<url>", text)
     return text
+
+
+def _basic_credentials(parts: urllib.parse.SplitResult) -> str | None:
+    """Return the base64 credentials of basic authentication that `parts` (a URL with `user:password@`) is sent with."""
+    if "@" not in parts.netloc:
+        return None
+    user = urllib.parse.unquote(parts.username or "")
+    password = urllib.parse.unquote(parts.password or "")
+    return base64.b64encode(f"{user}:{password}".encode()).decode("ascii")
+
+
+def _escaped_pattern(text: str) -> str:
+    r"""Return a regular expression of ASCII `text`, each character also percent-encoded or JSON-escaped.
+
+    As a server may repeat it, e.g. `/` also as `%2F`, `%2f`, `\u002F` or `\/`.
+    """
+
+    def either_case(code: str) -> str:
+        return "".join(f"[{digit}{digit.lower()}]" if digit.isalpha() else digit for digit in code)
+
+    pattern = ""
+    for char in text:
+        forms = [re.escape(char), "%" + either_case(f"{ord(char):02X}"), r"\\u" + either_case(f"{ord(char):04X}")]
+        if char == "/":
+            forms.append(r"\\/")
+        pattern += f"(?:{'|'.join(forms)})"
+    return pattern
 
 
 def _like_a_secret(text: str) -> bool:

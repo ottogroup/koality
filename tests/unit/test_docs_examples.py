@@ -79,8 +79,8 @@ def test_the_github_actions_recipe_pins_its_actions_as_the_workflows_do() -> Non
     """The recipe pins each action by commit SHA, an action the workflows use at their SHA and version.
 
     Dependabot updates only the workflows' pins, so its pull request bumping such an action fails here until the
-    recipe is updated alike (https://github.com/ottogroup/koality/issues/489). The recipe's other action
-    (actions/cache) is only checked to be pinned.
+    recipe is updated alike (https://github.com/ottogroup/koality/issues/489). An action only the recipe uses is only
+    checked to be pinned.
     """
     recipe = _USES.findall((DOCS / "recipes" / "github-actions.md").read_text())
     workflows: dict[str, set[tuple[str, str]]] = {}
@@ -96,3 +96,11 @@ def test_the_github_actions_recipe_pins_its_actions_as_the_workflows_do() -> Non
             assert workflows[action] == {(ref, version)}, (
                 f"{action}: pin it in docs/recipes/github-actions.md as .github/workflows do"
             )
+
+
+def test_the_github_actions_recipe_restores_no_cache() -> None:
+    """Its job holds the warehouse's credentials (https://github.com/ottogroup/koality/issues/497)."""
+    recipe = (DOCS / "recipes" / "github-actions.md").read_text()
+
+    assert "enable-cache: false" in recipe
+    assert "actions/cache" not in recipe

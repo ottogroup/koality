@@ -558,3 +558,60 @@ def test_a_column_lookup_before_a_fetch_is_interrupted_or_fails(lookup: Any) -> 
         {"columns": {"id"}, "key_columns": {"order_id"}},
         [],
     )
+
+
+class _FailingClient:
+    """A DuckDB connection whose every statement fails with an error repeating a -dsv value."""
+
+    def sql(self, _: str) -> None:
+        msg = "IO Error: can't attach with token s3cr3t-value"
+        raise duckdb.IOException(msg)
+
+
+@pytest.mark.unit
+def test_staging_catalog_errors_are_logged_masked(
+    minimal_config: Config,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Their traceback may repeat a -dsv value (https://github.com/ottogroup/koality/issues/501)."""
+    executor = CheckExecutor(minimal_config, duckdb_client=duckdb.connect(), masked_values=["s3cr3t-value"])
+    executor.duckdb_client = _FailingClient()  # ty: ignore[invalid-assignment]
+    monkeypatch.setattr("koality.executor.source_query_staging", lambda _: {"staged": object()})
+
+    with caplog.at_level(logging.WARNING, logger="koality.executor"):
+        executor._stage_source_queries()  # noqa: SLF001
+        executor._detach_staging_catalog()  # noqa: SLF001
+
+    assert "Could not attach staging catalog" in caplog.text
+    assert "Could not detach staging catalog" in caplog.text
+    assert caplog.text.count("token ***") == 2  # attach and detach
+    assert "s3cr3t" not in caplog.text
+
+
+@pytest.mark.unit
+def test_alert_errors_are_logged_masked(
+    minimal_config: Config,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Collecting the records and sending the alerts (https://github.com/ottogroup/koality/issues/501)."""
+
+    def fail(*_: object, **__: object) -> None:
+        msg = "bad value s3cr3t-value"
+        raise ValueError(msg)
+
+    monkeypatch.setattr("koality.report.check_records", fail)
+    monkeypatch.setattr("koality.alerts.send_run_error_alerts", fail)
+    monkeypatch.setattr("koality.alerts.send_alerts", fail)
+    executor = CheckExecutor(minimal_config, duckdb_client=duckdb.connect(), masked_values=["s3cr3t-value"])
+    monkeypatch.setattr(executor, "execute_checks", lambda: None)
+
+    with caplog.at_level(logging.ERROR, logger="koality.executor"):
+        executor._send_run_error_alerts(RuntimeError("write failed"), checks_ran=True)  # noqa: SLF001
+        executor.run()
+
+    assert "Could not collect the checks' records for the error alert" in caplog.text
+    assert caplog.text.count("Could not send the alerts") == 2  # the error alert's and the run's
+    assert caplog.text.count("bad value ***") == 3
+    assert "s3cr3t" not in caplog.text
