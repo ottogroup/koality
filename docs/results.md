@@ -104,8 +104,8 @@ Its columns are `DATE`, `METRIC_NAME`, `TABLE`, the identifier column and `COLUM
 the row's key columns as a JSON object (e.g. `{"order_id": 17}`, as checks may have other key columns), and
 `INSERT_TIMESTAMP`, the same as the run's results', so the keys can be joined to them. It's resolved, created and written like `result_table` (it can't be the same table), also through
 BigQuery (in INSERTs of at most 1,000 rows); a run without failing keys writes nothing, and koality warns if no
-check has `key_columns`. Writing it fails the run as writing `result_table` does, after the
-checks' alerts went out and the log file was written.
+check has `key_columns`. Writing it fails the run as writing `result_table` does: the log file is written, then the
+checks' alert and the error's go out.
 
 ## Reports
 
@@ -119,9 +119,9 @@ koality run --config_path checks.yaml --format markdown >> "$GITHUB_STEP_SUMMARY
 
 | Format | What it is |
 |---|---|
-| `json` | `{"name", "started_at", "duration_seconds", "koality_version", "insert_timestamp", "summary": {"checks", "passed", "failed", "errored", "warned", "monitor_only"}, "checks": [...]}`, a record per check with its `bundle`, `index`, `check_type`, `metric`, `table`, `column`, `identifier`, `date`, `result`, `value`, `lower_threshold`, `upper_threshold`, `duration_seconds`, `message` and `diagnostics`; open thresholds are `null` |
-| `junit` | JUnit XML: a test suite per bundle and a test case per check, a failed check as a `<failure>` and an errored one as an `<error>`, with its message (and the failed query), a warning as a passed test case with its message in `<system-out>`, each with its `time` (a suite's also its `timestamp`, in UTC); CI systems such as GitLab, Jenkins or Azure DevOps show them as tests |
-| `markdown` | the counts and the run's duration, a table with a row per check, and the failures and warnings with their messages, e.g. for a GitHub Actions job summary or a pull request comment |
+| `json` | `{"name", "started_at", "duration_seconds", "koality_version", "insert_timestamp", "error", "stopped_on", "summary": {"checks", "passed", "failed", "errored", "warned", "monitor_only"}, "checks": [...]}`, a record per check with its `bundle`, `index`, `check_type`, `metric`, `table`, `column`, `identifier`, `date`, `result`, `value`, `lower_threshold`, `upper_threshold`, `duration_seconds`, `insert_timestamp`, `message` and `diagnostics`; open thresholds are `null` |
+| `junit` | JUnit XML: a test suite per bundle and a test case per check, a failed check as a `<failure>` and an errored one as an `<error>`, with its message (and the failed query), a warning as a passed test case with its message in `<system-out>`, each with its `time` (a suite's also its `timestamp`, in UTC); a run that stopped after its checks had results adds a suite `koality run` with an `<error>` that says so; CI systems such as GitLab, Jenkins or Azure DevOps show them as tests |
+| `markdown` | the counts and the run's duration, a table with a row per check, and the failures and warnings with their messages, e.g. for a GitHub Actions job summary or a pull request comment; a run that stopped after its checks had results has a 💥 headline and a line that says so |
 
 The run's `started_at` is in UTC; its `duration_seconds` is the time loading the data and running the checks took
 (not writing the results). A check's is that of its own query (and of the query whether its data exists, for the
@@ -130,13 +130,24 @@ fetch of its table's rows, its aggregate computed at the source (`aggregate_at_s
 another database and a source query (e.g. a `FreshnessCheck`'s), and the fetch of its rows for diagnostics with
 `aggregate_at_source`. `insert_timestamp` is the `INSERT_TIMESTAMP` the run wrote its rows into `result_table` and
 `keys_table` with (`null` if none), to join the report to them; a table that stores timestamps less precisely (e.g.
-MySQL's `DATETIME`, whole seconds) has it rounded. A webhook alert's JSON report has these fields too; the checks'
-alert goes out before the results are written, so its `insert_timestamp` is `null`.
+MySQL's `DATETIME`, whole seconds) has it rounded. A run of several days (`--from/--to`) writes each day's rows with
+an `INSERT_TIMESTAMP` of its own: the run's `insert_timestamp` is the latest day's, and each check's
+`insert_timestamp` that of its own rows, which joins every check to them
+([#649](https://github.com/ottogroup/koality/issues/649)). A webhook alert's JSON report has these fields too, apart
+from `stopped_on`, and `error` only in the alert about an error (which says the day in its `text`); the checks' alert
+goes out after the results are written, so that an alert cut short (e.g. by a SIGTERM while a webhook answers slowly)
+doesn't lose them ([#647](https://github.com/ottogroup/koality/issues/647)).
 
 The report is written after the checks ran, whether they passed or not, and the exit code stays the same, unless the
-report can't be written (exit code 2, e.g. a missing directory of `--output`). A run that
-stops before (exit code 2, e.g. an invalid configuration or a database that can't be attached) writes none, and
-removes an existing `--output` file, so that an earlier run's report doesn't pass for its own. In
+report can't be written (exit code 2, e.g. a missing directory of `--output`). Also a run that stops after its checks
+(or some days') had results writes it, and says so ([#648](https://github.com/ottogroup/koality/issues/648)): its
+`error` is the error's type (as in the alerts, e.g. `DatabaseError (see the run's log)`), or `interrupted`, and
+`stopped_on` the day a run of several days stopped on (both `null` for a run that went through); e.g. writing the
+results (or `log_path`) failed (exit code 2), a day of a range stopped with an error (2), or the run was interrupted
+before its results were written (130, or 143 by SIGTERM; an interrupted run sends no alert). A run interrupted while
+its alerts are sent, after it wrote its results and `log_path`, writes its report as that of a run that went through,
+as its `log_path` block says. A run that stops before (exit code 2, e.g. an invalid configuration or a database that can't be attached)
+writes none, and removes an existing `--output` file, so that an earlier run's report doesn't pass for its own. In
 Python, `koality.report.render(executor, "json")` returns the report of an executor that has run.
 
 ## Alerts
@@ -259,6 +270,8 @@ whose checks ran but whose `result_table` can't be written exits with 2, but its
 | a check errored | `2` | `ERROR (<n> checks, <failed> failed, <errored> errored)` |
 | the run stopped before its checks had results, e.g. `database_setup` failed or a table couldn't be fetched | `2` | `ERROR: the run failed with <error type> before its checks had results (see the run's log)`, without messages |
 | a run of several days (`--from/--to`) failed on a day, after checks had results | `2` | `ERROR: the run failed with <error type> on <day>, after <n> checks had results (see the run's log)`, with their messages |
+| a run of several days was interrupted on a day, after checks had results | `130` (`143` by SIGTERM) | `INTERRUPTED: the run was interrupted on <day>, after <n> checks had results`, with their messages |
+| the run was interrupted writing its checks' results | `130` (`143` by SIGTERM) | `INTERRUPTED: the run was interrupted after <n> checks had results, writing them`, with their messages |
 | the run was interrupted before its checks had results | `130` (`143` by SIGTERM) | `INTERRUPTED: the run was interrupted before its checks had results` |
 
 The error's type only: its text may repeat `database_setup`'s variables, e.g. a password, which the run's log masks.

@@ -238,6 +238,11 @@ Types of changes:
   filter selects rows, no longer after a left table's filter that only names the results (`ALL`), and after both tables'
   (`shop_l=DE vs shop_r=AT`) when both select other rows ([#608](https://github.com/ottogroup/koality/issues/608),
   [#610](https://github.com/ottogroup/koality/issues/610))
+- The checks' alert goes out after the run wrote its results and `log_path`, no longer before: a SIGTERM or SIGINT
+  while a webhook answers slowly lost the finished run (no rows in `result_table`, no report, an earlier run's
+  `log_path`). If writing the results fails, the checks' alert still goes out, then the error's; if it's interrupted,
+  none, as from any interrupted run (before, the checks' alert had gone out). The webhook's JSON report of the checks'
+  alert now has the run's `insert_timestamp` ([#647](https://github.com/ottogroup/koality/issues/647))
 
 ### Deprecated
 
@@ -584,6 +589,21 @@ Types of changes:
   `--from/--to` that moves the run's day or its checks' relative dates out of it, are a configuration or usage error
   (exit code 2), not an `OverflowError`'s traceback; a window reaching before year 1 fetches all days up to its day
   ([#685](https://github.com/ottogroup/koality/issues/685))
+- The report of a run that stopped after its checks (or some days') had results read as a clean run (e.g. a Markdown ✅
+  and a JUnit XML without errors for a `--from/--to` run that failed on its third day): it now says so, a Markdown 💥
+  headline with a line that says why, a JUnit suite `koality run` with an `<error>`, and the JSON report's `error` and
+  `stopped_on`; also a run interrupted after its checks had results writes its report
+  ([#648](https://github.com/ottogroup/koality/issues/648))
+- The JSON report of a `--from/--to` run had only the last day's `insert_timestamp`, so the other days' checks couldn't
+  be joined to their rows: each check now has the `insert_timestamp` of its own rows
+  ([#649](https://github.com/ottogroup/koality/issues/649))
+- A run interrupted while writing its results wrote `log_path` with its checks' result, as for a run that went through:
+  its header now says `INTERRUPTED: the run was interrupted after <n> checks had results, writing them`; and an
+  interruption while looking up whether `result_table` can be written was taken for a table that can't be read, and
+  the run went on ([#647](https://github.com/ottogroup/koality/issues/647))
+- `koality explain --bundle/--check-type/--tag` showed fetch and aggregate queries that read the columns, rows and
+  aggregates of the checks it left out, and estimated their cost; it now stages and fetches for the selected checks
+  only, as a run of them ([#642](https://github.com/ottogroup/koality/issues/642))
 
 ### Security
 

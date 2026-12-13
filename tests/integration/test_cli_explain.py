@@ -113,18 +113,21 @@ def test_json_has_the_resolved_filters_and_unbounded_thresholds_as_null(tmp_path
     assert [fetch["table"] for fetch in explanation["fetch_queries"]] == ["orders", "shops"]
 
 
-def test_filters_select_checks_but_fetch_queries_cover_the_whole_run(tmp_path: Path, source: Path) -> None:
-    """--bundle and --check-type select checks; a table's fetch query still reads what every check of the run needs."""
+def test_filters_select_checks_and_their_fetch_queries(tmp_path: Path, source: Path) -> None:
+    """--bundle and --check-type select checks; a table's fetch query reads what they need, as a run of them.
+
+    https://github.com/ottogroup/koality/issues/642
+    """
     config_path = _write_config(tmp_path, _attach(source))
 
     by_bundle = _json(config_path, "--bundle", "orders")
     by_type = _json(config_path, "--check-type", "MatchRateCheck")
 
     assert [check["check_type"] for check in by_bundle["checks"]] == ["NullRatioCheck"]
-    # Only the selected checks' tables, but `shop` (read by the MatchRateCheck) is fetched from orders in a run
+    # Only the selected checks' tables and columns: not `shop`, which only the MatchRateCheck reads
     [orders_fetch] = by_bundle["fetch_queries"]
     assert orders_fetch["table"] == "orders"
-    assert "shop" in orders_fetch["query"]
+    assert "shop" not in orders_fetch["query"]
     assert [check["check_type"] for check in by_type["checks"]] == ["MatchRateCheck"]
 
 
