@@ -1,6 +1,9 @@
 # Copyright (c) 2026 koality maintainers
 """Integration tests for `koality init`: a generated configuration validates and passes on its data."""
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 from typing import ClassVar
 
@@ -160,6 +163,36 @@ def test_non_ascii_names_and_values_are_written_as_they_are(tmp_path: Path) -> N
     assert "- Größe\n" in written
     assert "check_column: '\"größe\"'\n" in written
     assert "\\x" not in written
+
+
+@pytest.mark.parametrize("output", [None, "日本.yaml"])
+def test_a_table_name_a_standard_output_of_another_encoding_lacks_is_escaped(
+    tmp_path: Path,
+    output: str | None,
+) -> None:
+    """In the header (with the YAML's escapes) or `Wrote` line, e.g. 日本 in cp1252, not a UnicodeEncodeError.
+
+    https://github.com/ottogroup/koality/issues/598
+    """
+    setup = 'CREATE TABLE "日本" AS SELECT range AS i FROM range(5)'
+    args = ["init", "--table", '"日本"', "--database_setup", setup]
+    if output:
+        args += ["--output", str(tmp_path / output)]
+
+    result = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", "from koality.cli import cli; cli()", *args],
+        capture_output=True,
+        check=False,
+        env={**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"},
+    )
+
+    assert result.returncode == EXIT_OK, result.stderr.decode(errors="replace")
+    printed = result.stdout.decode("ascii")
+    assert ("Wrote" if output else '--table "\\u65e5\\u672c"') in printed
+    if output:
+        assert "\\u65e5\\u672c.yaml" in printed
+    else:
+        assert Config.from_yaml(printed).check_bundles[0].defaults.table == '"日本"'
 
 
 def test_the_template_is_a_valid_configuration(tmp_path: Path) -> None:

@@ -230,6 +230,20 @@ Types of changes:
 
 ### Fixed
 
+- A backend's `DatabaseError` while fetching a table's rows ended the run with its bare message: it's now
+  `Failed to load data for table <t>` (logged as fatal), as DuckDB's errors, and `koality run`'s message names the
+  backend's error's cause too; and a missing table, with `diagnostics.key_columns` set, was fetched a second time
+  without the key columns ([#595](https://github.com/ottogroup/koality/issues/595))
+- `koality validate --connect` passed a column with an unterminated quoted name, e.g. `"my col` or `info.channel"`, if
+  the table had the column it starts with (`my col`, `info`), and the run then failed on it: such a column, as
+  DuckDB's parser reads it, is now looked up as written, so it's reported
+  ([#599](https://github.com/ottogroup/koality/issues/599))
+- `koality explain`, `koality print --format model|json`, `koality validate`, `koality setup`,
+  `koality extensions list` and `koality init`'s header and `Wrote` line crashed with a `UnicodeEncodeError` on a
+  standard output whose encoding lacks a character of the config (e.g. `日本` on a redirected one on Windows,
+  cp1252): they write it as an escape (`\u65e5`, in JSON one JSON reads back), as YAML does since
+  [#577](https://github.com/ottogroup/koality/issues/577); `print --format json` also a lone surrogate (`"\uDC80"`
+  in YAML), which it couldn't write to any output ([#598](https://github.com/ottogroup/koality/issues/598))
 - An extension from a repository DuckDB installs into its own directory (e.g. `athena` or `redshift` from
   `aws.amazon.com`) loads, as `LOAD <name> FROM <repository>`; it was installed, then not found
   ([#582](https://github.com/ottogroup/koality/issues/582))
