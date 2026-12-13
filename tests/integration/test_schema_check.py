@@ -95,6 +95,64 @@ def test_diagnostics(accessor: str) -> None:
     }
 
 
+@pytest.mark.parametrize(
+    ("options", "value", "description", "others"),
+    [
+        # Each column not expected counts, in the order of their names
+        (
+            {"allow_extra_columns": False},
+            4,
+            "Columns missing, of another type or unexpected (expected type, actual type)",
+            [("amount", "DECIMAL(18,2)"), ("d", "DATE"), ("info", "STRUCT(shop VARCHAR, line INTEGER)")],
+        ),
+        # Only the forbidden ones, their names ignoring case; a forbidden column the table lacks doesn't count
+        (
+            {"forbidden": ["AMOUNT", "i?fo", "email"]},
+            3,
+            "Columns missing, of another type or forbidden (expected type, actual type)",
+            [("amount", "DECIMAL(18,2)"), ("info", "STRUCT(shop VARCHAR, line INTEGER)")],
+        ),
+        # A forbidden column that isn't expected either counts once
+        (
+            {"allow_extra_columns": False, "forbidden": ["amount"]},
+            4,
+            "Columns missing, of another type or unexpected (expected type, actual type)",
+            [("amount", "DECIMAL(18,2)"), ("d", "DATE"), ("info", "STRUCT(shop VARCHAR, line INTEGER)")],
+        ),
+    ],
+)
+def test_unexpected_and_forbidden_columns(
+    accessor: str,
+    options: dict[str, Any],
+    value: int,
+    description: str,
+    others: list[tuple[str, str]],
+) -> None:
+    """Other columns count without allow_extra_columns or when forbidden (https://github.com/ottogroup/koality/issues/540).
+
+    The diagnostics list them after the expected ones, without an expected type.
+    """
+    (result,) = _run(
+        accessor,
+        {
+            "check_type": "SchemaCheck",
+            "expected": {"order_id": "BIGINT", "shop": "INTEGER"},
+            "upper_threshold": 0,
+            "diagnostics": True,
+            **options,
+        },
+    )
+
+    assert (result["VALUE"], result["RESULT"]) == (value, "FAIL")
+    assert result["DIAGNOSTICS"] == {
+        "description": description,
+        "rows": [
+            {"column": "shop", "expected_type": "INTEGER", "actual_type": "VARCHAR"},
+            *({"column": column, "expected_type": None, "actual_type": type_} for column, type_ in others),
+        ],
+    }
+
+
 def test_checks_of_a_table_share_its_column_types() -> None:
     """With a database_accessor, the column types of a table are fetched once for all of its schema checks."""
     checks = [

@@ -827,6 +827,31 @@ CASES = [
         },
         2,
     ),
+    # shop's type, and the columns not expected: d, amount, skuCode and status
+    # (https://github.com/ottogroup/koality/issues/540)
+    Case(
+        "schema_extra_columns",
+        {
+            "check_type": "SchemaCheck",
+            "table": "ShopOrders",
+            "expected": {"SHOP": "BOOLEAN"},
+            "allow_extra_columns": False,
+            "upper_threshold": 5,
+        },
+        5,
+    ),
+    # shop's type, and the forbidden skuCode and status (the patterns ignore case)
+    Case(
+        "schema_forbidden",
+        {
+            "check_type": "SchemaCheck",
+            "table": "ShopOrders",
+            "expected": {"SHOP": "BOOLEAN"},
+            "forbidden": ["SKU*", "stat?s", "nope"],
+            "upper_threshold": 3,
+        },
+        3,
+    ),
     # O'Brien's two rows on 2024-01-10, one with an amount of 30; all columns fetched
     Case(
         "custom_sql",
@@ -1054,6 +1079,19 @@ CASES = [
             "table": "ShopOrders",
             "check_column": "skuCode",
             "regex_to_match": "^[A-Z]-[0-9]$",
+            "lower_threshold": 0.5,
+        },
+        0.75,
+    ),
+    # Three of the four ordered_at on 2024-01-10 are timestamps, not 'yesterday'
+    # (https://github.com/ottogroup/koality/issues/542)
+    Case(
+        "regex_format",
+        {
+            "check_type": "RegexMatchCheck",
+            "table": "raw_orders",
+            "check_column": "ordered_at",
+            "format": "iso_timestamp",
             "lower_threshold": 0.5,
         },
         0.75,

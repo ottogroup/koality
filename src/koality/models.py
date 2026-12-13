@@ -2,6 +2,7 @@
 """Pydantic models for koality configuration validation."""
 
 import difflib
+import fnmatch
 import math
 import re
 from collections.abc import Mapping
@@ -812,7 +813,18 @@ class _RegexMatchCheck(_WindowedCheck):
     """Config model for RegexMatchCheck."""
 
     check_type: Literal["RegexMatchCheck"]
-    regex_to_match: str
+    regex_to_match: str | None = None
+    # A format with a vetted pattern instead (`koality.checks.REGEX_FORMATS`,
+    # https://github.com/ottogroup/koality/issues/542)
+    format: Literal["email", "uuid", "url", "ipv4", "ipv6", "iso_date", "iso_timestamp"] | None = None
+
+    @model_validator(mode="after")
+    def validate_pattern(self) -> Self:
+        """Require exactly one of regex_to_match and format."""
+        if (self.regex_to_match is None) == (self.format is None):
+            msg = "RegexMatchCheck takes either regex_to_match or format"
+            raise ValueError(msg)
+        return self
 
 
 # A value_set's values: float, or 0.0 and 1.0 became booleans and 0.5 was rejected
@@ -1360,6 +1372,11 @@ class _SchemaCheck(_Check):
     not_from_defaults: ClassVar[frozenset[str]] = frozenset({"expected", "check_column"})
     # Each expected column with its type, as the source names it
     expected: dict[str, str] = Field(min_length=1)
+    # Whether the table may have columns not in `expected`; if not, each counts
+    # (https://github.com/ottogroup/koality/issues/540)
+    allow_extra_columns: bool = True
+    # Columns the table must not have (`*` and `?` as wildcards, ignoring case), each counted
+    forbidden: list[str] | None = None
     # Only shown in the results
     reads_check_column: ClassVar[bool] = False
 
@@ -1374,6 +1391,18 @@ class _SchemaCheck(_Check):
             msg = "expected names a column twice (column names are compared ignoring case)"
             raise ValueError(msg)
         return value
+
+    @model_validator(mode="after")
+    def validate_forbidden(self) -> Self:
+        """Reject a blank forbidden column, and an expected column that is forbidden."""
+        patterns = [pattern.strip().lower() for pattern in self.forbidden or []]
+        if any(not pattern for pattern in patterns):
+            msg = "forbidden columns can't be blank"
+            raise ValueError(msg)
+        if clashes := [c for c in self.expected if any(fnmatch.fnmatchcase(c.lower(), p) for p in patterns)]:
+            msg = f"expected columns can't be forbidden: {', '.join(clashes)}"
+            raise ValueError(msg)
+        return self
 
 
 # The keys each check type accepts, and every key some check type accepts (defaults may set any of them)
