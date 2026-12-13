@@ -52,7 +52,8 @@ check_bundles:
 - **Other formats:** `read_csv`, `read_json` and, with the `excel` extension, `read_xlsx` work the same; so do
   `https://` URLs through `httpfs`.
 - **Results:** files can't take inserts, so point `result_table` (and `keys_table`) at a database that can store a
-  table, attached in `database_setup`, e.g. a DuckDB file (`ATTACH 'dqm.duckdb' AS results`) or Postgres. Name it as
+  table, attached in `database_setup`, e.g. a DuckDB file (`ATTACH 'dqm.duckdb' AS results`) or Postgres, with
+  `result_accessor: results` ([Results in another database](../results.md#results-in-another-database)) or a name
   `catalog.schema.table` (e.g. `results.main.dqm_results`): with `database_accessor: memory`, a two-part name is read
   as a schema in `memory`.
 
@@ -131,7 +132,8 @@ implemented`. A date filter on a partition column selects only that partition's 
 catalog with that one table, named like the catalog (`orders.main.orders`). So `table` is the attachment's name, not
 the table's directory, and only one table can be the `database_accessor`; tables in other attachments are named
 `catalog.main.catalog`. A `result_table` or `keys_table` in Delta needs an attachment of its own, named like it, as a
-Delta catalog creates only the table it's named like:
+Delta catalog creates only the table it's named like (so not `result_accessor`, which keeps both tables in one
+database):
 
 ```yaml
 name: lake-dqm
