@@ -412,6 +412,53 @@ def test_an_explicit_int_that_is_no_integer_is_a_yaml_error() -> None:
         load_yaml('value: !!int ""')
 
 
+@pytest.mark.parametrize(
+    ("text", "line"),
+    [
+        pytest.param("checks: [a]\nchecks: [b]", 2, id="top level"),
+        pytest.param("bundle:\n  checks: [a]\n  name: b\n  checks: [b]", 4, id="nested"),
+        pytest.param("check: {lower_threshold: 1, lower_threshold: 0}", 1, id="flow mapping"),
+        pytest.param("value: 1\n'value': 2", 2, id="quoted"),
+        pytest.param("a: &a {x: 1}\nb: &b {x: 2}\nc:\n  <<: *a\n  <<: *b", 5, id="merge"),
+    ],
+)
+def test_a_key_written_twice_is_a_yaml_error(text: str, line: int) -> None:
+    """Naming the key and its line, not the last one kept (https://github.com/ottogroup/koality/issues/634)."""
+    with pytest.raises(yaml.YAMLError, match=r"found duplicate key '(\w+|<<)'") as error:
+        load_yaml(text)
+    assert error.value.problem_mark.line + 1 == line  # ty:ignore[unresolved-attribute]
+
+
+def test_keys_equal_in_python_are_written_twice() -> None:
+    """Such as true and 1, which a dict keeps one of; a key `=` is text, as PyYAML reads it."""
+    with pytest.raises(yaml.YAMLError, match="found duplicate key 1"):
+        load_yaml("true: a\n1: b")
+    assert load_yaml("=: a\nb: 1") == {"=": "a", "b": 1}
+
+
+def test_a_key_of_a_merge_can_be_written_again() -> None:
+    """Which overrides the merged one, as YAML's merge keys do."""
+    assert load_yaml("base: &base {a: 1, b: 2}\ncheck:\n  <<: *base\n  b: 3")["check"] == {"a": 1, "b": 3}
+    # Also in a mapping merged into another one before its own construction, which flattens it then
+    text = "other: &other {a: 1}\nouter: {inner: &base {<<: *other, a: 2}}\nz: {<<: *base}"
+    assert load_yaml(text) == {"other": {"a": 1}, "outer": {"inner": {"a": 2}}, "z": {"a": 2}}
+    with pytest.raises(yaml.YAMLError, match="found duplicate key 'a'"):
+        load_yaml("other: &other {a: 1}\nouter: {inner: &base {<<: *other, a: 2, a: 3}}\nz: {<<: *base}")
+
+
+def test_a_key_written_twice_in_an_included_file_is_an_error(tmp_path: Path) -> None:
+    """Which names the file (https://github.com/ottogroup/koality/issues/634)."""
+    (tmp_path / "bundle.yaml").write_text("name: b\nchecks: []\nchecks: []\n")
+    config_path = tmp_path / "checks.yaml"
+    config_path.write_text("name: x\ninclude: bundle.yaml\n")
+
+    result = CliRunner().invoke(cli, ["validate", "--config_path", str(config_path)])
+
+    assert result.exit_code == EXIT_ERROR
+    assert "bundle.yaml' is invalid" in result.output
+    assert "found duplicate key 'checks'" in result.output
+
+
 def test_an_explicit_bool_that_is_no_boolean_is_a_yaml_error() -> None:
     """PyYAML fails an explicit !!bool that is no boolean with a KeyError; koality reports it as a YAMLError."""
     with pytest.raises(yaml.YAMLError, match="expected a boolean"):

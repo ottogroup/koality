@@ -611,7 +611,10 @@ def _with_causes(error: BaseException) -> str:
         if id(error) in seen:
             break
         seen.add(id(error))
-        text += f": {error}"
+        # Not a cause the message already ends with, e.g. that of the error naming a check's bundle, which ends with
+        # the check's own error (https://github.com/ottogroup/koality/issues/639)
+        if not text.endswith(f": {error}"):
+            text += f": {error}"
     return text
 
 
@@ -1315,6 +1318,9 @@ def validate(  # noqa: C901, PLR0912, PLR0915
         click.echo(f"Deprecated: {deprecation}", err=True)
     for warning in url_warnings(config):
         click.echo(f"Warning: {warning}", err=True)
+    if not any(bundle.checks for bundle in config.check_bundles):
+        # Valid, but its run checks nothing (https://github.com/ottogroup/koality/issues/635)
+        click.echo("Warning: The configuration has no checks, so its run checks nothing.", err=True)
     if not connect_database:
         _echo_escaped(f"Configuration '{config_path}' is valid.")
         return
@@ -2105,6 +2111,14 @@ _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 
 class _LiteralBlockDumper(yaml.SafeDumper):
     """Custom YAML dumper that uses literal block style for multiline strings."""
+
+    def ignore_aliases(self, data: object) -> bool:  # noqa: ARG002 (PyYAML's)
+        """Write each value in full: no anchor and aliases (`&id001`, `*id001`) for one shared by checks.
+
+        E.g. a date of the defaults' filter, one object in every check's merged filter
+        (https://github.com/ottogroup/koality/issues/637).
+        """
+        return True
 
 
 # Quotes text that YAML 1.1 or koality's YAML 1.2 reading (e.g. 1e5) would take for another type

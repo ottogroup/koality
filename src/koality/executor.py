@@ -2365,6 +2365,9 @@ class CheckExecutor:
         from koality.alerts import send_alerts  # noqa: PLC0415
 
         self._warn_deprecations()
+        if not any(bundle.checks for bundle in self.config.check_bundles):
+            # Its run is green, which reads as "all checks passed" (https://github.com/ottogroup/koality/issues/635)
+            log.warning("The configuration has no checks, so the run checks nothing")
         self._stopped_on = None
         try:
             if days:

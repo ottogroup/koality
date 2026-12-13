@@ -238,6 +238,20 @@ Types of changes:
 
 ### Fixed
 
+- A key written twice in a mapping of a configuration or an included file (e.g. a second `checks:` of a bundle,
+  which dropped the first one's checks) is a configuration error naming the key and its line, not the last one kept
+  silently ([#634](https://github.com/ottogroup/koality/issues/634))
+- A bundle without `checks` is a configuration error (`check_bundles.N.checks: Field required`), as the model and the
+  JSON Schema declare, not a bundle of no checks (one meant to be empty, e.g. an included file still being written,
+  takes `checks: []`); `koality validate` and `koality run` warn about a configuration without any check, whose run
+  is green ([#635](https://github.com/ottogroup/koality/issues/635))
+- `koality print` writes a date that several checks share (e.g. of a filter of the defaults) in full in each, not as
+  a YAML anchor and aliases (`&id001`, `*id001`) ([#637](https://github.com/ottogroup/koality/issues/637))
+- `koality run` names a check's creation error once, not again as its cause
+  ([#639](https://github.com/ottogroup/koality/issues/639))
+- `include` tells files apart by their identity, not their path: the including file isn't read as a bundle, and a
+  file matched twice is read once, also in another case on a case-insensitive file system (macOS's default) or by a
+  hard link ([#640](https://github.com/ottogroup/koality/issues/640))
 - A backend's `DatabaseError` while fetching a table's rows ended the run with its bare message: it's now
   `Failed to load data for table <t>` (logged as fatal), as DuckDB's errors, and `koality run`'s message names the
   backend's error's cause too; and a missing table, with `diagnostics.key_columns` set, was fetched a second time
