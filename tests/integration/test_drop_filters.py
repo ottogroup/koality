@@ -206,7 +206,7 @@ def test_a_bundles_drop_filters_is_checked_without_checks() -> None:
 
 def test_a_dropped_filter_of_an_unknown_key_is_reported_as_such() -> None:
     """The defaults' error, not drop_filters' naming no filter of the defaults."""
-    with pytest.raises(ValueError, match=r"defaults\.filters\.day\.typo\n\s+Extra inputs are not permitted"):
+    with pytest.raises(ValueError, match=r"defaults\.filters\.day\.typo\n\s+Unknown key 'typo'"):
         Config.from_yaml(
             """
 name: dim

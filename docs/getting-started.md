@@ -103,6 +103,11 @@ check_bundles:
 
 - **`extensions`**: DuckDB extensions to install (if missing) and load before `database_setup` runs, e.g. `bigquery` from the `community` repository. See [DuckDB extensions](configuration.md#duckdb-extensions).
 - **`database_setup`**: SQL commands executed when the CheckExecutor initializes. Use this to attach databases, create secrets, and configure connections.
+  A relative path in it (`ATTACH 'my_database.duckdb'`) is relative to the directory koality runs in, not to the
+  configuration's file: run from another directory, DuckDB creates a new, empty database there (koality warns of it on
+  that run).
+  Attach a database you only read with `(READ_ONLY)`, as `koality init`'s example does: a missing file is then an
+  error. The example above attaches `my_db` writable, as its `result_table` is written there.
 - **`database_accessor`**: The alias/name of your attached database. Koality uses this to identify the database type and route queries appropriately.
 
 **Example for Google Cloud BigQuery:**

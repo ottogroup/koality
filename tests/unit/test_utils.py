@@ -2,6 +2,7 @@
 """Unit tests for utility functions."""
 
 import datetime as dt
+import re
 from collections.abc import Mapping
 from typing import ClassVar
 
@@ -53,6 +54,13 @@ def test_parse_date_relative(input_date: str, days: int) -> None:
     after = dt.datetime.now(tz=dt.UTC).date()
 
     assert parsed in {(today + dt.timedelta(days=days)).isoformat() for today in (before, after)}
+
+
+@pytest.mark.parametrize("input_date", ["today-20240105", "tomorrow+99999999999", "yesterday+3000000"])
+def test_parse_date_out_of_the_range_of_dates(input_date: str) -> None:
+    """A ValueError, as of any other value that isn't a date (https://github.com/ottogroup/koality/issues/685)."""
+    with pytest.raises(ValueError, match=re.escape(f"'{input_date}' is out of the range of dates")):
+        parse_date(input_date)
 
 
 @pytest.mark.parametrize(

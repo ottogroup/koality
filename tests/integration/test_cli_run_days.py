@@ -158,6 +158,20 @@ SCHEMA = {"check_type": "SchemaCheck", "expected": {"id": "BIGINT"}, "upper_thre
         ([COUNT], ["--to", "2024-01-03"], "--from and --to go together"),
         ([COUNT], ["--from", "2024-01-02", "--to", "2024-01-01"], "--from (2024-01-02) is after --to (2024-01-01)"),
         ([COUNT], ["--from", "2024-01-02", "--to", "someday"], "--from and --to take a date"),
+        # Out of the range of dates, not an OverflowError's traceback (https://github.com/ottogroup/koality/issues/685)
+        (
+            [COUNT],
+            ["--from", "today-20240105", "--to", "today"],
+            (
+                "--from and --to take a date, e.g. 2024-01-31 or yesterday-7: "
+                "'today-20240105' is out of the range of dates"
+            ),
+        ),
+        (
+            [COUNT],
+            ["--from", "9999-12-30", "--to", "9999-12-31"],
+            "to 9999-12-31, which takes it or a date of its checks out of the range of dates (years 1 to 9999)",
+        ),
     ],
 )
 def test_errors(tmp_path: Path, checks: list[dict[str, Any]], args: list[str], error: str) -> None:
@@ -454,3 +468,23 @@ def test_included_bundles_tags_and_dropped_filters(tmp_path: Path) -> None:
     exit_code, report = _run(config_path, "--tag", "static")
     assert exit_code == EXIT_OK
     assert [(check["bundle"], check["index"], check["value"]) for check in report["checks"]] == [("totals", 1, 150.0)]
+
+
+def test_a_relative_date_moved_out_of_the_range_of_dates_is_an_error(tmp_path: Path) -> None:
+    """Not a traceback when the checks are created (https://github.com/ottogroup/koality/issues/685)."""
+    since = {"since": {"column": "d", "value": "today-7", "parse_as_date": True, "operator": ">="}}
+    config_path = _config(tmp_path, [{**COUNT, "filters": since}])
+    exit_code, output = _run(config_path, "--from", "0001-01-01", "--to", "0001-01-02")
+    assert exit_code == EXIT_ERROR
+    assert "'today-7' is out of the range of dates (years 1 to 9999)" in output
+    assert "Traceback" not in output
+
+
+def test_a_window_before_year_one_reads_all_days_up_to_the_date(tmp_path: Path) -> None:
+    """With a database_accessor, whose fetch reads the window (https://github.com/ottogroup/koality/issues/685)."""
+    nulls = {"check_type": "NullRatioCheck", "check_column": "id", "upper_threshold": 0, "window_days": 7}
+    config_path = _config(tmp_path, [nulls])
+    config_path.write_text(config_path.read_text().replace("database_accessor: ''", "database_accessor: memory"))
+    exit_code, report = _run(config_path, "--from", "0001-01-03", "--to", "0001-01-03")
+    assert exit_code == EXIT_CHECKS_FAILED, report
+    assert [(check["date"], check["metric"]) for check in report["checks"]] == [("0001-01-03", "data_exists")]
