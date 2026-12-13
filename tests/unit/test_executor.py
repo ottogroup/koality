@@ -14,7 +14,15 @@ import pytest
 from koality.backends import DuckDBBackend
 from koality.checks import CountCheck, NullRatioCheck
 from koality.exceptions import DatabaseError
-from koality.executor import CheckExecutor, _fetch_where, _filter_key, aggregate_staging, create_checks, source_fetch
+from koality.executor import (
+    CheckExecutor,
+    _fetch_where,
+    _filter_key,
+    aggregate_staging,
+    create_checks,
+    remote_fetch,
+    source_fetch,
+)
 from koality.models import Config, DatabaseProvider
 
 
@@ -588,6 +596,64 @@ def test_a_source_query_s_rows_at_a_source_comparing_text_by_a_collation_get_onl
     assert "cancelled" not in query
     # Filtered in DuckDB, on the fetched rows
     assert "status != 'cancelled'" in source_query_check.source_query()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("check", "selected"),
+    [
+        (
+            {"check_type": "RowDiffCheck", "join_columns": ["k"], "compare_columns": ["Amount", '"my col"']},
+            'SELECT "Amount", "d", "k", "my col", "shop", "status" FROM',
+        ),
+        ({"check_type": "ReconciliationCheck", "name": "n", "aggregate": "COUNT(*)"}, "SELECT * FROM"),
+    ],
+)
+def test_a_two_table_check_s_side_at_a_source_comparing_text_by_a_collation_fetches_its_rows(
+    check: dict[str, Any],
+    selected: str,
+) -> None:
+    """With a text filter, the rows its columns and filters read, without a `!=` (https://github.com/ottogroup/koality/issues/528)."""
+    filters = {
+        "day": {"column": "d", "value": "2024-01-10", "type": "date"},
+        "shop": {"column": "shop", "value": "ok", "type": "identifier"},
+        "status": {"column": "status", "operator": "!=", "value": "cancelled"},
+    }
+    config = Config.model_validate(
+        {
+            "name": "collation",
+            "database_setup": "",
+            "database_accessor": "src",
+            "defaults": {"filters": filters},
+            "check_bundles": [
+                {
+                    "name": "b",
+                    "checks": [
+                        {
+                            **check,
+                            "left_table": "t",
+                            "right_table": "t",
+                            "right_accessor": "mart",
+                            "upper_threshold": 0,
+                        },
+                    ],
+                },
+            ],
+        },
+    )
+    (two_table_check,) = create_checks(config)
+    collated = DuckDBBackend(duckdb.connect(), "mart", _provider("mssql"))
+    exact = DuckDBBackend(duckdb.connect(), "mart", _provider("postgres"))
+
+    query, of_rows = remote_fetch(two_table_check, "right", collated)
+
+    assert of_rows
+    assert query.startswith(selected)
+    assert "shop = 'ok'" in query
+    assert "cancelled" not in query
+    # Filtered in DuckDB, on the fetched rows
+    assert "status != 'cancelled'" in two_table_check.remote_query("right", collated, "rows")
+    assert remote_fetch(two_table_check, "right", exact)[1] is False
 
 
 class _FailingColumns:

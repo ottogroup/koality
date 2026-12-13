@@ -128,7 +128,9 @@ table's database in `left_accessor` or `right_accessor`, as for a
 [`ReconciliationCheck`](reconciliation.md#tables-in-two-databases). That table's join and compared columns of its
 filters' rows are read there, in that database's SQL (e.g. BigQuery's), and staged in memory; the table in the
 configuration's `database_accessor` is read as usual. Unlike a `ReconciliationCheck`'s aggregate, these are the rows
-themselves, one per key, so filter them to a day or a partition.
+themselves, one per key, so filter them to a day or a partition. Where that database compares text by a collation
+(SQL Server), a filter on a text value is applied in DuckDB on the rows read there
+([#528](https://github.com/ottogroup/koality/issues/528)).
 
 ```yaml
 database_setup: |

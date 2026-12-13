@@ -601,6 +601,40 @@ def remote_staging(
     return staging
 
 
+def fetches_remote_rows(check: TwoTableCheck, side: Literal["left", "right"], backend: Backend) -> bool:
+    """Return whether a run fetches the rows of a two-table check's side from `backend` (see `remote_fetch`)."""
+    filters = check.filters_left if side == "left" else check.filters_right
+    return not backend.compares_text_exactly and _has_text_filter(_filter_key(filters))
+
+
+def remote_fetch(check: TwoTableCheck, side: Literal["left", "right"], backend: Backend) -> tuple[str, bool]:
+    """Return the query a run sends to a two-table check's side in another database, and whether it fetches rows.
+
+    Its `remote_query`, in `backend`'s SQL; but at a source comparing text by a collation (`compares_text_exactly`),
+    e.g. SQL Server, a side with a text filter fetches the rows its filters select there (`source_filters`, only the
+    columns it reads), and its `remote_query` is computed on them in DuckDB, which filters them again exactly
+    (https://github.com/ottogroup/koality/issues/528).
+    """
+    table_ref = backend.table_ref(check.left_table if side == "left" else check.right_table)
+    if not fetches_remote_rows(check, side, backend):
+        return check.remote_query(side, backend, table_ref), False
+    filters = check.filters_left if side == "left" else check.filters_right
+    read = check.side_columns(fetched=True)[0 if side == "left" else 1]
+    columns = [*read, *sorted(_filter_columns(filters, fetched=False))]
+    if "*" in columns:
+        select = "*"
+    else:
+        # Each column once, as DuckDB names it; quoted, as a configured name may need (e.g. `"my col"`)
+        names = {_top_level_name(column).lower(): _top_level_name(column) for column in reversed(columns)}
+        select = ", ".join(quote_identifier(names[key]) for key in sorted(names))
+    where = DataQualityCheck.assemble_where_statement(
+        source_filters(filters, backend),
+        strip_dotted_columns=False,
+        dialect=backend,
+    )
+    return f"SELECT {select} FROM {table_ref} {where}", True  # noqa: S608
+
+
 def _group_condition(filter_group: frozenset, backend: Backend, *, fetched: bool = False) -> tuple[str, str]:
     """Return the condition of one check's filter group (its filters ANDed) and that of its date filters alone.
 
@@ -957,7 +991,8 @@ class CheckExecutor:
     def _stage_remote_sides(self) -> None:
         """Read what a two-table check reads of a table in another database at that source, and stage it.
 
-        A ReconciliationCheck's aggregate, one row per side, or a RowDiffCheck's rows (`TwoTableCheck.remote_query`). A
+        A ReconciliationCheck's aggregate, one row per side, or a RowDiffCheck's rows (`TwoTableCheck.remote_query`, at
+        a source comparing text by a collation maybe computed on the rows fetched from it, see `remote_fetch`). A
         missing table stops the run, as when fetching rows; another error (e.g. a function that source lacks) is the
         check's own error (https://github.com/ottogroup/koality/issues/370). An earlier staging's error and staged
         sides are cleared first, so that checks staged again don't keep them
@@ -975,12 +1010,33 @@ class CheckExecutor:
             # A database that isn't attached stops the run, as a config error
             backend = self.backend_of(accessor)
             try:
-                query = check.remote_query(side, backend, backend.table_ref(table))
+                query, of_rows = remote_fetch(check, side, backend)
                 if self.verbose:
-                    log.debug("To %s %s at %s\nQuery:\n%s", check.remote_action, table, accessor, format_sql(query))
+                    how = " (in DuckDB, on its rows read there)" if of_rows else ""
+                    log.debug(
+                        "To %s %s at %s%s\nQuery:\n%s",
+                        check.remote_action,
+                        table,
+                        accessor,
+                        how,
+                        format_sql(query),
+                    )
                 relation = backend.query(query)  # noqa: F841
                 staged = self._staged_table(name)
-                self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {staged} AS SELECT * FROM relation")  # noqa: S608
+                if of_rows:
+                    rows = self._staged_table(f"{name}_rows")
+                    self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {rows} AS SELECT * FROM relation")  # noqa: S608
+                    try:
+                        # Named as the source's table, which an aggregate may qualify a column with
+                        alias = quote_identifier(split_table_name(table)[-1])
+                        select_query = check.remote_query(side, DUCKDB_DIALECT, f"{rows} AS {alias}")
+                        if self.verbose:
+                            log.debug("Then in DuckDB, on those rows:\n%s", format_sql(select_query))
+                        self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {staged} AS {select_query}")
+                    finally:
+                        self.duckdb_client.sql(f"DROP TABLE IF EXISTS {rows}")
+                else:
+                    self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {staged} AS SELECT * FROM relation")  # noqa: S608
                 check.remote_staged[side] = name
             except (duckdb.Error, DatabaseError) as e:
                 # An interruption, also one a backend wraps, stops the run, not only this check

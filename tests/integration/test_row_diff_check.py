@@ -7,6 +7,7 @@ from typing import Any
 import duckdb
 import pytest
 
+from koality.backends import duckdb_catalog
 from koality.exceptions import DatabaseError
 from koality.executor import CheckExecutor
 from koality.explain import explain
@@ -272,6 +273,41 @@ def test_explain_and_validate_read_the_other_database() -> None:
     problems = _across(compare_columns=["nope"]).find_missing_columns()
     assert len(problems) == 2
     assert all("column 'nope' not found in table" in problem for problem in problems)
+
+
+def test_a_side_at_a_source_comparing_text_by_a_collation_is_filtered_in_duckdb(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With a text filter, its rows are read there without a `!=`, and DuckDB filters them and reads their columns.
+
+    That source would apply the `!=` otherwise (https://github.com/ottogroup/koality/issues/528).
+    """
+    # Every attached DuckDB stands in for a source comparing text by a collation, e.g. SQL Server
+    monkeypatch.setattr(duckdb_catalog, "_COLLATED_LITERALS", frozenset({"duckdb"}))
+    executor = _across(
+        filters_right={
+            "day": {"column": "day", "value": "2024-01-10", "type": "date"},
+            "s": {"column": "s", "operator": "!=", "value": "x"},
+        },
+    )
+    executor.duckdb_client.execute("ALTER TABLE mart.sales ADD COLUMN s VARCHAR DEFAULT 'ok'")
+    # Order 2, which differs, isn't of the right table's rows: DuckDB filters it out of those read there
+    executor.duckdb_client.execute("UPDATE mart.sales SET s = 'x' WHERE order_id = 2")
+    queries: list[str] = []
+    original = executor.backend_of("mart").query
+    executor.backend_of("mart").query = lambda sql: queries.append(sql) or original(sql)  # ty: ignore[invalid-assignment]
+
+    (result,) = executor.run()
+    explanation = explain(executor.config, executor)
+
+    assert (result["VALUE"], result["RESULT"]) == (0.0, "SUCCESS")
+    assert queries == [
+        (
+            'SELECT "amount", "day", "order_id", "s" FROM "mart"."sales" WHERE\n'
+            "    CAST(day AS DATE) = DATE '2024-01-10'"
+        ),
+    ]
+    assert "sales (rows read for row_diff_ratio at mart)" in [entry["table"] for entry in explanation["fetch_queries"]]
 
 
 def test_keys_table_without_diagnostics_warns(caplog: pytest.LogCaptureFixture) -> None:

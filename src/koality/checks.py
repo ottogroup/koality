@@ -3353,7 +3353,8 @@ class ReconciliationCheck(TwoTableCheck):
         filters_right: Filters for the right table only.
         left_accessor: The attached database the left table is read from, if not `database_accessor` (e.g. "pg" for a
             Postgres source): its aggregate is then computed there, in its SQL, and its rows aren't fetched
-            (https://github.com/ottogroup/koality/issues/370).
+            (https://github.com/ottogroup/koality/issues/370); but where it compares text by a collation (e.g. SQL
+            Server), with a text filter, on its rows fetched from there (`executor.remote_fetch`).
         right_accessor: Likewise for the right table.
 
     `database_accessor` and `database_provider` are as in [`DataQualityCheck`][koality.checks.DataQualityCheck]; the

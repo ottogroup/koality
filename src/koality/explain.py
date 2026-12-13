@@ -24,7 +24,9 @@ from koality.executor import (
     fetch_query,
     fetched_columns,
     fetched_names,
+    fetches_remote_rows,
     fetches_source_rows,
+    remote_fetch,
     remote_staging,
     schema_staging,
     source_fetch,
@@ -394,12 +396,10 @@ def _remote_entry(
         if not connected:
             raise
         return {"table": label, "query": None, "plan": None, "plan_error": str(e)}
-    return _fetch_entry(
-        label,
-        lambda: check.remote_query(side, backend, backend.table_ref(table)),
-        backend,
-        connected=connected,
-    )
+    if fetches_remote_rows(check, side, backend):
+        label = f"{table} (rows read for {check.name} at {accessor or 'DuckDB'})"
+    # The query a run sends (see `executor.remote_fetch`)
+    return _fetch_entry(label, lambda: remote_fetch(check, side, backend)[0], backend, connected=connected)
 
 
 def to_json(explanation: dict[str, Any], *, indent: int = 2) -> str:

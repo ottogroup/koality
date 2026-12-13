@@ -32,7 +32,7 @@ check_bundles:
 | `aggregate_right` | no | the right table's aggregate, if it differs, e.g. `SUM(revenue)` for other column names; `aggregate` by default |
 | `difference` | no | `relative` (default): `(right - left) / left`; `absolute`: `right - left` |
 | `filters_left`, `filters_right` | no | filters of one table only, each merged into the shared filter of its name, as in a [`MatchRateCheck`](matchrate.md#pitfalls) |
-| `columns_left`, `columns_right` | no | with a `database_accessor`, the columns each table's aggregate reads, which koality fetches with the filters' columns; all columns by default |
+| `columns_left`, `columns_right` | no | with a `database_accessor` (or a side in SQL Server with a text filter, [below](#tables-in-two-databases)), the columns each table's aggregate reads, which koality fetches with the filters' columns; all columns by default |
 | `left_accessor`, `right_accessor` | no | the attached database a table is read from, if not the configuration's `database_accessor` ([below](#tables-in-two-databases)); `""` for a table in DuckDB itself |
 | `check_column` | no | only shown in the results (`COLUMN`, otherwise `*`); the aggregates don't use it |
 
@@ -122,6 +122,13 @@ right table's needs another. An aggregate that database can't run (e.g. a functi
 (`ERROR`); a table missing there stops the run, as for a table whose rows are fetched. `koality explain` shows the
 query, and `koality validate --connect` looks the table's columns up in its database
 ([#370](https://github.com/ottogroup/koality/issues/370)).
+
+A database DuckDB attaches as a catalog (e.g. SQL Server or Postgres) is queried in DuckDB's SQL, which its extension
+translates. Where it compares text by a collation (SQL Server, see its
+[page](../databases/sqlserver.md#what-sql-server-runs)), a side with a filter on a text value is computed in DuckDB
+instead, on its rows fetched from there: its `columns_left` or `columns_right` and the filters' columns, all columns
+without them. Its aggregate may then qualify a column with the table's name (`orders.amount`), not with its schema
+([#528](https://github.com/ottogroup/koality/issues/528)).
 
 ## Pitfalls
 

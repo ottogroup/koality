@@ -93,11 +93,14 @@ would also count the rows with `'OK'` and `'ok '`, and a `DuplicateCheck` would 
 `aggregate_at_source`, koality doesn't compute a check at SQL Server that has a filter on a text value (a date filter
 is fine), compares text with a `ValueSetCheck`'s values or a `RangeRatioCheck`'s bounds or counts distinct values;
 their rows are fetched, and the values are DuckDB's ([#476](https://github.com/ottogroup/koality/issues/476)). A
-`ReconciliationCheck`'s side in SQL Server (`left_accessor` or `right_accessor`) is always computed there: its text
-filters follow the collation. A `FreshnessCheck`'s latest value or a `DateGapCheck`'s rows per day is computed at the
-source too, with or without `aggregate_at_source`, except with a filter on a text value: then the rows that filter
-selects in SQL Server (only the columns the check reads) are fetched, and the latest value or the rows per day are
-computed in DuckDB, which filters them again ([#506](https://github.com/ottogroup/koality/issues/506)). For a
+`ReconciliationCheck`'s or `RowDiffCheck`'s side in SQL Server (`left_accessor` or `right_accessor`) is read there:
+its aggregate, or its rows' compared columns. With a filter on a text value, its rows are fetched instead (the
+columns it reads, all of a `ReconciliationCheck`'s unless it names them in `columns_left` or `columns_right`), and
+DuckDB filters them again and computes it ([#528](https://github.com/ottogroup/koality/issues/528)). A
+`FreshnessCheck`'s latest value or a `DateGapCheck`'s rows per day is computed at the source too, with or without
+`aggregate_at_source`, except with a filter on a text value: then the rows that filter selects in SQL Server (only
+the columns the check reads) are fetched, and the latest value or the rows per day are computed in DuckDB, which
+filters them again ([#506](https://github.com/ottogroup/koality/issues/506)). For a
 `FreshnessCheck`, those are the rows of every day up to the checked one. Of the filters on a text value, only `=`,
 `IN` and `LIKE` stay in the query of the rows a check reads, which the extension may push down to SQL Server, as they
 select there DuckDB's rows and maybe more. A `!=`, `NOT IN`, `NOT LIKE` or a range (`<`, `>=`, ...) would drop rows
