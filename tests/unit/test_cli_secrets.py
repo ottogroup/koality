@@ -97,6 +97,41 @@ def test_mask_variables_skips_short_values() -> None:
     assert _mask_variables(text, variables) == "project *** in dev with token ***"
 
 
+@pytest.mark.parametrize("command", [["run"], ["validate", "--connect"]])
+def test_run_masks_a_sql_escaped_variable_value_duckdb_shows_unescaped(tmp_path: Path, command: list[str]) -> None:
+    """A value passed with '' for a SQL string, which DuckDB's error shows with ' (https://github.com/ottogroup/koality/issues/625)."""
+    config_path = _config(tmp_path, "ATTACH '/nonexistent/${TOKEN}/x.db' AS src (READ_ONLY);")
+
+    result = CliRunner().invoke(cli, [*command, "--config_path", str(config_path), "-dsv", "TOKEN=Pa55''wordQuoteXY"])
+
+    assert result.exit_code != 0
+    # DuckDB on Windows writes the path with backslashes
+    assert "/nonexistent/***/x.db" in result.output.replace("\\", "/")
+    assert "wordQuoteXY" not in result.output
+
+
+def test_mask_variables_masks_a_quote_escaped_or_not() -> None:
+    """Each value with a ' is masked as given, with '' read as ' and with ' doubled (https://github.com/ottogroup/koality/issues/625)."""
+    text = "a'bcd, a''bcd, x''yz'q and x'yz'q"
+
+    assert _mask_variables(text, {"A": "a'bcd", "X": "x''yz'q"}) == "***, ***, *** and ***"
+
+
+def test_mask_variables_masks_a_double_quote_escaped_or_not() -> None:
+    """A value for a quoted identifier, "" read as " and the reverse (https://github.com/ottogroup/koality/issues/625)."""
+    text = 'schema "Pa55"wordx" and Pa55""wordx'
+
+    assert _mask_variables(text, {"A": 'Pa55""wordx'}) == 'schema "***" and ***'
+    assert _mask_variables(text, {"A": 'Pa55"wordx'}) == 'schema "***" and ***'
+
+
+def test_mask_variables_keeps_a_short_value_in_any_spelling() -> None:
+    """A value too short to mask isn't masked doubled either, e.g. an empty SQL string."""
+    text = "x = '''' and ab''"
+
+    assert _mask_variables(text, {"Q": "''", "X": "ab'"}) == text
+
+
 @pytest.mark.parametrize("command", ["print", "run"])
 def test_validation_errors_do_not_show_variable_values(tmp_path: Path, command: str) -> None:
     """Test that a validation error, which echoes the (truncated) input, doesn't contain the value."""

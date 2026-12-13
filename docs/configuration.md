@@ -371,6 +371,9 @@ database_setup: |
 database_accessor: bq
 ```
 
+A variable's value is inserted as text, so inside a SQL string (`'${TOKEN}'`) a `'` in it has to be doubled:
+`-dsv "TOKEN=Pa55''word"` (and a `"` inside a quoted identifier). koality masks a value in both spellings.
+
 **Variable resolution order:**
 
 1. CLI options (`-dsv`) take highest priority
