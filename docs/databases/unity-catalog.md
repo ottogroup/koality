@@ -7,6 +7,17 @@ extension. It uses koality's default backend. CI runs every check type against U
 suite against emulated services), including writing results to it; Databricks itself isn't tested
 ([#449](https://github.com/ottogroup/koality/issues/449)).
 
+What only Databricks' engine serves (views, materialized views, streaming tables, row filters and column masks, tables
+that aren't Delta or are federated, workspaces that vend no credentials to other engines) is read
+[through a SQL warehouse](#through-a-sql-warehouse) instead.
+
+| | Delta files (`unity_catalog`) | SQL warehouse (`databricks`) |
+|---|---|---|
+| Reads | the tables' Delta files, with credentials Unity Catalog vends | query results from a SQL warehouse |
+| Can read | Delta tables | anything the warehouse serves: views, masked or filtered tables, other formats |
+| Costs | storage reads | the warehouse's running time (it starts on the first query) |
+| Tested | CI, against Unity Catalog OSS | not tested against Databricks: opt-in live tests exist, never run |
+
 ## Configuration
 
 ```yaml
@@ -91,6 +102,80 @@ There's no query engine at the source: DuckDB reads the Delta files itself, push
 koality's one query per table into the Delta scan, so only the files and row groups a day's filters select are read
 (`koality explain --connect` shows the scan). [`aggregate_at_source`](../configuration.md#computing-aggregates-at-the-source)
 therefore computes the aggregates in DuckDB too: it saves staging the rows, not reading them.
+
+## Through a SQL warehouse
+
+!!! warning "Not tested against Databricks"
+
+    There's no Databricks emulator and the project has no Databricks workspace, so neither CI nor the maintainers have
+    run koality through a SQL warehouse. What follows is from the extension's documentation and source. Opt-in live
+    tests exist (`tests/live_databricks/`, see
+    [CONTRIBUTING](https://github.com/ottogroup/koality/blob/main/CONTRIBUTING.md)); if you run them, or use koality
+    this way, please report what you find in [issue #572](https://github.com/ottogroup/koality/issues/572).
+
+The community [`databricks` extension](https://duckdb.org/community_extensions/extensions/databricks) attaches one
+Unity Catalog catalog and runs SQL on a SQL warehouse through the
+[SQL Statement Execution API](https://docs.databricks.com/api/workspace/statementexecution); it reads no Delta files.
+It attaches the catalog as a DuckDB database (type `databricks`), so koality's default backend reads it as any other
+catalog: no backend of its own is needed.
+
+```yaml
+name: orders-dqm
+extensions:
+  - name: databricks
+    repository: community
+database_setup: |
+  CREATE SECRET dbx (
+      TYPE databricks,
+      HOST 'my-workspace.cloud.databricks.com',
+      WAREHOUSE_ID 'abc123def456',
+      TOKEN '${DATABRICKS_TOKEN}'
+  );
+  ATTACH 'main' AS dbx (TYPE databricks, SECRET dbx);
+database_accessor: dbx
+defaults:
+  result_table: dqm.results    # dbx.dqm.results, a Delta table the warehouse creates
+  filters:
+    partition_date:
+      column: order_date
+      value: yesterday
+      type: date
+check_bundles:
+  - name: orders
+    defaults:
+      table: sales.orders      # dbx.sales.orders, i.e. main.sales.orders in Databricks
+    checks:
+      - check_type: CountCheck
+        check_column: "*"
+        lower_threshold: 1
+```
+
+- **Credentials:** a personal access token (`TOKEN`), or a service principal's `CLIENT_ID` and `CLIENT_SECRET`
+  (OAuth), in a secret of type `databricks`; pass them as [variables](../configuration.md#database-setup-variables).
+  `WAREHOUSE_ID` may be given on the `ATTACH` instead of the secret.
+- **Names:** a table is `schema.table` in the attached catalog. `ATTACH ... (SCHEMA 'sales')` exposes only that schema
+  and makes it the default, so a table is then named `orders`. `information_schema` is hidden; `koality validate
+  --connect` and a `SchemaCheck` get a table's columns from the extension's catalog metadata, which it caches.
+- **What reaches the warehouse:** the extension sends the columns of koality's one query per table and its filters,
+  which the warehouse applies, so only the selected rows are transferred. It keeps in DuckDB the filters on `FLOAT`,
+  `DOUBLE` and `JSON` columns and on columns with a collation (e.g. `UTF8_LCASE`, so text is compared exactly, as in
+  DuckDB). A date filter on a `DATE` or `TIMESTAMP_NTZ` column reaches the warehouse (DuckDB turns a `TIMESTAMP_NTZ`'s
+  day into a range); on a `TIMESTAMP` (with local time zone) column, DuckDB bounds the day only by optional filters,
+  which the extension doesn't send (as of its source for DuckDB 2.0.1). A filter kept in DuckDB is applied to every
+  row the other filters select.
+- **[`aggregate_at_source`](../configuration.md#computing-aggregates-at-the-source)** computes the aggregates in
+  DuckDB, on the columns the extension streams from the warehouse (a `COUNT(*)` asks the warehouse for the count). It
+  saves staging the rows, not transferring them: koality has no backend that sends its aggregates through the
+  extension's `databricks_query` (as it does with Snowflake's `snowflake_query`).
+- **Results:** `result_table` and `keys_table` are created in the catalog (`CREATE TABLE`, which the extension's
+  source implements, though its README lists only `CREATE TABLE AS` among the writes) and appended to with `INSERT`s,
+  which the extension sends in batches, each committed on its own: a write that fails partway (e.g. of many failing
+  rows' keys) can leave part of the run's rows. To check without writing, attach the
+  catalog `READ_ONLY`, and leave out the tables or keep them in another attached database with
+  [`result_accessor`](../results.md#results-in-another-database).
+- **The warehouse** starts on the first metadata lookup (a serverless one in seconds, a classic one in minutes), and
+  bills its running time; `koality explain --connect` shows DuckDB's plan, with no bytes or cost. A statement can wait
+  for a busy warehouse; the extension's `dbx_statement_timeout_ms` setting (default 0, no limit) cancels it.
 
 ## Platforms
 

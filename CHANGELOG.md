@@ -23,12 +23,14 @@ Types of changes:
   `window_days` days; off by default. A backend's `read_results` returns each row's `RESULT` too: `HISTORY_COLUMNS`
   has it, so a third party's backend that zips its own SELECT with it selects `RESULT` before `INSERT_TIMESTAMP`
   ([#558](https://github.com/ottogroup/koality/issues/558))
-- `missing_data` (a check's, or in the defaults): what filters that select no rows give. `fail` (the default, as
-  before) fails as `data_exists`; `warn` makes it a `WARN` that doesn't fail the run; `pass` runs the check on no
-  rows: a `CountCheck`, `RelCountChangeCheck`, `CustomSqlCheck`, `ReconciliationCheck` or `RowDiffCheck` compares its
-  value (e.g. a count of 0) with its thresholds, any other check passes without a value; a two-table check with rows
-  in one table runs as usual (but a `MatchRateCheck` without rows on the left passes). So a count that should be 0,
-  or a table that is empty by design on some days, can pass ([#569](https://github.com/ottogroup/koality/issues/569))
+- Databricks through a SQL warehouse, with the community `databricks` extension, is documented next to the Delta route
+  (with when to use which): it attaches a catalog that koality's default backend reads, with the fetch query's columns
+  and filters sent to the warehouse, for what only Databricks' engine serves (views, masked tables, other formats).
+  Not tested against Databricks: opt-in live tests (`tests/live_databricks/`, `poe test_databricks_live`) need a
+  workspace ([#572](https://github.com/ottogroup/koality/issues/572))
+- Snowflake: the docs say which day a `TIMESTAMP_LTZ` or `TIMESTAMP_TZ` value may belong to (the session's or its
+  offset's in Snowflake, the UTC day in DuckDB) and how to make them agree, and the opt-in live tests have a test of
+  it; not verified against Snowflake ([#574](https://github.com/ottogroup/koality/issues/574))
 - `result_accessor`: the attached database `result_table` and `keys_table` are in, if not `database_accessor`'s. Its
   backend writes them and reads `result_table`'s history for adaptive thresholds, so a BigQuery or Snowflake source,
   which takes every table name as its own, can stay read-only while the results go to e.g. a DuckDB file
@@ -119,6 +121,12 @@ Types of changes:
   runs every check type against Delta tables in a directory, and the contract suite against emulated services against
   Parquet files on Azurite and fake-gcs-server, where it also pins that a date filter reads only its hive partition
   ([#570](https://github.com/ottogroup/koality/issues/570), [#573](https://github.com/ottogroup/koality/issues/573))
+- `missing_data` (a check's, or in the defaults): what filters that select no rows give. `fail` (the default, as
+  before) fails as `data_exists`; `warn` makes it a `WARN` that doesn't fail the run; `pass` runs the check on no
+  rows: a `CountCheck`, `RelCountChangeCheck`, `CustomSqlCheck`, `ReconciliationCheck` or `RowDiffCheck` compares its
+  value (e.g. a count of 0) with its thresholds, any other check passes without a value; a two-table check with rows
+  in one table runs as usual (but a `MatchRateCheck` without rows on the left passes). So a count that should be 0,
+  or a table that is empty by design on some days, can pass ([#569](https://github.com/ottogroup/koality/issues/569))
 
 ### Changed
 
