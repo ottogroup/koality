@@ -740,21 +740,29 @@ class _Check(_CheckDefaults):
         """
         # Also a MatchRateCheck's table-specific filters (https://github.com/ottogroup/koality/issues/348)
         for field, filter_name, filter_config in _all_filters(self):
+            # Not one of `value: null` and operator "!=", which selects IS NOT NULL of its column, also an identifier
+            # filter's (https://github.com/ottogroup/koality/issues/593)
+            is_not_null = filter_config.value is None and filter_config.operator == "!="
             # Skip identifier filters without concrete values (naming-only)
-            if filter_config.type == "identifier" and (filter_config.value is None or filter_config.value == "*"):
+            if filter_config.type == "identifier" and filter_config.value == "*":
                 continue
 
             # Skip partial filters with no value
-            if filter_config.value is None:
+            if filter_config.value is None and not is_not_null:
                 continue
 
             # Filter has a value but no column - this is an error
-            if filter_config.column is None:
+            if filter_config.column is None and not (
+                is_not_null and _each_table_gives_a_column(self, field, filter_name)
+            ):
                 of_field = "" if field == "filters" else f" of {field}"
                 # A table's own filter merges into the shared one of its name, so it lacks a key only without one
                 replaces = "" if field == "filters" else " (no shared filter of its name gives it one)"
+                if is_not_null and field == "filters" and "filters_left" in type(self).model_fields:
+                    replaces = ", or to each table's filter of its name (filters_left and filters_right)"
+                value = "null and operator '!=' (IS NOT NULL)" if is_not_null else f"'{filter_config.value}'"
                 msg = (
-                    f"Filter '{filter_name}'{of_field} has value '{filter_config.value}' "
+                    f"Filter '{filter_name}'{of_field} has value {value} "
                     f"but no column specified. Add 'column: <column_name>' to the filter definition{replaces}."
                 )
                 raise ValueError(msg)
@@ -1456,6 +1464,25 @@ def _all_filters(check: _Check) -> list[tuple[str, str, FilterConfig]]:
     """Return a check's filters as (field, name, config), also a MatchRateCheck's filters_left and filters_right."""
     fields = ("filters", "filters_left", "filters_right")
     return [(field, name, config) for field in fields for name, config in (getattr(check, field, None) or {}).items()]
+
+
+def _each_table_gives_a_column(check: _Check, field: str, name: str) -> bool:
+    """Return whether each table of a two-table check replaces its shared filter `name`'s missing column.
+
+    With a column, or with a value or another operator than "!=", as its own filter of that name, merged into it.
+    """
+    if field != "filters" or "filters_left" not in type(check).model_fields:
+        return False
+    sides = [(getattr(check, side, None) or {}).get(name) for side in ("filters_left", "filters_right")]
+    return all(
+        own is not None
+        and (
+            own.column is not None
+            or own.value is not None
+            or ("operator" in own.model_fields_set and own.operator != "!=")
+        )
+        for own in sides
+    )
 
 
 def _identifier_filters(check: _Check) -> list[tuple[str, FilterConfig]]:

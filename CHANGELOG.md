@@ -116,6 +116,9 @@ Types of changes:
 
 ### Changed
 
+- An error raised while a check is created (e.g. a `RelCountChangeCheck` without a date filter) names its bundle and
+  index, as the config's validation errors do: `Bundle 'orders', check 1 (RelCountChangeCheck): ...`
+  ([#604](https://github.com/ottogroup/koality/issues/604))
 - koality's own DuckDB connection runs in UTC (`SET TimeZone = 'UTC'`): a date filter on a TIMESTAMPTZ column selects
   its rows of the UTC day, not of the machine's time zone's day, as koality's dates (e.g. `today`) are UTC, and so
   do your own SQL's time functions (`current_date`, `date_trunc('day', …)` of a TIMESTAMPTZ) in a `CustomSqlCheck` or
@@ -163,6 +166,14 @@ Types of changes:
 
 ### Fixed
 
+- An identifier filter with `value: null` and `operator: "!="`, which selects the rows whose column isn't NULL, names
+  its results so (`shop!=NULL`, or `!=NULL` with `identifier_format: filter_name` or `column_name`), not with
+  `identifier_placeholder` as a check over every row, whose results in `result_table` and `adaptive_thresholds`'
+  history they shared; without a `column` (of its own, or of each table's filter of its name in a two-table check),
+  it is rejected rather than ignored, selecting every row
+  ([#593](https://github.com/ottogroup/koality/issues/593))
+- A check called again (Python API) drops an earlier call's message, e.g. of missing data, when it passes
+  ([#602](https://github.com/ottogroup/koality/issues/602))
 - `adaptive_thresholds` couldn't read the history from a `result_table` in SQLite, which stores `DATE` and
   `INSERT_TIMESTAMP` as text: from the second run on, the run stopped before any check ran; both are now read as a
   date and a timestamp from any catalog ([#545](https://github.com/ottogroup/koality/issues/545))

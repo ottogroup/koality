@@ -15,7 +15,7 @@ import pytest
 
 from koality.backends import DuckDBBackend
 from koality.checks import CountCheck, NullRatioCheck
-from koality.exceptions import DatabaseError
+from koality.exceptions import DatabaseError, KoalityError
 from koality.executor import (
     CheckExecutor,
     _fetch_where,
@@ -832,3 +832,36 @@ def test_alert_errors_are_logged_masked(
     assert caplog.text.count("Could not send the alerts") == 2  # the error alert's and the run's
     assert caplog.text.count("bad value ***") == 3
     assert "s3cr3t" not in caplog.text
+
+
+def test_an_error_creating_a_check_names_its_bundle_and_index() -> None:
+    """As the config model's errors do, in a config of many bundles (https://github.com/ottogroup/koality/issues/604)."""
+    config = Config.model_validate(
+        {
+            "name": "n",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {},
+            "check_bundles": [
+                {
+                    "name": "orders",
+                    "checks": [
+                        {"check_type": "CountCheck", "table": "t", "check_column": "*", "lower_threshold": 1},
+                        {
+                            "check_type": "RelCountChangeCheck",
+                            "table": "t",
+                            "check_column": "*",
+                            "rolling_days": 3,
+                            "upper_threshold": 1,
+                        },
+                    ],
+                },
+            ],
+        },
+    )
+
+    with pytest.raises(
+        KoalityError,
+        match=r"^Bundle 'orders', check 1 \(RelCountChangeCheck\): RelCountChangeCheck requires a filter with type=",
+    ):
+        create_checks(config)

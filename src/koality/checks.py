@@ -747,24 +747,28 @@ class DataQualityCheck(abc.ABC):
         identifier_filter_result = self.get_identifier_filter(filters)
         if identifier_filter_result:
             filter_name, filter_config = identifier_filter_result
-            # If value key is missing or explicitly None, treat as identifier_placeholder (meaning "no specific value")
-            if "value" in filter_config and filter_config["value"] is not None:
-                value = filter_config["value"]
-            else:
-                value = self.identifier_placeholder
+            value = filter_config.get("value")
             column = filter_config.get("column", "")
+            operator = "="
+            if value is None and filter_config.get("operator") == "!=" and column:
+                # It selects the rows whose column isn't NULL, not every row: named so, its results aren't those of
+                # a check over every row (https://github.com/ottogroup/koality/issues/593)
+                operator, value = "!=", "NULL"
+            elif value is None:
+                # No specific value: every identifier
+                value = self.identifier_placeholder
 
             if self.identifier_format == "identifier":
                 # Format as "column=value"
-                self.identifier = f"{column}={value}" if column else str(value)
+                self.identifier = f"{column}{operator}{value}" if column else str(value)
                 self.identifier_column = "IDENTIFIER"
             elif self.identifier_format == "filter_name":
                 # Use filter name as column, value as-is
-                self.identifier = str(value)
+                self.identifier = str(value) if operator == "=" else f"{operator}{value}"
                 self.identifier_column = filter_name.upper()
             else:  # column_name
                 # Use database column name as column, value as-is
-                self.identifier = str(value)
+                self.identifier = str(value) if operator == "=" else f"{operator}{value}"
                 self.identifier_column = identifier_column_name(column) if column else "IDENTIFIER"
         else:
             self.identifier = "ALL"
@@ -1031,6 +1035,8 @@ class DataQualityCheck(abc.ABC):
         self.diagnostics = None
         self.failing_keys = []
         self.crossed = None
+        # Set below only for a failure, warning or error (https://github.com/ottogroup/koality/issues/602)
+        self.message = None
         try:
             result, error = self._query_result(duckdb_client)
         except CheckError as e:
@@ -1117,7 +1123,7 @@ class DataQualityCheck(abc.ABC):
         """Execute the data quality check and return results."""
         # Nothing of an earlier run's, also when the data is missing and the check doesn't run
         self.diagnostics, self.crossed, self.failing_keys = None, None, []
-        self.data_check_error = None
+        self.data_check_error, self.message = None, None
         data_check_result = self.data_check(duckdb_client)
         if data_check_result:
             return data_check_result
