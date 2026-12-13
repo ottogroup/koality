@@ -173,6 +173,17 @@ Types of changes:
   do, and store it unrounded in `result_table` (e.g. `0.0004`, not `0.0`): rounded to 3 decimals, a strict threshold
   (`upper_threshold: 0`, `lower_threshold: 1`) passed with up to 0.05% offending rows
   ([#544](https://github.com/ottogroup/koality/issues/544))
+- `RelCountChangeCheck` compares its unrounded change with the thresholds and stores it unrounded (e.g. `0.0004`, not
+  `0.0`), computed from the counts' sum without floating-point error; `RelChangeCheck` rounds to 9 decimals, which
+  leaves out floating-point error: rounded to 3 decimals, `lower_threshold: 0` or `upper_threshold: 0` passed a change
+  of up to ±0.0005 ([#584](https://github.com/ottogroup/koality/issues/584))
+- With `aggregate_at_source`, a `ValueSetCheck` (and `ValuesInSetCheck`, `RollingValuesInSetCheck`) whose `value_set`
+  has a number or boolean is computed at a source DuckDB reads (e.g. a DuckDB file, Postgres or MySQL) again, its
+  text comparison with a text column included; its rows are fetched where the source's SQL can't tell a text column
+  by its type (e.g. BigQuery, Snowflake, Redshift), compares text by a collation (SQL Server), crashes on the
+  aggregate (ClickHouse, [#580](https://github.com/ottogroup/koality/issues/580)) or computes it itself (Oracle), and
+  in Athena, where it's untested
+  ([#585](https://github.com/ottogroup/koality/issues/585))
 - A `ValueSetCheck` (and `ValuesInSetCheck`, `RollingValuesInSetCheck`) whose `value_set` has a number or boolean
   (e.g. `[1, 2]`) compares it as text with a text or ENUM column, as a set mixing text and numbers: DuckDB cast the
   column to the numbers' type, counting `'01'` as `1` and erroring on text that isn't a number instead of failing. A
