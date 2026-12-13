@@ -220,9 +220,9 @@ def _dollar_quoted(sql: str) -> str:
 class BigQueryBackend(Backend):
     """Runs SQL in BigQuery itself, through `bigquery_query` (reads, which supports views) and `bigquery_execute`.
 
-    `table` and `result_table` are passed to BigQuery as written (`dataset.table` or `project.dataset.table`),
-    and filter values are written as BigQuery literals. `query_options` are named arguments passed to every
-    `bigquery_query` call; a subclass setting it to `{"use_rest_api": True}` reads results through the REST API
+    `table`, `result_table` and `keys_table` (`dataset.table` or `project.dataset.table`) are put in backticks
+    (`table_ref`), and filter values are written as BigQuery literals. `query_options` are named arguments passed to
+    every `bigquery_query` call; a subclass setting it to `{"use_rest_api": True}` reads results through the REST API
     instead of the Storage Read API (e.g. for an emulator, or without permission to create read sessions).
     """
 
@@ -439,7 +439,7 @@ class BigQueryBackend(Backend):
         )
         metrics = ", ".join(bigquery_literal(name) for name in metric_names)
         sql = (
-            f"SELECT {selected} FROM {result_table} "  # noqa: S608
+            f"SELECT {selected} FROM {self.table_ref(result_table)} "  # noqa: S608
             f"WHERE `DATE` >= DATE {bigquery_literal(dates[0].isoformat())} "
             f"AND `DATE` < DATE {bigquery_literal(dates[1].isoformat())} "
             f"AND `METRIC_NAME` IN ({metrics}) AND `RESULT` <> 'ERROR' AND `VALUE` IS NOT NULL"
@@ -487,7 +487,9 @@ class BigQueryBackend(Backend):
             + ")"
             for row in rows
         )
-        insert = f"INSERT INTO {result_table} ({column_list}) VALUES {values}"  # noqa: S608
+        # In backticks as a check's table, e.g. one with a dash (https://github.com/ottogroup/koality/issues/554)
+        table_ref = self.table_ref(result_table)
+        insert = f"INSERT INTO {table_ref} ({column_list}) VALUES {values}"  # noqa: S608
         # Inserted first, and the table created only if BigQuery doesn't find it: a DDL statement may need permission to
         # create tables in the dataset, which an account that may only insert into the table lacks; an existing table
         # takes one statement (https://github.com/ottogroup/koality/issues/331)
@@ -498,7 +500,7 @@ class BigQueryBackend(Backend):
                 msg = f"Could not insert rows into table {result_table}"
                 raise DatabaseError(msg) from e
             try:
-                self.query(f"CREATE TABLE IF NOT EXISTS {result_table} ({column_definitions})")
+                self.query(f"CREATE TABLE IF NOT EXISTS {table_ref} ({column_definitions})")
             except duckdb.Error as create_error:
                 msg = f"Could not create table {result_table}, which inserting rows didn't find ({e})"
                 raise DatabaseError(msg) from create_error

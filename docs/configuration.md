@@ -124,7 +124,8 @@ If a table without a schema (e.g. `orders`) does not exist in the `database_acce
 the session's current database (e.g. `database_accessor: memory`, or after `USE warehouse`), Koality logs a warning
 and reads a `TEMP` table of that name instead. It never reads a table from any other catalog.
 
-For BigQuery, `table` is passed to BigQuery as written, e.g. `dataset.table` or `project.dataset.table`.
+For BigQuery, `table` (e.g. `dataset.table` or `project.dataset.table`) is put in backticks, part by part if a part
+is quoted.
 
 ### Computing aggregates at the source
 

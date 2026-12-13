@@ -1455,9 +1455,20 @@ def test_results_persist_to_postgres(
 
 @pytest.mark.services
 @pytest.mark.usefixtures("registry")
+@pytest.mark.parametrize(
+    ("result_table", "reference"),
+    [
+        ("contract.koality_results", "`contract.koality_results`"),
+        # Put in backticks as a check's table is (https://github.com/ottogroup/koality/issues/554)
+        ("contract.koality-results", "`contract.koality-results`"),
+        ('"contract".koality_results2', "`contract`.`koality_results2`"),
+    ],
+)
 def test_results_persist_to_bigquery(
     bigquery_service: Service,
     make_executor: Callable[[Config], CheckExecutor],
+    result_table: str,
+    reference: str,
 ) -> None:
     """The first run creates the result table, the second finds it and only inserts.
 
@@ -1468,7 +1479,7 @@ def test_results_persist_to_bigquery(
     register_backend(bigquery_service.backend)
     conn = _connect(bigquery_service.database_setup)
     try:
-        conn.execute("CALL bigquery_execute('bq', 'DROP TABLE IF EXISTS contract.koality_results')")
+        conn.execute("CALL bigquery_execute('bq', ?)", [f"DROP TABLE IF EXISTS {reference}"])
     finally:
         conn.close()
     config = Config.model_validate(
@@ -1476,7 +1487,7 @@ def test_results_persist_to_bigquery(
             "name": "bigquery-results",
             "database_setup": bigquery_service.database_setup,
             "database_accessor": "bq",
-            "defaults": {"result_table": "contract.koality_results", "filters": DATE_FILTER},
+            "defaults": {"result_table": result_table, "filters": DATE_FILTER},
             "check_bundles": [
                 {
                     "name": "bundle",
@@ -1512,14 +1523,18 @@ def test_results_persist_to_bigquery(
         assert not executor.check_errored, executor.result_dicts
 
     assert sum(statement.startswith("CREATE TABLE") for statement in statements) == 1
+    day = dt.date.fromisoformat(DATE)
+    history = executor.backend.read_results(result_table, "IDENTIFIER", ["row_count"], (day, day + dt.timedelta(1)))
     conn = _connect(bigquery_service.database_setup)
     try:
         [(count,)] = conn.execute(
-            "SELECT * FROM bigquery_query('bq', 'SELECT COUNT(*) FROM contract.koality_results', use_rest_api := true)",
+            "SELECT * FROM bigquery_query('bq', ?, use_rest_api := true)",
+            [f"SELECT COUNT(*) FROM {reference}"],  # noqa: S608
         ).fetchall()
     finally:
         conn.close()
     assert count == 2
+    assert len(history) == 2
 
 
 @pytest.mark.services
@@ -1854,19 +1869,26 @@ def test_results_and_keys_persist_to_unity_catalog(
     assert keys == [("amount_null_ratio", '{"skuCode": "X 1"}')] * 2
 
 
-def test_results_and_keys_persist_to_ducklake(
+@pytest.mark.parametrize("local", [backend for backend in BACKENDS if backend.accessor], ids=lambda b: b.name)
+def test_results_and_keys_persist_to_a_local_catalog(
+    local: Backend,
     tmp_path: Path,
     make_executor: Callable[[Config], CheckExecutor],
 ) -> None:
-    """result_table and keys_table in a DuckLake catalog: created, appended, and read back as adaptive history."""
-    if reason := _extension_unavailable("ducklake"):
-        pytest.skip(f"DuckDB's ducklake extension is not available: {reason}")
-    setup = _setup_attached("ATTACH 'ducklake:{path}' AS src (DATA_PATH '{path}.files')", structs=True)(tmp_path)
+    """result_table and keys_table in an attached catalog: created, appended, and read back as adaptive history.
+
+    DuckLake (https://github.com/ottogroup/koality/issues/446), and SQLite, which stores DATE and TIMESTAMP as text
+    (https://github.com/ottogroup/koality/issues/545).
+    """
+    if local.name in ("sqlite", "ducklake") and (reason := _extension_unavailable(local.name)):
+        pytest.skip(f"DuckDB's {local.name} extension is not available: {reason}")
+    assert local.database_setup is not None
+    setup = local.database_setup(tmp_path)
 
     def config(day: str) -> Config:
         return Config.model_validate(
             {
-                "name": "ducklake-results",
+                "name": "local-results",
                 "database_setup": setup,
                 "database_accessor": "src",
                 "defaults": {
@@ -1904,10 +1926,10 @@ def test_results_and_keys_persist_to_ducklake(
         executor.run()
         assert not executor.check_errored, executor.result_dicts
         if day != days[-1]:
-            # A DuckLake catalog's metadata file is attached by one connection at a time
+            # A database file (a DuckLake catalog's metadata file) is attached by one connection at a time
             executor.duckdb_client.close()
 
-    # The last day's count's thresholds come from the three days before, read from the lake: 2 rows ± 50%
+    # The last day's count's thresholds come from the three days before, read from the catalog: 2 rows ± 50%
     count = executor.checks[0]
     assert (count.lower_threshold, count.upper_threshold) == (1.0, 3.0)
     conn = executor.duckdb_client

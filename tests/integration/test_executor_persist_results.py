@@ -274,18 +274,50 @@ def test_bigquery_sql(monkeypatch: pytest.MonkeyPatch, exists: bool) -> None:  #
 
     if exists:
         (insert,) = queries
-        assert insert.startswith("INSERT INTO dqm.results")
+        assert insert.startswith("INSERT INTO `dqm.results`")
         return
     first_insert, create, insert = queries
     assert first_insert == insert
-    assert create.startswith("CREATE TABLE IF NOT EXISTS dqm.results (")
+    assert create.startswith("CREATE TABLE IF NOT EXISTS `dqm.results` (")
     assert "`TABLE` STRING" in create
     assert "`VALUE` FLOAT64" in create
     assert "`LOWER_THRESHOLD` FLOAT64" in create
-    assert insert.startswith("INSERT INTO dqm.results (`DATE`, `METRIC_NAME`, `TABLE`, `IDENTIFIER`,")
+    assert insert.startswith("INSERT INTO `dqm.results` (`DATE`, `METRIC_NAME`, `TABLE`, `IDENTIFIER`,")
     assert r"'shop=O\'Brien'" in insert
     assert "CAST('-Infinity' AS FLOAT64)" in insert
     assert "CAST('+Infinity' AS FLOAT64)" in insert
+
+
+@pytest.mark.parametrize(
+    ("table", "reference"),
+    [("dqm.koality-results", "`dqm.koality-results`"), ('"dqm".results', "`dqm`.`results`")],
+    ids=["dash", "double-quoted part"],
+)
+def test_bigquery_quotes_result_table_as_a_check_s_table(
+    monkeypatch: pytest.MonkeyPatch,
+    table: str,
+    reference: str,
+) -> None:
+    """Written, created and read in backticks, as a check's table (https://github.com/ottogroup/koality/issues/554)."""
+    backend = BigQueryBackend(duckdb.connect(), "bq", None)
+    queries: list[str] = []
+
+    def fake_query(_: BigQueryBackend, sql: str) -> duckdb.DuckDBPyRelation:
+        queries.append(sql)
+        if sql.startswith("INSERT") and len(queries) == 1:
+            raise duckdb.BinderException(MISSING_TABLE)
+        return duckdb.connect().sql("SELECT 1 WHERE false")
+
+    monkeypatch.setattr(BigQueryBackend, "query", fake_query)
+
+    backend.write_results(table, [_result()], "IDENTIFIER", dt.datetime(2024, 1, 1, tzinfo=dt.UTC))
+    backend.read_results(table, "IDENTIFIER", ["row_count"], (dt.date(2024, 1, 1), dt.date(2024, 1, 8)))
+
+    assert backend.table_ref(table) == reference
+    insert, create, _, read = queries
+    assert insert.startswith(f"INSERT INTO {reference} (")
+    assert create.startswith(f"CREATE TABLE IF NOT EXISTS {reference} (")
+    assert f" FROM {reference} WHERE " in read
 
 
 def test_bigquery_insert_error_repeating_a_value_creates_no_table(monkeypatch: pytest.MonkeyPatch) -> None:
