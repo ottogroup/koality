@@ -62,9 +62,8 @@ def send_alerts(executor: "CheckExecutor") -> None:
     if not found:
         return
     records = check_records(executor)
-    positions = [position for position, bundle in enumerate(executor.config.check_bundles) for _ in bundle.checks]
     for alert, bundles in found:
-        alert_records = [record for record, position in zip(records, positions, strict=True) if position in bundles]
+        alert_records = _bundles_records(executor.config, records, bundles)
         results = {_RESULTS[on] for on in alert.on}
         if any(record["result"] in results for record in alert_records):
             _send(alert, payload(alert, executor.config.name, alert_records))
@@ -85,15 +84,20 @@ def send_run_error_alerts(
     `records` (`check_records`) of the bundles that send to it, as the checks' alert
     (https://github.com/ottogroup/koality/issues/354).
     """
-    positions = [position for position, bundle in enumerate(config.check_bundles) for _ in bundle.checks]
     for alert, bundles in destinations(config):
         if "error" in alert.on:
-            alert_records = (
-                []
-                if records is None
-                else [record for record, position in zip(records, positions, strict=True) if position in bundles]
-            )
+            alert_records = [] if records is None else _bundles_records(config, records, bundles)
             _send(alert, payload(alert, config.name, alert_records, error=error, checks_ran=checks_ran))
+
+
+def _bundles_records(config: Config, records: list[dict[str, Any]], bundles: set[int]) -> list[dict[str, Any]]:
+    """Return the `records` of the checks of the bundles at the positions `bundles` of `config`.
+
+    By the bundle's name, as a run of some of the checks (https://github.com/ottogroup/koality/issues/537) or of several
+    days has records of some bundles, or several of a check.
+    """
+    names = {config.check_bundles[position].name for position in bundles}
+    return [record for record in records if record["bundle"] in names]
 
 
 def destinations(config: Config) -> list[tuple[AlertConfig, set[int]]]:

@@ -15,9 +15,10 @@ import pytest
 
 from koality.backends import DuckDBBackend
 from koality.checks import CountCheck, NullRatioCheck
-from koality.exceptions import DatabaseError
+from koality.exceptions import DatabaseError, KoalityError
 from koality.executor import (
     CheckExecutor,
+    Selection,
     _fetch_where,
     _fetched_select,
     _filter_key,
@@ -843,3 +844,62 @@ def test_alert_errors_are_logged_masked(
     assert caplog.text.count("Could not send the alerts") == 2  # the error alert's and the run's
     assert caplog.text.count("bad value ***") == 3
     assert "s3cr3t" not in caplog.text
+
+
+def _tagged_config() -> Config:
+    return Config.model_validate(
+        {
+            "name": "tags",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {"tags": ["daily"], "lower_threshold": 0},
+            "check_bundles": [
+                {
+                    "name": "orders",
+                    "defaults": {"table": "orders", "tags": ["hourly"]},
+                    "checks": [
+                        {"check_type": "CountCheck", "check_column": "*"},
+                        {"check_type": "CountCheck", "check_column": "*", "tags": ["nightly"], "lower_threshold": 1},
+                    ],
+                },
+                {
+                    "name": "products",
+                    "defaults": {"table": "products"},
+                    "checks": [{"check_type": "CountCheck", "check_column": "*"}],
+                },
+            ],
+        },
+    )
+
+
+def test_tags_are_inherited_and_replaced() -> None:
+    """A check's tags come from the nearest defaults, its own replace them (https://github.com/ottogroup/koality/issues/537)."""
+    config = _tagged_config()
+    assert [[check.tags for check in bundle.checks] for bundle in config.check_bundles] == [
+        [["hourly"], ["nightly"]],
+        [["daily"]],
+    ]
+    # Not what a check measures: the two counts of orders are the same metric, only their thresholds differ
+    assert len(create_checks(config)) == 3
+
+
+def test_selection() -> None:
+    """A check matches one of each option's values, and every option given."""
+    config = _tagged_config()
+    assert Selection().positions(config) == [("orders", 0), ("orders", 1), ("products", 0)]
+    assert Selection(tags=["hourly", "daily"]).positions(config) == [("orders", 0), ("products", 0)]
+    assert Selection(bundles=["orders"], exclude_tags=["hourly"]).positions(config) == [("orders", 1)]
+    assert Selection(check_types=["NullRatioCheck"]).positions(config) == []
+    assert Selection(bundles=["orders"], tags=["nightly"]).options() == "--bundle orders --tag nightly"
+    with pytest.raises(KoalityError, match="No check has the tag 'weekly'; the checks' tags are 'daily', 'hourly'"):
+        Selection(exclude_tags=["weekly"]).check(config)
+    with pytest.raises(KoalityError, match="No check type 'Count'"):
+        Selection(check_types=["Count"]).check(config)
+
+
+def test_executor_creates_the_selected_checks() -> None:
+    """With their positions in the configuration, which the report names them by."""
+    executor = CheckExecutor(_tagged_config(), selection=Selection(tags=["nightly", "daily"]))
+    checks = executor._instantiate_checks()  # noqa: SLF001
+    assert [check.table for check in checks] == ["orders", "products"]
+    assert executor.check_positions == [("orders", 1), ("products", 0)]

@@ -129,6 +129,7 @@ check without a value writes its own result (`VALUE` NULL) to `result_table`, wh
 | `missing_data` | `fail` | `warn` or `pass`: what filters that select no rows give ([below](#missing-data)) |
 | `extra_info` | | text appended to the failure message |
 | `date_info` | | text shown after the date in the failure message |
+| `tags` | | names to select checks by: `koality run --tag`, `--exclude-tag` ([details](../getting-started.md#run-some-of-the-checks)) |
 | `diagnostics` | enabled, 10 values | what a failed check reports; `false` turns it off ([diagnostics](../results.md#diagnostics)) |
 | `adaptive_thresholds` | | thresholds from the check's history in `result_table` ([below](#adaptive-thresholds)) |
 | `metric_name` | generated | the check's metric name (letters, digits and `_`) instead of e.g. `price_range_ratio` |

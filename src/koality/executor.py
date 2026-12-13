@@ -12,9 +12,9 @@ import re
 import traceback
 import uuid
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 import duckdb
 from tqdm import tqdm
@@ -186,6 +186,64 @@ def _filter_key(filters: dict[str, dict[str, Any]]) -> frozenset:
     )
 
 
+class Selection(NamedTuple):
+    """The checks a run selects (`koality run --bundle/--check-type/--tag/--exclude-tag`), all by default.
+
+    A check is selected if it is in one of `bundles`, of one of `check_types` and has one of `tags` (each: any if
+    empty), and has none of `exclude_tags` (https://github.com/ottogroup/koality/issues/537).
+    """
+
+    bundles: Collection[str] = ()
+    check_types: Collection[str] = ()
+    tags: Collection[str] = ()
+    exclude_tags: Collection[str] = ()
+
+    def check(self, config: Config) -> None:
+        """Raise KoalityError for a bundle, check type or tag that `config` doesn't have.
+
+        A typo would select no check, or, excluded, every check; a check type of another config is a typo there.
+        """
+        if unknown := set(self.bundles) - {bundle.name for bundle in config.check_bundles}:
+            names = ", ".join(repr(bundle.name) for bundle in config.check_bundles)
+            msg = f"No bundle named {', '.join(map(repr, sorted(unknown)))}; the bundles are {names}"
+            raise KoalityError(msg)
+        if unknown := set(self.check_types) - set(CHECK_MAP):
+            msg = f"No check type {', '.join(map(repr, sorted(unknown)))}; the types are {', '.join(sorted(CHECK_MAP))}"
+            raise KoalityError(msg)
+        known = {tag for bundle in config.check_bundles for check in bundle.checks for tag in check.tags or ()}
+        if unknown := (set(self.tags) | set(self.exclude_tags)) - known:
+            names = ", ".join(map(repr, sorted(known))) if known else "none"
+            msg = f"No check has the tag {', '.join(map(repr, sorted(unknown)))}; the checks' tags are {names}"
+            raise KoalityError(msg)
+
+    def selects(self, bundle: str, check: CHECK) -> bool:
+        """Return whether the check `check` of the bundle named `bundle` is selected."""
+        check_tags = set(check.tags or ())
+        return (
+            (not self.bundles or bundle in self.bundles)
+            and (not self.check_types or check.check_type in self.check_types)
+            and (not self.tags or bool(check_tags & set(self.tags)))
+            and not check_tags & set(self.exclude_tags)
+        )
+
+    def positions(self, config: Config) -> list[tuple[str, int]]:
+        """Return the selected checks of `config` as their bundle's name and index in the bundle."""
+        return [
+            (bundle.name, index)
+            for bundle in config.check_bundles
+            for index, check in enumerate(bundle.checks)
+            if self.selects(bundle.name, check)
+        ]
+
+    def options(self) -> str:
+        """Return the selection as `koality run` options, e.g. for a message."""
+        return " ".join(
+            f"{option} {value}"
+            for option, values in zip(("--bundle", "--check-type", "--tag", "--exclude-tag"), self, strict=True)
+            for value in values
+        )
+
+
 def create_checks(
     config: Config,
     database_provider: DatabaseProvider | None = None,
@@ -216,7 +274,7 @@ def _create_checks(config: Config, database_provider: DatabaseProvider | None) -
     for check_bundle in config.check_bundles:
         for index, check_config in enumerate(check_bundle.checks):
             check_factory = CHECK_MAP[check_config.check_type]
-            check_kwargs = check_config.model_dump(exclude={"check_type"}, exclude_none=True)
+            check_kwargs = check_config.model_dump(exclude={"check_type", "tags"}, exclude_none=True)
             # A MatchRateCheck merges its table filters into the shared ones again: with a `value: null` dropped, a
             # filter would take the shared one's value (https://github.com/ottogroup/koality/issues/350)
             for side in ("filters_left", "filters_right"):
@@ -267,6 +325,7 @@ _REPORTING_OPTIONS = frozenset(
         "metric_name",
         "severity",
         "missing_data",
+        "tags",
         # A CustomSqlCheck's or ConditionCheck's: what's fetched (one fetch per table for all its checks) and what the
         # diagnostics show (https://github.com/ottogroup/koality/issues/363)
         "columns",
@@ -879,6 +938,8 @@ class CheckExecutor:
         verbose: Whether to log each check's query (default: the config's `defaults.verbose`), at DEBUG level on the
             `koality.executor` logger, which `koality run` shows then; in Python, configure that logger's level.
         send_alerts: Whether a run sends the config's `alerts` (see `koality.alerts`), e.g. False for a trial run.
+        selection: The checks to run (`Selection`), all by default; the caller checks that it names what the config has
+            (`Selection.check`). Only they are created, fetched for, run, written, reported and alerted.
         writes_log: Whether the executor writes the config's `log_path`, also when its `database_setup` fails here:
             False for one that doesn't run the checks (e.g. to call `find_missing_columns()`), so that it doesn't
             replace the run's log file (https://github.com/ottogroup/koality/issues/303), nor alert that it failed.
@@ -897,6 +958,7 @@ class CheckExecutor:
         send_alerts: bool = True,
         writes_log: bool = True,
         masked_values: Iterable[str] = (),
+        selection: Selection = Selection(),  # noqa: B008 - immutable
         **kwargs: object,
     ) -> None:
         """Initialize the check executor with configuration and optional DuckDB client.
@@ -906,6 +968,7 @@ class CheckExecutor:
         what the executor and its backends (`Backend.masked_values`) log.
         """
         self.send_alerts = send_alerts
+        self.selection = selection
         # A single value is one, not its characters
         self.masked_values = (masked_values,) if isinstance(masked_values, str) else tuple(masked_values)
         self.verbose = config.defaults.verbose if verbose is None else verbose
@@ -953,6 +1016,8 @@ class CheckExecutor:
         self.kwargs = kwargs
 
         self.checks: list[DataQualityCheck] = []
+        #: Where each of `checks` is in the config: its bundle's name and its index in the bundle; None before a run
+        self.check_positions: list[tuple[str, int]] | None = None
         self.check_failed = False
         self.check_errored = False
         # A check with severity: warning crossed its thresholds (WARN), or missing_data: warn found none, which doesn't
@@ -1662,8 +1727,23 @@ class CheckExecutor:
             self._log_traceback(logging.WARNING, f"Could not detach staging catalog {self.staging_catalog}", e)
 
     def _instantiate_checks(self) -> list[DataQualityCheck]:
-        """Create the checks of all bundles, with their merged defaults and the executor's settings."""
-        return create_checks(self.config, self.database_provider)
+        """Create the selected checks (`selection`), with their merged defaults and the executor's settings."""
+        # All of them, also those the selection leaves out: their settings are checked together (e.g. that two checks'
+        # metrics can be told apart), as in a run of all of them
+        created = create_checks(self.config, self.database_provider)
+        configs = [
+            (bundle.name, index, check)
+            for bundle in self.config.check_bundles
+            for index, check in enumerate(bundle.checks)
+        ]
+        kept = [
+            ((name, index), check)
+            for (name, index, config), check in zip(configs, created, strict=True)
+            if self.selection.selects(name, config)
+        ]
+        # Reported with the checks (`check_records`)
+        self.check_positions = [position for position, _ in kept]
+        return [check for _, check in kept]
 
     def find_missing_columns(self) -> list[str]:
         """Return a problem for each source table or column the checks read that the database doesn't have.
@@ -1812,6 +1892,7 @@ class CheckExecutor:
         (https://github.com/ottogroup/koality/issues/322).
         """
         self.checks = []
+        self.check_positions = []
         self.result_dicts = []
         self.check_failed = self.check_errored = True
         self.check_warned = False

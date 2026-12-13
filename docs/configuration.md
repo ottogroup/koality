@@ -51,6 +51,7 @@ check_bundles:                  # List of check bundles
         cast: string | {...}    # Read columns as types, TRY_CAST: a type of check_column, or column: type (optional)
         extra_info: string      # Appended to the failure message (optional)
         date_info: string       # Shown after the date in the failure message (optional)
+        tags: [string]          # Names to select checks by: koality run --tag, --exclude-tag (optional)
         diagnostics:            # What a failed check reports about its data (optional; or false to turn off)
           enabled: bool         # Default: true
           sample_size: int      # How many values to list (default: 10)

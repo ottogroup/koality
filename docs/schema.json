@@ -438,6 +438,22 @@
           "default": null,
           "title": "Date Info"
         },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
+        },
         "metric_name": {
           "anyOf": [
             {
@@ -820,6 +836,22 @@
           "default": null,
           "title": "Date Info"
         },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
+        },
         "metric_name": {
           "anyOf": [
             {
@@ -1063,6 +1095,22 @@
           "default": null,
           "title": "Date Info"
         },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
+        },
         "metric_name": {
           "anyOf": [
             {
@@ -1284,6 +1332,22 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
         },
         "metric_name": {
           "anyOf": [
@@ -1519,6 +1583,22 @@
           "default": null,
           "title": "Date Info"
         },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
+        },
         "metric_name": {
           "anyOf": [
             {
@@ -1747,6 +1827,22 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
         },
         "metric_name": {
           "anyOf": [
@@ -1978,6 +2074,22 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
         },
         "metric_name": {
           "anyOf": [
@@ -2222,6 +2334,22 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
         },
         "metric_name": {
           "anyOf": [
@@ -2469,6 +2597,22 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
         },
         "metric_name": {
           "anyOf": [
@@ -3163,6 +3307,22 @@
           "title": "Table",
           "type": "string"
         },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
+        },
         "unit": {
           "enum": [
             "minutes",
@@ -3374,6 +3534,22 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
         },
         "metric_name": {
           "anyOf": [
@@ -3608,6 +3784,22 @@
           "default": null,
           "title": "Date Info"
         },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
+        },
         "metric_name": {
           "anyOf": [
             {
@@ -3797,6 +3989,22 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
         },
         "check_type": {
           "anyOf": [
@@ -4475,6 +4683,22 @@
           "default": null,
           "title": "Date Info"
         },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
+        },
         "metric_name": {
           "anyOf": [
             {
@@ -4749,6 +4973,22 @@
           "default": null,
           "title": "Date Info"
         },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
+        },
         "metric_name": {
           "anyOf": [
             {
@@ -4979,6 +5219,22 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
         },
         "metric_name": {
           "anyOf": [
@@ -5211,6 +5467,22 @@
           "default": null,
           "title": "Date Info"
         },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
+        },
         "metric_name": {
           "anyOf": [
             {
@@ -5441,6 +5713,22 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
         },
         "metric_name": {
           "anyOf": [
@@ -5681,6 +5969,22 @@
           "default": null,
           "title": "Date Info"
         },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
+        },
         "metric_name": {
           "anyOf": [
             {
@@ -5917,6 +6221,22 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
         },
         "metric_name": {
           "anyOf": [
@@ -6200,6 +6520,22 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
         },
         "metric_name": {
           "anyOf": [
@@ -6518,6 +6854,22 @@
           "default": null,
           "title": "Date Info"
         },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
+        },
         "metric_name": {
           "anyOf": [
             {
@@ -6752,6 +7104,22 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
         },
         "metric_name": {
           "anyOf": [
@@ -6993,6 +7361,22 @@
           "default": null,
           "title": "Date Info"
         },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
+        },
         "metric_name": {
           "anyOf": [
             {
@@ -7219,6 +7603,22 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
         },
         "metric_name": {
           "anyOf": [
@@ -7470,6 +7870,22 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
         },
         "metric_name": {
           "anyOf": [
@@ -7747,6 +8163,22 @@
           "default": null,
           "title": "Date Info"
         },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
+        },
         "metric_name": {
           "anyOf": [
             {
@@ -7949,6 +8381,22 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
         },
         "metric_name": {
           "anyOf": [
@@ -8180,6 +8628,22 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
         },
         "metric_name": {
           "anyOf": [
@@ -8421,6 +8885,22 @@
           "default": null,
           "title": "Date Info"
         },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
+        },
         "metric_name": {
           "anyOf": [
             {
@@ -8651,6 +9131,22 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
         },
         "metric_name": {
           "anyOf": [
@@ -8940,6 +9436,22 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "tags": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tags"
         },
         "metric_name": {
           "anyOf": [

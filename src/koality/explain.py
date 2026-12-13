@@ -12,10 +12,10 @@ import duckdb
 
 from koality.backends import Backend, backend_for
 from koality.checks import DataQualityCheck, SchemaCheck, SourceQueryCheck, TwoTableCheck
-from koality.exceptions import DatabaseError, KoalityError
+from koality.exceptions import DatabaseError
 from koality.executor import (
-    CHECK_MAP,
     CheckExecutor,
+    Selection,
     _date_window_days,
     _required_columns,
     aggregate_staging,
@@ -106,21 +106,14 @@ def failed_plans(explanation: dict[str, Any]) -> int:
     return sum("plan_error" in entry for entry in [*explanation["checks"], *explanation["fetch_queries"]])
 
 
-def check_bundle_names(config: Config, bundles: Collection[str]) -> None:
-    """Raise KoalityError if a bundle in `bundles` doesn't exist in `config`."""
-    unknown = set(bundles) - {bundle.name for bundle in config.check_bundles}
-    if unknown:
-        names = ", ".join(repr(bundle.name) for bundle in config.check_bundles)
-        msg = f"No bundle named {', '.join(map(repr, sorted(unknown)))}; the bundles are {names}"
-        raise KoalityError(msg)
-
-
 def explain(
     config: Config,
     executor: CheckExecutor | None = None,
     *,
     bundles: Collection[str] = (),
     check_types: Collection[str] = (),
+    tags: Collection[str] = (),
+    exclude_tags: Collection[str] = (),
     price_per_tib: float | None = None,
     compare_aggregate_at_source: bool = False,
 ) -> dict[str, Any]:
@@ -137,13 +130,15 @@ def explain(
             its database.
         bundles: Only explain the checks of these bundles (all if empty).
         check_types: Only explain checks of these types (all if empty).
+        tags: Only explain checks with one of these tags (all if empty).
+        exclude_tags: Don't explain checks with one of these tags.
         price_per_tib: With a connected `executor` whose plans say the bytes a query processes (BigQuery's dry
             runs), the price per TiB billed, to estimate the run's cost (`cost`).
         compare_aggregate_at_source: Also estimate the cost with `defaults.aggregate_at_source` the other way
             (`cost["compared"]`).
 
     Raises:
-        KoalityError: If a bundle in `bundles` or a type in `check_types` doesn't exist, or a check's settings
+        KoalityError: If a bundle, check type or tag of the selection doesn't exist, or a check's settings
             don't work together.
         ValueError: If `executor` was built from another configuration than `config`.
 
@@ -151,18 +146,14 @@ def explain(
     if executor is not None and executor.config is not config:
         msg = "executor must be built from config, or its SQL and plans would describe another configuration"
         raise ValueError(msg)
-    check_bundle_names(config, bundles)
-    if unknown_types := set(check_types) - set(CHECK_MAP):
-        msg = (
-            f"No check type {', '.join(map(repr, sorted(unknown_types)))}; the types are {', '.join(sorted(CHECK_MAP))}"
-        )
-        raise KoalityError(msg)
+    selection = Selection(bundles, check_types, tags, exclude_tags)
+    selection.check(config)
     if executor is not None:
-        explanation = _explain_connected(config, executor, bundles, check_types, price_per_tib)
+        explanation = _explain_connected(config, executor, selection, price_per_tib)
         if compare_aggregate_at_source and explanation["cost"] is not None:
             config.defaults.aggregate_at_source = not config.defaults.aggregate_at_source
             try:
-                compared = _explain_connected(config, executor, bundles, check_types, price_per_tib)
+                compared = _explain_connected(config, executor, selection, price_per_tib)
             finally:
                 config.defaults.aggregate_at_source = not config.defaults.aggregate_at_source
             explanation["cost"]["compared"] = compared["cost"]
@@ -177,8 +168,7 @@ def explain(
             checks,
             backend,
             connected=False,
-            bundles=bundles,
-            types=check_types,
+            selection=selection,
             backend_of=lambda accessor: backend_for(client, accessor, None),
         )
     finally:
@@ -188,8 +178,7 @@ def explain(
 def _explain_connected(
     config: Config,
     executor: CheckExecutor,
-    bundles: Collection[str],
-    check_types: Collection[str],
+    selection: Selection,
     price_per_tib: float | None,
 ) -> dict[str, Any]:
     """Return the explanation of `config` with `executor`'s database, and the estimate of its cost."""
@@ -199,8 +188,7 @@ def _explain_connected(
         checks,
         executor.backend,
         connected=True,
-        bundles=bundles,
-        types=check_types,
+        selection=selection,
         backend_of=executor.backend_of,
     )
     explanation["cost"] = _cost(explanation, price_per_tib)
@@ -213,8 +201,7 @@ def _explain(
     backend: Backend,
     *,
     connected: bool,
-    bundles: Collection[str],
-    types: Collection[str],
+    selection: Selection,
     backend_of: Callable[[str], Backend],
 ) -> dict[str, Any]:
     # With a database_accessor, a run fetches the source rows into a staging catalog and the checks read them there
@@ -238,7 +225,7 @@ def _explain(
         for table, table_requirements in requirements.items()
     }
     labels = [
-        (bundle.name, index, check.check_type, [name for name, spec in check.filters.items() if spec.type == "date"])
+        (bundle.name, index, check, [name for name, spec in check.filters.items() if spec.type == "date"])
         for bundle in config.check_bundles
         for index, check in enumerate(bundle.checks)
     ]
@@ -253,9 +240,10 @@ def _explain(
     tables: dict[str, None] = {}
     # The staged latest values the selected checks read
     staged: set[str | None] = set()
-    for (bundle, index, check_type, date_filters), check in zip(labels, checks, strict=True):
-        if (bundles and bundle not in bundles) or (types and check_type not in types):
+    for (bundle, index, check_config, date_filters), check in zip(labels, checks, strict=True):
+        if not selection.selects(bundle, check_config):
             continue
+        check_type = check_config.check_type
         if fetched:
             check.staging_catalog = STAGING_CATALOG
             check.fetched_names = {table: names.get(table, {}) for table in check.source_tables()}
@@ -518,7 +506,7 @@ def to_text(explanation: dict[str, Any]) -> str:
         lines.append("Data: the checks read their tables directly (no database_accessor)")
 
     if not explanation["checks"]:
-        lines += ["", "No checks match the selected bundles and check types."]
+        lines += ["", "No checks match the selected bundles, check types and tags."]
     for check in explanation["checks"]:
         lines += ["", f"Bundle '{check['bundle']}', check {check['index']}: {check['check_type']} ({check['name']})"]
         lines.append(f"  Tables: {', '.join(check['tables'])}")

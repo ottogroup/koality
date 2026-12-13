@@ -67,10 +67,8 @@ def check_records(executor: CheckExecutor) -> list[dict[str, Any]]:
     `DataQualityCheck.diagnose`), None where they don't apply, e.g. a check without data has no value. Open
     thresholds are None, not infinite.
     """
-    positions = [
-        (bundle.name, index) for bundle in executor.config.check_bundles for index in range(len(bundle.checks))
-    ]
-    if not len(positions) == len(executor.checks) == len(executor.result_dicts):
+    positions = executor.check_positions
+    if positions is None or not len(positions) == len(executor.checks) == len(executor.result_dicts):
         msg = "The executor hasn't run all its checks: render the report of an executor after its run()"
         raise ValueError(msg)
     records = []

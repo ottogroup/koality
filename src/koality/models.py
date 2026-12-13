@@ -529,6 +529,9 @@ class _CheckDefaults(_Defaults):
     # Appended to failure messages
     extra_info: str | None = None
     date_info: str | None = None
+    # Names to select checks by (`koality run --tag`, `--exclude-tag`); a check's own replace the defaults'
+    # (https://github.com/ottogroup/koality/issues/537)
+    tags: list[Annotated[str, Field(min_length=1)]] | None = None
 
 
 def _reject_unknown_keys(data: object, allowed: frozenset[str]) -> None:

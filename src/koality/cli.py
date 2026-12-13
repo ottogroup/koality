@@ -39,7 +39,7 @@ import signal
 import threading
 import traceback
 import uuid
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any, NoReturn, get_args
 
@@ -52,9 +52,16 @@ from yaml.nodes import ScalarNode, SequenceNode
 from koality.alerts import url_warnings
 from koality.checks import validate_table_name
 from koality.exceptions import DatabaseError, KoalityError
-from koality.executor import CHECK_MAP, CheckExecutor, _is_interruption, _log_path_problem, create_checks
-from koality.explain import check_bundle_names, failed_plans, to_json, to_text
+from koality.executor import (
+    CHECK_MAP,
+    CheckExecutor,
+    Selection,
+    _is_interruption,
+    _log_path_problem,
+    create_checks,
+)
 from koality.explain import explain as explain_config
+from koality.explain import failed_plans, to_json, to_text
 from koality.extensions import SETUP_INSTALL_HINT, ExtensionError, connect, interrupt_connections, load_extensions
 from koality.init import TEMPLATE, propose_config
 from koality.models import (
@@ -244,6 +251,44 @@ def _stop_on_signals(ctx: click.Context) -> None:
         ctx.call_on_close(lambda signum=signum, previous=previous: signal.signal(signum, previous))
 
 
+def _selection_options(verb: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """Return the options that select checks (`executor.is_selected`): --bundle, --check-type, --tag, --exclude-tag."""
+    options = [
+        click.option(
+            "--bundle",
+            "bundles",
+            multiple=True,
+            help=f"Only {verb} the checks of this bundle. Can be used multiple times.",
+        ),
+        click.option(
+            "--check-type",
+            "check_types",
+            multiple=True,
+            type=click.Choice(sorted(CHECK_MAP)),
+            help=f"Only {verb} checks of this type. Can be used multiple times.",
+        ),
+        click.option(
+            "--tag",
+            "tags",
+            multiple=True,
+            help=f"Only {verb} checks with this tag (a check's `tags`). Can be used multiple times: any of them.",
+        ),
+        click.option(
+            "--exclude-tag",
+            "exclude_tags",
+            multiple=True,
+            help=f"Don't {verb} checks with this tag. Can be used multiple times.",
+        ),
+    ]
+
+    def decorate(function: Callable[..., Any]) -> Callable[..., Any]:
+        for option in reversed(options):
+            function = option(function)
+        return function
+
+    return decorate
+
+
 @cli.command()
 @click.option(
     "--config_path",
@@ -301,6 +346,7 @@ def _stop_on_signals(ctx: click.Context) -> None:
     default=False,
     help="Don't send the configuration's alerts, e.g. for a trial run.",
 )
+@_selection_options("run")
 def run(
     config_path: Path,
     overwrites: tuple[str, ...],
@@ -310,6 +356,10 @@ def run(
     report_format: ReportFormat | None,
     output: Path | None,
     no_alerts: bool,  # noqa: FBT001
+    bundles: tuple[str, ...],
+    check_types: tuple[str, ...],
+    tags: tuple[str, ...],
+    exclude_tags: tuple[str, ...],
 ) -> None:
     """Run koality checks from a configuration file.
 
@@ -341,6 +391,14 @@ def run(
 
         koality run --config_path checks.yaml --no-alerts
 
+        koality run --config_path checks.yaml --bundle orders --check-type FreshnessCheck
+
+        koality run --config_path checks.yaml --tag nightly
+
+    --bundle, --check-type, --tag and --exclude-tag select the checks to run (each option: any of its values; all of
+    the options: a check has to match each): only those are fetched for, run, written to result_table, reported and
+    alerted. A bundle, check type or tag the configuration doesn't have, or a selection without checks, is an error.
+
     The configuration's alerts (defaults.alerts) are sent after the checks ran, unless --no-alerts is given.
 
     A report (--format) has every check's result, value, thresholds and, for a failed check, its message and
@@ -370,8 +428,11 @@ def run(
     try:
         variables = _get_variables_with_env(database_setup_variable)
         config = _read_config(config_path, overwrites, variables)
+        selection = Selection(bundles, check_types, tags, exclude_tags)
+        _check_selection(config, selection)
         check_executor = CheckExecutor(
             config=config,
+            selection=selection,
             verbose=verbose,
             send_alerts=not no_alerts,
             masked_values=variables.values(),
@@ -405,6 +466,17 @@ def run(
     exit_code = _exit_code(check_executor)
     if exit_code != EXIT_OK and not exit_zero:
         raise SystemExit(exit_code)
+
+
+def _check_selection(config: Config, selection: Selection) -> None:
+    """Raise KoalityError if `selection` names what `config` doesn't have, or selects no check.
+
+    Before database_setup runs, so a mistyped --bundle doesn't wait for (or change) the database.
+    """
+    selection.check(config)
+    if any(selection) and not selection.positions(config):
+        msg = f"No check matches the selection ({selection.options()})"
+        raise KoalityError(msg)
 
 
 def _remove_earlier_report(output: Path | None, config_path: Path | str) -> None:
@@ -1204,19 +1276,7 @@ def _find_missing_columns(config: Config, variables: dict[str, str]) -> list[str
     "Can be used multiple times. Also reads from DATABASE_SETUP_VARIABLES env var "
     "(format: VAR1=value1,VAR2=value2). CLI options override env vars.",
 )
-@click.option(
-    "--bundle",
-    "bundles",
-    multiple=True,
-    help="Only explain the checks of this bundle. Can be used multiple times.",
-)
-@click.option(
-    "--check-type",
-    "check_types",
-    multiple=True,
-    type=click.Choice(sorted(CHECK_MAP)),
-    help="Only explain checks of this type. Can be used multiple times.",
-)
+@_selection_options("explain")
 @click.option(
     "--format",
     "output_format",
@@ -1252,6 +1312,8 @@ def explain(  # noqa: C901, PLR0912, PLR0915
     database_setup_variable: tuple[str, ...],
     bundles: tuple[str, ...],
     check_types: tuple[str, ...],
+    tags: tuple[str, ...],
+    exclude_tags: tuple[str, ...],
     output_format: str,
     connect_database: bool,  # noqa: FBT001
     price_per_tib: float | None,
@@ -1278,7 +1340,7 @@ def explain(  # noqa: C901, PLR0912, PLR0915
 
         0: The configuration was explained.
 
-        2: The configuration is invalid, a variable is undefined, a bundle doesn't exist, or (with --connect)
+        2: The configuration is invalid, a variable is undefined, a bundle or tag doesn't exist, or (with --connect)
         database_setup fails or a query can't be planned (the explanation is still printed, with the error).
 
         130: Interrupted (143: by SIGTERM).
@@ -1308,7 +1370,7 @@ def explain(  # noqa: C901, PLR0912, PLR0915
         variables = _get_variables_with_env(database_setup_variable)
         config = _load_config_with_overwrites(config_path, overwrites, variables)
         # Before database_setup runs, so a mistyped --bundle doesn't wait for (or change) the database
-        check_bundle_names(config, bundles)
+        Selection(bundles, check_types, tags, exclude_tags).check(config)
         if connect_database:
             # Masking the variables' values in what it logs (https://github.com/ottogroup/koality/issues/469)
             executor = CheckExecutor(config=config, writes_log=False, masked_values=variables.values())
@@ -1317,6 +1379,8 @@ def explain(  # noqa: C901, PLR0912, PLR0915
             executor,
             bundles=bundles,
             check_types=check_types,
+            tags=tags,
+            exclude_tags=exclude_tags,
             price_per_tib=price_per_tib,
             compare_aggregate_at_source=compare_aggregate_at_source,
         )
