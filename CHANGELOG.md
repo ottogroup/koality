@@ -18,6 +18,10 @@ Types of changes:
 
 ### Added
 
+- `result_accessor`: the attached database `result_table` and `keys_table` are in, if not `database_accessor`'s. Its
+  backend writes them and reads `result_table`'s history for adaptive thresholds, so a BigQuery or Snowflake source,
+  which takes every table name as its own, can stay read-only while the results go to e.g. a DuckDB file
+  ([#561](https://github.com/ottogroup/koality/issues/561))
 - `window_days`: a check of a column's values or statistics (e.g. a `NullRatioCheck`, `SumCheck` or `ValueSetCheck`
   with a `value_set`) computes its value over a window of that many days, the date filter's day included, instead of
   the day's rows alone; its metric name ends in `_<window_days>d`. Not for a `CountCheck` or the checks with a window

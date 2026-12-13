@@ -101,7 +101,8 @@ koality run --config_path checks.yaml -dsv SNOWFLAKE_PASSWORD="$SNOWFLAKE_PASSWO
 ```
 
 The `READ_ONLY` attachment doesn't stop koality from writing `result_table`: it writes through `snowflake_query`, so
-the user's role decides.
+the user's role decides. For a role that may only read, keep `result_table` and `keys_table` in another attached
+database (e.g. a DuckDB file) with [`result_accessor`](../results.md#results-in-another-database).
 
 ## Names, SQL and types
 

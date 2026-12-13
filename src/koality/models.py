@@ -581,6 +581,11 @@ class _GlobalDefaults(_Defaults):
     # most keys_limit per check (https://github.com/ottogroup/koality/issues/368)
     keys_table: str | None = None
     keys_limit: Annotated[int, Field(ge=1), NotABool] = 10_000
+    # The attached database result_table and keys_table are in, if not database_accessor's (e.g. a DuckDB file next to
+    # a read-only BigQuery source): its backend writes them and reads result_table's history for adaptive_thresholds
+    # (https://github.com/ottogroup/koality/issues/561)
+    # A plain `str | None`, which `-o result_accessor=2024` keeps as text (see `cli._STRING_FIELDS`)
+    result_accessor: str | None = None
     # With a database_accessor, compute the values of aggregate checks (e.g. counts, NULL ratios) at the source instead
     # of fetching their rows; a failed one's rows are fetched afterwards (https://github.com/ottogroup/koality/issues/238)
     aggregate_at_source: bool = False
@@ -602,6 +607,19 @@ class _GlobalDefaults(_Defaults):
         """Accept only the check types of the config models in `CHECK`."""
         _reject_unknown_check_type(value)
         return value
+
+    @model_validator(mode="after")
+    def validate_result_accessor(self) -> Self:
+        """Reject an empty result_accessor, and one without result_table or keys_table, which would be ignored."""
+        if self.result_accessor is None:
+            return self
+        if not self.result_accessor.strip():
+            msg = "result_accessor can't be empty: name an attached database, or remove it"
+            raise ValueError(msg)
+        if self.result_table is None and self.keys_table is None:
+            msg = "result_accessor names the database of result_table and keys_table: set one of them"
+            raise ValueError(msg)
+        return self
 
     @model_validator(mode="after")
     def validate_keys_table(self) -> Self:

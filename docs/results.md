@@ -48,6 +48,32 @@ so an account that may insert into an existing table needn't be allowed to creat
 `koality run` uses an in-memory DuckDB session. If `result_table` resolves to an in-memory database (e.g. no
 `database_accessor` and no attached file), the results are lost when koality exits, and koality logs a warning.
 
+### Results in another database
+
+Set `defaults.result_accessor` to the name of another database attached in `database_setup` to keep `result_table`
+and `keys_table` there: that database's backend creates and writes them, and reads `result_table` for
+[adaptive thresholds](checks/index.md#adaptive-thresholds), resolving them as it resolves a check's `table`. So the
+source can stay read-only, e.g. a BigQuery project read by an account with `roles/bigquery.dataViewer` and
+`roles/bigquery.jobUser` only, or Snowflake read by a role without `INSERT`
+([#561](https://github.com/ottogroup/koality/issues/561)):
+
+```yaml
+database_setup: |
+  ATTACH 'project=my-gcp-project' AS bq (TYPE bigquery, READ_ONLY);
+  ATTACH 'dq_results.duckdb' AS results;
+database_accessor: bq
+defaults:
+  result_accessor: results
+  result_table: dqm_results    # -> results.main.dqm_results
+  keys_table: dqm_failing_keys
+```
+
+Without `result_accessor`, the tables are in `database_accessor`'s database. Through DuckDB's catalogs (e.g.
+Postgres, DuckDB files, Athena), a name with another attached database's name as its first part
+(`results.main.dqm_results`) works too, but BigQuery and Snowflake take every name as one of theirs, so they need
+`result_accessor`. A `result_accessor` that isn't attached stops the run before the checks query the source, and
+`koality validate --connect` reports it.
+
 ### The keys table
 
 Set `defaults.keys_table` to also append the keys of failed checks' failing rows to a table, a row each: those of the

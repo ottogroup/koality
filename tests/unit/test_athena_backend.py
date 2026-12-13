@@ -66,7 +66,7 @@ def test_results_are_written_into_another_database() -> None:
     assert client.execute('SELECT "VALUE" FROM results.main.dqm_results').fetchall() == [(3.0,)]
 
 
-def _executor(result_table: str) -> CheckExecutor:
+def _executor(result_table: str, **defaults: str) -> CheckExecutor:
     """Return an executor reading an attached catalog `ath` through the Athena backend, with `result_table`."""
     client = duckdb.connect()
     client.execute("ATTACH ':memory:' AS ath; ATTACH ':memory:' AS results")
@@ -76,7 +76,7 @@ def _executor(result_table: str) -> CheckExecutor:
             "name": "athena",
             "database_setup": "",
             "database_accessor": "ath",
-            "defaults": {"table": "orders", "result_table": result_table},
+            "defaults": {"table": "orders", "result_table": result_table, **defaults},
             "check_bundles": [
                 {"name": "b", "checks": [{"check_type": "CountCheck", "check_column": "*", "lower_threshold": 1}]},
             ],
@@ -100,3 +100,18 @@ def test_a_result_table_in_athena_fails_before_the_checks_query_it() -> None:
     assert queries == []
     assert any("Athena is read-only" in problem for problem in _executor("dqm_results").find_missing_columns())
     assert _executor("results.main.dqm_results").find_missing_columns() == []
+
+
+def test_result_accessor_writes_a_plain_result_table_into_another_database() -> None:
+    """With result_accessor, a result_table without a catalog is that database's, not Athena's.
+
+    https://github.com/ottogroup/koality/issues/561; one that isn't attached is reported by validate --connect.
+    """
+    executor = _executor("dqm_results", result_accessor="results")
+
+    executor.run()
+
+    assert executor.duckdb_client.execute('SELECT "VALUE" FROM results.main.dqm_results').fetchall() == [(1.0,)]
+    assert _executor("dqm_results", result_accessor="nowhere").find_missing_columns() == [
+        "result_accessor: Database accessor 'nowhere' not found in duckdb databases.",
+    ]
