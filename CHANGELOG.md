@@ -148,9 +148,6 @@ Types of changes:
 
 ### Changed
 
-- An error raised while a check is created (e.g. a `RelCountChangeCheck` without a date filter) names its bundle and
-  index, as the config's validation errors do: `Bundle 'orders', check 1 (RelCountChangeCheck): ...`
-  ([#604](https://github.com/ottogroup/koality/issues/604))
 - koality's own DuckDB connection runs in UTC (`SET TimeZone = 'UTC'`): a date filter on a TIMESTAMPTZ column selects
   its rows of the UTC day, not of the machine's time zone's day, as koality's dates (e.g. `today`) are UTC, and so
   do your own SQL's time functions (`current_date`, `date_trunc('day', …)` of a TIMESTAMPTZ) in a `CustomSqlCheck` or
@@ -200,6 +197,9 @@ Types of changes:
 - An alert lists missing data (or a missing table) once per table and date, with its identifiers and number of
   checks, as the log does, before the other checks' lines: a late table's checks no longer fill its 20 lines
   ([#564](https://github.com/ottogroup/koality/issues/564))
+- An error raised while a check is created (e.g. a `RelCountChangeCheck` without a date filter) names its bundle and
+  index, as the config's validation errors do: `Bundle 'orders', check 1 (RelCountChangeCheck): ...`
+  ([#604](https://github.com/ottogroup/koality/issues/604))
 
 ### Deprecated
 
@@ -216,14 +216,9 @@ Types of changes:
 
 ### Fixed
 
-- An identifier filter with `value: null` and `operator: "!="`, which selects the rows whose column isn't NULL, names
-  its results so (`shop!=NULL`, or `!=NULL` with `identifier_format: filter_name` or `column_name`), not with
-  `identifier_placeholder` as a check over every row, whose results in `result_table` and `adaptive_thresholds`'
-  history they shared. In a two-table check, a table's own filter of its name that only names the results
-  (`operator: "="`, no value) gives it no condition there, as a column does, so the shared one needs none
-  ([#593](https://github.com/ottogroup/koality/issues/593))
-- A check called again (Python API) drops an earlier call's message, e.g. of missing data, when it passes
-  ([#602](https://github.com/ottogroup/koality/issues/602))
+- An extension from a repository DuckDB installs into its own directory (e.g. `athena` or `redshift` from
+  `aws.amazon.com`) loads, as `LOAD <name> FROM <repository>`; it was installed, then not found
+  ([#582](https://github.com/ottogroup/koality/issues/582))
 - `adaptive_thresholds` couldn't read the history from a `result_table` in SQLite, which stores `DATE` and
   `INSERT_TIMESTAMP` as text: from the second run on, the run stopped before any check ran; both are now read as a
   date and a timestamp from any catalog ([#545](https://github.com/ottogroup/koality/issues/545))
@@ -462,6 +457,14 @@ Types of changes:
 - An identifier filter with `operator: "!="` but no `column` passed validation and filtered nothing, so its check
   read the rows it was meant to drop; it's now rejected as missing a column, as a filter of another type
   ([#586](https://github.com/ottogroup/koality/issues/586))
+- An identifier filter with `value: null` and `operator: "!="`, which selects the rows whose column isn't NULL, names
+  its results so (`shop!=NULL`, or `!=NULL` with `identifier_format: filter_name` or `column_name`), not with
+  `identifier_placeholder` as a check over every row, whose results in `result_table` and `adaptive_thresholds`'
+  history they shared. In a two-table check, a table's own filter of its name that only names the results
+  (`operator: "="`, no value) gives it no condition there, as a column does, so the shared one needs none
+  ([#593](https://github.com/ottogroup/koality/issues/593))
+- A check called again (Python API) drops an earlier call's message, e.g. of missing data, when it passes
+  ([#602](https://github.com/ottogroup/koality/issues/602))
 
 ### Security
 
