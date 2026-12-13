@@ -6,12 +6,12 @@ import json
 import math
 import textwrap
 from collections.abc import Callable, Collection
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import duckdb
 
 from koality.backends import Backend, backend_for
-from koality.checks import DataQualityCheck, SchemaCheck, SourceQueryCheck, TwoTableCheck
+from koality.checks import CheckOrigin, DataQualityCheck, SchemaCheck, SourceQueryCheck, TwoTableCheck
 from koality.exceptions import DatabaseError
 from koality.executor import (
     CheckExecutor,
@@ -19,6 +19,7 @@ from koality.executor import (
     _date_window_days,
     _required_columns,
     aggregate_staging,
+    configured_check,
     create_checks,
     data_requirements,
     fetch_query,
@@ -232,11 +233,6 @@ def _explain(
         table: fetched_names(fetched_columns(table_requirements), table_columns[table])
         for table, table_requirements in requirements.items()
     }
-    labels = [
-        (bundle.name, index, check, [name for name, spec in check.filters.items() if spec.type == "date"])
-        for bundle in config.check_bundles
-        for index, check in enumerate(bundle.checks)
-    ]
     # A FreshnessCheck fetches only its latest value, a DateGapCheck its rows per day, into a staged table of its own
     source_queries = source_query_staging(checks) if fetched else {}
     # A SchemaCheck fetches its table's column types (`Backend.column_types`), which no fetch query lists
@@ -248,7 +244,12 @@ def _explain(
     tables: dict[str, None] = {}
     # The staged latest values the selected checks read
     staged: set[str | None] = set()
-    for (bundle, index, check_config, date_filters), check in zip(labels, checks, strict=True):
+    for check in checks:
+        # Where it is in the config: an identifier filter's `each` makes a check per value
+        # (https://github.com/ottogroup/koality/issues/538)
+        check_config = configured_check(config, check)
+        bundle, _, index = cast("CheckOrigin", check.origin)
+        date_filters = [name for name, spec in check_config.filters.items() if spec.type == "date"]
         if not selection.selects(bundle, check_config):
             continue
         check_type = check_config.check_type

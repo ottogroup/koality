@@ -18,6 +18,14 @@ Types of changes:
 
 ### Added
 
+- An identifier filter's `each: true` gives a check a result per value of its list (e.g. per shop), as if the check were
+  written once per value: each value is compared to the thresholds alone, has its own row in `result_table` and
+  `keys_table`, its own `adaptive_thresholds` history and alert line, and a value without rows has missing data. One
+  line in the `defaults` fans out every check; reports keep the check's `bundle` and `index` for each of its results,
+  told apart by their `identifier`. With `aggregate_at_source`, checks differing only in their identifier filter's value
+  share one query at the source, with a row per value (`GROUP BY`), also when written one by one. Each created check has
+  its place in the config, `DataQualityCheck.origin` (bundle, its position, index), which replaces
+  `CheckExecutor.check_positions` (new in this release) ([#538](https://github.com/ottogroup/koality/issues/538))
 - `koality run --from/--to` runs the checks once per day of a range, oldest first, in one call (backfills, the
   history of `adaptive_thresholds`): each day moves the date filters to it and relative dates by as many days, and its
   results are written before the next day runs, so its adaptive thresholds read them. One `database_setup`, report,
