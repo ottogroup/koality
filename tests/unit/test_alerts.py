@@ -3,6 +3,7 @@
 
 import base64
 import contextlib
+import http.client
 import io
 import logging
 import socket
@@ -789,6 +790,41 @@ def test_no_retry_waits_beyond_the_deadline(monkeypatch: pytest.MonkeyPatch, cap
     assert "HTTP 429 Nope: busy" in caplog.text
 
 
+TIMED_OUT = "no answer in time (10 seconds to connect and for each read, 1 seconds in all)"
+
+
+@pytest.mark.parametrize(
+    ("error", "logged"),
+    [
+        (http.client.BadStatusLine("HHHH SECRET-LOOKING BYTES"), "an answer that isn't HTTP (BadStatusLine)"),
+        (http.client.IncompleteRead(b"partial SECRET"), "an answer that isn't HTTP (IncompleteRead)"),
+        (http.client.RemoteDisconnected("Remote end closed"), "the connection was closed without an answer"),
+        (TimeoutError("timed out"), "no answer in time"),
+        (urllib.error.URLError(TimeoutError("_ssl.c:1129: The handshake operation timed out")), "no answer in time"),
+    ],
+)
+def test_an_answer_cut_short_or_not_http_is_logged_without_its_bytes(
+    error: Exception,
+    logged: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A status line or body received in part is the server's, maybe a dripped one: not logged."""
+
+    def open_(*_: object, **__: object) -> None:
+        raise error
+
+    monkeypatch.setattr(alerts.urllib.request.OpenerDirector, "open", open_)
+
+    with caplog.at_level(logging.ERROR, logger="koality.alerts"):
+        alerts._send(AlertConfig(type="slack", url="https://hooks.example/x"), {"text": ""})  # noqa: SLF001
+
+    (record,) = caplog.records
+    assert record.getMessage().startswith(f"Could not send the slack alert to hooks.example: {logged}")
+    assert "SECRET" not in caplog.text
+    assert "_ssl.c" not in caplog.text
+
+
 class _Server:
     """A TCP server on a free local port that reads a request and then sends `answer`'s bytes, until they end."""
 
@@ -869,7 +905,9 @@ def test_a_webhook_that_answers_a_byte_at_a_time_is_given_up_at_the_deadline(
         alerts._send(AlertConfig(type="slack", url=dripping.url), {"text": ""})  # noqa: SLF001
 
     assert time.monotonic() - started < 5
-    assert "Could not send the slack alert to 127.0.0.1: no answer within 1 seconds" in caplog.text
+    # Whether the deadline or the socket's timeout (clamped to it) ends it first, the same message, without the bytes
+    (record,) = caplog.records
+    assert record.getMessage() == f"Could not send the slack alert to 127.0.0.1: {TIMED_OUT}"
     assert dripping.connections == 1
     # Its connection was shut down: the server couldn't send the rest
     assert dripping.ended.wait(5)
@@ -1020,6 +1058,7 @@ def test_a_connection_that_drips_its_setup_is_shut_down_at_the_deadline(
     """A TLS handshake or an HTTPS proxy's answer to CONNECT: the try doesn't go on after the alert was given up."""
     monkeypatch.setattr(alerts, "DEADLINE", 1)
     dripping = server(_drip if proxy else _drip_tls)
+    started = time.monotonic()
     origin = dripping.url.split("/hooks")[0]
     for name in ("NO_PROXY", "no_proxy", "HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"):
         monkeypatch.delenv(name, raising=False)
@@ -1031,7 +1070,11 @@ def test_a_connection_that_drips_its_setup_is_shut_down_at_the_deadline(
     with caplog.at_level(logging.ERROR, logger="koality.alerts"):
         alerts._send(AlertConfig(type="slack", url=url), {"text": ""})  # noqa: SLF001
 
-    assert "no answer within 1 seconds" in caplog.text
+    assert time.monotonic() - started < 5
+    # The deadline, or the handshake's timeout (clamped to it): the same message
+    (record,) = caplog.records
+    assert record.getMessage() == f"Could not send the slack alert to {url.split('/')[2].split(':')[0]}: {TIMED_OUT}"
+    assert dripping.connections == 1
     assert dripping.ended.wait(5)
     assert not dripping.answered
 

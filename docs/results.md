@@ -210,8 +210,8 @@ of `❌`.
   up after 30 seconds in all (10 to connect, and for each read), however slowly the webhook answers; only the start
   of an error's body is read, for 2 seconds at most. A webhook that fails, after its last try, is logged as an
   error, with its status and up to 200 characters of its reason and of its body, its URL and a proxy's credentials
-  (`HTTP_PROXY`'s or `HTTPS_PROXY`'s `user:password`) masked; the run's result, exit code and report stay as they
-  are.
+  (`HTTP_PROXY`'s or `HTTPS_PROXY`'s `user:password`) masked, or that it timed out or its answer isn't HTTP,
+  without the answer; the run's result, exit code and report stay as they are.
 - **Markup:** names and values from the data are shown as they are: a Teams card has their Markdown characters
   escaped and a `{{` (a date or time function) broken with a zero-width space, a Slack message their `*`, `_` (other
   than within a word), `~` and backticks set apart with a zero-width space, as Slack has no escape for them, besides

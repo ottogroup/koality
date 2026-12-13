@@ -579,7 +579,8 @@ Types of changes:
 - An alert is given up after 30 seconds in all: a webhook (or a proxy) that answered a byte at a time kept the run
   waiting for as long as it sent, before its results were written, as the 10 seconds were per read; and one that
   answered with an endless body had it read into memory. A success's body isn't read now, an error's only its first
-  8 KiB within 2 seconds, and a server's reason phrase is logged cut to 200 characters as its body
+  8 KiB within 2 seconds; a server's reason phrase is logged cut to 200 characters as its body, and an answer cut
+  short or that isn't HTTP (e.g. a status line received in part) not at all
   ([#677](https://github.com/ottogroup/koality/issues/677))
 - Names and values from the data in an alert are shown as they are, not as markup: a Teams card escapes their
   Markdown (a value `[text](url)` was a link, `**x**` bold) and breaks a `{{DATE(...)}}` function's `{{`, and a Slack

@@ -314,7 +314,7 @@ def _send(alert: AlertConfig, body: dict[str, Any]) -> None:
             reason = f"HTTP {answer.status} {_masked(answer.reason, url)}"
             _log_failure(alert, host, reason + (f": {detail}" if detail else ""))
         else:
-            _log_failure(alert, host, _masked(str(answer) or type(answer).__name__, url))
+            _log_failure(alert, host, _failure_text(answer, url))
 
 
 class _Answer(NamedTuple):
@@ -338,12 +338,10 @@ def _post(alert: AlertConfig, host: str, url: str, data: bytes, headers: dict[st
         # A new request each time: a proxy's handler changes the one it sends (an HTTPS one's to plain HTTP)
         request = urllib.request.Request(url, data=data, headers=headers, method="POST")  # noqa: S310 - http(s) only
         previous, answer = answer, _attempt(request, deadline)
-        if isinstance(answer, _DeadlineError) and previous is not None:
-            # A last try that had little time left: the failure before it says more
-            return previous
         wait = _retry_wait(answer, attempt)
         if wait is None or time.monotonic() + wait >= deadline:
-            break
+            # A last try that timed out, e.g. with little time left: the failure before it says more
+            return previous if previous is not None and _timed_out(answer) else answer
         log.info("The %s alert to %s failed (%s), trying again in %g s", alert.type, host, _status(answer), wait)
         time.sleep(wait)
     return answer
@@ -385,9 +383,12 @@ def _attempt(request: urllib.request.Request, deadline: float) -> _Answer | Exce
     answered.wait(max(deadline - time.monotonic(), 0))
     # An error's body, for the log, gets a few seconds more, not the time left to try again
     thread.join(max(min(_MAX_BODY_WAIT, deadline - time.monotonic()), 0))
-    if thread.is_alive():
-        sockets.shut_down()
-    return outcome.get("answer", _DeadlineError(f"no answer within {DEADLINE} seconds"))
+    if not thread.is_alive():
+        return outcome.get("answer", _DeadlineError())
+    # Given up: what the thread makes of its connection shut down (e.g. a status line cut short) isn't the answer
+    answer = outcome.get("answer")
+    sockets.shut_down()
+    return answer if isinstance(answer, _Answer) else _DeadlineError()
 
 
 def _retry_wait(answer: _Answer | Exception | None, attempt: int) -> float | None:
@@ -413,6 +414,24 @@ def _retry_wait(answer: _Answer | Exception | None, attempt: int) -> float | Non
     # TLS's errors stay, but for a connection closed during the handshake, as one reset before it
     closed = isinstance(answer.reason, ssl.SSLEOFError | ssl.SSLZeroReturnError)
     return None if isinstance(answer.reason, ssl.SSLError) and not closed else wait
+
+
+def _timed_out(answer: _Answer | Exception | None) -> bool:
+    """Return whether `answer` is a timeout: of the whole send, of a read, of connecting, or of the TLS handshake."""
+    reason = answer.reason if isinstance(answer, urllib.error.URLError) else answer
+    return isinstance(reason, TimeoutError)
+
+
+def _failure_text(error: Exception, url: str) -> str:
+    """Return why a try failed with `error`, for the log; never with the bytes of an answer cut short or not HTTP."""
+    if _timed_out(error):
+        return f"no answer in time ({TIMEOUT} seconds to connect and for each read, {DEADLINE} seconds in all)"
+    if isinstance(error, http.client.RemoteDisconnected):
+        return "the connection was closed without an answer"
+    if isinstance(error, http.client.HTTPException):
+        # E.g. BadStatusLine, whose text is the line received
+        return f"an answer that isn't HTTP ({type(error).__name__})"
+    return _masked(str(error) or type(error).__name__, url)
 
 
 def _status(answer: _Answer | Exception | None) -> str:
