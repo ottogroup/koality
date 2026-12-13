@@ -293,7 +293,22 @@ def day_configs(
     today = run_day()
     with fixed_run_day(today):
         anchor = _date_filter_day(config, selection)
-        return [(_moved(config, day - anchor), today + (day - anchor)) for day in sorted(set(days))]
+        moved = []
+        ordered = sorted(set(days))
+        for day in ordered:
+            out_of_range = (
+                f"--from/--to move the run's day ({today}) by as many days as from the date filter's day ({anchor}) "
+                f"to {day}, which takes it or a date of its checks out of the range of dates (years 1 to 9999)"
+            )
+            try:
+                moved.append((_moved(config, day - anchor), today + (day - anchor)))
+                if day in (ordered[0], ordered[-1]):
+                    # Its relative dates (e.g. today-7 of a parse_as_date filter) too, furthest at the range's ends
+                    create_checks(moved[-1][0], day=moved[-1][1])
+            except (OverflowError, ValueError) as e:
+                # https://github.com/ottogroup/koality/issues/685
+                raise KoalityError(f"{out_of_range}: {e}" if isinstance(e, ValueError) else out_of_range) from None
+        return moved
 
 
 def _date_filter_day(config: Config, selection: Selection) -> dt.date:
@@ -480,8 +495,9 @@ def _measured(check_config: CHECK, check: DataQualityCheck) -> dict[str, Any]:
     (https://github.com/ottogroup/koality/issues/452). Its `cast` only of the columns it reads (`check.cast`): the
     defaults' of others don't count.
     """
-    # A date as its text, as the SQL writes it, so that an unquoted and a quoted YAML date are the same; a timestamp
-    # stays one (its SQL isn't its ISO text's), unless the filter parses it as a date
+    # A date as its text, as the SQL writes it, so that an unquoted and a quoted YAML date are the same; a datetime (of
+    # the Python API: YAML's ISO timestamp is its text) stays one (its SQL isn't its ISO text's), unless the filter
+    # parses it as a date
     measured = _dates_as_text(check_config.model_dump(exclude={*_REPORTING_OPTIONS, "cast", "drop_filters"}))
     for side in ("filters", "filters_left", "filters_right"):
         for config in (measured.get(side) or {}).values():
@@ -831,8 +847,8 @@ def _date_window(check: DataQualityCheck) -> dict[str, Any] | None:
     end_iso = str(date_val)
     try:
         start_iso = (dt.datetime.fromisoformat(end_iso) - dt.timedelta(days=window_days)).date().isoformat()
-    except (ValueError, TypeError):
-        # All days up to the date
+    except (ValueError, TypeError, OverflowError):
+        # All days up to the date, also of a window reaching before year 1
         start_iso = None
     # A tuple of ISO dates, which is hashable
     return {"column": date_col, "operator": "BETWEEN", "value": (start_iso, end_iso), "type": "date"}
@@ -873,6 +889,11 @@ def data_requirements(checks: Iterable[DataQualityCheck]) -> defaultdict[str, de
         # fetch_query ORs the groups, so each check gets exactly its rows (and the others' too)
         data_requirements[check.table]["filters"].add(_row_group(check))
     return data_requirements
+
+
+def _fetched_tables(check: DataQualityCheck) -> set[str]:
+    """Return the tables whose fetched rows `check` reads (see `data_requirements`)."""
+    return set(data_requirements([check]))
 
 
 def _row_group(check: DataQualityCheck) -> frozenset:
@@ -1786,6 +1807,7 @@ class CheckExecutor:
         self._attach_staging_catalog()
         backend = self.backend
         names_by_table: dict[str, dict[str, str]] = {}
+        failed: dict[str, str] = {}
         for table, requirements in data_requirements.items():
             try:
                 names_by_table[table] = self._fetch_rows(table, requirements, backend)
@@ -1795,8 +1817,21 @@ class CheckExecutor:
                 if isinstance(e, DatabaseError) and _is_interruption(e):
                     raise
                 msg = f"Failed to load data for table {table}"
+                # A value of the data (e.g. a date filter's text that isn't a date) is the error of the checks reading
+                # the table, as without a database_accessor (https://github.com/ottogroup/koality/issues/683)
+                if conversion := next(
+                    (error for error in (e, e.__cause__) if isinstance(error, duckdb.ConversionException)),
+                    None,
+                ):
+                    # Without the context of the query staging them
+                    error_text = self._error_text(conversion).split("\n", 1)[0]
+                    log.warning("%s: %s", msg, error_text)
+                    failed[table] = f"the rows of {table} couldn't be fetched: {error_text}"
+                    continue
                 self._log_fatal(msg, e)
                 raise DatabaseError(msg) from e
+        for check in self.checks:
+            check.fetch_error = next((failed[table] for table in _fetched_tables(check) if table in failed), None)
 
         self._fetch_source_queries(backend)
         self._stage_column_types(backend)

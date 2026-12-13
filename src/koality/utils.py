@@ -528,7 +528,12 @@ def parse_date(date: str) -> str:
         elif base == "tomorrow":
             offset_days += 1
 
-        return (run_day() + dt.timedelta(days=offset_days)).isoformat()
+        try:
+            return (run_day() + dt.timedelta(days=offset_days)).isoformat()
+        except OverflowError:
+            # E.g. a date typed as the offset, today-20240105 (https://github.com/ottogroup/koality/issues/685)
+            msg = f"{date!r} is out of the range of dates (years 1 to 9999)"
+            raise ValueError(msg) from None
 
     # Handle ISO format dates, upper-cased: fromisoformat rejects a "z", e.g. of 2024-01-10t00:00:00z
     # (https://github.com/ottogroup/koality/issues/424)
