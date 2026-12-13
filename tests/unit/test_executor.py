@@ -509,6 +509,8 @@ def _provider(catalog_type: str) -> DatabaseProvider:
         ("mysql", ["count", "shop_count", "values", "range", "number_values"]),
         # The extension crashes on an aggregate over IN (https://github.com/ottogroup/koality/issues/580)
         ("clickhouse", ["count", "shop_count", "values", "range", "duplicates", "number_duplicates"]),
+        # The extension computes the aggregate in Oracle
+        ("oracle", ["count", "shop_count", "values", "range", "duplicates", "number_duplicates"]),
         # Neither: only checks without a text filter, text values or distinct values
         ("mssql", ["count"]),
     ],

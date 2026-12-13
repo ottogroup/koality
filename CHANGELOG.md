@@ -162,8 +162,9 @@ Types of changes:
 - With `aggregate_at_source`, a `ValueSetCheck` (and `ValuesInSetCheck`, `RollingValuesInSetCheck`) whose `value_set`
   has a number or boolean is computed at a source DuckDB reads (e.g. a DuckDB file, Postgres or MySQL) again, its
   text comparison with a text column included; its rows are fetched where the source's SQL can't tell a text column
-  by its type (e.g. BigQuery, Snowflake, Redshift), compares text by a collation (SQL Server) or crashes on the
-  aggregate (ClickHouse, [#580](https://github.com/ottogroup/koality/issues/580))
+  by its type (e.g. BigQuery, Snowflake, Redshift), compares text by a collation (SQL Server), crashes on the
+  aggregate (ClickHouse, [#580](https://github.com/ottogroup/koality/issues/580)) or computes it itself (Oracle), and
+  in Athena, where it's untested
   ([#585](https://github.com/ottogroup/koality/issues/585))
 - A `ValueSetCheck` (and `ValuesInSetCheck`, `RollingValuesInSetCheck`) whose `value_set` has a number or boolean
   (e.g. `[1, 2]`) compares it as text with a text or ENUM column, as a set mixing text and numbers: DuckDB cast the

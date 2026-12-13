@@ -23,9 +23,10 @@ _WITHOUT_INFINITY = frozenset({"mysql", "mssql"})
 # it is (https://github.com/ottogroup/koality/issues/476)
 _COLLATED_LITERALS = frozenset({"mssql"})
 _COLLATED_DISTINCT = frozenset({"mssql", "mysql"})
-# Types of attached databases whose extension crashes on an aggregate over `IN`, as a set with numbers compares on a
-# text column at the source (https://github.com/ottogroup/koality/issues/580)
-_IN_AGGREGATE_CRASHES = frozenset({"clickhouse"})
+# Types of attached databases where a set with numbers isn't computed at the source by DuckDB's `typeof`
+# (https://github.com/ottogroup/koality/issues/585): ClickHouse's extension crashes on an aggregate over `IN`
+# (https://github.com/ottogroup/koality/issues/580), Oracle's sends the aggregate to Oracle, whose comparisons differ
+_NO_TYPEOF_AGGREGATES = frozenset({"clickhouse", "oracle"})
 
 
 def _finite(value: object) -> object:
@@ -57,7 +58,7 @@ class DuckDBBackend(Backend):
         catalog_type = str(database_provider.type).lower() if database_provider is not None else ""
         self.compares_text_exactly = catalog_type not in _COLLATED_LITERALS
         self.counts_distinct_exactly = catalog_type not in _COLLATED_DISTINCT
-        self._tells_text = self.compares_text_exactly and catalog_type not in _IN_AGGREGATE_CRASHES
+        self._tells_text = self.compares_text_exactly and catalog_type not in _NO_TYPEOF_AGGREGATES
 
     def through_day(self, column: str, day: str) -> str:
         """Return whether `column` is on or before `day`, also text with a time zone (see `SqlDialect.through_day`)."""
@@ -67,9 +68,8 @@ class DuckDBBackend(Backend):
         """Return whether `column` is text by DuckDB's `typeof`, which DuckDB evaluates on the catalog's rows.
 
         None for a catalog comparing text by a collation (`compares_text_exactly`), whose comparisons the extension
-        sends to the source (https://github.com/ottogroup/koality/issues/585), and for ClickHouse, whose extension
-        crashes on the aggregate (https://github.com/ottogroup/koality/issues/580): a set with numbers is computed on
-        fetched rows there.
+        sends to the source (https://github.com/ottogroup/koality/issues/585), and for ClickHouse and Oracle
+        (`_NO_TYPEOF_AGGREGATES`): a set with numbers is computed on fetched rows there.
         """
         return SqlDialect.is_text(self, column) if self._tells_text else None
 

@@ -84,10 +84,10 @@ A_AVERAGE = (4 * 100 + 24 * 10) / 28
     ],
 )
 def test_values(accessor: str, check: dict[str, Any], value: float) -> None:
-    """The day's aggregate's change from the average of the days compared with, rounded to 3 decimals."""
+    """The day's aggregate's change from the average of the days compared with, rounded to 9 decimals."""
     result = _run(accessor, check)
 
-    assert result["VALUE"] == pytest.approx(value, abs=5e-4)
+    assert result["VALUE"] == pytest.approx(value, abs=1e-9)
 
 
 def test_a_null_aggregate_of_the_day_fails(accessor: str) -> None:

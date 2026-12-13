@@ -59,7 +59,7 @@ WHERE
   `'01'` isn't `1`), as written with another column (on a number column, its text must be numbers). With
   `aggregate_at_source`, it's computed at a source DuckDB reads (e.g. a DuckDB file, Postgres or MySQL), but on fetched
   rows where the source's SQL can't tell a text column by its type or compares text by a collation (e.g. BigQuery,
-  Snowflake, SQL Server) ([#585](https://github.com/ottogroup/koality/issues/585)).
+  Snowflake, SQL Server, ClickHouse, Oracle, Athena) ([#585](https://github.com/ottogroup/koality/issues/585)).
 - The fetched data covers the window, so the run reads `rolling_days` + 1 days of rows.
 - `rolling_days` isn't taken from the defaults, where it is a `RelCountChangeCheck`'s option: set it on the check.
 - The value's name doesn't include `rolling_days`: after changing it, a check's earlier results (e.g. the history

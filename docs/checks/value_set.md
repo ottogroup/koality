@@ -111,7 +111,8 @@ WHERE
   `'01'` isn't `1`, `1.0` is `'1.0'` and `true` is `'true'`), as written with another column (on a number column, its
   text must be numbers). With `aggregate_at_source`, it's computed at a source DuckDB reads (e.g. a DuckDB file,
   Postgres or MySQL), but on fetched rows where the source's SQL can't tell a text column by its type or compares text
-  by a collation (e.g. BigQuery, Snowflake, SQL Server) ([#585](https://github.com/ottogroup/koality/issues/585)).
+  by a collation (e.g. BigQuery, Snowflake, SQL Server, ClickHouse, Oracle, Athena)
+  ([#585](https://github.com/ottogroup/koality/issues/585)).
 - A value that occurs only on some days (e.g. a shop that sells on weekdays) is missing on the others with
   `set_in_values`: lower `lower_threshold`.
 - With `reference_days` and no date filter, the check is a configuration error.
