@@ -399,7 +399,7 @@ def test_an_interrupted_latest_value_stops_a_run_without_a_database_accessor(mon
         send_alerts=False,
     )
 
-    def interrupting(catalog: str, name: str) -> str:
+    def interrupting(catalog: str, name: str, *_: object) -> str:
         msg = f"INTERRUPT Error: Interrupted! ({catalog}.{name})"
         raise duckdb.InterruptException(msg)
 

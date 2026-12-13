@@ -79,7 +79,8 @@ before the `ATTACH` makes them plain `VARCHAR`. A `SchemaCheck` compares the typ
 
 ## What SQL Server runs
 
-Koality reads each table once per run, with one query for all checks on it (see `koality explain`), and with
+Koality reads each table once per run, with one query for all checks on it (or a query per part of the fetch
+where checks of other days read other columns, see `koality explain`), and with
 `aggregate_at_source` it asks for the checks' values instead. Koality writes these queries in DuckDB's SQL, not
 T-SQL: the extension pushes their filters down to SQL Server, so only the rows they select leave the database, and
 sends a query it can translate as a whole (e.g. a plain count) as one T-SQL statement. `koality explain --connect`

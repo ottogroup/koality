@@ -43,7 +43,7 @@ from koality.backends import (
     register_backend,
 )
 from koality.exceptions import DatabaseError
-from koality.executor import CHECK_MAP, CheckExecutor, create_checks, source_aggregate
+from koality.executor import CHECK_MAP, CheckExecutor, create_checks, data_requirements, fetch_parts, source_aggregate
 from koality.models import Config
 from koality.utils import DUCKDB_DIALECT, sql_literal
 
@@ -1556,6 +1556,54 @@ def test_check_gives_the_same_result_on_every_backend(
     (result,) = results
     assert result["VALUE"] == pytest.approx(case.value), result
     assert result["RESULT"] == case.result, result
+
+
+def test_a_fetch_in_parts_gives_each_check_its_rows(
+    backend: Backend,
+    database_setup: str,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """A rolling check reading other columns gets its days from a part of its own, the day's check the day's part.
+
+    Its rows of the day that the other check's filter doesn't select, also the one whose status is NULL, come from its
+    part (https://github.com/ottogroup/koality/issues/669).
+    """
+    if not backend.accessor:
+        pytest.skip("Without a database_accessor, the checks read the source directly")
+    checks = [
+        # 'ok' rows of the day: amounts 10 and NULL
+        {
+            "check_type": "NullRatioCheck",
+            "check_column": "amount",
+            "filters": {"status": {"column": "status", "value": "ok"}},
+            "upper_threshold": 1,
+        },
+        # 4 rows on the day against 2 on each of the 7 days before
+        {
+            "check_type": "RelCountChangeCheck",
+            "check_column": "*",
+            "rolling_days": 7,
+            "lower_threshold": -1,
+            "upper_threshold": 2,
+        },
+    ]
+    table = backend.table_prefix + "ShopOrders"
+    config = Config.model_validate(
+        {
+            "name": "contract",
+            "database_setup": database_setup,
+            "database_accessor": backend.accessor,
+            "defaults": {"table": table, "filters": DATE_FILTER},
+            "check_bundles": [{"name": "bundle", "checks": checks}],
+        },
+    )
+    executor = make_executor(config)
+
+    results = executor.run()
+
+    assert not executor.check_errored, executor.result_dicts
+    assert [result["VALUE"] for result in results] == pytest.approx([0.5, 1.0])
+    assert len(fetch_parts(data_requirements(executor.checks)[table])) == 2
 
 
 def _computed_at_the_source(case: Case) -> bool:

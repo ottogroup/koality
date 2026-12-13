@@ -288,6 +288,14 @@ Types of changes:
   filter value that can't be cast) still shows in the run only ([#650](https://github.com/ottogroup/koality/issues/650))
 - `koality explain --connect` plans Snowflake's and Redshift's queries with their `EXPLAIN` (`Backend.plan`)
   ([#650](https://github.com/ottogroup/koality/issues/650))
+- A table's fetch reads a column only of the days that read it: where checks of other days (e.g. a rolling window's,
+  `rolling_days`, `interval_days`, `reference_days`) read other columns than the day's checks, each set of days is a
+  part of the fetch (`executor.fetch_parts`), a query and a staged table of its own, which its checks read. One
+  `RelCountChangeCheck` with `rolling_days: 30` next to 30 `NullRatioCheck`s of one day fetched the 30 columns for 31
+  days (2.2 GB of memory for 10 million rows); now one query fetches them of the day and another the date column of
+  the 31 days (0.17 GB). Days are fetched apart only where that reads fewer days times columns; a table whose checks
+  read the same days, all columns (`*`), days that aren't a range (e.g. `>=`) or with a `CustomSqlCheck` keeps its one
+  query. `koality explain` shows each part ([#669](https://github.com/ottogroup/koality/issues/669))
 
 ### Deprecated
 
