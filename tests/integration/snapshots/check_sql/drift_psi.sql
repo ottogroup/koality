@@ -30,7 +30,7 @@ WITH
                 value
         )
             SELECT
-                ROUND(SUM((actual - expected) * LN(actual / expected)), 4) AS shop_psi
+                SUM((actual - expected) * LN(actual / expected)) AS shop_psi
             FROM
                 shares
 

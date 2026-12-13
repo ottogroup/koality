@@ -146,6 +146,9 @@ def test_result_accessor_not_attached_stops_the_run_before_the_checks(client: du
             queries.append(sql)
             return super().query(sql)
 
-    with pytest.raises(DatabaseError, match="result_accessor: Database accessor 'results' not found"):
+    with pytest.raises(
+        DatabaseError,
+        match="result_accessor: Database accessor 'results' isn't an attached database; attached databases: sf\\.",
+    ):
         _run(client, backend=Recording, result_accessor="results", result_table="main.dqm_results")
     assert queries == []

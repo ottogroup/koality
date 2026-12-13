@@ -57,12 +57,15 @@ def test_the_results_show_both_columns() -> None:
 
 @pytest.mark.parametrize(("unit", "seconds"), [("minutes", 60), ("hours", 3600), ("days", 86400)])
 def test_the_lag_is_in_its_unit(unit: str, seconds: int) -> None:
-    """The quantile of the seconds from start to end, divided by the unit's."""
+    """The quantile of the microseconds from start to end, divided by the unit's, unrounded."""
     query = _check(unit=unit).query
 
-    assert f") / {seconds}, 0.95), 3) AS event_time_loaded_at_lag_quantile_0_95_{unit}" in query
+    assert f"), 0.95) / {seconds * 1_000_000} AS event_time_loaded_at_lag_quantile_0_95_{unit}" in query
+    assert "ROUND" not in query
     # The end minus the start
-    assert query.index("epoch(CAST(loaded_at AS TIMESTAMP))") < query.index("epoch(CAST(event_time AS TIMESTAMP))")
+    assert query.index("epoch_us(CAST(loaded_at AS TIMESTAMP))") < query.index(
+        "epoch_us(CAST(event_time AS TIMESTAMP))",
+    )
 
 
 @pytest.mark.parametrize("quantile", [-0.1, 1.1, True, "0.5", None])

@@ -63,7 +63,36 @@ def test_bounds_are_rounded_outwards_to_six_significant_digits() -> None:
     assert (lower, upper) == (0.00617283, 0.0185186)
 
 
-@pytest.mark.parametrize("value", [1 / 3, 12345678.0, -2 / 3])
+@pytest.mark.parametrize(
+    ("values", "config", "expected"),
+    [
+        # Quartiles 0.0175 and 0.0525: -0.035 and 0.105, computed with an error in the 17th digit
+        ([0.0, 0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.07], {"method": "iqr"}, (-0.035, 0.105)),
+        # A mean of 0.2 (0.20000000000000004) ± 10%
+        ([0.1, 0.2, 0.3], {"method": "pct_change", "factor": 0.1}, (0.18, 0.22)),
+    ],
+)
+def test_a_bound_s_floating_point_error_isn_t_rounded_outwards(
+    values: list[float],
+    config: dict,
+    expected: tuple[float, float],
+) -> None:
+    """0.105, not 0.105001; 0.18, not 0.179999 (https://github.com/ottogroup/koality/issues/646)."""
+    assert adaptive_bounds(values, AdaptiveThresholdsConfig(min_history=2, **config)) == expected
+
+
+def test_a_bound_s_own_digits_are_still_rounded_outwards() -> None:
+    """A bound beyond a number of 12 significant digits by more than floating-point error isn't that number.
+
+    https://github.com/ottogroup/koality/issues/646
+    """
+    config = AdaptiveThresholdsConfig(method="pct_change", factor=0.000001, min_history=2)
+
+    # A mean of 10000000.000001 ± 10.000000000001: 9999990.000001 and 10000010.000001
+    assert adaptive_bounds([10000000.000001, 10000000.000001], config) == (9999990.0, 10000100.0)
+
+
+@pytest.mark.parametrize("value", [1 / 3, 12345678.0, -2 / 3, 0.1 + 0.2, -(0.1 + 0.2)])
 def test_a_constant_history_keeps_its_value_within_the_rounded_bounds(value: float) -> None:
     """The value a constant history repeats still passes, though its bounds are rounded."""
     lower, upper = adaptive_bounds([value] * 7, AdaptiveThresholdsConfig())
