@@ -405,3 +405,23 @@ def test_a_change_on_a_threshold_has_no_floating_point_error(counts: list[int], 
     result = check(conn)
 
     assert (result["VALUE"], result["RESULT"]) == (value, "SUCCESS")
+
+
+def test_the_change_is_not_an_integer_division() -> None:
+    """Also where database_setup sets integer_division, the change of whole counts is a fraction."""
+    conn = duckdb.connect()
+    conn.execute("SET integer_division = true")
+    conn.execute(
+        "CREATE TABLE t AS SELECT DATE '2024-01-09' AS d FROM range(4) "
+        "UNION ALL SELECT DATE '2024-01-10' FROM range(3)",
+    )
+    check = RelCountChangeCheck(
+        database_accessor="",
+        database_provider=None,
+        table="t",
+        check_column="*",
+        rolling_days=1,
+        filters={"date": {"column": "d", "value": "2024-01-10", "type": "date"}},
+    )
+
+    assert check(conn)["VALUE"] == -0.25

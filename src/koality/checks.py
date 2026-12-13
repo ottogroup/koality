@@ -4168,7 +4168,7 @@ class RelCountChangeCheck(DataQualityCheck):
                 CASE
                     WHEN rolling_sum = 0 THEN IF(dist_cnt = 0, 0.0, CAST('Infinity' AS DOUBLE))
                     -- (count - average) / average of whole numbers: one rounding, no floating-point error before it
-                    ELSE (dist_cnt * rolling_count - rolling_sum) / rolling_sum
+                    ELSE (dist_cnt * rolling_count - rolling_sum) * 1e0 / rolling_sum
                 END AS {self.name}
             FROM
                 dist_cnt_helper

@@ -13,8 +13,8 @@ from typing import Any
 import duckdb
 import pytest
 
-from koality.backends import DuckDBBackend
-from koality.checks import CountCheck, NullRatioCheck
+from koality.backends import AthenaBackend, DuckDBBackend
+from koality.checks import CountCheck, NullRatioCheck, ValueSetCheck
 from koality.exceptions import DatabaseError
 from koality.executor import (
     CheckExecutor,
@@ -845,3 +845,12 @@ def test_alert_errors_are_logged_masked(
     assert caplog.text.count("Could not send the alerts") == 2  # the error alert's and the run's
     assert caplog.text.count("bad value ***") == 3
     assert "s3cr3t" not in caplog.text
+
+
+@pytest.mark.unit
+def test_athena_computes_no_set_with_numbers_at_the_source() -> None:
+    """Untested whether the athena extension evaluates `typeof`: its rows are fetched (https://github.com/ottogroup/koality/issues/585)."""
+    check = ValueSetCheck("src", None, "t", "n", value_set=[1, 2], direction="values_in_set")
+
+    assert check.source_aggregate(AthenaBackend(duckdb.connect(), "src", _provider("athena"))) is None
+    assert check.source_aggregate(DuckDBBackend(duckdb.connect(), "src", _provider("duckdb"))) is not None
