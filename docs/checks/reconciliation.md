@@ -30,7 +30,7 @@ check_bundles:
 | `name` | yes | the metric's name in the results (`METRIC_NAME`): letters, digits and underscores, not starting with a digit; not `data_exists` or `table_exists` (missing data) |
 | `aggregate` | yes | a SQL aggregate of a table's rows, in DuckDB's SQL, e.g. `COUNT(*)`, `SUM(amount)` or `COUNT(DISTINCT order_id)`; `{column:info.shop}` stands for a column as in a [`CustomSqlCheck`](custom_sql.md) |
 | `aggregate_right` | no | the right table's aggregate, if it differs, e.g. `SUM(revenue)` for other column names; `aggregate` by default |
-| `difference` | no | `relative` (default): `(right - left) / left`; `absolute`: `right - left` |
+| `difference` | no | `relative` (default): `(right - left) / ABS(left)`; `absolute`: `right - left` |
 | `filters_left`, `filters_right` | no | filters of one table only, each merged into the shared filter of its name, as in a [`MatchRateCheck`](matchrate.md#pitfalls) |
 | `columns_left`, `columns_right` | no | with a `database_accessor` (or a side in SQL Server with a text filter, [below](#tables-in-two-databases)), the columns each table's aggregate reads, which koality fetches with the filters' columns; all columns by default |
 | `left_accessor`, `right_accessor` | no | the attached database a table is read from, if not the configuration's `database_accessor` ([below](#tables-in-two-databases)); `""` for a table in DuckDB itself |
@@ -42,8 +42,9 @@ Plus the [options every check has](index.md#options-of-every-check). `name`, `ag
 ## Value
 
 The difference of the right table's aggregate from the left one's, each over its table's rows (those of the shared
-and its own filters). Relative, it's 0 when both are 0, and NULL when only the left one is, which fails; a NULL
-aggregate (e.g. the `SUM` of no values) also gives NULL. The check passes if
+and its own filters). Relative, it's divided by the left one's absolute value, so a right aggregate below the left
+one is negative also from a negative left one (e.g. a `SUM` of refunds); it's 0 when both are 0, and NULL when only
+the left one is, which fails; a NULL aggregate (e.g. the `SUM` of no values) also gives NULL. The check passes if
 `lower_threshold <= value <= upper_threshold`. In the results, `TABLE` is `<left_table>_VS_<right_table>`, and the
 checked day and identifier are the left table's (else the right table's), as in a `MatchRateCheck`. A table without
 rows for its filters fails as missing data (`data_exists`).
@@ -83,7 +84,7 @@ WITH
 SELECT
     CASE
         WHEN lefty.koality_value = 0 THEN IF(righty.koality_value = 0, 0.0, NULL)
-        ELSE (righty.koality_value - lefty.koality_value) / lefty.koality_value
+        ELSE (righty.koality_value - lefty.koality_value) / ABS(lefty.koality_value)
     END AS orders_amount_difference
 FROM
     lefty, righty

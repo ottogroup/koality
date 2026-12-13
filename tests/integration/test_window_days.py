@@ -78,7 +78,7 @@ def test_a_windowed_check_reads_the_day_and_the_days_before(source: tuple[str, b
     results = executor.run()
 
     assert [(r["METRIC_NAME"], r["DATE"], r["VALUE"], r["RESULT"]) for r in results] == [
-        ("amount_null_ratio_3d", "2024-01-10", 0.167, "FAIL"),
+        ("amount_null_ratio_3d", "2024-01-10", pytest.approx(1 / 6), "FAIL"),
         ("amount_null_ratio", "2024-01-10", 0.5, "FAIL"),
     ]
     # Each of its own rows: the window's and the day's

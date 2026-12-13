@@ -43,6 +43,8 @@ check_bundles:
         ("{day: {column: ds, value: [2024-01-10, 2024-01-11], operator: IN}}", 3),
         # A check's own null is IS NULL (https://github.com/ottogroup/koality/issues/430)
         ("{gone: {column: deleted_at, value: null}}", 2),
+        # An identifier filter's null with != is IS NOT NULL (https://github.com/ottogroup/koality/issues/551)
+        ("{kept: {column: deleted_at, value: null, operator: '!=', type: identifier}}", 1),
         # Each date of a list (https://github.com/ottogroup/koality/issues/424)
         ("{days: {column: ds, value: ['2024-01-11T08:00:00Z', yesterday], operator: IN, parse_as_date: true}}", 1),
     ],

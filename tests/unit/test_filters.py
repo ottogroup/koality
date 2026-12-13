@@ -490,6 +490,16 @@ class TestAssembleWhereStatement:
 
         assert result == "WHERE\n    deleted_at IS NOT NULL"
 
+    @pytest.mark.parametrize(("operator", "where"), [("!=", "WHERE\n    shop IS NOT NULL"), ("=", "")])
+    def test_an_identifier_filter_without_a_value(self, operator: str, where: str) -> None:
+        """With !=, IS NOT NULL, as other filters; with =, it only names the results.
+
+        https://github.com/ottogroup/koality/issues/551
+        """
+        filters = {"shop": {"column": "shop", "value": None, "operator": operator, "type": "identifier"}}
+
+        assert DataQualityCheck.assemble_where_statement(filters) == where
+
     def test_null_with_other_filters(self) -> None:
         """Test NULL filter combined with other filters."""
         filters = {
@@ -1159,6 +1169,30 @@ def test_a_checks_date_filter_rejects_a_list() -> None:
             check_column="*",
             lower_threshold=1,
             filters={"d": {"column": "d", "type": "date", "operator": "IN", "value": ["2024-01-01"]}},
+        )
+
+
+@pytest.mark.parametrize("operator", ["LIKE", "NOT LIKE"])
+def test_the_date_filter_rejects_like(operator: str) -> None:
+    """It compares the column cast to DATE, which LIKE can't (https://github.com/ottogroup/koality/issues/547)."""
+    with pytest.raises(ValueError, match=f"Filter 'day' .* is the date filter, .* can't take the operator {operator}"):
+        _filter_config(f"{{day: {{column: d, value: '2024-01-10', type: date, operator: {operator}}}}}")
+
+
+@pytest.mark.parametrize("operator", ["LIKE", "like"])
+def test_a_checks_date_filter_rejects_like(operator: str) -> None:
+    """Also when the check is created in Python, without the config model, in any case."""
+    from koality.checks import CountCheck  # noqa: PLC0415
+    from koality.exceptions import KoalityError  # noqa: PLC0415
+
+    with pytest.raises(KoalityError, match=f"The date filter 'd' .* can't take the operator {operator}"):
+        CountCheck(
+            database_accessor="",
+            database_provider=None,
+            table="t",
+            check_column="*",
+            lower_threshold=1,
+            filters={"d": {"column": "d", "type": "date", "operator": operator, "value": "2024-01-10"}},
         )
 
 

@@ -55,7 +55,7 @@ WITH
 SELECT
     CASE
         WHEN COUNT(*) = 0 THEN 0.0
-        ELSE ROUND(COUNTIF(righty.in_right_table IS TRUE) / COUNT(*), 3)
+        ELSE COUNTIF(righty.in_right_table IS TRUE) / COUNT(*)
     END AS customer_id_matchrate
 FROM
     lefty

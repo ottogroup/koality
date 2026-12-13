@@ -169,6 +169,36 @@ def test_a_set_of_text_and_numbers_is_compared_as_text_on_an_enum_column(source:
     ]
 
 
+@pytest.mark.parametrize("column_type", ["VARCHAR", "ENUM('1', '2', '01', ' 2', 'n/a')"], ids=["text", "enum"])
+def test_a_set_of_numbers_is_compared_as_text_on_a_text_column(source: tuple[str, bool], column_type: str) -> None:
+    """DuckDB cast the column to the numbers' type: '01' was 1, and 'n/a' an error, not a failure.
+
+    https://github.com/ottogroup/koality/issues/546
+    """
+    accessor, at_source = source
+    conn = duckdb.connect()
+    if accessor:
+        conn.execute(f"ATTACH ':memory:' AS {accessor}")
+    p = f"{accessor}." if accessor else ""
+    conn.execute(f"CREATE TABLE {p}orders (d DATE, shop {column_type})")
+    conn.execute(
+        f"INSERT INTO {p}orders SELECT DATE '2024-01-10', unnest(['1', '01', ' 2', 'n/a'])",
+    )
+    checks = [
+        {**SET, "value_set": [1, 2]},
+        {**SET, "value_set": [1, 2], "direction": "set_in_values"},
+    ]
+    executor = CheckExecutor(_config(accessor, *checks, aggregate_at_source=at_source), duckdb_client=conn)
+
+    results = executor.run()
+
+    # Only '1' of the 4 rows is in the set; of the set's 1 and 2, only 1 occurs
+    assert [(result["RESULT"], result["VALUE"]) for result in results] == [("FAIL", 0.25), ("FAIL", 0.5)]
+    # Compared by the column's type in DuckDB
+    assert [check.aggregate_table for check in executor.checks] == [None, None]
+    assert sorted(row["value"] for row in results[0]["DIAGNOSTICS"]["rows"]) == [" 2", "01", "n/a"]
+
+
 def test_a_set_of_text_and_numbers_lists_the_numbers_as_text() -> None:
     """The set's values that don't occur on a text column."""
     check = {**SET, "value_set": ["DE", 5, 2.5, True], "direction": "set_in_values"}
