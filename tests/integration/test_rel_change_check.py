@@ -168,3 +168,16 @@ def test_diagnostics_leave_out_days_without_an_aggregate(accessor: str) -> None:
         {"day": dt.date(2024, 1, 29), "value": 30.0},
         {"day": dt.date(2024, 1, 27), "value": 10.0},
     ]
+
+
+def test_a_small_change_is_not_rounded_away(accessor: str) -> None:
+    """A change of +0.0004 crosses an upper_threshold of 0 (https://github.com/ottogroup/koality/issues/584)."""
+    sql = """
+    CREATE TABLE {p}orders (d DATE, amount DOUBLE);
+    INSERT INTO {p}orders VALUES (DATE '{day}' - INTERVAL 1 DAY, 10000), (DATE '{day}', 10004);
+    """
+    check = {"aggregate": "sum", "check_column": "amount", "rolling_days": 1, "upper_threshold": 0}
+
+    result = _run(accessor, check, sql)
+
+    assert (result["VALUE"], result["RESULT"]) == (pytest.approx(0.0004), "FAIL")

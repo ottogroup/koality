@@ -4163,7 +4163,7 @@ class RelCountChangeCheck(DataQualityCheck):
             SELECT
                 CASE
                     WHEN rolling_avg = 0 THEN IF(dist_cnt = 0, 0.0, CAST('Infinity' AS DOUBLE))
-                    ELSE ROUND((dist_cnt - rolling_avg) / rolling_avg, 3)
+                    ELSE (dist_cnt - rolling_avg) / rolling_avg
                 END AS {self.name}
             FROM
                 dist_cnt_helper
@@ -4197,11 +4197,12 @@ class RelCountChangeCheck(DataQualityCheck):
 class RelChangeCheck(DataQualityCheck):
     """Check the relative change of a day's aggregate (e.g. its revenue) from the average of the days before.
 
-    The value is (the day's aggregate - the average of the days before) / the absolute value of that average, rounded
-    to 3 decimals, so an increase is positive also from a negative average. With `period` (e.g. 7), only every
-    `period`th day before counts (the same weekday). Days without rows (or with a NULL aggregate) are left out of the
-    average. From an average of 0, the change is 0 if the day's aggregate is 0 too, otherwise infinite, with the
-    aggregate's sign (https://github.com/ottogroup/koality/issues/443); without history it is NULL, which fails.
+    The value is (the day's aggregate - the average of the days before) / the absolute value of that average, not
+    rounded (https://github.com/ottogroup/koality/issues/584), so an increase is positive also from a negative average.
+    With `period` (e.g. 7), only every `period`th day before counts (the same weekday). Days without rows (or with a
+    NULL aggregate) are left out of the average. From an average of 0, the change is 0 if the day's aggregate is 0
+    too, otherwise infinite, with the aggregate's sign (https://github.com/ottogroup/koality/issues/443); without
+    history it is NULL, which fails.
 
     Args:
         table: The table to check (e.g. "orders", or "dataset.orders" in BigQuery).
@@ -4350,7 +4351,7 @@ class RelChangeCheck(DataQualityCheck):
             CASE
                 WHEN koality_average = 0 AND koality_value = 0 THEN 0.0
                 WHEN koality_average = 0 THEN SIGN(koality_value) * CAST('Infinity' AS DOUBLE)
-                ELSE ROUND((koality_value - koality_average) / ABS(koality_average), 3)
+                ELSE (koality_value - koality_average) / ABS(koality_average)
             END AS {self.name}
         FROM
             checked

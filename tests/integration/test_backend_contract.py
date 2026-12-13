@@ -1276,7 +1276,7 @@ CASES = [
             "rolling_days": 7,
             "aggregate": "sum",
         },
-        1.667,
+        (80 - 30) / 30,
     ),
     # 150 against 2024-01-03's 98 only, the one day 7 days apart (the same weekday) in the 9 before
     Case(
@@ -1290,7 +1290,7 @@ CASES = [
             "period": 7,
             "aggregate": "max",
         },
-        0.531,
+        (150 - 98) / 98,
         "FAIL",
     ),
     # Lags of 30, 60 (to a time an hour ahead of UTC) and 120 minutes (into the next day); a NULL left out

@@ -155,6 +155,9 @@ Types of changes:
   do, and store it unrounded in `result_table` (e.g. `0.0004`, not `0.0`): rounded to 3 decimals, a strict threshold
   (`upper_threshold: 0`, `lower_threshold: 1`) passed with up to 0.05% offending rows
   ([#544](https://github.com/ottogroup/koality/issues/544))
+- `RelCountChangeCheck` and `RelChangeCheck` compare their unrounded change with the thresholds and store it
+  unrounded (e.g. `0.0004`, not `0.0`): rounded to 3 decimals, `lower_threshold: 0` or `upper_threshold: 0` passed a
+  change of up to ±0.0005 ([#584](https://github.com/ottogroup/koality/issues/584))
 - A `ValueSetCheck` (and `ValuesInSetCheck`, `RollingValuesInSetCheck`) whose `value_set` has a number or boolean
   (e.g. `[1, 2]`) compares it as text with a text or ENUM column, as a set mixing text and numbers: DuckDB cast the
   column to the numbers' type, counting `'01'` as `1` and erroring on text that isn't a number instead of failing. A

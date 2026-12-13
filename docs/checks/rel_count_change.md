@@ -33,7 +33,7 @@ Plus the [options every check has](index.md#options-of-every-check).
 
 ## Value
 
-(the day's count − the average count of the `rolling_days` days before) ÷ that average, rounded to 3 decimals: 0 means no change, −0.5 half as many. Named `row_count_change`, `<column>_count_change` or, with `distinct: false`, `<column>_value_count_change`. The check passes if `lower_threshold <= value <= upper_threshold`.
+(the day's count − the average count of the `rolling_days` days before) ÷ that average: 0 means no change, −0.5 half as many. Named `row_count_change`, `<column>_count_change` or, with `distinct: false`, `<column>_value_count_change`. The check passes if `lower_threshold <= value <= upper_threshold`.
 
 ## Generated SQL
 
@@ -77,7 +77,7 @@ WITH
 SELECT
     CASE
         WHEN rolling_avg = 0 THEN IF(dist_cnt = 0, 0.0, CAST('Infinity' AS DOUBLE))
-        ELSE ROUND((dist_cnt - rolling_avg) / rolling_avg, 3)
+        ELSE (dist_cnt - rolling_avg) / rolling_avg
     END AS row_count_change
 FROM
     dist_cnt_helper
