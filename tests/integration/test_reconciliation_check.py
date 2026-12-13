@@ -320,7 +320,7 @@ def test_staging_again_clears_an_earlier_staging_s_error() -> None:
     ("options", "message"),
     [
         ({"right_table": "nope"}, "Failed to compute the aggregate of nope at mart"),
-        ({"right_accessor": "other"}, "Database accessor 'other' not found"),
+        ({"right_accessor": "other"}, "Database accessor 'other' isn't an attached database"),
     ],
 )
 def test_a_missing_table_or_database_stops_the_run(options: dict[str, Any], message: str) -> None:

@@ -114,7 +114,7 @@ def test_result_accessor_writes_a_plain_result_table_into_another_database() -> 
 
     assert executor.duckdb_client.execute('SELECT "VALUE" FROM results.main.dqm_results').fetchall() == [(1.0,)]
     assert _executor("dqm_results", result_accessor="nowhere").find_missing_columns() == [
-        "result_accessor: Database accessor 'nowhere' not found in duckdb databases.",
+        "result_accessor: Database accessor 'nowhere' isn't an attached database; attached databases: ath, results.",
     ]
 
 

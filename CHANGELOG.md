@@ -223,6 +223,23 @@ Types of changes:
   (`shop_l=DE vs shop_r=AT`) when both select other rows ([#608](https://github.com/ottogroup/koality/issues/608),
   [#610](https://github.com/ottogroup/koality/issues/610))
 
+- A misspelled `check_type` (also of the defaults), option or key names the closest valid one (`Did you mean
+  'NullRatioCheck'?`, also for `null_ratio`) and the check by its bundle and index, and links the check types' docs
+  instead of listing all 30;
+  `-o` with a name that's neither a filter of the defaults nor a setting is a usage error naming the filters and the
+  closest name (or the bundle whose filter it is), not the defaults' `Unknown key(s)`
+  ([#654](https://github.com/ottogroup/koality/issues/654))
+- An error that stops the run (e.g. a misspelled column of a table fetched with a `database_accessor`) logs its
+  traceback at debug level only (`koality run -v`), not before the `Error:` line, which says it
+  ([#655](https://github.com/ottogroup/koality/issues/655))
+- A `database_accessor` (or `left_accessor`, `right_accessor`, `result_accessor`) that isn't attached names the
+  attached databases, and a missing table without a `database_accessor` (and without a database in its name) names
+  them too, when `database_setup` attached any ([#659](https://github.com/ottogroup/koality/issues/659))
+- A YAML syntax error is located in the configuration's file (or the included file it is in), not in
+  `<unicode string>`, and `koality run` names the configuration as the other commands do; an unquoted `*` (e.g.
+  `check_column: *`) gets a hint that YAML reads it as an alias
+  ([#661](https://github.com/ottogroup/koality/issues/661))
+
 ### Deprecated
 
 - `ValuesInSetCheck`, removed in koality 2.0: use `ValueSetCheck` with `direction: values_in_set`, whose metric name
