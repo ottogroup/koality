@@ -21,6 +21,7 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    PlainSerializer,
     ValidationError,
     ValidationInfo,
     computed_field,
@@ -460,8 +461,21 @@ def is_nan_bound(value: object) -> bool:
     return isinstance(value, float) and math.isnan(value)
 
 
+def _json_threshold(value: float) -> float | str:
+    """Return an open threshold (-inf, inf) as JSON's "-Infinity" or "Infinity", which reads back as one.
+
+    Not as null, pydantic's default, which a threshold isn't (https://github.com/ottogroup/koality/issues/690).
+    """
+    return value if math.isfinite(value) else str(value).replace("inf", "Infinity")
+
+
 # A threshold: a number, or -inf (lower) / inf (upper) for an open side
-Threshold = Annotated[float, NotABool, AfterValidator(_not_nan)]
+Threshold = Annotated[
+    float,
+    NotABool,
+    AfterValidator(_not_nan),
+    PlainSerializer(_json_threshold, when_used="json"),
+]
 
 # A number of days of a check's window; a string such as "7" from `--overwrites` is the number
 NumberOfDays = Annotated[int, Field(ge=1), NotABool]

@@ -209,17 +209,46 @@ def _filter_key(filters: dict[str, dict[str, Any]]) -> frozenset:
     )
 
 
-class Selection(NamedTuple):
-    """The checks a run selects (`koality run --bundle/--check-type/--tag/--exclude-tag`), all by default.
-
-    A check is selected if it is in one of `bundles`, of one of `check_types` and has one of `tags` (each: any if
-    empty), and has none of `exclude_tags` (https://github.com/ottogroup/koality/issues/537).
-    """
-
+class _SelectionFields(NamedTuple):
     bundles: Collection[str] = ()
     check_types: Collection[str] = ()
     tags: Collection[str] = ()
     exclude_tags: Collection[str] = ()
+
+
+def _names(values: Collection[str] | None) -> tuple[str, ...]:
+    """Return `values` as a tuple; a single name as one, not its characters."""
+    if not values:
+        # As before, e.g. an unset option passed on (None or ""): any
+        return ()
+    return (values,) if isinstance(values, str) else tuple(values)
+
+
+class Selection(_SelectionFields):
+    """The checks a run selects (`koality run --bundle/--check-type/--tag/--exclude-tag`), all by default.
+
+    A check is selected if it is in one of `bundles`, of one of `check_types` and has one of `tags` (each: any if
+    empty), and has none of `exclude_tags` (https://github.com/ottogroup/koality/issues/537). Each is kept as a tuple:
+    a single name, e.g. `Selection(bundles="orders_eu")`, is that one, not every bundle whose name is part of it
+    (https://github.com/ottogroup/koality/issues/698).
+    """
+
+    __slots__ = ()
+
+    def __new__(
+        cls,
+        bundles: Collection[str] = (),
+        check_types: Collection[str] = (),
+        tags: Collection[str] = (),
+        exclude_tags: Collection[str] = (),
+    ) -> Self:
+        """Create the selection, each of its fields as a tuple of names."""
+        return super().__new__(cls, _names(bundles), _names(check_types), _names(tags), _names(exclude_tags))
+
+    @classmethod
+    def _make(cls, iterable: Iterable[Collection[str]]) -> Self:
+        """Create the selection of the fields `iterable`, as `__new__` does (also for `_replace`)."""
+        return cls(*iterable)
 
     def check(self, config: Config) -> None:
         """Raise KoalityError for a bundle, check type or tag that `config` doesn't have.
@@ -370,7 +399,8 @@ def create_checks(
 
     All of them run for one day, `day` (by default today, UTC): the day of their relative date filters (e.g.
     `yesterday`) and, without a date filter's value, of their results' DATE, also in a run across midnight UTC
-    (https://github.com/ottogroup/koality/issues/464).
+    (https://github.com/ottogroup/koality/issues/464). With the config's `database_accessor`, they read the data
+    `CheckExecutor` fetches, so only it runs them (https://github.com/ottogroup/koality/issues/689).
 
     Raises:
         KoalityError: If a check's settings don't work together (e.g. a distinct count of `*`), or two checks measure
@@ -909,13 +939,13 @@ def _row_group(check: DataQualityCheck) -> frozenset:
 def source_aggregate(check: DataQualityCheck, backend: Backend) -> str | None:
     """Return the check's aggregate in `backend`'s SQL, None if its value isn't computed at the source.
 
-    Not where the source compares text by a collation (`compares_text_exactly`) and the check has a text filter, which
-    would select other rows than in DuckDB (https://github.com/ottogroup/koality/issues/476), nor where it computes
-    aggregates otherwise (`Backend.aggregates_like_duckdb`).
+    Not where a filter of the check selects other rows there than in DuckDB (`_inexact_filter`), e.g. a text filter
+    where the source compares text by a collation (https://github.com/ottogroup/koality/issues/476), nor where it
+    computes aggregates otherwise (`Backend.aggregates_like_duckdb`).
     """
     if not backend.aggregates_like_duckdb:
         return None
-    if not backend.compares_text_exactly and _has_text_filter(_row_group(check)):
+    if _inexact_filter(_row_group(check), backend, check.table):
         return None
     return check.source_aggregate(backend)
 
@@ -979,17 +1009,12 @@ def _without_identifier_value(filter_group: frozenset) -> frozenset:
     return (filter_group - {found}) | {(name, without)}
 
 
-def _has_text_filter(filter_group: frozenset) -> bool:
-    """Return whether a filter of `filter_group` (see `_row_group`) compares with text, other than a date filter's."""
-    for _, cfg_items in filter_group:
-        cfg = dict(cfg_items)
-        value = cfg.get("value")
-        # A date filter compares dates; an identifier filter without a value (or "*") selects every row
-        if cfg.get("type") == "date" or (cfg.get("type") == "identifier" and value in (None, "*")):
-            continue
-        if any(isinstance(item, str) for item in (value if isinstance(value, (tuple, list)) else [value])):
-            return True
-    return False
+def _inexact_filter(filter_group: frozenset, backend: Backend, table: str) -> bool:
+    """Return whether a filter of `filter_group` (see `_row_group`) on `table` selects other rows at `backend`.
+
+    Than in DuckDB, or isn't applied there at all (`SqlDialect.filter_at_source`).
+    """
+    return any(backend.filter_at_source(dict(cfg_items), table) != "exact" for _, cfg_items in filter_group)
 
 
 def _aggregate_query(
@@ -1015,12 +1040,12 @@ def _aggregate_query(
     elif without_values and (identifier := _identifier_value_filter(filter_groups[0])) is not None:
         filter_groups = (filter_groups[0] - {identifier},)
     if len(filter_groups) == 1:
-        condition, _ = _group_condition(filter_groups[0], backend)
+        condition, _ = _group_condition(filter_groups[0], backend, table)
         group_by = ""
     else:
         found = [cast("tuple[str, frozenset]", _identifier_value_filter(filters)) for filters in filter_groups]
-        condition, _ = _group_condition(filter_groups[0] - {found[0]}, backend)
-        values = [_group_condition(frozenset({identifier}), backend)[0] for identifier in found]
+        condition, _ = _group_condition(filter_groups[0] - {found[0]}, backend, table)
+        values = [_group_condition(frozenset({identifier}), backend, table)[0] for identifier in found]
         grouped = "CASE " + " ".join(f"WHEN {value} THEN {index}" for index, value in enumerate(values)) + " END"
         matches = " + ".join(f"CASE WHEN {value} THEN 1 ELSE 0 END" for value in values)
         selected[:0] = [f"{grouped} AS koality_segment", f"SUM({matches}) AS koality_matches"]
@@ -1061,11 +1086,7 @@ freshness_staging = source_query_staging
 
 def fetches_source_rows(check: SourceQueryCheck, backend: Backend) -> bool:
     """Return whether a run fetches the rows of `check`'s source query from `backend` (see `source_fetch`)."""
-    return (
-        not backend.compares_text_exactly
-        and _has_text_filter(_filter_key(check.filters))
-        and check.source_where(backend) is not None
-    )
+    return _inexact_filter(_filter_key(check.filters), backend, check.table) and check.source_where(backend) is not None
 
 
 def source_fetch(check: SourceQueryCheck, backend: Backend) -> tuple[str, bool]:
@@ -1074,7 +1095,8 @@ def source_fetch(check: SourceQueryCheck, backend: Backend) -> tuple[str, bool]:
     Its source query, in `backend`'s SQL; but at a source comparing text by a collation (`compares_text_exactly`), e.g.
     SQL Server, whose extension sends a text filter to it as it is and where it may select more rows (e.g. 'OK' for
     'ok'), a check with a text filter fetches the rows it selects there (only the columns it reads), and its source
-    query is computed on them in DuckDB, which compares exactly (https://github.com/ottogroup/koality/issues/506).
+    query is computed on them in DuckDB, which compares exactly (https://github.com/ottogroup/koality/issues/506). So
+    too with another filter the source doesn't apply as DuckDB does (`SqlDialect.filter_at_source`).
     """
     table_ref = backend.table_ref(check.table)
     if not fetches_source_rows(check, backend) or (where := check.source_where(backend)) is None:
@@ -1149,8 +1171,10 @@ def fetches_remote_rows(check: TwoTableCheck, side: Literal["left", "right"], ba
     """
     if not backend.aggregates_like_duckdb:
         return True
-    filters = check.filters_left if side == "left" else check.filters_right
-    return not backend.compares_text_exactly and _has_text_filter(_filter_key(filters))
+    filters, table = (
+        (check.filters_left, check.left_table) if side == "left" else (check.filters_right, check.right_table)
+    )
+    return _inexact_filter(_filter_key(filters), backend, table)
 
 
 def remote_fetch(check: TwoTableCheck, side: Literal["left", "right"], backend: Backend) -> tuple[str, bool]:
@@ -1159,9 +1183,11 @@ def remote_fetch(check: TwoTableCheck, side: Literal["left", "right"], backend: 
     Its `remote_query`, in `backend`'s SQL; but at a source comparing text by a collation (`compares_text_exactly`),
     e.g. SQL Server, a side with a text filter fetches the rows its filters select there (`source_filters`, only the
     columns it reads), and its `remote_query` is computed on them in DuckDB, which filters them again exactly
-    (https://github.com/ottogroup/koality/issues/528).
+    (https://github.com/ottogroup/koality/issues/528). So too with another filter the source doesn't apply as DuckDB
+    does (`SqlDialect.filter_at_source`).
     """
-    table_ref = backend.table_ref(check.left_table if side == "left" else check.right_table)
+    table = check.left_table if side == "left" else check.right_table
+    table_ref = backend.table_ref(table)
     if not fetches_remote_rows(check, side, backend):
         return check.remote_query(side, backend, table_ref), False
     filters = check.filters_left if side == "left" else check.filters_right
@@ -1169,18 +1195,24 @@ def remote_fetch(check: TwoTableCheck, side: Literal["left", "right"], backend: 
     columns = [*read, *sorted(_filter_columns(filters, fetched=False))]
     select = "*" if "*" in columns else _fetched_select(columns, backend)
     where = DataQualityCheck.assemble_where_statement(
-        source_filters(filters, backend),
+        source_filters(filters, backend, table),
         strip_dotted_columns=False,
         dialect=backend,
     )
     return f"SELECT {select} FROM {table_ref} {where}", True  # noqa: S608
 
 
-def _group_condition(filter_group: frozenset, backend: Backend, *, fetched: bool = False) -> tuple[str, str]:
+def _group_condition(
+    filter_group: frozenset,
+    backend: Backend,
+    table: str | None = None,
+    *,
+    fetched: bool = False,
+) -> tuple[str, str]:
     """Return the condition of one check's filter group (its filters ANDed) and that of its date filters alone.
 
     Either is "" without conditions; a group without any selects all rows. With `fetched`, of rows DuckDB filters
-    again, without the filters the source would apply otherwise (see `source_filters`).
+    again, without the filters the source doesn't apply to the rows of `table` as DuckDB does (see `source_filters`).
     """
     filters: dict[str, dict[str, Any]] = {}
     ranges = []
@@ -1204,12 +1236,12 @@ def _group_condition(filter_group: frozenset, backend: Backend, *, fetched: bool
         return [condition] if (condition := statement.strip().removeprefix("WHERE").strip()) else []
 
     dates = where({name: cfg for name, cfg in filters.items() if cfg.get("type") == "date"})
-    applied = source_filters(filters, backend) if fetched else filters
+    applied = source_filters(filters, backend, table) if fetched else filters
     condition = " AND ".join(f"({condition})" for condition in [*ranges, *where(applied)])
     return condition, " AND ".join(f"({condition})" for condition in [*ranges, *dates])
 
 
-def _fetch_where(filter_groups: Iterable[frozenset], backend: Backend) -> str:
+def _fetch_where(filter_groups: Iterable[frozenset], backend: Backend, table: str | None = None) -> str:
     """Return the WHERE clause of the rows any of the checks' filter groups selects ("" for all rows).
 
     Each group is one check's rows (its filters, with a rolling window's date range instead of its day), so the
@@ -1219,7 +1251,7 @@ def _fetch_where(filter_groups: Iterable[frozenset], backend: Backend) -> str:
     """
     groups: set[tuple[str, str]] = set()
     for filter_group in filter_groups:
-        condition, date_condition = _group_condition(filter_group, backend, fetched=True)
+        condition, date_condition = _group_condition(filter_group, backend, table, fetched=True)
         if not condition:
             return ""
         groups.add((condition, date_condition))
@@ -1324,7 +1356,7 @@ def fetch_query(
                 select_parts.append(f"{backend.column(col)}{alias}")
         columns = ", ".join(select_parts)
 
-    where = _fetch_where(requirements["filters"], backend)
+    where = _fetch_where(requirements["filters"], backend, table)
     return f"""
             SELECT {columns}
             FROM {backend.table_ref(table)}
@@ -1353,8 +1385,9 @@ class CheckExecutor:
         verbose: Whether to log each check's query (default: the config's `defaults.verbose`), at DEBUG level on the
             `koality.executor` logger, which `koality run` shows then; in Python, configure that logger's level.
         send_alerts: Whether a run sends the config's `alerts` (see `koality.alerts`), e.g. False for a trial run.
-        selection: The checks to run (`Selection`), all by default; the caller checks that it names what the config has
-            (`Selection.check`). Only they are created, fetched for, run, written, reported and alerted.
+        selection: The checks to run (`Selection`), all by default. Only they are created, fetched for, run, written,
+            reported and alerted. One naming what the config doesn't have (e.g. a misspelled bundle) is refused here
+            (`Selection.check`), before connecting (https://github.com/ottogroup/koality/issues/698).
         writes_log: Whether the executor writes the config's `log_path`, also when its `database_setup` fails here:
             False for one that doesn't run the checks (e.g. to call `find_missing_columns()`), so that it doesn't
             replace the run's log file (https://github.com/ottogroup/koality/issues/303), nor alert that it failed.
@@ -1410,7 +1443,6 @@ class CheckExecutor:
         masked_values: Iterable[str] = (),
         selection: Selection = Selection(),  # noqa: B008 - immutable
         progress: bool | None = None,
-        **kwargs: object,
     ) -> None:
         """Initialize the check executor with configuration and optional DuckDB client.
 
@@ -1448,6 +1480,7 @@ class CheckExecutor:
         #: none, for the reports (https://github.com/ottogroup/koality/issues/648). Not the error itself, whose
         #: traceback would keep the executor and its connection alive.
         self.run_error: str | None = None
+        self._check_selection()
         try:
             _check_settings(config)
             self._check_log_path()
@@ -1486,8 +1519,6 @@ class CheckExecutor:
         self._accessor_backends: dict[str, Backend] = {}
         self._backend_key: tuple = ()
         self._backend_assigned = False
-
-        self.kwargs = kwargs
 
         self.checks: list[DataQualityCheck] = []
         # The day of `run(days)` that stopped with an error (see `_report_stopped_run`)
@@ -1601,6 +1632,18 @@ class CheckExecutor:
         except Exception as e:  # noqa: BLE001 - logged with its traceback
             # An alert never changes the run's result
             self._log_traceback(logging.ERROR, "Could not send the alerts", e)
+
+    def _check_selection(self) -> None:
+        """Raise `selection`'s KoalityError if it names what the config doesn't have (`Selection.check`).
+
+        Written to `log_path`, so that no earlier run's file stays, but not alerted, as `koality run --bundle` with a
+        typo isn't (https://github.com/ottogroup/koality/issues/698).
+        """
+        try:
+            self.selection.check(self.config)
+        except KoalityError as e:
+            self._write_run_error(e)
+            raise
 
     def _write_run_error(self, error: BaseException) -> None:
         """Write to `log_path`, if any, that the run stopped with `error` before its checks had results."""
@@ -2400,6 +2443,10 @@ class CheckExecutor:
         """Free staged data once checks have run."""
         for check in self.checks:
             check.staging_catalog = None
+            if isinstance(check, TwoTableCheck):
+                # So that the check, run on its own, refuses its remote sides again, not repeating this run's error; its
+                # remote_staged and remote_error stay, which say how this run read them
+                check.remote_catalog = None
         try:
             self.duckdb_client.sql(f'DETACH DATABASE IF EXISTS "{self.staging_catalog}"')
         except duckdb.Error as e:
@@ -2637,6 +2684,8 @@ class CheckExecutor:
         self.result_dicts = []
         self.check_failed = self.check_errored = True
         self.check_warned = False
+        # Also when it's called on its own, without run()
+        self._check_selection()
         self._data_existence_cache = {}
         self._data_check_errors = {}
         self.checks = self._instantiate_checks()
@@ -2994,6 +3043,12 @@ class CheckExecutor:
             msg = "The executor is closed (close(), or the end of its with block): create another one to run again"
             raise KoalityError(msg)
         self._warn_deprecations()
+        # Not a clean run's state while it raises before its checks ran, as in `execute_checks`
+        self.checks, self.result_dicts = [], []
+        self.check_failed = self.check_errored = True
+        self.check_warned = False
+        # Also one set after creating the executor
+        self._check_selection()
         if not any(bundle.checks for bundle in self.config.check_bundles):
             # Its run is green, which reads as "all checks passed" (https://github.com/ottogroup/koality/issues/635)
             log.warning("The configuration has no checks, so the run checks nothing")

@@ -211,7 +211,7 @@ def test_each_false_gives_one_result_over_the_listed_values() -> None:
 
 def test_a_run_without_selected_checks_reports_none() -> None:
     """The report of a run is its checks', none if its selection has none (Python doesn't reject one, the CLI does)."""
-    executor = CheckExecutor(_config(COUNT), selection=Selection(bundles=["b"], check_types=["SchemaCheck"]))
+    executor = CheckExecutor(_config(), selection=Selection(bundles=["b"]))
 
     assert executor.run() == []
     assert check_records(executor) == []
