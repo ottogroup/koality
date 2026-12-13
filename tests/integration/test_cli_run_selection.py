@@ -125,6 +125,7 @@ def test_selection(tmp_path: Path, args: list[str], expected: list[tuple[str, in
         (["--bundle", "order"], "No bundle named 'order'; the bundles are 'orders', 'products'"),
         (["--tag", "nighly"], "No check has the tag 'nighly'; the checks' tags are 'hourly', 'nightly'"),
         (["--exclude-tag", "nighly"], "No check has the tag 'nighly'"),
+        (["--check-type", "FreshnessCheck"], "No check of type 'FreshnessCheck'; the configuration's types are"),
         (
             ["--bundle", "products", "--tag", "nightly"],
             "No check matches the selection (--bundle products --tag nightly)",

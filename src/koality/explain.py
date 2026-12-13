@@ -106,6 +106,11 @@ def failed_plans(explanation: dict[str, Any]) -> int:
     return sum("plan_error" in entry for entry in [*explanation["checks"], *explanation["fetch_queries"]])
 
 
+def check_bundle_names(config: Config, bundles: Collection[str]) -> None:
+    """Raise KoalityError if a bundle in `bundles` doesn't exist in `config` (see `Selection.check`)."""
+    Selection(bundles=bundles).check(config)
+
+
 def explain(
     config: Config,
     executor: CheckExecutor | None = None,

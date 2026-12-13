@@ -177,36 +177,46 @@ def test_a_selection_leaves_out_checks_without_a_date_filter(tmp_path: Path) -> 
     assert [(check["index"], check["date"]) for check in report["checks"]] == [(0, "2024-01-02"), (0, "2024-01-03")]
 
 
-def test_a_later_day_that_fails_to_write(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The earlier days ran and were written: log_path, the report and the error's alert have their results."""
-    persist = CheckExecutor._persist  # noqa: SLF001
-    days: list[str] = []
+@pytest.mark.parametrize("step", ["_persist", "_run_checks"])
+def test_a_later_day_that_stops_with_an_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: str) -> None:
+    """The checks that had results are in log_path, the report and the alerts, with the day the run failed on.
 
-    def fail_on_the_second_day(executor: CheckExecutor) -> None:
-        days.append(str(executor.checks[0].result_date))
-        if len(days) == 2:
-            msg = "result_table can't be written"
+    Its results written, or not (an error before the day's checks had results); also when the earlier days passed.
+    """
+    original = getattr(CheckExecutor, step)
+    calls: list[None] = []
+
+    def fail_on_the_second_day(executor: CheckExecutor) -> Any:  # noqa: ANN401
+        calls.append(None)
+        if len(calls) == 2:
+            msg = "the source can't be read"
             raise DatabaseError(msg)
-        persist(executor)
+        return original(executor)
 
     sent: list[dict[str, Any]] = []
-    monkeypatch.setattr(CheckExecutor, "_persist", fail_on_the_second_day)
+    monkeypatch.setattr(CheckExecutor, step, fail_on_the_second_day)
     monkeypatch.setattr("koality.alerts._send", lambda _alert, body: sent.append(body))
     log_path = tmp_path / "koality.log"
+    log_path.write_text('2020-01-01T00:00:00Z koality "days": FAIL (1 checks, 1 failed, 0 errored)\n')
     alerts = [{"type": "webhook", "url": "https://alerts.example/days"}]
-    config_path = _config(tmp_path, [{**COUNT, "upper_threshold": 5}], log_path=str(log_path), alerts=alerts)
-    result = CliRunner().invoke(
-        cli,
-        ["run", "--config_path", str(config_path), "--format", "json", "--from", "2024-01-04", "--to", "2024-01-06"],
-    )
+    config_path = _config(tmp_path, [COUNT], log_path=str(log_path), alerts=alerts)
+    args = ["--format", "json", "--from", "2024-01-04", "--to", "2024-01-06"]
+    result = CliRunner().invoke(cli, ["run", "--config_path", str(config_path), *args])
+
     assert result.exit_code == EXIT_ERROR
-    assert days == ["2024-01-04", "2024-01-05"]
+    # The day's checks had results if writing them failed
+    dates = ["2024-01-04", "2024-01-05"] if step == "_persist" else ["2024-01-04"]
     report = json.loads(result.stdout[: result.stdout.rindex("}") + 1])
-    assert [check["date"] for check in report["checks"]] == ["2024-01-04"]
-    assert log_path.read_text().splitlines()[0].endswith('"days": FAIL (1 checks, 1 failed, 0 errored)')
-    (body,) = sent
-    assert "DatabaseError" in body["error"]
-    assert [check["date"] for check in body["checks"]] == ["2024-01-04"]
+    assert [check["date"] for check in report["checks"]] == dates
+    (header,) = log_path.read_text().splitlines()
+    assert header.endswith(
+        f"ERROR: the run failed with DatabaseError on 2024-01-05, after {len(dates)} checks had results (see the run's "
+        "log)",
+    )
+    # Only the error's: the checks passed
+    (error_alert,) = sent
+    assert [check["date"] for check in error_alert["checks"]] == dates
+    assert error_alert["text"].splitlines()[1].startswith(f"The run failed on 2024-01-05, after {len(dates)} checks")
 
 
 def test_junit_tells_the_days_apart(tmp_path: Path) -> None:
@@ -221,3 +231,48 @@ def test_junit_tells_the_days_apart(tmp_path: Path) -> None:
         "0: CountCheck row_count (ALL) on 2024-01-05",
         "0: CountCheck row_count (ALL) on 2024-01-06",
     ]
+
+
+def test_the_failures_before_a_later_days_error_are_alerted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The checks' alert of the earlier days' failures goes out, then the error's."""
+    run_checks = CheckExecutor._run_checks  # noqa: SLF001
+    calls: list[None] = []
+
+    def fail_on_the_second_day(executor: CheckExecutor) -> list[dict]:
+        calls.append(None)
+        if len(calls) == 2:
+            msg = "the source can't be read"
+            raise DatabaseError(msg)
+        return run_checks(executor)
+
+    sent: list[dict[str, Any]] = []
+    monkeypatch.setattr(CheckExecutor, "_run_checks", fail_on_the_second_day)
+    monkeypatch.setattr("koality.alerts._send", lambda _alert, body: sent.append(body))
+    alerts = [{"type": "webhook", "url": "https://alerts.example/days"}]
+    config_path = _config(tmp_path, [{**COUNT, "upper_threshold": 5}], alerts=alerts)
+    exit_code, _ = _run(config_path, "--from", "2024-01-04", "--to", "2024-01-06")
+    assert exit_code == EXIT_ERROR
+    checks_alert, error_alert = sent
+    assert [(check["date"], check["result"]) for check in checks_alert["checks"]] == [("2024-01-04", "FAIL")]
+    assert "error" not in checks_alert
+    assert "DatabaseError" in error_alert["error"]
+
+
+def test_a_check_settings_error_is_alerted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A configuration whose checks can't be created fails the run as without --from/--to, alerting its error."""
+    sent: list[dict[str, Any]] = []
+    monkeypatch.setattr("koality.alerts._send", lambda _alert, body: sent.append(body))
+    # The same metric of the same table and day, but of other rows
+    other_rows = {**COUNT, "filters": {"id": {"column": "id", "value": 1}}}
+    alerts = [{"type": "webhook", "url": "https://alerts.example/days"}]
+    exit_code, output = _run(
+        _config(tmp_path, [COUNT, other_rows], alerts=alerts),
+        "--from",
+        "2024-01-04",
+        "--to",
+        "2024-01-05",
+    )
+    assert exit_code == EXIT_ERROR
+    assert "couldn't be told apart" in output
+    (error_alert,) = sent
+    assert "KoalityError" in error_alert["error"]

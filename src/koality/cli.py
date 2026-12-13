@@ -265,7 +265,7 @@ def _stop_on_signals(ctx: click.Context) -> None:
 
 
 def _selection_options(verb: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
-    """Return the options that select checks (`executor.is_selected`): --bundle, --check-type, --tag, --exclude-tag."""
+    """Return the options that select checks (`executor.Selection`): --bundle, --check-type, --tag, --exclude-tag."""
     options = [
         click.option(
             "--bundle",
@@ -429,7 +429,7 @@ def run(
     selected checks need, on one day): the date filters' values move to it, and relative dates (e.g. today-7) by as
     many days. A day's results are written to result_table before the next day's checks run, so that their
     adaptive_thresholds read them. A day that stops with an error stops the run (exit code 2): the earlier days'
-    results are written, and log_path, the report and the error's alert have them.
+    results are written, and the report, the alerts and log_path have them.
 
     The configuration's alerts (defaults.alerts) are sent after the checks ran, unless --no-alerts is given.
 
@@ -509,12 +509,21 @@ def _check_run(config: Config, selection: Selection, days: list[dt.date]) -> Non
     """
     try:
         _check_selection(config, selection)
-        if days:
+        if days and _checks_can_be_created(config):
             day_configs(config, days, selection)
     except KoalityError as e:
         if config.defaults.log_path:
             _write_run_error(config, config.defaults.log_path, e)
         raise
+
+
+def _checks_can_be_created(config: Config) -> bool:
+    """Return whether `config`'s checks can be created; if not, the run reports it, alerting it as any run's error."""
+    try:
+        create_checks(config)
+    except KoalityError:
+        return False
+    return True
 
 
 def _check_selection(config: Config, selection: Selection) -> None:

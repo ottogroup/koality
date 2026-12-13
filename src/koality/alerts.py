@@ -75,6 +75,7 @@ def send_run_error_alerts(
     *,
     checks_ran: bool = False,
     records: list[dict[str, Any]] | None = None,
+    stopped_on: str | None = None,
 ) -> None:
     """Send `error`, which stopped a run, to the alerts with `error` in their `on`.
 
@@ -82,12 +83,16 @@ def send_run_error_alerts(
     https://github.com/ottogroup/koality/issues/216), or with `checks_ran`, after them, writing their results
     (`result_table` or `log_path`, https://github.com/ottogroup/koality/issues/217). Then a webhook's body has the
     `records` (`check_records`) of the bundles that send to it, as the checks' alert
-    (https://github.com/ottogroup/koality/issues/354).
+    (https://github.com/ottogroup/koality/issues/354). With `stopped_on`, it stopped a run of several days on that day,
+    after the `records` of the days before had results (https://github.com/ottogroup/koality/issues/539).
     """
     for alert, bundles in destinations(config):
         if "error" in alert.on:
             alert_records = [] if records is None else _bundles_records(config, records, bundles)
-            _send(alert, payload(alert, config.name, alert_records, error=error, checks_ran=checks_ran))
+            _send(
+                alert,
+                payload(alert, config.name, alert_records, error=error, checks_ran=checks_ran, stopped_on=stopped_on),
+            )
 
 
 def _bundles_records(config: Config, records: list[dict[str, Any]], bundles: set[int]) -> list[dict[str, Any]]:
@@ -143,13 +148,17 @@ def message(
     error: BaseException | None = None,
     *,
     checks_ran: bool = False,
+    stopped_on: str | None = None,
 ) -> tuple[str, list[str]]:
     """Return an alert's title and lines: the counts, then a line per check with a result in `on`, or the error.
 
-    With `checks_ran`, the error stopped the run after its checks, writing their results.
+    With `checks_ran`, the error stopped the run after its checks, writing their results; with `stopped_on`, a run of
+    several days on that day, after the `records` had results.
     """
     if error is not None:
-        if checks_ran:
+        if stopped_on is not None:
+            line = f"The run failed on {stopped_on}, after {len(records)} checks had results: {_error_text(error)}"
+        elif checks_ran:
             line = f"The run's checks ran, but writing their results failed: {_error_text(error)}"
         else:
             line = f"The run failed before its checks had results: {_error_text(error)}"
@@ -176,9 +185,10 @@ def payload(
     error: BaseException | None = None,
     *,
     checks_ran: bool = False,
+    stopped_on: str | None = None,
 ) -> dict[str, Any]:
     """Return the JSON body that `alert` POSTs about `records` (or about `error`), in the format of its `type`."""
-    title, (first, *items) = message(name, records, alert.on, error, checks_ran=checks_ran)
+    title, (first, *items) = message(name, records, alert.on, error, checks_ran=checks_ran, stopped_on=stopped_on)
     if alert.type == "slack":
         # Slack reads &, < and > as markup (e.g. <url|link>), unless escaped
         lines = [f"*{_slack(title)}*", _slack(first), *(f"• {_slack(item)}" for item in items)]
