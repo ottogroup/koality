@@ -506,14 +506,27 @@ MIN_MASKED_LENGTH = 4
 def mask_values(text: str, values: Iterable[str]) -> str:
     """Replace each of `values` (database_setup variable values) in `text` with ***.
 
-    Messages may truncate a value next to "..." (e.g. DuckDB's parser errors), so such fragments are masked too.
+    Messages may truncate a value next to "..." (e.g. DuckDB's parser errors), so such fragments are masked too. A
+    value with a quote is masked as given, with a doubled quote read as one and with its quotes doubled: one passed
+    SQL-escaped for a string (`''`) or a quoted identifier (`""`) in database_setup comes back unescaped in DuckDB's
+    errors, and the reverse (https://github.com/ottogroup/koality/issues/625).
 
     Examples:
         >>> mask_values("Could not convert string 's3cr3t' to INT32", ["s3cr3t", "id"])
         "Could not convert string '***' to INT32"
+        >>> mask_values("Cannot open database /data/Pa55'word/x.db", ["Pa55''word"])
+        'Cannot open database /data/***/x.db'
 
     """
-    for value in sorted(values, key=len, reverse=True):
+    # In the order of `values` (a dict, not a set), so that of two overlapping values the same one is masked each run
+    renderings = dict.fromkeys(
+        rendering
+        for value in values
+        if len(value) >= MIN_MASKED_LENGTH
+        for quote in ("'", '"')
+        for rendering in (value, value.replace(quote * 2, quote), value.replace(quote, quote * 2))
+    )
+    for value in sorted(renderings, key=len, reverse=True):
         if len(value) < MIN_MASKED_LENGTH:
             continue
         text = text.replace(value, "***")
