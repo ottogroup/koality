@@ -9,6 +9,7 @@ from collections.abc import Callable
 import duckdb
 import pytest
 
+from koality.backends import DuckDBBackend
 from koality.checks import DriftCheck, FreshnessCheck, NullRatioCheck
 
 pytestmark = pytest.mark.unit
@@ -78,3 +79,26 @@ def test_a_drift_check_s_bins_lookups(interrupted: str) -> None:
 
     with pytest.raises(duckdb.InterruptException):
         check._check(_Client(answer), check.query)  # noqa: SLF001  # ty: ignore[invalid-argument-type]
+
+
+def test_the_lookup_whether_a_result_table_can_be_written() -> None:
+    """Not taken for a table that can't be read, which the run would then go on from.
+
+    https://github.com/ottogroup/koality/issues/647
+    """
+    real = duckdb.connect()
+    real.execute("CREATE TABLE results (a INTEGER)")
+
+    class _Interrupted:
+        def query(self, sql: str) -> duckdb.DuckDBPyRelation:
+            if "LIMIT 0" in sql:
+                raise _interrupt()
+            return real.query(sql)
+
+        def execute(self, sql: str, *args: object) -> duckdb.DuckDBPyConnection:
+            return real.execute(sql, *args)
+
+    backend = DuckDBBackend(_Interrupted(), "", None)  # ty: ignore[invalid-argument-type]
+
+    with pytest.raises(duckdb.InterruptException):
+        backend.write_problem("results")
