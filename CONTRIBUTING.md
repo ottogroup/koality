@@ -238,28 +238,36 @@ it with `uv run koality schema > docs/schema.json`; `tests/unit/test_schema.py` 
 CI runs the same strict build on every pull request that changes the docs or the docstrings they show (the `Lint`
 workflow's `docs` job).
 
-The docs are not versioned: publishing a release (not a pre-release) builds them and deploys them to GitHub Pages
-(the `Docs` workflow, `.github/workflows/docs.yml`), so https://ottogroup.github.io/koality/ shows the newest release.
-The deploy waits until the release's version is on PyPI (uploaded by the `Release` workflow,
-`.github/workflows/release.yml`), and fails if it isn't after 10 minutes; a release older than the newest one (e.g. a
-backport) doesn't replace the docs. A release's docs show its version in the header; docs built from another ref (e.g.
-a manual run from `main`) show a banner saying they describe the development version, and local builds
-(`poe docs_serve`) one saying they're a local build (`overrides/main.html`). This needs the repository's Pages source
-set to "GitHub Actions" (Settings → Pages) and the `github-pages` environment's deployment rules to allow release tags
-(`v*`), since the workflow deploys from the release's tag, and `main`; both are set. To redeploy the docs, run the
-`Docs` workflow manually: from `main` (`gh workflow run docs.yml --ref main`) for the development version's docs, which
-replace the release's until the next release, or with a release's tag (`--ref main -f tag=<tag>`) for its docs.
+The docs are not versioned: once the `Release` workflow (`.github/workflows/release.yml`) has published a release (not
+a pre-release) to PyPI, its `docs` job builds the docs and deploys them to GitHub Pages (it calls the `Docs` workflow,
+`.github/workflows/docs.yml`), so https://ottogroup.github.io/koality/ shows the newest release, however late the
+`pypi` environment's deployment was approved. A pre-release promoted to a release gets its docs deployed then (the
+`Docs` workflow runs on `released`), or after its Release run publishes it if that run still awaits approval. A
+release older than the newest one (e.g. a backport) doesn't replace the docs. A release's docs show its version in the
+header; docs built from another ref (e.g. a manual run from `main`) show a banner saying they describe the development
+version, and local builds (`poe docs_serve`) one saying they're a local build (`overrides/main.html`). This needs the
+repository's Pages source set to "GitHub Actions" (Settings → Pages) and the `github-pages` environment's deployment
+rules to allow release tags (`v*`), since a release's docs deploy from its tag, and `main`; both are set. To redeploy
+the docs, run the `Docs` workflow manually: from `main` (`gh workflow run docs.yml --ref main`) for the development
+version's docs, which replace the release's until the next release, or with a release's tag
+(`--ref main -f tag=<tag>`) for its docs.
 
 GitHub Pages keeps the first deployment of a commit: a later deployment of the same commit reports success but changes
 nothing. So don't deploy the docs from `main` while its newest commit is the one you're about to release (e.g. right
 after merging the release's pull request), or the release's own deployment won't replace them; if it happened, deploy
 the release's docs with `-f tag=<tag>` once `main` has a newer commit (each run deploys as the commit it runs on). A
-manual run of `Release` publishes to PyPI only when its `publish` input is checked and it runs from a release tag.
+manual run of `Release` publishes to PyPI only when its `publish` input is checked and it runs from a release tag, and
+deploys no docs; to retry a failed publish, re-run the release's failed `Release` jobs instead (not all jobs: a rebuild
+may not match the files already on PyPI), which also deploys the docs, or deploy them after a manual run with the
+`Docs` workflow (`--ref main -f tag=<tag>`).
 
-`Release` attests the wheel and sdist it builds: a build-provenance attestation stored in the repository
-(`actions/attest`) and PEP 740 attestations (`pypi-attestations sign`, from the `release` dependency group), which
-`uv publish` uploads with them to PyPI. Both are signed with the job's GitHub OIDC identity; the docs' "Verifying a
-release" (`docs/getting-started.md`) shows how users check them.
+`Release` builds the wheel and sdist in its `build` job, which can't get an OIDC token, so the build backend and its
+dependencies can't publish or attest anything; the `publish` job, in the `pypi` environment, downloads them, attests
+them and publishes them, running none of their build code (PyPA's recommended layout). The attestations are a
+build-provenance attestation stored in the repository (`actions/attest`) and PEP 740 attestations
+(`pypi-attestations sign`, from the `release` dependency group), which `uv publish` uploads with them to PyPI. Both are
+signed with the `publish` job's GitHub OIDC identity; the docs' "Verifying a release" (`docs/getting-started.md`) shows
+how users check them.
 
 ## Pull Request Guidelines
 

@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: "Build and publish the package to PyPI (only from a release tag; the docs deploy in docs.yml)"
+        description: "Build and publish the package to PyPI (only from a release tag; deploys no docs)"
         type: boolean
         default: false
   release:
@@ -16,9 +16,44 @@ env:
   PYTHON: "3.15"
 
 jobs:
-  release:
-    # A manual run publishes only from a tag; the docs deploy in docs.yml
+  # Builds the dists in a job without the OIDC token: the build backend and its dependencies, which `uv build` resolves
+  # at release time, run here, where they can neither publish nor attest anything
+  # (https://github.com/ottogroup/koality/issues/503)
+  build:
+    # A manual run publishes only from a tag
     if: ${{ (github.event_name == 'workflow_dispatch' && inputs.publish && startsWith(github.ref, 'refs/tags/v')) || github.event_name == 'release' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Acquire sources
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          python-version: ${{ env.PYTHON }}
+          # A job whose output is published restores no cache another run could have poisoned
+          # (https://github.com/ottogroup/koality/issues/462)
+          enable-cache: false
+
+      - name: Build
+        run: uv build
+
+      # Kept for the repository's artifact retention (90 days by default), longer than the 30 days `publish` can await
+      # approval
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: |
+            dist/*.whl
+            dist/*.tar.gz
+          if-no-files-found: error
+
+  # Attests and publishes the dists `build` made, running none of their build code
+  publish:
+    needs: build
     runs-on: ubuntu-latest
     # PyPI's trusted publisher accepts only this environment, which needs a reviewer's approval and a v* tag
     # (https://github.com/ottogroup/koality/issues/462)
@@ -28,6 +63,7 @@ jobs:
       id-token: write # trusted publishing; the attestations' Sigstore signing certificates
       attestations: write # stores the build-provenance attestation in the repository
     steps:
+      # Only for uv.lock, which pins pypi-attestations
       - name: Acquire sources
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -40,8 +76,10 @@ jobs:
           # (https://github.com/ottogroup/koality/issues/462)
           enable-cache: false
 
-      - name: Build
-        run: uv build
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
 
       # A SLSA build-provenance attestation of the dists, verifiable with `gh attestation verify`
       # (actions/attest; actions/attest-build-provenance is now only a wrapper of it)
@@ -57,5 +95,21 @@ jobs:
       - name: Sign PEP 740 attestations
         run: uv run --locked --only-group release pypi-attestations sign dist/*.whl dist/*.tar.gz
 
+      # Skips the files already on PyPI, so re-running a publish that failed partway works
       - name: Publish
-        run: uv publish
+        run: uv publish --check-url https://pypi.org/simple/
+
+  # Deploys a release's docs once its version is on PyPI, however late the pypi environment is approved
+  # (https://github.com/ottogroup/koality/issues/502). docs.yml decides whether they go live (not for a pre-release or
+  # a release older than the newest); a manual run deploys none.
+  docs:
+    needs: publish
+    if: ${{ github.event_name == 'release' }}
+    permissions:
+      contents: read
+      actions: read
+      pages: write
+      id-token: write
+    # A reusable workflow called by `./` comes from the caller's commit, not from a checkout; actionlint doesn't know
+    # the `$/` syntax yet (https://github.com/rhysd/actionlint/issues/711)
+    uses: ./.github/workflows/docs.yml # zizmor: ignore[self-repository]
