@@ -14,10 +14,10 @@ extensions:                     # DuckDB extensions to install (if missing) and 
   - name: string                # ... or its name and
     repository: string          #     repository: core, community, a host (aws.amazon.com), or a URL or path
 extension_directory: string     # Where extensions are installed (optional, DuckDB's default otherwise)
-database_setup: string          # SQL to set up database connections
-database_accessor: string       # Database accessor prefix for tables
+database_setup: string          # SQL to set up database connections (optional)
+database_accessor: string       # Database accessor prefix for tables (optional: tables in DuckDB itself)
 
-defaults:                       # Global default settings
+defaults:                       # Global default settings (optional)
   monitor_only: bool            # If true, checks don't fail the run
   severity: error | warning     # warning: crossing the thresholds warns (WARN) without failing the run
   missing_data: fail | warn | pass  # What filters that select no rows give (default: fail)
@@ -37,7 +37,8 @@ defaults:                       # Global default settings
       operator: string          # Comparison operator (default: "=")
       parse_as_date: bool       # Parse value as date (default: false)
 
-check_bundles:                  # List of check bundles
+include: [string]               # Files of more bundles: paths or glob patterns relative to this file (optional)
+check_bundles:                  # List of check bundles (optional with include)
   - name: string                # Bundle name, each bundle its own
     defaults:                   # Default arguments for checks in this bundle
       table: string
@@ -48,6 +49,7 @@ check_bundles:                  # List of check bundles
       - check_type: string      # Type of check (required)
         check_column: string    # Column to check (required, here or in defaults); "*" counts rows (CountCheck, RelCountChangeCheck, RelChangeCheck)
         filters: {...}          # Check-level filters (merged with defaults)
+        drop_filters: [string]  # Names of the defaults' filters the check doesn't take (optional; or in bundle defaults)
         cast: string | {...}    # Read columns as types, TRY_CAST: a type of check_column, or column: type (optional)
         extra_info: string      # Appended to the failure message (optional)
         date_info: string       # Shown after the date in the failure message (optional)
@@ -88,7 +90,9 @@ understood by the schema, though koality accepts it).
 
 ## Database Connection
 
-The `database_setup` and `database_accessor` fields work together to configure how Koality connects to your data:
+The `database_setup` and `database_accessor` fields work together to configure how Koality connects to your data.
+Both are optional, as is `defaults`: left out or empty (e.g. `database_accessor:`), the checks read tables in DuckDB
+itself (e.g. views over files, or tables of a connection passed to `CheckExecutor`), and take no defaults.
 
 ### database_setup
 
@@ -460,6 +464,53 @@ check_bundles:
         upper_threshold: 0.01
 ```
 
+### Bundles in files of their own
+
+`include` adds the bundles of other files to `check_bundles`, so that one file holds the connection and the
+defaults, and each table's (or team's) bundles are in files of their own:
+
+```yaml
+# checks.yaml
+name: ecommerce_dqm
+database_setup: |
+  ATTACH 'warehouse.duckdb' AS warehouse;
+database_accessor: warehouse
+defaults:
+  result_table: dqm_results
+  filters:
+    partition_date: {column: date, value: yesterday, type: date}
+include:
+  - bundles/*.yaml          # relative to this file
+```
+
+```yaml
+# bundles/orders.yaml: a bundle, or a list of bundles
+name: orders
+defaults:
+  table: orders
+checks:
+  - check_type: CountCheck
+    check_column: "*"
+    lower_threshold: 100
+```
+
+- `include` is a path or a glob pattern, or a list of them, relative to the directory of the file that includes them
+  (an absolute path is taken as it is); `**` matches any subdirectories (e.g. `teams/**/*.yaml`). A pattern that
+  matches no file (but the including one) is an error, as is an `include` that adds no bundle to a file without
+  `check_bundles`.
+- The included bundles follow the file's own `check_bundles` (which are optional then), in the order of the
+  patterns, each pattern's files sorted by path. A file matched twice is read once, and the including file itself,
+  which a pattern such as `*.yaml` matches, isn't read as a bundle.
+- An included file holds one bundle (a mapping) or a list of bundles, nothing else: no `defaults` of the whole
+  configuration and no `include` of its own.
+- The included bundles take the global defaults as the file's own do, and are validated with them: their names must
+  differ from all others, also across files. A validation error of `koality run`, `validate`, `explain` or `print`
+  lists the files of the bundles it's about.
+- The CLI reads them as if they were written in `check_bundles`: `-o check_bundles.<name>...` reaches an included
+  bundle, `koality explain --bundle <name>` selects one, `koality validate` validates them all, and `koality print`
+  prints one configuration, with the included bundles in `check_bundles` and without `include`. In Python,
+  `Config.from_yaml(text, path)` reads them relative to `path`'s directory (the current one without a path).
+
 ## Check Types
 
 Each check type has [its own page](checks/index.md), with an example, its options, its value and the SQL it runs.
@@ -713,6 +764,41 @@ check_bundles:
         lower_threshold: 1
         # Inherits both partition_date and shop_id filters
 ```
+
+### Dropping Default Filters
+
+A check takes every filter of the defaults; `drop_filters` names those it doesn't, e.g. the date filter for a table
+without its column (a dimension or lookup table). It can be set on a check or in a bundle's defaults, not in the global
+defaults (as other check options, the nearest one applies, so a check's `drop_filters: []` takes them all again):
+
+```yaml
+defaults:
+  filters:
+    partition_date: {column: order_date, value: yesterday, type: date}
+    shop_id: {column: shop_code, value: SHOP01, type: identifier}
+
+check_bundles:
+  - name: products
+    defaults:
+      table: products
+      drop_filters: [partition_date]   # products has no order_date; shop_id still applies
+    checks:
+      - check_type: CountCheck
+        check_column: "*"
+        lower_threshold: 1
+      - check_type: CountCheck
+        check_column: "*"
+        lower_threshold: 1000
+        metric_name: all_shops_count
+        drop_filters: [partition_date, shop_id]   # every row of products
+```
+
+A name that isn't a filter of the defaults is an error, as is a filter dropped by the bundle's defaults that set it. A
+check's own filter of a dropped name is the check's alone: it isn't merged into the dropped one, so it needs its
+`column` (and `type`). Without a date filter, the check's results' `DATE` is the run's day. For a `MatchRateCheck`,
+`ReconciliationCheck` or `RowDiffCheck`, it drops shared filters (`filters`) from both tables; a filter of
+`filters_left` or `filters_right` of a dropped name is that table's alone. `drop_filters` can be set with `-o`
+as text, the names separated by commas (e.g. `-o check_bundles.products.drop_filters=partition_date,shop_id`).
 
 ### Partial Filters in Defaults
 
