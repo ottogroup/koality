@@ -67,8 +67,9 @@ generates for the example and the pitfalls to know.
 
 1. **The rows:** the check's [filters](../configuration.md#filtering) select the rows, typically one day's
    (a filter with `type: date`).
-2. **Missing data:** if there are none, the check fails as `data_exists`, without computing its value. A table that
-   doesn't exist stops the run with an error (exit code 2).
+2. **Missing data:** if there are none, the check fails as `data_exists`, without computing its value, unless its
+   [`missing_data`](#missing-data) says otherwise. A table that doesn't exist stops the run with an error (exit
+   code 2).
 3. **The value:** otherwise its query computes the value (`koality explain` shows the query).
 4. **The result:** the check passes (`SUCCESS`) if `lower_threshold <= value <= upper_threshold`, and fails (`FAIL`)
    otherwise, also if the value is NULL. A query that errors gives `ERROR`. With
@@ -82,6 +83,31 @@ it. A check with `severity: warning` is compared as usual, but crossing its thre
 a new or noisy check. Its missing data and errors still fail the run. `monitor_only` wins over it: such a check
 isn't compared, so it doesn't warn either (e.g. in a trial run with `-o defaults.monitor_only=true`). The [results](../results.md) page describes the results and how they set `koality run`'s exit code.
 
+### Missing data
+
+`missing_data` (a check's, or in `defaults` or a bundle's `defaults`) sets what filters that select no rows give:
+
+| `missing_data` | Result |
+|---|---|
+| `fail` (default) | the check fails as `data_exists` (`FAIL`), also with `monitor_only` or `severity: warning` |
+| `warn` | a `data_exists` warning (`WARN`): reported, alerted (`on: [warn]`) and written to the log file, without failing the run |
+| `pass` | the check runs on no rows: a `CountCheck` (0) or `CustomSqlCheck` (its query's value, e.g. a `COUNT(*)`'s 0) compares its value with its thresholds; a NULL value, and any other check, passes (`SUCCESS`, or `MONITOR_ONLY`) without a value |
+
+For example, a count that should be 0, or a table without rows on weekends:
+
+```yaml
+- check_type: CountCheck          # no failed jobs: no rows is a count of 0, which passes
+  check_column: "*"
+  upper_threshold: 0
+  missing_data: pass
+  filters:
+    status: {column: status, value: failed}
+```
+
+A table that doesn't exist isn't missing data: it still stops the run (or fails as `table_exists`). With `pass`, a
+check without a value writes its own result (`VALUE` NULL) to `result_table`, which
+[adaptive thresholds](#adaptive-thresholds) skip; with `warn`, the `data_exists` result has `RESULT` `WARN`.
+
 ## Options of every check
 
 | Option | Default | Meaning |
@@ -94,6 +120,7 @@ isn't compared, so it doesn't warn either (e.g. in a trial run with `-o defaults
 | `upper_threshold` | no upper bound | the largest passing value; not below `lower_threshold`, nor `-inf` |
 | `monitor_only` | `false` | record the value without failing the run |
 | `severity` | `error` | `warning`: crossing the thresholds warns (`WARN`) without failing the run |
+| `missing_data` | `fail` | `warn` or `pass`: what filters that select no rows give ([below](#missing-data)) |
 | `extra_info` | | text appended to the failure message |
 | `date_info` | | text shown after the date in the failure message |
 | `diagnostics` | enabled, 10 values | what a failed check reports; `false` turns it off ([diagnostics](../results.md#diagnostics)) |

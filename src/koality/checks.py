@@ -457,6 +457,11 @@ class CheckOptions(TypedDict, total=False):
             warning (WARN), reported and alerted, which doesn't fail the run (missing data and query errors still
             do, https://github.com/ottogroup/koality/issues/239). A monitor_only check is never compared, so it
             doesn't warn either.
+        missing_data: What filters that select no rows give (https://github.com/ottogroup/koality/issues/569):
+            "fail" (default): the check fails as `data_exists`; "warn": a `data_exists` warning (WARN), which
+            doesn't fail the run; "pass": the check runs, and a check whose value is defined without rows
+            (`value_without_rows`, e.g. a CountCheck's 0) compares it with its thresholds, while any other passes
+            (SUCCESS) without a value. A missing table still fails (`table_exists`).
         diagnostics: What a failed check reports about its data: `{"enabled": bool, "sample_size": int}` (enabled,
             with 10 values, by default), or False to turn it off. See `DataQualityCheck.diagnose`.
         adaptive_thresholds: Thresholds from the check's history in `result_table`, which `CheckExecutor` sets
@@ -479,6 +484,7 @@ class CheckOptions(TypedDict, total=False):
     extra_info: str | None
     monitor_only: bool
     severity: Literal["error", "warning"]
+    missing_data: Literal["fail", "warn", "pass"]
     diagnostics: dict[str, Any] | bool | None
     adaptive_thresholds: dict[str, Any] | AdaptiveThresholdsConfig | None
     metric_name: str | None
@@ -520,6 +526,9 @@ class DataQualityCheck(abc.ABC):
     #: Whether its query's error for a missing table (see `_is_missing_table`) is reported as `table_exists`; not
     #: for a CustomSqlCheck, whose own SQL names the missing table
     query_error_may_be_missing_table: ClassVar[bool] = True
+    #: Whether its value is defined on filters that select no rows (e.g. a count's 0), so that with
+    #: `missing_data: pass` it's computed and compared with the thresholds; other checks pass without a value
+    value_without_rows: ClassVar[bool] = False
 
     def __init__(
         self,
@@ -537,6 +546,7 @@ class DataQualityCheck(abc.ABC):
         extra_info: str | None = None,
         monitor_only: bool = False,
         severity: Literal["error", "warning"] = "error",
+        missing_data: Literal["fail", "warn", "pass"] = "fail",
         diagnostics: dict[str, Any] | bool | None = None,
         adaptive_thresholds: dict[str, Any] | AdaptiveThresholdsConfig | None = None,
         metric_name: str | None = None,
@@ -547,6 +557,12 @@ class DataQualityCheck(abc.ABC):
             msg = f'severity must be "error" or "warning", not {severity!r}'
             raise KoalityError(msg)
         self.severity = severity
+        if missing_data not in ("fail", "warn", "pass"):
+            msg = f'missing_data must be "fail", "warn" or "pass", not {missing_data!r}'
+            raise KoalityError(msg)
+        self.missing_data = missing_data
+        #: Whether its filters select no rows and it runs anyway (`missing_data: pass`, see `missing_data_result`)
+        self.rows_missing = False
         self.database_provider = database_provider
         self.database_accessor = database_accessor
         self.table = table
@@ -940,9 +956,16 @@ class DataQualityCheck(abc.ABC):
 
         Returns:
             If there is a table without data, a dict containing information about
-            missing data will be returned, otherwise an empty dict indicating that
-            data exists.
+            missing data will be returned (see `missing_data_result`), otherwise an
+            empty dict indicating that data exists or that the check runs anyway.
 
+        """
+        return self.missing_data_result(self.find_empty_table(duckdb_client))
+
+    def find_empty_table(self, duckdb_client: duckdb.DuckDBPyConnection) -> str | None:
+        """Return the table its filters select no rows of (with `assemble_data_exists_query`), or None.
+
+        An error of its filters or column is kept as `data_check_error` (then None), the check's error.
         """
         # Nothing of an earlier call's
         self.data_check_error = None
@@ -962,25 +985,35 @@ class DataQualityCheck(abc.ABC):
                 # error, not the run's (https://github.com/ottogroup/koality/issues/428); kept, as its own query may
                 # not read them (e.g. a CustomSqlCheck without {where})
                 self.data_check_error = e
-                return {}
+                return None
             msg = f"Error while executing data check query on {self.table}"
             raise DatabaseError(msg) from e
-        else:
-            empty_table = rows[0][0] if rows else self.table
-            is_empty_table = bool(empty_table)
+        empty_table = rows[0][0] if rows else self.table
+        return empty_table or None
 
-        if not is_empty_table:
+    def missing_data_result(self, empty_table: str | None) -> dict:
+        """Return the `data_exists` result of its filters selecting no rows of `empty_table`, by `missing_data`.
+
+        An empty dict if `empty_table` is None, or with `missing_data: pass`, where the check runs anyway
+        (`rows_missing`). A warning's result is a `WARN` (its RESULT); a failure's has no RESULT, as it always had.
+        """
+        self.rows_missing = False
+        if empty_table is None:
             return {}
-
-        date = self.result_date
+        if self.missing_data == "pass":
+            self.rows_missing = True
+            return {}
         self.message = self.missing_data_message(empty_table)
-        self.status = "FAIL"
-        return {
-            "DATE": date,
+        self.status = "WARN" if self.missing_data == "warn" else "FAIL"
+        result = {
+            "DATE": self.result_date,
             "METRIC_NAME": "data_exists",
             self.identifier_column: self.identifier,
             "TABLE": empty_table,
         }
+        if self.status == "WARN":
+            result["RESULT"] = "WARN"
+        return result
 
     def _query_result(self, duckdb_client: duckdb.DuckDBPyConnection) -> tuple[list[dict], QueryError]:
         """Return the check query's rows and error; the data-exists query's error, if it couldn't read the filters."""
@@ -1031,8 +1064,10 @@ class DataQualityCheck(abc.ABC):
         self.diagnostics = None
         self.failing_keys = []
         self.crossed = None
+        # With missing_data: pass, a check whose value isn't defined without rows passes without one
+        skipped = self.rows_missing and not self.value_without_rows
         try:
-            result, error = self._query_result(duckdb_client)
+            result, error = ([], None) if skipped else self._query_result(duckdb_client)
         except CheckError as e:
             result, error = [], e
 
@@ -1073,7 +1108,10 @@ class DataQualityCheck(abc.ABC):
         elif self.monitor_only:
             result = "MONITOR_ONLY"
         else:
-            success = check_value is not None and self.lower_threshold <= check_value <= self.upper_threshold
+            # Without rows and missing_data: pass, a NULL value passes (https://github.com/ottogroup/koality/issues/569)
+            success = (check_value is None and self.rows_missing) or (
+                check_value is not None and self.lower_threshold <= check_value <= self.upper_threshold
+            )
             result = "SUCCESS" if success else "WARN" if self.severity == "warning" else "FAIL"
 
         result_dict = {
@@ -1118,6 +1156,7 @@ class DataQualityCheck(abc.ABC):
         # Nothing of an earlier run's, also when the data is missing and the check doesn't run
         self.diagnostics, self.crossed, self.failing_keys = None, None, []
         self.data_check_error = None
+        self.rows_missing = False
         data_check_result = self.data_check(duckdb_client)
         if data_check_result:
             return data_check_result
@@ -2498,6 +2537,8 @@ class CountCheck(ColumnTransformationCheck):
 
     #: Its daily counts are what a RelCountChangeCheck compares (https://github.com/ottogroup/koality/issues/479)
     takes_window_days = False
+    #: No rows count 0 (see `missing_data`)
+    value_without_rows = True
 
     def __init__(
         self,
@@ -3153,11 +3194,12 @@ class TwoTableCheck(DataQualityCheck, abc.ABC):
             raise CheckError(msg)
         return super()._check(duckdb_client, query)
 
-    def data_check(self, duckdb_client: duckdb.DuckDBPyConnection) -> dict:
+    def find_empty_table(self, duckdb_client: duckdb.DuckDBPyConnection) -> str | None:
         """Check that both tables have rows, unless a side couldn't be read at its source: then that's its error."""
+        self.data_check_error = None
         if self.remote_error is not None:
-            return {}
-        return super().data_check(duckdb_client)
+            return None
+        return super().find_empty_table(duckdb_client)
 
     def assemble_data_exists_query(self) -> str:
         """First checks left, then right table for data; a remote side's from its staged `remote_query`.
@@ -4585,7 +4627,7 @@ class SourceQueryCheck(DataQualityCheck, abc.ABC):
             return staged_table_ref(self.staging_catalog, self.staged_table)
         return None
 
-    def data_check(self, duckdb_client: duckdb.DuckDBPyConnection) -> dict:
+    def find_empty_table(self, duckdb_client: duckdb.DuckDBPyConnection) -> str | None:
         """Check for missing data; an error of its columns is the check's own error, as for other checks.
 
         Unlike other checks' data-exists queries, this one reads the source query's columns (e.g. a FreshnessCheck's
@@ -4593,15 +4635,16 @@ class SourceQueryCheck(DataQualityCheck, abc.ABC):
         error, not the run's (https://github.com/ottogroup/koality/issues/327). So is a result that couldn't be
         fetched; a missing table stops the run, as for other checks.
         """
+        self.data_check_error = None
         if self.source_error is not None:
-            return {}
+            return None
         try:
-            return super().data_check(duckdb_client)
+            return super().find_empty_table(duckdb_client)
         except DatabaseError as e:
             if isinstance(e.__cause__, duckdb.BinderException | duckdb.ConversionException) and not _is_missing_table(
                 e.__cause__,
             ):
-                return {}
+                return None
             raise
 
     def _check(self, duckdb_client: duckdb.DuckDBPyConnection, query: str) -> tuple[list[dict], QueryError]:
@@ -5178,6 +5221,8 @@ class CustomSqlCheck(DataQualityCheck):
     RESERVED_NAMES: ClassVar[frozenset[str]] = frozenset({"data_exists", "table_exists"})
     # Its data_check has read its table: a missing name is in its own SQL, a query error
     query_error_may_be_missing_table: ClassVar[bool] = False
+    #: Its own SQL decides what no rows give, e.g. a COUNT's 0 (see `missing_data`); a NULL passes
+    value_without_rows = True
 
     def __init__(
         self,

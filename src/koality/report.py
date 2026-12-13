@@ -76,7 +76,8 @@ def check_records(executor: CheckExecutor) -> list[dict[str, Any]]:
     records = []
     for (bundle, index), check, result in zip(positions, executor.checks, executor.result_dicts, strict=True):
         missing_data = result.get("METRIC_NAME") in ("data_exists", "table_exists")
-        status = "FAIL" if missing_data else result.get("RESULT", check.status)
+        # Missing data is a FAIL (without RESULT), or a WARN with missing_data: warn
+        status = (result.get("RESULT") or "FAIL") if missing_data else result.get("RESULT", check.status)
         message = check.message
         if missing_data and message is None:
             # A check whose missing data the executor found for an earlier check with the same data

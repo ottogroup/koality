@@ -265,6 +265,7 @@ _REPORTING_OPTIONS = frozenset(
         "adaptive_thresholds",
         "metric_name",
         "severity",
+        "missing_data",
         # A CustomSqlCheck's or ConditionCheck's: what's fetched (one fetch per table for all its checks) and what the
         # diagnostics show (https://github.com/ottogroup/koality/issues/363)
         "columns",
@@ -946,7 +947,8 @@ class CheckExecutor:
         self.checks: list[DataQualityCheck] = []
         self.check_failed = False
         self.check_errored = False
-        # A check with severity: warning crossed its thresholds (WARN), which doesn't fail the run
+        # A check with severity: warning crossed its thresholds (WARN), or missing_data: warn found none, which doesn't
+        # fail the run
         self.check_warned = False
 
         self.jobs_: list = []
@@ -954,7 +956,8 @@ class CheckExecutor:
         self.result_dicts: list[dict] = []
         self.persist_results = self.config.defaults.persist_results
 
-        self._data_existence_cache: dict[tuple, dict] = {}
+        # The table without rows (or None) per dataset, see `_get_dataset_cache_key`
+        self._data_existence_cache: dict[tuple, str | None] = {}
         self._data_check_errors: dict[tuple, duckdb.Error | None] = {}
         # Unique per executor, so it never collides with user catalogs or concurrent executors
         self.staging_catalog = f"koality_stage_{uuid.uuid4().hex}"
@@ -1295,8 +1298,9 @@ class CheckExecutor:
         positions = [
             position
             for position, check in enumerate(self.checks)
-            # A value that crossed its thresholds, not missing data (which has no RESULT)
+            # A value that crossed its thresholds, not missing data (a WARN with missing_data: warn)
             if check.aggregate_table is not None
+            and results[position].get("METRIC_NAME") not in ("data_exists", "table_exists")
             and results[position].get("RESULT") in ("FAIL", "WARN")
             and check.diagnostics_sample_size is not None
             # Rows that explain it (e.g. none for a CountCheck), so rows aren't fetched for nothing
@@ -1904,16 +1908,13 @@ class CheckExecutor:
             # From now on, we query the in-memory DB, so we don't need the accessor
             cache_key = self._get_dataset_cache_key(check_instance)
             if cache_key not in self._data_existence_cache:
-                data_check_result = check_instance.data_check(self.duckdb_client)
-                self._data_existence_cache[cache_key] = data_check_result
+                self._data_existence_cache[cache_key] = check_instance.find_empty_table(self.duckdb_client)
                 self._data_check_errors[cache_key] = check_instance.data_check_error
             else:
-                data_check_result = self._data_existence_cache[cache_key]
                 # Its filters' or column's error too, which its own query may not read
                 check_instance.data_check_error = self._data_check_errors.get(cache_key)
-                if data_check_result:
-                    # Same missing data as the check that filled the cache
-                    check_instance.status = "FAIL"
+            # Each check's own: its missing_data decides what no rows give
+            data_check_result = check_instance.missing_data_result(self._data_existence_cache[cache_key])
 
             if data_check_result:
                 results.append(data_check_result)
@@ -1987,14 +1988,17 @@ class CheckExecutor:
         # Get identifier column name from the first result
         identifier_column = self.checks[0].identifier_column if self.checks else "IDENTIFIER"
 
-        grouped_data = {}
+        grouped_data: dict[tuple, dict[str, Any]] = {}
         for result in result_no_data:
-            key = (result["DATE"], result["METRIC_NAME"], result["TABLE"])
+            # Missing data is a FAIL (without RESULT), or a WARN with missing_data: warn
+            outcome = result.get("RESULT") or "FAIL"
+            key = (result["DATE"], result["METRIC_NAME"], result["TABLE"], outcome)
             if key not in grouped_data:
                 grouped_data[key] = {
                     "DATE": result["DATE"],
                     "METRIC_NAME": result["METRIC_NAME"],
                     "TABLE": result["TABLE"],
+                    "RESULT": outcome,
                     "_identifier_values": [],
                 }
             grouped_data[key]["_identifier_values"].append(result[identifier_column])
@@ -2009,7 +2013,7 @@ class CheckExecutor:
                 "VALUE": None,
                 "LOWER_THRESHOLD": None,
                 "UPPER_THRESHOLD": None,
-                "RESULT": "FAIL",
+                "RESULT": value["RESULT"],
             }
             for value in grouped_data.values()
         ]
@@ -2188,7 +2192,9 @@ class CheckExecutor:
         """
         # As koality.report's check_records
         results = [
-            "FAIL" if result.get("METRIC_NAME") in ("data_exists", "table_exists") else result.get("RESULT", status)
+            (result.get("RESULT") or "FAIL")
+            if result.get("METRIC_NAME") in ("data_exists", "table_exists")
+            else result.get("RESULT", status)
             for status, result in zip((check.status for check in self.checks), self.result_dicts, strict=False)
         ]
         failed, errored, warned = results.count("FAIL"), results.count("ERROR"), results.count("WARN")
