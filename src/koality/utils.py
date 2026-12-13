@@ -10,6 +10,7 @@ from ast import literal_eval
 from collections.abc import Callable, Collection, Generator, Iterable, Mapping
 from contextvars import ContextVar
 from logging import getLogger
+from pathlib import Path
 from typing import Any
 
 import duckdb
@@ -50,6 +51,62 @@ def identify_database_provider(
         msg = f"Database accessor '{database_accessor}' isn't an attached database; attached databases: {attached}."
         raise DatabaseError(msg)
     return DatabaseProvider(**dict(zip(column_names, rows[0], strict=False)))
+
+
+# The file of an ATTACH: ATTACH [OR REPLACE] [DATABASE] [IF NOT EXISTS] '<path>' (or "<path>")
+_ATTACHED_FILE = re.compile(
+    r"""\bATTACH\s+(?:OR\s+REPLACE\s+)?(?:DATABASE\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(?:'((?:[^']|'')*)'|"((?:[^"]|"")*)")""",
+    re.IGNORECASE,
+)
+
+
+@contextlib.contextmanager
+def warning_of_created_databases(database_setup: str, masked_values: Iterable[str] = ()) -> Generator[None]:
+    """Warn of each file, named by a relative path, that an ATTACH of `database_setup` created while it ran.
+
+    Also if it then failed, e.g. reading a table of the new database. A relative path is relative to the working
+    directory, not to the configuration's file: run from another directory, DuckDB creates a new, empty database rather
+    than reading the one meant (https://github.com/ottogroup/koality/issues/656). Not of another source's (e.g. `md:`,
+    `s3://`, `postgres:`, or a connection string), but of a local file's with a prefix (`sqlite:`, `ducklake:`).
+    `masked_values` are masked in the warning.
+    """
+    paths = [
+        Path(path)
+        for match in _ATTACHED_FILE.finditer(database_setup)
+        # Without a local file's prefix; another one (of two or more letters, unlike a Windows drive's) isn't a file
+        if (
+            path := re.sub(
+                r"^(?:(?:sqlite|ducklake|duckdb):)+",
+                "",
+                match.group(1).replace("''", "'") if match.group(1) is not None else match.group(2).replace('""', '"'),
+                flags=re.IGNORECASE,
+            )
+        )
+        and not re.match(r"^[A-Za-z][\w+.-]+:", path)
+        and not Path(path).is_absolute()
+    ]
+    # Once each, e.g. attached again after a DETACH
+    missing = [path for path in dict.fromkeys(paths) if not _exists(path)]
+    try:
+        yield
+    finally:
+        for path in missing:
+            if _exists(path):
+                log.warning(
+                    "database_setup's ATTACH created the new database file %s: a relative path is relative to the "
+                    "directory koality runs in, not to the configuration's file. If the database was meant to exist, "
+                    "run koality there or give the path from this directory or an absolute one; attach a database "
+                    "you only read with (READ_ONLY), so a missing file is an error",
+                    mask_values(f"'{path}' in {Path.cwd()}", masked_values),
+                )
+
+
+def _exists(path: Path) -> bool:
+    """Return whether the file `path` exists, False if it can't be a file's (e.g. a long connection string)."""
+    try:
+        return path.exists()
+    except (OSError, ValueError):
+        return False
 
 
 def attached_databases(duckdb_client: duckdb.DuckDBPyConnection) -> list[str]:

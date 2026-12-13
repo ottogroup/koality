@@ -75,6 +75,7 @@ from koality.utils import (
     quote_identifier,
     run_day,
     split_table_name,
+    warning_of_created_databases,
 )
 
 # Logging is the application's to configure (the CLI's, `koality.cli`), not the library's
@@ -1403,7 +1404,8 @@ class CheckExecutor:
         try:
             if self._owns_connection:
                 load_extensions(self.duckdb_client, self.config.extensions)
-                self.duckdb_client.query(self.config.database_setup)
+                with warning_of_created_databases(self.config.database_setup, self.masked_values):
+                    self.duckdb_client.query(self.config.database_setup)
             if self.config.database_accessor:
                 self.database_provider = identify_database_provider(self.duckdb_client, self.config.database_accessor)
         except BaseException as e:

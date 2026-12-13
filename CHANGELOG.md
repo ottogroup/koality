@@ -261,6 +261,13 @@ Types of changes:
   `check_column: *`) gets a hint that YAML reads it as an alias
   ([#661](https://github.com/ottogroup/koality/issues/661))
 
+- A relative path in `database_setup` (e.g. `ATTACH 'shop.duckdb'`) is relative to the directory koality runs in, not
+  to the configuration's file: the docs say so and advise `(READ_ONLY)` for a database only read, and an `ATTACH`
+  that created a new, empty database at a relative path (also one with `sqlite:` or `ducklake:`) is warned of, naming
+  the directory ([#656](https://github.com/ottogroup/koality/issues/656))
+- README: 29 check types, and `koality extensions list` among the commands; a unit test compares both with the code
+  ([#660](https://github.com/ottogroup/koality/issues/660))
+
 ### Deprecated
 
 - `ValuesInSetCheck`, removed in koality 2.0: use `ValueSetCheck` with `direction: values_in_set`, whose metric name

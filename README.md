@@ -39,7 +39,7 @@ DuckDB file and more, without a server to operate.
 
 - **A config, not code:** checks, thresholds and filters are YAML with defaults per run and per bundle, validated
   against a [JSON Schema](https://ottogroup.github.io/koality/schema.json) your editor can use.
-- **28 check types:** from NULL ratios, duplicates and allowed values to drift, freshness, gaps, outliers, reconciliation
+- **29 check types:** from NULL ratios, duplicates and allowed values to drift, freshness, gaps, outliers, reconciliation
   between two tables, schema changes and your own SQL ([all checks](https://ottogroup.github.io/koality/checks/)).
 - **Starts from your data:** `koality init --table orders` profiles a table and proposes checks with thresholds
   around the latest day's values.
@@ -167,6 +167,7 @@ Setup, credentials and secrets: [Databases](https://ottogroup.github.io/koality/
 | `koality validate` | Validates a config; with `--connect`, also that its tables and columns exist |
 | `koality explain` | Shows each check's filters, thresholds and SQL; with `--connect`, the plans (and BigQuery's cost) |
 | `koality setup`, `koality extensions install` | Installs DuckDB extensions ahead of a run, e.g. in a container image |
+| `koality extensions list` | Lists the installed DuckDB extensions |
 | `koality print` | Prints the config as it's resolved, after the defaults are applied |
 | `koality schema` | Prints the config's JSON Schema (`--included`: that of an included file of bundles) |
 | `koality --version` | Shows koality's version and the DuckDB version it runs on |

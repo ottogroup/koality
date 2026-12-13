@@ -87,7 +87,13 @@ from koality.models import (
     load_yaml,
 )
 from koality.report import REPORT_FORMATS, ReportFormat, render
-from koality.utils import mask_values, parse_date, sorted_values, substitute_variables
+from koality.utils import (
+    mask_values,
+    parse_date,
+    sorted_values,
+    substitute_variables,
+    warning_of_created_databases,
+)
 
 DATABASE_SETUP_VARIABLES_ENV = "DATABASE_SETUP_VARIABLES"
 
@@ -1776,7 +1782,7 @@ def init(  # noqa: C901, PLR0912, PLR0915
 
         koality init --template --output checks.yaml
 
-        koality init --table orders --database_setup "ATTACH 'shop.duckdb' AS shop" --database_accessor shop
+        koality init --table orders --database_setup "ATTACH 'shop.duckdb' AS shop (READ_ONLY)" --database_accessor shop
 
         koality init --table ds.orders --extension bigquery:community --database_setup "$SETUP" --database_accessor bq
 
@@ -1819,7 +1825,9 @@ def init(  # noqa: C901, PLR0912, PLR0915
             variables = _get_variables_with_env(database_setup_variable)
             duckdb_client = connect(None)
             load_extensions(duckdb_client, extensions)
-            duckdb_client.execute(substitute_variables(database_setup, variables))
+            setup = substitute_variables(database_setup, variables)
+            with warning_of_created_databases(setup, variables.values()):
+                duckdb_client.execute(setup)
             config, day = propose_config(
                 duckdb_client,
                 table=table,
