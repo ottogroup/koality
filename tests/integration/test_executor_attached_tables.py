@@ -127,6 +127,57 @@ def test_missing_table_still_fails() -> None:
         _run(_config("missing"))
 
 
+def _with_wrapped_queries(executor: CheckExecutor) -> list[str]:
+    """Make `executor`'s backend raise its queries' DuckDB errors as a DatabaseError (as `Backend` allows)."""
+    queries = []
+    original = executor.backend.query
+
+    def wrapping(sql: str) -> duckdb.DuckDBPyRelation:
+        queries.append(sql)
+        try:
+            return original(sql)
+        except duckdb.Error as e:
+            msg = "Could not read the source"
+            raise DatabaseError(msg) from e
+
+    executor.backend.query = wrapping
+    return queries
+
+
+@pytest.mark.parametrize("key_columns", [None, ["k"]])
+def test_a_backend_s_error_for_a_missing_table_fails_its_fetch_once(
+    caplog: pytest.LogCaptureFixture,
+    key_columns: list[str] | None,
+) -> None:
+    """Wrapped as a DuckDB error is, without a second fetch without the key columns.
+
+    https://github.com/ottogroup/koality/issues/595
+    """
+    check = {"check_type": "NullRatioCheck", "check_column": "i", "upper_threshold": 0}
+    if key_columns:
+        check["diagnostics"] = {"key_columns": key_columns}
+    config = Config.model_validate(
+        {
+            "name": "attached",
+            "database_setup": WAREHOUSE_SETUP,
+            "database_accessor": "warehouse",
+            "defaults": {"table": "missing", "filters": {"d": {"column": "d", "value": "2024-01-01", "type": "date"}}},
+            "check_bundles": [{"name": "b", "checks": [check]}],
+        },
+    )
+    executor = CheckExecutor(config, send_alerts=False)
+    try:
+        queries = _with_wrapped_queries(executor)
+        with pytest.raises(DatabaseError, match="Failed to load data for table missing"):
+            executor.run()
+    finally:
+        executor.duckdb_client.close()
+
+    # Besides a lookup of its columns (`LIMIT 0`), for the key columns
+    assert len([query for query in queries if "LIMIT 0" not in query]) == 1
+    assert "without" not in caplog.text
+
+
 def test_schema_qualified_table_without_accessor(duckdb_client: duckdb.DuckDBPyConnection) -> None:
     """Without an accessor, a `schema.table` name is quoted per part instead of as one identifier."""
     duckdb_client.execute("CREATE SCHEMA sales")

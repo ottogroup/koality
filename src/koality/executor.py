@@ -65,6 +65,7 @@ from koality.utils import (
     fixed_run_day,
     flat_column,
     format_sql,
+    has_unterminated_name,
     identify_database_provider,
     mask_values,
     parse_date,
@@ -552,7 +553,14 @@ def _top_level_column(column: str) -> str:
 
 
 def _top_level_name(column: str) -> str:
-    """Return the column that `column` names, as written, e.g. `Info` for the struct field `Info.shop`."""
+    """Return the column that `column` names, as written, e.g. `Info` for the struct field `Info.shop`.
+
+    Of an expression, its first name (e.g. `info` of `info."x"::INT`); one with an unterminated quoted name (e.g.
+    `"my col` or `info.channel"`) as written, which no table has, so that `koality validate --connect` reports it as
+    the run fails on it (https://github.com/ottogroup/koality/issues/599).
+    """
+    if has_unterminated_name(column):
+        return column
     try:
         return split_table_name(column)[0]
     except ValueError:
@@ -1448,10 +1456,13 @@ class CheckExecutor:
         for table, requirements in data_requirements.items():
             try:
                 names_by_table[table] = self._fetch_rows(table, requirements, backend)
-            except duckdb.Error as e:
+            except (duckdb.Error, DatabaseError) as e:
+                # A backend may raise a DatabaseError too (https://github.com/ottogroup/koality/issues/595); one of an
+                # interruption stops the run as it is, which wrapped once more wouldn't read as one
+                if isinstance(e, DatabaseError) and _is_interruption(e):
+                    raise
                 msg = f"Failed to load data for table {table}"
                 self._log_fatal(msg, e)
-                # Decide if we should raise the error or continue
                 raise DatabaseError(msg) from e
 
         self._fetch_source_queries(backend)
@@ -1471,6 +1482,10 @@ class CheckExecutor:
             # An interruption, also one a backend wraps, isn't a failure to fall back from: the run stops
             # (https://github.com/ottogroup/koality/issues/393)
             if _is_interruption(e) or not requirements.get("key_columns"):
+                raise
+            # Without them, a missing table (also as a backend's DatabaseError's cause) fails the same way
+            # (https://github.com/ottogroup/koality/issues/595)
+            if _is_missing_table(e) or _is_missing_table(e.__cause__):
                 raise
             # e.g. a struct field `info.nope` of a column `info` the table has: the key columns' failure is their
             # checks' `keys_error`, not the run's (https://github.com/ottogroup/koality/issues/236)

@@ -35,6 +35,7 @@ import json
 import logging
 import math
 import os
+import re
 import signal
 import sys
 import threading
@@ -481,13 +482,7 @@ def run(
         # DuckDB's interruption, also as loading data wraps it, as the log_path file says it
         if _is_interruption(e):
             _exit_interrupted()
-        # ExtensionError's message already repeats its cause
-        cause = (
-            f": {e.__cause__}"
-            if isinstance(e, KoalityError) and e.__cause__ and not isinstance(e, ExtensionError)
-            else ""
-        )
-        raise RunError(_mask_variables(f"{e}{cause}", variables)) from e
+        raise RunError(_mask_variables(_with_causes(e), variables)) from e
     except Exception as e:
         # DuckDB turns SIGINT during a query into RuntimeError("Query interrupted") instead of KeyboardInterrupt
         if isinstance(e, RuntimeError) and str(e) == "Query interrupted":
@@ -601,6 +596,23 @@ def _run_and_report(
         executor_log.setLevel(level)
     if report_format is not None:
         _write_report(check_executor, report_format, output)
+
+
+def _with_causes(error: BaseException) -> str:
+    """Return `error`'s message with its cause's, and theirs while a cause is a KoalityError with one too.
+
+    E.g. a backend's DatabaseError, with DuckDB's error as its cause, that the run wraps as "Failed to load data for
+    table ..." (https://github.com/ottogroup/koality/issues/595). An ExtensionError's message already repeats its cause.
+    """
+    text = str(error)
+    seen = {id(error)}
+    while isinstance(error, KoalityError) and error.__cause__ and not isinstance(error, ExtensionError):
+        error = error.__cause__
+        if id(error) in seen:
+            break
+        seen.add(id(error))
+        text += f": {error}"
+    return text
 
 
 def _write_report(check_executor: CheckExecutor, report_format: ReportFormat, output: Path | None) -> None:
@@ -1304,7 +1316,7 @@ def validate(  # noqa: C901, PLR0912, PLR0915
     for warning in url_warnings(config):
         click.echo(f"Warning: {warning}", err=True)
     if not connect_database:
-        click.echo(f"Configuration '{config_path}' is valid.")
+        _echo_escaped(f"Configuration '{config_path}' is valid.")
         return
 
     try:
@@ -1329,7 +1341,7 @@ def validate(  # noqa: C901, PLR0912, PLR0915
         listed = "\n".join(f"- {problem}" for problem in problems)
         msg = f"Configuration '{config_path}' reads tables or columns that don't exist or can't be read:\n{listed}"
         raise RunError(_mask_variables(msg, variables))
-    click.echo(f"Configuration '{config_path}' is valid, and all its tables and columns exist.")
+    _echo_escaped(f"Configuration '{config_path}' is valid, and all its tables and columns exist.")
 
 
 def _find_missing_columns(config: Config, variables: dict[str, str]) -> list[str]:
@@ -1516,7 +1528,7 @@ def explain(  # noqa: C901, PLR0912, PLR0915
         for key in ("plan", "plan_error"):
             if entry.get(key):
                 entry[key] = _mask_variables(entry[key], variables)
-    click.echo(to_json(explanation) if output_format == "json" else to_text(explanation))
+    _echo_escaped(to_json(explanation) if output_format == "json" else to_text(explanation))
     if (price_per_tib is not None or compare_aggregate_at_source) and explanation["cost"] is None:
         entries = [*explanation["checks"], *explanation["fetch_queries"]]
         reason = (
@@ -1712,7 +1724,8 @@ def init(  # noqa: C901, PLR0912, PLR0915
             + _dump_yaml(config, allow_unicode=output is not None or _stdout_takes_unicode())
         )
     if output is None:
-        click.echo(text, nl=False)
+        # Its YAML is escaped already, not the table in its header (https://github.com/ottogroup/koality/issues/598)
+        _echo_escaped(text, nl=False)
     else:
         try:
             # "x" so a file created since the check above isn't overwritten either
@@ -1721,7 +1734,7 @@ def init(  # noqa: C901, PLR0912, PLR0915
         except OSError as e:
             msg = f"Could not write '{output}': {e}"
             raise RunError(msg) from e
-        click.echo(f"Wrote '{output}'.")
+        _echo_escaped(f"Wrote '{output}'.")
 
 
 @cli.command()
@@ -1770,7 +1783,7 @@ def setup(config_path: Path, force: bool) -> None:  # noqa: FBT001
         msg = f"Configuration '{config_path}' is invalid: {e}"
         raise RunError(msg) from e
     if not config.extensions:
-        click.echo(f"Configuration '{config_path}' declares no extensions.")
+        _echo_escaped(f"Configuration '{config_path}' declares no extensions.")
         return
     _install_extensions(config.extensions, config.extension_directory, force=force)
 
@@ -1808,7 +1821,7 @@ def _install_extensions(
     for status in statuses:
         source = f" from {status.extension.repository}" if status.extension.repository else ""
         action = f"Installed{source}" if status.installed else "Already installed"
-        click.echo(f"{status.extension.name}: {action}, loads with DuckDB {duckdb.__version__}")
+        _echo_escaped(f"{status.extension.name}: {action}, loads with DuckDB {duckdb.__version__}")
 
 
 @cli.group(name="extensions")
@@ -1922,7 +1935,7 @@ def extensions_list(extension_directory: str | None) -> None:
             origin = "built in"
         else:
             origin = source or ("core" if mode == "REPOSITORY" else "unknown source")
-        click.echo(f"{name}: {version or 'unknown version'}, {origin}")
+        _echo_escaped(f"{name}: {version or 'unknown version'}, {origin}")
 
 
 @cli.command(name="print")
@@ -2045,19 +2058,21 @@ def print_config(
         raise SystemExit(EXIT_ERROR) from e
 
     if output_format == "model":
-        click.echo(config)
+        _echo_escaped(str(config))
     elif output_format == "json":
-        click.echo(_config_json(config, indent))
+        click.echo(_config_json(config, indent, ensure_ascii=not _stdout_takes_unicode()))
     else:  # yaml
         click.echo(_dump_yaml(config.model_dump(), indent=indent, allow_unicode=_stdout_takes_unicode()))
 
 
-def _config_json(config: Config, indent: int) -> str:
+def _config_json(config: Config, indent: int, *, ensure_ascii: bool = False) -> str:
     """Return `config` as JSON that koality reads back: an infinite number (an open threshold) as 1e999.
 
     Pydantic writes infinity as null, which a threshold rejects, and JSON has no literal for it; 1e999 overflows to
     infinity in readers that parse numbers as IEEE 754 doubles (Python's, JavaScript's, koality's YAML loader), while
-    strict ones (e.g. Go's, serde_json) reject it (https://github.com/ottogroup/koality/issues/436).
+    strict ones (e.g. Go's, serde_json) reject it (https://github.com/ottogroup/koality/issues/436). With
+    `ensure_ascii`, non-ASCII text as escapes; a lone surrogate, which no encoding writes, always is
+    (https://github.com/ottogroup/koality/issues/598).
     """
     marker = f"koality-infinity-{uuid.uuid4().hex}"
 
@@ -2074,8 +2089,18 @@ def _config_json(config: Config, indent: int) -> str:
             return [mark(item, value) for item, value in zip(python, dumped, strict=True)]
         return dumped
 
-    text = json.dumps(mark(config.model_dump(), config.model_dump(mode="json")), indent=indent, ensure_ascii=False)
+    text = json.dumps(
+        mark(config.model_dump(), config.model_dump(mode="json")),
+        indent=indent,
+        ensure_ascii=ensure_ascii,
+    )
+    # Only in a string, where JSON's escape of it reads back as it
+    text = _LONE_SURROGATE.sub(lambda match: f"\\u{ord(match[0]):04x}", text)
     return text.replace(f'"-{marker}"', "-1e999").replace(f'"{marker}"', "1e999")
+
+
+# A surrogate code point on its own, e.g. YAML's "\uDC80" (https://github.com/ottogroup/koality/issues/598)
+_LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 
 
 class _LiteralBlockDumper(yaml.SafeDumper):
@@ -2119,6 +2144,22 @@ def _sorted_list_representer(dumper: yaml.Dumper, data: set | frozenset) -> Sequ
 
 _LiteralBlockDumper.add_representer(set, _sorted_list_representer)  # ty:ignore[invalid-argument-type]
 _LiteralBlockDumper.add_representer(frozenset, _sorted_list_representer)  # ty:ignore[invalid-argument-type]
+
+
+def _echo_escaped(text: str, *, nl: bool = True) -> None:
+    r"""Echo `text` to standard output, with what its encoding can't write as escapes (e.g. `\u65e5` in cp1252).
+
+    Also a lone surrogate, which no encoding writes (https://github.com/ottogroup/koality/issues/598), unless the
+    output's error handler takes it (e.g. surrogateescape's of a path's byte, in a C locale).
+    """
+    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+    try:
+        text.encode(encoding, getattr(sys.stdout, "errors", None) or "strict")
+    except UnicodeEncodeError:
+        text = text.encode(encoding, "backslashreplace").decode(encoding)
+    except LookupError:
+        text = text.encode("ascii", "backslashreplace").decode("ascii")
+    click.echo(text, nl=nl)
 
 
 def _stdout_takes_unicode() -> bool:

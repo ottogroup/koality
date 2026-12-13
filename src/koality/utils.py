@@ -62,6 +62,31 @@ def quote_identifier(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
+@functools.lru_cache(maxsize=1024)
+def has_unterminated_name(column: str) -> bool:
+    """Return whether DuckDB's parser reads `column` with an unterminated quoted name (identifier), e.g. `"my col`.
+
+    Not a quote in a literal of any kind (e.g. `$$"$$`), or an expression of a quoted name (`"id"::VARCHAR`).
+
+    Examples:
+        >>> has_unterminated_name('"my col'), has_unterminated_name('info.channel"'), has_unterminated_name('"my col"')
+        (True, True, False)
+
+    """
+    if '"' not in column and "`" not in column:
+        return False
+    try:
+        with duckdb.connect() as connection:
+            (error,) = connection.execute(
+                "SELECT json_extract_string(json_serialize_sql($sql), '$.error_message')",
+                {"sql": f"SELECT {column}"},
+            ).fetchone()  # ty:ignore[not-iterable]
+    except duckdb.Error:
+        # e.g. of a lone surrogate, which DuckDB can't take
+        return False
+    return bool(error) and error.startswith("unterminated quoted identifier")
+
+
 def split_table_name(table: str) -> list[str]:
     """Split a dotted table name into its parts; quoted parts (double quotes or backticks) may contain dots.
 
