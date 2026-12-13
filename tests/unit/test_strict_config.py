@@ -586,3 +586,24 @@ def test_validate_rejects_a_malformed_keys_table(tmp_path: Path) -> None:
 
     assert result.exit_code != 0
     assert "keys_table" in result.output
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param("", id="left out"),
+        pytest.param("database_setup:\ndatabase_accessor:\ndefaults:\n", id="empty"),
+    ],
+)
+def test_database_setup_accessor_and_defaults_are_optional(text: str, tmp_path: Path) -> None:
+    """Each has an empty default, also for an empty YAML key (https://github.com/ottogroup/koality/issues/550)."""
+    check = "{check_type: CountCheck, table: t, check_column: '*', lower_threshold: 1}"
+    checks = f"check_bundles:\n  - {{name: b, checks: [{check}]}}\n"
+    config = Config.from_yaml(f"name: minimal\n{text}{checks}")
+    assert (config.database_setup, config.database_accessor) == ("", "")
+    assert config.defaults.filters == {}
+    assert config.defaults.result_table is None
+    config_path = tmp_path / "checks.yaml"
+    config_path.write_text(f"name: minimal\n{text}{checks}")
+    result = CliRunner().invoke(cli, ["validate", "--config_path", str(config_path), "-o", "monitor_only=true"])
+    assert result.exit_code == 0, result.output

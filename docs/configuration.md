@@ -14,10 +14,10 @@ extensions:                     # DuckDB extensions to install (if missing) and 
   - name: string                # ... or its name and
     repository: string          #     repository: core, community, a host (aws.amazon.com), or a URL or path
 extension_directory: string     # Where extensions are installed (optional, DuckDB's default otherwise)
-database_setup: string          # SQL to set up database connections
-database_accessor: string       # Database accessor prefix for tables
+database_setup: string          # SQL to set up database connections (optional)
+database_accessor: string       # Database accessor prefix for tables (optional: tables in DuckDB itself)
 
-defaults:                       # Global default settings
+defaults:                       # Global default settings (optional)
   monitor_only: bool            # If true, checks don't fail the run
   severity: error | warning     # warning: crossing the thresholds warns (WARN) without failing the run
   result_table: string          # Table to store results (optional)
@@ -87,7 +87,9 @@ understood by the schema, though koality accepts it).
 
 ## Database Connection
 
-The `database_setup` and `database_accessor` fields work together to configure how Koality connects to your data:
+The `database_setup` and `database_accessor` fields work together to configure how Koality connects to your data.
+Both are optional, as is `defaults`: left out or empty (e.g. `database_accessor:`), the checks read tables in DuckDB
+itself (e.g. views over files, or tables of a connection passed to `CheckExecutor`), and take no defaults.
 
 ### database_setup
 

@@ -1590,10 +1590,24 @@ class Config(BaseModel):
     extensions: list[ExtensionConfig] = Field(default_factory=list)
     # Where DuckDB installs and looks for extensions (DuckDB's default: ~/.duckdb/extensions)
     extension_directory: str | None = Field(default=None, min_length=1)
-    database_setup: str
-    database_accessor: str
-    defaults: _GlobalDefaults
+    # SQL run on connecting, e.g. ATTACH; none for tables in DuckDB itself or a connection passed to CheckExecutor
+    database_setup: str = ""
+    # The attached database the tables are in; none for tables in DuckDB itself
+    database_accessor: str = ""
+    defaults: _GlobalDefaults = Field(default_factory=_GlobalDefaults)
     check_bundles: list[_CheckBundle]
+
+    @field_validator("database_setup", "database_accessor", mode="before", json_schema_input_type=str | None)
+    @classmethod
+    def empty_text_for_null(cls, value: object) -> object:
+        """Read an empty key (`database_accessor:`, i.e. null) as none (https://github.com/ottogroup/koality/issues/550)."""
+        return "" if value is None else value
+
+    @field_validator("defaults", mode="before", json_schema_input_type=_GlobalDefaults | None)
+    @classmethod
+    def no_defaults_for_null(cls, value: object) -> object:
+        """Read an empty `defaults:` (null) as no defaults (https://github.com/ottogroup/koality/issues/550)."""
+        return {} if value is None else value
 
     @field_validator("check_bundles")
     @classmethod

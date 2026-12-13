@@ -8744,15 +8744,38 @@
       "title": "Extension Directory"
     },
     "database_setup": {
-      "title": "Database Setup",
-      "type": "string"
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": "",
+      "title": "Database Setup"
     },
     "database_accessor": {
-      "title": "Database Accessor",
-      "type": "string"
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": "",
+      "title": "Database Accessor"
     },
     "defaults": {
-      "$ref": "#/$defs/_GlobalDefaults"
+      "anyOf": [
+        {
+          "$ref": "#/$defs/_GlobalDefaults"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "check_bundles": {
       "items": {
@@ -8764,9 +8787,6 @@
   },
   "required": [
     "name",
-    "database_setup",
-    "database_accessor",
-    "defaults",
     "check_bundles"
   ],
   "title": "Config",
