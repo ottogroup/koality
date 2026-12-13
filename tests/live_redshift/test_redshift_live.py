@@ -25,6 +25,7 @@ def _config(redshift: Redshift, **defaults: Any) -> Config:  # noqa: ANN401
     return Config.model_validate(
         {
             "name": "redshift-live",
+            "extensions": [{"name": "redshift", "repository": "aws.amazon.com"}],
             "database_setup": redshift.database_setup,
             "database_accessor": "rs",
             "defaults": {

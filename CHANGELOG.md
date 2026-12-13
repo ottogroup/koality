@@ -177,6 +177,9 @@ Types of changes:
 
 ### Fixed
 
+- An extension from a repository DuckDB installs into its own directory (e.g. `athena` or `redshift` from
+  `aws.amazon.com`) loads, as `LOAD <name> FROM <repository>`; it was installed, then not found
+  ([#582](https://github.com/ottogroup/koality/issues/582))
 - `adaptive_thresholds` couldn't read the history from a `result_table` in SQLite, which stores `DATE` and
   `INSERT_TIMESTAMP` as text: from the second run on, the run stopped before any check ran; both are now read as a
   date and a timestamp from any catalog ([#545](https://github.com/ottogroup/koality/issues/545))

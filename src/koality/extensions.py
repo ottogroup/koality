@@ -14,6 +14,7 @@ import duckdb
 
 from koality.exceptions import KoalityError
 from koality.models import ExtensionConfig
+from koality.utils import sql_literal
 
 log = logging.getLogger(__name__)
 
@@ -84,7 +85,7 @@ def load_extensions(
         if install:
             _install(duckdb_client, extension, force_install=force_install, install_hint=install_hint)
         try:
-            duckdb_client.load_extension(extension.name)
+            _load(duckdb_client, extension)
         except duckdb.Error as e:
             msg = (
                 f"Could not load DuckDB extension '{extension.name}' with DuckDB {duckdb.__version__}: {e}\n"
@@ -110,6 +111,37 @@ def _install_mode(duckdb_client: duckdb.DuckDBPyConnection, name: str) -> str | 
         if name in {extension_name.lower(), *(alias.lower() for alias in aliases)}:
             return install_mode or ""
     return None
+
+
+def _load(duckdb_client: duckdb.DuckDBPyConnection, extension: ExtensionConfig) -> None:
+    """Load `extension` from where it is installed.
+
+    DuckDB installs an extension from a user-provided repository (e.g. aws.amazon.com, for athena or redshift) into
+    its own subdirectory, which a plain LOAD doesn't search: it is loaded `FROM` that repository
+    (https://github.com/ottogroup/koality/issues/582): the config's repository, if it is one, or without a repository
+    in the config, the one it is only installed from. Otherwise a copy outside them (e.g. reinstalled from a URL with
+    `--force`) with a plain LOAD.
+    """
+    name = extension.name.lower()
+    rows = duckdb_client.execute(
+        "SELECT e.extension_name, e.aliases, e.installed_from, r.type = 'USER_PROVIDED' FROM duckdb_extensions() AS e "
+        "LEFT JOIN duckdb_extension_repositories() AS r ON r.repository_name = e.installed_from WHERE e.installed",
+    ).fetchall()
+    installs = [
+        (repository, bool(user_provided))
+        for extension_name, aliases, repository, user_provided in rows
+        if name in {extension_name.lower(), *(alias.lower() for alias in aliases)}
+    ]
+    user_repositories = [repository for repository, user_provided in installs if user_provided]
+    configured = [
+        repository for repository in user_repositories if repository.lower() == (extension.repository or "").lower()
+    ]
+    # Without a repository in the config, also one installed only from a user-provided repository
+    only_user_provided = user_repositories and all(user_provided for _, user_provided in installs)
+    if configured or (extension.repository is None and only_user_provided):
+        duckdb_client.execute(f"LOAD {extension.name} FROM {sql_literal((configured or user_repositories)[0])}")
+    else:
+        duckdb_client.load_extension(extension.name)
 
 
 def _install(
