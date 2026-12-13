@@ -121,6 +121,12 @@ Types of changes:
   runs every check type against Delta tables in a directory, and the contract suite against emulated services against
   Parquet files on Azurite and fake-gcs-server, where it also pins that a date filter reads only its hive partition
   ([#570](https://github.com/ottogroup/koality/issues/570), [#573](https://github.com/ottogroup/koality/issues/573))
+- `missing_data` (a check's, or in the defaults): what filters that select no rows give. `fail` (the default, as
+  before) fails as `data_exists`; `warn` makes it a `WARN` that doesn't fail the run; `pass` runs the check on no
+  rows: a `CountCheck`, `RelCountChangeCheck`, `CustomSqlCheck`, `ReconciliationCheck` or `RowDiffCheck` compares its
+  value (e.g. a count of 0) with its thresholds, any other check passes without a value; a two-table check with rows
+  in one table runs as usual (but a `MatchRateCheck` without rows on the left passes). So a count that should be 0,
+  or a table that is empty by design on some days, can pass ([#569](https://github.com/ottogroup/koality/issues/569))
 - `SchemaCheck`: `allow_extra_columns: false` counts each column of the table that isn't in `expected`, `forbidden`
   each column the table must not have (names with `*` and `?` as wildcards, e.g. `"*_ssn"`); the diagnostics list
   them after the expected ones ([#540](https://github.com/ottogroup/koality/issues/540))

@@ -279,6 +279,7 @@ def _explain(
             "upper_threshold": _threshold(check.upper_threshold),
             "monitor_only": check.monitor_only,
             "severity": check.severity,
+            "missing_data": check.missing_data,
             # Set from the check's history in result_table when it runs (see koality.adaptive)
             "adaptive_thresholds": (
                 check.adaptive_thresholds.model_dump() if check.adaptive_thresholds is not None else None
@@ -467,12 +468,17 @@ def _threshold_line(check: dict[str, Any]) -> str:
 
 
 def _result_lines(check: dict[str, Any]) -> list[str]:
-    """Return how the check's result counts, if not as a failure of the run: monitor only, or a warning."""
+    """Return how the check's result counts, if not as a failure of the run: monitor only, a warning, missing data."""
+    lines = []
     if check["monitor_only"]:
-        return ["  Monitor only: the result isn't compared to the thresholds"]
-    if check["severity"] == "warning":
-        return ["  Severity: warning (crossing the thresholds warns, WARN, without failing the run)"]
-    return []
+        lines.append("  Monitor only: the result isn't compared to the thresholds")
+    elif check["severity"] == "warning":
+        lines.append("  Severity: warning (crossing the thresholds warns, WARN, without failing the run)")
+    if check["missing_data"] == "warn":
+        lines.append("  Missing data: warns (WARN) without failing the run")
+    elif check["missing_data"] == "pass":
+        lines.append("  Missing data: the check runs on no rows; without a value, it passes")
+    return lines
 
 
 def _adaptive_line(adaptive: dict[str, Any]) -> str:
