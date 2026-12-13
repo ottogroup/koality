@@ -501,12 +501,12 @@ def _provider(catalog_type: str) -> DatabaseProvider:
 @pytest.mark.parametrize(
     ("catalog_type", "computed"),
     [
-        # A set of numbers is compared as text with a text column, in DuckDB
-        # (https://github.com/ottogroup/koality/issues/546)
-        ("duckdb", ["count", "shop_count", "values", "range", "duplicates", "number_duplicates"]),
-        ("postgres", ["count", "shop_count", "values", "range", "duplicates", "number_duplicates"]),
+        # A set of numbers is compared as text with a text column, by DuckDB's typeof on the catalog's rows
+        # (https://github.com/ottogroup/koality/issues/546, https://github.com/ottogroup/koality/issues/585)
+        ("duckdb", ["count", "shop_count", "values", "range", "duplicates", "number_values", "number_duplicates"]),
+        ("postgres", ["count", "shop_count", "values", "range", "duplicates", "number_values", "number_duplicates"]),
         # The extension compares with literals in a binary collation, but counts distinct values by the column's
-        ("mysql", ["count", "shop_count", "values", "range"]),
+        ("mysql", ["count", "shop_count", "values", "range", "number_values"]),
         # Neither: only checks without a text filter, text values or distinct values
         ("mssql", ["count"]),
     ],

@@ -1106,6 +1106,33 @@ CASES = [
         },
         0.5,
     ),
+    # A set with numbers: 10 and 40 of the day's amounts, not 50; at a source whose SQL is DuckDB's computed there
+    # too (https://github.com/ottogroup/koality/issues/585)
+    Case(
+        "value_set_numbers",
+        {
+            "check_type": "ValueSetCheck",
+            "lower_threshold": 0.5,
+            "table": "ShopOrders",
+            "check_column": "amount",
+            "value_set": [10, 40, 50],
+            "direction": "set_in_values",
+        },
+        2 / 3,
+    ),
+    # A set with text and a number, compared as text with the text column: A occurs, 5 doesn't
+    Case(
+        "value_set_numbers_on_text",
+        {
+            "check_type": "ValueSetCheck",
+            "lower_threshold": 0.5,
+            "table": "ShopOrders",
+            "check_column": "shop",
+            "value_set": ["A", 5],
+            "direction": "set_in_values",
+        },
+        0.5,
+    ),
     # Of the day's A-1 (twice), X 1 and O-2, A-1 occurred in the 3 days before
     Case(
         "value_set_known",

@@ -107,9 +107,11 @@ WHERE
   and its midnight timestamp) each occur; a set of 1,000 values is a query of 1,000 comparisons.
 - Values are compared as written: `"NO"` and `"no"` differ. Unquoted `yes`, `no`, `on` and `off` stay text, but quote
   values that look like numbers or dates to keep them text.
-- A set with numbers or booleans (e.g. `[1, 2]` or `[x, 5]`) is compared as text with a text column
-  (`IN ('1', '2')`, so `'01'` isn't `1`, `1.0` is `'1.0'` and `true` is `'true'`), as written with another column (on
-  a number column, its text must be numbers). It's computed in DuckDB, not at the source.
+- A set with numbers or booleans (e.g. `[1, 2]` or `[x, 5]`) is compared as text with a text column (`IN ('1', '2')`, so
+  `'01'` isn't `1`, `1.0` is `'1.0'` and `true` is `'true'`), as written with another column (on a number column, its
+  text must be numbers). With `aggregate_at_source`, it's computed at a source DuckDB reads (e.g. a DuckDB file,
+  Postgres or MySQL), but on fetched rows in SQL Server, BigQuery and Snowflake, whose SQL can't tell a text column by
+  its type ([#585](https://github.com/ottogroup/koality/issues/585)).
 - A value that occurs only on some days (e.g. a shop that sells on weekdays) is missing on the others with
   `set_in_values`: lower `lower_threshold`.
 - With `reference_days` and no date filter, the check is a configuration error.

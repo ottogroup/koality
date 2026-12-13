@@ -59,6 +59,14 @@ class DuckDBBackend(Backend):
         """Return whether `column` is on or before `day`, also text with a time zone (see `SqlDialect.through_day`)."""
         return SqlDialect.through_day(self, column, day)
 
+    def is_text(self, column: str) -> str | None:
+        """Return whether `column` is text by DuckDB's `typeof`, which DuckDB evaluates on the catalog's rows.
+
+        None for a catalog comparing text by a collation (`compares_text_exactly`), whose comparisons the extension
+        sends to the source (https://github.com/ottogroup/koality/issues/585).
+        """
+        return SqlDialect.is_text(self, column) if self.compares_text_exactly else None
+
     def table_ref(self, table: str) -> str:
         """Return `table` qualified with the accessor catalog, or a TEMP table of that name if only that exists."""
         table_ref = qualify_table_name(self.database_accessor, table)

@@ -55,9 +55,11 @@ WHERE
 ## Pitfalls
 
 - Without a date filter, the check is a configuration error.
-- A set with numbers or booleans (e.g. `[1, 2]` or `[x, 5]`) is compared as text with a text column
-  (`IN ('1', '2')`, so `'01'` isn't `1`), as written with another column (on a number column, its text must be
-  numbers). It's computed in DuckDB, not at the source.
+- A set with numbers or booleans (e.g. `[1, 2]` or `[x, 5]`) is compared as text with a text column (`IN ('1', '2')`, so
+  `'01'` isn't `1`), as written with another column (on a number column, its text must be numbers). With
+  `aggregate_at_source`, it's computed at a source DuckDB reads (e.g. a DuckDB file, Postgres or MySQL), but on fetched
+  rows in SQL Server, BigQuery and Snowflake, whose SQL can't tell a text column by its type
+  ([#585](https://github.com/ottogroup/koality/issues/585)).
 - The fetched data covers the window, so the run reads `rolling_days` + 1 days of rows.
 - `rolling_days` isn't taken from the defaults, where it is a `RelCountChangeCheck`'s option: set it on the check.
 - The value's name doesn't include `rolling_days`: after changing it, a check's earlier results (e.g. the history

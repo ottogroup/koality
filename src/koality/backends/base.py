@@ -97,6 +97,10 @@ class Backend(SqlDialect, abc.ABC):
         """Return whether `column` is on or before `day` by its date, in SQL a source takes (not DuckDB's text rule)."""
         return f"{self.date_column(column)} <= {self.date_literal(day)}"
 
+    def is_text(self, column: str) -> str | None:  # noqa: ARG002
+        """Return None: a source's SQL doesn't tell text columns by DuckDB's `typeof` (see `SqlDialect.is_text`)."""
+        return None
+
     def __init__(
         self,
         duckdb_client: duckdb.DuckDBPyConnection,

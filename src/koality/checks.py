@@ -1999,15 +1999,17 @@ class ValueSetCheck(ColumnTransformationCheck):
         numbers' type, which fails on text that isn't a number and matches "01" with 1
         (https://github.com/ottogroup/koality/issues/484, https://github.com/ottogroup/koality/issues/509,
         https://github.com/ottogroup/koality/issues/546). On another column, as they are, e.g. "1" and 2.5 with an
-        integer column. Only in DuckDB's SQL (`typeof`): such a set isn't computed at the source (see
-        `source_aggregate`).
+        integer column. Only where `dialect` tells text columns by their type (`SqlDialect.is_text`, DuckDB's
+        `typeof`): elsewhere such a set isn't computed at the source (see `source_aggregate`).
         """
         typed = f"{column} {operator} {dialect.format_filter_value(values, operator)}"
         if not self.compared_as_text:
             return typed
+        if (is_text := dialect.is_text(column)) is None:
+            msg = f"{type(dialect).__name__} can't compare a set with numbers as text"
+            raise KoalityError(msg)
         texts = [_as_text(value) for value in values] if isinstance(values, list) else _as_text(values)
-        text = f"CAST({column} AS VARCHAR) {operator} {format_filter_value(texts, operator)}"
-        is_text = f"{is_text_sql(column)} OR starts_with(typeof({column}), 'ENUM(')"
+        text = f"CAST({column} AS VARCHAR) {operator} {dialect.format_filter_value(texts, operator)}"
         return f"CASE WHEN {is_text} THEN {text} ELSE {typed} END"
 
     def _occurrences(self, column: str, dialect: SqlDialect) -> list[str]:
@@ -2043,7 +2045,8 @@ class ValueSetCheck(ColumnTransformationCheck):
 
         None too where the source compares text otherwise than DuckDB: with `reference_days`, distinct values
         (`counts_distinct_exactly`), else a text value of the set (`compares_text_exactly`); and for a set with a
-        number or boolean, compared by the column's type in DuckDB (`_matches`).
+        number or boolean, compared as text with a text column (`_matches`), where the source's SQL can't tell one
+        (`SqlDialect.is_text`, e.g. BigQuery's, https://github.com/ottogroup/koality/issues/585).
         """
         if (column := self.source_column(dialect)) is None:
             return None
@@ -2053,15 +2056,15 @@ class ValueSetCheck(ColumnTransformationCheck):
             date_column = str((self.date_filter or {}).get("column"))
             day = dialect.date_column(dialect.column(date_column))
             return self._history_share(column, day, dialect.date_literal(self.date_filter_value))
-        # A set with a number or boolean is compared by the column's type in DuckDB (see `_matches`)
-        if self.compared_as_text or (
+        # A set with a number or boolean is compared as text with a text column (see `_matches`)
+        if (self.compared_as_text and dialect.is_text(column) is None) or (
             not dialect.compares_text_exactly and any(isinstance(value, str) for value in self.value_set)
         ):
             return None
         if self.direction == "set_in_values":
             return self._set_share(column, dialect)
-        values = dialect.format_filter_value(self.value_set, "IN")
-        return f"AVG(CASE WHEN {column} IN {values} THEN 1e0 ELSE 0e0 END)"
+        in_set = self._matches(column, sorted_values(self.value_set), "IN", dialect)
+        return f"AVG(CASE WHEN {in_set} THEN 1e0 ELSE 0e0 END)"
 
     def _knno_own_rows(self) -> str:
         """Return the window's rows' value and day, and the first day of their value in the window."""
