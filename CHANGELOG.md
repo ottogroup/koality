@@ -163,6 +163,9 @@ Types of changes:
 
 ### Fixed
 
+- An identifier filter with `operator: "!="` but no `column` passed validation and filtered nothing, so its check
+  read the rows it was meant to drop; it's now rejected as missing a column, as a filter of another type
+  ([#586](https://github.com/ottogroup/koality/issues/586))
 - `adaptive_thresholds` couldn't read the history from a `result_table` in SQLite, which stores `DATE` and
   `INSERT_TIMESTAMP` as text: from the second run on, the run stopped before any check ran; both are now read as a
   date and a timestamp from any catalog ([#545](https://github.com/ottogroup/koality/issues/545))

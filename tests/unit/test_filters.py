@@ -1209,6 +1209,26 @@ def test_a_null_in_the_defaults_is_a_value_left_to_set(value: str) -> None:
     assert TestFilterValues._where(config) == "WHERE\n    shop_code IS NULL"  # noqa: SLF001
 
 
+@pytest.mark.parametrize("value", ["value: null, ", ""])
+@pytest.mark.parametrize("format_", ["identifier", "filter_name"])
+def test_an_identifier_filter_with_not_equal_needs_a_column(value: str, format_: str) -> None:
+    """Without one it selects nothing, so its check would read the rows `!=` drops (https://github.com/ottogroup/koality/issues/586)."""
+    with pytest.raises(ValueError, match=r"Filter 'shop' in check 'CountCheck' \(bundle 'b'\) is missing a column"):
+        Config.from_yaml(
+            f"""
+name: test
+database_setup: ""
+database_accessor: ""
+defaults:
+  identifier_format: {format_}
+  filters: {{shop: {{{value}operator: "!=", type: identifier}}}}
+check_bundles:
+  - name: b
+    checks: [{{check_type: CountCheck, table: t1, check_column: '*', upper_threshold: 1}}]
+""",
+        )
+
+
 def test_a_tuple_of_dates_is_parsed_as_a_list() -> None:
     """As format_filter_value takes it, e.g. from Python."""
     filters = DataQualityCheck.get_filters(

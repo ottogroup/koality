@@ -1911,8 +1911,9 @@ class Config(BaseModel):
                         if field == "filters"
                         else f"{field}, or in a shared filter of its name, into which it merges"
                     )
-                    # Non-identifier filters must define a column
-                    if config.type != "identifier" and config.column is None:
+                    # Non-identifier filters must define a column, as must an identifier filter with "!=", which asks
+                    # for a condition, with or without a value (https://github.com/ottogroup/koality/issues/586)
+                    if (config.type != "identifier" or config.operator == "!=") and config.column is None:
                         msg = (
                             f"Filter '{name}'{of_field} in check '{check.check_type}' "
                             f"(bundle '{bundle.name}') is missing a column. "
