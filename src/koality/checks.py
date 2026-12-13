@@ -27,7 +27,7 @@ from koality.models import (
 )
 from koality.utils import (
     DUCKDB_DIALECT,
-    TEXT_UTC_OFFSET,
+    TEXT_TIME_ZONE,
     SqlDialect,
     column_name_part,
     execute_query,
@@ -43,6 +43,7 @@ from koality.utils import (
     sorted_values,
     split_table_name,
     sql_literal,
+    text_timestamptz,
     to_set,
 )
 
@@ -242,7 +243,8 @@ def _whole_number(value: object, name: str, minimum: int = 1, maximum: int | Non
 
 def _quantile(value: float) -> float:
     """Return the option `quantile` as a float, raising a KoalityError unless it's a number from 0 to 1."""
-    if isinstance(value, bool) or not isinstance(value, Real | Decimal) or not 0 <= value <= 1:
+    # A Decimal NaN raises InvalidOperation in a comparison (https://github.com/ottogroup/koality/issues/478)
+    if isinstance(value, bool) or not isinstance(value, Real | Decimal) or _is_nan(value) or not 0 <= value <= 1:
         msg = f"quantile must be a number between 0 and 1, not {value!r}"
         raise KoalityError(msg)
     return float(value)
@@ -256,11 +258,6 @@ def _quantile_name(quantile: float) -> str:
     return f"quantile_{format(Decimal(repr(quantile)).normalize(), 'f').replace('.', '_')}"
 
 
-# Anything after a text timestamp's time but its fraction of a second, which is its time zone: an offset (Z, +02,
-# +02:00, -0500, also after a space) or a name (Europe/Berlin, UTC, EST)
-_TEXT_TIME_ZONE = r"[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?\s*[^0-9:.\s]\S*$"
-
-
 def _epoch_utc(column: str) -> str:
     """Return the seconds since 1970 of the timestamp or date `column`, as DuckDB SQL.
 
@@ -270,12 +267,10 @@ def _epoch_utc(column: str) -> str:
     read is an error. Each branch binds for any of these types.
     """
     text = f"upper(trim(CAST({column} AS VARCHAR)))"
-    # DuckDB reads an offset only right after the time (`10:00:00+02:00`, not `10:00:00 +02:00`)
-    zoned = rf"regexp_replace({text}, '\s+([+-][0-9]|Z$)', '\1')"
-    has_zone = f"typeof({column}) = 'VARCHAR' AND regexp_matches({text}, '{_TEXT_TIME_ZONE}')"
+    has_zone = f"typeof({column}) = 'VARCHAR' AND regexp_matches({text}, '{TEXT_TIME_ZONE}')"
     branches = [
         f"WHEN typeof({column}) = 'TIMESTAMP WITH TIME ZONE' THEN epoch(CAST({column} AS TIMESTAMPTZ))",
-        f"WHEN {has_zone} THEN epoch(CAST({zoned} AS TIMESTAMPTZ))",
+        f"WHEN {has_zone} THEN epoch({text_timestamptz(text)})",
         f"ELSE epoch(CAST({column} AS TIMESTAMP))",
     ]
     return "CASE\n" + "".join(f"    {branch}\n" for branch in branches) + "END"
@@ -1619,6 +1614,20 @@ class RegexMatchCheck(ColumnTransformationCheck):
         return matches if self.crossed == "upper" else f"NOT {matches}"
 
 
+def _as_text(value: object) -> object:
+    """Return a set's value as text, as DuckDB casts it to VARCHAR and back (e.g. 5 as "5", true as "true")."""
+    if value is None or isinstance(value, str | dt.date):
+        # A None stays NULL, which matches nothing, not the text "None"; a date is written as text already
+        return value
+    if isinstance(value, bool):
+        return str(value).lower()
+    if isinstance(value, Integral):
+        return str(int(value))
+    if isinstance(value, float):
+        return repr(float(value))
+    return str(value)
+
+
 def _value_kind(value: object) -> str:
     """Return the kind of a set's value whose values one SQL type holds: a number, a date or timestamp, or its type."""
     if isinstance(value, Real) and not isinstance(value, bool):
@@ -1650,7 +1659,8 @@ class ValueSetCheck(ColumnTransformationCheck):
 
     Args:
         value_set: The set's values, as a list (or a string representation of one), or a single value, e.g.
-            ["shoes", "clothing"], "clothing" or '("shoes", "toys")'; or None with `reference_days`.
+            ["shoes", "clothing"], "clothing" or '("shoes", "toys")'; or None with `reference_days`. Text mixed with
+            numbers or booleans (e.g. ["x", 5]) is compared as text with a text column.
         direction: "values_in_set" or "set_in_values" (see above).
         reference_days: The days before the date filter's day whose values are the set, instead of `value_set`.
             Without values in them, "set_in_values" expects nothing: its value is 1.
@@ -1713,6 +1723,10 @@ class ValueSetCheck(ColumnTransformationCheck):
         if value_set is not None and not self.value_set:
             msg = "'value_set' must not be empty"
             raise KoalityError(msg)
+        #: Whether the set mixes text (or dates, written as text) with numbers or booleans, e.g. `[x, 5]` (see
+        #: `_matches`)
+        self.mixed = len({isinstance(value, str | dt.date) for value in self.value_set if value is not None}) > 1
+        # The set as written, kept for code that read it; the check's SQL compares with `_matches`
         self.value_set_string = format_filter_value(self.value_set, "IN") if self.value_set else ""
         # The direction's and set's name, unless a subclass names its metric (e.g. RollingValuesInSetCheck)
         own_name = type(self).transformation_name != ValueSetCheck.transformation_name
@@ -1761,7 +1775,23 @@ class ValueSetCheck(ColumnTransformationCheck):
             return f"{self._history_share(self.in_memory_column, day, date)} AS {self.name}"
         if self.direction == "set_in_values":
             return f"{self._set_share(self.in_memory_column, DUCKDB_DIALECT)} AS {self.name}"
-        return f"""AVG(IF({self.in_memory_column} IN {self.value_set_string}, 1, 0)) AS {self.name}"""
+        in_set = self._matches(self.in_memory_column, sorted_values(self.value_set), "IN")
+        return f"""AVG(IF({in_set}, 1, 0)) AS {self.name}"""
+
+    def _matches(self, column: str, values: object, operator: str, dialect: SqlDialect = DUCKDB_DIALECT) -> str:
+        """Return whether `column` is `values` (of the set) by `operator`, "IN" a list or "=" one value, in `dialect`.
+
+        A mixed set (`mixed`) is compared as text on a text column: as they are, DuckDB would cast the column to the
+        numbers' type, which fails (https://github.com/ottogroup/koality/issues/484). On another column, as they are,
+        e.g. "1" and 2.5 with an integer column. Only in DuckDB's SQL (`typeof`): a mixed set isn't computed at the
+        source (see `source_aggregate`).
+        """
+        typed = f"{column} {operator} {dialect.format_filter_value(values, operator)}"
+        if not self.mixed:
+            return typed
+        texts = [_as_text(value) for value in values] if isinstance(values, list) else _as_text(values)
+        text = f"CAST({column} AS VARCHAR) {operator} {format_filter_value(texts, operator)}"
+        return f"CASE WHEN typeof({column}) = 'VARCHAR' THEN {text} ELSE {typed} END"
 
     def _occurrences(self, column: str, dialect: SqlDialect) -> list[str]:
         """Return per value of the set (in its order) whether `column` has it, 1 or 0, as an aggregate in `dialect`.
@@ -1770,7 +1800,7 @@ class ValueSetCheck(ColumnTransformationCheck):
         equal (e.g. a date and its midnight timestamp, or 1 and "1") each occur: their share can reach 1.
         """
         return [
-            f"MAX(CASE WHEN {column} = {dialect.format_filter_value(value, '=')} THEN 1 ELSE 0 END)"
+            f"MAX(CASE WHEN {self._matches(column, value, '=', dialect)} THEN 1 ELSE 0 END)"
             for value in sorted_values(self.value_set)
         ]
 
@@ -1801,6 +1831,9 @@ class ValueSetCheck(ColumnTransformationCheck):
             date_column = str((self.date_filter or {}).get("column"))
             day = dialect.date_column(dialect.column(date_column))
             return self._history_share(column, day, dialect.date_literal(self.date_filter_value))
+        if self.mixed:
+            # Compared by the column's type in DuckDB (see `_matches`)
+            return None
         if self.direction == "set_in_values":
             return self._set_share(column, dialect)
         values = dialect.format_filter_value(self.value_set, "IN")
@@ -1936,7 +1969,7 @@ class ValueSetCheck(ColumnTransformationCheck):
             if self.crossed == "upper":
                 return f"{day} = {date} AND {self.in_memory_column} IS NOT NULL AND {first_day} < {date}"
             return f"{day} = {date} AND ({self.in_memory_column} IS NULL OR {first_day} = {date})"
-        in_set = f"COALESCE({self.in_memory_column} IN {self.value_set_string}, FALSE)"
+        in_set = f"COALESCE({self._matches(self.in_memory_column, sorted_values(self.value_set), 'IN')}, FALSE)"
         return in_set if self.crossed == "upper" else f"NOT {in_set}"
 
     def diagnostics_where(self) -> str:
@@ -4417,7 +4450,8 @@ class FreshnessCheck(SourceQueryCheck):
     (UTC). The date filter doesn't select the rows, so a table whose latest data is older than the checked day gives
     its age instead of missing data; the other filters (e.g. an identifier filter) do. A table without any value
     fails as missing data. Timestamps without a time zone are read as UTC; a DATE counts from the start of its day.
-    A TIMESTAMPTZ's rows are cut at midnight UTC, in any session time zone.
+    A TIMESTAMPTZ's rows are cut at midnight UTC, in any session time zone. Read through DuckDB, text (e.g. from
+    SQLite) with a time zone after its time (an offset or a name) is read in that zone, as a LagCheck reads it.
 
     Args:
         table: The table to check (e.g. "orders", or "dataset.orders" in BigQuery).
@@ -4480,7 +4514,7 @@ class FreshnessCheck(SourceQueryCheck):
         self.unit = unit
         self.reference = reference
         self._latest_is_text = False
-        #: Whether a text latest value with a UTC offset is read as its instant, as DuckDB cuts the rows; the executor
+        #: Whether a text latest value with a time zone is read as its instant, as DuckDB cuts the rows; the executor
         #: sets it from the backend that fetches the value (`Backend.reads_text_offsets`)
         self.text_as_instant = True
         super().__init__(
@@ -4528,7 +4562,7 @@ class FreshnessCheck(SourceQueryCheck):
             other_date_column = self.date_column is not None and _column_key(self.date_column) != _column_key(
                 self.check_column,
             )
-            # Read as the latest value is (a text timestamp with its UTC offset)
+            # Read as the latest value is (a text timestamp in its time zone)
             bound = dialect.through_day(latest, day)
             # A cast value that can't be converted is kept, so its rows count as data (`koality_values`), if another
             # column bounds them to the day: otherwise rows of any day would count
@@ -4563,11 +4597,13 @@ class FreshnessCheck(SourceQueryCheck):
         """Assemble the query of the time from the latest value to the reference time, in `unit`."""
         reference = f"TIMESTAMP '{self.reference_time.isoformat(sep=' ')}'"
         # A date or timestamp as it is (a TIMESTAMPTZ keeps its instant); text, e.g. from SQLite, read as a timestamp
-        # in UTC, or with its UTC offset if it has one, which a cast to TIMESTAMP drops
-        # (https://github.com/ottogroup/koality/issues/423)
+        # in UTC, or in its time zone if it has one, which a cast to TIMESTAMP drops, as a LagCheck reads it: a zone
+        # DuckDB can't read is an error (https://github.com/ottogroup/koality/issues/423,
+        # https://github.com/ottogroup/koality/issues/481)
+        text = "upper(trim(latest))"
         latest = (
-            f"COALESCE(CASE WHEN regexp_matches(upper(trim(latest)), '{TEXT_UTC_OFFSET}') "
-            "THEN epoch(TRY_CAST(upper(trim(latest)) AS TIMESTAMPTZ)) END, epoch(CAST(latest AS TIMESTAMP)))"
+            f"CASE WHEN regexp_matches({text}, '{TEXT_TIME_ZONE}') THEN epoch({text_timestamptz(text)}) "
+            "ELSE epoch(CAST(latest AS TIMESTAMP)) END"
             if self._latest_is_text and self.text_as_instant
             else "epoch(CAST(latest AS TIMESTAMP))"
             if self._latest_is_text
@@ -4615,8 +4651,8 @@ class LagCheck(ColumnTransformationCheck):
     filtered rows, rounded to 3 decimals; rows with a NULL in either column are left out, and an end before its start
     is a negative lag. A timestamp without a time zone is read as UTC, a TIMESTAMPTZ as the instant it is, in any
     session time zone (https://github.com/ottogroup/koality/issues/422); a date counts from the start of its day, and
-    text (e.g. from SQLite) as a timestamp in UTC, or with its UTC offset if it has one. The results show the columns
-    as its check column (`start_column, end_column`).
+    text (e.g. from SQLite) as a timestamp in UTC, or in its time zone (an offset or a name) if it has one after the
+    time. The results show the columns as its check column (`start_column, end_column`).
 
     Args:
         table: The table to check (e.g. "events", or "dataset.events" in BigQuery).

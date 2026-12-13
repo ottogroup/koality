@@ -14,6 +14,7 @@ import pytest
 from click.testing import CliRunner
 from pydantic import ValidationError
 
+from koality.checks import ValueSetCheck
 from koality.cli import cli
 from koality.executor import CheckExecutor, create_checks, data_requirements
 from koality.models import Config
@@ -120,6 +121,64 @@ def test_a_set_of_several_types_is_listed_as_text() -> None:
     # The day's 1 and 3: only "1" of the set
     assert result["VALUE"] == pytest.approx(1 / 3)
     assert result["DIAGNOSTICS"]["rows"] == [{"value": "2"}, {"value": "5"}]
+
+
+@pytest.mark.parametrize("check_type", ["ValueSetCheck", "ValuesInSetCheck"])
+def test_a_set_of_text_and_numbers_is_compared_as_text_on_a_text_column(
+    source: tuple[str, bool],
+    check_type: str,
+) -> None:
+    """DuckDB cast the text column to the numbers' type, which failed (https://github.com/ottogroup/koality/issues/484)."""
+    value_set = ["DE", 5, 2.5, True]
+    values_in_set = {"check_type": check_type, "value_set": value_set, "lower_threshold": 0}
+    checks = [values_in_set]
+    if check_type == "ValueSetCheck":
+        values_in_set["direction"] = "values_in_set"
+        checks.append({**values_in_set, "direction": "set_in_values"})
+
+    results = _executor(source, *checks).run()
+
+    # The day's DE of its 3 rows is in the set; DE of the set's 4 values occurs, the others are listed as text
+    assert [(result["RESULT"], result["VALUE"]) for result in results] == [
+        ("SUCCESS", pytest.approx(1 / 3)),
+        ("SUCCESS", 0.25),
+    ][: len(checks)]
+
+
+def test_a_set_of_text_and_numbers_lists_the_numbers_as_text() -> None:
+    """The set's values that don't occur on a text column."""
+    check = {**SET, "value_set": ["DE", 5, 2.5, True], "direction": "set_in_values"}
+
+    (result,) = _executor(("", False), check).run()
+
+    assert result["DIAGNOSTICS"]["rows"] == [{"value": "true"}, {"value": "2.5"}, {"value": "5"}]
+
+
+@pytest.mark.parametrize(("value_set", "value"), [(["1", 2.5], 1 / 3), ([True, "3"], 2 / 3)], ids=["2.5", "true"])
+def test_a_set_of_text_and_numbers_is_compared_as_written_on_a_number_column(value_set: list, value: float) -> None:
+    """Not as text, which DuckDB would cast to the column's type: "2.5" to the day's 3, "true" not at all."""
+    check = {**SET, "check_column": "n", "value_set": value_set, "lower_threshold": 0}
+
+    (result,) = _executor(("", False), check).run()
+
+    assert (result["RESULT"], result["VALUE"]) == ("SUCCESS", pytest.approx(value))
+
+
+def test_a_set_of_a_date_and_a_number_is_compared_as_text_on_a_text_column() -> None:
+    """A date is written as text, so that a number with it cast the text column to the number's type too."""
+    check = {**SET, "value_set": [dt.date(2024, 1, 10), 5], "lower_threshold": 0}
+
+    (result,) = _executor(("", False), check).run()
+
+    assert (result["RESULT"], result["VALUE"]) == ("SUCCESS", 0.0)
+
+
+def test_a_none_in_a_set_of_text_is_null_not_text() -> None:
+    """Created in code, a None stays NULL, which matches nothing, not the text "None"."""
+    check = ValueSetCheck("", None, "orders", "shop", value_set=["DE", 5, None], direction="values_in_set")
+
+    assert "'None'" not in check.transformation_statement()
+    assert "CAST(shop AS VARCHAR) IN (NULL, '5', 'DE')" in check.transformation_statement()
 
 
 def test_a_set_of_integers_and_fractions_is_compared_as_numbers() -> None:
