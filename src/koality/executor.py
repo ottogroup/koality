@@ -39,6 +39,7 @@ from koality.checks import (
     TwoTableCheck,
     _is_missing_table,
     cast_type_name,
+    source_filters,
     staged_schema,
     staged_table_ref,
     validate_table_name,
@@ -600,10 +601,11 @@ def remote_staging(
     return staging
 
 
-def _group_condition(filter_group: frozenset, backend: Backend) -> tuple[str, str]:
+def _group_condition(filter_group: frozenset, backend: Backend, *, fetched: bool = False) -> tuple[str, str]:
     """Return the condition of one check's filter group (its filters ANDed) and that of its date filters alone.
 
-    Either is "" without conditions; a group without any selects all rows.
+    Either is "" without conditions; a group without any selects all rows. With `fetched`, of rows DuckDB filters
+    again, without the filters the source would apply otherwise (see `source_filters`).
     """
     filters: dict[str, dict[str, Any]] = {}
     ranges = []
@@ -627,7 +629,8 @@ def _group_condition(filter_group: frozenset, backend: Backend) -> tuple[str, st
         return [condition] if (condition := statement.strip().removeprefix("WHERE").strip()) else []
 
     dates = where({name: cfg for name, cfg in filters.items() if cfg.get("type") == "date"})
-    condition = " AND ".join(f"({condition})" for condition in [*ranges, *where(filters)])
+    applied = source_filters(filters, backend) if fetched else filters
+    condition = " AND ".join(f"({condition})" for condition in [*ranges, *where(applied)])
     return condition, " AND ".join(f"({condition})" for condition in [*ranges, *dates])
 
 
@@ -641,7 +644,7 @@ def _fetch_where(filter_groups: Iterable[frozenset], backend: Backend) -> str:
     """
     groups: set[tuple[str, str]] = set()
     for filter_group in filter_groups:
-        condition, date_condition = _group_condition(filter_group, backend)
+        condition, date_condition = _group_condition(filter_group, backend, fetched=True)
         if not condition:
             return ""
         groups.add((condition, date_condition))

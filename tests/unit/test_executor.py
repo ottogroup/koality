@@ -1,6 +1,7 @@
 # Copyright (c) 2026 koality maintainers
 """Unit tests for CheckExecutor."""
 
+import datetime as dt
 import logging
 import math
 from pathlib import Path
@@ -13,7 +14,7 @@ import pytest
 from koality.backends import DuckDBBackend
 from koality.checks import CountCheck, NullRatioCheck
 from koality.exceptions import DatabaseError
-from koality.executor import CheckExecutor, _filter_key, aggregate_staging, create_checks
+from koality.executor import CheckExecutor, _fetch_where, _filter_key, aggregate_staging, create_checks, source_fetch
 from koality.models import Config, DatabaseProvider
 
 
@@ -516,6 +517,77 @@ def test_a_source_comparing_text_by_a_collation_computes_only_exact_checks(
     aggregate_staging(checks.values(), DuckDBBackend(duckdb.connect(), "src", _provider(catalog_type)))
 
     assert [name for name, check in checks.items() if check.aggregate_table is not None] == computed
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("catalog_type", "sent"),
+    [
+        (
+            "duckdb",
+            ["day", "equal", "in", "like", "not_equal", "not_in", "not_like", "below", "number", "since", "since_date"],
+        ),
+        # Only the text filters selecting there at least DuckDB's rows; DuckDB filters the fetched rows again
+        ("mssql", ["day", "equal", "in", "like", "number", "since_date"]),
+    ],
+)
+def test_a_source_comparing_text_by_a_collation_gets_only_the_text_filters_selecting_more_rows(
+    catalog_type: str,
+    sent: list[str],
+) -> None:
+    """A text filter that would drop rows there that DuckDB keeps isn't sent (https://github.com/ottogroup/koality/issues/526)."""
+    filters = {
+        "day": {"column": "d", "value": "2024-01-10", "type": "date"},
+        "equal": {"column": "s", "value": "ok", "type": "identifier"},
+        "in": {"column": "s", "operator": "IN", "value": ["ok", "x"]},
+        "like": {"column": "s", "operator": "LIKE", "value": "o%"},
+        "not_equal": {"column": "s", "operator": "!=", "value": "no"},
+        "not_in": {"column": "s", "operator": "NOT IN", "value": ["no", 1]},
+        "not_like": {"column": "s", "operator": "NOT LIKE", "value": "n%"},
+        "below": {"column": "s", "operator": "<", "value": "z"},
+        "number": {"column": "n", "operator": "!=", "value": 1},
+        # A date as text (e.g. of parse_as_date) is text, which the column may be too; a date isn't
+        "since": {"column": "ts", "operator": ">=", "value": "2024-01-01"},
+        "since_date": {"column": "ts", "operator": ">=", "value": dt.date(2024, 1, 1)},
+    }
+    backend = DuckDBBackend(duckdb.connect(), "src", _provider(catalog_type))
+    every = {name: _fetch_where([_filter_key({name: cfg})], backend) for name, cfg in filters.items()}
+
+    assert [name for name, where in every.items() if where] == sent
+    assert _fetch_where([_filter_key(filters)], backend).count("\nAND\n") == len(sent) - 1
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("check", ["FreshnessCheck", "DateGapCheck"])
+def test_a_source_query_s_rows_at_a_source_comparing_text_by_a_collation_get_only_the_text_filters_selecting_more(
+    check: str,
+) -> None:
+    """The rows of a source query fetched from SQL Server aren't filtered by `!=` there (https://github.com/ottogroup/koality/issues/526)."""
+    filters = {
+        "day": {"column": "d", "value": "2024-01-10", "type": "date"},
+        "shop": {"column": "shop", "value": "ok", "type": "identifier"},
+        "status": {"column": "status", "operator": "!=", "value": "cancelled"},
+    }
+    options = {"check_column": "ts", "unit": "hours"} if check == "FreshnessCheck" else {"window_days": 2}
+    config = Config.model_validate(
+        {
+            "name": "collation",
+            "database_setup": "",
+            "database_accessor": "src",
+            "defaults": {"table": "t", "filters": filters},
+            "check_bundles": [{"name": "b", "checks": [{"check_type": check, "upper_threshold": 48, **options}]}],
+        },
+    )
+    (source_query_check,) = create_checks(config)
+    backend = DuckDBBackend(duckdb.connect(), "src", _provider("mssql"))
+
+    query, of_rows = source_fetch(source_query_check, backend)
+
+    assert of_rows
+    assert "shop = 'ok'" in query
+    assert "cancelled" not in query
+    # Filtered in DuckDB, on the fetched rows
+    assert "status != 'cancelled'" in source_query_check.source_query()
 
 
 class _FailingColumns:
