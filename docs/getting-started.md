@@ -239,8 +239,9 @@ koality run --config_path checks.yaml --from today-30 --to yesterday
   later days' `adaptive_thresholds` read the earlier days'.
 - **One run:** one `database_setup`, one report (`--format`; a JUnit test case's name ends with its day) and one
   alert of all days' checks, one block in `log_path`, and the exit code of the worst day. A day that stops with an
-  error stops the run with `2`: the earlier days' results are written, and the report, the checks' alert, the error's
-  alert and `log_path` (`ERROR: the run failed with <error type> on <day>, ...`) have them.
+  error stops the run with `2`: the earlier days' results are written, and the report (which says on which day the
+  run failed), the checks' alert, the error's alert and `log_path` (`ERROR: the run failed with <error type> on <day>,
+  ...`) have them. Each check of the JSON report has the `insert_timestamp` of its day's rows.
 
 ### 4. Validate Configuration
 

@@ -434,12 +434,14 @@ def run(
     adaptive_thresholds read them. A day that stops with an error stops the run (exit code 2): the earlier days'
     results are written, and the report, the alerts and log_path have them.
 
-    The configuration's alerts (defaults.alerts) are sent after the checks ran, unless --no-alerts is given.
+    The configuration's alerts (defaults.alerts) are sent after the checks ran and their results were written,
+    unless --no-alerts is given.
 
     A report (--format) has every check's result, value, thresholds and, for a failed check, its message and
-    diagnostics. It's written after the checks ran, also when they failed; not if the run stopped with an error
-    before (exit code 2 from the configuration, database setup or data loading), and then a file at --output from
-    an earlier run is removed.
+    diagnostics. It's written after the checks ran, also when they failed, or when the run stopped with an error or
+    was interrupted after them: before their results were written, it says so; while the alerts were sent, after
+    them, it's that of a run that went through. Not if the run stopped before (exit code 2 from the configuration,
+    database setup or data loading), and then a file at --output from an earlier run is removed.
 
     Exit codes:
 
@@ -586,8 +588,9 @@ def _run_and_report(
     try:
         # Without days as before, e.g. for a subclass's run() without them
         check_executor.run(days) if days else check_executor.run()
-    except Exception:
-        # The checks ran, but persisting their results or writing log_path failed: still report them
+    except (Exception, KeyboardInterrupt):
+        # The checks (or some days') ran, but the run stopped after them, e.g. persisting their results failed or an
+        # alert was interrupted: still report them (https://github.com/ottogroup/koality/issues/647)
         if report_format is not None and check_executor.result_dicts:
             with contextlib.suppress(Exception):
                 _write_report(check_executor, report_format, output)
