@@ -2297,7 +2297,7 @@ def config_json_schema() -> dict[str, Any]:
                 del value["default"]
     # Read with the configuration's file, not a field of Config: its bundles may all be in the included files
     # (https://github.com/ottogroup/koality/issues/541)
-    pattern = {"type": "string", "minLength": 1}
+    pattern = {"type": "string", "pattern": r"\S"}
     schema["properties"]["include"] = {
         "anyOf": [pattern, {"type": "array", "items": pattern}, {"type": "null"}],
         "description": (

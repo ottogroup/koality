@@ -9260,13 +9260,13 @@
       "anyOf": [
         {
           "type": "string",
-          "minLength": 1
+          "pattern": "\\S"
         },
         {
           "type": "array",
           "items": {
             "type": "string",
-            "minLength": 1
+            "pattern": "\\S"
           }
         },
         {
@@ -9297,7 +9297,7 @@
           "anyOf": [
             {
               "type": "string",
-              "minLength": 1
+              "pattern": "\\S"
             },
             {
               "type": "array",
