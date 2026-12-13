@@ -470,6 +470,63 @@ def test_an_http_errors_reason_phrase_is_masked(
     assert "Ab3x9Q" not in caplog.text
 
 
+@pytest.mark.parametrize("url", ["https://ci:hunter@h.example/x", "https://c%40i:hun%3Ater@h.example/x"])
+def test_the_basic_authentications_credentials_a_server_echoes_are_masked(
+    url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """As sent in the header, base64 (https://github.com/ottogroup/koality/issues/498)."""
+    sent = {}
+
+    def open_(_: object, request: urllib.request.Request, **__: object) -> None:
+        sent["authorization"] = request.get_header("Authorization")
+        body = f"echo: Authorization: {request.get_header('Authorization')}".encode()
+        raise urllib.error.HTTPError(request.full_url, 400, "Bad Request", Message(), io.BytesIO(body))
+
+    monkeypatch.setattr(alerts.urllib.request.OpenerDirector, "open", open_)
+
+    with caplog.at_level(logging.ERROR, logger="koality.alerts"):
+        alerts._send(AlertConfig(type="webhook", url=url), {"text": ""})  # noqa: SLF001
+
+    credentials = sent["authorization"].removeprefix("Basic ")
+    assert credentials
+    assert credentials not in caplog.text
+    assert "HTTP 400 Bad Request: echo: Authorization: Basic <url>" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("url", "text", "masked"),
+    [
+        # base64("u:p>>?") is dTpwPj4/: as JSON escapes it, and percent-encoded
+        (
+            "https://u:p%3E%3E%3F@h.example/x",
+            '{"Authorization": "Basic dTpwPj4\\/"}',
+            '{"Authorization": "Basic <url>"}',
+        ),
+        ("https://u:p%3E%3E%3F@h.example/x", "echo?auth=Basic%20dTpwPj4%2F", "echo?auth=Basic%20<url>"),
+        # ... also in lowercase hex (base64("abc:def") is YWJjOmRlZg==)
+        ("https://abc:def@h.example/x", "echo?auth=Basic%20YWJjOmRlZg%3d%3d", "echo?auth=Basic%20<url>"),
+        # ... with / kept, as urllib.parse.quote does, or + as \u002B, as .NET's JSON does
+        (
+            "https://user:p%3E%3E%3Fsecret9@h.example/x",
+            "echo?auth=Basic%20dXNlcjpwPj4/c2VjcmV0OQ%3D%3D",
+            "echo?auth=Basic%20<url>",
+        ),
+        ("https://ab:c%3E%3E%3E%3E@h.example/x", '{"h": "Basic YWI6Yz4\\u002BPj4="}', '{"h": "Basic <url>"}'),
+        # A short one (base64("a:") is YTo=) only as a whole word, not within other base64
+        (
+            "https://a@relay.example/hook",
+            "xYTo= +YTo= /YTo= auth=YTo= Basic YTo=",
+            "xYTo= +YTo= /YTo= auth=<url> Basic <url>",
+        ),
+    ],
+)
+def test_the_basic_authentications_credentials_are_masked_escaped(url: str, text: str, masked: str) -> None:
+    """As a server's JSON or URL repeats them (https://github.com/ottogroup/koality/issues/498)."""
+    assert alerts._mask_url(text, url) == masked  # noqa: SLF001
+
+
 def test_url_warnings_name_an_alert_the_guess_of_a_user_wont_send(monkeypatch: pytest.MonkeyPatch) -> None:
     """For `koality validate`, also from a variable that's set, without repeating the URL."""
     monkeypatch.setenv("KOALITY_TEST_URL", "http://relay:8080/notify?to=team@corp.example")

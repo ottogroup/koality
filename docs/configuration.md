@@ -240,8 +240,9 @@ declare every extension a run needs to run it offline. Run `koality setup` where
     ENTRYPOINT ["koality", "run", "--config_path", "/checks/checks.yaml"]
     ```
 
-- **CI:** in a step before the run, and cache `extension_directory` (e.g. `~/.duckdb/extensions` with
-  `actions/cache`, keyed on the DuckDB version).
+- **CI:** in a step before the run. Don't restore a cache of `extension_directory` in a job that holds the
+  warehouse's credentials, which another run could have poisoned (see the
+  [GitHub Actions recipe](recipes/github-actions.md#notes)).
 
 Extensions are installed per DuckDB version: after upgrading DuckDB, run `koality setup` again. If an extension
 fails to load, e.g. because it was built for another DuckDB version, `koality setup --force` reinstalls it. An
@@ -832,6 +833,11 @@ Overwrites can target different levels of the configuration hierarchy:
 -o check_bundles.orders.0.table=orders_archive
 -o check_bundles.orders.0.filters.partition_date=2023-06-15
 ```
+
+Global overwrites apply first, then bundles', then checks', whatever their order on the command line; overwrites of
+the same level apply in their order (the last of a path wins). So a bundle- or check-level overwrite of a key of a
+mapping it inherits (e.g. `check_bundles.orders.diagnostics.sample_size=5`) keeps a global overwrite of another key
+of it (`-o diagnostics.key_columns=id`).
 
 ### Propagation
 

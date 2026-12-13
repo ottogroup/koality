@@ -30,12 +30,8 @@ jobs:
           persist-credentials: false
 
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-
-      - name: Cache DuckDB extensions
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.duckdb/extensions
-          key: duckdb-extensions-${{ env.KOALITY }}-${{ hashFiles('checks.yaml') }}
+          enable-cache: false   # see "No caches" below
 
       - name: Install the configuration's extensions
         run: uvx "$KOALITY" setup --config_path checks.yaml
@@ -80,8 +76,12 @@ jobs:
   tests, write `--format junit --output koality.xml` instead.
 - **Inputs:** the date goes through an environment variable rather than `${{ inputs.date }}` in the script, so an
   input can't inject shell code.
-- **Extensions:** `koality setup` installs the configuration's [extensions](../configuration.md#duckdb-extensions),
-  which the cache keeps between runs. Without it, `koality run` installs them itself.
+- **No caches:** the job holds your warehouse's credentials, so it restores no cache, which another workflow's run on
+  the default branch (e.g. one with a compromised test dependency) could have poisoned: `setup-uv`'s cache of what
+  `uvx` downloads would run that code with the credentials in its environment. Without a cache, each run downloads
+  koality and the extensions again.
+- **Extensions:** `koality setup` installs the configuration's [extensions](../configuration.md#duckdb-extensions)
+  in a step of their own. Without it, `koality run` installs them itself.
 - **Reporting only:** to record the results without failing the job, set `monitor_only: true` on the checks, or run
   with `--exit-zero`, which still fails the job on configuration and connection errors.
 - **Results over time:** set `defaults.result_table` to append every run's results to a table

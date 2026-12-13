@@ -853,14 +853,14 @@ class CheckExecutor:
         if checks_ran:
             try:
                 records = check_records(self)
-            except Exception:
+            except Exception as e:  # noqa: BLE001 - logged with its traceback
                 # Still sent, without the checks' records
-                log.exception("Could not collect the checks' records for the error alert")
+                self._log_traceback(logging.ERROR, "Could not collect the checks' records for the error alert", e)
         try:
             send_run_error_alerts(self.config, error, checks_ran=checks_ran, records=records)
-        except Exception:
+        except Exception as e:  # noqa: BLE001 - logged with its traceback
             # An alert never changes the run's result
-            log.exception("Could not send the alerts")
+            self._log_traceback(logging.ERROR, "Could not send the alerts", e)
 
     def _write_run_error(self, error: BaseException) -> None:
         """Write to `log_path`, if any, that the run stopped with `error` before its checks had results."""
@@ -1328,8 +1328,8 @@ class CheckExecutor:
             return
         try:
             self.duckdb_client.sql(f"ATTACH IF NOT EXISTS ':memory:' AS \"{self.staging_catalog}\" (READ_WRITE)")
-        except duckdb.Error:
-            log.warning("Could not attach staging catalog %s", self.staging_catalog, exc_info=True)
+        except duckdb.Error as e:
+            self._log_traceback(logging.WARNING, f"Could not attach staging catalog {self.staging_catalog}", e)
             staging = {}
         staged = set()
         for name, check in staging.items():
@@ -1360,9 +1360,9 @@ class CheckExecutor:
             check.staging_catalog = None
         try:
             self.duckdb_client.sql(f'DETACH DATABASE IF EXISTS "{self.staging_catalog}"')
-        except duckdb.Error:
+        except duckdb.Error as e:
             # Must not mask an error raised while fetching or running checks
-            log.warning("Could not detach staging catalog %s", self.staging_catalog, exc_info=True)
+            self._log_traceback(logging.WARNING, f"Could not detach staging catalog {self.staging_catalog}", e)
 
     def _instantiate_checks(self) -> list[DataQualityCheck]:
         """Create the checks of all bundles, with their merged defaults and the executor's settings."""
@@ -1524,11 +1524,18 @@ class CheckExecutor:
 
     def _log_fatal(self, msg: str, error: BaseException) -> None:
         """Log `msg` about `error`, which stops the run, with its traceback, masked_values masked."""
+        self._log_traceback(logging.ERROR, msg, error)
+
+    def _log_traceback(self, level: int, msg: str, error: BaseException) -> None:
+        """Log `msg` about `error` at `level`, with its traceback, masked_values masked.
+
+        Not with `exc_info`, which would repeat them (https://github.com/ottogroup/koality/issues/501).
+        """
         if self.masked_values:
             text = "".join(traceback.format_exception(error))
-            log.error("%s\n%s", msg, mask_values(text, self.masked_values))
+            log.log(level, "%s\n%s", msg, mask_values(text, self.masked_values))
         else:
-            log.error(msg, exc_info=error)
+            log.log(level, msg, exc_info=error)
 
     def _log_debug(self, msg: str, error: BaseException) -> None:
         """Log `msg` about `error` at debug level, with its traceback, unless that may repeat masked_values."""
@@ -1771,9 +1778,9 @@ class CheckExecutor:
         if self.send_alerts:
             try:
                 send_alerts(self)
-            except Exception:
+            except Exception as e:  # noqa: BLE001 - logged with its traceback
                 # An alert never changes the run's result
-                log.exception("Could not send the alerts")
+                self._log_traceback(logging.ERROR, "Could not send the alerts", e)
 
         if self.check_failed or self.check_warned:
             log.info(self.get_failed_checks_msg())

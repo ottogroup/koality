@@ -245,6 +245,10 @@ Types of changes:
 - The docs workflow ordered release tags with `sort -V`, which ranks `v1.2.0rc1` above `v1.2.0`, so after a promoted
   pre-release the final release's docs wouldn't have been deployed; tags are now compared as PEP 440 versions (a tag
   that isn't one is ignored) ([#513](https://github.com/ottogroup/koality/issues/513))
+- A bundle- or check-level `-o` into a mapping it inherits (e.g. `check_bundles.b.diagnostics.sample_size=5`) no
+  longer drops a global `-o` on that mapping given after it (e.g. `-o diagnostics.key_columns=id`): global overwrites
+  apply first, then bundles', then checks', whatever their order on the command line
+  ([#493](https://github.com/ottogroup/koality/issues/493))
 
 ### Security
 
@@ -303,6 +307,14 @@ Types of changes:
 - The docs workflow builds the site in a job that can't get an OIDC token and deploys it from a job in the
   `github-pages` environment that runs none of the docs toolchain
   ([#514](https://github.com/ottogroup/koality/issues/514))
+- A server's error about an alert masks the base64 credentials of the basic authentication an alert URL's
+  `user:password@` is sent with (also JSON-escaped or percent-encoded), which a server echoing the request's headers
+  repeats ([#498](https://github.com/ottogroup/koality/issues/498))
+- `koality run` masks `database_setup` variable values (`-dsv`) in the tracebacks it logs when it can't attach or
+  detach its staging catalog, collect the checks' records for an error alert or send the alerts
+  ([#501](https://github.com/ottogroup/koality/issues/501))
+- The GitHub Actions recipe restores no cache (no uv cache, no cache of DuckDB's extensions) in its job, which holds
+  the warehouse's credentials ([#497](https://github.com/ottogroup/koality/issues/497))
 
 ## [1.1.0] - 2026-12-08
 
