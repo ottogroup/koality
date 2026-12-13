@@ -91,7 +91,8 @@ can, `pg_enable_remote_pushdown`). To see the statements sent to Postgres, add `
 to `database_setup`. Other settings of the extension, e.g. its connection pool, can be set there too.
 
 A column with a nondeterministic collation (e.g. a case-insensitive ICU one, `deterministic = false`) compares and
-counts text by it in Postgres, e.g. `'ok'` and `'OK'` as one value. Koality's values are DuckDB's, also with
-`aggregate_at_source` (tested with DuckDB 2.0's `postgres` extension): its queries filter and count such a column in
-DuckDB ([#508](https://github.com/ottogroup/koality/issues/508)). A query of your own sent to Postgres, e.g. with
+counts text by it in Postgres, e.g. `'ok'` and `'OK'` as one value, also in a query the extension pushes to
+Postgres as a whole. Koality's values are DuckDB's, also with `aggregate_at_source`: with DuckDB 2.0's `postgres`
+extension, its queries, which it stages into its own catalog, aren't pushed as a whole, and DuckDB filters and counts
+such a column ([#508](https://github.com/ottogroup/koality/issues/508)). A query of your own sent to Postgres, e.g. with
 `postgres_query` in a `CustomSqlCheck`, follows the collation.

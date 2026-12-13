@@ -486,6 +486,7 @@ def test_a_source_comparing_text_by_a_collation_gives_the_rows_to_duckdb(check: 
     # `koality explain` shows that query
     (shown,) = explain(config, executor)["fetch_queries"]
     assert shown["query"].startswith("SELECT d, shop")
+    assert "(rows of " in shown["table"]
 
 
 @pytest.mark.parametrize(

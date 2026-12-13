@@ -2242,8 +2242,8 @@ def test_values_at_a_postgres_column_of_a_nondeterministic_collation_are_duckdb_
     """A case-insensitive ICU collation on a column doesn't change koality's values, also with aggregate_at_source.
 
     The extension pushes a plain query (e.g. `SELECT COUNT(*) ... WHERE s = 'ok'`) to Postgres as a whole, which then
-    follows the collation, but not koality's, whose filters and counts DuckDB computes: this pins that
-    (https://github.com/ottogroup/koality/issues/508).
+    follows the collation; koality's queries, which it stages into its own catalog, it doesn't (DuckDB 2.0's
+    extension): this pins that (https://github.com/ottogroup/koality/issues/508).
     """
     setup = postgres_service.database_setup
     statements = (

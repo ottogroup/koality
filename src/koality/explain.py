@@ -24,6 +24,7 @@ from koality.executor import (
     fetch_query,
     fetched_columns,
     fetched_names,
+    fetches_source_rows,
     remote_staging,
     schema_staging,
     source_fetch,
@@ -301,7 +302,7 @@ def _explain(
         ]
         + [
             (
-                f"{check.table} ({check.source_label}, as {name})",
+                f"{check.table} ({'rows of ' * fetches_source_rows(check, backend)}{check.source_label}, as {name})",
                 functools.partial(_source_query, check, backend),
             )
             for name, check in source_queries.items()

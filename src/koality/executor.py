@@ -541,6 +541,15 @@ def source_query_staging(checks: Iterable[DataQualityCheck]) -> dict[str, Source
 freshness_staging = source_query_staging
 
 
+def fetches_source_rows(check: SourceQueryCheck, backend: Backend) -> bool:
+    """Return whether a run fetches the rows of `check`'s source query from `backend` (see `source_fetch`)."""
+    return (
+        not backend.compares_text_exactly
+        and _has_text_filter(_filter_key(check.filters))
+        and check.source_where(backend) is not None
+    )
+
+
 def source_fetch(check: SourceQueryCheck, backend: Backend) -> tuple[str, bool]:
     """Return the query a run sends to the source for `check`'s source query, and whether it fetches rows.
 
@@ -550,8 +559,7 @@ def source_fetch(check: SourceQueryCheck, backend: Backend) -> tuple[str, bool]:
     query is computed on them in DuckDB, which compares exactly (https://github.com/ottogroup/koality/issues/506).
     """
     table_ref = backend.table_ref(check.table)
-    exact = backend.compares_text_exactly or not _has_text_filter(_filter_key(check.filters))
-    if exact or (where := check.source_where(backend)) is None:
+    if not fetches_source_rows(check, backend) or (where := check.source_where(backend)) is None:
         return check.source_query(backend, table_ref), False
     columns = sorted({_top_level_name(column) for column in _staged_check_columns(check)}, key=str.lower)
     select = ", ".join(backend.column(column) for column in columns)
