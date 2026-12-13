@@ -439,7 +439,9 @@ def _filter_lines(filters: dict[str, Any], prefix: str = "") -> list[str]:
     for name, spec in filters.items():
         value, operator = spec.get("value"), spec.get("operator", "=")
         # As in `assemble_where_statement`, an identifier without a column or a concrete value only names results
-        if spec.get("type") == "identifier" and ("column" not in spec or value is None or value == "*"):
+        if spec.get("type") == "identifier" and (
+            "column" not in spec or value == "*" or (value is None and operator != "!=")
+        ):
             lines.append(f"    {prefix}{name}: {value!r} (identifier, names the results only; not applied)")
             continue
         if spec.get("column") is None:

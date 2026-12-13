@@ -29,7 +29,7 @@ AND
         SELECT
             CASE
                     WHEN lefty.koality_value = 0 THEN IF(righty.koality_value = 0, 0.0, NULL)
-                    ELSE (righty.koality_value - lefty.koality_value) / lefty.koality_value
+                    ELSE (righty.koality_value - lefty.koality_value) / ABS(lefty.koality_value)
                 END AS amount_difference
         FROM
             lefty, righty
