@@ -249,6 +249,9 @@ Types of changes:
   longer drops a global `-o` on that mapping given after it (e.g. `-o diagnostics.key_columns=id`): global overwrites
   apply first, then bundles', then checks', whatever their order on the command line
   ([#493](https://github.com/ottogroup/koality/issues/493))
+- `-o diagnostics=false` (or `off`, `no`, `0`), global or a bundle's, was turned on again for a bundle or check with an
+  `-o` into its diagnostics (e.g. `check_bundles.b.0.diagnostics.sample_size=5`), as `diagnostics: false` in the
+  configuration isn't ([#516](https://github.com/ottogroup/koality/issues/516))
 
 ### Security
 
