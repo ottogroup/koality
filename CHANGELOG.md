@@ -202,6 +202,9 @@ Types of changes:
 - A run across midnight UTC mixed two days: today was taken again for each relative date filter, result's `DATE`,
   missing data message and adaptive thresholds' history. A run now has one day, the one its checks were created on
   ([#464](https://github.com/ottogroup/koality/issues/464))
+- A bundle-level `-o` into a mapping (e.g. `check_bundles.b.diagnostics.sample_size=5`, or `filters_left`/
+  `filters_right`) dropped the rest of the mapping the bundle inherits from the global defaults (e.g. its
+  `key_columns`); it keeps it, as a check-level one does ([#469](https://github.com/ottogroup/koality/issues/469))
 - A release's docs weren't deployed when its `pypi` deployment was approved more than 10 minutes after it was
   published: the Docs workflow waited that long for its version on PyPI. The Release workflow now deploys them itself
   once it has published the version, however late the approval; a pre-release promoted to a release gets its docs
@@ -248,6 +251,17 @@ Types of changes:
   740 attestations uploaded with them to PyPI, and a build-provenance attestation on GitHub; "Verifying a release" in
   the docs shows how to check them with `pypi-attestations verify pypi` and `gh attestation verify`
   ([#496](https://github.com/ottogroup/koality/issues/496))
+- `database_setup` variable values (`-dsv`) are masked in what backends log (BigQuery's warning that it retries a
+  failed query, Snowflake's about a `result_table` it can't find; `Backend.masked_values`, set by the executor)
+  ([#465](https://github.com/ottogroup/koality/issues/465)), and in what `koality init`, `validate --connect` and
+  `explain --connect` log, as `koality run` does ([#469](https://github.com/ottogroup/koality/issues/469))
+- A server's error about an alert masks the alert URL's user (e.g. a token as `https://<token>@host/…`) and the HTTP
+  reason phrase too. A short user, path segment or query value (under 16 characters) with a letter and a digit, as a
+  secret has, is masked alone, as a whole word (`invalid key Ab3x9Q` for `?key=Ab3x9Q`); a short password without
+  both only as a whole word (a password `pass` garbled `password`), others anywhere, as before. `koality validate`
+  warns about an alert that won't be sent for the guess of a user (an `@` after a host without a dot, e.g.
+  `http://relay:8080/notify?to=team@corp.example`), also for a `${VAR}` URL whose variable is set
+  ([#466](https://github.com/ottogroup/koality/issues/466))
 - The release builds the wheel and sdist in a job that can't get an OIDC token, so the build backend and its
   dependencies can't publish or attest anything; a job in the `pypi` environment attests and publishes them, running
   none of their build code ([#503](https://github.com/ottogroup/koality/issues/503))
