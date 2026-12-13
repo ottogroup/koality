@@ -358,5 +358,8 @@ def _markdown(name: str, records: list[dict[str, Any]], run: dict[str, Any] | No
                 lines.append(f"  - Failing rows' keys: {'; '.join(_cell(_keys(row)) for row in keys)}")
             query = (record["diagnostics"] or {}).get("query")
             if query:
-                lines += ["", "  ```sql", *(f"  {line}" for line in query.splitlines()), "  ```", ""]
+                # Longer than any run of backticks in the query, which would otherwise close the block early
+                # (https://github.com/ottogroup/koality/issues/576)
+                fence = "`" * max([3, *(len(run) + 1 for run in re.findall("`+", query))])
+                lines += ["", f"  {fence}sql", *(f"  {line}" for line in query.splitlines()), f"  {fence}", ""]
     return "\n".join(lines) + "\n"

@@ -406,6 +406,19 @@ Types of changes:
   check of its table and filters fetch rows; if the source counts the rows, the aggregates are now run in parts (with
   a bound on failing parts), and only the failing ones' checks fetch rows
   ([#559](https://github.com/ottogroup/koality/issues/559))
+- The Markdown report put a failed check's query in a code block that a line of three backticks in the query closed
+  early, showing the rest as Markdown (images, mentions); the block's fence is now longer than any run of backticks
+  in the query ([#576](https://github.com/ottogroup/koality/issues/576))
+- `koality init` and `koality print` wrote non-ASCII text in YAML as escapes (`"Gr\xF6\xDFe"`); they write it as it
+  is (`Größe`), as `koality print --format json` does; to a standard output whose encoding isn't UTF (e.g. a
+  redirected one's on Windows, cp1252) still as escapes, which any encoding takes
+  ([#577](https://github.com/ottogroup/koality/issues/577))
+- With `aggregate_at_source`, a missing table that a backend reports in a `DatabaseError` (from DuckDB's catalog
+  error) made its checks fetch their rows, one more query that failed the same way, instead of stopping the run at
+  once ([#579](https://github.com/ottogroup/koality/issues/579))
+- A malformed column fetched as rows (e.g. `"my col`, an unbalanced quote) was quietly balanced in the fetch query
+  (`"my col"`), so it only failed later in the check's own query; it is fetched as written
+  ([#575](https://github.com/ottogroup/koality/issues/575))
 
 ### Security
 

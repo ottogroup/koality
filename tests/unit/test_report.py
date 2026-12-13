@@ -93,6 +93,24 @@ def test_json_has_the_run_s_fields_also_without_its_metadata() -> None:
     assert out["started_at"] is out["insert_timestamp"] is None
 
 
+def test_markdown_keeps_a_query_with_backticks_in_its_code_block() -> None:
+    """A line of backticks in the query doesn't close its block (https://github.com/ottogroup/koality/issues/576)."""
+    query = "SELECT 'x\n```\n@octocat ![img](https://example.com/a.png)\n`````' <> ''"
+    out = report._markdown("checks", [_record(diagnostics={"query": query})])  # noqa: SLF001
+
+    assert (
+        "\n  ``````sql\n  SELECT 'x\n  ```\n  @octocat ![img](https://example.com/a.png)\n  `````' <> ''\n  ``````\n"
+        in out
+    )
+
+
+def test_markdown_fences_a_query_without_backticks_with_three() -> None:
+    """The usual fence, as before."""
+    out = report._markdown("checks", [_record(diagnostics={"query": "SELECT 1"})])  # noqa: SLF001
+
+    assert "\n  ```sql\n  SELECT 1\n  ```\n" in out
+
+
 def test_json_writes_non_string_keys_as_strings() -> None:
     """A MAP's keys in diagnostics' rows, e.g. dates, become JSON object keys."""
     rows = [{"value": {dt.date(2024, 1, 1): 1}, "count": 2}]
