@@ -379,3 +379,29 @@ def test_a_small_change_is_not_rounded_away() -> None:
     result = check(conn)
 
     assert (result["VALUE"], result["RESULT"]) == (pytest.approx(0.0004), "FAIL")
+
+
+@pytest.mark.parametrize(
+    ("counts", "value"),
+    [([3, 3, 4, 3], -0.1), ([3, 4, 4, 11], 2.0), ([6, 7, 7, 10], 0.5)],
+    ids=["-0.1", "2", "0.5"],
+)
+def test_a_change_on_a_threshold_has_no_floating_point_error(counts: list[int], value: float) -> None:
+    """The change of whole counts is exact up to its one rounding (https://github.com/ottogroup/koality/issues/584)."""
+    conn = duckdb.connect()
+    rows = [f"(DATE '2024-01-{7 + day:02d}')" for day, count in enumerate(counts) for _ in range(count)]
+    conn.execute(f"CREATE TABLE t AS SELECT * FROM (VALUES {', '.join(rows)}) v(d)")  # noqa: S608
+    check = RelCountChangeCheck(
+        database_accessor="",
+        database_provider=None,
+        table="t",
+        check_column="*",
+        rolling_days=3,
+        filters={"date": {"column": "d", "value": "2024-01-10", "type": "date"}},
+        lower_threshold=value,
+        upper_threshold=value,
+    )
+
+    result = check(conn)
+
+    assert (result["VALUE"], result["RESULT"]) == (value, "SUCCESS")

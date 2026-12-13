@@ -38,11 +38,11 @@ Plus the [options every check has](index.md#options-of-every-check).
 ## Value
 
 (the day's aggregate − the average of the days compared with) ÷ the absolute value of that average, rounded to 9
-decimals, which leaves out only floating-point error (e.g. of an average of `DOUBLE`s): 0 means no change, −0.5 half as
-much, and an increase is positive also from a negative average. The days compared with are those of the `rolling_days`
-days before the checked day that are a multiple of `period` days before it. Named `<column>_<aggregate>_rel_change`,
-e.g. `revenue_sum_rel_change`, or `row_count_rel_change` for rows. The check passes if `lower_threshold <= value <=
-upper_threshold`.
+decimals to leave out floating-point error (e.g. of an average of `DOUBLE`s), so that a change below 5e-10 is 0: 0 means
+no change, −0.5 half as much, and an increase is positive also from a negative average. The days compared with are those
+of the `rolling_days` days before the checked day that are a multiple of `period` days before it. Named
+`<column>_<aggregate>_rel_change`, e.g. `revenue_sum_rel_change`, or `row_count_rel_change` for rows. The check passes
+if `lower_threshold <= value <= upper_threshold`.
 
 `aggregate: count` and `distinct_count` compare the counts [`RelCountChangeCheck`](rel_count_change.md) compares
 with `distinct: false` and `true`; this check adds the other aggregates and `period`.

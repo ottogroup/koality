@@ -55,7 +55,8 @@ WITH
     ),
     rolling_avgs AS (
         SELECT
-            AVG(dist_cnt) AS rolling_avg
+            SUM(dist_cnt) AS rolling_sum,
+            COUNT(*) AS rolling_count
         FROM
             base
         WHERE
@@ -76,8 +77,9 @@ WITH
     )
 SELECT
     CASE
-        WHEN rolling_avg = 0 THEN IF(dist_cnt = 0, 0.0, CAST('Infinity' AS DOUBLE))
-        ELSE (dist_cnt - rolling_avg) / rolling_avg
+        WHEN rolling_sum = 0 THEN IF(dist_cnt = 0, 0.0, CAST('Infinity' AS DOUBLE))
+        -- (count - average) / average of whole numbers: one rounding, no floating-point error before it
+        ELSE (dist_cnt * rolling_count - rolling_sum) / rolling_sum
     END AS row_count_change
 FROM
     dist_cnt_helper

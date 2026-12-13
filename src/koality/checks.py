@@ -4142,7 +4142,8 @@ class RelCountChangeCheck(DataQualityCheck):
             ),
             rolling_avgs AS (
                 SELECT
-                    AVG(dist_cnt) AS rolling_avg
+                    SUM(dist_cnt) AS rolling_sum,
+                    COUNT(*) AS rolling_count
                 FROM
                     base
                 WHERE
@@ -4165,8 +4166,9 @@ class RelCountChangeCheck(DataQualityCheck):
 
             SELECT
                 CASE
-                    WHEN rolling_avg = 0 THEN IF(dist_cnt = 0, 0.0, CAST('Infinity' AS DOUBLE))
-                    ELSE (dist_cnt - rolling_avg) / rolling_avg
+                    WHEN rolling_sum = 0 THEN IF(dist_cnt = 0, 0.0, CAST('Infinity' AS DOUBLE))
+                    -- (count - average) / average of whole numbers: one rounding, no floating-point error before it
+                    ELSE (dist_cnt * rolling_count - rolling_sum) / rolling_sum
                 END AS {self.name}
             FROM
                 dist_cnt_helper
@@ -4201,8 +4203,8 @@ class RelChangeCheck(DataQualityCheck):
     """Check the relative change of a day's aggregate (e.g. its revenue) from the average of the days before.
 
     The value is (the day's aggregate - the average of the days before) / the absolute value of that average, rounded
-    to 9 decimals, which leaves out only floating-point error (https://github.com/ottogroup/koality/issues/584), so an
-    increase is positive also from a negative average.
+    to 9 decimals to leave out floating-point error, so that a change below 5e-10 is 0
+    (https://github.com/ottogroup/koality/issues/584); an increase is positive also from a negative average.
     With `period` (e.g. 7), only every `period`th day before counts (the same weekday). Days without rows (or with a
     NULL aggregate) are left out of the average. From an average of 0, the change is 0 if the day's aggregate is 0
     too, otherwise infinite, with the aggregate's sign (https://github.com/ottogroup/koality/issues/443); without
