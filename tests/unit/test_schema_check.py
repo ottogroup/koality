@@ -8,6 +8,7 @@ from pydantic import ValidationError
 
 from koality.checks import SchemaCheck
 from koality.exceptions import KoalityError
+from koality.executor import create_checks
 from koality.models import Config
 
 pytestmark = pytest.mark.unit
@@ -89,3 +90,53 @@ def test_failure_message_lists_the_columns() -> None:
         " Columns missing or of another type (expected type, actual type): 'a' ('INTEGER', 'VARCHAR'), "
         "'b' ('DATE', NULL)."
     )
+
+
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        ({"forbidden": [" "]}, "forbidden columns can't be blank"),
+        ({"forbidden": ["ORDER_ID"]}, "expected columns can't be forbidden: order_id"),
+        ({"forbidden": "email"}, "valid list"),
+    ],
+)
+def test_invalid_forbidden(options: dict[str, Any], message: str) -> None:
+    """Forbidden columns aren't blank or an expected column (https://github.com/ottogroup/koality/issues/540)."""
+    with pytest.raises(ValidationError, match=message):
+        _config({"check_type": "SchemaCheck", "expected": {"order_id": "BIGINT"}, "upper_threshold": 0, **options})
+
+
+@pytest.mark.parametrize(
+    ("forbidden", "message"),
+    [
+        ([""], "can't be blank"),
+        (["Order_Id"], "can't be forbidden: order_id"),
+        ("email", "is a list"),
+        ([None], "is a list"),
+    ],
+)
+def test_the_check_class_validates_forbidden(forbidden: Any, message: str) -> None:  # noqa: ANN401
+    """Created in code, the check rejects the same forbidden columns."""
+    with pytest.raises(KoalityError, match=message):
+        SchemaCheck("", None, "orders", {"order_id": "BIGINT"}, forbidden=forbidden)
+
+
+def test_extra_and_forbidden_columns_reach_the_check() -> None:
+    """allow_extra_columns and forbidden (in lower case) reach the check; by default other columns don't count."""
+    config = _config(
+        {"check_type": "SchemaCheck", "expected": {"a": "INTEGER"}, "upper_threshold": 0},
+        {
+            "check_type": "SchemaCheck",
+            "expected": {"a": "INTEGER"},
+            "upper_threshold": 0,
+            "allow_extra_columns": False,
+            "forbidden": ["Email", "*_SSN", "email"],
+            "metric_name": "strict_schema",
+        },
+    )
+
+    default, strict = create_checks(config)
+    assert (default.allow_extra_columns, default.forbidden) == (True, [])
+    assert "UNION ALL" not in default.query
+    assert (strict.allow_extra_columns, strict.forbidden) == (False, ["email", "*_ssn"])
+    assert "NOT EXISTS" in strict.query

@@ -84,10 +84,10 @@ A_AVERAGE = (4 * 100 + 24 * 10) / 28
     ],
 )
 def test_values(accessor: str, check: dict[str, Any], value: float) -> None:
-    """The day's aggregate's change from the average of the days compared with, rounded to 3 decimals."""
+    """The day's aggregate's change from the average of the days compared with, rounded to 9 decimals."""
     result = _run(accessor, check)
 
-    assert result["VALUE"] == pytest.approx(value, abs=5e-4)
+    assert result["VALUE"] == pytest.approx(value, abs=1e-9)
 
 
 def test_a_null_aggregate_of_the_day_fails(accessor: str) -> None:
@@ -168,3 +168,36 @@ def test_diagnostics_leave_out_days_without_an_aggregate(accessor: str) -> None:
         {"day": dt.date(2024, 1, 29), "value": 30.0},
         {"day": dt.date(2024, 1, 27), "value": 10.0},
     ]
+
+
+def test_a_small_change_is_not_rounded_away(accessor: str) -> None:
+    """A change of +0.0004 crosses an upper_threshold of 0 (https://github.com/ottogroup/koality/issues/584)."""
+    sql = """
+    CREATE TABLE {p}orders (d DATE, amount DOUBLE);
+    INSERT INTO {p}orders VALUES (DATE '{day}' - INTERVAL 1 DAY, 10000), (DATE '{day}', 10004);
+    """
+    check = {"aggregate": "sum", "check_column": "amount", "rolling_days": 1, "upper_threshold": 0}
+
+    result = _run(accessor, check, sql)
+
+    assert (result["VALUE"], result["RESULT"]) == (pytest.approx(0.0004), "FAIL")
+
+
+@pytest.mark.parametrize("aggregate", ["avg", "max", "sum"])
+def test_unchanged_doubles_are_no_change(accessor: str, aggregate: str) -> None:
+    """The floating-point error of an average of DOUBLEs isn't a change (https://github.com/ottogroup/koality/issues/584)."""
+    sql = """
+    CREATE TABLE {p}orders (d DATE, amount DOUBLE);
+    INSERT INTO {p}orders SELECT DATE '{day}' - CAST(i AS INTEGER), 0.1 FROM range(4) t(i);
+    """
+    check = {
+        "aggregate": aggregate,
+        "check_column": "amount",
+        "rolling_days": 3,
+        "lower_threshold": 0,
+        "upper_threshold": 0,
+    }
+
+    result = _run(accessor, check, sql)
+
+    assert (result["VALUE"], result["RESULT"]) == (0, "SUCCESS")

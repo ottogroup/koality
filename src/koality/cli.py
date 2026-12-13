@@ -64,6 +64,8 @@ from koality.models import (
     _GlobalDefaults,
     _YamlLoader,
     config_json_schema,
+    include_bundles,
+    included_bundles_note,
     load_yaml,
 )
 from koality.report import REPORT_FORMATS, ReportFormat, render
@@ -641,7 +643,7 @@ def _apply_single_overwrite(
             _set_value_at_path(check, remaining[1:], value, is_check_level=True, path=path)
         else:
             # Bundle-level defaults
-            if "defaults" not in bundle:
+            if bundle.get("defaults") is None:
                 bundle["defaults"] = {}
             # As for a check, from the global defaults (https://github.com/ottogroup/koality/issues/469)
             _inherit_mapping(bundle["defaults"], remaining, config_dict)
@@ -650,13 +652,14 @@ def _apply_single_overwrite(
 
     # Handle explicit defaults prefix (optional but supported)
     if parts[0] == "defaults":
-        if "defaults" not in config_dict:
+        # Also an empty `defaults:` (https://github.com/ottogroup/koality/issues/550)
+        if config_dict.get("defaults") is None:
             config_dict["defaults"] = {}
         _set_value_at_path(config_dict["defaults"], parts[1:], value, is_check_level=False, path=path)
         return
 
     # Default: apply to global defaults (implicit)
-    if "defaults" not in config_dict:
+    if config_dict.get("defaults") is None:
         config_dict["defaults"] = {}
     _set_value_at_path(config_dict["defaults"], parts, value, is_check_level=False, path=path)
 
@@ -911,7 +914,7 @@ _STRING_FIELDS = frozenset(
     for model in (*get_args(CHECK.__value__), _GlobalDefaults)
     for name, field in model.model_fields.items()
     if field.annotation in (str, str | None)
-)
+) | {"drop_filters"}  # Names, e.g. of a filter named 2024
 
 
 def _convert_value(field_name: str, value: str) -> str | bool | int | float:
@@ -986,12 +989,25 @@ def _load_config_with_overwrites(
         msg = f"Configuration '{config_path}' must be a mapping, got {type(config_dict).__name__}."
         raise click.ClickException(msg)
 
+    # Before the overwrites, which reach the included bundles as the others (https://github.com/ottogroup/koality/issues/541)
+    try:
+        sources = include_bundles(config_dict, config_path)
+    except ValueError as e:
+        msg = f"Configuration '{config_path}' is invalid: {e}"
+        raise click.ClickException(msg) from e
+
     if overwrites:
         overwrite_dict = _parse_overwrites(overwrites)
         _apply_overwrites_to_dict(config_dict, overwrite_dict)
 
     # Substituted after validation, so validation errors never contain variable values
-    config = Config.model_validate(config_dict)
+    try:
+        config = Config.model_validate(config_dict)
+    except ValidationError as e:
+        if note := included_bundles_note(e, config_dict, sources):
+            msg = f"Configuration '{config_path}' is invalid:\n{e}\n{note}"
+            raise click.ClickException(msg) from e
+        raise
     try:
         database_setup = substitute_variables(config.database_setup, variables or {})
     except ValueError as e:
@@ -1554,8 +1570,7 @@ def setup(config_path: Path, force: bool) -> None:  # noqa: FBT001
 
     """
     try:
-        config_dict = load_yaml(Path(config_path).read_text(encoding="utf-8")) or {}
-        config = Config.model_validate(config_dict)
+        config = Config.from_yaml(Path(config_path).read_text(encoding="utf-8"), config_path)
     except (ValidationError, yaml.YAMLError) as e:
         msg = f"Configuration '{config_path}' is invalid:\n{e}"
         raise RunError(msg) from e

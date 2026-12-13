@@ -619,6 +619,15 @@ class SqlDialect:
         """Return whether `value` matches the regular expression `pattern` (a literal) anywhere, NULL for NULL."""
         return f"regexp_matches({value}, {pattern})"
 
+    def is_text(self, column: str) -> str | None:
+        """Return whether `column` is text, also an ENUM's, by its type (DuckDB's `typeof`); None if SQL can't tell.
+
+        A ValueSetCheck compares a set with numbers as text with such a column
+        (https://github.com/ottogroup/koality/issues/546); where this is None, it isn't computed at the source
+        (https://github.com/ottogroup/koality/issues/585).
+        """
+        return f"{is_text_sql(column)} OR starts_with(typeof({column}), 'ENUM(')"
+
     def row_value(self, columns: list[str]) -> str:
         """Return `columns` as one value, equal for equal values (NULLs too), e.g. to count distinct combinations."""
         return f"({', '.join(columns)})"

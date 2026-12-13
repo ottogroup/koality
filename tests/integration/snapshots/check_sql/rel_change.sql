@@ -34,7 +34,7 @@ WITH
             CASE
                 WHEN koality_average = 0 AND koality_value = 0 THEN 0.0
                 WHEN koality_average = 0 THEN SIGN(koality_value) * CAST('Infinity' AS DOUBLE)
-                ELSE ROUND((koality_value - koality_average) / ABS(koality_average), 3)
+                ELSE ROUND((koality_value - koality_average) / ABS(koality_average), 9)
             END AS amount_sum_rel_change
         FROM
             checked

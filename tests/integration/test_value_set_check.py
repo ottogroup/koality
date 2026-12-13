@@ -194,9 +194,28 @@ def test_a_set_of_numbers_is_compared_as_text_on_a_text_column(source: tuple[str
 
     # Only '1' of the 4 rows is in the set; of the set's 1 and 2, only 1 occurs
     assert [(result["RESULT"], result["VALUE"]) for result in results] == [("FAIL", 0.25), ("FAIL", 0.5)]
-    # Compared by the column's type in DuckDB
-    assert [check.aggregate_table for check in executor.checks] == [None, None]
+    # Computed at the source, by DuckDB's typeof on the catalog's rows (https://github.com/ottogroup/koality/issues/585)
+    assert [check.aggregate_table is not None for check in executor.checks] == [at_source, at_source]
     assert sorted(row["value"] for row in results[0]["DIAGNOSTICS"]["rows"]) == [" 2", "01", "n/a"]
+
+
+def test_a_set_of_numbers_on_a_number_column_is_computed_at_the_source(source: tuple[str, bool]) -> None:
+    """As written on a number column, also at the source (https://github.com/ottogroup/koality/issues/585)."""
+    _, at_source = source
+    checks = [
+        {**SET, "check_column": "n", "value_set": [1, 2], "lower_threshold": 0},
+        {**SET, "check_column": "n", "value_set": [1, 2], "direction": "set_in_values", "lower_threshold": 0},
+    ]
+    executor = _executor(source, *checks)
+
+    results = executor.run()
+
+    # The day's 1 of its 1, 3 and NULL; of the set's 1 and 2, only 1 occurs
+    assert [(result["RESULT"], result["VALUE"]) for result in results] == [
+        ("SUCCESS", pytest.approx(1 / 3)),
+        ("SUCCESS", 0.5),
+    ]
+    assert [check.aggregate_table is not None for check in executor.checks] == [at_source, at_source]
 
 
 def test_a_set_of_text_and_numbers_lists_the_numbers_as_text() -> None:

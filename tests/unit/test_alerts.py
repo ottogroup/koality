@@ -115,6 +115,51 @@ def test_message_of_only_warnings_is_titled_with_a_warning_sign() -> None:
     assert alerts.message("shop", [warned, _record(1)], ["fail", "warn"])[0] == "❌ koality: shop"
 
 
+def test_message_lists_missing_data_once_per_table_and_date() -> None:
+    """With its identifiers and number of checks, first, so it doesn't crowd out other failures.
+
+    https://github.com/ottogroup/koality/issues/564
+    """
+    missing = [
+        {**_record(index, message=f"No data in orders on 2024-01-09 for: shop={shop}"), "metric": "data_exists"}
+        for index, shop in enumerate(["S4", "S2", "S2", "S4"] * 10)
+    ]
+    other_day = {**_record(40, message="No data in orders on any date for: ALL"), "metric": "data_exists"}
+    table = {**_record(41, message="Table nope not found for: ALL"), "metric": "table_exists"}
+    # missing_data: warn, a line of its own
+    warned = {**_record(44, "WARN", "No data in orders on 2024-01-09 for: shop=S9"), "metric": "data_exists"}
+    # A check's own failure that reads like missing data stays a line of its own
+    lookalike = {**_record(42, message="No data in x on y for: z"), "metric": "row_count"}
+
+    _, (_, *items) = alerts.message(
+        "shop",
+        [*missing, _record(43), other_day, table, lookalike, warned],
+        ["fail", "warn"],
+    )
+
+    assert items == [
+        "No data in orders on 2024-01-09 for: shop=S2, shop=S4 (40 checks)",
+        "No data in orders on any date for: ALL (1 check)",
+        "Table nope not found for: ALL (1 check)",
+        "No data in orders on 2024-01-09 for: shop=S9 (1 check, warned)",
+        "orders, check 43 (CountCheck): ALL: Metric failed",
+        "orders, check 42 (CountCheck): No data in x on y for: z",
+    ]
+
+
+def test_message_counts_the_checks_of_unlisted_missing_data() -> None:
+    """`… and N more` counts checks, also those of a table missing data that isn't listed."""
+    records = [
+        {**_record(index, message=f"No data in t{index % 22} on 2024-01-09 for: ALL"), "metric": "data_exists"}
+        for index in range(44)
+    ]
+
+    _, (_, *items) = alerts.message("shop", records, ["fail"])
+
+    assert len(items) == 21
+    assert items[-1] == "… and 4 more"
+
+
 def test_message_lists_at_most_twenty_checks() -> None:
     """A message lists 20 checks, then how many more there are."""
     _, (_, *items) = alerts.message("shop", [_record(index) for index in range(25)], ["fail"])
