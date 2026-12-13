@@ -142,8 +142,9 @@ defaults:
 ```
 
 It applies to `CountCheck`, `NullRatioCheck`, `AverageCheck`, `MinCheck`, `MaxCheck`, `SumCheck`, `StddevCheck`,
-`StringLengthCheck`, `ValueSetCheck` (but with `reference_days` and `values_in_set`; also the deprecated
-`ValuesInSetCheck`), `RollingValuesInSetCheck` (with a query of its own over its window's days), `RangeRatioCheck`,
+`StringLengthCheck`, `ValueSetCheck` (but with `reference_days` and `values_in_set`, or a `value_set` with a number
+or boolean, which is compared by the column's type in DuckDB; also the deprecated `ValuesInSetCheck`),
+`RollingValuesInSetCheck` (with a query of its own over its window's days), `RangeRatioCheck`,
 `RegexMatchCheck`, `DistinctRatioCheck` and `DuplicateCheck`; the other checks' rows are fetched as before, for a table
 only with the columns those checks read. The values are the same (the contract suite compares them on every source),
 and so are the results, `result_table` and the reports. A check computed at the source that fails (or warns) and has
@@ -675,7 +676,7 @@ filters:
     value: null           # or ~ or empty
     operator: "="         # generates: deleted_at IS NULL
 
-  # IS NOT NULL (filter for existing values)
+  # IS NOT NULL (filter for existing values), also of an identifier filter
   has_email:
     column: email
     value: null

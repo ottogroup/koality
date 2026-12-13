@@ -206,7 +206,7 @@ def test_aggregates_computed_at_the_source_are_in_snowflake_sql() -> None:
     query = " ".join(make_query().split())
     assert "IF(" not in query
     # Floats: Snowflake would divide and average integers to 6 decimals
-    assert "ROUND((COUNT(*) - COUNT(amount)) * 1e0 / COUNT(*), 3)" in query
+    assert "(COUNT(*) - COUNT(amount)) * 1e0 / COUNT(*)" in query
     assert "AVG(amount * 1e0)" in query
     assert "AVG(CASE WHEN REGEXP_INSTR(sku, '\\\\d+') > 0 THEN 1e0 ELSE 0e0 END)" in query
     assert (

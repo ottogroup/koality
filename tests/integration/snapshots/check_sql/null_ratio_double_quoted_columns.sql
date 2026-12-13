@@ -3,7 +3,7 @@ SELECT
 
             CASE
                 WHEN COUNT(*) = 0 THEN 0.0
-                ELSE ROUND(COUNTIF("group" IS NULL) / COUNT(*), 3)
+                ELSE COUNTIF("group" IS NULL) / COUNT(*)
             END AS group_null_ratio
 
         FROM
@@ -26,10 +26,10 @@ AND
     "order" = 'A'
 
 -- source aggregate (duckdb)
-CASE WHEN COUNT(*) = 0 THEN 0.0 ELSE ROUND((COUNT(*) - COUNT("group")) * 1e0 / COUNT(*), 3) END
+CASE WHEN COUNT(*) = 0 THEN 0.0 ELSE (COUNT(*) - COUNT("group")) * 1e0 / COUNT(*) END
 
 -- source aggregate (bigquery)
-CASE WHEN COUNT(*) = 0 THEN 0.0 ELSE ROUND((COUNT(*) - COUNT(`group`)) * 1e0 / COUNT(*), 3) END
+CASE WHEN COUNT(*) = 0 THEN 0.0 ELSE (COUNT(*) - COUNT(`group`)) * 1e0 / COUNT(*) END
 
 -- source aggregate (snowflake)
-CASE WHEN COUNT(*) = 0 THEN 0.0 ELSE ROUND((COUNT(*) - COUNT("group")) * 1e0 / COUNT(*), 3) END
+CASE WHEN COUNT(*) = 0 THEN 0.0 ELSE (COUNT(*) - COUNT("group")) * 1e0 / COUNT(*) END

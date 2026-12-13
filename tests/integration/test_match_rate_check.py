@@ -5,7 +5,8 @@ import duckdb
 import pytest
 
 from koality.checks import MatchRateCheck
-from koality.models import _MatchRateCheck
+from koality.executor import CheckExecutor
+from koality.models import Config, _MatchRateCheck
 
 pytestmark = pytest.mark.integration
 
@@ -631,3 +632,41 @@ def test_a_table_filter_merges_into_the_shared_one_in_code(duckdb_client: duckdb
 
     # SHOP001-0040 on 2023-01-02 left; skufeed on 2023-01-01 has it
     assert (result["DATE"], result["VALUE"]) == ("2023-01-02", 1.0)
+
+
+@pytest.mark.parametrize("accessor", ["", "src"], ids=["direct", "fetched"])
+def test_the_match_rate_isn_t_rounded(accessor: str) -> None:
+    """4 unmatched rows of 10,000 cross a lower_threshold of 1 (https://github.com/ottogroup/koality/issues/544)."""
+    conn = duckdb.connect()
+    if accessor:
+        conn.execute(f"ATTACH ':memory:' AS {accessor}")
+    p = f"{accessor}." if accessor else ""
+    conn.execute(f"CREATE TABLE {p}orders AS SELECT i AS customer_id FROM range(10000) r(i)")  # noqa: S608
+    conn.execute(f"CREATE TABLE {p}customers AS SELECT i AS customer_id FROM range(4, 10000) r(i)")  # noqa: S608
+    config = Config.model_validate(
+        {
+            "name": "unrounded",
+            "database_setup": "",
+            "database_accessor": accessor,
+            "defaults": {},
+            "check_bundles": [
+                {
+                    "name": "b",
+                    "checks": [
+                        {
+                            "check_type": "MatchRateCheck",
+                            "left_table": "orders",
+                            "right_table": "customers",
+                            "check_column": "customer_id",
+                            "join_columns": ["customer_id"],
+                            "lower_threshold": 1,
+                        },
+                    ],
+                },
+            ],
+        },
+    )
+
+    (result,) = CheckExecutor(config, duckdb_client=conn, send_alerts=False).run()
+
+    assert (result["VALUE"], result["RESULT"]) == (0.9996, "FAIL")

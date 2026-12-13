@@ -28,7 +28,7 @@ Plus the [options every check has](index.md#options-of-every-check).
 
 ## Value
 
-NULL rows ÷ all rows of the day, rounded to 3 decimals, between 0 and 1. Named `<column>_null_ratio`. The check passes if `lower_threshold <= value <= upper_threshold`.
+NULL rows ÷ all rows of the day, between 0 and 1. It isn't rounded, so a single NULL of millions of rows crosses an `upper_threshold` of 0. Named `<column>_null_ratio`. The check passes if `lower_threshold <= value <= upper_threshold`.
 
 ## Generated SQL
 
@@ -38,7 +38,7 @@ The query koality runs for the example above, on the rows it fetched for the che
 SELECT
     CASE
         WHEN COUNT(*) = 0 THEN 0.0
-        ELSE ROUND(COUNTIF(customer_id IS NULL) / COUNT(*), 3)
+        ELSE COUNTIF(customer_id IS NULL) / COUNT(*)
     END AS customer_id_null_ratio
 FROM
     "orders"
@@ -49,4 +49,3 @@ WHERE
 ## Pitfalls
 
 - Empty strings aren't NULL: to treat them as missing, check them with a `ValueSetCheck` or `RegexMatchCheck`.
-- The ratio is rounded to 3 decimals, so a threshold finer than 0.001 can't be told apart.

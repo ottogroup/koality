@@ -21,6 +21,8 @@ from koality.checks import (
     ValuesInSetCheck,
 )
 from koality.exceptions import KoalityError
+from koality.executor import CheckExecutor
+from koality.models import Config
 
 pytestmark = pytest.mark.integration
 
@@ -230,6 +232,74 @@ def test_null_ratio_check(duckdb_client: duckdb.DuckDBPyConnection) -> None:
     result = check(duckdb_client)
     # 1 out of 4 values is NULL for SHOP001 on 2023-01-01
     assert result["VALUE"] == 0.25
+
+
+@pytest.mark.parametrize(
+    ("accessor", "at_source"),
+    [("", False), ("src", False), ("src", True)],
+    ids=["direct", "fetched", "at the source"],
+)
+def test_a_null_ratio_isn_t_rounded(accessor: str, at_source: bool) -> None:  # noqa: FBT001
+    """4 NULLs of 10,000 rows cross an upper_threshold of 0 (https://github.com/ottogroup/koality/issues/544)."""
+    conn = duckdb.connect()
+    if accessor:
+        conn.execute(f"ATTACH ':memory:' AS {accessor}")
+    p = f"{accessor}." if accessor else ""
+    conn.execute(f"CREATE TABLE {p}orders AS SELECT IF(i < 4, NULL, i) AS customer_id FROM range(10000) r(i)")  # noqa: S608
+    config = Config.model_validate(
+        {
+            "name": "unrounded",
+            "database_setup": "",
+            "database_accessor": accessor,
+            "defaults": {"aggregate_at_source": at_source},
+            "check_bundles": [
+                {
+                    "name": "b",
+                    "checks": [
+                        {
+                            "check_type": "NullRatioCheck",
+                            "table": "orders",
+                            "check_column": "customer_id",
+                            "upper_threshold": 0,
+                        },
+                    ],
+                },
+            ],
+        },
+    )
+    executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
+
+    (result,) = executor.run()
+
+    assert (result["VALUE"], result["RESULT"]) == (0.0004, "FAIL")
+    assert (executor.checks[0].aggregate_table is not None) == at_source
+    # Not 0.0000, which would read as between the thresholds
+    assert "Value 0.0004 is not between -inf and 0" in executor.checks[0].message
+
+
+@pytest.mark.parametrize(
+    ("value", "lower", "upper", "text"),
+    [
+        (0.00001, -math.inf, 0, "0.00001"),
+        (0.99999, 1, math.inf, "0.99999"),
+        (0.25, 0.5, 1, "0.2500"),
+        (0.25, 0, 1, "0.2500"),
+        (math.nan, 0, 1, "nan"),
+        (0.1 + 0.2, 0, 0.3, "0.30000000000000004"),
+        (1e-20, -math.inf, 0, "1e-20"),
+        (0.49998, 0.49999, 0.499995, "0.49998"),
+    ],
+)
+def test_a_crossing_value_is_shown_with_the_decimals_that_cross(
+    value: float,
+    lower: float,
+    upper: float,
+    text: str,
+) -> None:
+    """Four decimals, more where those would put it between the thresholds."""
+    from koality.checks import _value_text  # noqa: PLC0415
+
+    assert _value_text(value, lower, upper) == text
 
 
 def test_null_ratio_check_empty_table(duckdb_client: duckdb.DuckDBPyConnection) -> None:

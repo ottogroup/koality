@@ -1093,7 +1093,11 @@ class DataQualityCheck(abc.ABC):
             elif check_value is not None and check_value > self.upper_threshold:
                 self.crossed = "upper"
             self.diagnostics = self.diagnose(duckdb_client)
-            value_string = f"{result_dict['VALUE']:.{FLOAT_PRECISION}f}" if result_dict["VALUE"] is not None else "NULL"
+            value_string = (
+                _value_text(result_dict["VALUE"], self.lower_threshold, self.upper_threshold)
+                if result_dict["VALUE"] is not None
+                else "NULL"
+            )
             self.message = (
                 f"{self.identifier}: Metric {self.name} {'failed' if result == 'FAIL' else 'warned'} on "
                 f"{date}{self.date_info_string} "
@@ -1119,7 +1123,7 @@ class DataQualityCheck(abc.ABC):
         return self.check(duckdb_client)
 
     @staticmethod
-    def get_filters(filters_config: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    def get_filters(filters_config: dict[str, Any]) -> dict[str, dict[str, Any]]:  # noqa: C901
         """Generate a filter dict from filter configurations.
 
         Args:
@@ -1179,6 +1183,14 @@ class DataQualityCheck(abc.ABC):
                 msg = (
                     f"The date filter '{filter_name}' takes one date, not a list: use parse_as_date for a list "
                     "(which, unlike the date filter, doesn't cast the column to DATE)"
+                )
+                raise KoalityError(msg)
+            if filter_type == "date" and str(config_dict.get("operator")).upper() in ("LIKE", "NOT LIKE"):
+                # A DATE can't be matched with LIKE, which the config model also checks
+                # (https://github.com/ottogroup/koality/issues/547)
+                msg = (
+                    f"The date filter '{filter_name}' compares its column cast to DATE and can't take the operator "
+                    f"{config_dict['operator']}: use =, != or a range"
                 )
                 raise KoalityError(msg)
             if should_parse and isinstance(value, list):
@@ -1332,8 +1344,11 @@ class DataQualityCheck(abc.ABC):
         for filter_dict in filters.values():
             column = filter_dict.get("column")
             value = filter_dict.get("value")
-            # Skip identifier filters that do not specify a concrete value (used only for naming)
-            if filter_dict.get("type") == "identifier" and (value is None or value == "*"):
+            # Skip identifier filters that do not specify a concrete value (used only for naming); one of value None
+            # and "!=" selects IS NOT NULL (https://github.com/ottogroup/koality/issues/551)
+            if filter_dict.get("type") == "identifier" and (
+                value == "*" or (value is None and filter_dict.get("operator", "=") != "!=")
+            ):
                 continue
             # If column is not provided we cannot build a WHERE condition
             if column is None:
@@ -1609,7 +1624,7 @@ class NullRatioCheck(ColumnTransformationCheck):
         return f"""
             CASE
                 WHEN COUNT(*) = 0 THEN 0.0
-                ELSE ROUND(COUNTIF({self.in_memory_column} IS NULL) / COUNT(*), 3)
+                ELSE COUNTIF({self.in_memory_column} IS NULL) / COUNT(*)
             END AS {self.name}
         """
 
@@ -1617,7 +1632,7 @@ class NullRatioCheck(ColumnTransformationCheck):
         """Return the share of NULLs, as `transformation_statement`, in `dialect`'s SQL."""
         if (column := self.source_column(dialect)) is None:
             return None
-        return f"CASE WHEN COUNT(*) = 0 THEN 0.0 ELSE ROUND((COUNT(*) - COUNT({column})) * 1e0 / COUNT(*), 3) END"
+        return f"CASE WHEN COUNT(*) = 0 THEN 0.0 ELSE (COUNT(*) - COUNT({column})) * 1e0 / COUNT(*) END"
 
     def diagnostics_query(self) -> tuple[str, str] | None:
         """Return the NULL rows per identifier, if an identifier filter names a column but no value (all of them).
@@ -1720,6 +1735,28 @@ class RegexMatchCheck(ColumnTransformationCheck):
         return matches if self.crossed == "upper" else f"NOT {matches}"
 
 
+def _value_text(value: float, lower: float, upper: float) -> str:
+    """Return a crossing value with `FLOAT_PRECISION` decimals, or more where those would put it between the thresholds.
+
+    E.g. a ratio of 0.00001 against an `upper_threshold` of 0 is "0.00001", not "0.0000"
+    (https://github.com/ottogroup/koality/issues/544).
+    """
+    text = f"{value:.{FLOAT_PRECISION}f}"
+    if lower <= value <= upper:
+        return text
+
+    def crosses(text: str) -> bool:
+        # On the side the value crossed, not e.g. above `upper` for a value below `lower`
+        return float(text) < lower if value < lower else float(text) > upper if value > upper else True
+
+    for decimals in range(FLOAT_PRECISION + 1, 16):
+        if crosses(text):
+            return text
+        text = f"{value:.{decimals}f}"
+    # E.g. 0.30000000000000004 against 0.3, or 1e-20 against 0: the shortest text that is the value
+    return text if crosses(text) else repr(float(value))
+
+
 def _as_text(value: object) -> object:
     """Return a set's value as text, as DuckDB casts it to VARCHAR and back (e.g. 5 as "5", true as "true")."""
     if value is None or isinstance(value, str | dt.date):
@@ -1765,8 +1802,8 @@ class ValueSetCheck(ColumnTransformationCheck):
 
     Args:
         value_set: The set's values, as a list (or a string representation of one), or a single value, e.g.
-            ["shoes", "clothing"], "clothing" or '("shoes", "toys")'; or None with `reference_days`. Text mixed with
-            numbers or booleans (e.g. ["x", 5]) is compared as text with a text column.
+            ["shoes", "clothing"], "clothing" or '("shoes", "toys")'; or None with `reference_days`. A set with
+            numbers or booleans (e.g. [1, 2] or ["x", 5]) is compared as text with a text column.
         direction: "values_in_set" or "set_in_values" (see above).
         reference_days: The days before the date filter's day whose values are the set, instead of `value_set`.
             Without values in them, "set_in_values" expects nothing: its value is 1.
@@ -1833,9 +1870,11 @@ class ValueSetCheck(ColumnTransformationCheck):
         if value_set is not None and not self.value_set:
             msg = "'value_set' must not be empty"
             raise KoalityError(msg)
-        #: Whether the set mixes text (or dates, written as text) with numbers or booleans, e.g. `[x, 5]` (see
-        #: `_matches`)
-        self.mixed = len({isinstance(value, str | dt.date) for value in self.value_set if value is not None}) > 1
+        #: Whether the set has a number or boolean, e.g. `[1, 2]` or `[x, 5]`, which is compared as text with a text
+        #: column (see `_matches`)
+        self.compared_as_text = any(
+            not isinstance(value, str | dt.date) for value in self.value_set if value is not None
+        )
         # The set as written, kept for code that read it; the check's SQL compares with `_matches`
         self.value_set_string = format_filter_value(self.value_set, "IN") if self.value_set else ""
         # The direction's and set's name, unless a subclass names its metric (e.g. RollingValuesInSetCheck)
@@ -1886,14 +1925,16 @@ class ValueSetCheck(ColumnTransformationCheck):
     def _matches(self, column: str, values: object, operator: str, dialect: SqlDialect = DUCKDB_DIALECT) -> str:
         """Return whether `column` is `values` (of the set) by `operator`, "IN" a list or "=" one value, in `dialect`.
 
-        A mixed set (`mixed`) is compared as text on a text column, also an ENUM's (e.g. a Postgres enum's) or the
-        mssql extension's text types: as they are, DuckDB would cast the column to the numbers' type, which fails
-        (https://github.com/ottogroup/koality/issues/484, https://github.com/ottogroup/koality/issues/509). On another
-        column, as they are, e.g. "1" and 2.5 with an integer column. Only in DuckDB's SQL (`typeof`): a mixed set isn't
-        computed at the source (see `source_aggregate`).
+        A set with a number or boolean (`compared_as_text`) is compared as text on a text column, also an ENUM's (e.g.
+        a Postgres enum's) or the mssql extension's text types: as they are, DuckDB would cast the column to the
+        numbers' type, which fails on text that isn't a number and matches "01" with 1
+        (https://github.com/ottogroup/koality/issues/484, https://github.com/ottogroup/koality/issues/509,
+        https://github.com/ottogroup/koality/issues/546). On another column, as they are, e.g. "1" and 2.5 with an
+        integer column. Only in DuckDB's SQL (`typeof`): such a set isn't computed at the source (see
+        `source_aggregate`).
         """
         typed = f"{column} {operator} {dialect.format_filter_value(values, operator)}"
-        if not self.mixed:
+        if not self.compared_as_text:
             return typed
         texts = [_as_text(value) for value in values] if isinstance(values, list) else _as_text(values)
         text = f"CAST({column} AS VARCHAR) {operator} {format_filter_value(texts, operator)}"
@@ -1932,7 +1973,8 @@ class ValueSetCheck(ColumnTransformationCheck):
         """Return the check's value in `dialect`'s SQL; None for the known values, which aren't one aggregate.
 
         None too where the source compares text otherwise than DuckDB: with `reference_days`, distinct values
-        (`counts_distinct_exactly`), else a text value of the set (`compares_text_exactly`).
+        (`counts_distinct_exactly`), else a text value of the set (`compares_text_exactly`); and for a set with a
+        number or boolean, compared by the column's type in DuckDB (`_matches`).
         """
         if (column := self.source_column(dialect)) is None:
             return None
@@ -1942,8 +1984,8 @@ class ValueSetCheck(ColumnTransformationCheck):
             date_column = str((self.date_filter or {}).get("column"))
             day = dialect.date_column(dialect.column(date_column))
             return self._history_share(column, day, dialect.date_literal(self.date_filter_value))
-        # A mixed set is compared by the column's type in DuckDB (see `_matches`)
-        if self.mixed or (
+        # A set with a number or boolean is compared by the column's type in DuckDB (see `_matches`)
+        if self.compared_as_text or (
             not dialect.compares_text_exactly and any(isinstance(value, str) for value in self.value_set)
         ):
             return None
@@ -3316,7 +3358,7 @@ class MatchRateCheck(TwoTableCheck):
             SELECT
                 CASE
                     WHEN COUNT(*) = 0 THEN 0.0
-                    ELSE ROUND(COUNTIF(righty.in_right_table IS TRUE) / COUNT(*), 3)
+                    ELSE COUNTIF(righty.in_right_table IS TRUE) / COUNT(*)
                 END AS {self.name}
             FROM
                 lefty
@@ -3331,7 +3373,7 @@ class ReconciliationCheck(TwoTableCheck):
     """Check the difference of an aggregate between two tables, e.g. a load's target against its source.
 
     `aggregate` (e.g. `COUNT(*)` or `SUM(amount)`, in DuckDB's SQL) is computed on each table's rows, those of its
-    filters, and the value is the difference of the right one from the left one: relative, `(right - left) / left`
+    filters, and the value is the difference of the right one from the left one: relative, `(right - left) / |left|`
     (0 if both are 0, NULL if only the left one is, which fails), or absolute, `right - left`. A NULL aggregate (e.g.
     the SUM of no values) also gives NULL.
 
@@ -3545,7 +3587,7 @@ class ReconciliationCheck(TwoTableCheck):
         else:
             value = """CASE
                     WHEN lefty.koality_value = 0 THEN IF(righty.koality_value = 0, 0.0, NULL)
-                    ELSE (righty.koality_value - lefty.koality_value) / lefty.koality_value
+                    ELSE (righty.koality_value - lefty.koality_value) / ABS(lefty.koality_value)
                 END"""
         return f"""
         WITH

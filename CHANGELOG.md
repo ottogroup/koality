@@ -110,6 +110,16 @@ Types of changes:
   which `astral-sh/setup-uv` reads and Dependabot bumps) instead of the newest uv, so the release's `publish` job,
   which can run days after its `build` job, uses the same uv; a pull request changing only a workflow runs the tests,
   which check the workflows ([#519](https://github.com/ottogroup/koality/issues/519))
+- `NullRatioCheck` and `MatchRateCheck` compare their unrounded ratio with the thresholds, as the other ratio checks
+  do, and store it unrounded in `result_table` (e.g. `0.0004`, not `0.0`): rounded to 3 decimals, a strict threshold
+  (`upper_threshold: 0`, `lower_threshold: 1`) passed with up to 0.05% offending rows
+  ([#544](https://github.com/ottogroup/koality/issues/544))
+- A `ValueSetCheck` (and `ValuesInSetCheck`, `RollingValuesInSetCheck`) whose `value_set` has a number or boolean
+  (e.g. `[1, 2]`) compares it as text with a text or ENUM column, as a set mixing text and numbers: DuckDB cast the
+  column to the numbers' type, counting `'01'` as `1` and erroring on text that isn't a number instead of failing. A
+  boolean is the text `'true'` or `'false'` then (not `'True'` or `'t'`). Such a set is computed in DuckDB, not at
+  the source with `aggregate_at_source`
+  ([#546](https://github.com/ottogroup/koality/issues/546))
 
 ### Deprecated
 
@@ -306,6 +316,15 @@ Types of changes:
 - `-o diagnostics=false` (or `off`, `no`, `0`), global or a bundle's, was turned on again for a bundle or check with an
   `-o` into its diagnostics (e.g. `check_bundles.b.0.diagnostics.sample_size=5`), as `diagnostics: false` in the
   configuration isn't ([#516](https://github.com/ottogroup/koality/issues/516))
+- A filter with `type: date` and the operator `LIKE` or `NOT LIKE` loaded and failed to run (with a
+  `database_accessor`, stopping the run); it's a configuration error now
+  ([#547](https://github.com/ottogroup/koality/issues/547))
+- `ReconciliationCheck`'s relative difference divides by the left aggregate's absolute value: from a negative left
+  aggregate (e.g. a `SUM` of refunds), a right one below it was a positive difference. Such a check's earlier results
+  in `result_table` (e.g. the history of its `adaptive_thresholds`) have the other sign
+  ([#548](https://github.com/ottogroup/koality/issues/548))
+- An identifier filter with `value: null` and the operator `!=` selects `IS NOT NULL`, as other filters do; it was
+  dropped, so the check read the rows with a NULL too ([#551](https://github.com/ottogroup/koality/issues/551))
 - The package ships a `py.typed` marker (PEP 561), as its `Typing :: Typed` classifier says: type checkers read
   koality's annotations instead of treating it as untyped; a test checks that the wheel and the sdist contain it
   ([#536](https://github.com/ottogroup/koality/issues/536))

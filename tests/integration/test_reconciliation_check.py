@@ -104,6 +104,27 @@ def test_a_left_aggregate_of_zero(aggregate_right: str, value: float | None, res
     assert (row["VALUE"], row["RESULT"]) == (value, result)
 
 
+@pytest.mark.parametrize(
+    ("aggregate_right", "value"),
+    [("SUM(revenue) - 192", -0.5), ("SUM(revenue) - 92", 0.5)],
+    ids=["below", "above"],
+)
+def test_a_negative_left_aggregate_keeps_the_sign_of_the_difference(
+    accessor: str,
+    aggregate_right: str,
+    value: float,
+) -> None:
+    """Divided by the left one's absolute value: a right one below the left 40 - 140 is negative, as absolute.
+
+    https://github.com/ottogroup/koality/issues/548
+    """
+    check = _check(aggregate="SUM(amount) - 140", aggregate_right=aggregate_right, lower_threshold=0, upper_threshold=1)
+
+    (result,) = _run(accessor, check)
+
+    assert (result["VALUE"], result["RESULT"]) == (pytest.approx(value), "FAIL" if value < 0 else "SUCCESS")
+
+
 def test_a_failed_check_shows_both_aggregates(accessor: str) -> None:
     """Its diagnostics are the left and right aggregates."""
     (result,) = _run(accessor, _check(upper_threshold=0.01))

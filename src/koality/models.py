@@ -1490,11 +1490,18 @@ def _validate_date_value(config: FilterConfig, label: str) -> None:
     """Raise a ValueError naming the filter (`label`) if its value is parsed as a date but isn't one.
 
     A `type: date` filter takes one date, its results' DATE; a list of dates is a filter with `parse_as_date`
-    (https://github.com/ottogroup/koality/issues/424).
+    (https://github.com/ottogroup/koality/issues/424). It compares a DATE, which LIKE can't
+    (https://github.com/ottogroup/koality/issues/547).
     """
     # Imported here: koality.utils imports this module
     from koality.utils import parse_date  # noqa: PLC0415
 
+    if config.type == "date" and config.operator in ("LIKE", "NOT LIKE"):
+        msg = (
+            f"{label} is the date filter, which compares its column cast to DATE and can't take the operator "
+            f"{config.operator}: use =, != or a range (<, <=, >, >=)"
+        )
+        raise ValueError(msg)
     if config.value is None or not (config.type == "date" or config.parse_as_date):
         return
     if config.type == "date" and isinstance(config.value, list):

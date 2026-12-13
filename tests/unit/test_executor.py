@@ -18,6 +18,7 @@ from koality.executor import (
     CheckExecutor,
     _fetch_where,
     _filter_key,
+    _required_columns,
     aggregate_staging,
     create_checks,
     remote_fetch,
@@ -470,12 +471,14 @@ def _provider(catalog_type: str) -> DatabaseProvider:
 @pytest.mark.parametrize(
     ("catalog_type", "computed"),
     [
-        ("duckdb", ["count", "shop_count", "values", "range", "duplicates", "number_values", "number_duplicates"]),
-        ("postgres", ["count", "shop_count", "values", "range", "duplicates", "number_values", "number_duplicates"]),
+        # A set of numbers is compared as text with a text column, in DuckDB
+        # (https://github.com/ottogroup/koality/issues/546)
+        ("duckdb", ["count", "shop_count", "values", "range", "duplicates", "number_duplicates"]),
+        ("postgres", ["count", "shop_count", "values", "range", "duplicates", "number_duplicates"]),
         # The extension compares with literals in a binary collation, but counts distinct values by the column's
-        ("mysql", ["count", "shop_count", "values", "range", "number_values"]),
+        ("mysql", ["count", "shop_count", "values", "range"]),
         # Neither: only checks without a text filter, text values or distinct values
-        ("mssql", ["count", "number_values"]),
+        ("mssql", ["count"]),
     ],
 )
 def test_a_source_comparing_text_by_a_collation_computes_only_exact_checks(
@@ -525,6 +528,24 @@ def test_a_source_comparing_text_by_a_collation_computes_only_exact_checks(
     aggregate_staging(checks.values(), DuckDBBackend(duckdb.connect(), "src", _provider(catalog_type)))
 
     assert [name for name, check in checks.items() if check.aggregate_table is not None] == computed
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(("operator", "columns"), [("!=", {"n", "shop"}), ("=", {"n"})])
+def test_an_identifier_filter_without_a_value_is_read_with_not_equal(operator: str, columns: set[str]) -> None:
+    """IS NOT NULL reads its column; with =, the filter only names the results.
+
+    https://github.com/ottogroup/koality/issues/551
+    """
+    check = NullRatioCheck(
+        database_accessor="",
+        database_provider=None,
+        table="t",
+        check_column="n",
+        filters={"shop": {"column": "shop", "value": None, "operator": operator, "type": "identifier"}},
+    )
+
+    assert _required_columns(check, fetched=False) == {"t": columns}
 
 
 @pytest.mark.unit

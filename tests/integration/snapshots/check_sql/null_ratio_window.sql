@@ -3,7 +3,7 @@ SELECT
 
             CASE
                 WHEN COUNT(*) = 0 THEN 0.0
-                ELSE ROUND(COUNTIF(amount IS NULL) / COUNT(*), 3)
+                ELSE COUNTIF(amount IS NULL) / COUNT(*)
             END AS amount_null_ratio_3d
 
         FROM
@@ -22,10 +22,10 @@ WHERE
     CAST(d AS DATE) BETWEEN (DATE '2024-01-10' - INTERVAL 2 DAY) AND DATE '2024-01-10'
 
 -- source aggregate (duckdb)
-CASE WHEN COUNT(*) = 0 THEN 0.0 ELSE ROUND((COUNT(*) - COUNT(amount)) * 1e0 / COUNT(*), 3) END
+CASE WHEN COUNT(*) = 0 THEN 0.0 ELSE (COUNT(*) - COUNT(amount)) * 1e0 / COUNT(*) END
 
 -- source aggregate (bigquery)
-CASE WHEN COUNT(*) = 0 THEN 0.0 ELSE ROUND((COUNT(*) - COUNT(amount)) * 1e0 / COUNT(*), 3) END
+CASE WHEN COUNT(*) = 0 THEN 0.0 ELSE (COUNT(*) - COUNT(amount)) * 1e0 / COUNT(*) END
 
 -- source aggregate (snowflake)
-CASE WHEN COUNT(*) = 0 THEN 0.0 ELSE ROUND((COUNT(*) - COUNT(amount)) * 1e0 / COUNT(*), 3) END
+CASE WHEN COUNT(*) = 0 THEN 0.0 ELSE (COUNT(*) - COUNT(amount)) * 1e0 / COUNT(*) END
