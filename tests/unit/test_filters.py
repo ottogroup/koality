@@ -1463,3 +1463,18 @@ check_bundles:
 """,
     )
     assert len(create_checks(config)) == 2
+
+
+def test_a_shared_identifier_filter_with_not_equal_takes_its_column_from_both_tables() -> None:
+    """A two-table check's table filters give it one each (https://github.com/ottogroup/koality/issues/586)."""
+    sides = "filters_left: {shop: {column: s1}}, filters_right: {shop: {column: s2}}"
+    check = (
+        f"{{check_type: MatchRateCheck, left_table: l, right_table: r, check_column: id, join_columns: [id], {sides}}}"
+    )
+    config = _filter_config("{shop: {value: null, operator: '!=', type: identifier}}", check)
+    assert config.check_bundles[0].checks[0].filters_left["shop"].column == "s1"
+    with pytest.raises(ValueError, match=r"Filter 'shop' in check 'MatchRateCheck' \(bundle 'b'\) is missing a column"):
+        _filter_config(
+            "{shop: {value: null, operator: '!=', type: identifier}}",
+            check.replace(", filters_right: {shop: {column: s2}}", ""),
+        )

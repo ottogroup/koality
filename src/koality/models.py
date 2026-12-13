@@ -1580,6 +1580,12 @@ def _all_filters(check: _Check) -> list[tuple[str, str, FilterConfig]]:
     return [(field, name, config) for field in fields for name, config in (getattr(check, field, None) or {}).items()]
 
 
+def _sides_give_column(check: _Check, name: str) -> bool:
+    """Return whether a two-table check's table filters both give a shared filter (`name`) its column."""
+    sides = (getattr(check, "filters_left", None), getattr(check, "filters_right", None))
+    return all(side is not None and name in side and side[name].column is not None for side in sides)
+
+
 def _identifier_filters(check: _Check) -> list[tuple[str, FilterConfig]]:
     """Return a check's identifier filters by name, also a MatchRateCheck's table-specific ones.
 
@@ -1649,12 +1655,18 @@ def _validate_date_value(config: FilterConfig, label: str) -> None:
             raise ValueError(msg) from None
 
 
-def _dropped_filters(names: object, defaults_filters: tuple[object, object], where: str) -> set[str]:
+def _dropped_filters(
+    names: object,
+    defaults_filters: tuple[object, object],
+    where: str,
+    *,
+    of_bundle: bool = False,
+) -> set[str]:
     """Return the names of the defaults' filters a `drop_filters` (`names`) of a check or a bundle's defaults drops.
 
     `defaults_filters` are the global and the bundle's filters as written; `where` names the drop_filters' check or
-    bundle defaults (the global defaults' drop_filters is rejected). Raises a ValueError for a name that isn't a filter
-    of the defaults, or a filter dropped by the bundle's defaults that set it
+    bundle defaults (`of_bundle`); the global defaults' drop_filters is rejected. Raises a ValueError for a name that
+    isn't a filter of the defaults, or a filter dropped by the bundle's defaults that set it
     (https://github.com/ottogroup/koality/issues/549).
     """
     names = _names(names)
@@ -1668,8 +1680,8 @@ def _dropped_filters(names: object, defaults_filters: tuple[object, object], whe
             f"{sorted(global_names | bundle_names)}"
         )
         raise ValueError(msg)
-    if where.startswith("the defaults") and (own := sorted(set(names) & bundle_names)):
-        msg = f"The {where[4:]} both set and drop the filters {own}: remove them from filters instead"
+    if of_bundle and (own := sorted(set(names) & bundle_names)):
+        msg = f"{where[0].upper()}{where[1:]} both set and drop the filters {own}: remove them from filters instead"
         raise ValueError(msg)
     return set(names)
 
@@ -1854,6 +1866,7 @@ class Config(BaseModel):
                 bundle_defaults.get("drop_filters"),
                 defaults_filters,
                 f"the defaults of bundle {bundle.get('name')!r}",
+                of_bundle=True,
             )
 
             merged_checks = []
@@ -2118,7 +2131,9 @@ class Config(BaseModel):
                     )
                     # Non-identifier filters must define a column, as must an identifier filter with "!=", which asks
                     # for a condition, with or without a value (https://github.com/ottogroup/koality/issues/586)
-                    if (config.type != "identifier" or config.operator == "!=") and config.column is None:
+                    if (
+                        config.type != "identifier" or (config.operator == "!=" and not _sides_give_column(check, name))
+                    ) and config.column is None:
                         msg = (
                             f"Filter '{name}'{of_field} in check '{check.check_type}' "
                             f"(bundle '{bundle.name}') is missing a column. "
@@ -2294,6 +2309,7 @@ def config_json_schema() -> dict[str, Any]:
     schema["required"] = [name for name in schema["required"] if name != "check_bundles"]
     schema["anyOf"] = [
         {"required": ["check_bundles"]},
-        {"required": ["include"], "properties": {"include": {"not": {"type": "null"}}}},
+        # Not null, nor an empty list, which add no bundle
+        {"required": ["include"], "properties": {"include": {"anyOf": [pattern, {"type": "array", "minItems": 1}]}}},
     ]
     return {"$schema": "https://json-schema.org/draft/2020-12/schema", "$id": SCHEMA_URL, **schema}

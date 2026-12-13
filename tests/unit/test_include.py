@@ -83,6 +83,7 @@ def test_without_own_bundles(tmp_path: Path) -> None:
     assert list(validator.iter_errors(data)) == []
     # koality reads a null include as none, which leaves no bundle
     assert len(list(validator.iter_errors({**data, "include": None}))) == 1
+    assert len(list(validator.iter_errors({**data, "include": []}))) == 1
     del data["include"]
     assert [error.message for error in validator.iter_errors(data)] == [
         f"{data!r} is not valid under any of the given schemas",

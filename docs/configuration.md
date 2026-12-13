@@ -501,7 +501,8 @@ checks:
 - An included file holds one bundle (a mapping) or a list of bundles, nothing else: no `defaults` of the whole
   configuration and no `include` of its own.
 - The included bundles take the global defaults as the file's own do, and are validated with them: their names must
-  differ from all others, also across files. A validation error lists the files of the bundles it's about.
+  differ from all others, also across files. A validation error of `koality run`, `validate`, `explain` or `print`
+  lists the files of the bundles it's about.
 - The CLI reads them as if they were written in `check_bundles`: `-o check_bundles.<name>...` reaches an included
   bundle, `koality explain --bundle <name>` selects one, `koality validate` validates them all, and `koality print`
   prints one configuration, with the included bundles in `check_bundles` and without `include`. In Python,
