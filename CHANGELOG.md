@@ -133,10 +133,10 @@ Types of changes:
 - SQL Server: a `FreshnessCheck`'s latest value or a `DateGapCheck`'s rows per day with a filter on a text value
   followed SQL Server's collation (e.g. `'ok'` matched `'OK'`); the rows the filter selects there are fetched and
   computed in DuckDB instead ([#506](https://github.com/ottogroup/koality/issues/506))
-- The checks reading a window of days ending on the date filter's day (`RollingValuesInSetCheck`, `ValueSetCheck` with
-  `reference_days`, `RelCountChangeCheck`, `RelChangeCheck`, `IqrOutlierCheck`, `DriftCheck`, `DateGapCheck`) silently
-  replaced a date filter with another operator than `=` (e.g. `>=`) by their window; they reject it now, so a
-  configuration with such a date filter (also one from the defaults) fails to load
+- **BREAKING:** The checks reading a window of days ending on the date filter's day (`RollingValuesInSetCheck`,
+  `ValueSetCheck` with `reference_days`, `RelCountChangeCheck`, `RelChangeCheck`, `IqrOutlierCheck`, `DriftCheck`,
+  `DateGapCheck`) silently replaced a date filter with another operator than `=` (e.g. `>=`) by their window; they
+  reject it now, so a configuration with such a date filter (also one from the defaults) fails to load
   ([#520](https://github.com/ottogroup/koality/issues/520))
 - Case-insensitive collations configured in BigQuery and Snowflake aren't detected, which the docs now say, with
   `aggregate_at_source: false` for such columns; a Postgres column's nondeterministic collation doesn't change
