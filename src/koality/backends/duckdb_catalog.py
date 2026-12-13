@@ -44,6 +44,8 @@ class DuckDBBackend(Backend):
     type: ClassVar[str] = "duckdb"
 
     reads_text_offsets = True
+    #: A subclass sending its SQL to another engine (e.g. through a `*_query` function) sets it to False
+    parses_like_duckdb: ClassVar[bool] = True
 
     def __init__(
         self,

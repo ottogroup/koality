@@ -88,6 +88,10 @@ class Backend(SqlDialect, abc.ABC):
     #: computes no check's value: with `aggregate_at_source` the check's rows are fetched, and a two-table check's side
     #: there is computed in DuckDB on the rows it selects (https://github.com/ottogroup/koality/issues/567)
     aggregates_like_duckdb: ClassVar[bool] = True
+    #: Whether the SQL it runs is DuckDB's, which reads a configured column as written, also an expression (e.g. a
+    #: filter's `CAST(d AS DATE)`): `koality validate --connect` then looks up the columns an expression references
+    #: on a two-table check's side there, as DuckDB parses it (https://github.com/ottogroup/koality/issues/624)
+    parses_like_duckdb: ClassVar[bool] = False
 
     def masked(self, text: object) -> str:
         """Return `text` (e.g. an error) as text, with `masked_values` masked (`koality.utils.mask_values`), to log."""
