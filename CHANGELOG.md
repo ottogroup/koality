@@ -142,6 +142,11 @@ Types of changes:
   and filtered again in DuckDB, which computes its aggregate or compared columns. A `ReconciliationCheck`'s side then
   fetches the columns its `columns_left` or `columns_right` names (with the filters'), all without them
   ([#528](https://github.com/ottogroup/koality/issues/528))
+- SQL Server: a `FreshnessCheck`'s or `DateGapCheck`'s rows fetched for a text filter lost a column name's quotes
+  (e.g. `"load time"`), which made the query invalid ([#532](https://github.com/ottogroup/koality/issues/532))
+- A missing table on a two-table check's side in another database didn't stop the run when its backend wrapped the
+  error in a `DatabaseError`; it now does, as a `FreshnessCheck`'s or `DateGapCheck`'s source query's does
+  ([#533](https://github.com/ottogroup/koality/issues/533))
 - **BREAKING:** The checks reading a window of days ending on the date filter's day (`RollingValuesInSetCheck`,
   `ValueSetCheck` with `reference_days`, `RelCountChangeCheck`, `RelChangeCheck`, `IqrOutlierCheck`, `DriftCheck`,
   `DateGapCheck`) silently replaced a date filter with another operator than `=` (e.g. `>=`) by their window; they

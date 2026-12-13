@@ -2546,6 +2546,73 @@ def test_a_two_table_check_s_side_at_sql_server_selects_duckdb_s_rows(
 
 
 @pytest.mark.services
+@pytest.mark.parametrize("filters", [DATE_FILTER, {}], ids=["date filter", "no filter"])
+def test_a_text_aggregate_of_a_side_at_sql_server_is_duckdb_s(
+    filters: dict[str, dict[str, str]],
+    sqlserver_service: Service,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """A side's aggregate that compares or counts distinct text gives DuckDB's value, also without a text filter.
+
+    Its query is staged into DuckDB's own catalog, which the extension doesn't send to SQL Server as a whole: only the
+    filters reach SQL Server (https://github.com/ottogroup/koality/issues/531).
+    """
+    setup = sqlserver_service.database_setup
+    conn = _connect(setup)
+    try:
+        for statement in (
+            "DROP TABLE IF EXISTS dbo.diff",
+            "CREATE TABLE dbo.diff (d DATE, k INT, s NVARCHAR(10), amount FLOAT)",
+            f"INSERT INTO dbo.diff SELECT '2024-01-10', * FROM (VALUES {DIFF_ROWS}) v(k, s, amount)",  # noqa: S608
+        ):
+            conn.execute("SELECT mssql_exec('src', ?)", [statement]).fetchall()
+    finally:
+        conn.close()
+    rows = f"SELECT DATE '2024-01-10' AS d, * FROM (VALUES {DIFF_ROWS}) v(k, s, amount)"  # noqa: S608
+    aggregates = {
+        "distinct_s": "COUNT(DISTINCT s)",
+        "ok_s": "COUNT_IF(s = 'ok')",
+        "below_a": "SUM(CASE WHEN s < 'a' THEN 1 ELSE 0 END)",
+    }
+    checks = [
+        {
+            "check_type": "ReconciliationCheck",
+            "left_table": "diff",
+            "right_table": "diff",
+            "right_accessor": "src",
+            "name": name,
+            "aggregate": aggregate,
+            "difference": "absolute",
+            "filters": filters,
+            "lower_threshold": 0,
+            "upper_threshold": 0,
+        }
+        for name, aggregate in aggregates.items()
+    ]
+    executor = make_executor(
+        Config.model_validate(
+            {
+                "name": "remote-text-aggregates",
+                "database_setup": f"{setup}; ATTACH ':memory:' AS loc; CREATE TABLE loc.diff AS {rows}",
+                "database_accessor": "loc",
+                "defaults": {},
+                "check_bundles": [{"name": "bundle", "checks": checks}],
+            },
+        ),
+    )
+    executor.run()
+
+    assert not executor.check_errored, executor.result_dicts
+    assert all(check.remote_staged.keys() == {"right"} for check in executor.checks)
+    # DuckDB's, on both sides: 4 distinct values ('ok', 'OK', 'ok ', 'x'), 1 'ok' and 'OK' below 'a'; by SQL Server's
+    # collation they'd be 2, 3 and 0
+    assert {result["METRIC_NAME"]: result["VALUE"] for result in executor.result_dicts} == dict.fromkeys(
+        aggregates,
+        0.0,
+    )
+
+
+@pytest.mark.services
 def test_sql_server_s_own_text_types_are_text(
     sqlserver_service: Service,
     make_executor: Callable[[Config], CheckExecutor],

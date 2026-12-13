@@ -48,6 +48,7 @@ from koality.exceptions import DatabaseError, KoalityError
 from koality.extensions import connect, load_extensions
 from koality.models import _CHECK_FIELDS_BY_TYPE, CHECK, DEPRECATED_CHECK_TYPES, Config, DatabaseProvider
 from koality.utils import (
+    _PLAIN_NAME,
     DUCKDB_DIALECT,
     fixed_run_day,
     flat_column,
@@ -563,9 +564,23 @@ def source_fetch(check: SourceQueryCheck, backend: Backend) -> tuple[str, bool]:
     table_ref = backend.table_ref(check.table)
     if not fetches_source_rows(check, backend) or (where := check.source_where(backend)) is None:
         return check.source_query(backend, table_ref), False
-    columns = sorted({_top_level_name(column) for column in _staged_check_columns(check)}, key=str.lower)
-    select = ", ".join(backend.column(column) for column in columns)
+    select = _fetched_select(_staged_check_columns(check), backend)
     return f"SELECT {select} FROM {table_ref} {where}", True  # noqa: S608
+
+
+def _fetched_select(columns: Iterable[str], backend: Backend) -> str:
+    """Return the select list of the top-level columns of `columns`, each once, for a fetch of rows from `backend`.
+
+    Compared ignoring case, as DuckDB does (`TS` and `ts` are one; the first spelling in sorted order is kept). A name
+    configured quoted, or that isn't a plain name (e.g. `my-col`), is quoted (e.g. `"load time"`,
+    https://github.com/ottogroup/koality/issues/532); each is written as the backend writes a column.
+    """
+    names: dict[str, str] = {}
+    for column in sorted(columns):
+        name = _top_level_name(column)
+        quoted = column.lstrip().startswith('"') or not _PLAIN_NAME.fullmatch(name)
+        names.setdefault(name.lower(), backend.column(quote_identifier(name) if quoted else name))
+    return ", ".join(names[key] for key in sorted(names))
 
 
 def schema_staging(checks: Iterable[DataQualityCheck]) -> dict[str, SchemaCheck]:
@@ -621,12 +636,7 @@ def remote_fetch(check: TwoTableCheck, side: Literal["left", "right"], backend: 
     filters = check.filters_left if side == "left" else check.filters_right
     read = check.side_columns(fetched=True)[0 if side == "left" else 1]
     columns = [*read, *sorted(_filter_columns(filters, fetched=False))]
-    if "*" in columns:
-        select = "*"
-    else:
-        # Each column once, as DuckDB names it; quoted, as a configured name may need (e.g. `"my col"`)
-        names = {_top_level_name(column).lower(): _top_level_name(column) for column in reversed(columns)}
-        select = ", ".join(quote_identifier(names[key]) for key in sorted(names))
+    select = "*" if "*" in columns else _fetched_select(columns, backend)
     where = DataQualityCheck.assemble_where_statement(
         source_filters(filters, backend),
         strip_dotted_columns=False,
@@ -1042,7 +1052,9 @@ class CheckExecutor:
                 # An interruption, also one a backend wraps, stops the run, not only this check
                 if _is_interruption(e):
                     raise
-                if isinstance(e, duckdb.Error) and _is_missing_table(e):
+                # A backend may raise a DatabaseError too, a missing table's then its cause
+                # (https://github.com/ottogroup/koality/issues/533)
+                if _is_missing_table(e) or _is_missing_table(e.__cause__):
                     msg = f"Failed to {check.remote_action} {table} at {accessor or 'DuckDB'}"
                     self._log_fatal(msg, e)
                     raise DatabaseError(msg) from e
