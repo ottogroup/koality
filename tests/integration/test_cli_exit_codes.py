@@ -125,7 +125,7 @@ class TestRunExitCodes:
         [
             pytest.param("CREATE TABLE broken AS SELEC 1;", "memory", "syntax error", id="database-setup-error"),
             pytest.param("", "memory", "does not exist", id="missing-table"),
-            pytest.param("", "unknown_db", "not found in duckdb databases", id="unknown-accessor"),
+            pytest.param("", "unknown_db", "isn't an attached database", id="unknown-accessor"),
         ],
     )
     def test_setup_errors(

@@ -253,6 +253,30 @@ Types of changes:
   none, as from any interrupted run (before, the checks' alert had gone out). The webhook's JSON report of the checks'
   alert now has the run's `insert_timestamp` ([#647](https://github.com/ottogroup/koality/issues/647))
 
+- A misspelled `check_type` (also of the defaults), option or key names the closest valid one (`Did you mean
+  'NullRatioCheck'?`, also for `null_ratio`) and the check by its bundle and index, and links the check types' docs
+  instead of listing all 30;
+  `-o` with a name that's neither a filter of the defaults nor a setting is a usage error naming the filters and the
+  closest name (or the bundle whose filter it is), not the defaults' `Unknown key(s)`
+  ([#654](https://github.com/ottogroup/koality/issues/654))
+- An error that stops the run (e.g. a misspelled column of a table fetched with a `database_accessor`) logs its
+  traceback at debug level only (`koality run -v`), not before the `Error:` line, which says it
+  ([#655](https://github.com/ottogroup/koality/issues/655))
+- A `database_accessor` (or `left_accessor`, `right_accessor`, `result_accessor`) that isn't attached names the
+  attached databases, and a missing table without a `database_accessor` (and without a database in its name) names
+  them too, when `database_setup` attached any ([#659](https://github.com/ottogroup/koality/issues/659))
+- A YAML syntax error is located in the configuration's file (or the included file it is in), not in
+  `<unicode string>`, and `koality run` names the configuration as the other commands do; an unquoted `*` (e.g.
+  `check_column: *`) gets a hint that YAML reads it as an alias
+  ([#661](https://github.com/ottogroup/koality/issues/661))
+
+- A relative path in `database_setup` (e.g. `ATTACH 'shop.duckdb'`) is relative to the directory koality runs in, not
+  to the configuration's file: the docs say so and advise `(READ_ONLY)` for a database only read, and an `ATTACH`
+  that created a new, empty database at a relative path (also one with `sqlite:` or `ducklake:`) is warned of, naming
+  the directory ([#656](https://github.com/ottogroup/koality/issues/656))
+- README: 29 check types, and `koality extensions list` among the commands; a unit test compares both with the code
+  ([#660](https://github.com/ottogroup/koality/issues/660))
+
 ### Deprecated
 
 - `ValuesInSetCheck`, removed in koality 2.0: use `ValueSetCheck` with `direction: values_in_set`, whose metric name
@@ -612,6 +636,23 @@ Types of changes:
 - The README's databases table lists the databases the docs' support table has (DuckLake, ClickHouse, files on Azure
   and Google Cloud Storage, Delta, Unity Catalog, Redshift, Databricks, Oracle), as tested there, which a unit test
   keeps so, and its commands `koality print` ([#633](https://github.com/ottogroup/koality/issues/633))
+- An unquoted ISO timestamp in YAML (`2024-03-20T12:00:00Z`) as a filter value, in a `value_set` or as a
+  `RangeRatioCheck` bound is the text it's written as, as a quoted one, not Python's text of a datetime
+  (`'2024-03-20 12:00:00+00:00'`), which a text column of ISO timestamps doesn't match. As of a quoted one, an
+  identifier filter's results get it in their `IDENTIFIER`, and at a source comparing text by a collation (SQL Server,
+  MySQL, MariaDB) a range filter of it is applied in DuckDB ([#682](https://github.com/ottogroup/koality/issues/682))
+- With a `database_accessor`, a value of a table's date filter column that DuckDB can't convert to a date (e.g. an
+  empty text) is the `ERROR` of the checks reading that table's rows, as without one, not the run's error, which
+  stopped the other tables' checks and wrote no results or report
+  ([#683](https://github.com/ottogroup/koality/issues/683))
+- `INSERT_TIMESTAMP` is the run's instant also in an existing `result_table` or `keys_table` whose column is a
+  `TIMESTAMP WITH TIME ZONE` (e.g. Postgres' `timestamptz`, ClickHouse's `DateTime64(6, 'UTC')`) with `SET TimeZone`
+  in `database_setup`, not off by the session time zone's offset, and `adaptive_thresholds` read it so
+  ([#684](https://github.com/ottogroup/koality/issues/684))
+- A relative date whose offset leaves the range of dates (e.g. `today-20240105`), in a filter or `--from/--to`, and a
+  `--from/--to` that moves the run's day or its checks' relative dates out of it, are a configuration or usage error
+  (exit code 2), not an `OverflowError`'s traceback; a window reaching before year 1 fetches all days up to its day
+  ([#685](https://github.com/ottogroup/koality/issues/685))
 - The report of a run that stopped after its checks (or some days') had results read as a clean run (e.g. a Markdown ✅
   and a JUnit XML without errors for a `--from/--to` run that failed on its third day): it now says so, a Markdown 💥
   headline with a line that says why, a JUnit suite `koality run` with an `<error>`, and the JSON report's `error` and

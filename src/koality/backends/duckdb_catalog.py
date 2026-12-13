@@ -122,9 +122,17 @@ class DuckDBBackend(Backend):
         # Cast, since a catalog without these types stores them as text, e.g. SQLite; a row whose text isn't one is
         # skipped (https://github.com/ottogroup/koality/issues/545). A no-op on a DATE or TIMESTAMP column
         casts = {"DATE": "DATE", "INSERT_TIMESTAMP": "TIMESTAMP"}
+        try:
+            with_time_zone = self._has_time_zone(target)
+        except duckdb.Error:
+            # E.g. a table that doesn't exist yet, which the query below tells
+            with_time_zone = False
         selected = ", ".join(
             f"{quote_identifier(identifier_column)} AS IDENTIFIER"
             if name == "IDENTIFIER"
+            # Its instant in UTC, as written, in any session time zone (https://github.com/ottogroup/koality/issues/684)
+            else f"timezone('UTC', {quote_identifier(name)}) AS {quote_identifier(name)}"
+            if name == "INSERT_TIMESTAMP" and with_time_zone
             else f"TRY_CAST({quote_identifier(name)} AS {casts[name]}) AS {quote_identifier(name)}"
             if name in casts
             else quote_identifier(name)
@@ -186,14 +194,6 @@ class DuckDBBackend(Backend):
         target = qualify_table_name(self.database_accessor, table)
         column_definitions = ", ".join(f"{quote_identifier(name)} {type_}" for name, type_ in columns.items())
         column_list = ", ".join(quote_identifier(name) for name in columns)
-        # A list parameter per column, unnested into the rows: a statement of one parameter per value takes DuckDB
-        # about 20 KB of memory per row to prepare, gigabytes for a keys_table's many rows
-        # (https://github.com/ottogroup/koality/issues/553)
-        selected = ", ".join(
-            "?::TIMESTAMP" if name == "INSERT_TIMESTAMP" else f"UNNEST(?::{type_}[])" for name, type_ in columns.items()
-        )
-        # Stored as naive UTC
-        insert_timestamp = now.replace(tzinfo=None)
         try:
             # One INSERT, so a failing row persists nothing and attached databases get a single statement
             # A database without infinity (MySQL's DOUBLE, SQL Server's FLOAT) stores an open threshold as NULL
@@ -201,25 +201,41 @@ class DuckDBBackend(Backend):
             database = self._database_of(table)
             _, catalog_type = database
             finite_only = catalog_type in _WITHOUT_INFINITY
+            # Only if it doesn't exist: Postgres checks CREATE on the schema even for CREATE TABLE IF NOT EXISTS, which
+            # a user who may only INSERT into the table lacks (https://github.com/ottogroup/koality/issues/187)
+            if self._table_exists(target):
+                with_time_zone = self._has_time_zone(target)
+            else:
+                self.duckdb_client.sql(f"CREATE TABLE IF NOT EXISTS {target} ({column_definitions})")
+                with_time_zone = False
+            # Naive UTC, or into a TIMESTAMP WITH TIME ZONE its instant, which DuckDB would read a naive value into in
+            # the session's time zone (https://github.com/ottogroup/koality/issues/684). Bound naive and converted in
+            # SQL: an aware value would need Python's zoneinfo, which Windows has no database of
+            insert_timestamp = (now.astimezone(dt.UTC) if now.tzinfo else now).replace(tzinfo=None)
+            timestamp = "timezone('UTC', ?::TIMESTAMP)" if with_time_zone else "?::TIMESTAMP"
+            row_columns = {name: type_ for name, type_ in columns.items() if name != "INSERT_TIMESTAMP"}
 
             def bound(batch: Iterable[dict]) -> list:
                 # Read once: a row of `_KeysRows` is made when read
                 batch = list(batch)
                 return [
-                    insert_timestamp
-                    if name == "INSERT_TIMESTAMP"
-                    else [_finite(row.get(name)) if finite_only else row.get(name) for row in batch]
-                    for name in columns
+                    [_finite(row.get(name)) if finite_only else row.get(name) for row in batch] for name in row_columns
                 ]
 
-            # Only if it doesn't exist: Postgres checks CREATE on the schema even for CREATE TABLE IF NOT EXISTS, which
-            # a user who may only INSERT into the table lacks (https://github.com/ottogroup/koality/issues/187)
-            if not self._table_exists(target):
-                self.duckdb_client.sql(f"CREATE TABLE IF NOT EXISTS {target} ({column_definitions})")
+            # A list parameter per column, unnested into the rows: a statement of one parameter per value takes DuckDB
+            # about 20 KB of memory per row to prepare, gigabytes for a keys_table's many rows
+            # (https://github.com/ottogroup/koality/issues/553)
+            unnested = ", ".join(
+                f"UNNEST(?::{type_}[]) AS {quote_identifier(name)}" for name, type_ in row_columns.items()
+            )
             if len(rows) <= self.INSERT_BATCH_SIZE:
+                selected = ", ".join(
+                    timestamp if name == "INSERT_TIMESTAMP" else quote_identifier(name) for name in columns
+                )
                 self.duckdb_client.execute(
-                    f"INSERT INTO {target} ({column_list}) SELECT {selected}",
-                    bound(rows),
+                    f"INSERT INTO {target} ({column_list}) SELECT {selected} FROM (SELECT {unnested})",  # noqa: S608
+                    # In the order of the statement's parameters: the timestamp's comes first
+                    [insert_timestamp, *bound(rows)],
                 ).fetchall()
             else:
                 # Bound all at once, a keys_table's rows took about 1.5 KB of memory each, besides the rows
@@ -227,12 +243,19 @@ class DuckDBBackend(Backend):
                 # Not a name of the caller's connection's TEMP tables
                 name = f"koality_append_rows_{uuid.uuid4().hex}"
                 staging = f'"temp".main.{name}'
-                self.duckdb_client.execute(f"CREATE TEMP TABLE {name} ({column_definitions})")
+                staged_columns = ", ".join(
+                    f"{quote_identifier(column)} {type_}" for column, type_ in row_columns.items()
+                )
+                self.duckdb_client.execute(f"CREATE TEMP TABLE {name} ({staged_columns})")
                 try:
                     for batch in itertools.batched(rows, self.INSERT_BATCH_SIZE):
-                        self.duckdb_client.execute(f"INSERT INTO {staging} SELECT {selected}", bound(batch)).fetchall()
+                        self.duckdb_client.execute(f"INSERT INTO {staging} SELECT {unnested}", bound(batch)).fetchall()
+                    selected = ", ".join(
+                        timestamp if column == "INSERT_TIMESTAMP" else quote_identifier(column) for column in columns
+                    )
                     self.duckdb_client.execute(
-                        f"INSERT INTO {target} ({column_list}) SELECT {column_list} FROM {staging}",  # noqa: S608
+                        f"INSERT INTO {target} ({column_list}) SELECT {selected} FROM {staging}",  # noqa: S608
+                        [insert_timestamp],
                     ).fetchall()
                 finally:
                     # E.g. in a transaction that the failed INSERT aborted, which drops it anyway
@@ -251,6 +274,11 @@ class DuckDBBackend(Backend):
                 target,
             )
         return target
+
+    def _has_time_zone(self, target: str) -> bool:
+        """Return whether the INSERT_TIMESTAMP column of the table `target` is a TIMESTAMP WITH TIME ZONE."""
+        relation = self.duckdb_client.query(f"SELECT {quote_identifier('INSERT_TIMESTAMP')} FROM {target} LIMIT 0")  # noqa: S608
+        return str(relation.types[0]) == "TIMESTAMP WITH TIME ZONE"
 
     def write_problem(self, table: str) -> str | None:
         """Return why `table` can't be written: its database is attached read-only, or its schema doesn't exist.

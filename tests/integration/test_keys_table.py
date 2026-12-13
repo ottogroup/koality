@@ -249,6 +249,35 @@ def test_duckdb_writes_more_keys_than_a_batch_in_one_insert_from_a_temp_table(
     assert conn.execute("SELECT COUNT(*) FROM duckdb_tables() WHERE temporary").fetchone() == (0,)
 
 
+@pytest.mark.parametrize("batch_size", [10, 3])
+def test_the_keys_insert_timestamp_is_the_instant_in_a_timestamptz_column(
+    batch_size: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In one INSERT and through the TEMP table, in a session time zone other than UTC.
+
+    https://github.com/ottogroup/koality/issues/684, https://github.com/ottogroup/koality/issues/694
+    """
+    monkeypatch.setattr(DuckDBBackend, "INSERT_BATCH_SIZE", batch_size)
+    conn = duckdb.connect()
+    conn.execute("SET TimeZone = 'America/Los_Angeles'")
+    names = {**keys_columns("IDENTIFIER", DuckDBBackend.TYPE_NAMES), "INSERT_TIMESTAMP": "TIMESTAMPTZ"}
+    conn.execute(f"CREATE TABLE failing_keys ({', '.join(f'"{name}" {type_}' for name, type_ in names.items())})")
+    rows = [{"DATE": "2024-01-10", "METRIC_NAME": "m", "KEYS": json.dumps({"id": key})} for key in range(5)]
+
+    DuckDBBackend(conn, "", None).write_keys(
+        "failing_keys",
+        rows,
+        "IDENTIFIER",
+        dt.datetime(2024, 1, 11, tzinfo=dt.UTC),
+    )
+
+    written = conn.execute(
+        """SELECT DISTINCT timezone('UTC', "INSERT_TIMESTAMP"), COUNT(*) FROM failing_keys GROUP BY 1""",
+    )
+    assert written.fetchall() == [(dt.datetime(2024, 1, 11), 5)]  # noqa: DTZ001
+
+
 def test_the_run_s_keys_are_made_as_the_backend_reads_them(monkeypatch: pytest.MonkeyPatch) -> None:
     """Not a list of them all: a backend writing them in batches holds a batch's rows.
 
