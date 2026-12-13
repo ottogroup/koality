@@ -61,6 +61,16 @@ def test_a_boolean_filter_value_is_shown_as_in_sql() -> None:
     assert "active: active = TRUE" in to_text(explanation)
 
 
+def test_an_identifier_filter_without_a_value_and_not_equal_is_shown_as_is_not_null() -> None:
+    """As the query applies it (https://github.com/ottogroup/koality/issues/551)."""
+    shop = {"column": "shop", "value": None, "operator": "!=", "type": "identifier"}
+    explanation = explain(
+        _config({"check_type": "CountCheck", "check_column": "*", "filters": {"shop": shop}, "lower_threshold": 1}),
+    )
+
+    assert "shop: shop IS NOT NULL (type identifier)" in to_text(explanation)
+
+
 def test_unbounded_thresholds_are_null_and_iqr_thresholds_come_from_the_data() -> None:
     """An infinite threshold is None; an IqrOutlierCheck's thresholds aren't configured but computed."""
     explanation = explain(

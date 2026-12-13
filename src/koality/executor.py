@@ -285,7 +285,13 @@ def _filter_columns(filters: dict[str, dict[str, Any]], *, fetched: bool) -> set
         _filter["column"]
         for _filter in filters.values()
         if "column" in _filter
-        and (fetched or _filter.get("type") != "identifier" or _filter.get("value") not in (None, "*"))
+        and (
+            fetched
+            or _filter.get("type") != "identifier"
+            or _filter.get("value") not in (None, "*")
+            # IS NOT NULL (https://github.com/ottogroup/koality/issues/551)
+            or (_filter.get("value") is None and _filter.get("operator", "=") == "!=")
+        )
     }
 
 
