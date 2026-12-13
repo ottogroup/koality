@@ -575,6 +575,10 @@ Types of changes:
   ([#501](https://github.com/ottogroup/koality/issues/501))
 - The GitHub Actions recipe restores no cache (no uv cache, no cache of DuckDB's extensions) in its job, which holds
   the warehouse's credentials ([#497](https://github.com/ottogroup/koality/issues/497))
+- A `database_setup` variable value with a quote is masked in each spelling: as given, with `''` read as `'` and with
+  `'` doubled, and so for `"`. A value passed SQL-escaped (`-dsv "TOKEN=Pa55''word"`, for `'${TOKEN}'`) was shown
+  unmasked in DuckDB's errors, which repeat it with one `'`; the docs say that a value is inserted as text, so a `'` in
+  it is doubled inside a SQL string ([#625](https://github.com/ottogroup/koality/issues/625))
 
 ## [1.1.0] - 2026-12-08
 
