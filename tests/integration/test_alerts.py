@@ -190,10 +190,12 @@ def test_a_failure_to_send_is_logged_and_keeps_the_result(
     tmp_path: Path,
     webhook: Webhook,
     caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
     url: str,
     reason: str,
 ) -> None:
     """A webhook that fails, or a URL that can't be resolved, is logged (without the URL); the exit code stays."""
+    monkeypatch.setattr("koality.alerts._RETRY_WAITS", (0, 0))
     webhook.status = 500
     full_url = f"{webhook.url}{url}" if url.startswith("/") else url
     config = _config(tmp_path, [{"type": "slack", "url": full_url}], [{"name": "o", "checks": [PASSING, FAILING]}])

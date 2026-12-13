@@ -175,12 +175,13 @@ Types of changes:
   `compare_columns`, `forbidden`, `diagnostics.key_columns`, ...) from names separated by commas, as `drop_filters`,
   e.g. `-o check_bundles.orders.tags=nightly,slow` (or `[nightly, slow]`); an empty value is an empty list
   ([#636](https://github.com/ottogroup/koality/issues/636))
+- An alert to a webhook that answers `429` or a `5xx`, or that can't be reached, is tried again, three times in all
+  (after its `Retry-After`, up to 5 seconds, or after 1, then 3 seconds), within the alert's 30 seconds; another
+  `4xx`, a TLS error or a webhook that was sent the alert but didn't answer isn't
+  ([#674](https://github.com/ottogroup/koality/issues/674))
 
 ### Changed
 
-- **BREAKING:** `CheckExecutor` takes only its documented arguments: an unknown keyword raises a `TypeError` instead
-  of being accepted and ignored since 0.x (e.g. a misspelled `send_alert=False`, which sent the alerts), and its
-  unused `kwargs` attribute is gone ([#695](https://github.com/ottogroup/koality/issues/695))
 - koality's own DuckDB connection runs in UTC (`SET TimeZone = 'UTC'`): a date filter on a TIMESTAMPTZ column selects
   its rows of the UTC day, not of the machine's time zone's day, as koality's dates (e.g. `today`) are UTC, and so
   do your own SQL's time functions (`current_date`, `date_trunc('day', …)` of a TIMESTAMPTZ) in a `CustomSqlCheck` or
@@ -246,7 +247,6 @@ Types of changes:
   `log_path`). If writing the results fails, the checks' alert still goes out, then the error's; if it's interrupted,
   none, as from any interrupted run (before, the checks' alert had gone out). The webhook's JSON report of the checks'
   alert now has the run's `insert_timestamp` ([#647](https://github.com/ottogroup/koality/issues/647))
-
 - A misspelled `check_type` (also of the defaults), option or key names the closest valid one (`Did you mean
   'NullRatioCheck'?`, also for `null_ratio`) and the check by its bundle and index, and links the check types' docs
   instead of listing all 30;
@@ -263,6 +263,15 @@ Types of changes:
   `<unicode string>`, and `koality run` names the configuration as the other commands do; an unquoted `*` (e.g.
   `check_column: *`) gets a hint that YAML reads it as an alias
   ([#661](https://github.com/ottogroup/koality/issues/661))
+- A relative path in `database_setup` (e.g. `ATTACH 'shop.duckdb'`) is relative to the directory koality runs in, not
+  to the configuration's file: the docs say so and advise `(READ_ONLY)` for a database only read, and an `ATTACH`
+  that created a new, empty database at a relative path (also one with `sqlite:` or `ducklake:`) is warned of, naming
+  the directory ([#656](https://github.com/ottogroup/koality/issues/656))
+- README: 29 check types, and `koality extensions list` among the commands; a unit test compares both with the code
+  ([#660](https://github.com/ottogroup/koality/issues/660))
+- **BREAKING:** `CheckExecutor` takes only its documented arguments: an unknown keyword raises a `TypeError` instead
+  of being accepted and ignored since 0.x (e.g. a misspelled `send_alert=False`, which sent the alerts), and its
+  unused `kwargs` attribute is gone ([#695](https://github.com/ottogroup/koality/issues/695))
 
 ### Deprecated
 
@@ -279,16 +288,10 @@ Types of changes:
 
 ### Fixed
 
-- **BREAKING:** A check with a `database_accessor` (or a two-table check's `left_accessor`/`right_accessor`) run on
-  its own (`check.check(con)`, e.g. one of `create_checks`) raises a `KoalityError` instead of reading the same-named
-  table of the connection's current database, also for an accessor naming that database (e.g. `memory`): only
-  `CheckExecutor` fetches the accessor's data, which the check reads ([#689](https://github.com/ottogroup/koality/issues/689))
-- `Config.model_dump_json()` reads back with `Config.model_validate_json()`: an open threshold is written as
-  `"-Infinity"` or `"Infinity"`, not as `null`, also by `model_dump(mode="json")` ([#690](https://github.com/ottogroup/koality/issues/690))
-- **BREAKING:** `Selection(bundles="orders_eu")` selects the bundle `orders_eu`, not every bundle whose name is part
-  of the text (a single name of any field is that one); and `CheckExecutor` refuses a selection naming what the
-  configuration doesn't have (e.g. a misspelled bundle, or an `exclude_tags` tag no check has), as `koality run
-  --bundle` does, instead of running no check and reading green ([#698](https://github.com/ottogroup/koality/issues/698))
+- Postgres: a filter with negative infinity (`x > -inf`, `value: "-inf"`, also in an `IN` list) selects DuckDB's rows:
+  the `postgres` extension sent it as `'inf'` in the filter it pushes into its scan, so `x > -inf` selected no rows
+  and `x = -inf` the `+Infinity` ones. Such a filter is applied in DuckDB only, and a check with it isn't computed at
+  the source ([#704](https://github.com/ottogroup/koality/issues/704))
 - A key written twice in a mapping of a configuration or an included file (e.g. a second `checks:` of a bundle,
   which dropped the first one's checks) is a configuration error naming the key and its line, not the last one kept
   silently ([#634](https://github.com/ottogroup/koality/issues/634))
@@ -633,6 +636,23 @@ Types of changes:
 - The README's databases table lists the databases the docs' support table has (DuckLake, ClickHouse, files on Azure
   and Google Cloud Storage, Delta, Unity Catalog, Redshift, Databricks, Oracle), as tested there, which a unit test
   keeps so, and its commands `koality print` ([#633](https://github.com/ottogroup/koality/issues/633))
+- An unquoted ISO timestamp in YAML (`2024-03-20T12:00:00Z`) as a filter value, in a `value_set` or as a
+  `RangeRatioCheck` bound is the text it's written as, as a quoted one, not Python's text of a datetime
+  (`'2024-03-20 12:00:00+00:00'`), which a text column of ISO timestamps doesn't match. As of a quoted one, an
+  identifier filter's results get it in their `IDENTIFIER`, and at a source comparing text by a collation (SQL Server,
+  MySQL, MariaDB) a range filter of it is applied in DuckDB ([#682](https://github.com/ottogroup/koality/issues/682))
+- With a `database_accessor`, a value of a table's date filter column that DuckDB can't convert to a date (e.g. an
+  empty text) is the `ERROR` of the checks reading that table's rows, as without one, not the run's error, which
+  stopped the other tables' checks and wrote no results or report
+  ([#683](https://github.com/ottogroup/koality/issues/683))
+- `INSERT_TIMESTAMP` is the run's instant also in an existing `result_table` or `keys_table` whose column is a
+  `TIMESTAMP WITH TIME ZONE` (e.g. Postgres' `timestamptz`, ClickHouse's `DateTime64(6, 'UTC')`) with `SET TimeZone`
+  in `database_setup`, not off by the session time zone's offset, and `adaptive_thresholds` read it so
+  ([#684](https://github.com/ottogroup/koality/issues/684))
+- A relative date whose offset leaves the range of dates (e.g. `today-20240105`), in a filter or `--from/--to`, and a
+  `--from/--to` that moves the run's day or its checks' relative dates out of it, are a configuration or usage error
+  (exit code 2), not an `OverflowError`'s traceback; a window reaching before year 1 fetches all days up to its day
+  ([#685](https://github.com/ottogroup/koality/issues/685))
 - The report of a run that stopped after its checks (or some days') had results read as a clean run (e.g. a Markdown ✅
   and a JUnit XML without errors for a `--from/--to` run that failed on its third day): it now says so, a Markdown 💥
   headline with a line that says why, a JUnit suite `koality run` with an `<error>`, and the JSON report's `error` and
@@ -648,9 +668,46 @@ Types of changes:
 - `koality explain --bundle/--check-type/--tag` showed fetch and aggregate queries that read the columns, rows and
   aggregates of the checks it left out, and estimated their cost; it now stages and fetches for the selected checks
   only, as a run of them ([#642](https://github.com/ottogroup/koality/issues/642))
+- `koality init --table` no longer proposes a threshold that can't fail: a `NullRatioCheck` with
+  `upper_threshold: 1.0` (a column NULL in (nearly) all profiled rows; one NULL in 95% gets 0.99) or a
+  `ValueSetCheck` with `lower_threshold: 0.0` isn't proposed, and a `RelCountChangeCheck` gets a `lower_threshold` of
+  at least -0.99, or none for a day whose count fell by more than 99%; the file's header names them, as
+  `init.propose_config` does in its new `notes` ([#657](https://github.com/ottogroup/koality/issues/657))
+- `koality init --table` profiles a date column's latest date that isn't far ahead (e.g. not `9999-12-31`) when every
+  date column's latest is, with a warning, and warns of a latest day with more than 50% fewer rows than the 7 days
+  before (it may be incomplete) ([#658](https://github.com/ottogroup/koality/issues/658))
+- An alert is given up after 30 seconds in all: a webhook (or a proxy) that answered a byte at a time kept the run
+  waiting for as long as it sent, before its results were written, as the 10 seconds were per read; and one that
+  answered with an endless body had it read into memory. A success's body isn't read now, an error's only its first
+  8 KiB within 2 seconds; a server's reason phrase is logged cut to 200 characters as its body, and an answer cut
+  short or that isn't HTTP (e.g. a status line received in part) not at all
+  ([#677](https://github.com/ottogroup/koality/issues/677))
+- Names and values from the data in an alert are shown as they are, not as markup: a Teams card escapes their
+  Markdown (a value `[text](url)` was a link, `**x**` bold) and breaks a `{{DATE(...)}}` function's `{{`, and a Slack
+  message sets their `*`, `_` (other than within a word), `~` and backticks apart with a zero-width space, as Slack
+  has no escape for them ([#672](https://github.com/ottogroup/koality/issues/672))
+- **BREAKING:** A check with a `database_accessor` (or a two-table check's `left_accessor`/`right_accessor`) run on
+  its own (`check.check(con)`, e.g. one of `create_checks`) raises a `KoalityError` instead of reading the same-named
+  table of the connection's current database, also for an accessor naming that database (e.g. `memory`): only
+  `CheckExecutor` fetches the accessor's data, which the check reads ([#689](https://github.com/ottogroup/koality/issues/689))
+- `Config.model_dump_json()` reads back with `Config.model_validate_json()`: an open threshold is written as
+  `"-Infinity"` or `"Infinity"`, not as `null`, also by `model_dump(mode="json")` ([#690](https://github.com/ottogroup/koality/issues/690))
+- **BREAKING:** `Selection(bundles="orders_eu")` selects the bundle `orders_eu`, not every bundle whose name is part
+  of the text (a single name of any field is that one); and `CheckExecutor` refuses a selection naming what the
+  configuration doesn't have (e.g. a misspelled bundle, or an `exclude_tags` tag no check has), as `koality run
+  --bundle` does, instead of running no check and reading green ([#698](https://github.com/ottogroup/koality/issues/698))
 
 ### Security
 
+- MySQL and MariaDB: a filter's text value with a backslash (e.g. a Windows path) on a table of the
+  `database_accessor` (or a two-table check's side there) can't change the statement sent to the server any more, and
+  selects DuckDB's rows. The `mysql` extension wrote it unescaped into the filter it pushes
+  into its scan, where MySQL reads a backslash as an escape: other rows, a syntax error, or, with
+  `aggregate_at_source`, a value (e.g. from a `database_setup` variable) that ended the literal and added a condition
+  (`OR 1=1`). Such a filter is applied in DuckDB only, and a check with it isn't computed at the source; a backend says
+  per filter whether its source applies it as DuckDB does (`SqlDialect.filter_at_source`)
+  ([#701](https://github.com/ottogroup/koality/issues/701)). So too at Postgres, which reads a backslash so with
+  `standard_conforming_strings` off ([#716](https://github.com/ottogroup/koality/issues/716))
 - An alert URL that Python's `urlsplit` rejects (e.g. an unclosed `[`, a character NFKC changes in a
   `user:password@`, or a password with an unencoded `?` or `#`) no longer raises out of sending, which skipped the
   other destinations and logged the URL's netloc with its password: that destination's failure is logged without the
@@ -722,6 +779,9 @@ Types of changes:
   yanked first, and zizmor (`poe check_githubactions`) audits `.github/`, Dependabot's configuration too, not only the
   workflows. The Coverage, Docs and Release workflows grant no permissions at the workflow level (`permissions: {}`);
   each job grants its own ([#626](https://github.com/ottogroup/koality/issues/626))
+- An alert's failure logged a proxy's error that repeats the request's `Proxy-Authorization` with the proxy's
+  credentials (`HTTP_PROXY`'s or `HTTPS_PROXY`'s `user:password`, base64): they're masked as the alert URL's are
+  ([#673](https://github.com/ottogroup/koality/issues/673))
 
 ## [1.1.0] - 2026-12-08
 

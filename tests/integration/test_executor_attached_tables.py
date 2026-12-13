@@ -297,3 +297,45 @@ def test_malformed_table_name_fails_before_running(database_accessor: str, table
     """An unparsable or over-qualified table name is rejected when checks are created."""
     with pytest.raises(KoalityError, match="Invalid table name"):
         _run(_config(table, database_accessor=database_accessor))
+
+
+@pytest.mark.parametrize("database_accessor", ["warehouse", ""])
+@pytest.mark.parametrize("variant", ["plain", "key_columns", "aggregate_at_source", "wrapped"])
+def test_a_date_filter_value_that_isnt_a_date_is_its_tables_checks_error(database_accessor: str, variant: str) -> None:
+    """Not the run's error: the other tables' checks run (https://github.com/ottogroup/koality/issues/683)."""
+    prefix = f"{database_accessor}." if database_accessor else ""
+    attach = f"ATTACH ':memory:' AS {database_accessor};" if database_accessor else ""
+    check = {"check_type": "CountCheck", "check_column": "*", "lower_threshold": 1}
+    if variant == "key_columns":
+        check["diagnostics"] = {"key_columns": ["amount"]}
+
+    def bundle(name: str, column: str) -> dict:
+        filters = {"day": {"column": column, "value": "2024-01-05", "type": "date"}}
+        return {"name": name, "defaults": {"table": name, "filters": filters}, "checks": [check]}
+
+    config = Config.model_validate(
+        {
+            "name": "bad_date",
+            "database_setup": f"{attach}"  # noqa: S608
+            f"CREATE TABLE {prefix}orders AS SELECT * FROM (VALUES ('2024-01-05', 1), ('', 3)) v(order_date, amount);"
+            f"CREATE TABLE {prefix}customers AS SELECT DATE '2024-01-05' AS created, 1 AS amount;",
+            "database_accessor": database_accessor,
+            "defaults": {"aggregate_at_source": variant == "aggregate_at_source"},
+            "check_bundles": [bundle("orders", "order_date"), bundle("customers", "created")],
+        },
+    )
+    executor = CheckExecutor(config, send_alerts=False)
+    try:
+        if variant == "wrapped":
+            _with_wrapped_queries(executor)
+        results = executor.run()
+    finally:
+        executor.duckdb_client.close()
+
+    assert [(result["TABLE"], result["RESULT"]) for result in results] == [
+        ("orders", "ERROR"),
+        ("customers", "SUCCESS"),
+    ]
+    message = executor.checks[0].message
+    assert 'Conversion Error: invalid date field format: ""' in message
+    assert "koality_stage" not in message

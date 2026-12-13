@@ -351,26 +351,21 @@ def _is_missing_table(error: object) -> bool:
     return False
 
 
-def source_filters(filters: dict[str, dict[str, Any]], dialect: SqlDialect) -> dict[str, dict[str, Any]]:
-    """Return the `filters` a source applies to the rows it sends, which DuckDB then filters again exactly.
+def source_filters(
+    filters: dict[str, dict[str, Any]],
+    dialect: SqlDialect,
+    table: str | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Return the `filters` (of a check on `table`) a source applies to the rows it sends; DuckDB filters them again.
 
-    All of them, but at a source comparing text by a collation (`compares_text_exactly`, e.g. SQL Server's,
-    case-insensitive and ignoring trailing spaces) only the text filters that select there DuckDB's rows and maybe more:
-    `=`, `IN` and `LIKE`. The others (`!=`, `NOT IN`, `NOT LIKE`, a range) would drop rows there that DuckDB keeps, e.g.
-    'OK' for `!= 'ok'`, also a range with a date as text (e.g. of `parse_as_date`) on a text column, e.g. '2024-01-10 '
-    for `> '2024-01-10'`, as koality doesn't know the column's type (https://github.com/ottogroup/koality/issues/526).
+    Those the source applies to select DuckDB's rows and maybe more (`SqlDialect.filter_at_source`); the others are
+    applied in DuckDB only. E.g. at a source comparing text by a collation (`compares_text_exactly`, e.g. SQL Server's,
+    case-insensitive and ignoring trailing spaces) a `!=`, `NOT IN`, `NOT LIKE` or range text filter would drop rows
+    there that DuckDB keeps, e.g. 'OK' for `!= 'ok'`, also a range with a date as text (e.g. of `parse_as_date`) on a
+    text column, e.g. '2024-01-10 ' for `> '2024-01-10'`, as koality doesn't know the column's type
+    (https://github.com/ottogroup/koality/issues/526).
     """
-    if dialect.compares_text_exactly:
-        return filters
-
-    def narrows(cfg: dict[str, Any]) -> bool:
-        value = cfg.get("value")
-        values = value if isinstance(value, (list, tuple)) else [value]
-        if cfg.get("type") == "date" or not any(isinstance(item, str) for item in values):
-            return False
-        return cfg.get("operator", "=") not in ("=", "IN", "LIKE")
-
-    return {name: cfg for name, cfg in filters.items() if not narrows(cfg)}
+    return {name: cfg for name, cfg in filters.items() if dialect.filter_at_source(cfg, table) != "none"}
 
 
 def _metric_name(metric_name: str | None) -> str | None:
@@ -582,6 +577,9 @@ class DataQualityCheck(abc.ABC):
     #: With `aggregate_at_source`, its row in `aggregate_table` if that has one per identifier value
     #: (`koality_segment`), staged for checks differing only in that value (https://github.com/ottogroup/koality/issues/538)
     aggregate_segment: int | None = None
+    #: Why its table's rows couldn't be fetched, for a value of the data (e.g. a date filter's text that isn't a date),
+    #: set by the executor: the check's error, not the run's (https://github.com/ottogroup/koality/issues/683)
+    fetch_error: str | None = None
 
     def __init__(
         self,
@@ -1035,6 +1033,9 @@ class DataQualityCheck(abc.ABC):
         self._require_staged_data()
         # Nothing of an earlier call's
         self.data_check_error = None
+        if self.fetch_error is not None:
+            # Its rows weren't fetched, which is its error (see `_query_result`)
+            return None
         try:
             rows = execute_query(
                 self.assemble_data_exists_query(),
@@ -1087,6 +1088,9 @@ class DataQualityCheck(abc.ABC):
 
     def _query_result(self, duckdb_client: duckdb.DuckDBPyConnection) -> tuple[list[dict], QueryError]:
         """Return the check query's rows and error; the data-exists query's error, if it couldn't read the filters."""
+        if self.fetch_error is not None:
+            # As its filters' error would be without a database_accessor
+            raise CheckError(self.fetch_error)
         if self.data_check_error is not None:
             # The same filters' or column's error, which the check's own query may not read (e.g. a CustomSqlCheck
             # without {where})
@@ -5092,6 +5096,7 @@ class FreshnessCheck(SourceQueryCheck):
         filters = source_filters(
             {name: cfg for name, cfg in self.filters.items() if cfg.get("type") != "date"},
             dialect,
+            self.table,
         )
         where = self.assemble_where_statement(filters, strip_dotted_columns=False, dialect=dialect)
         # Cast with the source's own safe cast, which may parse some text otherwise than DuckDB's: there are no rows
@@ -5403,6 +5408,7 @@ class DateGapCheck(SourceQueryCheck):
         filters = source_filters(
             {name: cfg for name, cfg in self.filters.items() if cfg.get("type") != "date"},
             dialect,
+            self.table,
         )
         where = self.assemble_where_statement(filters, strip_dotted_columns=False, dialect=dialect)
         day = dialect.date_column(dialect.column(self.check_column))
