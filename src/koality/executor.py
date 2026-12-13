@@ -63,6 +63,7 @@ from koality.models import (
 from koality.utils import (
     _PLAIN_NAME,
     DUCKDB_DIALECT,
+    attached_databases,
     fixed_run_day,
     flat_column,
     format_sql,
@@ -2637,8 +2638,12 @@ class CheckExecutor:
                 )
 
     def _log_fatal(self, msg: str, error: BaseException) -> None:
-        """Log `msg` about `error`, which stops the run, with its traceback, masked_values masked."""
-        self._log_traceback(logging.ERROR, msg, error)
+        """Log `msg` about `error`, which stops the run, with its traceback, masked_values masked.
+
+        At debug level (`koality run -v`): the error raised for it says it, and a user's mistake such as a misspelled
+        column doesn't need koality's traceback (https://github.com/ottogroup/koality/issues/655).
+        """
+        self._log_traceback(logging.DEBUG, msg, error)
 
     def _log_traceback(self, level: int, msg: str, error: BaseException) -> None:
         """Log `msg` about `error` at `level`, with its traceback, masked_values masked.
@@ -2670,7 +2675,11 @@ class CheckExecutor:
             # From now on, we query the in-memory DB, so we don't need the accessor
             cache_key = self._get_dataset_cache_key(check_instance)
             if cache_key not in self._data_existence_cache:
-                self._data_existence_cache[cache_key] = check_instance.find_empty_table(self.duckdb_client)
+                try:
+                    self._data_existence_cache[cache_key] = check_instance.find_empty_table(self.duckdb_client)
+                except DatabaseError as e:
+                    self._note_missing_accessor(e, check_instance.table)
+                    raise
                 self._data_check_errors[cache_key] = check_instance.data_check_error
             else:
                 # Its filters' or column's error too, which its own query may not read
@@ -2937,6 +2946,26 @@ class CheckExecutor:
         self._send_checks_alerts()
 
         return self.result_dicts
+
+    def _note_missing_accessor(self, error: DatabaseError, table: str) -> None:
+        """Add a note to `error` of reading `table` naming the attached databases, if it's missing from DuckDB's own.
+
+        Without a database_accessor, a table without a catalog is read from the current database (DuckDB's own, unless
+        database_setup has a `USE`), though database_setup may attach the one that has it (https://github.com/ottogroup/koality/issues/659).
+        """
+        if self.config.database_accessor or len(split_table_name(table)) > 1 or not _is_missing_table(error.__cause__):
+            return
+        try:
+            (current,) = self.duckdb_client.execute("SELECT current_database()").fetchone() or (None,)
+            attached = [name for name in attached_databases(self.duckdb_client) if name != current]
+        except duckdb.Error:
+            return
+        if attached:
+            error.add_note(
+                f"Without a database_accessor, the tables are read from the current database ({current}); attached "
+                f"databases: {', '.join(attached)}. Set e.g. `database_accessor: {attached[0]}` to read the tables "
+                "there.",
+            )
 
     def _send_checks_alerts(self) -> None:
         """Send the config's alerts about the checks' results (`koality.alerts.send_alerts`), if `send_alerts`.

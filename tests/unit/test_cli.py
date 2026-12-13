@@ -1131,6 +1131,57 @@ class TestOverwrites:
         with pytest.raises(click.BadParameter, match=r"Bundle 'nonexistent' not found"):
             _apply_overwrites_to_dict(config_dict, [("check_bundles.nonexistent.filters.date", "2023-01-01")])
 
+    @pytest.mark.parametrize(
+        ("path", "message"),
+        [
+            (
+                "partition_dat",
+                (
+                    "Can't set partition_dat: no filter or setting named 'partition_dat' (the defaults' filters: "
+                    "'partition_date'). Did you mean 'partition_date'?"
+                ),
+            ),
+            (
+                "defaults.monitor_onl",
+                "named 'monitor_onl' (the defaults' filters: 'partition_date'). Did you mean 'monitor_only'?",
+            ),
+            ("xyz", "named 'xyz' (the defaults' filters: 'partition_date')."),
+            (
+                "shop",
+                (
+                    "Can't set shop: 'shop' is a filter of a bundle or check: set check_bundles.b.shop or "
+                    "check_bundles.b.1.shop"
+                ),
+            ),
+            (
+                "database_accessor",
+                (
+                    "Can't set database_accessor: -o sets the defaults' settings and filters, not the "
+                    "configuration's database_accessor"
+                ),
+            ),
+        ],
+    )
+    def test_apply_overwrites_names_the_closest_filter_or_setting(self, path: str, message: str) -> None:
+        """Not the defaults' "Unknown key(s)" of a name taken as a setting (https://github.com/ottogroup/koality/issues/654)."""
+        config_dict = {
+            "name": "c",
+            "defaults": {"filters": {"partition_date": {"column": "d", "type": "date"}}},
+            "check_bundles": [
+                {
+                    "name": "b",
+                    "defaults": {"filters": {"shop": {"column": "s"}}},
+                    "checks": [{"filters": {"day": {}}}, {"filters": {"shop": {"value": "A"}}}],
+                },
+            ],
+        }
+
+        with pytest.raises(click.BadParameter) as excinfo:
+            _apply_overwrites_to_dict(config_dict, [(path, "2024-01-01")])
+
+        assert message in excinfo.value.message
+        assert excinfo.value.message.endswith(message)
+
     def test_apply_overwrites_bundle_not_found_shows_available(self) -> None:
         """Test that error message shows available bundles."""
         config_dict = {
@@ -2320,6 +2371,18 @@ def test_an_error_names_its_causes_while_they_are_koality_s_with_causes() -> Non
     # A chain that comes back to an error ends there
     source.__cause__ = error
     assert _with_causes(error) == "Failed to load data for table missing: Could not read the source"
+
+
+def test_an_error_ends_with_its_notes() -> None:
+    """E.g. the attached databases of a missing table's (https://github.com/ottogroup/koality/issues/659)."""
+    error = DatabaseError("Error while executing data check query on orders")
+    error.__cause__ = duckdb.CatalogException("Table with name orders does not exist!")
+    error.add_note("attached databases: shop")
+
+    assert _with_causes(error) == (
+        "Error while executing data check query on orders: Table with name orders does not exist!\n"
+        "attached databases: shop"
+    )
 
 
 def test_an_error_leaves_out_a_cause_its_message_ends_with() -> None:
