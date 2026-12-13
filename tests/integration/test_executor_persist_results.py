@@ -556,3 +556,51 @@ def test_the_result_accessor_s_database_is_checked(tmp_path: Path) -> None:
 
     (problem,) = executor.find_missing_columns()
     assert "its database 'readonly_results' is attached read-only" in problem
+
+
+def test_identifiers_of_other_operators_are_their_own_results(duckdb_client: duckdb.DuckDBPyConnection) -> None:
+    """A check of `shop != 'SHOP01'` or `shop IN (...)` isn't stored as one of `shop = 'SHOP01'`.
+
+    https://github.com/ottogroup/koality/issues/608
+    """
+    duckdb_client.execute(
+        "CREATE TABLE orders AS SELECT DATE '2024-01-01' AS d, i, ['SHOP01', 'SHOP02', 'SHOP03'][i % 3 + 1] AS shop "
+        "FROM range(6) t(i);",
+    )
+    conditions = [
+        {"value": "SHOP01"},
+        {"value": "SHOP01", "operator": "!="},
+        {"value": ["SHOP02", "SHOP01"], "operator": "IN"},
+        {"value": "SHOP0%", "operator": "LIKE"},
+    ]
+    config = Config.model_validate(
+        {
+            "name": "persist",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {
+                "result_table": "dqm_results",
+                "filters": {"d": {"column": "d", "value": "2024-01-01", "type": "date"}},
+            },
+            "check_bundles": [
+                {
+                    "name": "orders",
+                    "defaults": {"table": "orders", "check_type": "CountCheck", "check_column": "*"},
+                    "checks": [
+                        {"lower_threshold": 1, "filters": {"shop": {"column": "shop", "type": "identifier", **c}}}
+                        for c in conditions
+                    ],
+                },
+            ],
+        },
+    )
+
+    CheckExecutor(config, duckdb_client=duckdb_client).run()
+
+    rows = duckdb_client.execute('SELECT "IDENTIFIER", "VALUE" FROM dqm_results ORDER BY ALL').fetchall()
+    assert rows == [
+        ("shop IN (SHOP01, SHOP02)", 4),
+        ("shop LIKE SHOP0%", 6),
+        ("shop!=SHOP01", 4),
+        ("shop=SHOP01", 2),
+    ]

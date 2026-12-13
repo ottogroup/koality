@@ -429,6 +429,10 @@ The `identifier_format` option controls how the identifier filter value appears 
 
 **Default**: `identifier`
 
+An identifier filter with another `operator` than `=` names its results with it: `shop_code!=SHOP001`,
+`shop_code IN (SHOP001, SHOP002)`, `shop_code LIKE SHOP%` (`!=SHOP001` ... with `filter_name` or `column_name`), see
+[Identifiers of other operators](identifier_filters.md#identifiers-of-other-operators).
+
 **Consistency requirement**: When using `filter_name` or `column_name` format, all identifier filters across all checks must use the same filter name or column name respectively. This ensures consistent column headers in results. The `identifier` format has no such restriction since it always uses `IDENTIFIER` as the column header.
 
 With `column_name`, an identifier filter on a struct's field (`column: meta.shop`) names the field `META.SHOP`. BigQuery

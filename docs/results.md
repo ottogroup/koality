@@ -11,7 +11,7 @@ Each check returns a result dictionary with the following fields:
 |-------------------|------------------------------------------------------------------|
 | `DATE`            | The date the check was run for                                   |
 | `METRIC_NAME`     | Name of the metric/check                                         |
-| `IDENTIFIER`      | Identifier value (format depends on `identifier_format` setting) |
+| `IDENTIFIER`      | Identifier value (format depends on `identifier_format` setting and the filter's [operator](identifier_filters.md#identifiers-of-other-operators)) |
 | `TABLE`           | Table being checked                                              |
 | `COLUMN`          | Column being checked                                             |
 | `VALUE`           | Actual value measured                                            |

@@ -233,3 +233,136 @@ def test_an_is_not_null_identifier_filter_is_named_so(
     )
     assert chk.identifier == identifier
     assert chk.identifier_column == identifier_column
+
+
+@pytest.mark.parametrize(
+    ("condition", "identifier", "value_only"),
+    [
+        ({"value": "DE"}, "shop_id=DE", "DE"),
+        ({"value": "DE", "operator": "!="}, "shop_id!=DE", "!=DE"),
+        ({"value": 3, "operator": ">="}, "shop_id>=3", ">=3"),
+        ({"value": 3, "operator": "<"}, "shop_id<3", "<3"),
+        ({"value": ["DE", "AT", "DE"], "operator": "IN"}, "shop_id IN (AT, DE)", "IN (AT, DE)"),
+        ({"value": ["DE", "AT"], "operator": "NOT IN"}, "shop_id NOT IN (AT, DE)", "NOT IN (AT, DE)"),
+        # A single value, written in SQL as a list of one (Python API)
+        ({"value": "DE", "operator": "IN"}, "shop_id IN (DE)", "IN (DE)"),
+        ({"value": {"DE", "AT"}, "operator": "IN"}, "shop_id IN (AT, DE)", "IN (AT, DE)"),
+        ({"value": "D%", "operator": "LIKE"}, "shop_id LIKE D%", "LIKE D%"),
+        ({"value": "D%", "operator": "NOT LIKE"}, "shop_id NOT LIKE D%", "NOT LIKE D%"),
+        # It selects no rows, whatever the operator
+        ({"value": "*", "operator": "!="}, "shop_id=*", "*"),
+    ],
+)
+@pytest.mark.parametrize("identifier_format", ["identifier", "filter_name", "column_name"])
+def test_an_identifier_filter_is_named_with_its_operator(
+    condition: dict,
+    identifier: str,
+    value_only: str,
+    identifier_format: str,
+) -> None:
+    """An operator other than "=" selects other rows than "=": its results are named with it.
+
+    https://github.com/ottogroup/koality/issues/608
+    """
+    chk = CountCheck(
+        database_accessor="",
+        database_provider=None,
+        table="t",
+        check_column="*",
+        filters={"shop": {"column": "shop_id", "type": "identifier", **condition}},
+        identifier_format=identifier_format,
+    )
+    assert chk.identifier == (identifier if identifier_format == "identifier" else value_only)
+    assert (
+        chk.identifier_column
+        == {"identifier": "IDENTIFIER", "filter_name": "SHOP", "column_name": "SHOP_ID"}[identifier_format]
+    )
+
+
+def _match_rate_check(left: dict, right: dict, identifier_format: str) -> MatchRateCheck:
+    return MatchRateCheck(
+        database_accessor="",
+        database_provider=None,
+        left_table="orders",
+        right_table="customers",
+        check_column="customer_id",
+        join_columns=["customer_id"],
+        filters={"shop": {"type": "identifier"}},
+        filters_left={"shop": left},
+        filters_right={"shop": right},
+        identifier_format=identifier_format,
+    )
+
+
+@pytest.mark.parametrize(
+    ("left", "right", "identifier", "value_only"),
+    [
+        # The right table's filter selects rows, the left one's only names the results
+        ({"column": "shop_l"}, {"column": "shop_r", "value": "DE"}, "shop_r=DE", "DE"),
+        ({"column": "shop_l"}, {"column": "shop_r", "operator": "!="}, "shop_r!=NULL", "!=NULL"),
+        ({"column": "shop_l", "value": "*"}, {"column": "shop_r", "value": "DE"}, "shop_r=DE", "DE"),
+        # And the other way around
+        ({"column": "shop_l", "value": "DE"}, {"column": "shop_r"}, "shop_l=DE", "DE"),
+        # Neither selects rows: the left one's
+        ({"column": "shop_l"}, {"column": "shop_r"}, "shop_l=ALL", "ALL"),
+        # Both select the same rows, of another column each: the left one's
+        ({"column": "shop_l", "value": "DE"}, {"column": "shop_r", "value": "DE"}, "shop_l=DE", "DE"),
+        # Both select other rows: both
+        (
+            {"column": "shop_l", "value": "DE"},
+            {"column": "shop_r", "value": "AT"},
+            "shop_l=DE vs shop_r=AT",
+            "DE vs AT",
+        ),
+        (
+            {"column": "shop_l", "value": "DE"},
+            {"column": "shop_r", "value": "DE", "operator": "!="},
+            "shop_l=DE vs shop_r!=DE",
+            "DE vs !=DE",
+        ),
+    ],
+)
+@pytest.mark.parametrize("identifier_format", ["identifier", "filter_name"])
+def test_a_two_table_check_is_named_after_the_filter_selecting_rows(
+    left: dict,
+    right: dict,
+    identifier: str,
+    value_only: str,
+    identifier_format: str,
+) -> None:
+    """A table's identifier filter that only names the results doesn't name a check whose other table's selects rows.
+
+    https://github.com/ottogroup/koality/issues/610
+    """
+    chk = _match_rate_check(left, right, identifier_format)
+    assert chk.identifier == (identifier if identifier_format == "identifier" else value_only)
+    assert chk.identifier_column == ("IDENTIFIER" if identifier_format == "identifier" else "SHOP")
+
+
+def test_an_identifier_filter_without_a_column_is_named_without_its_operator() -> None:
+    """Without a column it selects no rows (every row is checked): named as `=`, not as excluding rows.
+
+    https://github.com/ottogroup/koality/issues/608
+    """
+    chk = CountCheck(
+        database_accessor="",
+        database_provider=None,
+        table="t",
+        check_column="*",
+        filters={"shop": {"value": "DE", "operator": "!=", "type": "identifier"}},
+    )
+    assert chk.identifier == "DE"
+    assert "WHERE" not in chk.query
+
+
+def test_a_two_table_check_names_the_same_list_in_another_order_once() -> None:
+    """Both tables' filters select the same values, listed in another order: named once.
+
+    https://github.com/ottogroup/koality/issues/610
+    """
+    chk = _match_rate_check(
+        {"column": "shop", "value": ["DE", "AT"], "operator": "IN"},
+        {"column": "shop", "value": ["AT", "DE"], "operator": "IN"},
+        "identifier",
+    )
+    assert chk.identifier == "shop IN (AT, DE)"

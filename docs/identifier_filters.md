@@ -10,6 +10,35 @@ Set the global `identifier_format` in the `defaults` section of your YAML config
 - `filter_name`: result rows use the filter name as the column header (e.g., `SHOP_ID`) and the cell contains the identifier value only.
 - `column_name`: result rows use the database column name as the column header (e.g., `SHOP_CODE`) and the cell contains the identifier value only.
 
+## Identifiers of other operators
+
+An identifier filter with another `operator` than `=` selects other rows than `column = value`, so its results are named
+with its operator. Symbolic operators (`!=`, `<`, `<=`, `>`, `>=`) are joined to the column and value, word operators
+(`IN`, `NOT IN`, `LIKE`, `NOT LIKE`) are written with spaces, and a list as `(value, value)`, sorted and without
+duplicates, so the same values in another order keep their name:
+
+| Filter                                                  | `identifier`             | `filter_name` / `column_name` |
+|---------------------------------------------------------|--------------------------|-------------------------------|
+| `{column: shop, value: DE}`                             | `shop=DE`                | `DE`                          |
+| `{column: shop, value: DE, operator: "!="}`             | `shop!=DE`               | `!=DE`                        |
+| `{column: shop, value: null, operator: "!="}`           | `shop!=NULL`             | `!=NULL`                      |
+| `{column: items, value: 3, operator: ">="}`             | `items>=3`               | `>=3`                         |
+| `{column: shop, value: [DE, AT], operator: IN}`         | `shop IN (AT, DE)`       | `IN (AT, DE)`                 |
+| `{column: shop, value: [DE, AT], operator: NOT IN}`     | `shop NOT IN (AT, DE)`   | `NOT IN (AT, DE)`             |
+| `{column: shop, value: "D%", operator: LIKE}`           | `shop LIKE D%`           | `LIKE D%`                     |
+
+Up to koality 1.1.0, such filters' results were named as if their operator were `=` (`shop=DE` for `shop != 'DE'`,
+a list as `shop=['DE', 'AT']`): with their new identifiers, the history of their
+[adaptive thresholds](checks/index.md#adaptive-thresholds) in `result_table` starts anew.
+
+## Two-table checks
+
+A check of two tables (`MatchRateCheck`, `ReconciliationCheck`, `RowDiffCheck`) is named after the identifier filter
+that selects rows: the left table's, else the right table's, so a left table's filter that only names the results
+(no value) doesn't name a check whose right table's filter selects `DE` as one of every shop (`ALL`). If both tables'
+filters select rows, but other ones (another operator or value, not only another column), the result is named after
+both, the left one's first: `shop_l=DE vs shop_r=AT` (`DE vs AT` with `filter_name` or `column_name`).
+
 ## Naming-only identifier filters
 
 You may define an identifier-type filter in global `defaults` without specifying a concrete `column` or `value` when you only want to control the result column name. Example:

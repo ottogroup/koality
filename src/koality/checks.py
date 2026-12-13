@@ -37,7 +37,8 @@ from koality.utils import (
     flat_column,
     format_filter_value,
     format_sql,
-    identifier_column_name,
+    identifier_name,
+    identifier_selects,
     is_text_sql,
     parse_date,
     qualify_table_name,
@@ -466,7 +467,7 @@ class CheckOptions(TypedDict, total=False):
         filters: The check's filters by name, each with `column`, `value` and optionally `operator` and `type`
             (see [`FilterConfig`][koality.models.FilterConfig]).
         identifier_format: How the identifier filter appears in results: "identifier" (`column=value`), "filter_name"
-            or "column_name".
+            or "column_name" (see [`identifier_name`][koality.utils.identifier_name]).
         identifier_placeholder: The identifier shown when the identifier filter has no value (default "ALL").
         date_info: Text shown after the date in the failure message.
         extra_info: Text appended to the failure message.
@@ -783,30 +784,11 @@ class DataQualityCheck(abc.ABC):
         """Set `identifier` and `identifier_column` from the identifier filter of `filters`, formatted as configured."""
         identifier_filter_result = self.get_identifier_filter(filters)
         if identifier_filter_result:
-            filter_name, filter_config = identifier_filter_result
-            value = filter_config.get("value")
-            column = filter_config.get("column", "")
-            operator = "="
-            if value is None and filter_config.get("operator") == "!=" and column:
-                # It selects the rows whose column isn't NULL, not every row: named so, its results aren't those of
-                # a check over every row (https://github.com/ottogroup/koality/issues/593)
-                operator, value = "!=", "NULL"
-            elif value is None:
-                # No specific value: every identifier
-                value = self.identifier_placeholder
-
-            if self.identifier_format == "identifier":
-                # Format as "column=value"
-                self.identifier = f"{column}{operator}{value}" if column else str(value)
-                self.identifier_column = "IDENTIFIER"
-            elif self.identifier_format == "filter_name":
-                # Use filter name as column, value as-is
-                self.identifier = str(value) if operator == "=" else f"{operator}{value}"
-                self.identifier_column = filter_name.upper()
-            else:  # column_name
-                # Use database column name as column, value as-is
-                self.identifier = str(value) if operator == "=" else f"{operator}{value}"
-                self.identifier_column = identifier_column_name(column) if column else "IDENTIFIER"
+            self.identifier_column, self.identifier = identifier_name(
+                *identifier_filter_result,
+                self.identifier_format,
+                self.identifier_placeholder,
+            )
         else:
             self.identifier = "ALL"
             self.identifier_column = "IDENTIFIER"
@@ -1421,10 +1403,9 @@ class DataQualityCheck(abc.ABC):
             column = filter_dict.get("column")
             value = filter_dict.get("value")
             # Skip identifier filters that do not specify a concrete value (used only for naming); one of value None
-            # and "!=" selects IS NOT NULL (https://github.com/ottogroup/koality/issues/551)
-            if filter_dict.get("type") == "identifier" and (
-                value == "*" or (value is None and filter_dict.get("operator", "=") != "!=")
-            ):
+            # and "!=" selects IS NOT NULL (https://github.com/ottogroup/koality/issues/551). The rule names results
+            # too (https://github.com/ottogroup/koality/issues/610)
+            if filter_dict.get("type") == "identifier" and not identifier_selects(filter_dict):
                 continue
             # If column is not provided we cannot build a WHERE condition
             if column is None:
@@ -3165,7 +3146,8 @@ class TwoTableCheck(DataQualityCheck, abc.ABC):
             https://github.com/ottogroup/koality/issues/370).
         right_accessor: Likewise for the right table.
 
-    The checked day (the result's DATE) and identifier are the left table's, else the right table's.
+    The checked day (the result's DATE) is the left table's, else the right table's; the identifier that of the table
+    whose identifier filter selects rows, the left one's first (`shop_l=DE vs shop_r=AT` if both select other rows).
 
     """
 
@@ -3242,12 +3224,22 @@ class TwoTableCheck(DataQualityCheck, abc.ABC):
         ]
         if found:
             self.date_filter = found[0]
-        # Likewise the identifier: the left table's, else the right table's, also from a table's own filters, so the
-        # result isn't stored as ALL (https://github.com/ottogroup/koality/issues/347)
-        for table_filters in (self.filters_left, self.filters_right):
-            if self.get_identifier_filter(table_filters):
-                self._set_identifier(table_filters)
-                break
+        # Likewise the identifier, also from a table's own filters, so the result isn't stored as ALL
+        # (https://github.com/ottogroup/koality/issues/347): of the table whose identifier filter selects rows, not of
+        # one whose filter only names the results (https://github.com/ottogroup/koality/issues/610), the left one's
+        # first. Both selecting other rows (another operator or value), the result is named after both
+        named_by = [
+            named for named in map(self.get_identifier_filter, (self.filters_left, self.filters_right)) if named
+        ]
+        selecting = [named for named in named_by if identifier_selects(named[1])] or named_by[:1]
+        names = [identifier_name(*named, self.identifier_format, self.identifier_placeholder) for named in selecting]
+        if names:
+            self.identifier_column, self.identifier = names[0]
+        if len(names) > 1:
+            # Compared without their columns (e.g. `shop_l=DE` and `shop_r=DE` select the same shop)
+            conditions = {identifier_name(*named, "filter_name")[1] for named in selecting}
+            if len(conditions) > 1:
+                self.identifier = f"{names[0][1]} vs {names[1][1]}"
 
     def source_tables(self) -> list[str]:
         """Return the left and right tables; `table` is only a label for both."""

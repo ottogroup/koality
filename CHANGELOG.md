@@ -214,6 +214,14 @@ Types of changes:
 - An error raised while a check is created (e.g. a `RelCountChangeCheck` without a date filter) names its bundle and
   index, as the config's validation errors do: `Bundle 'orders', check 1 (RelCountChangeCheck): ...`
   ([#604](https://github.com/ottogroup/koality/issues/604))
+- **BREAKING:** Result identifiers change for two kinds of checks, so their history in `result_table` (of
+  `adaptive_thresholds`) starts anew: an identifier filter with another operator than `=` names its results with it,
+  `shop!=DE`, `shop>=3`, `shop IN (AT, DE)` (a list sorted, without duplicates), `shop LIKE D%` (`!=DE`,
+  `IN (AT, DE)` and so on with `filter_name` or `column_name` as `identifier_format`), no longer as `=` (`shop=DE`, a
+  list as `shop=['DE', 'AT']`), the results of `shop = 'DE'`; and a two-table check is named after the table whose identifier filter selects rows, no longer
+  after a left table's filter that only names the results (`ALL`), and after both tables' (`shop_l=DE vs shop_r=AT`)
+  when both select other rows ([#608](https://github.com/ottogroup/koality/issues/608),
+  [#610](https://github.com/ottogroup/koality/issues/610))
 
 ### Deprecated
 
