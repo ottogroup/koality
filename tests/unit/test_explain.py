@@ -245,3 +245,33 @@ def test_a_selection_without_aggregates_at_the_source_assumes_no_source() -> Non
     config.defaults.aggregate_at_source = True
 
     assert explain(config, check_types=["QuantileCheck"])["aggregates_assume_duckdb_source"] is False
+
+
+@pytest.mark.parametrize("aggregate_at_source", [False, True])
+def test_a_selection_fetches_and_stages_for_its_checks_only(aggregate_at_source: bool) -> None:  # noqa: FBT001
+    """As a run of them: not the columns, rows or aggregates of the checks it leaves out.
+
+    https://github.com/ottogroup/koality/issues/642
+    """
+
+    def config(*bundles: str) -> Config:
+        checks = {
+            "a": {"check_type": "CountCheck", "check_column": "*", "lower_threshold": 1},
+            "b": {"check_type": "NullRatioCheck", "check_column": "amount", "upper_threshold": 1},
+        }
+        return Config.model_validate(
+            {
+                "name": "n",
+                "database_setup": "",
+                "database_accessor": "src",
+                "defaults": {"table": "orders", "filters": DATE_FILTER, "aggregate_at_source": aggregate_at_source},
+                "check_bundles": [{"name": name, "checks": [checks[name]]} for name in bundles],
+            },
+        )
+
+    selected = explain(config("a", "b"), bundles=["a"])
+    alone = explain(config("a"))
+
+    assert selected["fetch_queries"] == alone["fetch_queries"]
+    assert selected["checks"] == alone["checks"]
+    assert "amount" not in json.dumps(selected["fetch_queries"])

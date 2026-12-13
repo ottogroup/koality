@@ -220,6 +220,9 @@ class DuckDBBackend(Backend):
             message = str(e).removeprefix("Catalog Error: ").splitlines()[0]
             if "does not exist because schema" in message:
                 return message
+        except duckdb.InterruptException:
+            # Stops the run, as any interrupted query (https://github.com/ottogroup/koality/issues/393)
+            raise
         except duckdb.Error:
             # Not this check's to report: e.g. a view that doesn't bind
             pass

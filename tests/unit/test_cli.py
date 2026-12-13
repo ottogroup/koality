@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 from textwrap import dedent
 from types import SimpleNamespace
+from typing import Annotated, Optional, get_args
 
 import click
 import duckdb
@@ -20,12 +21,14 @@ import yaml
 from click.testing import CliRunner
 
 from koality.cli import (
+    _LIST_FIELDS,
     DATABASE_SETUP_VARIABLES_ENV,
     EXIT_ERROR,
     _apply_overwrites_to_dict,
     _dump_yaml,
     _echo_escaped,
     _get_variables_with_env,
+    _is_text_list,
     _parse_env_variables,
     _parse_overwrites,
     _parse_variables,
@@ -36,7 +39,7 @@ from koality.cli import (
     cli,
 )
 from koality.exceptions import DatabaseError
-from koality.models import Config
+from koality.models import CHECK, AdaptiveThresholdsConfig, Config, DiagnosticsConfig, _GlobalDefaults
 
 pytestmark = pytest.mark.unit
 
@@ -2104,8 +2107,8 @@ def test_an_inherited_mapping_has_the_global_overwrite_whatever_the_order(revers
 
     _apply_overwrites_to_dict(config, overwrites[::-1] if reverse else overwrites)
 
-    assert config["check_bundles"][0]["defaults"]["diagnostics"] == {"sample_size": 5, "key_columns": "id"}
-    assert config["check_bundles"][1]["checks"][0]["diagnostics"] == {"sample_size": 7, "key_columns": "id"}
+    assert config["check_bundles"][0]["defaults"]["diagnostics"] == {"sample_size": 5, "key_columns": ["id"]}
+    assert config["check_bundles"][1]["checks"][0]["diagnostics"] == {"sample_size": 7, "key_columns": ["id"]}
 
 
 def test_a_check_level_overwrite_has_its_bundles_overwrite_whatever_the_order() -> None:
@@ -2117,7 +2120,7 @@ def test_a_check_level_overwrite_has_its_bundles_overwrite_whatever_the_order() 
         [("check_bundles.b.0.diagnostics.sample_size", "7"), ("check_bundles.b.diagnostics.key_columns", "id")],
     )
 
-    assert config["check_bundles"][0]["checks"][0]["diagnostics"] == {"key_columns": "id", "sample_size": 7}
+    assert config["check_bundles"][0]["checks"][0]["diagnostics"] == {"key_columns": ["id"], "sample_size": 7}
 
 
 def test_overwrites_of_the_same_path_apply_in_their_order() -> None:
@@ -2222,6 +2225,85 @@ def test_an_overwrite_into_diagnostics_turned_on_by_an_overwrite_inherits_nothin
     _apply_overwrites_to_dict(config, [("check_bundles.b.0.diagnostics.sample_size", "5"), ("diagnostics", "on")])
 
     assert config["check_bundles"][0]["checks"][0]["diagnostics"] == {"sample_size": 5}
+
+
+def test_an_overwrite_sets_a_list_of_names_separated_by_commas() -> None:
+    """As drop_filters, e.g. tags, which `--tag` then selects (https://github.com/ottogroup/koality/issues/636)."""
+    config = {
+        "name": "x",
+        "check_bundles": [
+            {
+                "name": "b",
+                "checks": [{"check_type": "DuplicateCheck", "table": "t", "check_column": "a", "lower_threshold": 0}],
+            },
+        ],
+    }
+
+    _apply_overwrites_to_dict(
+        config,
+        [
+            # Also as YAML's list, without its brackets and quotes in the names
+            ("defaults.tags", ' [nightly, "slow"] '),
+            ("check_bundles.b.tags", ""),
+            ("check_bundles.b.0.check_columns", "a,b"),
+            ("check_bundles.b.0.diagnostics.key_columns", "id"),
+            ("check_bundles.b.0.extra_info", "2024"),
+            # A column of a mapping of columns, which isn't a list of names' field
+            ("check_bundles.b.0.cast.tags", "VARCHAR"),
+        ],
+    )
+
+    assert config["defaults"]["tags"] == ["nightly", "slow"]
+    assert config["check_bundles"][0]["defaults"]["tags"] == []
+    check = config["check_bundles"][0]["checks"][0]
+    assert (check["check_columns"], check["diagnostics"]["key_columns"]) == (["a", "b"], ["id"])
+    # Text and numbers as before
+    assert check["extra_info"] == "2024"
+    assert check["cast"] == {"tags": "VARCHAR"}
+    validated = Config.model_validate(config).check_bundles[0].checks[0]
+    assert (validated.tags, validated.check_columns) == ([], ["a", "b"])
+    # A name as its text, and what isn't a list of names left to the validation
+    for value, converted in (("[2024]", ["2024"]), ("[]", []), ("[a],[b]", "[a],[b]"), ("[[a]]", "[[a]]")):
+        _apply_overwrites_to_dict(config, [("check_bundles.b.0.tags", value)])
+        assert config["check_bundles"][0]["checks"][0]["tags"] == converted
+
+
+def test_a_list_of_names_is_told_by_its_type() -> None:
+    """Also a list in a typing.Union (Optional) or Annotated."""
+    assert _is_text_list(Optional[list[str]])  # noqa: UP045 (the case)
+    assert _is_text_list(Annotated[list[str], "x"] | None)
+    assert not _is_text_list(list[int] | None)
+    assert not _is_text_list(str | None)
+
+
+def test_a_field_of_a_list_of_names_is_one_in_each_model() -> None:
+    """As an overwrite's field is split by its name, whatever the model it sets."""
+    models = (*get_args(CHECK.__value__), _GlobalDefaults, DiagnosticsConfig, AdaptiveThresholdsConfig)
+    others = {
+        name for model in models for name, field in model.model_fields.items() if not _is_text_list(field.annotation)
+    }
+    assert not _LIST_FIELDS & others
+
+
+def test_run_selects_the_tags_an_overwrite_sets(runner: CliRunner, tmp_path: Path) -> None:
+    """Https://github.com/ottogroup/koality/issues/636."""
+    config_path = tmp_path / "checks.yaml"
+    config_path.write_text(VALID_CONFIG)
+
+    result = runner.invoke(
+        cli,
+        [
+            "run",
+            "--config_path",
+            str(config_path),
+            "-o",
+            "check_bundles.test_bundle.tags=nightly,slow",
+            "--tag",
+            "slow",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
 
 
 def test_an_error_names_its_causes_while_they_are_koality_s_with_causes() -> None:
