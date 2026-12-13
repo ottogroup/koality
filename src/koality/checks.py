@@ -1836,10 +1836,10 @@ class ValueSetCheck(ColumnTransformationCheck):
             date_column = str((self.date_filter or {}).get("column"))
             day = dialect.date_column(dialect.column(date_column))
             return self._history_share(column, day, dialect.date_literal(self.date_filter_value))
-        if self.mixed:
-            # Compared by the column's type in DuckDB (see `_matches`)
-            return None
-        if not dialect.compares_text_exactly and any(isinstance(value, str) for value in self.value_set):
+        # A mixed set is compared by the column's type in DuckDB (see `_matches`)
+        if self.mixed or (
+            not dialect.compares_text_exactly and any(isinstance(value, str) for value in self.value_set)
+        ):
             return None
         if self.direction == "set_in_values":
             return self._set_share(column, dialect)
