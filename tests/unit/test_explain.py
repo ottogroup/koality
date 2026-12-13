@@ -202,3 +202,46 @@ def test_json_writes_non_finite_numbers_as_strings() -> None:
     assert json.loads(to_json(explanation, indent=0).replace("\n", "")) == {
         "filters": [{"value": "Infinity"}, {"value": ["-Infinity", "NaN", 1.5]}],
     }
+
+
+@pytest.mark.parametrize(
+    ("accessor", "aggregate_at_source", "check", "assumed"),
+    [
+        ("src", True, {"check_type": "DuplicateCheck"}, True),
+        ("src", False, {"check_type": "DuplicateCheck"}, False),
+        ("", True, {"check_type": "DuplicateCheck"}, False),
+        # Its rows are fetched from any source
+        ("src", True, {"check_type": "QuantileCheck", "quantile": 0.5}, False),
+    ],
+)
+def test_unconnected_aggregates_at_the_source_say_they_assume_a_duckdb_source(
+    accessor: str,
+    aggregate_at_source: bool,  # noqa: FBT001
+    check: dict,
+    assumed: bool,  # noqa: FBT001
+) -> None:
+    """Without the attached database's type, explain can't tell the checks whose rows a run fetches instead.
+
+    https://github.com/ottogroup/koality/issues/607
+    """
+    config = _config({**check, "check_column": "x", "upper_threshold": 0})
+    config.database_accessor = accessor
+    config.defaults.aggregate_at_source = aggregate_at_source
+
+    explanation = explain(config)
+
+    assert explanation["aggregates_assume_duckdb_source"] is assumed
+    assert ("Aggregates at the source: as for a source like DuckDB;" in to_text(explanation)) is assumed
+
+
+def test_a_selection_without_aggregates_at_the_source_assumes_no_source() -> None:
+    """The note is about the explained checks only (https://github.com/ottogroup/koality/issues/607)."""
+    config = _config(
+        {"check_type": "DuplicateCheck", "check_column": "x", "upper_threshold": 0},
+        # Its rows are fetched from any source
+        {"check_type": "QuantileCheck", "check_column": "x", "quantile": 0.5, "upper_threshold": 0},
+    )
+    config.database_accessor = "src"
+    config.defaults.aggregate_at_source = True
+
+    assert explain(config, check_types=["QuantileCheck"])["aggregates_assume_duckdb_source"] is False

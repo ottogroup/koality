@@ -493,6 +493,14 @@ Types of changes:
   ([#593](https://github.com/ottogroup/koality/issues/593))
 - A check called again (Python API) drops an earlier call's message, e.g. of missing data, when it passes
   ([#602](https://github.com/ottogroup/koality/issues/602))
+- A `RegexMatchCheck` of a column that isn't text (e.g. UUID, DATE, TIMESTAMP or a number) errored with DuckDB's
+  binder error; its error now names the column's type and `cast: VARCHAR`, which matches its text as DuckDB writes it.
+  The text isn't matched implicitly, as it differs by source and setting (e.g. a FLOAT64 `1.0` is `1` in BigQuery)
+  ([#592](https://github.com/ottogroup/koality/issues/592))
+- `koality explain` without `--connect` showed the checks a DuckDB source computes with `aggregate_at_source`, also for
+  a source that compares text by a collation, casts otherwise or computes none, where a run fetches some or all of their
+  rows: it now says so (in JSON, `aggregates_assume_duckdb_source`)
+  ([#607](https://github.com/ottogroup/koality/issues/607))
 
 ### Security
 

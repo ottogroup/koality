@@ -79,8 +79,11 @@ WHERE
 - `regexp_matches` finds the pattern anywhere in the value: anchor it with `^…$` to match whole values.
 - A NULL value doesn't match, so NULLs lower the ratio; check them with a `NullRatioCheck` instead.
 - In YAML, write the pattern in double quotes and escape backslashes (`"\\d"`), or use single quotes (`'\d'`).
-- The column must be text: for a UUID, DATE, TIMESTAMP or number column, set `cast: VARCHAR` to match its text
-  (https://github.com/ottogroup/koality/issues/592).
+- The column must be text: for a UUID, DATE, TIMESTAMP or number column, set `cast: VARCHAR` to match its text as
+  DuckDB writes it (e.g. a DATE as `2024-01-31`, a UUID in lower case), also with `aggregate_at_source`; without it,
+  the check errors, naming the column's type and the cast. Its text isn't matched implicitly, as it differs by source
+  and setting (e.g. a FLOAT64 `1.0` is `1` in BigQuery, a TIMESTAMPTZ follows the session's time zone)
+  ([#592](https://github.com/ottogroup/koality/issues/592)).
 - A format checks the form, not the meaning: `iso_date` matches `2024-02-30`, `email` an address nobody reads. To
   check that a text is a valid date, use a [`ConditionCheck`](condition.md) with `TRY_CAST(column AS DATE) IS NOT
   NULL`; for JSON, `json_valid(column)`.

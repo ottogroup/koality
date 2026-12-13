@@ -1871,6 +1871,47 @@ class RegexMatchCheck(ColumnTransformationCheck):
         matches = f"COALESCE(regexp_matches({self.in_memory_column}, {regex}), FALSE)"
         return matches if self.crossed == "upper" else f"NOT {matches}"
 
+    def _check(self, duckdb_client: duckdb.DuckDBPyConnection, query: str) -> tuple[list[dict], QueryError]:
+        """Run the query; if it failed, check for a column that isn't text, which `regexp_matches` doesn't take.
+
+        Its text isn't matched implicitly, as a value's text differs by source and setting (e.g. a FLOAT64 1.0 is
+        `1` in BigQuery, `1.0` in DuckDB; a TIMESTAMPTZ follows the session's time zone); a `cast` to VARCHAR
+        matches DuckDB's text, also with `aggregate_at_source`.
+
+        Raises:
+            CheckError: If the column isn't text (e.g. a UUID, DATE or number), naming `cast: VARCHAR`, instead of
+                the query's binder error (https://github.com/ottogroup/koality/issues/592).
+
+        """
+        data, error = super()._check(duckdb_client, query)
+        if isinstance(error, duckdb.BinderException):
+            column, table = self.in_memory_column, self.table_ref(self.table)
+            try:
+                # DESCRIBE binds the query without running it
+                duckdb_client.query(f"DESCRIBE SELECT regexp_matches({column}, '') FROM {table}")
+            except duckdb.BinderException as e:
+                try:
+                    rows = duckdb_client.query(f"DESCRIBE SELECT {column} FROM {table}").fetchall()
+                except duckdb.InterruptException:
+                    raise
+                except duckdb.Error:
+                    # E.g. a misspelled column, which the query reports
+                    rows = []
+                if rows:
+                    # A `cast` the check has is the type it reads
+                    read_as = "cast to" if self.check_column in self.cast else "is"
+                    msg = (
+                        f"{self.check_column} {read_as} {rows[0][1]}, not text, which a regex matches: set "
+                        "`cast: VARCHAR` on the check to match its text as DuckDB writes it (e.g. a DATE as 2024-01-31)"
+                    )
+                    raise CheckError(msg) from e
+            except duckdb.InterruptException:
+                raise
+            except duckdb.Error:
+                # E.g. a missing table, which the query reports
+                pass
+        return data, error
+
 
 def _value_text(value: float, lower: float, upper: float) -> str:
     """Return a crossing value with `FLOAT_PRECISION` decimals, or more where those would put it between the thresholds.
