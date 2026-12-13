@@ -6,6 +6,7 @@ from typing import Any
 import duckdb
 import pytest
 
+from koality.checks import ReconciliationCheck
 from koality.exceptions import DatabaseError
 from koality.executor import CheckExecutor
 from koality.explain import explain
@@ -265,6 +266,33 @@ def test_an_aggregate_the_other_database_can_t_run_is_the_check_s_error() -> Non
 
     assert result["RESULT"] == "ERROR"
     assert "couldn't be computed at its source" in result["DIAGNOSTICS"]["error"]
+
+
+def test_staging_again_clears_an_earlier_staging_s_error() -> None:
+    """A transient error isn't the check's error once its aggregate is staged (https://github.com/ottogroup/koality/issues/507)."""
+    conn, config = _across()
+    executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
+    executor.checks = executor._instantiate_checks()  # noqa: SLF001
+    (check,) = executor.checks
+    assert isinstance(check, ReconciliationCheck)
+    backend = executor.backend_of("mart")
+    query = backend.query
+
+    def failing(sql: str) -> duckdb.DuckDBPyRelation:  # noqa: ARG001
+        msg = "transient"
+        raise DatabaseError(msg)
+
+    backend.query = failing  # ty: ignore[invalid-assignment]
+    executor._stage_remote_sides()  # noqa: SLF001
+    assert check.remote_error is not None
+    assert "right" not in check.remote_staged
+
+    backend.query = query  # ty: ignore[invalid-assignment]
+    executor._stage_remote_sides()  # noqa: SLF001
+    assert check.remote_error is None
+    assert "right" in check.remote_staged
+    executor.fetch_data_into_memory(executor.get_data_requirements())
+    assert check(conn)["VALUE"] == pytest.approx(0.05)
 
 
 @pytest.mark.parametrize(

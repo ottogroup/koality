@@ -77,3 +77,38 @@ def test_the_defaults_options_of_other_checks_do_not_apply() -> None:
     assert isinstance(rel_count, RelCountChangeCheck)
     assert (rolling.rolling_days, rel_count.rolling_days) == (14, 3)
     assert (rel_count.name, count.name) == ("x_count_change", "x_count")
+
+
+@pytest.mark.parametrize(
+    "check",
+    [
+        ROLLING,
+        REL_COUNT,
+        {"check_type": "RelChangeCheck", "check_column": "x", "rolling_days": 7, "aggregate": "sum"},
+        {
+            "check_type": "IqrOutlierCheck",
+            "check_column": "x",
+            "interval_days": 7,
+            "how": "both",
+            "iqr_factor": 1.5,
+            "min_history": 1,
+        },
+        {"check_type": "DriftCheck", "check_column": "x", "reference_days": 7, "method": "psi"},
+        {"check_type": "ValueSetCheck", "check_column": "x", "reference_days": 7, "direction": "set_in_values"},
+        {"check_type": "DateGapCheck", "window_days": 7},
+    ],
+    ids=lambda check: check["check_type"] + ("_reference" if check.get("reference_days") else ""),
+)
+@pytest.mark.parametrize("operator", [">=", "<", "!="])
+def test_a_window_s_date_filter_selects_one_day(check: dict[str, Any], operator: str) -> None:
+    """A date filter of several days isn't silently replaced by the window ending on its day.
+
+    https://github.com/ottogroup/koality/issues/520
+    """
+    day = {"day": {**DATE_FILTER["day"], "operator": operator}}
+
+    with pytest.raises(
+        KoalityError,
+        match=f"requires a filter with type='date' of one day \\(operator '='\\), not '{operator}'",
+    ):
+        create_checks(_config({**check, "filters": day}))

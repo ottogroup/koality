@@ -118,6 +118,24 @@ Types of changes:
 
 ### Fixed
 
+- `FreshnessCheck` measured the age to the time the check was created, so a row loaded before its latest value was
+  fetched could have a negative age; it's now measured when the check runs, to the microsecond. A run for a past day
+  (`create_checks(config, day=...)`) without a date filter (or with `reference: now`) measured to the real now; it now
+  measures to the end of that day, and later rows don't count ([#492](https://github.com/ottogroup/koality/issues/492))
+- `ReconciliationCheck` (and `RowDiffCheck`) kept an earlier staging's error of a side in another database when staged
+  again ([#507](https://github.com/ottogroup/koality/issues/507))
+- A `value_set` of text and numbers still errored on an ENUM column (e.g. a Postgres enum's) or the `mssql`
+  extension's text types; they're compared as text too ([#509](https://github.com/ottogroup/koality/issues/509))
+- SQL Server: a `FreshnessCheck`'s latest value or a `DateGapCheck`'s rows per day with a filter on a text value
+  followed SQL Server's collation (e.g. `'ok'` matched `'OK'`); the rows the filter selects there are fetched and
+  computed in DuckDB instead ([#506](https://github.com/ottogroup/koality/issues/506))
+- The checks reading a window of days ending on the date filter's day (`RollingValuesInSetCheck`, `ValueSetCheck` with
+  `reference_days`, `RelCountChangeCheck`, `RelChangeCheck`, `IqrOutlierCheck`, `DriftCheck`, `DateGapCheck`) silently
+  replaced a date filter with another operator than `=` (e.g. `>=`) by their window; they reject it now
+  ([#520](https://github.com/ottogroup/koality/issues/520))
+- Case-insensitive collations configured in BigQuery and Snowflake aren't detected, which the docs now say, with
+  `aggregate_at_source: false` for such columns; a Postgres column's nondeterministic collation doesn't change
+  koality's values, which a test pins ([#508](https://github.com/ottogroup/koality/issues/508))
 - A filter's `value: null` with the `=` operator, documented as IS NULL, was rejected as missing a value; a check's
   own explicit `null` is now IS NULL. A value left out, or a `null` in the defaults (a value left for each check to
   set), is still an error ([#430](https://github.com/ottogroup/koality/issues/430))

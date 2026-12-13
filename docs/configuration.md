@@ -160,7 +160,11 @@ exactly: in SQL Server, a check with a filter on a text value, a `ValueSetCheck`
 check counting distinct values (`DuplicateCheck`, `DistinctRatioCheck`, a distinct `CountCheck`, a `ValueSetCheck`
 with `reference_days`), also on a numeric column, whose type koality doesn't look up for it
 ([#476](https://github.com/ottogroup/koality/issues/476)); `koality explain` shows this with `--connect`, which finds
-the source's type. If a source can't run a query (e.g. a function it lacks), koality logs a warning and fetches those
+the source's type. A case-insensitive collation configured in BigQuery (`default_collation = 'und:ci'`, or
+`COLLATE 'und:ci'` on a column) or Snowflake (e.g. `COLLATE 'en-ci'`) isn't detected: set `aggregate_at_source: false`
+for the checks of such a column, whose text filters, compared texts and distinct counts would follow it there; a
+`FreshnessCheck`'s or `DateGapCheck`'s text filter, computed at the source either way, follows it too
+([#508](https://github.com/ottogroup/koality/issues/508)). If a source can't run a query (e.g. a function it lacks), koality logs a warning and fetches those
 checks' rows instead.
 `koality explain` shows the queries. Without a `database_accessor`, the checks read the source directly, so the
 setting changes nothing.

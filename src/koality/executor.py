@@ -47,6 +47,7 @@ from koality.exceptions import DatabaseError, KoalityError
 from koality.extensions import connect, load_extensions
 from koality.models import _CHECK_FIELDS_BY_TYPE, CHECK, DEPRECATED_CHECK_TYPES, Config, DatabaseProvider
 from koality.utils import (
+    DUCKDB_DIALECT,
     fixed_run_day,
     flat_column,
     format_sql,
@@ -924,9 +925,15 @@ class CheckExecutor:
 
         A ReconciliationCheck's aggregate, one row per side, or a RowDiffCheck's rows (`TwoTableCheck.remote_query`). A
         missing table stops the run, as when fetching rows; another error (e.g. a function that source lacks) is the
-        check's own error (https://github.com/ottogroup/koality/issues/370).
+        check's own error (https://github.com/ottogroup/koality/issues/370). An earlier staging's error and staged
+        sides are cleared first, so that checks staged again don't keep them
+        (https://github.com/ottogroup/koality/issues/507).
         """
-        for check, side, name in remote_staging(self.checks):
+        staging = remote_staging(self.checks)
+        for check, side, _ in staging:
+            check.remote_error = None
+            check.remote_staged.pop(side, None)
+        for check, side, name in staging:
             self._attach_staging_catalog()
             check.remote_catalog = self.staging_catalog
             accessor = check.accessors[side]
@@ -1276,12 +1283,7 @@ class CheckExecutor:
                 check.text_as_instant = backend.reads_text_offsets
         for staged, check in source_query_staging(self.checks).items():
             try:
-                select_query = check.source_query(backend, backend.table_ref(check.table))
-                if self.verbose:
-                    log.debug("Fetching %s for %s\nQuery:\n%s", check.source_label, staged, format_sql(select_query))
-                relation = backend.query(select_query)  # noqa: F841
-                staged_table = self._staged_table(staged)
-                self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {staged_table} AS SELECT * FROM relation")  # noqa: S608
+                self._stage_fetched_source_query(check, staged, backend)
             except (duckdb.Error, DatabaseError) as e:
                 # Not the checks' error: an interruption, also one a backend wraps, stops the run
                 # (https://github.com/ottogroup/koality/issues/393)
@@ -1298,6 +1300,37 @@ class CheckExecutor:
                 for other in self.checks:
                     if isinstance(other, SourceQueryCheck) and other.staged_table == staged:
                         other.source_error = e
+
+    def _stage_fetched_source_query(self, check: SourceQueryCheck, staged: str, backend: Backend) -> None:
+        """Stage `check`'s source query computed at the source, as `staged`.
+
+        At a source comparing text by a collation (`compares_text_exactly`), e.g. SQL Server, whose extension sends a
+        text filter to it as it is, the filter may select more rows there (e.g. 'OK' for 'ok'): with a text filter, the
+        rows it selects there are fetched (only the columns the check reads), and the source query is computed on them
+        in DuckDB, which compares exactly (https://github.com/ottogroup/koality/issues/506).
+        """
+        if backend.compares_text_exactly or not _has_text_filter(_filter_key(check.filters)):
+            select_query = check.source_query(backend, backend.table_ref(check.table))
+            if self.verbose:
+                log.debug("Fetching %s for %s\nQuery:\n%s", check.source_label, staged, format_sql(select_query))
+            relation = backend.query(select_query)
+            self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {self._staged_table(staged)} AS SELECT * FROM relation")  # noqa: S608
+            return
+        columns = sorted({_top_level_column(column) for column in _staged_check_columns(check)})
+        rows_query = (
+            f"SELECT {', '.join(quote_identifier(column) for column in columns)} "  # noqa: S608
+            f"FROM {backend.table_ref(check.table)} {check.source_where(backend)}"
+        )
+        if self.verbose:
+            log.debug("Fetching the rows of %s for %s\nQuery:\n%s", check.source_label, staged, format_sql(rows_query))
+        relation = backend.query(rows_query)  # noqa: F841
+        rows = self._staged_table(f"{staged}_rows")
+        self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {rows} AS SELECT * FROM relation")  # noqa: S608
+        try:
+            select_query = check.source_query(DUCKDB_DIALECT, rows)
+            self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {self._staged_table(staged)} AS {select_query}")
+        finally:
+            self.duckdb_client.sql(f"DROP TABLE IF EXISTS {rows}")
 
     def _stage_column_types(self, backend: Backend) -> None:
         """Stage the column types of each table the SchemaChecks read (see `schema_staging`)."""

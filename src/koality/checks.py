@@ -1211,9 +1211,19 @@ class DataQualityCheck(abc.ABC):
         return self.run_day.isoformat()
 
     def _require_date_filter(self, check_name: str) -> None:
-        """Raise unless the date filter has a column and a value (rolling-window checks need it)."""
+        """Raise unless the date filter selects one day, with a column and a value (rolling-window checks need it).
+
+        Its window ends on that day: another operator (e.g. `>=`) would be replaced by the window silently
+        (https://github.com/ottogroup/koality/issues/520).
+        """
         if not self.date_filter or not self.date_filter.get("column") or self.date_filter.get("value") is None:
             msg = f"{check_name} requires a filter with type='date'"
+            raise KoalityError(msg)
+        if (operator := self.date_filter.get("operator", "=")) != "=":
+            msg = (
+                f"{check_name} requires a filter with type='date' of one day (operator '='), not {operator!r}: its "
+                "window ends on that day"
+            )
             raise KoalityError(msg)
 
     @staticmethod
@@ -1782,17 +1792,19 @@ class ValueSetCheck(ColumnTransformationCheck):
     def _matches(self, column: str, values: object, operator: str, dialect: SqlDialect = DUCKDB_DIALECT) -> str:
         """Return whether `column` is `values` (of the set) by `operator`, "IN" a list or "=" one value, in `dialect`.
 
-        A mixed set (`mixed`) is compared as text on a text column: as they are, DuckDB would cast the column to the
-        numbers' type, which fails (https://github.com/ottogroup/koality/issues/484). On another column, as they are,
-        e.g. "1" and 2.5 with an integer column. Only in DuckDB's SQL (`typeof`): a mixed set isn't computed at the
-        source (see `source_aggregate`).
+        A mixed set (`mixed`) is compared as text on a text column, also an ENUM's (e.g. a Postgres enum's) or the
+        mssql extension's text types: as they are, DuckDB would cast the column to the numbers' type, which fails
+        (https://github.com/ottogroup/koality/issues/484, https://github.com/ottogroup/koality/issues/509). On another
+        column, as they are, e.g. "1" and 2.5 with an integer column. Only in DuckDB's SQL (`typeof`): a mixed set isn't
+        computed at the source (see `source_aggregate`).
         """
         typed = f"{column} {operator} {dialect.format_filter_value(values, operator)}"
         if not self.mixed:
             return typed
         texts = [_as_text(value) for value in values] if isinstance(values, list) else _as_text(values)
         text = f"CAST({column} AS VARCHAR) {operator} {format_filter_value(texts, operator)}"
-        return f"CASE WHEN typeof({column}) = 'VARCHAR' THEN {text} ELSE {typed} END"
+        is_text = f"{is_text_sql(column)} OR starts_with(typeof({column}), 'ENUM(')"
+        return f"CASE WHEN {is_text} THEN {text} ELSE {typed} END"
 
     def _occurrences(self, column: str, dialect: SqlDialect) -> list[str]:
         """Return per value of the set (in its order) whether `column` has it, 1 or 0, as an aggregate in `dialect`.
@@ -4419,6 +4431,10 @@ class SourceQueryCheck(DataQualityCheck, abc.ABC):
     def source_query(self, dialect: SqlDialect = DUCKDB_DIALECT, table_ref: str | None = None) -> str:
         """Return the query whose result the check reads, in `dialect`'s SQL; `table_ref` names the table there."""
 
+    @abc.abstractmethod
+    def source_where(self, dialect: SqlDialect = DUCKDB_DIALECT) -> str:
+        """Return the WHERE statement of the rows `source_query` reads, in `dialect`'s SQL."""
+
     @property
     @abc.abstractmethod
     def date_column(self) -> str | None:
@@ -4546,14 +4562,29 @@ class FreshnessCheck(SourceQueryCheck):
             upper_threshold=upper_threshold,
             **options,
         )
-        # The last day whose rows count, and the time the age is measured to (naive UTC)
+        #: The last day whose rows count, None for all
         self.last_day: dt.date | None = None
-        now = dt.datetime.now(tz=dt.UTC).replace(tzinfo=None, microsecond=0)
-        self.reference_time = now
         if reference == "date" and self.date_filter and self.date_filter.get("value") is not None:
             self.last_day = dt.date.fromisoformat(parse_date(str(self.date_filter["value"])))
-            # The end of the day, or now while the day lasts (e.g. a date filter of today)
-            self.reference_time = min(dt.datetime.combine(self.last_day + dt.timedelta(days=1), dt.time()), now)
+        elif self.run_day < dt.datetime.now(tz=dt.UTC).date():
+            # A run for a past day (`create_checks(config, day=...)`), whose results' DATE it is, measures as at its end
+            # (https://github.com/ottogroup/koality/issues/492)
+            self.last_day = self.run_day
+        #: The time the age is measured to (naive UTC), taken again when the check runs (see `_reference_time`)
+        self.reference_time = self._reference_time()
+
+    def _reference_time(self) -> dt.datetime:
+        """Return the time the age is measured to (naive UTC): now, at most the end of `last_day`.
+
+        Taken when the check runs, after its latest value was fetched, not when it was created: a row loaded in between
+        would be newer than it, a negative age (https://github.com/ottogroup/koality/issues/492); so would one loaded in
+        its second if it were cut to the second.
+        """
+        now = dt.datetime.now(tz=dt.UTC).replace(tzinfo=None)
+        if self.last_day is None:
+            return now
+        # The end of the day, or now while the day lasts (e.g. a date filter of today)
+        return min(dt.datetime.combine(self.last_day + dt.timedelta(days=1), dt.time()), now)
 
     @property
     def date_column(self) -> str | None:
@@ -4568,9 +4599,23 @@ class FreshnessCheck(SourceQueryCheck):
         """Return the query of the latest value (`latest`) in the source table, in `dialect`'s SQL.
 
         It applies the check's filters except the date filter, and only rows up to the date filter's day count (by the
-        check column and the date filter's column).
+        check column and the date filter's column): `source_where`.
         `table_ref` is how the source names the table (by default as in DuckDB itself).
         """
+        latest = str(self.source_name(self.check_column, dialect, exact=False))
+        raw = dialect.column(self.check_column)
+        # With a cast, also its values as they are: values that can't be converted are its failure, not missing data
+        values = f",\n            COUNT({raw}) AS koality_values" if latest != raw else ""
+        return f"""
+        SELECT
+            MAX({latest}) AS latest{values}
+        FROM
+            {table_ref or qualify_table_name("", self.table)}
+        {self.source_where(dialect)}
+        """
+
+    def source_where(self, dialect: SqlDialect = DUCKDB_DIALECT) -> str:
+        """Return the WHERE statement of `source_query`'s rows, in `dialect`'s SQL."""
         filters = {name: cfg for name, cfg in self.filters.items() if cfg.get("type") != "date"}
         where = self.assemble_where_statement(filters, strip_dotted_columns=False, dialect=dialect)
         # Cast with the source's own safe cast, which may parse some text otherwise than DuckDB's: there are no rows
@@ -4594,15 +4639,7 @@ class FreshnessCheck(SourceQueryCheck):
                 conditions.append(dialect.through_day(dialect.column(str(self.date_column)), day))
             for condition in conditions:
                 where = f"{where}\n    AND {condition}" if where else f"WHERE\n    {condition}"
-        # With a cast, also its values as they are: values that can't be converted are its failure, not missing data
-        values = f",\n            COUNT({raw}) AS koality_values" if latest != raw else ""
-        return f"""
-        SELECT
-            MAX({latest}) AS latest{values}
-        FROM
-            {table_ref or qualify_table_name("", self.table)}
-        {where}
-        """
+        return where
 
     @property
     def source_label(self) -> str:
@@ -4650,6 +4687,7 @@ class FreshnessCheck(SourceQueryCheck):
         # By the type's id, as an alias of VARCHAR is text too, e.g. the mssql extension's MSSQL_VARCHAR(30)
         # (https://github.com/ottogroup/koality/issues/477)
         self._latest_is_text = bool(types) and types[0].id == "varchar" and str(types[0]) != "JSON"
+        self.reference_time = self._reference_time()
         return super().check(duckdb_client)
 
     def assemble_data_exists_query(self) -> str:
@@ -4860,25 +4898,29 @@ class DateGapCheck(SourceQueryCheck):
     def source_query(self, dialect: SqlDialect = DUCKDB_DIALECT, table_ref: str | None = None) -> str:
         """Return the query of the rows per day of the window (`koality_day`, `koality_rows`), in `dialect`'s SQL.
 
-        It applies the check's filters, with the window's days instead of the date filter's day. `table_ref` is how the
-        source names the table (by default as in DuckDB itself).
+        It applies the check's filters, with the window's days instead of the date filter's day (`source_where`).
+        `table_ref` is how the source names the table (by default as in DuckDB itself).
         """
-        filters = {name: cfg for name, cfg in self.filters.items() if cfg.get("type") != "date"}
-        where = self.assemble_where_statement(filters, strip_dotted_columns=False, dialect=dialect)
         day = dialect.date_column(dialect.column(self.check_column))
-        first, last = (dialect.date_literal(date.isoformat()) for date in (self.first_day, self.last_day))
-        window = f"{day} BETWEEN {first} AND {last}"
-        where = f"{where}\n    AND {window}" if where else f"WHERE\n    {window}"
         return f"""
         SELECT
             {day} AS koality_day,
             COUNT(*) AS koality_rows
         FROM
             {table_ref or qualify_table_name("", self.table)}
-        {where}
+        {self.source_where(dialect)}
         GROUP BY
             {day}
         """
+
+    def source_where(self, dialect: SqlDialect = DUCKDB_DIALECT) -> str:
+        """Return the WHERE statement of `source_query`'s rows, in `dialect`'s SQL."""
+        filters = {name: cfg for name, cfg in self.filters.items() if cfg.get("type") != "date"}
+        where = self.assemble_where_statement(filters, strip_dotted_columns=False, dialect=dialect)
+        day = dialect.date_column(dialect.column(self.check_column))
+        first, last = (dialect.date_literal(date.isoformat()) for date in (self.first_day, self.last_day))
+        window = f"{day} BETWEEN {first} AND {last}"
+        return f"{where}\n    AND {window}" if where else f"WHERE\n    {window}"
 
     def _counts(self) -> str:
         """Return the relation of the rows per day: the staged one, or the source query in DuckDB itself."""

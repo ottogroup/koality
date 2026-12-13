@@ -2182,6 +2182,121 @@ def test_values_at_a_case_insensitive_source_are_duckdb_s(
 
 
 @pytest.mark.services
+def test_a_source_query_s_text_filter_at_sql_server_is_duckdb_s(
+    sqlserver_service: Service,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """A FreshnessCheck's and a DateGapCheck's text filter selects the rows DuckDB does, not SQL Server's collation.
+
+    It matches 'ok', 'OK' and 'ok ' alike (https://github.com/ottogroup/koality/issues/506).
+    """
+    setup = sqlserver_service.database_setup
+    conn = _connect(setup)
+    try:
+        for statement in (
+            "DROP TABLE IF EXISTS dbo.fresh",
+            "CREATE TABLE dbo.fresh (d DATE, shop NVARCHAR(10), ts DATETIME2)",
+            (
+                "INSERT INTO dbo.fresh VALUES ('2024-01-09', N'ok', '2024-01-09 10:00'), "
+                "('2024-01-10', N'OK', '2024-01-10 10:00'), ('2024-01-10', N'ok ', '2024-01-10 11:00')"
+            ),
+        ):
+            conn.execute("SELECT mssql_exec('src', ?)", [statement]).fetchall()
+    finally:
+        conn.close()
+    shop = {"shop": {"column": "shop", "value": "ok", "type": "identifier"}}
+    config = Config.model_validate(
+        {
+            "name": "collation",
+            "database_setup": setup,
+            "database_accessor": "src",
+            "defaults": {"table": "fresh", "filters": {**DATE_FILTER, **shop}},
+            "check_bundles": [
+                {
+                    "name": "bundle",
+                    "checks": [
+                        {"check_type": "FreshnessCheck", "check_column": "ts", "unit": "hours", "upper_threshold": 48},
+                        {"check_type": "DateGapCheck", "window_days": 2, "upper_threshold": 2},
+                    ],
+                },
+            ],
+        },
+    )
+    executor = make_executor(config)
+
+    executor.run()
+
+    assert not executor.check_errored, executor.result_dicts
+    # 'ok' on 2024-01-09 10:00 only: 38 hours before the end of 2024-01-10, which has no row of it
+    assert [(result["METRIC_NAME"], result["VALUE"]) for result in executor.result_dicts] == [
+        ("ts_freshness_hours", 38.0),
+        ("d_gap_days", 1.0),
+    ]
+
+
+@pytest.mark.services
+def test_values_at_a_postgres_column_of_a_nondeterministic_collation_are_duckdb_s(
+    postgres_service: Service,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """A case-insensitive ICU collation on a column doesn't change koality's values, also with aggregate_at_source.
+
+    The extension pushes a plain query (e.g. `SELECT COUNT(*) ... WHERE s = 'ok'`) to Postgres as a whole, which then
+    follows the collation, but not koality's, whose filters and counts DuckDB computes: this pins that
+    (https://github.com/ottogroup/koality/issues/508).
+    """
+    setup = postgres_service.database_setup
+    statements = (
+        "CREATE COLLATION IF NOT EXISTS koality_ci (provider = icu, locale = 'und-u-ks-level2', deterministic = false)",
+        "DROP TABLE IF EXISTS coll",
+        "CREATE TABLE coll (d DATE, s TEXT COLLATE koality_ci, ts TIMESTAMP)",
+        (
+            "INSERT INTO coll VALUES ('2024-01-10', 'ok', '2024-01-10 10:00'), "
+            "('2024-01-10', 'OK', '2024-01-10 11:00'), ('2024-01-09', 'ok', '2024-01-09 10:00')"
+        ),
+    )
+    conn = _connect(setup)
+    try:
+        for statement in statements:
+            conn.execute(f"CALL postgres_execute('src', {sql_literal(statement)})")
+    finally:
+        conn.close()
+    text_filter = {**DATE_FILTER, "s": {"column": "s", "value": "ok"}}
+    checks = [
+        {"check_type": "CountCheck", "check_column": "*", "filters": text_filter},
+        {"check_type": "CountCheck", "check_column": "s", "distinct": True},
+        {"check_type": "FreshnessCheck", "check_column": "ts", "unit": "hours", "filters": text_filter},
+    ]
+    try:
+        for at_source in (False, True):
+            config = Config.model_validate(
+                {
+                    "name": "collation",
+                    "database_setup": setup,
+                    "database_accessor": "src",
+                    "defaults": {"table": "coll", "filters": DATE_FILTER, "aggregate_at_source": at_source},
+                    "check_bundles": [{"name": "b", "checks": [{**check, "lower_threshold": 0} for check in checks]}],
+                },
+            )
+            executor = make_executor(config)
+            executor.run()
+
+            assert not executor.check_errored, executor.result_dicts
+            # The day's 'ok' (not 'OK'), its 2 distinct values, and 'ok' at 2024-01-10 10:00, 14 hours before its end
+            assert {result["METRIC_NAME"]: result["VALUE"] for result in executor.result_dicts} == {
+                "row_count": 1.0,
+                "s_distinct_count": 2.0,
+                "ts_freshness_hours": 14.0,
+            }
+    finally:
+        conn = _connect(setup)
+        try:
+            conn.execute("CALL postgres_execute('src', 'DROP TABLE IF EXISTS coll')")
+        finally:
+            conn.close()
+
+
+@pytest.mark.services
 def test_sql_server_s_own_text_types_are_text(
     sqlserver_service: Service,
     make_executor: Callable[[Config], CheckExecutor],
