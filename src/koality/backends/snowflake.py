@@ -352,7 +352,7 @@ class SnowflakeBackend(Backend):
                 log.warning(
                     "Snowflake didn't find %s, or the role may not read it: adaptive thresholds have no history (%s)",
                     result_table,
-                    e,
+                    self.masked(e),
                 )
                 return []
             msg = f"Could not read the history of adaptive thresholds from {result_table}"
