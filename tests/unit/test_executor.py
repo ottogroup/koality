@@ -961,7 +961,7 @@ def test_executor_creates_the_selected_checks() -> None:
     executor = CheckExecutor(_tagged_config(), selection=Selection(tags=["nightly", "daily"]))
     checks = executor._instantiate_checks()  # noqa: SLF001
     assert [check.table for check in checks] == ["orders", "products"]
-    assert executor.check_positions == [("orders", 1), ("products", 0)]
+    assert [check.origin for check in checks] == [("orders", 0, 1), ("products", 1, 0)]
 
 
 def test_day_configs_move_the_date_filters() -> None:

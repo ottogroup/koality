@@ -53,6 +53,57 @@ defaults:
 
 In this example, `shop_id` acts as a hint: Koality will use `SHOP_ID` as the result column name but will not add a WHERE clause for it. Checks can still provide concrete `column`/`value` pairs at the bundle or check level when filtering by an identifier is required.
 
+## A result per value: `each`
+
+An identifier filter with a list gives one result over the rows of all its values, under a combined identifier. With
+`each: true`, the check gives a result per value instead, as if it were written once per value, with that value alone
+(operator `=`) as its identifier:
+
+```yaml
+defaults:
+  filters:
+    shop_id:
+      column: shop
+      type: identifier
+      each: true
+      value: [EC0601, EC0602, EC0603]
+
+check_bundles:
+  - name: sales_checks
+    defaults:
+      table: analytics.sales
+    checks:
+      - check_type: NullRatioCheck
+        check_column: revenue
+        upper_threshold: 0.05
+```
+
+The bundle's check gives three results, `shop=EC0601`, `shop=EC0602` and `shop=EC0603`, each compared to the thresholds
+on its shop's rows alone. Each is an ordinary result: its own row in `result_table` (and `keys_table`), its own
+[`adaptive_thresholds`](checks/index.md#adaptive-thresholds) history, its own line in failure messages and alerts. A
+listed value without rows has missing data (`data_exists`, or as its [`missing_data`](checks/index.md#missing-data)
+says). The checks read one fetch of their table, as checks differing in their identifier filter's value do; with
+`aggregate_at_source`, their aggregates are one query with a row per value. A `FreshnessCheck` or `DateGapCheck`, and a
+two-table check's table in another database, still query the source once per value.
+
+- `each` sits on the identifier filter, so one line in the `defaults` (global or a bundle's) gives every check a
+  result per value. A check sets `each: false` (or leaves the filter out with `drop_filters`) to keep one result.
+- The value is a list (operator `=` or `IN`), or a single value, e.g. from `-o filters.shop_id=EC0601`, for one result.
+  A value listed twice gives one result; two values named alike (e.g. `1` and `"1"`) are an error.
+- With `aggregate_at_source`, where a source takes two values as one (e.g. `"1"` and `"01"` of a number column, whose
+  rows the `GROUP BY` gives the first), or the values' rows can't be counted by value though they can all together (e.g.
+  a value the column can't be compared with), each value's aggregates are computed in a query of its own; after a few
+  failing values (twice the halvings of their number), the others' checks fetch rows, as do all if no rows can be
+  counted (e.g. the source is gone). `koality explain` shows (and estimates the cost of) the one query.
+- In reports, the results of one check keep its `bundle` and `index`; their `identifier` tells them apart.
+  `koality explain` lists a check per value, and `--bundle`, `--check-type`, `--tag` and `--from/--to` take all of a
+  check's values.
+- A two-table check (e.g. `MatchRateCheck`) takes `each` on its shared `filters`; a table's own filter of that name
+  (e.g. its own `column`) gets each value too, so it can't set a value (or `each`) of its own. A `SchemaCheck`, which
+  reads no rows, doesn't take `each`: under defaults with `each`, it sets `each: false`.
+- A result per distinct value of the column, without listing them, is planned
+  ([#538](https://github.com/ottogroup/koality/issues/538)); a list can't hold `null`.
+
 ## Examples
 
 ### Filter name as the result column, values per check

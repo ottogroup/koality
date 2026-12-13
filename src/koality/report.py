@@ -71,9 +71,11 @@ def check_records(executor: CheckExecutor) -> list[dict[str, Any]]:
     errored or warning check) and `diagnostics` (see `DataQualityCheck.diagnose`), None where they don't apply,
     e.g. a check without data has no value. Open thresholds are None, not infinite.
     """
-    positions = executor.check_positions
-    if positions is None:
-        # An executor that didn't create its checks (`CheckExecutor._instantiate_checks`): all of the config's
+    # Where each check is in the config (`DataQualityCheck.origin`): several checks share one with an identifier
+    # filter's `each` (https://github.com/ottogroup/koality/issues/538)
+    positions = [(check.origin.bundle, check.origin.index) for check in executor.checks if check.origin is not None]
+    if executor.started_at is None or len(positions) < len(executor.checks):
+        # Before a run, or checks not created by `create_checks`: all of the config's, in its order
         positions = [
             (bundle.name, index) for bundle in executor.config.check_bundles for index in range(len(bundle.checks))
         ]
@@ -254,8 +256,9 @@ def _junit(name: str, records: list[dict[str, Any]], run: dict[str, Any] | None 
         errors=str(totals["errored"]),
     )
     # A check of several days (`koality run --from/--to`) has a record each, told apart by the date, as CI systems merge
-    # test cases of the same name (https://github.com/ottogroup/koality/issues/539)
-    repeated = len({(record["bundle"], record["index"]) for record in records}) < len(records)
+    # test cases of the same name (https://github.com/ottogroup/koality/issues/539); those of an identifier filter's
+    # `each` are told apart by their identifier
+    repeated = len({(record["bundle"], record["index"], record["identifier"]) for record in records}) < len(records)
     _set_time(suites, run.get("duration_seconds"))
     # JUnit's timestamp has no time zone: UTC's
     started_at = run.get("started_at")

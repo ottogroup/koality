@@ -10,7 +10,7 @@ import re
 from collections.abc import Callable, Iterable
 from decimal import Decimal
 from numbers import Integral, Real
-from typing import Any, ClassVar, Literal, TypedDict, Unpack
+from typing import Any, ClassVar, Literal, NamedTuple, TypedDict, Unpack
 
 import duckdb
 from pydantic import ValidationError
@@ -460,6 +460,18 @@ class MissingRows:
     any_rows: bool = False
 
 
+class CheckOrigin(NamedTuple):
+    """Where a check is in the config: its bundle's name and position in `check_bundles`, and its index in the bundle.
+
+    Several checks share one when an identifier filter's `each` makes one per value
+    (https://github.com/ottogroup/koality/issues/538).
+    """
+
+    bundle: str
+    bundle_position: int
+    index: int
+
+
 class CheckOptions(TypedDict, total=False):
     """Keyword options shared by all checks, passed as `**options`.
 
@@ -551,6 +563,11 @@ class DataQualityCheck(abc.ABC):
     #: Whether its value is defined on filters that select no rows (e.g. a count's 0), so that with
     #: `missing_data: pass` it's computed and compared with the thresholds; other checks pass without a value
     value_without_rows: ClassVar[bool] = False
+    #: Where the check is in the config, set by `create_checks` (None for a check created otherwise)
+    origin: CheckOrigin | None = None
+    #: With `aggregate_at_source`, its row in `aggregate_table` if that has one per identifier value
+    #: (`koality_segment`), staged for checks differing only in that value (https://github.com/ottogroup/koality/issues/538)
+    aggregate_segment: int | None = None
 
     def __init__(
         self,
@@ -837,7 +854,10 @@ class DataQualityCheck(abc.ABC):
     def _aggregated(self) -> str | None:
         """Return the staged relation of the check's aggregate computed at the source, if it was."""
         if self.aggregate_table and self.staging_catalog:
-            return staged_table_ref(self.staging_catalog, self.aggregate_table)
+            staged = staged_table_ref(self.staging_catalog, self.aggregate_table)
+            if self.aggregate_segment is not None:
+                return f"(SELECT * FROM {staged} WHERE koality_segment = {self.aggregate_segment})"
+            return staged
         return None
 
     def failing_row_condition(self) -> str | None:

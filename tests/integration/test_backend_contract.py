@@ -1600,6 +1600,61 @@ def test_check_computed_at_the_source_gives_the_same_result(
     assert (executor.checks[0].aggregate_table is not None) == computed
 
 
+@pytest.mark.parametrize("at_source", [False, True], ids=["fetched", "at_source"])
+def test_each_identifier_value_gives_its_result(
+    backend: Backend,
+    database_setup: str,
+    make_executor: Callable[[Config], CheckExecutor],
+    at_source: bool,  # noqa: FBT001
+) -> None:
+    """An identifier filter's `each` gives a result per listed value, also computed at the source (`GROUP BY`).
+
+    A value without rows has missing data (https://github.com/ottogroup/koality/issues/538).
+    """
+    shop = {"shop": {"column": "shop", "value": ["A", "B", "O'Brien", "Z"], "type": "identifier", "each": True}}
+    config = Config.model_validate(
+        {
+            "name": "contract",
+            "database_setup": database_setup,
+            "database_accessor": backend.accessor,
+            "defaults": {
+                "table": f"{backend.table_prefix}ShopOrders",
+                "filters": {**DATE_FILTER, **shop},
+                "aggregate_at_source": at_source,
+            },
+            "check_bundles": [
+                {
+                    "name": "bundle",
+                    "checks": [
+                        {"check_type": "NullRatioCheck", "check_column": "amount", "upper_threshold": 0.6},
+                        {"check_type": "CountCheck", "check_column": "*", "lower_threshold": 1},
+                    ],
+                },
+            ],
+        },
+    )
+    executor = make_executor(config)
+
+    results = executor.run()
+
+    assert not executor.check_errored, executor.result_dicts
+    assert [(result["IDENTIFIER"], result["METRIC_NAME"], result.get("VALUE")) for result in results] == [
+        ("shop=A", "amount_null_ratio", pytest.approx(0)),
+        ("shop=B", "amount_null_ratio", pytest.approx(0)),
+        ("shop=O'Brien", "amount_null_ratio", pytest.approx(0.5)),
+        ("shop=Z", "data_exists", None),
+        ("shop=A", "row_count", 1),
+        ("shop=B", "row_count", 1),
+        ("shop=O'Brien", "row_count", 2),
+        ("shop=Z", "data_exists", None),
+    ]
+    if at_source and backend.accessor and source_aggregate(executor.checks[0], executor.backend) is not None:
+        # One query, a row per value; the value without rows has a row of none, staged in DuckDB
+        assert [(check.aggregate_table, check.aggregate_segment) for check in executor.checks] == [
+            ("koality_aggregates_0", segment) for segment in range(4)
+        ] * 2
+
+
 def test_empty_table_reports_missing_data(
     backend: Backend,
     database_setup: str,
