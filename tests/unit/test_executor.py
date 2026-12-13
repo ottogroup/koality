@@ -36,6 +36,14 @@ from koality.executor import (
 from koality.models import Config, DatabaseProvider
 from koality.utils import fixed_run_day
 
+_COLUMN_KINDS_OF = DuckDBBackend._column_kinds_of  # noqa: SLF001
+
+
+@pytest.fixture(autouse=True)
+def _no_column_kinds(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give the tables these tests name, which aren't attached, no column the extensions push filters on wrongly."""
+    monkeypatch.setattr(DuckDBBackend, "_column_kinds_of", lambda _self, _table, _catalog_type: {})
+
 
 @pytest.fixture
 def minimal_config(tmp_path: Path) -> Config:
@@ -694,6 +702,193 @@ def test_a_filter_value_the_extension_writes_wrongly_is_applied_in_duckdb_only(
     assert [name for name, there in zip(WRONGLY_PUSHED, computed_there, strict=True) if not there] == kept
 
 
+# Filters on columns of types the mysql or postgres extension compares otherwise than DuckDB, or can't push
+BY_COLUMN_TYPE = {
+    "float": {"column": "x", "value": 0.1},
+    "float_expression": {"column": "CAST(x AS DOUBLE)", "operator": ">", "value": 0.5},
+    "enum": {"column": "status", "value": "open"},
+    "enum_quoted": {"column": '"Status"', "operator": "!=", "value": "open"},
+    "citext_equal": {"column": "ci", "value": "ok"},
+    "citext_not_equal": {"column": "ci", "operator": "!=", "value": "ok"},
+    "char_like": {"column": "c", "operator": "LIKE", "value": "ok%"},
+    "char_equal": {"column": "c", "value": "ok"},
+    "citext_like": {"column": "ci", "operator": "LIKE", "value": "ok%"},
+    "double": {"column": "n", "value": 0.1},
+    "text": {"column": "s", "operator": "!=", "value": "ok"},
+    "null": {"column": "x", "value": None},
+    "unicode_float": {"column": "Größe", "operator": ">", "value": 1},
+    # A FLOAT whose name differs from a citext column's only in case
+    "case_float": {"column": '"Code"', "value": 0.1},
+}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("catalog_type", "kept", "wider"),
+    [
+        ("duckdb", [], []),
+        # In double precision (https://github.com/ottogroup/koality/issues/702)
+        ("mysql", ["float", "float_expression", "unicode_float", "case_float"], []),
+        # Also an ENUM, which it can't push (https://github.com/ottogroup/koality/issues/705); citext and character(n)
+        # as a collation (https://github.com/ottogroup/koality/issues/706)
+        (
+            "postgres",
+            [
+                "float",
+                "float_expression",
+                "enum",
+                "enum_quoted",
+                "citext_not_equal",
+                "char_like",
+                "unicode_float",
+                "case_float",
+            ],
+            ["citext_equal", "char_equal", "citext_like"],
+        ),
+    ],
+)
+def test_a_filter_on_a_column_its_source_compares_otherwise_isn_t_computed_there(
+    catalog_type: str,
+    kept: list[str],
+    wider: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only filters selecting DuckDB's rows there, and maybe more, are sent; no check with another is computed there."""
+    monkeypatch.setattr(DuckDBBackend, "_column_kinds_of", _COLUMN_KINDS_OF)
+    backend = DuckDBBackend(duckdb.connect(), "src", _provider(catalog_type))
+    types = {
+        "x": "FLOAT",
+        "Status": "ENUM('open', 'shipped')",
+        "ci": "VARCHAR",
+        "c": "VARCHAR",
+        "n": "DOUBLE",
+        "größe": "FLOAT",
+        "Code": "FLOAT",
+        "code": "VARCHAR",
+    }
+    monkeypatch.setattr(backend, "column_types", lambda _table: types)
+    text_types = [("ci", "citext"), ("c", "bpchar"), ("code", "citext")]
+    monkeypatch.setattr(backend, "_postgres_text_types", lambda _table: text_types)
+    every = {name: _fetch_where([_filter_key({name: cfg})], backend, "t") for name, cfg in BY_COLUMN_TYPE.items()}
+    checks = [
+        {"check_type": "CountCheck", "check_column": "*", "metric_name": name, "filters": {name: cfg}}
+        for name, cfg in BY_COLUMN_TYPE.items()
+    ]
+    config = Config.model_validate(
+        {
+            "name": "pushed",
+            "database_setup": "",
+            "database_accessor": "src",
+            "defaults": {"table": "t", "aggregate_at_source": True},
+            "check_bundles": [{"name": "b", "checks": [{**check, "lower_threshold": 0} for check in checks]}],
+        },
+    )
+    created = create_checks(config)
+
+    aggregate_staging(created, backend)
+
+    assert [name for name, where in every.items() if not where] == kept
+    computed_there = [check.aggregate_table is not None for check in created]
+    not_computed = [name for name, there in zip(BY_COLUMN_TYPE, computed_there, strict=True) if not there]
+    assert sorted(not_computed) == sorted(kept + wider)
+    # An identifier filter only naming the results writes no condition
+    assert backend.filter_at_source({"column": "status", "value": "*", "type": "identifier"}, "t") == "exact"
+
+
+@pytest.mark.unit
+def test_a_source_query_s_rows_fetched_for_an_expression_filter_read_its_columns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Not the expression as a column: DuckDB computes it on the fetched rows."""
+    monkeypatch.setattr(DuckDBBackend, "_column_kinds_of", lambda _self, _table, _catalog_type: {"x": {"float"}})
+    filters = {
+        "day": {"column": "d", "value": "2024-01-10", "type": "date"},
+        "positive": {"column": "CAST(x AS DOUBLE)", "operator": ">", "value": 0},
+    }
+    config = Config.model_validate(
+        {
+            "name": "expression",
+            "database_setup": "",
+            "database_accessor": "src",
+            "defaults": {"table": "t", "filters": filters},
+            "check_bundles": [
+                {
+                    "name": "b",
+                    "checks": [
+                        {"check_type": "FreshnessCheck", "check_column": "ts", "unit": "hours", "upper_threshold": 1},
+                    ],
+                },
+            ],
+        },
+    )
+    (check,) = create_checks(config)
+
+    query, of_rows = source_fetch(check, DuckDBBackend(duckdb.connect(), "src", _provider("postgres")))
+
+    assert of_rows
+    assert query.startswith("SELECT d, ts, x FROM")
+    assert "CAST(x AS DOUBLE)" not in query
+
+
+@pytest.mark.unit
+def test_a_filter_on_a_table_whose_column_types_can_t_be_looked_up_isn_t_sent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Not taken for one without such columns, e.g. after a lookup failing once."""
+    monkeypatch.setattr(DuckDBBackend, "_column_kinds_of", _COLUMN_KINDS_OF)
+    # The table isn't there
+    backend = DuckDBBackend(duckdb.connect(), "src", _provider("postgres"))
+
+    assert backend.filter_at_source({"column": "n", "operator": ">", "value": 1}, "t") == "none"
+    assert backend.filter_at_source({"column": "d", "value": "2024-01-10", "type": "date"}, "t") == "exact"
+
+
+@pytest.mark.unit
+def test_a_text_filter_is_applied_in_duckdb_only_if_postgres_s_text_types_can_t_be_looked_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only the text columns' filters, which may be on a citext or character(n) column; FLOAT's are still known."""
+    monkeypatch.setattr(DuckDBBackend, "_column_kinds_of", _COLUMN_KINDS_OF)
+    backend = DuckDBBackend(duckdb.connect(), "src", _provider("postgres"))
+    monkeypatch.setattr(backend, "column_types", lambda _table: {"s": "VARCHAR", "x": "FLOAT", "n": "INTEGER"})
+
+    def unreadable(_table: str) -> None:
+        raise duckdb.CatalogException
+
+    monkeypatch.setattr(backend, "_postgres_text_types", unreadable)
+
+    assert backend.filter_at_source({"column": "s", "value": "ok"}, "t") == "none"
+    assert backend.filter_at_source({"column": "x", "value": 0.1}, "t") == "none"
+    assert backend.filter_at_source({"column": "n", "value": 42}, "t") == "exact"
+
+
+@pytest.mark.unit
+def test_a_two_table_check_s_label_isn_t_looked_up_as_a_table(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its value isn't computed at the source anyway; its label names no table."""
+    looked_up: list[str] = []
+    monkeypatch.setattr(DuckDBBackend, "_column_kinds_of", lambda _self, table, _type: looked_up.append(table) or {})
+    check = {
+        "check_type": "MatchRateCheck",
+        "left_table": "orders",
+        "right_table": "customers",
+        "join_columns": ["id"],
+        "check_column": "id",
+        "filters": {"shop": {"column": "shop", "value": "DE"}},
+        "lower_threshold": 0,
+    }
+    config = Config.model_validate(
+        {
+            "name": "two",
+            "database_setup": "",
+            "database_accessor": "src",
+            "defaults": {"aggregate_at_source": True},
+            "check_bundles": [{"name": "b", "checks": [check]}],
+        },
+    )
+
+    aggregate_staging(create_checks(config), DuckDBBackend(duckdb.connect(), "src", _provider("postgres")))
+
+    assert looked_up == []
+
+
 @pytest.mark.unit
 def test_an_interruption_while_looking_up_a_table_s_catalog_stops_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
     """Ctrl+C or SIGTERM isn't taken for a name that can't be looked up (https://github.com/ottogroup/koality/issues/393)."""
@@ -820,6 +1015,8 @@ def test_a_fetched_malformed_column_is_kept_as_written() -> None:
     assert _fetched_select(['"my col', "b", '"ok"'], backend) == 'b, "ok", "my col'
     # Not taken for the valid name it would be balanced
     assert _fetched_select(['"a..b"', "a..b"], backend) == '"a..b", a..b'
+    # An expression's columns, as written; a quoted name with brackets is a name
+    assert _fetched_select(["CAST(MyCol AS DOUBLE)", '"Amount (EUR)"', "x::INT"], backend) == '"Amount (EUR)", MyCol, x'
 
 
 @pytest.mark.unit

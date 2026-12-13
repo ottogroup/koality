@@ -508,14 +508,15 @@ def test_validate_reads_an_expression_on_the_other_database_s_side() -> None:
     (problem,) = problems("CAST(nope AS DATE)")
     assert "column 'nope' (in 'CAST(nope AS DATE)') not found in table 'sales' (in 'mart')" in problem
     assert problems("CAST(day AS DATE)", fetched_rows=True) == []
-    # Its rows fetched by name, which the expression isn't
-    (problem,) = problems("CAST(day AS DATE)", fetched_rows=True, columns_right=["revenue"])
-    assert "column 'CAST(day AS DATE)' not found in table 'sales' (in 'mart')" in problem
+    # Its rows fetched by name: the expression's columns
+    assert problems("CAST(day AS DATE)", fetched_rows=True, columns_right=["revenue"]) == []
+    (problem,) = problems("CAST(nope AS DATE)", fetched_rows=True, columns_right=["revenue"])
+    assert "column 'nope' (in 'CAST(nope AS DATE)') not found in table 'sales' (in 'mart')" in problem
 
-    # And the run computes it, there or on its rows: (42 - 40) / 40
-    for fetched_rows in (False, True):
+    # And the run computes it, there or on its rows (all, or the expression's columns): (42 - 40) / 40
+    for fetched_rows, options in ((False, {}), (True, {}), (True, {"columns_right": ["revenue"]})):
         day = {"day": {"column": "CAST(day AS DATE)", "value": "2024-01-10", "type": "date"}}
-        conn, config = _across(filters_right=day)
+        conn, config = _across(filters_right=day, **options)
         executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
         executor.backend_of("mart").aggregates_like_duckdb = not fetched_rows  # ty: ignore[invalid-assignment]
         (result,) = executor.run()

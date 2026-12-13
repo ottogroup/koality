@@ -4,6 +4,7 @@
 import datetime as dt
 import logging
 import math
+import re
 from collections.abc import Mapping
 from typing import Any, ClassVar
 
@@ -16,9 +17,11 @@ from koality.utils import (
     FilterAtSource,
     SqlDialect,
     filter_values,
+    identifier_selects,
     qualify_table_name,
     quote_identifier,
     split_catalog,
+    sql_literal,
 )
 
 log = logging.getLogger(__name__)
@@ -40,6 +43,28 @@ _NO_TYPEOF_AGGREGATES = frozenset({"clickhouse", "oracle"})
 # standard_conforming_strings off (https://github.com/ottogroup/koality/issues/701,
 # https://github.com/ottogroup/koality/issues/716)
 _BACKSLASH_ESCAPES = frozenset({"mysql", "postgres"})
+# Types of attached databases whose extension compares a FLOAT column with a filter's value it pushes into its scan in
+# double precision, where e.g. the stored 0.1 isn't 0.1 (https://github.com/ottogroup/koality/issues/702)
+_FLOAT_IN_DOUBLE = frozenset({"mysql", "postgres"})
+# Postgres's text types (by `pg_type.typname`) that compare otherwise than DuckDB, which reads them as VARCHAR: citext
+# case-insensitively, character(n) (bpchar) without trailing blanks (https://github.com/ottogroup/koality/issues/706)
+_POSTGRES_LOOSE_TEXT = ("citext", "bpchar")
+# A quoted name or a word of a filter's column, which may be an expression: more names than DuckDB's parser finds
+# (`executor._referenced_columns`, which a backend can't import), never fewer
+_COLUMN_NAME = re.compile(r'"((?:[^"]|"")*)"|([^\W\d][\w$]*)')
+
+
+def _column_names(column: str) -> set[str]:
+    """Return the lower-cased names `column` (a name, a struct field's path or an expression) may reference.
+
+    Every quoted name and word of it, so also e.g. a function's name: more than it references, never fewer.
+
+    Examples:
+        >>> sorted(_column_names('CAST("Status" AS VARCHAR)')), sorted(_column_names("Größe"))
+        (['as', 'cast', 'status', 'varchar'], ['größe'])
+
+    """
+    return {(quoted.replace('""', '"') or word).lower() for quoted, word in _COLUMN_NAME.findall(column)}
 
 
 def _negative_infinity(value: object) -> bool:
@@ -85,6 +110,7 @@ class DuckDBBackend(Backend):
         self.counts_distinct_exactly = catalog_type not in _COLLATED_DISTINCT
         self._tells_text = self.compares_text_exactly and catalog_type not in _NO_TYPEOF_AGGREGATES
         self._catalog_types: dict[str | None, str] = {}
+        self._column_kinds: dict[str, dict[str, set[str]] | None] = {}
 
     def through_day(self, column: str, day: str) -> str:
         """Return whether `column` is on or before `day`, also text with a time zone (see `SqlDialect.through_day`)."""
@@ -107,17 +133,123 @@ class DuckDBBackend(Backend):
         as an escape, so another value, an invalid statement or one the value changes
         (https://github.com/ottogroup/koality/issues/701), and for Postgres, which may too (`_BACKSLASH_ESCAPES`);
         negative infinity for Postgres, sent as `'inf'` (https://github.com/ottogroup/koality/issues/704).
+
+        And by the type of a column the filter references (`_column_kinds_of`): "none" on a `FLOAT` column of MySQL,
+        MariaDB or Postgres (`real`), compared there in double precision (https://github.com/ottogroup/koality/issues/702),
+        and on a Postgres ENUM, whose `=`, `!=` or one-value `IN` the extension can't push and fails on
+        (https://github.com/ottogroup/koality/issues/705). On a Postgres `citext` or `character(n)` column, compared
+        there case-insensitively or without trailing blanks, as SQL Server's collation (`compares_text_exactly`):
+        `=`, `IN` and (but on `character(n)`) `LIKE` "wider", the others "none"
+        (https://github.com/ottogroup/koality/issues/706).
         """
         at_source = super().filter_at_source(config, table)
-        if at_source == "none" or config.get("type") == "date":
-            return at_source
         values = filter_values(config)
+        # IS NULL and IS NOT NULL are exact; an identifier filter only naming the results writes no condition
+        names_only = config.get("type") == "identifier" and not identifier_selects(config)
+        if at_source == "none" or config.get("type") == "date" or names_only or all(v is None for v in values):
+            return at_source
         catalog_type = self._catalog_type(table)
         if catalog_type in _BACKSLASH_ESCAPES and any(isinstance(value, str) and "\\" in value for value in values):
             return "none"
         if catalog_type == "postgres" and any(_negative_infinity(value) for value in values):
             return "none"
-        return at_source
+        column = config.get("column")
+        if table is None or catalog_type not in _FLOAT_IN_DOUBLE or not isinstance(column, str):
+            return at_source
+        kinds = self._column_kinds_of(table, catalog_type)
+        # Not sent if the types aren't known
+        referenced = (
+            {"unknown"} if kinds is None else set().union(*(kinds.get(n, set()) for n in _column_names(column)))
+        )
+        if referenced and referenced <= {"citext", "bpchar"}:
+            # Postgres matches a pattern on character(n) with its trailing blanks, which DuckDB doesn't read
+            wider = ("=", "IN") if "bpchar" in referenced else ("=", "IN", "LIKE")
+            return "wider" if config.get("operator", "=") in wider else "none"
+        return "none" if referenced else at_source
+
+    def _column_kinds_of(self, table: str, catalog_type: str) -> dict[str, set[str]] | None:
+        """Return the lower-cased columns of `table` whose filters its catalog's extension may push wrongly, by kinds.
+
+        "float" for a `FLOAT` (by `column_types`), "enum" for an ENUM of Postgres, and "citext" or "bpchar" for a
+        Postgres `citext` or `character(n)` column (also of a domain over one), which DuckDB reads as VARCHAR, so
+        they're looked up in Postgres's catalog (`postgres_query`); a set, for columns whose names differ only in case.
+        If that lookup fails, "unknown" for each text column. None if the table's types can't be read (e.g. `table`
+        can't be read, which its fetch reports).
+        """
+        if table not in self._column_kinds:
+            kinds: dict[str, set[str]] | None = {}
+            try:
+                types = self.column_types(table)
+                for column, type_ in types.items():
+                    if type_ == "FLOAT":
+                        kinds.setdefault(column.lower(), set()).add("float")
+                    elif catalog_type == "postgres" and type_.startswith("ENUM("):
+                        kinds.setdefault(column.lower(), set()).add("enum")
+                if catalog_type == "postgres":
+                    kinds_of_text = self._postgres_text_kinds(table, [c for c, t in types.items() if t == "VARCHAR"])
+                    for column, kind in kinds_of_text:
+                        kinds.setdefault(column, set()).add(kind)
+            except duckdb.InterruptException:
+                raise
+            except (duckdb.Error, DatabaseError, ValueError) as e:
+                log.debug("Could not look up the column types of %s: %s", table, self.masked(e))
+                kinds = None
+            self._column_kinds[table] = kinds
+        return self._column_kinds[table]
+
+    def _postgres_text_kinds(self, table: str, text_columns: list[str]) -> list[tuple[str, str]]:
+        """Return the lower-cased `citext` and `character(n)` columns of `table` with "citext" or "bpchar".
+
+        Each of `text_columns` (DuckDB's VARCHAR ones) with "unknown" if Postgres's catalog can't be read, whose filters
+        are then applied in DuckDB only.
+        """
+        try:
+            return self._postgres_text_types(table)
+        except duckdb.InterruptException:
+            raise
+        except duckdb.Error as e:
+            log.warning(
+                "Could not look up the text types of %s in Postgres; its text filters are applied in DuckDB only: %s",
+                table,
+                self.masked(e),
+            )
+            return [(column.lower(), "unknown") for column in text_columns]
+
+    def _postgres_text_types(self, table: str) -> list[tuple[str, str]]:
+        """Return the lower-cased `citext` and `character(n)` columns of the Postgres `table` with their type's name.
+
+        That is `citext` or `bpchar` (`_POSTGRES_LOOSE_TEXT`), also of a column of a domain over one.
+
+        Of every schema's table of that name if `table` names no schema, which then are more columns, never fewer.
+        """
+        catalog = self._attached_database(table)[0]
+        _, parts = split_catalog(self.database_accessor, table)
+        # Without an accessor, `catalog.table`
+        if catalog and len(parts) == _CATALOG_TABLE_PARTS and parts[0].lower() == catalog.lower():
+            parts = parts[1:]
+        if catalog is None:
+            return []
+
+        def text(name: str) -> str:
+            # An escape string, read alike whatever standard_conforming_strings is
+            return "E'" + name.replace("\\", "\\\\").replace("'", "''") + "'"
+
+        schema = f" AND lower(n.nspname) = lower({text(parts[-2])})" if len(parts) > 1 else ""
+        # A domain's base type, also of a domain over a domain
+        query = (
+            "WITH RECURSIVE types(attname, oid) AS (SELECT a.attname, a.atttypid FROM pg_catalog.pg_attribute a "  # noqa: S608
+            "JOIN pg_catalog.pg_class c ON c.oid = a.attrelid "
+            "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+            f"WHERE lower(c.relname) = lower({text(parts[-1])}){schema} AND a.attnum > 0 AND NOT a.attisdropped "
+            "UNION ALL SELECT types.attname, t.typbasetype FROM types "
+            "JOIN pg_catalog.pg_type t ON t.oid = types.oid WHERE t.typtype = 'd') "
+            "SELECT DISTINCT types.attname, t.typname::text FROM types JOIN pg_catalog.pg_type t ON t.oid = types.oid "
+            f"WHERE t.typname IN ({', '.join(text(name) for name in _POSTGRES_LOOSE_TEXT)})"
+        )
+        rows = self.duckdb_client.execute(
+            f"SELECT * FROM postgres_query({sql_literal(catalog)}, {sql_literal(query)})",  # noqa: S608
+        ).fetchall()
+        return [(str(name).lower(), str(type_name)) for name, type_name in rows]
 
     def _catalog_type(self, table: str | None) -> str:
         """Return the type of the attached database `table` is in (the accessor's without a table), lower-cased."""

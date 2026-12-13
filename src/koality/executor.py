@@ -742,6 +742,25 @@ def _referenced_columns(column: str) -> frozenset[tuple[str, ...]] | str:
     )
 
 
+def _expression_columns(column: str) -> list[str]:
+    """Return the top-level columns the expression `column` (a call or a cast) references, as written; [] if none.
+
+    As `_referenced_columns` finds them, with their spelling (e.g. `"MyCol"` of `CAST("MyCol" AS DOUBLE)`); none of a
+    name, or of an expression DuckDB can't read or with a subquery or a star.
+    """
+    if ("(" not in column and "::" not in column) or not isinstance(parsed := _parsed_condition(column), dict):
+        return []
+    if (parsed.get("left") or {}).get("class") == "COLUMN_REF" or any(
+        expression.get("class") in {"SUBQUERY", "STAR"} for expression in _json_objects(parsed)
+    ):
+        return []
+    return [
+        names[0]
+        for names in _column_references(parsed, frozenset())
+        if not (len(names) == 1 and _PLAIN_NAME.fullmatch(names[0]) and _binds_without_table(names[0]))
+    ]
+
+
 def _column_references(expression: object, parameters: frozenset[str]) -> Iterable[list[str]]:
     """Yield the names of each column `expression` (DuckDB's parsed JSON) references, not of a lambda's `parameters`.
 
@@ -912,11 +931,9 @@ def source_aggregate(check: DataQualityCheck, backend: Backend) -> str | None:
     where the source compares text by a collation (https://github.com/ottogroup/koality/issues/476), nor where it
     computes aggregates otherwise (`Backend.aggregates_like_duckdb`).
     """
-    if not backend.aggregates_like_duckdb:
+    if not backend.aggregates_like_duckdb or (aggregate := check.source_aggregate(backend)) is None:
         return None
-    if _inexact_filter(_row_group(check), backend, check.table):
-        return None
-    return check.source_aggregate(backend)
+    return None if _inexact_filter(_row_group(check), backend, check.table) else aggregate
 
 
 def aggregate_staging(
@@ -1081,11 +1098,20 @@ def _fetched_select(columns: Iterable[str], backend: Backend) -> str:
     configured quoted, or that isn't a plain name (e.g. `my-col`), is quoted (e.g. `"load time"`,
     https://github.com/ottogroup/koality/issues/532); each is written as the backend writes a column. A malformed
     name (e.g. `"my col`, an unbalanced quote) is kept as written, so the fetch fails on it rather than the check's
-    query on the fetched rows (https://github.com/ottogroup/koality/issues/575).
+    query on the fetched rows (https://github.com/ottogroup/koality/issues/575). Of an expression (a call or a cast,
+    e.g. a filter's `CAST(x AS DOUBLE)`), the columns it references, on which DuckDB then computes it.
     """
     names: dict[str, str] = {}
     malformed: list[str] = []
     for column in sorted(columns):
+        if referenced := _expression_columns(column):
+            for name in referenced:
+                # As a plain name is fetched (DuckDB's parse doesn't say whether it was quoted)
+                names.setdefault(
+                    name.lower(),
+                    backend.column(name if _PLAIN_NAME.fullmatch(name) else quote_identifier(name)),
+                )
+            continue
         try:
             name = split_table_name(column)[0]
         except ValueError:
@@ -2424,20 +2450,23 @@ class CheckExecutor:
         Of a table of database_accessor's if its rows aren't fetched (https://github.com/ottogroup/koality/issues/616);
         of a two-table check's side in another database if its backend's SQL is DuckDB's (`Backend.parses_like_duckdb`)
         and its rows, if fetched, are all of them, not its filter columns fetched as names
-        (https://github.com/ottogroup/koality/issues/624).
+        (https://github.com/ottogroup/koality/issues/624), but for an expression whose columns are fetched
+        (`_expression_columns`).
         """
+        fetched_by_name = False
         if accessor.lower() == self.config.database_accessor.lower():
             if fetched:
                 return set()
         elif isinstance(check, TwoTableCheck):
             backend = self.backend_of(accessor)
-            if not backend.parses_like_duckdb or any(
+            if not backend.parses_like_duckdb:
+                return set()
+            fetched_by_name = any(
                 fetches_remote_rows(check, side, backend)
                 and "*" not in check.side_columns(fetched=True)[0 if side == "left" else 1]
                 for side in check.remote_sides
                 if check.accessors[side] == accessor
-            ):
-                return set()
+            )
         else:
             return set()
         filters = [getattr(check, name, None) or {} for name in ("filters", "filters_left", "filters_right")]
@@ -2451,6 +2480,8 @@ class CheckExecutor:
             others.update(getattr(check, name, None) or [])
         if isinstance(check, TwoTableCheck):
             others.update(*check.side_columns(fetched=False))
+        if fetched_by_name:
+            columns = {column for column in columns if _expression_columns(column)}
         return columns - others - _key_columns(check)
 
     def _write_problems(self, checks: list[DataQualityCheck]) -> list[str]:

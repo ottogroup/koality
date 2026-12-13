@@ -94,7 +94,13 @@ A filter with negative infinity (e.g. `x > -inf`, to leave out non-finite values
 sends it as `'inf'`. DuckDB applies it to the fetched rows, and a check with it isn't computed at the source with
 `aggregate_at_source` ([#704](https://github.com/ottogroup/koality/issues/704)). So is a text value with a backslash,
 which the extension doesn't escape, and which Postgres reads as an escape with `standard_conforming_strings` off
-([#716](https://github.com/ottogroup/koality/issues/716)).
+([#716](https://github.com/ottogroup/koality/issues/716)); a filter on a `real` column, which the extension compares
+in double precision, where the stored `0.1` isn't `0.1` ([#702](https://github.com/ottogroup/koality/issues/702)); and
+one on an ENUM column, whose `=`, `!=` or one-value `IN` the extension can't push down
+([#705](https://github.com/ottogroup/koality/issues/705)). For that, koality reads the column types of each table with
+a filter other than a date filter once per run: DuckDB's (a `SELECT * ... LIMIT 0`) and Postgres's own (a query of
+`pg_attribute` through `postgres_query`, see below); if DuckDB's can't be read, every filter on the table is applied
+in DuckDB only, and if Postgres's can't, every text filter.
 
 A column with a nondeterministic collation (e.g. a case-insensitive ICU one, `deterministic = false`) compares and
 counts text by it in Postgres, e.g. `'ok'` and `'OK'` as one value, also in a query the extension pushes to
@@ -104,3 +110,10 @@ such a column ([#508](https://github.com/ottogroup/koality/issues/508)), also wi
 range filter, which there would drop e.g. `'OK'` for `!= 'ok'`
 ([#529](https://github.com/ottogroup/koality/issues/529)). A query of your own sent to Postgres, e.g. with
 `postgres_query` in a `CustomSqlCheck`, follows the collation.
+
+Two text types compare in Postgres otherwise than DuckDB, which reads them as `VARCHAR`: `citext` case-insensitively,
+and `character(n)` without trailing blanks (DuckDB reads `'ok   '` as `'ok'`). A text filter on such a column, also of
+a domain over one, is handled as on SQL Server: an `=`, `IN` or (on `citext`) `LIKE` is sent and DuckDB filters the
+fetched rows again, the others are applied in DuckDB only, and a check with it isn't computed at the source; koality
+looks these columns up in `pg_attribute` with `postgres_query`
+([#706](https://github.com/ottogroup/koality/issues/706)).
