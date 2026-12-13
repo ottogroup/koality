@@ -6,9 +6,11 @@ patterns keep to the syntax all of them read the same way, and each format's sam
 `re` and POSIX ERE (`grep -E`, where available).
 """
 
+import os
 import re
 import shutil
 import subprocess
+import sys
 from typing import get_args
 
 import duckdb
@@ -188,7 +190,8 @@ def test_duckdb_and_python_match_the_samples_alike(name: str) -> None:
     assert not with_newline
 
 
-@pytest.mark.skipif(shutil.which("grep") is None, reason="no grep")
+# Git for Windows' grep failed every sample and hung on the ipv6 pattern on the Windows runners
+@pytest.mark.skipif(sys.platform == "win32" or shutil.which("grep") is None, reason="no POSIX grep")
 @pytest.mark.parametrize("name", REGEX_FORMATS)
 def test_posix_ere_matches_the_samples_alike(name: str) -> None:
     """POSIX ERE (as Snowflake's REGEXP_INSTR reads it) matches each sample as expected."""
@@ -199,15 +202,16 @@ def test_posix_ere_matches_the_samples_alike(name: str) -> None:
 
     result = subprocess.run(  # noqa: S603
         [grep, "-E", "-n", "--", REGEX_FORMATS[name]],
-        input="\n".join(samples) + "\n",
+        # Bytes, so that no line ending is translated
+        input=("\n".join(samples) + "\n").encode(),
         capture_output=True,
-        text=True,
         check=False,
-        env={"LC_ALL": "C"},
+        env={"LC_ALL": "C", "PATH": os.environ.get("PATH", "")},
+        timeout=60,
     )
 
     assert result.returncode in {0, 1}, result.stderr
-    matched = {int(line.split(":", 1)[0]) - 1 for line in result.stdout.splitlines()}
+    matched = {int(line.split(b":", 1)[0]) - 1 for line in result.stdout.splitlines()}
     assert {samples[i] for i in matched} == set(matching)
 
 
