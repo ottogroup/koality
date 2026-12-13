@@ -190,6 +190,84 @@ def test_a_failing_aggregate_query_falls_back_to_fetched_rows(caplog: pytest.Log
     assert "fetching rows" in caplog.text
 
 
+def test_only_the_checks_whose_aggregate_fails_fetch_rows(caplog: pytest.LogCaptureFixture) -> None:
+    """The others of their table and filters stay computed at the source.
+
+    https://github.com/ottogroup/koality/issues/559
+    """
+    sums = [{"check_type": "SumCheck", "check_column": column, "upper_threshold": 100} for column in ("status", "k")]
+    maximum = {"check_type": "MaxCheck", "check_column": "amount", "upper_threshold": 100}
+    executor = _executor(_config(NULLS, *sums, ROWS, maximum))
+    queries: list[str] = []
+    original = executor.backend.query
+    executor.backend.query = lambda sql: queries.append(sql) or original(sql)  # ty: ignore[invalid-assignment]
+
+    with caplog.at_level("WARNING"):
+        results = executor.run()
+
+    assert [r["RESULT"] for r in results] == ["SUCCESS", "ERROR", "ERROR", "SUCCESS", "SUCCESS"]
+    assert [check.aggregate_table is not None for check in executor.checks] == [True, False, False, True, True]
+    # The failing checks' columns only
+    (fetch,) = [query for query in queries if "koality_rows" not in query]
+    assert "SELECT d, k, status\n" in fetch
+    # A warning per error, naming its checks
+    assert "Could not compute aggregates at the source for orders, fetching rows for status_sum, k_sum:" in caplog.text
+
+
+def test_a_source_that_can_t_count_the_rows_isn_t_split_up(caplog: pytest.LogCaptureFixture) -> None:
+    """E.g. the source is gone: every part would fail, so all the checks fetch rows after one more query."""
+    maximum = {"check_type": "MaxCheck", "check_column": "amount", "upper_threshold": 100}
+    executor = _executor(_config(NULLS, ROWS, maximum, MEDIAN))
+    queries: list[str] = []
+    original = executor.backend.query
+
+    def failing(sql: str) -> duckdb.DuckDBPyRelation:
+        if "koality_rows" in sql:
+            queries.append(sql)
+            msg = "IO Error: connection lost"
+            raise duckdb.IOException(msg)
+        return original(sql)
+
+    executor.backend.query = failing  # ty: ignore[invalid-assignment]
+    with caplog.at_level("WARNING"):
+        executor.run()
+
+    assert len(queries) == 2
+    assert all(check.aggregate_table is None for check in executor.checks)
+    assert caplog.text.count("Could not compute aggregates at the source") == 1
+
+
+def test_parts_that_all_fail_are_split_only_so_far(caplog: pytest.LogCaptureFixture) -> None:
+    """E.g. a timeout of every aggregate query, though the rows can be counted: not a query per aggregate."""
+    checks = [
+        {"check_type": check_type, "check_column": column, "upper_threshold": 1e9}
+        for check_type in ("MaxCheck", "MinCheck", "SumCheck", "AverageCheck")
+        for column in ("amount", "status")
+        if not (column == "status" and check_type in ("SumCheck", "AverageCheck"))
+    ] + [NULLS, {**NULLS, "check_column": "k"}, {**NULLS, "check_column": "amount"}, ROWS]
+    executor = _executor(_config(*checks))
+    queries: list[str] = []
+    original = executor.backend.query
+
+    def timing_out(sql: str) -> duckdb.DuckDBPyRelation:
+        if "koality_value" in sql:
+            queries.append(sql)
+            msg = "Invalid Error: canceling statement due to statement timeout"
+            raise duckdb.InvalidInputException(msg)
+        return original(sql)
+
+    executor.backend.query = timing_out  # ty: ignore[invalid-assignment]
+    with caplog.at_level("INFO"):
+        executor.run()
+
+    aggregates = len({check.name for check in executor.checks})
+    assert aggregates == 10
+    # The combined query and at most twice as many failing parts as halvings (and the split under way), not 2n - 2
+    assert len(queries) <= 1 + 2 * aggregates.bit_length() + 1 < 1 + 2 * aggregates - 2
+    assert all(check.aggregate_table is None for check in executor.checks)
+    assert "running them in parts: Invalid Error: canceling statement" in caplog.text
+
+
 def test_a_backends_database_error_falls_back_to_fetched_rows() -> None:
     """A backend may raise a DatabaseError instead of a duckdb.Error (see `Backend`)."""
     executor = _executor(_config(NULLS))

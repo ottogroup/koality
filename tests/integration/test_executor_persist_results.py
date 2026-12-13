@@ -432,3 +432,127 @@ def test_bigquery_history_of_a_missing_result_table_is_empty(
             backend.read_results("dqm.results", "IDENTIFIER", ["row_count"], dates)
     else:
         assert backend.read_results("dqm.results", "IDENTIFIER", ["row_count"], dates) == history
+
+
+def _read_only_source(tmp_path: Path) -> str:
+    """Return a database_setup attaching a DuckDB file with `orders` as `src`, READ_ONLY, and `results` writable."""
+    path = tmp_path / "source.duckdb"
+    with duckdb.connect(str(path)) as client:
+        client.execute(ORDERS.format(catalog=""))
+    return f"ATTACH '{path}' AS src (READ_ONLY); ATTACH ':memory:' AS results;"
+
+
+@pytest.mark.parametrize("name", ["result_table", "keys_table"])
+def test_a_table_in_a_read_only_database_fails_before_the_checks_query_it(tmp_path: Path, name: str) -> None:
+    """Not after every check ran (https://github.com/ottogroup/koality/issues/552); validate --connect finds it."""
+    tables = {"result_table": "results.main.dqm_results", name: "dqm_table"}
+    config = _config(_read_only_source(tmp_path), "src", **tables)
+    executor = CheckExecutor(config, send_alerts=False)
+    queries: list[str] = []
+    original = executor.backend.query
+    executor.backend.query = lambda sql: queries.append(sql) or original(sql)  # ty: ignore[invalid-assignment]
+
+    with pytest.raises(DatabaseError, match=f"{name} 'dqm_table': its database 'src' is attached read-only"):
+        executor.run()
+
+    # Only result_table's columns were looked up
+    assert not [query for query in queries if "orders" in query]
+    assert executor.result_dicts == []
+    assert [problem.split(":")[0] for problem in executor.find_missing_columns()] == [f"{name} 'dqm_table'"]
+
+
+def test_a_table_in_another_writable_database_is_written(tmp_path: Path) -> None:
+    """As the hint says: named as catalog.schema.table in a database attached for writing."""
+    config = _config(_read_only_source(tmp_path), "src", "results.main.dqm_results")
+    executor = CheckExecutor(config, send_alerts=False)
+
+    assert executor.find_missing_columns() == []
+    executor.run()
+
+    assert executor.duckdb_client.execute("SELECT COUNT(*) FROM results.main.dqm_results").fetchone() == (2,)
+
+
+def test_a_result_table_only_read_may_be_read_only(tmp_path: Path) -> None:
+    """Without persist_results, result_table is only read (e.g. by adaptive thresholds), so it isn't refused."""
+    executor = CheckExecutor(_config(_read_only_source(tmp_path), "src"), send_alerts=False)
+    executor.persist_results = False
+
+    assert executor.find_missing_columns() == []
+    executor.run()
+
+
+def test_a_result_table_in_a_missing_schema_fails_before_the_checks(duckdb_client: duckdb.DuckDBPyConnection) -> None:
+    """Also a catalog that isn't attached (https://github.com/ottogroup/koality/issues/552)."""
+    duckdb_client.execute(ORDERS.format(catalog=""))
+    for result_table, missing in (("nope.dqm_results", "nope"), ("nocat.main.dqm_results", "nocat.main")):
+        executor = CheckExecutor(_config("", "", result_table), duckdb_client=duckdb_client, send_alerts=False)
+
+        with pytest.raises(
+            DatabaseError,
+            match=rf"result_table '{result_table}': .*schema \"{missing}\" does not exist",
+        ):
+            executor.run()
+
+
+def test_an_existing_result_table_without_the_identifier_column_fails_before_the_checks(
+    duckdb_client: duckdb.DuckDBPyConnection,
+) -> None:
+    """E.g. after identifier_format changed (https://github.com/ottogroup/koality/issues/557); validate finds it."""
+    duckdb_client.execute(ORDERS.format(catalog=""))
+    CheckExecutor(_config("", ""), duckdb_client=duckdb_client).run()
+    executor = CheckExecutor(_config("", "", identifier_format="column_name"), duckdb_client=duckdb_client)
+
+    with pytest.raises(
+        DatabaseError,
+        match=r"result_table 'dqm_results': has no column \"SHOP\", which the run writes",
+    ):
+        executor.run()
+
+    assert duckdb_client.execute("SELECT COUNT(*) FROM dqm_results").fetchone() == (2,)
+    (problem,) = executor.find_missing_columns()
+    assert "SHOP is the identifier's column under identifier_format: column_name" in problem
+    # Its columns compare case-insensitively, as the database compares them
+    duckdb_client.execute('ALTER TABLE dqm_results ADD COLUMN "shop" VARCHAR')
+    assert executor.find_missing_columns() == []
+
+
+def test_a_temp_table_of_the_result_table_s_name_isn_t_its_columns(duckdb_client: duckdb.DuckDBPyConnection) -> None:
+    """The columns of the table the results are written to, not of a TEMP table a check's table would fall back to."""
+    duckdb_client.execute(ORDERS.format(catalog=""))
+    duckdb_client.execute("CREATE TEMP TABLE dqm_results AS SELECT 1 AS other")
+
+    CheckExecutor(_config("", "memory"), duckdb_client=duckdb_client).run()
+
+    assert duckdb_client.execute("SELECT COUNT(*) FROM memory.main.dqm_results").fetchone() == (2,)
+
+
+def test_a_struct_fields_identifier_column_as_bigquery_writes_it(
+    duckdb_client: duckdb.DuckDBPyConnection,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """BigQuery writes `META.SHOP` as `META_SHOP` (https://github.com/ottogroup/koality/issues/472), not missing."""
+    executor = CheckExecutor(_config("", ""), duckdb_client=duckdb_client)
+    monkeypatch.setattr(type(executor.backend), "write_target_columns", lambda *_: ["DATE", "META_SHOP"])
+
+    missing = executor._missing_columns  # noqa: SLF001
+
+    backend = executor.backend
+
+    assert missing(backend, "dqm_results", ["DATE", "META.SHOP"], "META.SHOP") is None
+    assert '"VALUE"' in (missing(backend, "dqm_results", ["DATE", "META.SHOP", "VALUE"], "META.SHOP") or "")
+
+
+def test_the_result_accessor_s_database_is_checked(tmp_path: Path) -> None:
+    """Not database_accessor's (https://github.com/ottogroup/koality/issues/561), read-only or not."""
+    setup = _read_only_source(tmp_path)
+    assert (
+        CheckExecutor(_config(setup, "src", result_accessor="results"), send_alerts=False).find_missing_columns() == []
+    )
+
+    path = tmp_path / "results.duckdb"
+    duckdb.connect(str(path)).close()
+    setup += f" ATTACH '{path}' AS readonly_results (READ_ONLY);"
+    executor = CheckExecutor(_config(setup, "src", result_accessor="readonly_results"), send_alerts=False)
+
+    (problem,) = executor.find_missing_columns()
+    assert "its database 'readonly_results' is attached read-only" in problem

@@ -4,6 +4,7 @@
 import datetime as dt
 import json
 import math
+import os
 import re
 from pathlib import Path
 from textwrap import dedent
@@ -12,6 +13,7 @@ from unittest.mock import patch
 import duckdb
 import pytest
 
+from koality.exceptions import DatabaseError, KoalityError
 from koality.executor import CheckExecutor
 from koality.models import Config, DatabaseProvider
 from koality.report import check_records, render
@@ -818,14 +820,52 @@ def test_a_run_without_failures_removes_an_earlier_log_file(tmp_path: Path) -> N
     assert not log_path.exists()
 
 
-def test_a_run_without_failures_leaves_a_directory_at_log_path(tmp_path: Path) -> None:
-    """Only a file is removed, not e.g. a directory given as log_path by mistake."""
+def test_a_directory_at_log_path_is_refused_and_left(tmp_path: Path) -> None:
+    """A directory given as log_path by mistake is refused before the run, not removed by it.
+
+    https://github.com/ottogroup/koality/issues/556
+    """
     conn = duckdb.connect(":memory:")
     conn.execute("CREATE TABLE orders AS SELECT DATE '2024-01-01' AS d")
 
-    CheckExecutor(_count_config(tmp_path, 1), duckdb_client=conn, send_alerts=False).run()
+    with pytest.raises(KoalityError, match="it's a directory"):
+        CheckExecutor(_count_config(tmp_path, 1), duckdb_client=conn, send_alerts=False)
 
     assert tmp_path.is_dir()
+
+
+@pytest.mark.parametrize("problem", ["missing directory", "read-only directory", "read-only file", "locked directory"])
+def test_a_log_path_that_can_t_be_written_fails_before_the_run(
+    tmp_path: Path,
+    problem: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Not only when a run with failed checks writes it (https://github.com/ottogroup/koality/issues/556)."""
+    if problem != "missing directory" and (os.name == "nt" or os.geteuid() == 0):
+        pytest.skip("file modes don't stop this user from writing")
+    log_path = tmp_path / "missing" / "failed.log"
+    if problem == "read-only file":
+        log_path = tmp_path / "failed.log"
+        log_path.write_text("the latest run's failures\n")
+        log_path.chmod(0o444)
+    elif problem == "read-only directory":
+        log_path = tmp_path / "readonly" / "failed.log"
+        log_path.parent.mkdir()
+        log_path.parent.chmod(0o555)
+    elif problem == "locked directory":
+        # One that can't be searched, whose is_dir() raises before Python 3.14
+        log_path = tmp_path / "locked" / "failed.log"
+        log_path.parent.mkdir()
+        log_path.parent.chmod(0o000)
+    try:
+        with pytest.raises(KoalityError, match=f"log_path '{re.escape(str(log_path))}' can't be written"):
+            CheckExecutor(_count_config(log_path, 1000), send_alerts=False)
+    finally:
+        if problem in ("read-only directory", "locked directory"):
+            log_path.parent.chmod(0o755)
+    # Without trying to write the run's error to it
+    assert "Could not write the log file" not in caplog.text
+    assert CheckExecutor(_count_config(log_path, 1000), send_alerts=False, writes_log=False).log_path is None
 
 
 def test_a_run_without_failures_removes_an_earlier_log_file_if_persisting_fails(tmp_path: Path) -> None:
@@ -835,12 +875,85 @@ def test_a_run_without_failures_removes_an_earlier_log_file_if_persisting_fails(
     log_path = tmp_path / "failed.log"
     log_path.write_text("Metric row_count failed")
     config = _count_config(log_path, 1)
-    config.defaults.result_table = "missing_catalog.main.results"
+    config.defaults.result_table = "results"
+    executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
 
-    with pytest.raises(Exception, match="missing_catalog"):
-        CheckExecutor(config, duckdb_client=conn, send_alerts=False).run()
+    def failing() -> None:
+        msg = "Could not persist results to missing_catalog.main.results"
+        raise DatabaseError(msg)
+
+    executor.load_to_database = failing
+
+    with pytest.raises(DatabaseError, match="missing_catalog"):
+        executor.run()
 
     assert not log_path.exists()
+
+
+@pytest.mark.parametrize("log_mode", ["overwrite", "append"])
+def test_a_writable_log_file_in_a_read_only_directory(tmp_path: Path, log_mode: str) -> None:
+    """Overwritten, a run without failures removes the file, which the directory must allow; appended, it needn't."""
+    if os.name == "nt" or os.geteuid() == 0:
+        pytest.skip("file modes don't stop this user from writing")
+    log_path = tmp_path / "logs" / "failed.log"
+    log_path.parent.mkdir()
+    log_path.write_text("the latest run's failures\n")
+    log_path.parent.chmod(0o555)
+    try:
+        if log_mode == "overwrite":
+            with pytest.raises(KoalityError, match=r"its directory .* can't be written"):
+                CheckExecutor(_count_config(log_path, 1, log_mode), send_alerts=False)
+        else:
+            assert CheckExecutor(_count_config(log_path, 1, log_mode), send_alerts=False).log_path == str(log_path)
+    finally:
+        log_path.parent.chmod(0o755)
+
+
+def test_a_log_file_that_can_t_be_written_after_persisting_failed_leaves_that_error(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The run raises the persisting error; the log file's is logged (https://github.com/ottogroup/koality/issues/556)."""
+    conn = duckdb.connect(":memory:")
+    conn.execute("CREATE TABLE orders AS SELECT DATE '2024-01-01' AS d")
+    log_path = tmp_path / "failed.log"
+    executor = CheckExecutor(_count_config(log_path, 1000), duckdb_client=conn, send_alerts=False)
+
+    def failing() -> None:
+        msg = "Could not persist results to dqm_results"
+        raise DatabaseError(msg)
+
+    executor.persist_results = True
+    executor.load_to_database = failing
+    tmp_path.chmod(0o555)
+    try:
+        with pytest.raises(DatabaseError, match="Could not persist results"):
+            executor.run()
+    finally:
+        tmp_path.chmod(0o755)
+
+    assert f"Could not write the log file '{log_path}'" in caplog.text
+
+
+def test_a_log_file_that_can_t_be_written_fails_a_run_called_while_handling_an_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """E.g. a run in a caller's except block: still the log file's error (https://github.com/ottogroup/koality/issues/556)."""
+    conn = duckdb.connect(":memory:")
+    conn.execute("CREATE TABLE orders AS SELECT DATE '2024-01-01' AS d")
+    executor = CheckExecutor(_count_config(tmp_path / "failed.log", 1000), duckdb_client=conn, send_alerts=False)
+
+    def failing(*_: object) -> None:
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr("koality.executor._write_log_block", failing)
+    msg = "the caller's own"
+    try:
+        raise RuntimeError(msg)  # noqa: TRY301
+    except RuntimeError:
+        with pytest.raises(KoalityError, match="Could not write the log file"):
+            executor.run()
 
 
 HEADER = re.compile(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ koality "log-path": (.*)')

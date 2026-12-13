@@ -1,11 +1,13 @@
 # Copyright (c) 2026 koality maintainers
 """Module containing the actual check execution logic."""
 
+import contextlib
 import copy
 import datetime as dt
 import functools
 import json
 import logging
+import os
 import re
 import traceback
 import uuid
@@ -20,6 +22,7 @@ from tqdm import tqdm
 from koality import checks
 from koality.adaptive import apply_adaptive_thresholds
 from koality.backends import Backend, backend_for
+from koality.backends.base import keys_columns, result_columns
 from koality.checks import (
     ColumnTransformationCheck,
     CustomSqlCheck,
@@ -61,7 +64,8 @@ from koality.utils import (
     split_table_name,
 )
 
-logging.basicConfig(level=logging.INFO)
+# Logging is the application's to configure (the CLI's, `koality.cli`), not the library's
+# (https://github.com/ottogroup/koality/issues/555)
 log = logging.getLogger(__name__)
 
 #: A missing data message (`No data in <table> on <date> for: <identifiers>`) or a missing table's (`Table <table> not
@@ -90,6 +94,36 @@ def _write_log_block(config: Config, log_path: str, block: str) -> None:
             file.write(separator + block)
     else:
         path.write_text(block, encoding="utf-8")
+
+
+def _log_path_problem(log_path: str, log_mode: str = "append") -> str | None:
+    """Return why the file `log_path` can't be written, None if it can (as far as its directory tells).
+
+    Checked when an executor that writes it is created, and by `koality validate --connect`, so that it isn't found
+    only by the first run with failed checks (https://github.com/ottogroup/koality/issues/556). In `log_mode`
+    "overwrite", a run without failures removes the file, so its directory must be writable too.
+    """
+    path = Path(log_path)
+    directory = path.parent
+    try:
+        if path.is_dir():
+            problem = "it's a directory"
+        elif not directory.is_dir():
+            problem = f"its directory '{directory}' doesn't exist"
+            # A directory on the way that can't be searched raises here (is_dir() returns False since Python 3.14)
+            with contextlib.suppress(FileNotFoundError):
+                directory.stat()
+                problem = f"'{directory}' isn't a directory"
+        elif path.exists() and not os.access(path, os.W_OK):
+            problem = "the file can't be written"
+        elif path.exists() and log_mode == "append":
+            problem = None
+        else:
+            problem = None if os.access(directory, os.W_OK) else f"its directory '{directory}' can't be written"
+    except OSError as e:
+        # E.g. a directory on the way that can't be searched
+        problem = str(e)
+    return f"log_path '{log_path}' can't be written: {problem}" if problem else None
 
 
 def _is_interruption(error: BaseException) -> bool:
@@ -825,13 +859,15 @@ class CheckExecutor:
         duckdb_client: DuckDB client for interacting with DuckDB (optional).
             If not provided, an in-memory connection will be created, with the config's `extensions` loaded
             and its `database_setup` run; a provided client is used as it is.
-        verbose: Whether to log each check's query (default: the config's `defaults.verbose`).
+        verbose: Whether to log each check's query (default: the config's `defaults.verbose`), at DEBUG level on the
+            `koality.executor` logger, which `koality run` shows then; in Python, configure that logger's level.
         send_alerts: Whether a run sends the config's `alerts` (see `koality.alerts`), e.g. False for a trial run.
         writes_log: Whether the executor writes the config's `log_path`, also when its `database_setup` fails here:
             False for one that doesn't run the checks (e.g. to call `find_missing_columns()`), so that it doesn't
             replace the run's log file (https://github.com/ottogroup/koality/issues/303), nor alert that it failed.
             The executor's `log_path` attribute (the config's, or None without `writes_log`) is where its runs write;
-            set after creating it, it takes another file, or None for none.
+            set after creating it, it takes another file, or None for none. With it, a `log_path` that can't be
+            written is refused when the executor is created (https://github.com/ottogroup/koality/issues/556).
 
     """
 
@@ -856,8 +892,6 @@ class CheckExecutor:
         # A single value is one, not its characters
         self.masked_values = (masked_values,) if isinstance(masked_values, str) else tuple(masked_values)
         self.verbose = config.defaults.verbose if verbose is None else verbose
-        if self.verbose:
-            log.setLevel(logging.DEBUG)
         self.config = config
         # The one path the executor writes, also when its setup fails (https://github.com/ottogroup/koality/issues/309)
         self.log_path = config.defaults.log_path if writes_log else None
@@ -868,6 +902,7 @@ class CheckExecutor:
         self.insert_timestamp: dt.datetime | None = None
         try:
             _check_settings(config)
+            self._check_log_path()
             # A connection created here only lives as long as the executor, so in-memory results would be lost
             self._owns_connection = duckdb_client is None
             self.duckdb_client = (
@@ -915,6 +950,12 @@ class CheckExecutor:
         self._data_check_errors: dict[tuple, duckdb.Error | None] = {}
         # Unique per executor, so it never collides with user catalogs or concurrent executors
         self.staging_catalog = f"koality_stage_{uuid.uuid4().hex}"
+
+    def _check_log_path(self) -> None:
+        """Raise a KoalityError if `log_path` can't be written (`_log_path_problem`), without writing that to it."""
+        if self.log_path and (problem := _log_path_problem(self.log_path, self.config.defaults.log_mode)):
+            self.log_path = None
+            raise KoalityError(problem)
 
     def _report_run_error(self, error: BaseException, *, alert: bool = True) -> None:
         """Write to `log_path` that the run stopped with `error` before its checks had results, and alert about it.
@@ -1295,18 +1336,15 @@ class CheckExecutor:
     def _stage_aggregates(self, backend: Backend) -> None:
         """Compute the aggregate checks' values at the source and stage them, a row per table and filters.
 
-        A query that fails other than for a missing table (e.g. a function the source lacks) has its checks' rows
-        fetched instead, as without `aggregate_at_source` (https://github.com/ottogroup/koality/issues/238).
+        A query that fails other than for a missing table (e.g. a function the source lacks) is split up to find the
+        aggregates that fail on their own (`_stage_aggregate_parts`): only their checks' rows are fetched instead, as
+        without `aggregate_at_source` (https://github.com/ottogroup/koality/issues/238,
+        https://github.com/ottogroup/koality/issues/559).
         """
         self._attach_staging_catalog()
         for staged, (make_query, members) in aggregate_staging(self.checks, backend).items():
             try:
-                query = make_query()
-                if self.verbose:
-                    log.debug("Computing aggregates at the source for %s\nQuery:\n%s", staged, format_sql(query))
-                relation = backend.query(query)  # noqa: F841
-                staged_table = self._staged_table(staged)
-                self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {staged_table} AS SELECT * FROM relation")  # noqa: S608
+                self._stage_aggregate_query(backend, staged, make_query())
             except (duckdb.Error, DatabaseError) as e:
                 # An interruption, also one a backend wraps, isn't a failure to fall back from: the run stops
                 # (https://github.com/ottogroup/koality/issues/393)
@@ -1317,13 +1355,105 @@ class CheckExecutor:
                     msg = f"Failed to compute aggregates at the source for {members[0].table}"
                     self._log_fatal(msg, e)
                     raise DatabaseError(msg) from e
-                log.warning(
-                    "Could not compute aggregates at the source for %s, fetching rows: %s",
-                    members[0].table,
-                    self._error_text(e),
-                )
+                self._stage_aggregate_parts(backend, staged, members, e)
+
+    def _stage_aggregate_query(self, backend: Backend, staged: str, query: str) -> None:
+        """Run `query` (of aggregates, see `aggregate_staging`) at the source and stage its row as `staged`."""
+        if self.verbose:
+            log.debug("Computing aggregates at the source for %s\nQuery:\n%s", staged, format_sql(query))
+        relation = backend.query(query)  # noqa: F841
+        staged_table = self._staged_table(staged)
+        self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {staged_table} AS SELECT * FROM relation")  # noqa: S608
+
+    def _stage_aggregate_parts(
+        self,
+        backend: Backend,
+        staged: str,
+        members: list[DataQualityCheck],
+        error: duckdb.Error | DatabaseError,
+    ) -> None:
+        """Stage the aggregates of `members`, whose query `staged` failed with `error`, in parts that run at the source.
+
+        One misconfigured check (e.g. a SumCheck of a text column) doesn't make the others of its table and filters
+        fetch rows (https://github.com/ottogroup/koality/issues/559): if the rows can be counted at all (a query of
+        `COUNT(*)` alone; if not, e.g. the source is gone, all fetch rows), the failed query's aggregates are halved
+        until each part runs or is one aggregate that fails on its own, a few queries per failing aggregate. At most
+        about twice the halvings' number of parts may fail, so that an error of every part (e.g. a timeout) doesn't
+        send a query per aggregate: then the rest fetch rows. A failing aggregate's checks fetch their rows.
+        """
+        log.info(
+            "Could not compute the aggregates at the source for %s in one query, running them in parts: %s",
+            members[0].table,
+            self._error_text(error),
+        )
+        aggregates: dict[str, str] = {}
+        for check in members:
+            aggregates.setdefault(check.aggregate_column, source_aggregate(check, backend) or "")
+        failed: dict[str, BaseException] = {}
+        pending: list[tuple[list[str], BaseException]] = []
+        if counting_error := self._stage_aggregate_part(backend, f"{staged}_rows", members[0], {}):
+            failed = dict.fromkeys(aggregates, counting_error)
+        else:
+            pending.append((list(aggregates), error))
+        index = 0
+        failures_left = 2 * len(aggregates).bit_length()
+        while pending:
+            columns, part_error = pending.pop()
+            if len(columns) == 1 or failures_left <= 0:
+                failed.update(dict.fromkeys(columns, part_error))
+                continue
+            middle = len(columns) // 2
+            for part in (columns[:middle], columns[middle:]):
+                name = f"{staged}_{index}"
+                index += 1
+                selected = {column: aggregates[column] for column in part}
+                if part_error := self._stage_aggregate_part(backend, name, members[0], selected):
+                    pending.append((part, part_error))
+                    failures_left -= 1
+                    continue
                 for check in members:
-                    check.aggregate_table, check.aggregate_column = None, ""
+                    if check.aggregate_column in part:
+                        check.aggregate_table = name
+        self._fetch_rows_instead(members, failed)
+
+    def _fetch_rows_instead(self, members: list[DataQualityCheck], failed: Mapping[str, BaseException]) -> None:
+        """Let the checks of `members` whose aggregate column failed (`failed`: column: error) fetch their rows."""
+        by_error: dict[str, list[DataQualityCheck]] = {}
+        for check in members:
+            if check.aggregate_column in failed:
+                by_error.setdefault(self._error_text(failed[check.aggregate_column]), []).append(check)
+        for error_text, failing in by_error.items():
+            log.warning(
+                "Could not compute aggregates at the source for %s, fetching rows for %s: %s",
+                members[0].table,
+                ", ".join(check.name for check in failing),
+                error_text,
+            )
+            for check in failing:
+                check.aggregate_table, check.aggregate_column = None, ""
+
+    def _stage_aggregate_part(
+        self,
+        backend: Backend,
+        staged: str,
+        check: DataQualityCheck,
+        aggregates: dict[str, str],
+    ) -> duckdb.Error | DatabaseError | None:
+        """Stage `aggregates` (column: aggregate) of the rows of `check`'s table and filters as `staged`; its error."""
+        selected = ",\n                ".join(
+            ["COUNT(*) AS koality_rows", *(f"{aggregate} AS {column}" for column, aggregate in aggregates.items())],
+        )
+        try:
+            self._stage_aggregate_query(
+                backend,
+                staged,
+                _aggregate_query(check.table, _row_group(check), selected, backend),
+            )
+        except (duckdb.Error, DatabaseError) as e:
+            if _is_interruption(e):
+                raise
+            return e
+        return None
 
     def _staged_table(self, name: str) -> str:
         """Return the reference of the staged table `name`, creating its schema if it has one of its own."""
@@ -1531,7 +1661,8 @@ class CheckExecutor:
         tables: dict[tuple[str, str], set[str] | str] = {}
         problems = []
         fetched = bool(self.config.database_accessor)
-        for label, check in zip(labels, self._instantiate_checks(), strict=True):
+        checks = self._instantiate_checks()
+        for label, check in zip(labels, checks, strict=True):
             for (accessor, table), columns in self._read_columns(check, fetched=fetched).items():
                 if (accessor, table) not in tables:
                     try:
@@ -1558,16 +1689,26 @@ class CheckExecutor:
                     for column in sorted(columns)
                     if column != "*" and _top_level_column(column) not in available
                 )
-        return [*problems, *self._write_problems()]
+        return [*problems, *self._write_problems(checks)]
 
-    def _write_problems(self) -> list[str]:
-        """Return why the run's result_table or keys_table can't be written (see `Backend.write_problem`)."""
-        tables = [
-            (name, table)
-            for name, table in (("result_table", self.result_table), ("keys_table", self.keys_table))
+    def _write_problems(self, checks: list[DataQualityCheck]) -> list[str]:
+        """Return why the run's result_table or keys_table can't be written, before the checks query the source.
+
+        The backend's `write_problem` (e.g. a read-only database, https://github.com/ottogroup/koality/issues/400 and
+        https://github.com/ottogroup/koality/issues/552), or an existing table without a column the run writes, e.g. the
+        identifier column after `identifier_format` changed (https://github.com/ottogroup/koality/issues/557). A run
+        checks it before its checks query the source, `koality validate --connect` reports it.
+        """
+        identifier_column = checks[0].identifier_column if checks else "IDENTIFIER"
+        targets = [
+            (name, table, columns_of)
+            for name, table, columns_of in (
+                ("result_table", self.result_table if self.persist_results else None, result_columns),
+                ("keys_table", self.keys_table, keys_columns),
+            )
             if table is not None
         ]
-        if not tables:
+        if not targets:
             return []
         try:
             backend = self.result_backend
@@ -1575,7 +1716,51 @@ class CheckExecutor:
             if _is_interruption(e):
                 raise
             return [f"result_accessor: {e}"]
-        return [f"{name} '{table}': {problem}" for name, table in tables if (problem := backend.write_problem(table))]
+        problems = []
+        for name, table, columns_of in targets:
+            written = columns_of(identifier_column, defaultdict(str))
+            problem = backend.write_problem(table) or self._missing_columns(backend, table, written, identifier_column)
+            if problem:
+                problems.append(f"{name} '{table}': {problem}")
+        return problems
+
+    def _missing_columns(
+        self,
+        backend: Backend,
+        table: str,
+        written: Iterable[str],
+        identifier_column: str,
+    ) -> str | None:
+        """Return which of the `written` columns the existing `table` of `backend` lacks, None if it has them or none.
+
+        Compared case-insensitively, as the databases koality writes to compare names (Snowflake's quoted ones aside),
+        and a dot as an underscore: BigQuery writes a struct field's identifier column `META.SHOP` as `META_SHOP`
+        (https://github.com/ottogroup/koality/issues/472).
+        """
+
+        def name(column: str) -> str:
+            return column.lower().replace(".", "_")
+
+        try:
+            existing = {name(column) for column in backend.write_target_columns(table)}
+        except Exception as e:
+            if _is_interruption(e):
+                raise
+            # Doesn't exist (yet), which the run creates, or can't be looked up, which the write may still do
+            return None
+        if not existing:
+            return None
+        missing = [column for column in written if name(column) not in existing]
+        if not missing:
+            return None
+        problem = f"has no column {', '.join(quote_identifier(column) for column in missing)}, which the run writes"
+        if identifier_column in missing:
+            problem += (
+                f" ({identifier_column} is the identifier's column under identifier_format: "
+                f"{self.config.defaults.identifier_format}); it was likely written with another identifier_format or "
+                "identifier filter: point the setting at another table, or add the column"
+            )
+        return problem
 
     def _read_columns(self, check: DataQualityCheck, *, fetched: bool) -> dict[tuple[str, str], set[str]]:
         """Return the columns `check` reads per (accessor, table), also of a table in another database.
@@ -1615,7 +1800,7 @@ class CheckExecutor:
         self.checks = self._instantiate_checks()
         # Before the checks query the source, e.g. a result_table in a read-only Athena catalog
         # (https://github.com/ottogroup/koality/issues/400)
-        if problems := self._write_problems():
+        if problems := self._write_problems(self.checks):
             raise DatabaseError("; ".join(problems))
         if self.keys_table is not None:
             for check in self.checks:
@@ -1944,15 +2129,7 @@ class CheckExecutor:
         # One INSERT_TIMESTAMP for the run's results and keys
         self.insert_timestamp = dt.datetime.now(tz=dt.UTC)
         try:
-            try:
-                if self.persist_results:
-                    self.load_to_database()
-                if self.keys_table is not None:
-                    self.write_failing_keys()
-            finally:
-                # Also if persisting fails, so that an earlier run's file doesn't report its failures as this run's
-                if self.log_path:
-                    self._write_log_file(self.log_path)
+            self._persist_and_write_log()
         except Exception as e:
             # The checks' alert went out, but the run fails (https://github.com/ottogroup/koality/issues/217);
             # an interruption isn't an error to alert about
@@ -1961,6 +2138,38 @@ class CheckExecutor:
             raise
 
         return self.result_dicts
+
+    def _persist_and_write_log(self) -> None:
+        """Persist the results and keys, then write `log_path`: also if persisting fails, whose error is then raised.
+
+        Written also then, so that an earlier run's file doesn't report its failures as this run's.
+        """
+        try:
+            if self.persist_results:
+                self.load_to_database()
+            if self.keys_table is not None:
+                self.write_failing_keys()
+        except BaseException:
+            if self.log_path:
+                self._write_log(self.log_path, raises=False)
+            raise
+        if self.log_path:
+            self._write_log(self.log_path)
+
+    def _write_log(self, log_path: str, *, raises: bool = True) -> None:
+        """Write the run's block to `log_path` (`_write_log_file`), or raise a KoalityError that says it couldn't.
+
+        A KoalityError, which the CLI reports without a traceback (https://github.com/ottogroup/koality/issues/556);
+        only logged without `raises`, e.g. after persisting the results failed, whose error the run raises.
+        """
+        try:
+            self._write_log_file(log_path)
+        except OSError as e:
+            msg = f"Could not write the log file '{log_path}'"
+            if not raises:
+                log.error("%s: %s", msg, e)  # noqa: TRY400 - the error, not this frame's traceback
+                return
+            raise KoalityError(msg) from e
 
     def _write_log_file(self, log_path: str) -> None:
         """Write the run's block to `log_path`: a header line with its result, then the failure messages.

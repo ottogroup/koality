@@ -24,14 +24,14 @@ class AthenaBackend(DuckDBBackend):
     type: ClassVar[str] = "athena"
 
     def write_problem(self, table: str) -> str | None:
-        """Return that a table in Athena's catalog can't be written, as Athena is read-only; None for another's."""
+        """Return that a table in Athena's catalog can't be written, as Athena is read-only; another's as DuckDB's."""
         catalog, _ = split_catalog(self.database_accessor, table)
         if catalog is None or catalog.lower() == self.database_accessor.lower():
             return (
                 "Athena is read-only; point the table at another database attached in database_setup, as "
                 "catalog.schema.table (e.g. results.main.dqm_results)"
             )
-        return None
+        return super().write_problem(table)
 
     def _append(self, table: str, rows: list[dict], columns: dict[str, str], now: dt.datetime, what: str) -> str:
         """Append `rows` to `table`, unless it's in Athena's catalog, which is read-only."""

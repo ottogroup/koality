@@ -30,6 +30,7 @@ import contextlib
 import copy
 import inspect
 import json
+import logging
 import math
 import os
 import traceback
@@ -47,7 +48,7 @@ from yaml.nodes import ScalarNode, SequenceNode
 from koality.alerts import url_warnings
 from koality.checks import validate_table_name
 from koality.exceptions import DatabaseError, KoalityError
-from koality.executor import CHECK_MAP, CheckExecutor, _is_interruption, create_checks
+from koality.executor import CHECK_MAP, CheckExecutor, _is_interruption, _log_path_problem, create_checks
 from koality.explain import check_bundle_names, failed_plans, to_json, to_text
 from koality.explain import explain as explain_config
 from koality.extensions import SETUP_INSTALL_HINT, ExtensionError, connect, load_extensions
@@ -199,6 +200,9 @@ def cli() -> None:
     Koality provides commands to run, validate, and inspect data quality
     check configurations. Use --help on any command for more details.
     """
+    # Here, not when koality is imported, which mustn't change an application's logging
+    # (https://github.com/ottogroup/koality/issues/555)
+    logging.basicConfig(level=logging.INFO)
 
 
 @cli.command()
@@ -386,6 +390,11 @@ def _same_file(path: Path, other: Path | str) -> bool:
 
 def _run_and_report(check_executor: CheckExecutor, report_format: ReportFormat | None, output: Path | None) -> None:
     """Run the checks, then write the report if `report_format` is given."""
+    executor_log = logging.getLogger("koality.executor")
+    level = executor_log.level
+    if check_executor.verbose:
+        # It logs its queries at DEBUG level (https://github.com/ottogroup/koality/issues/555)
+        executor_log.setLevel(logging.DEBUG)
     try:
         check_executor.run()
     except Exception:
@@ -394,6 +403,8 @@ def _run_and_report(check_executor: CheckExecutor, report_format: ReportFormat |
             with contextlib.suppress(Exception):
                 _write_report(check_executor, report_format, output)
         raise
+    finally:
+        executor_log.setLevel(level)
     if report_format is not None:
         _write_report(check_executor, report_format, output)
 
@@ -1029,8 +1040,8 @@ def validate(  # noqa: C901, PLR0912
 
     With --connect, database_setup runs (as for `koality run`, including `extensions`), and each table the
     checks read is looked up in the database, with each check, filter, join and date column. All missing tables
-    and columns are reported at once, naming the bundle, the check (its index in the bundle) and the column.
-    No data is read.
+    and columns are reported at once, naming the bundle, the check (its index in the bundle) and the column,
+    with a result_table, keys_table or log_path that can't be written. No data is read.
 
     Exit codes:
 
@@ -1111,16 +1122,23 @@ def validate(  # noqa: C901, PLR0912
 
 
 def _find_missing_columns(config: Config, variables: dict[str, str]) -> list[str]:
-    """Run the config's setup and return its missing tables and columns (see `CheckExecutor.find_missing_columns`).
+    """Run the config's setup and return its missing tables and columns (`CheckExecutor.find_missing_columns`).
+
+    Also a log_path that can't be written.
 
     The executor masks the `variables`' values in what it logs, as `koality run`'s
     (https://github.com/ottogroup/koality/issues/469).
     """
     executor = CheckExecutor(config=config, writes_log=False, masked_values=variables.values())
     try:
-        return executor.find_missing_columns()
+        problems = executor.find_missing_columns()
     finally:
         executor.duckdb_client.close()
+    # Checked here, where the run's database is, not by validate without --connect, which may run elsewhere (e.g. in
+    # CI) (https://github.com/ottogroup/koality/issues/556)
+    if config.defaults.log_path and (problem := _log_path_problem(config.defaults.log_path, config.defaults.log_mode)):
+        problems.append(problem)
+    return problems
 
 
 @cli.command()

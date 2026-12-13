@@ -4,6 +4,8 @@
 import datetime as dt
 import logging
 import math
+import subprocess
+import sys
 from pathlib import Path
 from textwrap import dedent
 from typing import Any
@@ -304,6 +306,33 @@ def test_verbose_mode_logs_query(caplog: pytest.LogCaptureFixture) -> None:
     query_logs = [r.message for r in caplog.records if "Query" in r.message]
     assert query_logs, "Expected at least one DEBUG log containing the SQL query"
     assert any("SELECT" in msg for msg in query_logs)
+
+
+@pytest.mark.unit
+def test_importing_koality_leaves_the_logging_configuration_alone() -> None:
+    """Only the CLI configures logging, not an import (https://github.com/ottogroup/koality/issues/555)."""
+    code = (
+        "import logging\n"
+        "import koality.alerts, koality.executor, koality.explain, koality.init, koality.report\n"
+        "root = logging.getLogger()\n"
+        "print(len(root.handlers), root.level)\n"
+    )
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout  # noqa: S603
+
+    assert out.split() == ["0", str(logging.WARNING)]
+
+
+@pytest.mark.unit
+def test_verbose_leaves_the_loggers_level_alone() -> None:
+    """A later executor without verbose doesn't log queries (https://github.com/ottogroup/koality/issues/555)."""
+    config = Config.from_yaml(
+        'name: v\ndatabase_setup: ""\ndatabase_accessor: ""\ndefaults: {}\ncheck_bundles: []\n',
+    )
+    level = logging.getLogger("koality.executor").level
+
+    CheckExecutor(config=config, duckdb_client=duckdb.connect(), verbose=True)
+
+    assert logging.getLogger("koality.executor").level == level
 
 
 @pytest.mark.unit
