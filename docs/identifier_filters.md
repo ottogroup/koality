@@ -1,8 +1,8 @@
-Identifier filters and naming
+# Identifier filters and naming
 
 Koality supports an `identifier` filter type to mark the field that identifies data partitions, for example a shop or tenant. This page documents how to configure the identifier and how it appears in results.
 
-identifier_format
+## `identifier_format`
 
 Set the global `identifier_format` in the `defaults` section of your YAML config. Options:
 
@@ -10,7 +10,7 @@ Set the global `identifier_format` in the `defaults` section of your YAML config
 - `filter_name`: result rows use the filter name as the column header (e.g., `SHOP_ID`) and the cell contains the identifier value only.
 - `column_name`: result rows use the database column name as the column header (e.g., `SHOP_CODE`) and the cell contains the identifier value only.
 
-Naming-only identifier filters
+## Naming-only identifier filters
 
 You may define an identifier-type filter in global `defaults` without specifying a concrete `column` or `value` when you only want to control the result column name. Example:
 
@@ -24,9 +24,11 @@ defaults:
 
 In this example, `shop_id` acts as a hint: Koality will use `SHOP_ID` as the result column name but will not add a WHERE clause for it. Checks can still provide concrete `column`/`value` pairs at the bundle or check level when filtering by an identifier is required.
 
-Examples
+## Examples
 
-1) Use filter name as result column name, and set values per-check:
+### Filter name as the result column, values per check
+
+Use the filter name as the result column name, and set the values per check:
 
 ```yaml
 defaults:
@@ -55,7 +57,9 @@ check_bundles:
             value: EC0602
 ```
 
-2) Use column name as result column and supply value in defaults:
+### Column name as the result column, value in defaults
+
+Use the column name as the result column name, and supply the value in `defaults`:
 
 ```yaml
 defaults:
@@ -67,7 +71,7 @@ defaults:
       type: identifier
 ```
 
-Notes
+## Notes
 
 - When `identifier_format` is `filter_name` or `column_name`, Koality validates that identifier filters across checks are consistent (same filter name or same column name respectively).
 - Identifier-type filters without a `column` or `value` are ignored when assembling WHERE clauses; they only affect naming. With `value: null` and `operator: "!="`, an identifier filter selects `IS NOT NULL`, as other filters do; its results are still named with the placeholder (e.g. `shop_code=ALL`).

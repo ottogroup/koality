@@ -344,6 +344,11 @@ Types of changes:
 - `koality init --table` proposes checks for columns whose names need quoting (e.g. `my col` or `order-id`), named
   quoted (`check_column: '"my col"'`), also as the date column; they were left out without a word
   ([#565](https://github.com/ottogroup/koality/issues/565))
+- The package ships a `py.typed` marker (PEP 561), as its `Typing :: Typed` classifier says: type checkers read
+  koality's annotations instead of treating it as untyped; a test checks that the wheel and the sdist contain it
+  ([#536](https://github.com/ottogroup/koality/issues/536))
+- The identifier filters and identifier placeholder docs pages have headings, so their sections are in the table of
+  contents and can be linked ([#543](https://github.com/ottogroup/koality/issues/543))
 - A `result_table` or `keys_table` in a database attached `READ_ONLY`, or in a schema that doesn't exist, was refused
   only when the results were written, after every check ran; `koality validate --connect` called it valid. Both now
   report it before the checks query the source ([#552](https://github.com/ottogroup/koality/issues/552))
