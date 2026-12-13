@@ -9,7 +9,7 @@ import duckdb
 
 from koality.exceptions import DatabaseError
 from koality.models import DatabaseProvider
-from koality.utils import SqlDialect
+from koality.utils import SqlDialect, mask_values
 
 # The result_table columns adaptive thresholds read (see `Backend.read_results`), the identifier's as IDENTIFIER
 HISTORY_COLUMNS = ("DATE", "METRIC_NAME", "TABLE", "COLUMN", "IDENTIFIER", "VALUE", "INSERT_TIMESTAMP")
@@ -77,8 +77,15 @@ class Backend(SqlDialect, abc.ABC):
     pseudo_columns: ClassVar[frozenset[str]] = frozenset()
     #: The least bytes a query is billed for, for a source that bills the bytes a query processes (e.g. BigQuery)
     min_billed_bytes: ClassVar[int] = 0
+    #: Values (database_setup's variable values, e.g. from `-dsv`) that what the backend logs mustn't repeat: set by
+    #: the executor, masked with `masked` (https://github.com/ottogroup/koality/issues/465)
+    masked_values: tuple[str, ...] = ()
 
     reads_text_offsets = False
+
+    def masked(self, text: object) -> str:
+        """Return `text` (e.g. an error) as text, with `masked_values` masked (`koality.utils.mask_values`), to log."""
+        return mask_values(str(text), self.masked_values)
 
     def through_day(self, column: str, day: str) -> str:
         """Return whether `column` is on or before `day` by its date, in SQL a source takes (not DuckDB's text rule)."""

@@ -44,6 +44,7 @@ import yaml
 from pydantic import ValidationError
 from yaml.nodes import ScalarNode, SequenceNode
 
+from koality.alerts import url_warnings
 from koality.checks import validate_table_name
 from koality.exceptions import DatabaseError, KoalityError
 from koality.executor import CHECK_MAP, CheckExecutor, _is_interruption, create_checks
@@ -618,6 +619,8 @@ def _apply_single_overwrite(
             # Bundle-level defaults
             if "defaults" not in bundle:
                 bundle["defaults"] = {}
+            # As for a check, from the global defaults (https://github.com/ottogroup/koality/issues/469)
+            _inherit_mapping(bundle["defaults"], remaining, config_dict)
             _set_value_at_path(bundle["defaults"], remaining, value, is_check_level=False, path=path)
         return
 
@@ -634,27 +637,29 @@ def _apply_single_overwrite(
     _set_value_at_path(config_dict["defaults"], parts, value, is_check_level=False, path=path)
 
 
-def _inherit_mapping(check: object, parts: list[str], bundle: dict[str, Any], config_dict: dict[str, Any]) -> None:
-    """Give `check` its own copy of the mapping it inherits that `parts` set a key of (e.g. diagnostics.sample_size).
+def _inherit_mapping(target: object, parts: list[str], *levels: dict[str, Any]) -> None:
+    """Give `target` its own copy of the mapping it inherits that `parts` set a key of (e.g. diagnostics.sample_size).
 
-    The defaults merge such a mapping (e.g. filters_left, diagnostics) whole, not key by key: a check's own one
-    replaces it, so setting one of its keys on the check would drop the others.
+    `target` is a check, inheriting from the `defaults` of its bundle and the config, or a bundle's defaults,
+    inheriting from the config's (`levels`, the nearest first). The defaults merge such a mapping (e.g. filters_left,
+    diagnostics) whole, not key by key: a check's or bundle's own one replaces it, so setting one of its keys there
+    would drop the others.
     """
-    if not isinstance(check, dict) or len(parts) < 2:  # noqa: PLR2004 - the mapping and its key
+    if not isinstance(target, dict) or len(parts) < 2:  # noqa: PLR2004 - the mapping and its key
         return
     key = parts[0]
-    if key not in _MAPPING_FIELDS or key == "filters" or key in check:
+    if key not in _MAPPING_FIELDS or key == "filters" or key in target:
         return
     # The first level that sets it, also to something else (e.g. a bundle's `diagnostics: false`) than a mapping
-    for level in (bundle, config_dict):
+    for level in levels:
         defaults = level.get("defaults")
         if isinstance(defaults, dict) and key in defaults:
             inherited = defaults[key]
             if isinstance(inherited, dict):
-                check[key] = copy.deepcopy(inherited)
+                target[key] = copy.deepcopy(inherited)
             elif key == "diagnostics" and inherited is False:
                 # The shorthand of diagnostics turned off, which a mapping of its own would turn on again
-                check[key] = {"enabled": False}
+                target[key] = {"enabled": False}
             return
 
 
@@ -1051,12 +1056,14 @@ def validate(  # noqa: C901, PLR0912
     # A valid configuration that uses e.g. a deprecated check type (https://github.com/ottogroup/koality/issues/452)
     for deprecation in config.deprecations():
         click.echo(f"Deprecated: {deprecation}", err=True)
+    for warning in url_warnings(config):
+        click.echo(f"Warning: {warning}", err=True)
     if not connect_database:
         click.echo(f"Configuration '{config_path}' is valid.")
         return
 
     try:
-        problems = _find_missing_columns(config)
+        problems = _find_missing_columns(config, variables)
     except (KoalityError, duckdb.Error) as e:
         cause = f": {e.__cause__}" if isinstance(e, DatabaseError) and e.__cause__ else ""
         msg = f"Could not check the tables and columns of '{config_path}': {e}{cause}"
@@ -1077,9 +1084,13 @@ def validate(  # noqa: C901, PLR0912
     click.echo(f"Configuration '{config_path}' is valid, and all its tables and columns exist.")
 
 
-def _find_missing_columns(config: Config) -> list[str]:
-    """Run the config's setup and return its missing tables and columns (see `CheckExecutor.find_missing_columns`)."""
-    executor = CheckExecutor(config=config, writes_log=False)
+def _find_missing_columns(config: Config, variables: dict[str, str]) -> list[str]:
+    """Run the config's setup and return its missing tables and columns (see `CheckExecutor.find_missing_columns`).
+
+    The executor masks the `variables`' values in what it logs, as `koality run`'s
+    (https://github.com/ottogroup/koality/issues/469).
+    """
+    executor = CheckExecutor(config=config, writes_log=False, masked_values=variables.values())
     try:
         return executor.find_missing_columns()
     finally:
@@ -1214,7 +1225,8 @@ def explain(  # noqa: C901, PLR0912, PLR0915
         # Before database_setup runs, so a mistyped --bundle doesn't wait for (or change) the database
         check_bundle_names(config, bundles)
         if connect_database:
-            executor = CheckExecutor(config=config, writes_log=False)
+            # Masking the variables' values in what it logs (https://github.com/ottogroup/koality/issues/469)
+            executor = CheckExecutor(config=config, writes_log=False, masked_values=variables.values())
         explanation = explain_config(
             config,
             executor,
@@ -1400,6 +1412,7 @@ def init(  # noqa: C901, PLR0912, PLR0915
                 database_accessor=database_accessor,
                 date_column=date_column,
                 extensions=extensions,
+                masked_values=variables.values(),
             )
         except click.UsageError:
             raise
