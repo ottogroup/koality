@@ -15,7 +15,8 @@ import uuid
 from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, Literal, NamedTuple, cast
+from types import TracebackType
+from typing import Any, Literal, NamedTuple, Self, cast
 
 import duckdb
 from tqdm import tqdm
@@ -50,7 +51,7 @@ from koality.checks import (
     staged_table_ref,
     validate_table_name,
 )
-from koality.exceptions import DatabaseError, KoalityError
+from koality.exceptions import DatabaseError, DatabaseSetupError, KoalityError, wrapped_error
 from koality.extensions import connect, load_extensions
 from koality.models import (
     _CHECK_FIELDS_BY_TYPE,
@@ -1360,6 +1361,41 @@ class CheckExecutor:
             The executor's `log_path` attribute (the config's, or None without `writes_log`) is where its runs write;
             set after creating it, it takes another file, or None for none. With it, a `log_path` that can't be
             written is refused when the executor is created (https://github.com/ottogroup/koality/issues/556).
+        progress: Whether a run shows a progress bar of its checks on stderr: by default only if stderr is a terminal
+            and tqdm's environment variable TQDM_DISABLE isn't set (https://github.com/ottogroup/koality/issues/692).
+
+    An executor that created its connection (without `duckdb_client`) keeps it, and what its `database_setup`
+    attached, open for further runs until `close()`; used as a context manager, it's closed at the end of the `with`
+    block (https://github.com/ottogroup/koality/issues/691):
+
+    ```python
+    from koality import CheckExecutor
+    from koality.models import Config
+
+    config = Config.model_validate(
+        {
+            "name": "shop",
+            "database_setup": "CREATE TABLE orders AS SELECT 1 AS amount;",
+            "check_bundles": [
+                {
+                    "name": "orders",
+                    "checks": [
+                        {"check_type": "CountCheck", "table": "orders", "check_column": "*", "lower_threshold": 1},
+                    ],
+                },
+            ],
+        },
+    )
+    with CheckExecutor(config, send_alerts=False) as executor:
+        results = executor.run()
+    ```
+
+    Raises:
+        DatabaseSetupError: If the config's `database_setup` fails (a `DatabaseError`, and DuckDB's `duckdb.Error` as
+            before, with DuckDB's error as its cause).
+        DatabaseError: If the `database_accessor` isn't attached.
+        KoalityError: If the `log_path` can't be written, or an extension can't be installed or loaded
+            (`ExtensionError`).
 
     """
 
@@ -1373,6 +1409,7 @@ class CheckExecutor:
         writes_log: bool = True,
         masked_values: Iterable[str] = (),
         selection: Selection = Selection(),  # noqa: B008 - immutable
+        progress: bool | None = None,
         **kwargs: object,
     ) -> None:
         """Initialize the check executor with configuration and optional DuckDB client.
@@ -1383,6 +1420,7 @@ class CheckExecutor:
         """
         self.send_alerts = send_alerts
         self.selection = selection
+        self.progress = progress
         # A single value is one, not its characters
         self.masked_values = (masked_values,) if isinstance(masked_values, str) else tuple(masked_values)
         self.verbose = config.defaults.verbose if verbose is None else verbose
@@ -1418,6 +1456,9 @@ class CheckExecutor:
             self.duckdb_client = (
                 duckdb_client if duckdb_client is not None else connect(self.config.extension_directory)
             )
+            # What `close()` closes, also if `duckdb_client` is replaced afterwards
+            self._created_connection = self.duckdb_client if self._owns_connection else None
+            self._closed = False
         except (Exception, KeyboardInterrupt) as e:
             self._report_run_error(e, alert=writes_log)
             raise
@@ -1426,14 +1467,16 @@ class CheckExecutor:
             if self._owns_connection:
                 load_extensions(self.duckdb_client, self.config.extensions)
                 with warning_of_created_databases(self.config.database_setup, self.masked_values):
-                    self.duckdb_client.query(self.config.database_setup)
+                    self._run_database_setup()
             if self.config.database_accessor:
                 self.database_provider = identify_database_provider(self.duckdb_client, self.config.database_accessor)
         except BaseException as e:
             # Before closing, so that a failing close() doesn't leave an earlier run's log file
             if isinstance(e, Exception | KeyboardInterrupt):
-                # Also to the alerts, but not from an executor that doesn't run the checks (e.g. validate --connect)
-                self._report_run_error(e, alert=writes_log)
+                # Also to the alerts, but not from an executor that doesn't run the checks (e.g. validate --connect);
+                # DuckDB's error, whose type they name, not its wrapper's
+                reported = e.__cause__ if isinstance(e, DatabaseSetupError) and e.__cause__ else e
+                self._report_run_error(reported, alert=writes_log)
             # Nobody gets the executor, so its own connection would stay open
             if self._owns_connection:
                 self.duckdb_client.close()
@@ -1465,6 +1508,42 @@ class CheckExecutor:
         self._data_check_errors: dict[tuple, duckdb.Error | None] = {}
         # Unique per executor, so it never collides with user catalogs or concurrent executors
         self.staging_catalog = f"koality_stage_{uuid.uuid4().hex}"
+
+    def _run_database_setup(self) -> None:
+        """Run the config's `database_setup`, raising its error as a DatabaseSetupError, a DatabaseError and DuckDB's.
+
+        So `except KoalityError` and the earlier `except duckdb.Error` both catch it; an interruption stays DuckDB's
+        (https://github.com/ottogroup/koality/issues/693).
+        """
+        try:
+            self.duckdb_client.query(self.config.database_setup)
+        except duckdb.InterruptException:
+            raise
+        except duckdb.Error as e:
+            raise wrapped_error(DatabaseSetupError, e) from e
+
+    def close(self) -> None:
+        """Close the connection the executor created, with what its `database_setup` attached; again does nothing.
+
+        A connection passed as `duckdb_client`, or assigned to it afterwards, stays open: it's the caller's. Called at
+        the end of a `with` block of the executor (https://github.com/ottogroup/koality/issues/691).
+        """
+        if self._created_connection is not None:
+            self._created_connection.close()
+            self._closed = True
+
+    def __enter__(self) -> Self:
+        """Return the executor, which `close()` closes at the end of the `with` block."""
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        """Close the executor (`close()`)."""
+        self.close()
 
     def _check_log_path(self) -> None:
         """Raise a KoalityError if `log_path` can't be written (`_log_path_problem`), without writing that to it."""
@@ -2660,7 +2739,7 @@ class CheckExecutor:
     def _run_checks(self) -> list[dict]:
         """Run all instantiated checks against the in-memory data and return their results."""
         results = []
-        for check_instance in tqdm(self.checks, desc="Executing checks", unit="check"):
+        for check_instance in tqdm(self.checks, desc="Executing checks", unit="check", **self._progress_options()):
             started = time.perf_counter()
             # From now on, we query the in-memory DB, so we don't need the accessor
             cache_key = self._get_dataset_cache_key(check_instance)
@@ -2688,6 +2767,16 @@ class CheckExecutor:
                 results.append(check_instance.check(self.duckdb_client))
             self.check_durations.append(time.perf_counter() - started)
         return results
+
+    def _progress_options(self) -> dict[str, bool | None]:
+        """Return tqdm's `disable` by `progress`: by default None, only on a terminal, not into a CI or scheduler log.
+
+        Without `progress`, tqdm's own TQDM_DISABLE (e.g. 1) still turns it off (https://github.com/ottogroup/koality/issues/692).
+        """
+        if self.progress is not None:
+            return {"disable": not self.progress}
+        # Any value but an empty one, which tqdm would read as showing it anyway
+        return {"disable": True if os.environ.get("TQDM_DISABLE") else None}
 
     def _aggregate_checks_msgs(self, msg_list: list[str]) -> list[str]:
         """Aggregate a list of (failure) check messages.
@@ -2890,9 +2979,20 @@ class CheckExecutor:
         (https://github.com/ottogroup/koality/issues/539).
 
         Examples:
-            >>> results = CheckExecutor(config).run()  # doctest: +SKIP
+            >>> with CheckExecutor(config) as executor:  # doctest: +SKIP
+            ...     results = executor.run()
+
+        Raises:
+            DatabaseError: If a table's data can't be loaded, or the results can't be written (with the database's
+                error as its cause). A check that fails or errors is a result (`FAIL`, `ERROR`), not an exception.
+            KoalityError: If the executor is closed (`close()`), or the checks' settings don't work together (see
+                `create_checks`).
 
         """
+        # Not if a connection of the caller's was assigned since, which close() left open
+        if self._closed and self.duckdb_client is self._created_connection:
+            msg = "The executor is closed (close(), or the end of its with block): create another one to run again"
+            raise KoalityError(msg)
         self._warn_deprecations()
         if not any(bundle.checks for bundle in self.config.check_bundles):
             # Its run is green, which reads as "all checks passed" (https://github.com/ottogroup/koality/issues/635)

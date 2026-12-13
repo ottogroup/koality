@@ -18,6 +18,16 @@ Types of changes:
 
 ### Added
 
+- `CheckExecutor.close()` and `with CheckExecutor(config) as executor:` close the connection the executor created,
+  with what its `database_setup` attached, so another executor of the configuration can attach the same files; a
+  connection passed in stays open. `koality validate --connect`, `explain --connect` and the Python examples use it
+  ([#691](https://github.com/ottogroup/koality/issues/691))
+- `CheckExecutor(progress=...)` and `koality run --progress/--no-progress` show or hide the progress bar of the
+  checks ([#692](https://github.com/ottogroup/koality/issues/692))
+- `koality.exceptions` has `ConfigError` (also a `ValueError`), `ConfigSyntaxError` (also of PyYAML's error's type),
+  `ConfigValidationError` (also pydantic's `ValidationError`) and `DatabaseSetupError` (a `DatabaseError`, also of
+  DuckDB's error's type), each with the message of the error it replaces, which is its `__cause__`; the
+  getting-started guide lists what each call raises ([#693](https://github.com/ottogroup/koality/issues/693))
 - An identifier filter's `each: true` gives a check a result per value of its list (e.g. per shop), as if the check were
   written once per value: each value is compared to the thresholds alone, has its own row in `result_table` and
   `keys_table`, its own `adaptive_thresholds` history and alert line, and a value without rows has missing data. One
@@ -178,6 +188,13 @@ Types of changes:
 
 ### Changed
 
+- The progress bar of the checks is shown only if stderr is a terminal, not in CI or scheduler logs or a captured
+  stderr; `--progress` or `progress=True` shows it anyway ([#692](https://github.com/ottogroup/koality/issues/692))
+- `Config.from_yaml` raises koality's exceptions, each also the type it raised before: `ConfigSyntaxError` for text
+  that isn't YAML, `ConfigValidationError` for a configuration that doesn't validate and `ConfigError` for a value
+  that can't be read or an `include` that fails (also from `include_bundles`), each also a `ValueError`; `CheckExecutor` raises a
+  `DatabaseSetupError` for a `database_setup` that fails, so `except KoalityError` catches each
+  ([#693](https://github.com/ottogroup/koality/issues/693))
 - koality's own DuckDB connection runs in UTC (`SET TimeZone = 'UTC'`): a date filter on a TIMESTAMPTZ column selects
   its rows of the UTC day, not of the machine's time zone's day, as koality's dates (e.g. `today`) are UTC, and so
   do your own SQL's time functions (`current_date`, `date_trunc('day', …)` of a TIMESTAMPTZ) in a `CustomSqlCheck` or

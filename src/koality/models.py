@@ -29,6 +29,8 @@ from pydantic import (
     model_validator,
 )
 
+from koality.exceptions import ConfigError, ConfigSyntaxError, ConfigValidationError, wrapped_error
+
 
 class _YamlLoader(yaml.SafeLoader):
     """PyYAML's safe loader, with YAML 1.2's booleans and numbers.
@@ -196,8 +198,9 @@ def include_bundles(data: object, path: Path | str | None = None) -> dict[int, P
         The file of each included bundle, by its index in `check_bundles`.
 
     Raises:
-        ValueError: If `include` isn't a path or a list of them, a pattern matches no file, or an included file isn't
-            YAML or holds no bundle.
+        ConfigError: If `include` isn't a path or a list of them, a pattern matches no file, or an included file isn't
+            YAML or holds no bundle; a `ValueError` too, as it was raised before
+            (https://github.com/ottogroup/koality/issues/693).
         OSError: If an included file can't be read.
 
     """
@@ -218,10 +221,10 @@ def include_bundles(data: object, path: Path | str | None = None) -> dict[int, P
             content = load_yaml(file.read_text(encoding="utf-8"), file)
         except (yaml.YAMLError, ValueError) as e:
             msg = f"Included file '{file}' is invalid: {e}"
-            raise ValueError(msg) from e
+            raise ConfigError(msg) from e
         if not (isinstance(content, dict) and content) and not (isinstance(content, list) and content):
             msg = f"Included file '{file}' holds no bundle: expected a bundle (a mapping) or a list of bundles"
-            raise ValueError(msg)
+            raise ConfigError(msg)
         for bundle in content if isinstance(content, list) else [content]:
             sources[len(bundles)] = file
             bundles.append(bundle)
@@ -234,7 +237,7 @@ def _included_files(patterns: object, path: Path | str | None) -> list[Path]:
     patterns = [patterns] if isinstance(patterns, str) else patterns or []
     if not (isinstance(patterns, list) and all(isinstance(pattern, str) and pattern.strip() for pattern in patterns)):
         msg = "include takes a file's path or a glob pattern, or a list of them, relative to the configuration's file"
-        raise ValueError(msg)
+        raise ConfigError(msg)
     directory = Path(path).parent if path is not None else Path()
     own = _file_identity(Path(path)) if path is not None else None
     seen: set[object] = set()
@@ -252,7 +255,7 @@ def _included_files(patterns: object, path: Path | str | None) -> list[Path]:
         matched = [file for file in matched if _file_identity(file) != own]
         if not matched:
             msg = f"include {pattern!r} matches no file in {str(directory)!r}"
-            raise ValueError(msg)
+            raise ConfigError(msg)
         for file in matched:
             if (identity := _file_identity(file)) not in seen:
                 seen.add(identity)
@@ -2022,10 +2025,29 @@ class Config(BaseModel):
         Examples:
             >>> Config.from_yaml(Path("checks.yaml").read_text(), path="checks.yaml")  # doctest: +SKIP
 
+        Raises:
+            ConfigSyntaxError: If the text isn't YAML (a `yaml.YAMLError` too, with PyYAML's as its cause).
+            ConfigValidationError: If the configuration doesn't validate (pydantic's `ValidationError`, with its
+                errors).
+            ConfigError: If a value can't be read (e.g. the date 2023-02-30), or an `include` can't (see
+                `include_bundles`); a `ValueError` too.
+            OSError: If an included file can't be read.
+
+        Each is a `KoalityError` (https://github.com/ottogroup/koality/issues/693).
+
         """
-        data = load_yaml(text, path) or {}
+        try:
+            data = load_yaml(text, path) or {}
+        except yaml.YAMLError as e:
+            raise wrapped_error(ConfigSyntaxError, e) from e
+        except ValueError as e:
+            # e.g. a date that doesn't exist
+            raise wrapped_error(ConfigError, e) from e
         include_bundles(data, path)
-        return cls.model_validate(data)
+        try:
+            return cls.model_validate(data)
+        except ValidationError as e:
+            raise wrapped_error(ConfigValidationError, e) from e
 
     name: str
     # Installed if missing and loaded before database_setup runs, for connections koality creates
@@ -2113,7 +2135,8 @@ class Config(BaseModel):
         global_filters = _valid_default_filters(defaults.get("filters"))
         check_bundles = data.get("check_bundles", [])
 
-        if not check_bundles:
+        # Not a list, e.g. a number: the validation reports it, not a TypeError here
+        if not check_bundles or not isinstance(check_bundles, list | tuple):
             return data
 
         updated_bundles = []
