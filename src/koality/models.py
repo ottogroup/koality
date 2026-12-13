@@ -508,12 +508,17 @@ class AdaptiveThresholdsConfig(BaseModel):
 # How a check that crosses its thresholds counts: `error` fails the run, `warning` is a WARN result that doesn't
 # (https://github.com/ottogroup/koality/issues/239)
 Severity = Literal["error", "warning"]
+# What filters that select no rows give: `fail` as `data_exists` (the default), `warn` (WARN, which doesn't fail the
+# run), or `pass`: a check whose value is defined without rows (a count) compares it, any other passes without one
+# (https://github.com/ottogroup/koality/issues/569)
+MissingData = Literal["fail", "warn", "pass"]
 ValuesInSetDirection = Literal["values_in_set", "set_in_values"]
 
 
 class _CheckDefaults(_Defaults):
     monitor_only: bool = False
     severity: Severity = "error"
+    missing_data: MissingData = "fail"
     # Thresholds from the check's history in result_table (see AdaptiveThresholdsConfig)
     adaptive_thresholds: AdaptiveThresholdsConfig | None = None
     # A bool is the short form of `enabled`
@@ -580,6 +585,7 @@ class _GlobalDefaults(_Defaults):
 
     monitor_only: bool = False
     severity: Severity = "error"
+    missing_data: MissingData = "fail"
     verbose: bool = False
     result_table: str | None = None
     # A table to append the keys of failed checks' failing rows to, a row each (their `diagnostics.key_columns`), at

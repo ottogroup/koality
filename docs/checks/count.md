@@ -48,4 +48,4 @@ WHERE
 
 - A column's count leaves NULLs out: use `"*"` to count rows.
 - `distinct: true` with `check_column: "*"` is a configuration error.
-- A day without rows fails the check as missing data (`data_exists`) before the count is compared, so a `lower_threshold` of 0 doesn't make an empty day pass.
+- A day without rows fails the check as missing data (`data_exists`) before the count is compared, so a `lower_threshold` of 0 doesn't make an empty day pass; with [`missing_data: pass`](index.md#missing-data), no rows count 0, compared with the thresholds.
