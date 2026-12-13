@@ -265,6 +265,34 @@ def test_the_config_passes_the_format() -> None:
     assert _config({"format": "uuid"}).check_bundles[0].checks[0].format == "uuid"
 
 
+def test_a_bundles_default_pattern_replaces_the_global_one() -> None:
+    """A bundle's default format replaces a global default regex_to_match; a check's own None replaces neither."""
+    config = Config.model_validate(
+        {
+            "name": "formats",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {"table": "customers", "lower_threshold": 0.99, "regex_to_match": "^A"},
+            "check_bundles": [
+                {
+                    "name": "b",
+                    "defaults": {"check_type": "RegexMatchCheck", "format": "email"},
+                    "checks": [{"check_column": "e"}],
+                },
+                {
+                    "name": "c",
+                    "defaults": {"check_type": "RegexMatchCheck"},
+                    "checks": [{"check_column": "a", "format": None}],
+                },
+            ],
+        },
+    )
+
+    (email,), (regex,) = (bundle.checks for bundle in config.check_bundles)
+    assert (email.regex_to_match, email.format) == (None, "email")
+    assert (regex.regex_to_match, regex.format) == ("^A", None)
+
+
 @pytest.mark.parametrize(
     ("default", "own"),
     [({"regex_to_match": "^A"}, {"format": "email"}), ({"format": "email"}, {"regex_to_match": "^A"})],

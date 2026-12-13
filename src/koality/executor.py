@@ -589,16 +589,18 @@ def _fetched_select(columns: Iterable[str], backend: Backend) -> str:
     return ", ".join(names[key] for key in sorted(names))
 
 
-def schema_staging(checks: Iterable[DataQualityCheck]) -> dict[str, SchemaCheck]:
+def schema_staging(checks: Iterable[DataQualityCheck], backend: Backend) -> dict[str, SchemaCheck]:
     """Return a staged table name per table whose column types the SchemaChecks read, with a check that reads it.
 
     Each check's `staged_table` is set to its name; checks of the same table share one. The executor stages the
-    table's `Backend.column_types` as rows of (column_name, column_type).
+    table's `Backend.column_types` as rows of (column_name, column_type). Each check's `pseudo_columns` are set to
+    `backend`'s, which `column_types` lists but the table doesn't store (https://github.com/ottogroup/koality/issues/540).
     """
     staging: dict[str, SchemaCheck] = {}
     names: dict[str, str] = {}
     for check in checks:
         if isinstance(check, SchemaCheck):
+            check.pseudo_columns = backend.pseudo_columns
             name = names.setdefault(check.table, f"koality_schema_{len(names)}")
             staging.setdefault(name, check)
             check.staged_table = name
@@ -1448,11 +1450,7 @@ class CheckExecutor:
 
     def _stage_column_types(self, backend: Backend) -> None:
         """Stage the column types of each table the SchemaChecks read (see `schema_staging`)."""
-        for check in self.checks:
-            if isinstance(check, SchemaCheck):
-                # Listed by `column_types`, but not columns of the table (https://github.com/ottogroup/koality/issues/540)
-                check.pseudo_columns = backend.pseudo_columns
-        for staged, check in schema_staging(self.checks).items():
+        for staged, check in schema_staging(self.checks, backend).items():
             try:
                 staged_table = self._staged_table(staged)
                 types = backend.column_types(check.table)

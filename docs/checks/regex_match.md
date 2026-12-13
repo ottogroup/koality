@@ -79,6 +79,8 @@ WHERE
 - `regexp_matches` finds the pattern anywhere in the value: anchor it with `^…$` to match whole values.
 - A NULL value doesn't match, so NULLs lower the ratio; check them with a `NullRatioCheck` instead.
 - In YAML, write the pattern in double quotes and escape backslashes (`"\\d"`), or use single quotes (`'\d'`).
+- The column must be text: for a UUID, DATE, TIMESTAMP or number column, set `cast: VARCHAR` to match its text
+  (https://github.com/ottogroup/koality/issues/592).
 - A format checks the form, not the meaning: `iso_date` matches `2024-02-30`, `email` an address nobody reads. To
   check that a text is a valid date, use a [`ConditionCheck`](condition.md) with `TRY_CAST(column AS DATE) IS NOT
   NULL`; for JSON, `json_valid(column)`.

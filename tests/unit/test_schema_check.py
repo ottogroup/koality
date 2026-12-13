@@ -96,7 +96,7 @@ def test_failure_message_lists_the_columns() -> None:
     ("options", "message"),
     [
         ({"forbidden": [" "]}, "forbidden columns can't be blank"),
-        ({"forbidden": ["ORDER_*"]}, "expected columns can't be forbidden: order_id"),
+        ({"forbidden": ["ORDER_ID"]}, "expected columns can't be forbidden: order_id"),
         ({"forbidden": "email"}, "valid list"),
     ],
 )
@@ -108,7 +108,7 @@ def test_invalid_forbidden(options: dict[str, Any], message: str) -> None:
 
 @pytest.mark.parametrize(
     ("forbidden", "message"),
-    [([""], "can't be blank"), (["order_?d"], "can't be forbidden: order_id"), ("email", "is a list")],
+    [([""], "can't be blank"), (["Order_Id"], "can't be forbidden: order_id"), ("email", "is a list")],
 )
 def test_the_check_class_validates_forbidden(forbidden: Any, message: str) -> None:  # noqa: ANN401
     """Created in code, the check rejects the same forbidden columns."""

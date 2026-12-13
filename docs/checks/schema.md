@@ -58,7 +58,8 @@ other column (`allow_extra_columns: false`) or no forbidden one:
         upper_threshold: 0
 ```
 
-An expected column can't be forbidden. With `allow_extra_columns: false`, a forbidden column is one of the unexpected
+An expected column can't be forbidden by its name, and a name with wildcards doesn't count the expected columns it
+matches (`*_ssn` and an expected `hashed_ssn`). With `allow_extra_columns: false`, a forbidden column is one of the unexpected
 ones and counts once. A source's pseudo-columns (BigQuery's `_PARTITIONTIME`, `_PARTITIONDATE` and `_TABLE_SUFFIX`)
 are neither unexpected nor forbidden.
 

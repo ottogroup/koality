@@ -113,6 +113,13 @@ def test_diagnostics(accessor: str) -> None:
             "Columns missing, of another type or forbidden (expected type, actual type)",
             [("amount", "DECIMAL(18,2)"), ("info", "STRUCT(shop VARCHAR, line INTEGER)")],
         ),
+        # A name with wildcards doesn't forbid the expected columns it matches (order_id, shop)
+        (
+            {"forbidden": ["*o*"]},
+            3,
+            "Columns missing, of another type or forbidden (expected type, actual type)",
+            [("amount", "DECIMAL(18,2)"), ("info", "STRUCT(shop VARCHAR, line INTEGER)")],
+        ),
         # A forbidden column that isn't expected either counts once
         (
             {"allow_extra_columns": False, "forbidden": ["amount"]},
@@ -214,3 +221,13 @@ def test_explain_fetches_no_rows() -> None:
 
     assert explanation["fetch_queries"] == []
     assert "koality_schema_0" in explanation["checks"][0]["query"]
+
+
+def test_explain_shows_the_pseudo_columns_left_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Explained, the query leaves out the backend's pseudo-columns as the run does."""
+    monkeypatch.setattr(DuckDBBackend, "pseudo_columns", frozenset({"_PARTITIONTIME"}))
+    check = {"check_type": "SchemaCheck", "expected": {"a": "INTEGER"}, "allow_extra_columns": False}
+
+    explanation = explain(_config("src", {**check, "upper_threshold": 0}))
+
+    assert "NOT IN ('_PARTITIONTIME')" in explanation["checks"][0]["query"]

@@ -5769,7 +5769,8 @@ class SchemaCheck(DataQualityCheck):
         expected: Each expected column with its type, e.g. `{"order_id": "BIGINT", "shop": "VARCHAR"}`.
         allow_extra_columns: Whether the table may have columns not in `expected` (default); if False, each counts.
         forbidden: Names of columns the table must not have, each counted, e.g. `["email", "*_ssn"]`; `*` stands for
-            any characters and `?` for one, ignoring case. An expected column can't be forbidden.
+            any characters and `?` for one, ignoring case. An expected column can't be forbidden by its name, and a
+            name with wildcards doesn't count the expected columns it matches.
         lower_threshold: The check fails if its result is below this.
         upper_threshold: The check fails if its result is above this, e.g. 0 for no missing or mistyped column.
         check_column: The column the results show (optional; the check doesn't use it).
@@ -5860,20 +5861,14 @@ class SchemaCheck(DataQualityCheck):
         """Return the table's columns that count though not in `expected` (unexpected or forbidden ones), if any."""
         if self.allow_extra_columns and not self.forbidden:
             return ""
+        # An expected column isn't forbidden, also not by a name with wildcards
+        condition = "NOT EXISTS (SELECT 1 FROM expected WHERE LOWER(expected.column_name) = LOWER(actual.column_name))"
         if self.allow_extra_columns:
-            # An expected column isn't forbidden (see `forbidden_columns`), so these aren't expected ones
-            condition = (
-                "("
-                + "\n                    OR ".join(
-                    f"LOWER(actual.column_name) LIKE {sql_literal(_like_pattern(pattern))} ESCAPE '\\'"
-                    for pattern in self.forbidden
-                )
-                + ")"
+            forbidden = "\n                        OR ".join(
+                f"LOWER(actual.column_name) LIKE {sql_literal(_like_pattern(pattern))} ESCAPE '\\'"
+                for pattern in self.forbidden
             )
-        else:
-            condition = (
-                "NOT EXISTS (SELECT 1 FROM expected WHERE LOWER(expected.column_name) = LOWER(actual.column_name))"
-            )
+            condition += f"\n                    AND ({forbidden})"
         if self.pseudo_columns:
             pseudo = ", ".join(sql_literal(column) for column in sorted(self.pseudo_columns))
             condition += f"\n                    AND UPPER(actual.column_name) NOT IN ({pseudo})"
