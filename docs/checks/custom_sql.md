@@ -41,7 +41,9 @@ The single value the query returns, as a number (a boolean is 1 or 0). The check
 more than one row or column, or text that isn't a number (text such as `'3'` is read as 3), errors (`ERROR`), as does any other error in it.
 
 `{where}` is `WHERE` and the check's filters, or nothing without filters. As for every check, a table without rows for
-the filters fails as missing data (`data_exists`) before the query runs.
+the filters fails as missing data (`data_exists`) before the query runs; with
+[`missing_data: pass`](index.md#missing-data), the query runs on no rows, and its value (e.g. a `COUNT(*)`'s 0) is
+compared with the thresholds, while a NULL passes.
 
 `{column:info.shop}` is a column, here the struct field `info.shop`, under the name the query reads it by. Without a
 `database_accessor` that's `info.shop`; with one, it's the name the field was fetched under: `info_shop`, or

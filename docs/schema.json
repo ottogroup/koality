@@ -362,6 +362,16 @@
           "title": "Severity",
           "type": "string"
         },
+        "missing_data": {
+          "default": "fail",
+          "enum": [
+            "fail",
+            "warn",
+            "pass"
+          ],
+          "title": "Missing Data",
+          "type": "string"
+        },
         "adaptive_thresholds": {
           "anyOf": [
             {
@@ -756,6 +766,16 @@
           "title": "Severity",
           "type": "string"
         },
+        "missing_data": {
+          "default": "fail",
+          "enum": [
+            "fail",
+            "warn",
+            "pass"
+          ],
+          "title": "Missing Data",
+          "type": "string"
+        },
         "adaptive_thresholds": {
           "anyOf": [
             {
@@ -1004,6 +1024,16 @@
           "title": "Severity",
           "type": "string"
         },
+        "missing_data": {
+          "default": "fail",
+          "enum": [
+            "fail",
+            "warn",
+            "pass"
+          ],
+          "title": "Missing Data",
+          "type": "string"
+        },
         "adaptive_thresholds": {
           "anyOf": [
             {
@@ -1229,6 +1259,16 @@
             "warning"
           ],
           "title": "Severity",
+          "type": "string"
+        },
+        "missing_data": {
+          "default": "fail",
+          "enum": [
+            "fail",
+            "warn",
+            "pass"
+          ],
+          "title": "Missing Data",
           "type": "string"
         },
         "adaptive_thresholds": {
@@ -1479,6 +1519,16 @@
           "title": "Severity",
           "type": "string"
         },
+        "missing_data": {
+          "default": "fail",
+          "enum": [
+            "fail",
+            "warn",
+            "pass"
+          ],
+          "title": "Missing Data",
+          "type": "string"
+        },
         "adaptive_thresholds": {
           "anyOf": [
             {
@@ -1702,6 +1752,16 @@
             "warning"
           ],
           "title": "Severity",
+          "type": "string"
+        },
+        "missing_data": {
+          "default": "fail",
+          "enum": [
+            "fail",
+            "warn",
+            "pass"
+          ],
+          "title": "Missing Data",
           "type": "string"
         },
         "adaptive_thresholds": {
@@ -1938,6 +1998,16 @@
             "warning"
           ],
           "title": "Severity",
+          "type": "string"
+        },
+        "missing_data": {
+          "default": "fail",
+          "enum": [
+            "fail",
+            "warn",
+            "pass"
+          ],
+          "title": "Missing Data",
           "type": "string"
         },
         "adaptive_thresholds": {
@@ -2187,6 +2257,16 @@
             "warning"
           ],
           "title": "Severity",
+          "type": "string"
+        },
+        "missing_data": {
+          "default": "fail",
+          "enum": [
+            "fail",
+            "warn",
+            "pass"
+          ],
+          "title": "Missing Data",
           "type": "string"
         },
         "adaptive_thresholds": {
@@ -2441,6 +2521,16 @@
           "title": "Severity",
           "type": "string"
         },
+        "missing_data": {
+          "default": "fail",
+          "enum": [
+            "fail",
+            "warn",
+            "pass"
+          ],
+          "title": "Missing Data",
+          "type": "string"
+        },
         "adaptive_thresholds": {
           "anyOf": [
             {
@@ -2613,6 +2703,16 @@
             "warning"
           ],
           "title": "Severity",
+          "type": "string"
+        },
+        "missing_data": {
+          "default": "fail",
+          "enum": [
+            "fail",
+            "warn",
+            "pass"
+          ],
+          "title": "Missing Data",
           "type": "string"
         },
         "verbose": {
@@ -3349,6 +3449,16 @@
           "title": "Severity",
           "type": "string"
         },
+        "missing_data": {
+          "default": "fail",
+          "enum": [
+            "fail",
+            "warn",
+            "pass"
+          ],
+          "title": "Missing Data",
+          "type": "string"
+        },
         "adaptive_thresholds": {
           "type": "null"
         },
@@ -3588,6 +3698,16 @@
           "title": "Severity",
           "type": "string"
         },
+        "missing_data": {
+          "default": "fail",
+          "enum": [
+            "fail",
+            "warn",
+            "pass"
+          ],
+          "title": "Missing Data",
+          "type": "string"
+        },
         "adaptive_thresholds": {
           "anyOf": [
             {
@@ -3772,6 +3892,16 @@
             "warning"
           ],
           "title": "Severity",
+          "type": "string"
+        },
+        "missing_data": {
+          "default": "fail",
+          "enum": [
+            "fail",
+            "warn",
+            "pass"
+          ],
+          "title": "Missing Data",
           "type": "string"
         },
         "adaptive_thresholds": {
@@ -4456,6 +4586,16 @@
           "title": "Severity",
           "type": "string"
         },
+        "missing_data": {
+          "default": "fail",
+          "enum": [
+            "fail",
+            "warn",
+            "pass"
+          ],
+          "title": "Missing Data",
+          "type": "string"
+        },
         "adaptive_thresholds": {
           "anyOf": [
             {
@@ -4735,6 +4875,16 @@
           "title": "Severity",
           "type": "string"
         },
+        "missing_data": {
+          "default": "fail",
+          "enum": [
+            "fail",
+            "warn",
+            "pass"
+          ],
+          "title": "Missing Data",
+          "type": "string"
+        },
         "adaptive_thresholds": {
           "anyOf": [
             {
@@ -4969,6 +5119,16 @@
             "warning"
           ],
           "title": "Severity",
+          "type": "string"
+        },
+        "missing_data": {
+          "default": "fail",
+          "enum": [
+            "fail",
+            "warn",
+            "pass"
+          ],
+          "title": "Missing Data",
           "type": "string"
         },
         "adaptive_thresholds": {
@@ -5207,6 +5367,16 @@
           "title": "Severity",
           "type": "string"
         },
+        "missing_data": {
+          "default": "fail",
+          "enum": [
+            "fail",
+            "warn",
+            "pass"
+          ],
+          "title": "Missing Data",
+          "type": "string"
+        },
         "adaptive_thresholds": {
           "anyOf": [
             {
@@ -5441,6 +5611,16 @@
             "warning"
           ],
           "title": "Severity",
+          "type": "string"
+        },
+        "missing_data": {
+          "default": "fail",
+          "enum": [
+            "fail",
+            "warn",
+            "pass"
+          ],
+          "title": "Missing Data",
           "type": "string"
         },
         "adaptive_thresholds": {
@@ -5687,6 +5867,16 @@
           "title": "Severity",
           "type": "string"
         },
+        "missing_data": {
+          "default": "fail",
+          "enum": [
+            "fail",
+            "warn",
+            "pass"
+          ],
+          "title": "Missing Data",
+          "type": "string"
+        },
         "adaptive_thresholds": {
           "anyOf": [
             {
@@ -5927,6 +6117,16 @@
             "warning"
           ],
           "title": "Severity",
+          "type": "string"
+        },
+        "missing_data": {
+          "default": "fail",
+          "enum": [
+            "fail",
+            "warn",
+            "pass"
+          ],
+          "title": "Missing Data",
           "type": "string"
         },
         "adaptive_thresholds": {
@@ -6215,6 +6415,16 @@
             "warning"
           ],
           "title": "Severity",
+          "type": "string"
+        },
+        "missing_data": {
+          "default": "fail",
+          "enum": [
+            "fail",
+            "warn",
+            "pass"
+          ],
+          "title": "Missing Data",
           "type": "string"
         },
         "adaptive_thresholds": {
@@ -6539,6 +6749,16 @@
           "title": "Severity",
           "type": "string"
         },
+        "missing_data": {
+          "default": "fail",
+          "enum": [
+            "fail",
+            "warn",
+            "pass"
+          ],
+          "title": "Missing Data",
+          "type": "string"
+        },
         "adaptive_thresholds": {
           "anyOf": [
             {
@@ -6777,6 +6997,16 @@
             "warning"
           ],
           "title": "Severity",
+          "type": "string"
+        },
+        "missing_data": {
+          "default": "fail",
+          "enum": [
+            "fail",
+            "warn",
+            "pass"
+          ],
+          "title": "Missing Data",
           "type": "string"
         },
         "adaptive_thresholds": {
@@ -7024,6 +7254,16 @@
           "title": "Severity",
           "type": "string"
         },
+        "missing_data": {
+          "default": "fail",
+          "enum": [
+            "fail",
+            "warn",
+            "pass"
+          ],
+          "title": "Missing Data",
+          "type": "string"
+        },
         "adaptive_thresholds": {
           "anyOf": [
             {
@@ -7254,6 +7494,16 @@
             "warning"
           ],
           "title": "Severity",
+          "type": "string"
+        },
+        "missing_data": {
+          "default": "fail",
+          "enum": [
+            "fail",
+            "warn",
+            "pass"
+          ],
+          "title": "Missing Data",
           "type": "string"
         },
         "adaptive_thresholds": {
@@ -7510,6 +7760,16 @@
             "warning"
           ],
           "title": "Severity",
+          "type": "string"
+        },
+        "missing_data": {
+          "default": "fail",
+          "enum": [
+            "fail",
+            "warn",
+            "pass"
+          ],
+          "title": "Missing Data",
           "type": "string"
         },
         "adaptive_thresholds": {
@@ -7793,6 +8053,16 @@
           "title": "Severity",
           "type": "string"
         },
+        "missing_data": {
+          "default": "fail",
+          "enum": [
+            "fail",
+            "warn",
+            "pass"
+          ],
+          "title": "Missing Data",
+          "type": "string"
+        },
         "adaptive_thresholds": {
           "anyOf": [
             {
@@ -7999,6 +8269,16 @@
             "warning"
           ],
           "title": "Severity",
+          "type": "string"
+        },
+        "missing_data": {
+          "default": "fail",
+          "enum": [
+            "fail",
+            "warn",
+            "pass"
+          ],
+          "title": "Missing Data",
           "type": "string"
         },
         "adaptive_thresholds": {
@@ -8235,6 +8515,16 @@
             "warning"
           ],
           "title": "Severity",
+          "type": "string"
+        },
+        "missing_data": {
+          "default": "fail",
+          "enum": [
+            "fail",
+            "warn",
+            "pass"
+          ],
+          "title": "Missing Data",
           "type": "string"
         },
         "adaptive_thresholds": {
@@ -8482,6 +8772,16 @@
           "title": "Severity",
           "type": "string"
         },
+        "missing_data": {
+          "default": "fail",
+          "enum": [
+            "fail",
+            "warn",
+            "pass"
+          ],
+          "title": "Missing Data",
+          "type": "string"
+        },
         "adaptive_thresholds": {
           "anyOf": [
             {
@@ -8716,6 +9016,16 @@
             "warning"
           ],
           "title": "Severity",
+          "type": "string"
+        },
+        "missing_data": {
+          "default": "fail",
+          "enum": [
+            "fail",
+            "warn",
+            "pass"
+          ],
+          "title": "Missing Data",
           "type": "string"
         },
         "adaptive_thresholds": {
@@ -9010,6 +9320,16 @@
             "warning"
           ],
           "title": "Severity",
+          "type": "string"
+        },
+        "missing_data": {
+          "default": "fail",
+          "enum": [
+            "fail",
+            "warn",
+            "pass"
+          ],
+          "title": "Missing Data",
           "type": "string"
         },
         "adaptive_thresholds": {
