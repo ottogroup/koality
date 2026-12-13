@@ -994,9 +994,28 @@ class CheckExecutor:
         # Rebuilt for another connection, as `backend` is
         if backend is None or backend.duckdb_client is not self.duckdb_client:
             provider = identify_database_provider(self.duckdb_client, accessor) if accessor else None
-            backend = self._accessor_backends[accessor] = backend_for(self.duckdb_client, accessor, provider)
+            backend = self._accessor_backends[accessor] = backend_for(
+                self.duckdb_client,
+                accessor,
+                provider,
+                owns_connection=self._owns_connection,
+            )
             backend.masked_values = self.masked_values
         return backend
+
+    @property
+    def result_backend(self) -> Backend:
+        """The backend that writes `result_table` and `keys_table` and reads the history of adaptive thresholds.
+
+        That of the config's `result_accessor` (see `backend_of`), or `backend` without one, so that e.g. a read-only
+        BigQuery or Snowflake source keeps its results in a DuckDB file (https://github.com/ottogroup/koality/issues/561).
+
+        Raises:
+            DatabaseError: If no database named `result_accessor` is attached.
+
+        """
+        accessor = self.config.defaults.result_accessor
+        return self.backend if accessor is None else self.backend_of(accessor)
 
     def _stage_remote_sides(self) -> None:
         """Read what a two-table check reads of a table in another database at that source, and stage it.
@@ -1537,11 +1556,20 @@ class CheckExecutor:
 
     def _write_problems(self) -> list[str]:
         """Return why the run's result_table or keys_table can't be written (see `Backend.write_problem`)."""
-        return [
-            f"{name} '{table}': {problem}"
+        tables = [
+            (name, table)
             for name, table in (("result_table", self.result_table), ("keys_table", self.keys_table))
-            if table is not None and (problem := self.backend.write_problem(table))
+            if table is not None
         ]
+        if not tables:
+            return []
+        try:
+            backend = self.result_backend
+        except (duckdb.Error, DatabaseError) as e:
+            if _is_interruption(e):
+                raise
+            return [f"result_accessor: {e}"]
+        return [f"{name} '{table}': {problem}" for name, table in tables if (problem := backend.write_problem(table))]
 
     def _read_columns(self, check: DataQualityCheck, *, fetched: bool) -> dict[tuple[str, str], set[str]]:
         """Return the columns `check` reads per (accessor, table), also of a table in another database.
@@ -1587,7 +1615,7 @@ class CheckExecutor:
             for check in self.checks:
                 check.keys_limit = self.config.defaults.keys_limit
         if self.result_table is not None:
-            apply_adaptive_thresholds(self.checks, self.backend, self.result_table)
+            apply_adaptive_thresholds(self.checks, self.result_backend, self.result_table)
 
         # Now, fetch all data into memory if using a database accessor
         # this is required so that we can run all checks against the in-memory data and rely solely on
@@ -1807,9 +1835,9 @@ class CheckExecutor:
     def load_to_database(self) -> None:
         """Append koality's DQM results to `result_table`.
 
-        The backend of the attached database writes them (see `koality.backends`): for DuckDB-attached
-        databases, `result_table` is created if needed and resolved like a check's `table`; for BigQuery,
-        it is written through BigQuery itself.
+        The backend of the attached database (`result_backend`: `result_accessor`'s, or `database_accessor`'s) writes
+        them (see `koality.backends`): for DuckDB-attached databases, `result_table` is created if needed and resolved
+        like a check's `table`; for BigQuery, it is written through BigQuery itself.
         """
         result_table = self.result_table
         if result_table is None:
@@ -1826,7 +1854,7 @@ class CheckExecutor:
         # The run's: keys_table's rows get the same INSERT_TIMESTAMP, so they can be joined to their results
         now = self.insert_timestamp or dt.datetime.now(tz=dt.UTC)
 
-        target = self.backend.write_results(result_table, rows, identifier_column, now)
+        target = self.result_backend.write_results(result_table, rows, identifier_column, now)
         log.info("%d entries were persisted to %s", len(rows), target)
 
     def write_failing_keys(self) -> None:
@@ -1867,7 +1895,7 @@ class CheckExecutor:
             return
         identifier_column = self.checks[0].identifier_column
         now = self.insert_timestamp or dt.datetime.now(tz=dt.UTC)
-        target = self.backend.write_keys(self.keys_table, rows, identifier_column, now)
+        target = self.result_backend.write_keys(self.keys_table, rows, identifier_column, now)
         log.info("%d failing rows' keys were persisted to %s", len(rows), target)
 
     def __call__(self) -> list[dict]:

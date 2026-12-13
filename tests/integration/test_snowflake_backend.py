@@ -13,6 +13,7 @@ import duckdb
 import pytest
 
 from koality.backends import SnowflakeBackend
+from koality.exceptions import DatabaseError
 from koality.executor import CheckExecutor
 from koality.models import Config
 from koality.utils import identify_database_provider
@@ -44,7 +45,12 @@ def client() -> duckdb.DuckDBPyConnection:
     return client
 
 
-def _run(client: duckdb.DuckDBPyConnection, **defaults: Any) -> CheckExecutor:  # noqa: ANN401
+def _run(
+    client: duckdb.DuckDBPyConnection,
+    day: str = "2024-01-10",
+    backend: type[SnowflakeBackend] = SnowflakeBackend,
+    **defaults: Any,  # noqa: ANN401
+) -> CheckExecutor:
     config = Config.model_validate(
         {
             "name": "sf",
@@ -52,7 +58,7 @@ def _run(client: duckdb.DuckDBPyConnection, **defaults: Any) -> CheckExecutor:  
             "database_accessor": "sf",
             "defaults": {
                 "table": "orders",
-                "filters": {"day": {"column": "d", "value": "2024-01-10", "type": "date"}},
+                "filters": {"day": {"column": "d", "value": day, "type": "date"}},
                 **defaults,
             },
             "check_bundles": [{"name": "orders", "checks": CHECKS}],
@@ -63,7 +69,7 @@ def _run(client: duckdb.DuckDBPyConnection, **defaults: Any) -> CheckExecutor:  
     # As DuckDB lists a database attached with ATTACH '' AS sf (TYPE snowflake, SECRET my_secret, READ_ONLY)
     provider.type = "snowflake"
     provider.options = {"secret": "my_secret"}
-    executor.backend = SnowflakeBackend(client, "sf", provider)
+    executor.backend = backend(client, "sf", provider)
     executor.run()
     return executor
 
@@ -91,3 +97,55 @@ def test_aggregates_computed_at_the_source_equal_those_of_fetched_rows(client: d
     assert not executor.check_errored, executor.result_dicts
     assert [result["VALUE"] for result in executor.result_dicts] == pytest.approx(fetched)
     assert all(check.aggregate_table is not None for check in executor.checks)
+
+
+def test_result_accessor_keeps_results_keys_and_history_in_another_database(
+    client: duckdb.DuckDBPyConnection,
+) -> None:
+    """With result_accessor, results and keys go to that database, and adaptive thresholds read their history there.
+
+    Nothing is written to Snowflake (whose stand-in runs SQL in the `memory` database), so a read-only role suffices
+    (https://github.com/ottogroup/koality/issues/561).
+    """
+    client.execute("ATTACH ':memory:' AS results")
+    tables = {"result_accessor": "results", "result_table": "main.dqm_results", "keys_table": "main.dqm_keys"}
+    _run(client, day="2024-01-09", **tables)
+    # A second day of history: the first's row count, a day earlier
+    client.execute(
+        "INSERT INTO results.main.dqm_results SELECT * REPLACE (DATE '2024-01-08' AS \"DATE\") "
+        "FROM results.main.dqm_results WHERE \"METRIC_NAME\" = 'row_count'",
+    )
+
+    executor = _run(
+        client,
+        adaptive_thresholds={"method": "pct_change", "window_days": 2},
+        diagnostics={"key_columns": ["sku"]},
+        **tables,
+    )
+
+    assert not executor.check_errored, executor.result_dicts
+    # The mean of the 1 row on each of the two days before, ± 50%
+    (count,) = [result for result in executor.result_dicts if result["METRIC_NAME"] == "row_count"]
+    assert (count["UPPER_THRESHOLD"], count["RESULT"]) == (1.5, "FAIL")
+    assert client.execute(
+        "SELECT count(*) FROM results.main.dqm_results WHERE \"DATE\" = DATE '2024-01-10'",
+    ).fetchone() == (len(CHECKS),)
+    assert client.execute("SELECT count(*) FROM results.main.dqm_keys").fetchone()[0] > 0
+    written = client.execute(
+        "SELECT database_name, table_name FROM duckdb_tables() WHERE table_name LIKE 'dqm%' ORDER BY ALL",
+    ).fetchall()
+    assert written == [("results", "dqm_keys"), ("results", "dqm_results")]
+
+
+def test_result_accessor_not_attached_stops_the_run_before_the_checks(client: duckdb.DuckDBPyConnection) -> None:
+    """A result_accessor that isn't attached is a config error, found before the checks query the source."""
+    queries: list[str] = []
+
+    class Recording(SnowflakeBackend):
+        def query(self, sql: str) -> duckdb.DuckDBPyRelation:
+            queries.append(sql)
+            return super().query(sql)
+
+    with pytest.raises(DatabaseError, match="result_accessor: Database accessor 'results' not found"):
+        _run(client, backend=Recording, result_accessor="results", result_table="main.dqm_results")
+    assert queries == []

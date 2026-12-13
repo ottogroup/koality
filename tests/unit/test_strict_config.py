@@ -562,6 +562,21 @@ def test_invalid_keys_table_settings_are_rejected(defaults: dict, error: str) ->
         Config.model_validate(_config(defaults=defaults))
 
 
+@pytest.mark.parametrize(
+    ("defaults", "error"),
+    [
+        ({"result_accessor": "", "result_table": "dqm_results"}, "result_accessor can't be empty"),
+        ({"result_accessor": " ", "result_table": "dqm_results"}, "result_accessor can't be empty"),
+        ({"result_accessor": "results"}, "set one of them"),
+    ],
+)
+def test_invalid_result_accessor_is_rejected(defaults: dict, error: str) -> None:
+    """Empty, or without a table to put there (https://github.com/ottogroup/koality/issues/561)."""
+    with pytest.raises(ValidationError, match=error):
+        Config.model_validate(_config(defaults=defaults))
+    assert Config.model_validate(_config(defaults={"result_accessor": "results", "keys_table": "k"}))
+
+
 def test_validate_rejects_a_malformed_keys_table(tmp_path: Path) -> None:
     """As `koality run` does, before connecting (https://github.com/ottogroup/koality/issues/368)."""
     config_path = tmp_path / "config.yaml"

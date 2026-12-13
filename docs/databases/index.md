@@ -63,4 +63,6 @@ Keep credentials out of the configuration file:
 - **Read-only access:** koality only reads the source tables, so attach them `READ_ONLY` where the extension supports
   it and give its user read rights. Only a `result_table` or `keys_table` needs write rights (on the schema where
   koality creates it). In BigQuery, a `READ_ONLY` attachment rejects every write (koality writes through
-  `bigquery_execute`), so a run with a `result_table` or `keys_table` attaches the project without it.
+  `bigquery_execute`), so a run with a `result_table` or `keys_table` in BigQuery attaches the project without it; to
+  keep the project read-only, put the tables in another attached database with
+  [`result_accessor`](../results.md#results-in-another-database).

@@ -497,6 +497,14 @@ class TestOverwrites:
         # Verify overwritten value
         assert config_dict["defaults"]["identifier_format"] == "column_name"
 
+    def test_apply_overwrites_result_accessor_keeps_a_number_as_text(self) -> None:
+        """An attached database may be named like a number (https://github.com/ottogroup/koality/issues/561)."""
+        config_dict = {"name": "c", "database_setup": "", "database_accessor": "", "defaults": {}, "check_bundles": []}
+
+        _apply_overwrites_to_dict(config_dict, [("result_accessor", "2024")])
+
+        assert config_dict["defaults"]["result_accessor"] == "2024"
+
     def test_apply_overwrites_monitor_only(self) -> None:
         """Test applying monitor_only boolean overwrite."""
         config_dict = {

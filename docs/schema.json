@@ -2503,6 +2503,18 @@
           "title": "Keys Limit",
           "type": "integer"
         },
+        "result_accessor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Result Accessor"
+        },
         "aggregate_at_source": {
           "default": false,
           "title": "Aggregate At Source",

@@ -23,6 +23,7 @@ defaults:                       # Global default settings
   result_table: string          # Table to store results (optional)
   keys_table: string            # Table to store failed checks' failing rows' keys (optional)
   keys_limit: int               # At most this many keys per check in keys_table (default: 10000)
+  result_accessor: string       # The attached database result_table and keys_table are in (default: database_accessor)
   aggregate_at_source: bool     # Compute aggregate checks at the source, not on fetched rows (default: false)
   log_path: string              # File path to write failed checks log (optional)
   log_mode: overwrite | append  # How runs write log_path (default: overwrite)
@@ -398,6 +399,7 @@ Global defaults are applied to all checks unless overridden at the bundle or che
 | `result_table`      | string | Table to append check results to, resolved like a check's `table` ([details](results.md#the-result-table)) |
 | `keys_table`        | string | Table to append failed checks' failing rows' keys to, a row each ([details](results.md#the-keys-table)) |
 | `keys_limit`        | int    | At most this many failing rows' keys per check in `keys_table` (default: 10000) |
+| `result_accessor`   | string | The attached database `result_table` and `keys_table` are in, if not `database_accessor`'s ([details](results.md#results-in-another-database)) |
 | `aggregate_at_source` | bool | Compute aggregate checks' values at the source instead of fetching their rows ([details](#computing-aggregates-at-the-source)) |
 | `log_path`          | string | File path to write failed checks log                          |
 | `log_mode`          | string | `overwrite` (default): the latest run's failures; `append`: a block per run ([the log file](results.md#the-log-file)) |
