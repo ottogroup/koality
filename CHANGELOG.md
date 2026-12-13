@@ -205,6 +205,11 @@ Types of changes:
 - A bundle-level `-o` into a mapping (e.g. `check_bundles.b.diagnostics.sample_size=5`, or `filters_left`/
   `filters_right`) dropped the rest of the mapping the bundle inherits from the global defaults (e.g. its
   `key_columns`); it keeps it, as a check-level one does ([#469](https://github.com/ottogroup/koality/issues/469))
+- A release's docs weren't deployed when its `pypi` deployment was approved more than 10 minutes after it was
+  published: the Docs workflow waited that long for its version on PyPI. The Release workflow now deploys them itself
+  once it has published the version, however late the approval; a pre-release promoted to a release gets its docs
+  from the Docs workflow, or from its Release run if that still awaits approval
+  ([#502](https://github.com/ottogroup/koality/issues/502))
 
 ### Security
 
@@ -257,6 +262,9 @@ Types of changes:
   warns about an alert that won't be sent for the guess of a user (an `@` after a host without a dot, e.g.
   `http://relay:8080/notify?to=team@corp.example`), also for a `${VAR}` URL whose variable is set
   ([#466](https://github.com/ottogroup/koality/issues/466))
+- The release builds the wheel and sdist in a job that can't get an OIDC token, so the build backend and its
+  dependencies can't publish or attest anything; a job in the `pypi` environment attests and publishes them, running
+  none of their build code ([#503](https://github.com/ottogroup/koality/issues/503))
 
 ## [1.1.0] - 2026-12-08
 
