@@ -167,8 +167,9 @@ the source's type. A case-insensitive collation configured in BigQuery (`default
 `COLLATE 'und:ci'` on a column) or Snowflake (e.g. `COLLATE 'en-ci'`) isn't detected: set `aggregate_at_source: false`
 for the checks of such a column, whose text filters, compared texts and distinct counts would follow it there; a
 `FreshnessCheck`'s or `DateGapCheck`'s text filter, computed at the source either way, follows it too
-([#508](https://github.com/ottogroup/koality/issues/508)). If a source can't run a query (e.g. a function it lacks), koality logs a warning and fetches those
-checks' rows instead.
+([#508](https://github.com/ottogroup/koality/issues/508)). If a source can't run a query (e.g. a function it lacks), koality
+runs its aggregates in parts to find those that fail (unless it can't even count the rows), logs a warning naming
+their checks, and fetches only those checks' rows instead ([#559](https://github.com/ottogroup/koality/issues/559)).
 `koality explain` shows the queries. Without a `database_accessor`, the checks read the source directly, so the
 setting changes nothing.
 

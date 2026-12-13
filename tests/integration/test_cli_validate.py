@@ -262,3 +262,28 @@ def test_connect_leaves_the_log_file_alone(tmp_path: Path) -> None:
 
     assert exit_code == EXIT_ERROR
     assert log_path.read_text() == "the latest run's failures\n"
+
+
+def test_connect_reports_a_result_table_in_a_read_only_database(tmp_path: Path, source: Path) -> None:
+    """Which `koality run` refuses before the checks run (https://github.com/ottogroup/koality/issues/552)."""
+    config_path = _write_config(tmp_path, [{"check_type": "CountCheck", "check_column": "*"}], _attach(source))
+
+    exit_code, output = _validate(config_path, "--connect", "-o", "defaults.result_table=dqm_results")
+
+    assert exit_code == EXIT_ERROR
+    assert "- result_table 'dqm_results': its database 'src' is attached read-only" in output
+
+
+def test_connect_reports_a_log_path_that_can_t_be_written(tmp_path: Path, source: Path) -> None:
+    """Not only the first run with failed checks (https://github.com/ottogroup/koality/issues/556).
+
+    Only with --connect, which runs where the checks run: without, validate may run elsewhere (e.g. in CI).
+    """
+    config_path = _write_config(tmp_path, [{"check_type": "CountCheck", "check_column": "*"}], _attach(source))
+    log_path = tmp_path / "missing" / "failed.log"
+
+    assert _validate(config_path, "-o", f"defaults.log_path={log_path}")[0] == EXIT_OK
+    exit_code, output = _validate(config_path, "--connect", "-o", f"defaults.log_path={log_path}")
+
+    assert exit_code == EXIT_ERROR
+    assert f"- log_path '{log_path}' can't be written: its directory '{log_path.parent}' doesn't exist" in output

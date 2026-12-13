@@ -18,12 +18,11 @@ Types of changes:
 
 ### Added
 
-- `SchemaCheck`: `allow_extra_columns: false` counts each column of the table that isn't in `expected`, `forbidden`
-  each column the table must not have (names with `*` and `?` as wildcards, e.g. `"*_ssn"`); the diagnostics list
-  them after the expected ones ([#540](https://github.com/ottogroup/koality/issues/540))
-- `RegexMatchCheck`: `format` instead of `regex_to_match`, one of `email`, `uuid`, `url`, `ipv4`, `ipv6`, `iso_date`
-  and `iso_timestamp`, each a vetted pattern that DuckDB, BigQuery and Snowflake match alike; its metric is named
-  `<column>_<format>_format_ratio` ([#542](https://github.com/ottogroup/koality/issues/542))
+- `adaptive_thresholds.exclude_failed`: leave the days whose result was `FAIL` or `WARN` (e.g. an anomaly the
+  thresholds caught) out of a check's history, so that one anomaly doesn't widen its `zscore` thresholds for the next
+  `window_days` days; off by default. A backend's `read_results` returns each row's `RESULT` too: `HISTORY_COLUMNS`
+  has it, so a third party's backend that zips its own SELECT with it selects `RESULT` before `INSERT_TIMESTAMP`
+  ([#558](https://github.com/ottogroup/koality/issues/558))
 - `result_accessor`: the attached database `result_table` and `keys_table` are in, if not `database_accessor`'s. Its
   backend writes them and reads `result_table`'s history for adaptive thresholds, so a BigQuery or Snowflake source,
   which takes every table name as its own, can stay read-only while the results go to e.g. a DuckDB file
@@ -35,6 +34,13 @@ Types of changes:
 - Oracle, through the community `oracle_scanner` or `oracle` extension, has a docs page: the configuration and where
   Oracle could give other values than DuckDB (empty strings as NULL, linguistic comparisons, aggregate pushdown, a
   `NUMBER` without precision as text). It isn't tested yet ([#571](https://github.com/ottogroup/koality/issues/571))
+- Amazon Redshift, through AWS's `redshift` extension: a `RedshiftBackend` for a handle it attaches, which isn't a
+  catalog, so koality sends its queries to Redshift through `redshift_query`, in Redshift's SQL (a `?` in a literal as
+  `CHR(63)`, which the driver would read as a parameter marker): only the needed rows and columns are fetched,
+  `result_table` and `keys_table` are written there, and column types come from `SVV_ALL_COLUMNS`.
+  `aggregate_at_source` computes nothing in Redshift, whose `AVG` keeps a `DECIMAL`'s scale (a backend's new
+  `aggregates_like_duckdb`). Not tested against Redshift: opt-in live tests (`tests/live_redshift/`,
+  `poe test_redshift_live`) need an AWS account ([#567](https://github.com/ottogroup/koality/issues/567))
 - `window_days`: a check of a column's values or statistics (e.g. a `NullRatioCheck`, `SumCheck` or `ValueSetCheck`
   with a `value_set`) computes its value over a window of that many days, the date filter's day included, instead of
   the day's rows alone; its metric name ends in `_<window_days>d`. Not for a `CountCheck` or the checks with a window
@@ -107,6 +113,12 @@ Types of changes:
   runs every check type against Delta tables in a directory, and the contract suite against emulated services against
   Parquet files on Azurite and fake-gcs-server, where it also pins that a date filter reads only its hive partition
   ([#570](https://github.com/ottogroup/koality/issues/570), [#573](https://github.com/ottogroup/koality/issues/573))
+- `SchemaCheck`: `allow_extra_columns: false` counts each column of the table that isn't in `expected`, `forbidden`
+  each column the table must not have (names with `*` and `?` as wildcards, e.g. `"*_ssn"`); the diagnostics list
+  them after the expected ones ([#540](https://github.com/ottogroup/koality/issues/540))
+- `RegexMatchCheck`: `format` instead of `regex_to_match`, one of `email`, `uuid`, `url`, `ipv4`, `ipv6`, `iso_date`
+  and `iso_timestamp`, each a vetted pattern that DuckDB, BigQuery and Snowflake match alike; its metric is named
+  `<column>_<format>_format_ratio` ([#542](https://github.com/ottogroup/koality/issues/542))
 
 ### Changed
 
@@ -361,6 +373,24 @@ Types of changes:
   ([#536](https://github.com/ottogroup/koality/issues/536))
 - The identifier filters and identifier placeholder docs pages have headings, so their sections are in the table of
   contents and can be linked ([#543](https://github.com/ottogroup/koality/issues/543))
+- A `result_table` or `keys_table` in a database attached `READ_ONLY`, or in a schema that doesn't exist, was refused
+  only when the results were written, after every check ran; `koality validate --connect` called it valid. Both now
+  report it before the checks query the source ([#552](https://github.com/ottogroup/koality/issues/552))
+- An existing `result_table` or `keys_table` without a column the run writes (e.g. the identifier column after
+  `identifier_format` changed) was found only when the results were written; a run and `koality validate --connect`
+  now report it before the checks ([#557](https://github.com/ottogroup/koality/issues/557))
+- A `log_path` that can't be written was found only by the first run with failed checks, which exited with a
+  traceback; the executor and `koality validate --connect` now refuse it up front, and a failure to write it after the
+  checks is reported as `Could not write the log file` ([#556](https://github.com/ottogroup/koality/issues/556))
+- Importing `koality.executor` (also through `koality.report` and others) configured the root logger
+  (`logging.basicConfig`), and `CheckExecutor(verbose=True)` left its logger at DEBUG level for later executors; only
+  the CLI configures logging now, and sets that logger to DEBUG for `koality run --verbose`. In Python, `verbose`
+  queries are logged at DEBUG level on `koality.executor`, which the application configures
+  ([#555](https://github.com/ottogroup/koality/issues/555))
+- With `aggregate_at_source`, one aggregate the source can't compute (e.g. a `SumCheck` of a text column) made every
+  check of its table and filters fetch rows; if the source counts the rows, the aggregates are now run in parts (with
+  a bound on failing parts), and only the failing ones' checks fetch rows
+  ([#559](https://github.com/ottogroup/koality/issues/559))
 
 ### Security
 

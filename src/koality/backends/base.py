@@ -12,7 +12,7 @@ from koality.models import DatabaseProvider
 from koality.utils import SqlDialect, mask_values
 
 # The result_table columns adaptive thresholds read (see `Backend.read_results`), the identifier's as IDENTIFIER
-HISTORY_COLUMNS = ("DATE", "METRIC_NAME", "TABLE", "COLUMN", "IDENTIFIER", "VALUE", "INSERT_TIMESTAMP")
+HISTORY_COLUMNS = ("DATE", "METRIC_NAME", "TABLE", "COLUMN", "IDENTIFIER", "VALUE", "RESULT", "INSERT_TIMESTAMP")
 
 
 def result_columns(identifier_column: str, type_names: dict[str, str]) -> dict[str, str]:
@@ -82,6 +82,12 @@ class Backend(SqlDialect, abc.ABC):
     masked_values: tuple[str, ...] = ()
 
     reads_text_offsets = False
+
+    #: Whether the source computes koality's aggregates as DuckDB does (e.g. an AVG of a CASE of 1e0 and 0e0 as a
+    #: DOUBLE). A source where it doesn't (e.g. Redshift, whose AVG keeps a DECIMAL's scale and an integer's type)
+    #: computes no check's value: with `aggregate_at_source` the check's rows are fetched, and a two-table check's side
+    #: there is computed in DuckDB on the rows it selects (https://github.com/ottogroup/koality/issues/567)
+    aggregates_like_duckdb: ClassVar[bool] = True
 
     def masked(self, text: object) -> str:
         """Return `text` (e.g. an error) as text, with `masked_values` masked (`koality.utils.mask_values`), to log."""
@@ -179,8 +185,9 @@ class Backend(SqlDialect, abc.ABC):
 
         The rows with a METRIC_NAME in `metric_names` and a DATE from `dates[0]` up to, not including, `dates[1]`,
         except errored ones (RESULT `ERROR`) and those without a VALUE, as dicts with the keys DATE (a date),
-        METRIC_NAME, TABLE, COLUMN, IDENTIFIER (the value of `identifier_column`), VALUE and INSERT_TIMESTAMP. No rows
-        if `result_table` doesn't exist yet. A backend that doesn't override this can't use adaptive thresholds.
+        METRIC_NAME, TABLE, COLUMN, IDENTIFIER (the value of `identifier_column`), VALUE, RESULT and
+        INSERT_TIMESTAMP (`HISTORY_COLUMNS`). No rows if `result_table` doesn't exist yet. A backend that doesn't
+        override this can't use adaptive thresholds.
         """
         msg = f"{type(self).__name__} can't read result_table, which adaptive_thresholds need"
         raise DatabaseError(msg)
@@ -192,6 +199,18 @@ class Backend(SqlDialect, abc.ABC):
         source fails at once (https://github.com/ottogroup/koality/issues/400).
         """
         return None
+
+    def write_target_columns(self, table: str) -> list[str]:
+        """Return the column names of `table`, a `result_table` or `keys_table`, where `write_results` writes it.
+
+        Compared with the columns a run writes before its checks run (https://github.com/ottogroup/koality/issues/557).
+        The default is `columns`'s.
+
+        Raises:
+            duckdb.Error | koality.exceptions.DatabaseError: If the table doesn't exist or can't be read.
+
+        """
+        return self.columns(table)
 
     def write_keys(
         self,

@@ -4,6 +4,7 @@
 import contextlib
 import importlib.metadata
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -350,6 +351,26 @@ class TestRunCommand:
         result = runner.invoke(cli, ["run", "--config_path", str(valid_config_file), "--verbose"])
         assert result.exit_code != 2, "--verbose caused a Click usage error; flag may not be registered"
 
+    def test_run_verbose_logs_the_queries(
+        self,
+        runner: CliRunner,
+        valid_config_file: Path,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """The CLI sets the executor's logger to DEBUG, which the executor no longer does itself.
+
+        https://github.com/ottogroup/koality/issues/555
+        """
+        executor_log = logging.getLogger("koality.executor")
+        level = executor_log.level
+
+        result = runner.invoke(cli, ["run", "--config_path", str(valid_config_file), "--verbose"])
+
+        assert result.exit_code == 0
+        assert any("Query" in record.message for record in caplog.records if record.levelno == logging.DEBUG)
+        # Set back, so that a later run in the same process doesn't log at DEBUG level
+        assert executor_log.level == level
+
     def test_run_verbose_short_flag_accepted(self, runner: CliRunner, valid_config_file: Path) -> None:
         """Test that -v short flag is recognized (exit code is not a Click usage error)."""
         result = runner.invoke(cli, ["run", "--config_path", str(valid_config_file), "-v"])
@@ -393,6 +414,7 @@ class TestRunCommand:
             def __init__(self, config: object, verbose: bool | None = None, **_: object) -> None:  # noqa: FBT001
                 captured["config_verbose"] = config.defaults.verbose
                 captured["verbose"] = verbose
+                self.verbose = config.defaults.verbose if verbose is None else verbose
 
             def run(self) -> list[object]:
                 return []

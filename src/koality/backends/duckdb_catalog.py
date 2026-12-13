@@ -185,12 +185,46 @@ class DuckDBBackend(Backend):
             )
         return target
 
+    def write_problem(self, table: str) -> str | None:
+        """Return why `table` can't be written: its database is attached read-only, or its schema doesn't exist.
+
+        Found before the checks run (https://github.com/ottogroup/koality/issues/552), not when the results are written.
+        """
+        name, _, _, readonly = self._attached_database(table)
+        if readonly:
+            return (
+                f"its database '{name}' is attached read-only; point the table at another database attached in "
+                "database_setup, with result_accessor or as catalog.schema.table (e.g. results.main.dqm_results)"
+            )
+        try:
+            self.duckdb_client.query(f"SELECT * FROM {qualify_table_name(self.database_accessor, table)} LIMIT 0")  # noqa: S608
+        except duckdb.CatalogException as e:
+            # E.g. 'Table with name "nope.x" does not exist because schema "nope" does not exist.', also for a catalog
+            # that isn't attached; a missing table is created
+            message = str(e).removeprefix("Catalog Error: ").splitlines()[0]
+            if "does not exist because schema" in message:
+                return message
+        except duckdb.Error:
+            # Not this check's to report: e.g. a view that doesn't bind
+            pass
+        return None
+
     def _database_of(self, table: str) -> tuple[str | None, str | None]:
         """Return the path and type of the database `table` (resolved like a check's table) is in, if it's attached."""
+        _, path, type_, _ = self._attached_database(table)
+        return path, type_
+
+    def write_target_columns(self, table: str) -> list[str]:
+        """Return the columns of `table` where `write_results` writes it, not of a TEMP table `table_ref` reads."""
+        target = qualify_table_name(self.database_accessor, table)
+        return self.duckdb_client.query(f"SELECT * FROM {target} LIMIT 0").columns  # noqa: S608
+
+    def _attached_database(self, table: str) -> tuple[str | None, str | None, str | None, bool | None]:
+        """Return the name, path, type and read-only flag of the attached database `table` is in, None if none."""
         databases = {
-            name.lower(): (path, type_)
-            for name, path, type_ in self.duckdb_client.execute(
-                "SELECT database_name, path, type FROM duckdb_databases()",
+            name.lower(): (name, path, type_, readonly)
+            for name, path, type_, readonly in self.duckdb_client.execute(
+                "SELECT database_name, path, type, readonly FROM duckdb_databases()",
             ).fetchall()
         }
         catalog, rest = split_catalog(self.database_accessor, table)
@@ -200,7 +234,7 @@ class DuckDBBackend(Backend):
             catalog = rest[0]
         if not catalog:
             catalog = self.duckdb_client.query("SELECT current_database()").fetchall()[0][0]
-        return databases.get(catalog.lower(), (None, None))
+        return databases.get(catalog.lower(), (None, None, None, None))
 
     def _temp_table_ref(self, table: str) -> str | None:
         """Return the TEMP table reference for an unqualified `table`, if TEMP tables may be read for it.
