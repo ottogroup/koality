@@ -24,8 +24,9 @@ Types of changes:
   `PARSE_DATETIME`, Snowflake's and Redshift's format elements). A date filter without one is as before
   ([#686](https://github.com/ottogroup/koality/issues/686))
 - `time_zone`: the time zone of the run's days (an IANA name, e.g. `Europe/Berlin`), for `today`/`yesterday` (also of
-  `--from/--to`), the results' `DATE` without a date filter, the DuckDB session's `TimeZone`, a FreshnessCheck's day
-  and the timestamps without a time zone a FreshnessCheck or LagCheck reads. Without it, all of it is UTC, as before.
+  `--from/--to`), the results' `DATE` without a date filter, the DuckDB session's `TimeZone` while the checks run
+  (set back after, also on a connection passed in), a FreshnessCheck's day and the timestamps without a time zone a
+  FreshnessCheck or LagCheck reads. Without it, all of it is UTC, as before.
   BigQuery, Snowflake and Redshift, which compute days in their own SQL, refuse it for now
   ([#687](https://github.com/ottogroup/koality/issues/687))
 

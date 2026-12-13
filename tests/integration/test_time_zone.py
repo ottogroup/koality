@@ -7,6 +7,7 @@ from typing import Any
 import duckdb
 import pytest
 
+from koality.exceptions import DatabaseError
 from koality.executor import CheckExecutor
 from koality.models import Config
 from koality.utils import day_start, today
@@ -117,8 +118,12 @@ def test_a_freshness_check_s_day_ends_at_midnight_in_it() -> None:
     assert _run(setup, check, "America/Los_Angeles", filters=filters)[0]["VALUE"] == 2.0
 
 
-def test_the_time_zone_is_set_on_a_connection_passed_in() -> None:
-    """Before the checks run, as on koality's own."""
+@pytest.mark.parametrize("fails", [False, True])
+def test_the_time_zone_is_the_session_s_during_a_run_on_a_connection_passed_in(
+    monkeypatch: pytest.MonkeyPatch,
+    fails: bool,  # noqa: FBT001
+) -> None:
+    """Set as the run starts, also after another one set another, and set back as it ends, also on an error."""
     conn = duckdb.connect()
     conn.execute("CREATE TABLE orders AS SELECT 1 AS amount")
     config = Config.model_validate(
@@ -130,7 +135,23 @@ def test_the_time_zone_is_set_on_a_connection_passed_in() -> None:
         },
     )
     executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
-    # E.g. by another executor on the connection: each run sets it again
-    conn.execute("SET TimeZone = 'UTC'")
-    executor.run()
-    assert conn.execute("SELECT current_setting('TimeZone')").fetchall() == [("Asia/Kolkata",)]
+    during: list[str] = []
+    original = CheckExecutor._run_checks  # noqa: SLF001
+
+    def run_checks(self: CheckExecutor) -> list[dict]:
+        during.append(conn.execute("SELECT current_setting('TimeZone')").fetchall()[0][0])
+        if fails:
+            msg = "the source can't be read"
+            raise DatabaseError(msg)
+        return original(self)
+
+    monkeypatch.setattr(CheckExecutor, "_run_checks", run_checks)
+    # E.g. by another executor on the connection, or the caller's own
+    conn.execute("SET TimeZone = 'America/Denver'")
+    if fails:
+        with pytest.raises(DatabaseError, match="the source can't be read"):
+            executor.run()
+    else:
+        executor.run()
+    assert during == ["Asia/Kolkata"]
+    assert conn.execute("SELECT current_setting('TimeZone')").fetchall() == [("America/Denver",)]

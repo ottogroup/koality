@@ -165,14 +165,14 @@ It is the zone of:
 
 - `today`, `yesterday` and `tomorrow` (also in `--from/--to`), and the results' `DATE` without a date filter: a run
   at 08:00 in Sydney checks Sydney's yesterday;
-- the DuckDB session (`SET TimeZone` as each run starts, also on a connection passed to `CheckExecutor`), so a date
-  filter takes a `TIMESTAMPTZ`'s (and an epoch `format`'s) day there;
+- the DuckDB session while the checks run (`SET TimeZone` as a run starts, also on a connection passed to
+  `CheckExecutor`, and set back to the session's own zone as it ends, also on an error), so a date filter takes a
+  `TIMESTAMPTZ`'s (and an epoch `format`'s) day there;
 - a [FreshnessCheck](checks/freshness.md)'s day: its end, and where a `TIMESTAMPTZ`'s rows are cut;
 - timestamps without a time zone (and dates) a FreshnessCheck or [LagCheck](checks/lag.md) reads: their local time.
 
 `INSERT_TIMESTAMP` and the reports' times stay UTC. Without `time_zone`, all of it is UTC, as before (a `SET TimeZone`
-in `database_setup` then changes only the session's; a connection passed to `CheckExecutor` keeps the zone a run
-with `time_zone` set, for a later executor without one too). BigQuery, Snowflake and Redshift compute a timestamp's day in
+in `database_setup` then changes only the session's). BigQuery, Snowflake and Redshift compute a timestamp's day in
 their own SQL and time zone, so `time_zone` is an error with them for now (when `koality run` reads from them; a
 `result_accessor` there is fine); the databases DuckDB attaches take it.
 

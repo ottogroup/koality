@@ -13,7 +13,7 @@ import time
 import traceback
 import uuid
 from collections import defaultdict
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal, NamedTuple, cast
 
@@ -2575,7 +2575,36 @@ class CheckExecutor:
         this run's only (https://github.com/ottogroup/koality/issues/212). Until its checks have run, `check_errored`
         and `check_failed` are True, so a run that raises doesn't read as a clean one
         (https://github.com/ottogroup/koality/issues/322).
+
+        With the config's `time_zone`, the DuckDB session is in it while the checks are instantiated and run, then back
+        in its zone before (see `_session_time_zone`).
         """
+        with self._session_time_zone():
+            self._execute_checks()
+
+    @contextlib.contextmanager
+    def _session_time_zone(self) -> Generator[None]:
+        """Set the DuckDB session's TimeZone to the config's `time_zone` within, then back to its own, also on an error.
+
+        Set as each run starts, also on a connection passed in, whose other executors (or database_setup) may have set
+        another, and set back so that it doesn't stay for a later executor or the caller's own queries
+        (https://github.com/ottogroup/koality/issues/687). Without a `time_zone`, the session is left as it is.
+        """
+        if not self.config.time_zone:
+            yield
+            return
+        previous = self.duckdb_client.execute("SELECT current_setting('TimeZone')").fetchall()[0][0]
+        self.duckdb_client.execute(f"SET TimeZone = {sql_literal(self.config.time_zone)}")
+        try:
+            yield
+        finally:
+            try:
+                self.duckdb_client.execute(f"SET TimeZone = {sql_literal(previous)}")
+            except duckdb.Error as e:
+                log.warning("Could not set the DuckDB session's time zone back to %s: %s", previous, e)
+
+    def _execute_checks(self) -> None:
+        """Instantiate and execute all checks, for `execute_checks`."""
         self.started_at, started = dt.datetime.now(tz=dt.UTC), time.perf_counter()
         self.duration_seconds, self.check_durations, self.written_insert_timestamp = None, [], None
         self.check_insert_timestamps, self.run_error = [], None
@@ -2585,10 +2614,6 @@ class CheckExecutor:
         self.check_warned = False
         self._data_existence_cache = {}
         self._data_check_errors = {}
-        if self.config.time_zone:
-            # The day of a TIMESTAMPTZ in it, also on a connection passed in, as each run starts: another executor on
-            # the connection, or database_setup, may have set another (https://github.com/ottogroup/koality/issues/687)
-            self.duckdb_client.execute(f"SET TimeZone = {sql_literal(self.config.time_zone)}")
         self.checks = self._instantiate_checks()
         # Before the checks query the source, e.g. a result_table in a read-only Athena catalog
         # (https://github.com/ottogroup/koality/issues/400)
