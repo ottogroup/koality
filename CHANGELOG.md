@@ -213,6 +213,18 @@ Types of changes:
   once it has published the version, however late the approval; a pre-release promoted to a release gets its docs
   from the Docs workflow, or from its Release run if that still awaits approval
   ([#502](https://github.com/ottogroup/koality/issues/502))
+- `QuantileCheck(quantile=Decimal("NaN"))` raised `decimal.InvalidOperation`; it's a `KoalityError`, as for another
+  quantile outside 0 to 1 ([#478](https://github.com/ottogroup/koality/issues/478))
+- `FreshnessCheck` read a text timestamp with a space before its offset (`10:00:00 +02:00`) or a zone's name
+  (`12:00:00 Europe/Berlin`) as UTC, off by its offset; it reads it in that zone, as `LagCheck` does, and a zone DuckDB
+  can't read (e.g. `CEST`, or a 12-hour time's `AM` or `PM`, which was dropped) in the latest value is the check's
+  error ([#481](https://github.com/ottogroup/koality/issues/481))
+- A `FreshnessCheck`'s or `DateGapCheck`'s error of a failed fetch of its source query stayed for a later fetch of the
+  same checks, which then succeeded ([#483](https://github.com/ottogroup/koality/issues/483))
+- A `ValueSetCheck`, `ValuesInSetCheck` or `RollingValuesInSetCheck` whose `value_set` mixes text (or dates) with
+  numbers or booleans (e.g. `[x, 5]`) errored on a text column; such a set is compared as text with a text column, as
+  before with another one, and computed in DuckDB, not at the source
+  ([#484](https://github.com/ottogroup/koality/issues/484))
 - With `aggregate_at_source`, a value computed at a source comparing text by a case-insensitive collation differed
   from DuckDB's (a filter on `'ok'` also counted `'OK'` and `'ok '`). Now a check isn't computed in SQL Server if it
   has a filter on a text value, a `ValueSetCheck`'s text values or a `RangeRatioCheck`'s text bound, nor in SQL

@@ -92,6 +92,10 @@ def test_invalid_configuration(check: dict[str, Any], message: str) -> None:
         (lambda: SumCheck("", None, "orders", "x", lower_threshold=None), "lower_threshold must be a number"),
         (lambda: SumCheck("", None, "orders", "x", upper_threshold="5"), "upper_threshold must be a number"),
         (lambda: QuantileCheck("", None, "orders", "x", quantile="0.5"), "quantile must be a number"),
+        # A Decimal NaN raised decimal.InvalidOperation (https://github.com/ottogroup/koality/issues/478)
+        (lambda: QuantileCheck("", None, "orders", "x", quantile=Decimal("NaN")), "quantile must be a number"),
+        (lambda: QuantileCheck("", None, "orders", "x", quantile=Decimal("sNaN")), "quantile must be a number"),
+        (lambda: QuantileCheck("", None, "orders", "x", quantile=math.nan), "quantile must be a number"),
         # No value is both at least 10 and at most 5: the check could never pass
         (
             lambda: SumCheck("", None, "orders", "x", lower_threshold=10, upper_threshold=Decimal(5)),

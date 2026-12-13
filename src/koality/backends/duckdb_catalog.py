@@ -56,7 +56,7 @@ class DuckDBBackend(Backend):
         self.counts_distinct_exactly = catalog_type not in _COLLATED_DISTINCT
 
     def through_day(self, column: str, day: str) -> str:
-        """Return whether `column` is on or before `day`, also text with a UTC offset (see `SqlDialect.through_day`)."""
+        """Return whether `column` is on or before `day`, also text with a time zone (see `SqlDialect.through_day`)."""
         return SqlDialect.through_day(self, column, day)
 
     def table_ref(self, table: str) -> str:
