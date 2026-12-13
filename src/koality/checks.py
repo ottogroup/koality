@@ -3,7 +3,6 @@
 
 import abc
 import datetime as dt
-import fnmatch
 import hashlib
 import math
 import re
@@ -24,6 +23,7 @@ from koality.models import (
     DiagnosticsConfig,
     FilterConfig,
     _column_key,
+    forbidden_columns,
     is_nan_bound,
     merge_table_filters,
 )
@@ -5742,24 +5742,14 @@ class DriftCheck(DataQualityCheck):
         """
 
 
-def _forbidden_columns(forbidden: Iterable[str] | None, expected: Iterable[str]) -> list[str]:
-    """Return a SchemaCheck's forbidden column names in lower case, rejecting blank ones and an expected column's.
+def _like_pattern(pattern: str) -> str:
+    r"""Return a forbidden column's name as a LIKE pattern escaped by `\`: `*` as `%`, `?` as `_`.
 
-    >>> _forbidden_columns(["Email", "*_SSN"], ["order_id"])
-    ['email', '*_ssn']
+    >>> _like_pattern("*_ssn")
+    '%\\_ssn'
     """
-    if isinstance(forbidden, str):
-        msg = "forbidden is a list of column names, e.g. ['email', '*_ssn']"
-        raise KoalityError(msg)
-    patterns = [pattern.strip().lower() for pattern in forbidden or []]
-    if any(not pattern for pattern in patterns):
-        msg = "forbidden columns can't be blank"
-        raise KoalityError(msg)
-    # fnmatch's `*` and `?` as DuckDB's GLOB; `[` is a character class in both, which a column name hardly has
-    if clashes := [column for column in expected if any(fnmatch.fnmatchcase(column.lower(), p) for p in patterns)]:
-        msg = f"expected columns can't be forbidden: {', '.join(clashes)}"
-        raise KoalityError(msg)
-    return list(dict.fromkeys(patterns))
+    escaped = pattern.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return escaped.replace("*", "%").replace("?", "_")
 
 
 class SchemaCheck(DataQualityCheck):
@@ -5828,8 +5818,18 @@ class SchemaCheck(DataQualityCheck):
             msg = "expected names a column twice (column names are compared ignoring case)"
             raise KoalityError(msg)
         self.expected = dict(expected)
+        if isinstance(forbidden, str):
+            msg = "forbidden is a list of column names, e.g. ['email', '*_ssn']"
+            raise KoalityError(msg)
+        try:
+            #: The names of forbidden columns in lower case (see `forbidden_columns`)
+            self.forbidden = forbidden_columns(list(forbidden or []), self.expected)
+        except ValueError as e:
+            raise KoalityError(str(e)) from e
         self.allow_extra_columns = allow_extra_columns
-        self.forbidden = _forbidden_columns(forbidden, self.expected)
+        #: Set by the executor to its backend's columns that the table doesn't store (e.g. BigQuery's `_PARTITIONTIME`),
+        #: upper-cased: they aren't unexpected, nor forbidden
+        self.pseudo_columns: frozenset[str] = frozenset()
         #: Set by the executor to the staged table holding the column types, fetched by `Backend.column_types`
         self.staged_table: str | None = None
         super().__init__(
@@ -5861,14 +5861,22 @@ class SchemaCheck(DataQualityCheck):
         if self.allow_extra_columns and not self.forbidden:
             return ""
         if self.allow_extra_columns:
-            # An expected column isn't forbidden (see `_forbidden_columns`), so these aren't expected ones
-            condition = "\n                    OR ".join(
-                f"LOWER(actual.column_name) GLOB {sql_literal(pattern)}" for pattern in self.forbidden
+            # An expected column isn't forbidden (see `forbidden_columns`), so these aren't expected ones
+            condition = (
+                "("
+                + "\n                    OR ".join(
+                    f"LOWER(actual.column_name) LIKE {sql_literal(_like_pattern(pattern))} ESCAPE '\\'"
+                    for pattern in self.forbidden
+                )
+                + ")"
             )
         else:
             condition = (
                 "NOT EXISTS (SELECT 1 FROM expected WHERE LOWER(expected.column_name) = LOWER(actual.column_name))"
             )
+        if self.pseudo_columns:
+            pseudo = ", ".join(sql_literal(column) for column in sorted(self.pseudo_columns))
+            condition += f"\n                    AND UPPER(actual.column_name) NOT IN ({pseudo})"
         return f"""
                 UNION ALL
                 SELECT

@@ -263,3 +263,30 @@ def test_the_config_takes_one_pattern(check: dict[str, str], message: str) -> No
 def test_the_config_passes_the_format() -> None:
     """A format in the config reaches the check."""
     assert _config({"format": "uuid"}).check_bundles[0].checks[0].format == "uuid"
+
+
+@pytest.mark.parametrize(
+    ("default", "own"),
+    [({"regex_to_match": "^A"}, {"format": "email"}), ({"format": "email"}, {"regex_to_match": "^A"})],
+)
+def test_a_checks_own_pattern_replaces_the_default_one(default: dict[str, str], own: dict[str, str]) -> None:
+    """A check's own format replaces a default regex_to_match, and the other way round."""
+    config = Config.model_validate(
+        {
+            "name": "formats",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {"table": "customers", "lower_threshold": 0.99},
+            "check_bundles": [
+                {
+                    "name": "b",
+                    "defaults": {"check_type": "RegexMatchCheck", **default},
+                    "checks": [{"check_column": "a"}, {"check_column": "e", **own}],
+                },
+            ],
+        },
+    )
+
+    inherited, replaced = config.check_bundles[0].checks
+    assert (inherited.regex_to_match, inherited.format) == (default.get("regex_to_match"), default.get("format"))
+    assert (replaced.regex_to_match, replaced.format) == (own.get("regex_to_match"), own.get("format"))

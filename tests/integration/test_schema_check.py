@@ -6,6 +6,7 @@ from typing import Any
 import duckdb
 import pytest
 
+from koality.backends import DuckDBBackend
 from koality.executor import CheckExecutor
 from koality.explain import explain
 from koality.models import Config
@@ -151,6 +152,26 @@ def test_unexpected_and_forbidden_columns(
             *({"column": column, "expected_type": None, "actual_type": type_} for column, type_ in others),
         ],
     }
+
+
+def test_pseudo_columns_are_not_unexpected(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A backend's pseudo-columns (e.g. BigQuery's _PARTITIONTIME) are neither unexpected nor forbidden."""
+    monkeypatch.setattr(DuckDBBackend, "pseudo_columns", frozenset({"D", "INFO"}))
+    expected = {"order_id": "BIGINT", "shop": "VARCHAR", "amount": "DECIMAL(18,2)"}
+
+    (strict, forbidding) = _run(
+        "src",
+        {"check_type": "SchemaCheck", "expected": expected, "allow_extra_columns": False, "upper_threshold": 0},
+        {
+            "check_type": "SchemaCheck",
+            "expected": expected,
+            "forbidden": ["d", "i*"],
+            "upper_threshold": 0,
+            "metric_name": "forbidden_schema",
+        },
+    )
+
+    assert (strict["VALUE"], forbidding["VALUE"]) == (0, 0)
 
 
 def test_checks_of_a_table_share_its_column_types() -> None:

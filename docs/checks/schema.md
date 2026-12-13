@@ -49,11 +49,18 @@ other column (`allow_extra_columns: false`) or no forbidden one:
           order_id: BIGINT
           shop: VARCHAR
         allow_extra_columns: false   # exactly these columns: a new one fails the check
-        forbidden: [email, "*_ssn"]  # or, with other columns allowed, not these
+        upper_threshold: 0
+      - check_type: SchemaCheck
+        table: customers
+        expected:
+          customer_id: BIGINT
+        forbidden: [email, "*_ssn"]  # other columns may come, but not these
         upper_threshold: 0
 ```
 
-An expected column can't be forbidden.
+An expected column can't be forbidden. With `allow_extra_columns: false`, a forbidden column is one of the unexpected
+ones and counts once. A source's pseudo-columns (BigQuery's `_PARTITIONTIME`, `_PARTITIONDATE` and `_TABLE_SUFFIX`)
+are neither unexpected nor forbidden.
 
 Column names are compared ignoring case, types ignoring case and spaces (`decimal(18, 2)` is `DECIMAL(18,2)`). The
 types are named as the source names them:

@@ -25,9 +25,9 @@ WITH
                 FROM
                     (DESCRIBE "ShopOrders") AS actual
                 WHERE
-                    LOWER(actual.column_name) GLOB 'sku*'
-                    OR LOWER(actual.column_name) GLOB 'stat?s'
-                    OR LOWER(actual.column_name) GLOB 'nope'
+                    (LOWER(actual.column_name) LIKE 'sku%' ESCAPE '\'
+                    OR LOWER(actual.column_name) LIKE 'stat_s' ESCAPE '\'
+                    OR LOWER(actual.column_name) LIKE 'nope' ESCAPE '\')
             )
 
         SELECT

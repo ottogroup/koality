@@ -2,7 +2,6 @@
 """Pydantic models for koality configuration validation."""
 
 import difflib
-import fnmatch
 import math
 import re
 from collections.abc import Mapping
@@ -1395,14 +1394,34 @@ class _SchemaCheck(_Check):
     @model_validator(mode="after")
     def validate_forbidden(self) -> Self:
         """Reject a blank forbidden column, and an expected column that is forbidden."""
-        patterns = [pattern.strip().lower() for pattern in self.forbidden or []]
-        if any(not pattern for pattern in patterns):
-            msg = "forbidden columns can't be blank"
-            raise ValueError(msg)
-        if clashes := [c for c in self.expected if any(fnmatch.fnmatchcase(c.lower(), p) for p in patterns)]:
-            msg = f"expected columns can't be forbidden: {', '.join(clashes)}"
-            raise ValueError(msg)
+        forbidden_columns(self.forbidden, self.expected)
         return self
+
+
+def forbidden_columns(forbidden: list[str] | None, expected: Mapping[str, str]) -> list[str]:
+    """Return a SchemaCheck's forbidden column names in lower case, once each.
+
+    `*` stands for any characters, `?` for one; the others are themselves.
+
+    >>> forbidden_columns(["Email", "*_SSN", "email"], {"order_id": "BIGINT"})
+    ['email', '*_ssn']
+
+    Raises:
+        ValueError: If a name is blank, or an expected column is forbidden.
+
+    """
+    patterns = list(dict.fromkeys(pattern.strip().lower() for pattern in forbidden or []))
+    if any(not pattern for pattern in patterns):
+        msg = "forbidden columns can't be blank"
+        raise ValueError(msg)
+    regexes = [
+        re.compile("".join(".*" if c == "*" else "." if c == "?" else re.escape(c) for c in pattern), re.DOTALL)
+        for pattern in patterns
+    ]
+    if clashes := [column for column in expected if any(regex.fullmatch(column.lower()) for regex in regexes)]:
+        msg = f"expected columns can't be forbidden: {', '.join(clashes)}"
+        raise ValueError(msg)
+    return patterns
 
 
 # The keys each check type accepts, and every key some check type accepts (defaults may set any of them)
@@ -1449,13 +1468,17 @@ def _overrides_composite_key(*levels: dict) -> bool:
 def _drop_replaced_defaults(merged: dict, check: dict, bundle_defaults: dict) -> None:
     """Drop from a check's `merged` defaults what its own options replace.
 
-    A check_column of its own replaces check_columns (a composite key), and a ValueSetCheck's own reference_days a
-    value_set, its other set (https://github.com/ottogroup/koality/issues/452).
+    A check_column of its own replaces check_columns (a composite key), a ValueSetCheck's own reference_days a
+    value_set, its other set (https://github.com/ottogroup/koality/issues/452), and a RegexMatchCheck's own format a
+    regex_to_match or the other way round (https://github.com/ottogroup/koality/issues/542).
     """
     if _overrides_composite_key(check, bundle_defaults):
         merged.pop("check_columns", None)
     if "reference_days" in check and "value_set" not in check:
         merged.pop("value_set", None)
+    for own, replaced in (("format", "regex_to_match"), ("regex_to_match", "format")):
+        if own in check and replaced not in check:
+            merged.pop(replaced, None)
 
 
 def merge_table_filters(shared: object, own: Mapping[str, object]) -> dict[str, object]:

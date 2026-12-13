@@ -1448,6 +1448,10 @@ class CheckExecutor:
 
     def _stage_column_types(self, backend: Backend) -> None:
         """Stage the column types of each table the SchemaChecks read (see `schema_staging`)."""
+        for check in self.checks:
+            if isinstance(check, SchemaCheck):
+                # Listed by `column_types`, but not columns of the table (https://github.com/ottogroup/koality/issues/540)
+                check.pseudo_columns = backend.pseudo_columns
         for staged, check in schema_staging(self.checks).items():
             try:
                 staged_table = self._staged_table(staged)
