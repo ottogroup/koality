@@ -141,6 +141,10 @@ Types of changes:
 - `RegexMatchCheck`: `format` instead of `regex_to_match`, one of `email`, `uuid`, `url`, `ipv4`, `ipv6`, `iso_date`
   and `iso_timestamp`, each a vetted pattern that DuckDB, BigQuery and Snowflake match alike; its metric is named
   `<column>_<format>_format_ratio` ([#542](https://github.com/ottogroup/koality/issues/542))
+- Reports have the run's metadata and durations: the JSON report its `started_at` (UTC), `duration_seconds`,
+  `koality_version` and `insert_timestamp` (of its rows in `result_table` and `keys_table`), and each check's
+  `duration_seconds`; the JUnit XML a `time` per test case, suite and the run, and a suite's `timestamp`; the
+  Markdown report the run's duration ([#566](https://github.com/ottogroup/koality/issues/566))
 
 ### Changed
 
@@ -179,6 +183,9 @@ Types of changes:
   they're `""`, `""` and `{}`, as configs wrote them out for tables in DuckDB itself; a bundle's empty `defaults:` is
   none too
   ([#550](https://github.com/ottogroup/koality/issues/550))
+- An alert lists missing data (or a missing table) once per table and date, with its identifiers and number of
+  checks, as the log does, before the other checks' lines: a late table's checks no longer fill its 20 lines
+  ([#564](https://github.com/ottogroup/koality/issues/564))
 
 ### Deprecated
 

@@ -29,6 +29,7 @@ def _record(**overrides: object) -> dict[str, Any]:
         "value": 0.5,
         "lower_threshold": 1.0,
         "upper_threshold": None,
+        "duration_seconds": None,
         "message": "ALL: Values not in the set: '<NA>' (1)",
         "diagnostics": None,
     }
@@ -82,6 +83,14 @@ def test_failing_rows_keys_are_listed_under_the_failure() -> None:
         "checks",
         [record],
     )
+
+
+def test_json_has_the_run_s_fields_also_without_its_metadata() -> None:
+    """As null, e.g. in a webhook's alert about a run's error, so its consumers read one schema."""
+    out = json.loads(report._json("checks", [_record()]))  # noqa: SLF001
+
+    assert list(out)[:5] == ["name", "started_at", "duration_seconds", "koality_version", "insert_timestamp"]
+    assert out["started_at"] is out["insert_timestamp"] is None
 
 
 def test_markdown_keeps_a_query_with_backticks_in_its_code_block() -> None:
