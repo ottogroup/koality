@@ -61,10 +61,12 @@ check_bundles:                  # List of check bundles (optional with include)
         # ... check-specific arguments
 ```
 
-Unknown keys are rejected, so a typo such as `uper_threshold` fails validation instead of being ignored. Keys in
+Unknown keys are rejected, so a typo such as `uper_threshold` fails validation instead of being ignored, and so is a
+key written twice in a mapping (e.g. a second `checks:` of a bundle), which YAML 1.2 forbids. Keys in
 `defaults` and in a bundle's `defaults` must be arguments of some check type; each applies to the checks whose type
 has that argument (e.g. `table` is not applied to `MatchRateCheck`), and must apply to at least one of them.
 Run-level settings such as `result_table`, `keys_table`, `log_path`, `log_mode` and `verbose` are only allowed in the top-level `defaults`.
+Each bundle needs its `checks`; `koality validate` and `koality run` warn about a configuration without any check.
 
 ### Editor support
 
@@ -508,7 +510,8 @@ checks:
   `check_bundles`.
 - The included bundles follow the file's own `check_bundles` (which are optional then), in the order of the
   patterns, each pattern's files sorted by path. A file matched twice is read once, and the including file itself,
-  which a pattern such as `*.yaml` matches, isn't read as a bundle.
+  which a pattern such as `*.yaml` matches, isn't read as a bundle, however their paths spell them (e.g. in another
+  case on a case-insensitive file system, or a hard link).
 - An included file holds one bundle (a mapping) or a list of bundles, nothing else: no `defaults` of the whole
   configuration and no `include` of its own.
 - The included bundles take the global defaults as the file's own do, and are validated with them: their names must
