@@ -24,6 +24,7 @@ from koality.cli import (
     _parse_env_variables,
     _parse_overwrites,
     _parse_variables,
+    _reads_as_false,
     cli,
 )
 from koality.models import Config
@@ -2005,3 +2006,32 @@ def test_an_overwrite_into_diagnostics_keeps_them_off_as_an_overwrite_turned_the
     diagnostics = Config.model_validate(config).check_bundles[0].checks[0].diagnostics
     assert diagnostics.enabled is False
     assert diagnostics.sample_size == 5
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [(False, True), ("off", True), (0, True), (True, False), ("on", False), ("maybe", False), (None, False)],
+)
+def test_reads_as_false_as_the_config_reads_a_boolean(value: object, expected: bool) -> None:  # noqa: FBT001
+    """Not false for a value the config wouldn't read as a boolean (https://github.com/ottogroup/koality/issues/516)."""
+    assert _reads_as_false(value) is expected
+
+
+def test_an_overwrite_into_diagnostics_turned_on_by_an_overwrite_inherits_nothing() -> None:
+    """`on` as text isn't a mapping to inherit nor diagnostics turned off: the check's own mapping stays as set."""
+    config = {
+        "name": "x",
+        "database_setup": "",
+        "database_accessor": "",
+        "defaults": {},
+        "check_bundles": [
+            {
+                "name": "b",
+                "checks": [{"check_type": "CountCheck", "table": "t", "check_column": "*", "lower_threshold": 1}],
+            },
+        ],
+    }
+
+    _apply_overwrites_to_dict(config, [("check_bundles.b.0.diagnostics.sample_size", "5"), ("diagnostics", "on")])
+
+    assert config["check_bundles"][0]["checks"][0]["diagnostics"] == {"sample_size": 5}
