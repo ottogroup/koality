@@ -1548,7 +1548,7 @@ class NullRatioCheck(ColumnTransformationCheck):
     """Check the share of NULL values in a specific column of a table.
 
     Takes the arguments of [`ColumnTransformationCheck`][koality.checks.ColumnTransformationCheck] and the options in
-    [`CheckOptions`][koality.checks.CheckOptions].
+    [`ColumnCheckOptions`][koality.checks.ColumnCheckOptions].
 
     Example:
         ```python
@@ -1717,8 +1717,8 @@ class ValueSetCheck(ColumnTransformationCheck):
     The set is either fixed (`value_set`) or the column's values in the `reference_days` days before the date filter's
     day (https://github.com/ottogroup/koality/issues/452). Takes the arguments of
     [`ColumnTransformationCheck`][koality.checks.ColumnTransformationCheck] and the options in
-    [`CheckOptions`][koality.checks.CheckOptions]; with `reference_days`, `filters` must include a filter with
-    `type: date`, with column and value.
+    [`ColumnCheckOptions`][koality.checks.ColumnCheckOptions]; with `reference_days`, `filters` must include a
+    filter with `type: date`, with column and value.
 
     The value, by direction and set:
 
@@ -2341,7 +2341,7 @@ class DistinctRatioCheck(ColumnTransformationCheck):
     a join fans out rows (https://github.com/ottogroup/koality/issues/457). A day whose values are all NULL has no
     ratio (NULL), which fails the check. Takes the arguments of
     [`ColumnTransformationCheck`][koality.checks.ColumnTransformationCheck] and the options in
-    [`CheckOptions`][koality.checks.CheckOptions].
+    [`ColumnCheckOptions`][koality.checks.ColumnCheckOptions].
 
     Example:
         ```python
@@ -2475,7 +2475,7 @@ class AverageCheck(ColumnTransformationCheck):
     """Compute the average (AVG) of a numeric column for the filtered rows.
 
     Takes the arguments of [`ColumnTransformationCheck`][koality.checks.ColumnTransformationCheck] and the options in
-    [`CheckOptions`][koality.checks.CheckOptions]. Thresholds apply to the computed average.
+    [`ColumnCheckOptions`][koality.checks.ColumnCheckOptions]. Thresholds apply to the computed average.
     """
 
     transformation_name = "avg"
@@ -2494,7 +2494,7 @@ class MaxCheck(ColumnTransformationCheck):
     """Compute the maximum (MAX) of a column for the filtered rows.
 
     Takes the arguments of [`ColumnTransformationCheck`][koality.checks.ColumnTransformationCheck] and the options in
-    [`CheckOptions`][koality.checks.CheckOptions]. Thresholds apply to the computed maximum.
+    [`ColumnCheckOptions`][koality.checks.ColumnCheckOptions]. Thresholds apply to the computed maximum.
     """
 
     transformation_name = "max"
@@ -2520,7 +2520,7 @@ class MinCheck(ColumnTransformationCheck):
     """Compute the minimum (MIN) of a column for the filtered rows.
 
     Takes the arguments of [`ColumnTransformationCheck`][koality.checks.ColumnTransformationCheck] and the options in
-    [`CheckOptions`][koality.checks.CheckOptions]. Thresholds apply to the computed minimum.
+    [`ColumnCheckOptions`][koality.checks.ColumnCheckOptions]. Thresholds apply to the computed minimum.
     """
 
     transformation_name = "min"
@@ -2546,8 +2546,8 @@ class SumCheck(ColumnTransformationCheck):
     """Compute the sum (SUM) of a numeric column for the filtered rows, e.g. a day's revenue.
 
     Takes the arguments of [`ColumnTransformationCheck`][koality.checks.ColumnTransformationCheck] and the options in
-    [`CheckOptions`][koality.checks.CheckOptions]. Thresholds apply to the sum; NULLs don't count, and without any
-    value the sum is NULL (which fails).
+    [`ColumnCheckOptions`][koality.checks.ColumnCheckOptions]. Thresholds apply to the sum; NULLs don't count, and
+    without any value the sum is NULL (which fails).
     """
 
     transformation_name = "sum"
@@ -2566,8 +2566,8 @@ class StddevCheck(ColumnTransformationCheck):
     """Compute the (sample) standard deviation (STDDEV_SAMP) of a numeric column for the filtered rows.
 
     Takes the arguments of [`ColumnTransformationCheck`][koality.checks.ColumnTransformationCheck] and the options in
-    [`CheckOptions`][koality.checks.CheckOptions]. Thresholds apply to the standard deviation; NULLs don't count, and
-    with fewer than two values it is NULL (which fails).
+    [`ColumnCheckOptions`][koality.checks.ColumnCheckOptions]. Thresholds apply to the standard deviation; NULLs
+    don't count, and with fewer than two values it is NULL (which fails).
     """
 
     transformation_name = "stddev"

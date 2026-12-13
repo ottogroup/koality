@@ -151,9 +151,11 @@ checks:
 - The result's `DATE` is the date filter's day; its metric name ends in `_<window_days>d` (e.g.
   `customer_id_null_ratio_7d`), so the windowed and the daily results of a column don't share a key in
   `result_table`. A `metric_name` replaces the whole name.
-- Missing data is a window without rows: a day without rows in a window with some is checked.
+- Missing data is a window without rows: a day without rows in a window with some is checked, so a daily check
+  (e.g. a `CountCheck`) of the table notices a missing day.
 - The run fetches (or, with `aggregate_at_source`, computes at the source) the window's rows; the diagnostics list
-  those of the window too.
+  those of the window too, as do a failed check's failing keys in `keys_table`: a row of an earlier day of the window
+  is listed again by a later day's run.
 - It isn't taken from the defaults (where it may be a `DateGapCheck`'s): set it on the check.
 
 ## Adaptive thresholds

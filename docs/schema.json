@@ -2604,7 +2604,11 @@
           "default": null
         },
         "aggregate": {
-          "pattern": "\\S",
+          "enum": [
+            "min",
+            "max",
+            "avg"
+          ],
           "title": "Aggregate",
           "type": "string"
         },
@@ -3084,18 +3088,10 @@
           "type": "array"
         },
         "window_days": {
-          "anyOf": [
-            {
-              "maximum": 3660,
-              "minimum": 2,
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Window Days"
+          "maximum": 3660,
+          "minimum": 1,
+          "title": "Window Days",
+          "type": "integer"
         },
         "persist_results": {
           "type": "boolean"
@@ -3736,7 +3732,11 @@
           "title": "Alerts"
         },
         "aggregate": {
-          "pattern": "\\S",
+          "enum": [
+            "min",
+            "max",
+            "avg"
+          ],
           "title": "Aggregate",
           "type": "string"
         },
@@ -4153,18 +4153,10 @@
           "type": "array"
         },
         "window_days": {
-          "anyOf": [
-            {
-              "maximum": 3660,
-              "minimum": 2,
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Window Days"
+          "maximum": 3660,
+          "minimum": 1,
+          "title": "Window Days",
+          "type": "integer"
         }
       },
       "title": "_LocalDefaults",

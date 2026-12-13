@@ -1369,6 +1369,7 @@ _CHECK_FIELDS = frozenset().union(*_CHECK_FIELDS_BY_TYPE.values())
 _CHECK_MODELS_BY_TYPE = {
     get_args(model.model_fields["check_type"].annotation)[0]: model for model in get_args(CHECK.__value__)
 }
+_CHECK_MODELS_BY_NAME = {model.__name__: model for model in get_args(CHECK.__value__)}
 
 
 def _column_key(column: str) -> str:
@@ -2019,8 +2020,11 @@ def config_json_schema() -> dict[str, Any]:
             properties["filters"] = {"anyOf": [properties["filters"], {"type": "null"}]}
             # A list with repeated values is read as the set of its values
             _allow_repeated_items(properties.get("value_set", {}))
-            for key, value in properties.items():
-                check_properties.setdefault(key, value)
+            # The defaults' schema of a key is that of a check taking it from them (e.g. a DateGapCheck's window_days,
+            # not a NullRatioCheck's)
+            not_from_defaults = getattr(_CHECK_MODELS_BY_NAME.get(name), "not_from_defaults", ())
+            for key in properties.keys() - not_from_defaults:
+                check_properties.setdefault(key, properties[key])
     # IqrOutlierCheck computes its thresholds itself and rejects adaptive_thresholds
     defs["_IqrOutlierCheck"]["properties"]["adaptive_thresholds"] = {"type": "null"}
     # LagCheck reads start_column and end_column, and rejects check_column
