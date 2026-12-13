@@ -23,6 +23,9 @@ Types of changes:
   `window_days` days; off by default. A backend's `read_results` returns each row's `RESULT` too: `HISTORY_COLUMNS`
   has it, so a third party's backend that zips its own SELECT with it selects `RESULT` before `INSERT_TIMESTAMP`
   ([#558](https://github.com/ottogroup/koality/issues/558))
+- `drop_filters`: the names of the defaults' filters a check doesn't take, set on a check or in a bundle's defaults,
+  e.g. the date filter for a table without its column; a check's own filter of a dropped name is its alone. A name
+  that isn't a filter of the defaults is an error ([#549](https://github.com/ottogroup/koality/issues/549))
 - `result_accessor`: the attached database `result_table` and `keys_table` are in, if not `database_accessor`'s. Its
   backend writes them and reads `result_table`'s history for adaptive thresholds, so a BigQuery or Snowflake source,
   which takes every table name as its own, can stay read-only while the results go to e.g. a DuckDB file

@@ -428,6 +428,21 @@
           "default": null,
           "title": "Date Info"
         },
+        "drop_filters": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Drop Filters"
+        },
         "metric_name": {
           "anyOf": [
             {
@@ -800,6 +815,21 @@
           "default": null,
           "title": "Date Info"
         },
+        "drop_filters": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Drop Filters"
+        },
         "metric_name": {
           "anyOf": [
             {
@@ -1033,6 +1063,21 @@
           "default": null,
           "title": "Date Info"
         },
+        "drop_filters": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Drop Filters"
+        },
         "metric_name": {
           "anyOf": [
             {
@@ -1244,6 +1289,21 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "drop_filters": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Drop Filters"
         },
         "metric_name": {
           "anyOf": [
@@ -1469,6 +1529,21 @@
           "default": null,
           "title": "Date Info"
         },
+        "drop_filters": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Drop Filters"
+        },
         "metric_name": {
           "anyOf": [
             {
@@ -1687,6 +1762,21 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "drop_filters": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Drop Filters"
         },
         "metric_name": {
           "anyOf": [
@@ -1908,6 +1998,21 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "drop_filters": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Drop Filters"
         },
         "metric_name": {
           "anyOf": [
@@ -2142,6 +2247,21 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "drop_filters": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Drop Filters"
         },
         "metric_name": {
           "anyOf": [
@@ -2379,6 +2499,21 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "drop_filters": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Drop Filters"
         },
         "metric_name": {
           "anyOf": [
@@ -2791,6 +2926,21 @@
           "default": false,
           "title": "Distinct",
           "type": "boolean"
+        },
+        "drop_filters": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Drop Filters"
         },
         "end_column": {
           "pattern": "\\S",
@@ -3265,6 +3415,21 @@
           "default": null,
           "title": "Date Info"
         },
+        "drop_filters": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Drop Filters"
+        },
         "metric_name": {
           "anyOf": [
             {
@@ -3488,6 +3653,21 @@
           "default": null,
           "title": "Date Info"
         },
+        "drop_filters": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Drop Filters"
+        },
         "metric_name": {
           "anyOf": [
             {
@@ -3667,6 +3847,21 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "drop_filters": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Drop Filters"
         },
         "check_type": {
           "anyOf": [
@@ -4335,6 +4530,21 @@
           "default": null,
           "title": "Date Info"
         },
+        "drop_filters": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Drop Filters"
+        },
         "metric_name": {
           "anyOf": [
             {
@@ -4599,6 +4809,21 @@
           "default": null,
           "title": "Date Info"
         },
+        "drop_filters": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Drop Filters"
+        },
         "metric_name": {
           "anyOf": [
             {
@@ -4819,6 +5044,21 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "drop_filters": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Drop Filters"
         },
         "metric_name": {
           "anyOf": [
@@ -5041,6 +5281,21 @@
           "default": null,
           "title": "Date Info"
         },
+        "drop_filters": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Drop Filters"
+        },
         "metric_name": {
           "anyOf": [
             {
@@ -5261,6 +5516,21 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "drop_filters": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Drop Filters"
         },
         "metric_name": {
           "anyOf": [
@@ -5491,6 +5761,21 @@
           "default": null,
           "title": "Date Info"
         },
+        "drop_filters": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Drop Filters"
+        },
         "metric_name": {
           "anyOf": [
             {
@@ -5717,6 +6002,21 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "drop_filters": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Drop Filters"
         },
         "metric_name": {
           "anyOf": [
@@ -5990,6 +6290,21 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "drop_filters": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Drop Filters"
         },
         "metric_name": {
           "anyOf": [
@@ -6298,6 +6613,21 @@
           "default": null,
           "title": "Date Info"
         },
+        "drop_filters": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Drop Filters"
+        },
         "metric_name": {
           "anyOf": [
             {
@@ -6522,6 +6852,21 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "drop_filters": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Drop Filters"
         },
         "metric_name": {
           "anyOf": [
@@ -6753,6 +7098,21 @@
           "default": null,
           "title": "Date Info"
         },
+        "drop_filters": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Drop Filters"
+        },
         "metric_name": {
           "anyOf": [
             {
@@ -6969,6 +7329,21 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "drop_filters": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Drop Filters"
         },
         "metric_name": {
           "anyOf": [
@@ -7210,6 +7585,21 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "drop_filters": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Drop Filters"
         },
         "metric_name": {
           "anyOf": [
@@ -7477,6 +7867,21 @@
           "default": null,
           "title": "Date Info"
         },
+        "drop_filters": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Drop Filters"
+        },
         "metric_name": {
           "anyOf": [
             {
@@ -7669,6 +8074,21 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "drop_filters": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Drop Filters"
         },
         "metric_name": {
           "anyOf": [
@@ -7890,6 +8310,21 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "drop_filters": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Drop Filters"
         },
         "metric_name": {
           "anyOf": [
@@ -8121,6 +8556,21 @@
           "default": null,
           "title": "Date Info"
         },
+        "drop_filters": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Drop Filters"
+        },
         "metric_name": {
           "anyOf": [
             {
@@ -8341,6 +8791,21 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "drop_filters": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Drop Filters"
         },
         "metric_name": {
           "anyOf": [
@@ -8620,6 +9085,21 @@
           ],
           "default": null,
           "title": "Date Info"
+        },
+        "drop_filters": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Drop Filters"
         },
         "metric_name": {
           "anyOf": [

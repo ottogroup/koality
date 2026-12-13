@@ -47,6 +47,7 @@ check_bundles:                  # List of check bundles
       - check_type: string      # Type of check (required)
         check_column: string    # Column to check (required, here or in defaults); "*" counts rows (CountCheck, RelCountChangeCheck, RelChangeCheck)
         filters: {...}          # Check-level filters (merged with defaults)
+        drop_filters: [string]  # Names of the defaults' filters the check doesn't take (optional; also in defaults)
         cast: string | {...}    # Read columns as types, TRY_CAST: a type of check_column, or column: type (optional)
         extra_info: string      # Appended to the failure message (optional)
         date_info: string       # Shown after the date in the failure message (optional)
@@ -712,6 +713,41 @@ check_bundles:
         lower_threshold: 1
         # Inherits both partition_date and shop_id filters
 ```
+
+### Dropping Default Filters
+
+A check takes every filter of the defaults; `drop_filters` names those it doesn't, e.g. the date filter for a table
+without its column (a dimension or lookup table). It can be set on a check or in a bundle's defaults (as other check
+options, the nearest one applies, so a check's `drop_filters: []` takes them all again):
+
+```yaml
+defaults:
+  filters:
+    partition_date: {column: order_date, value: yesterday, type: date}
+    shop_id: {column: shop_code, value: SHOP01, type: identifier}
+
+check_bundles:
+  - name: products
+    defaults:
+      table: products
+      drop_filters: [partition_date]   # products has no order_date; shop_id still applies
+    checks:
+      - check_type: CountCheck
+        check_column: "*"
+        lower_threshold: 1
+      - check_type: CountCheck
+        check_column: "*"
+        lower_threshold: 1000
+        metric_name: all_shops_count
+        drop_filters: [partition_date, shop_id]   # every row of products
+```
+
+A name that isn't a filter of the defaults is an error, as is a filter dropped by the same defaults that set it. A
+check's own filter of a dropped name is the check's alone: it isn't merged into the dropped one, so it needs its
+`column` (and `type`). Without a date filter, the check's results' `DATE` is the run's day. For a `MatchRateCheck`,
+`ReconciliationCheck` or `RowDiffCheck`, it drops shared filters (`filters`) from both tables; a filter of
+`filters_left` or `filters_right` of a dropped name is that table's alone. `drop_filters` can be set with `-o`
+as text, the names separated by commas (e.g. `-o check_bundles.products.drop_filters=partition_date,shop_id`).
 
 ### Partial Filters in Defaults
 

@@ -524,6 +524,20 @@ class _CheckDefaults(_Defaults):
     # Appended to failure messages
     extra_info: str | None = None
     date_info: str | None = None
+    # The names of the filters a check doesn't take from the defaults, e.g. the date filter for a table without its
+    # column; see `Config.propagate_defaults_to_checks` (https://github.com/ottogroup/koality/issues/549)
+    drop_filters: list[str] | None = None
+
+    @field_validator("drop_filters", mode="before", json_schema_input_type=list[str] | None)
+    @classmethod
+    def split_filter_names(cls, value: object) -> object:
+        """Accept the names as text separated by commas, as `-o check_bundles.<b>.drop_filters=day,shop` sets them."""
+        return _names(value)
+
+
+def _names(value: object) -> object:
+    """Return text of names separated by commas (e.g. "day, shop") as their list, anything else as it is."""
+    return [name.strip() for name in value.split(",") if name.strip()] if isinstance(value, str) else value
 
 
 def _reject_unknown_keys(data: object, allowed: frozenset[str]) -> None:
@@ -1527,6 +1541,42 @@ def _validate_date_value(config: FilterConfig, label: str) -> None:
             raise ValueError(msg) from None
 
 
+def _dropped_filters(
+    levels: tuple[dict, dict, dict],
+    defaults_filters: tuple[dict, dict],
+    bundle: object,
+    index: int,
+) -> set[str]:
+    """Return the names of the defaults' filters a check drops: its `drop_filters`, from the nearest of `levels`.
+
+    `levels` are the check, its bundle's defaults and the global defaults; `defaults_filters` the global and the
+    bundle's filters. A check's own filter of a dropped name stays, not merged into the dropped one. Raises a
+    ValueError for a name that isn't a filter of the defaults, or a filter dropped by the defaults that define it; the
+    check is the `index`th of the bundle named `bundle` (https://github.com/ottogroup/koality/issues/549).
+    """
+    level, names = next(
+        ((level, values["drop_filters"]) for level, values in enumerate(levels) if "drop_filters" in values),
+        (0, None),
+    )
+    names = _names(names)
+    if not (isinstance(names, list) and all(isinstance(name, str) for name in names)):
+        # None drops nothing; anything else than a list of names is reported by the check's validation
+        return set()
+    inherited = {name for filters in defaults_filters for name in filters}
+    if unknown := sorted(set(names) - inherited):
+        msg = (
+            f"drop_filters of check {index} of bundle {bundle!r} names {unknown}, but the defaults have no filter of "
+            f"that name; theirs are {sorted(inherited)}"
+        )
+        raise ValueError(msg)
+    # The bundle's (1) or global (2) defaults drop a filter of their own
+    if level and (own := sorted(set(names) & set(defaults_filters[2 - level]))):
+        where = f"The defaults of bundle {bundle!r}" if level == 1 else "The defaults"
+        msg = f"{where} both set and drop the filters {own}: remove them from their filters instead"
+        raise ValueError(msg)
+    return set(names)
+
+
 def _check_defaults(values: dict) -> dict:
     """Return the defaults that are check fields; run-level settings stay global, unknown keys are reported."""
     return {key: value for key, value in values.items() if key in _CHECK_FIELDS}
@@ -1692,8 +1742,18 @@ class Config(BaseModel):
                     merged = {**{key: value for key, value in inherited.items() if key in accepted}, **check}
                     _drop_replaced_defaults(merged, check, bundle_defaults)
 
-                    # Deep merge for 'filters' dict
-                    merged["filters"] = cls._merge_filters(global_filters, bundle_filters, check.get("filters", {}))
+                    # Deep merge for 'filters' dict, without the defaults' filters the check drops
+                    dropped = _dropped_filters(
+                        (check, bundle_defaults, defaults),
+                        (global_filters, bundle_filters),
+                        bundle.get("name"),
+                        len(merged_checks),
+                    )
+                    merged["filters"] = cls._merge_filters(
+                        {name: config for name, config in global_filters.items() if name not in dropped},
+                        {name: config for name, config in bundle_filters.items() if name not in dropped},
+                        check.get("filters", {}),
+                    )
                     _drop_inherited_nulls(merged["filters"], check.get("filters"))
                     _drop_inherited_table_nulls(merged, check)
                     # Key by key, as the filters, a type alone being the checked column's
