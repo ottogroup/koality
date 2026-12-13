@@ -2240,7 +2240,7 @@ def test_echo_escaped_escapes_what_standard_output_cant_write(
 ) -> None:
     """E.g. 日本 in cp1252, or a lone surrogate (https://github.com/ottogroup/koality/issues/598)."""
     output = io.BytesIO()
-    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(output, encoding=encoding, errors=errors))
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(output, encoding=encoding, errors=errors, newline="\n"))
 
     _echo_escaped("caf\udce9 \u65e5 \xf6")
     sys.stdout.flush()
