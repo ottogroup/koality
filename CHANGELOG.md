@@ -18,6 +18,17 @@ Types of changes:
 
 ### Added
 
+- The date filter's `format`, for a day column that isn't a date, timestamp or ISO text: a strptime format of its
+  text or integer (`"%Y%m%d"` for `20240105`, `"%d.%m.%Y"`), or `epoch_s` / `epoch_ms`. Every check reads the day so,
+  also in the fetch from a `database_accessor`, with `aggregate_at_source` and in a source's own SQL (BigQuery's
+  `PARSE_DATETIME`, Snowflake's and Redshift's format elements). A date filter without one is as before
+  ([#686](https://github.com/ottogroup/koality/issues/686))
+- `time_zone`: the time zone of the run's days (an IANA name, e.g. `Europe/Berlin`), for `today`/`yesterday` (also of
+  `--from/--to`), the results' `DATE` without a date filter, the DuckDB session's `TimeZone`, a FreshnessCheck's day
+  and the timestamps without a time zone a FreshnessCheck or LagCheck reads. Without it, all of it is UTC, as before.
+  BigQuery, Snowflake and Redshift, which compute days in their own SQL, refuse it for now
+  ([#687](https://github.com/ottogroup/koality/issues/687))
+
 - An identifier filter's `each: true` gives a check a result per value of its list (e.g. per shop), as if the check were
   written once per value: each value is compared to the thresholds alone, has its own row in `result_table` and
   `keys_table`, its own `adaptive_thresholds` history and alert line, and a value without rows has missing data. One

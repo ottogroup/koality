@@ -166,7 +166,7 @@
     },
     "FilterConfig": {
       "additionalProperties": false,
-      "description": "Configuration for a single filter.\n\nExample:\n    ```yaml\n    filters:\n      partition_date:\n        column: BQ_PARTITIONTIME\n        value: yesterday-2  # 2 days before yesterday\n        type: date\n      shop_id:\n        column: shopId\n        value: EC0601\n        type: identifier\n      created_at:\n        column: created_date\n        value: today+1  # tomorrow\n        parse_as_date: true  # parses date but doesn't count as the \"date\" filter\n      revenue:\n        column: total_revenue\n        value: 1000\n        operator: \">=\"\n    ```\n\nAttributes:\n    column: The database column name to filter on.\n    value: The filter value (can be any type, will be converted to string in SQL).\n        For IN/NOT IN operators, use a list of values.\n        For date filters, supports relative dates like \"today\", \"yesterday\",\n        and offsets like \"yesterday-2\" or \"today+1\".\n    operator: SQL comparison operator. Defaults to \"=\" (equality).\n    type: Filter type - \"date\" for date filters (used for rolling checks),\n        \"identifier\" for identifier filters (e.g., shop_id),\n        \"other\" for regular filters. Only one \"date\" and one \"identifier\" type\n        filter is allowed per configuration.\n        When type=\"date\", the value is automatically parsed as a date.\n    parse_as_date: If True, the value will be parsed as a date even for type=\"other\".\n        Useful for filters that need date parsing but aren't the primary date filter.\n    each: For an identifier filter, one result per value of `value` (a list, operator \"=\" or \"IN\"): the check\n        runs once per value, as if written once per value, each with that value alone as its identifier\n        (https://github.com/ottogroup/koality/issues/538).",
+      "description": "Configuration for a single filter.\n\nExample:\n    ```yaml\n    filters:\n      partition_date:\n        column: BQ_PARTITIONTIME\n        value: yesterday-2  # 2 days before yesterday\n        type: date\n      shop_id:\n        column: shopId\n        value: EC0601\n        type: identifier\n      created_at:\n        column: created_date\n        value: today+1  # tomorrow\n        parse_as_date: true  # parses date but doesn't count as the \"date\" filter\n      revenue:\n        column: total_revenue\n        value: 1000\n        operator: \">=\"\n    ```\n\nAttributes:\n    column: The database column name to filter on.\n    value: The filter value (can be any type, will be converted to string in SQL).\n        For IN/NOT IN operators, use a list of values.\n        For date filters, supports relative dates like \"today\", \"yesterday\",\n        and offsets like \"yesterday-2\" or \"today+1\".\n    operator: SQL comparison operator. Defaults to \"=\" (equality).\n    type: Filter type - \"date\" for date filters (used for rolling checks),\n        \"identifier\" for identifier filters (e.g., shop_id),\n        \"other\" for regular filters. Only one \"date\" and one \"identifier\" type\n        filter is allowed per configuration.\n        When type=\"date\", the value is automatically parsed as a date.\n    parse_as_date: If True, the value will be parsed as a date even for type=\"other\".\n        Useful for filters that need date parsing but aren't the primary date filter.\n    each: For an identifier filter, one result per value of `value` (a list, operator \"=\" or \"IN\"): the check\n        runs once per value, as if written once per value, each with that value alone as its identifier\n        (https://github.com/ottogroup/koality/issues/538).\n    format: For the date filter, how its column holds its day, if not as a date, timestamp or ISO text: a\n        strptime format of its text or integer (e.g. \"%Y%m%d\" for 20240105), or \"epoch_s\" / \"epoch_ms\" for\n        seconds / milliseconds since 1970 (https://github.com/ottogroup/koality/issues/686).",
       "properties": {
         "column": {
           "anyOf": [
@@ -272,6 +272,18 @@
           "default": false,
           "title": "Each",
           "type": "boolean"
+        },
+        "format": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Format"
         }
       },
       "title": "FilterConfig",
@@ -10222,6 +10234,19 @@
       ],
       "default": "",
       "title": "Database Accessor"
+    },
+    "time_zone": {
+      "anyOf": [
+        {
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Time Zone"
     },
     "defaults": {
       "anyOf": [

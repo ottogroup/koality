@@ -67,7 +67,9 @@ FROM
 
 ## Pitfalls
 
-- **Time zones:** a timestamp without a time zone is read as UTC, so a column in local time is off by its offset;
+- **Time zones:** a timestamp without a time zone is read as UTC (or in the config's
+  [`time_zone`](../configuration.md#time_zone), which is also the zone of the day's end), so a column in local time
+  is otherwise off by its offset;
   a `TIMESTAMPTZ` is compared as the instant it is, and so is a text timestamp with a time zone after its time, as a
   [LagCheck](lag.md) reads it: an offset (`2024-01-09T08:00:00+02:00`, `08:00:00 -0500`, `Z`) or a name
   (`2024-01-09 08:00:00 Europe/Berlin`), read through DuckDB; a source with its own SQL, e.g. BigQuery, cuts and reads

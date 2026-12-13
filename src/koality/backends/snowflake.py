@@ -15,8 +15,9 @@ from typing import ClassVar
 import duckdb
 
 from koality.backends.base import HISTORY_COLUMNS, Backend, keys_columns, result_columns
-from koality.exceptions import DatabaseError
+from koality.exceptions import DatabaseError, KoalityError
 from koality.utils import (
+    EPOCH_FORMATS,
     format_filter_value,
     literal_with,
     quote_identifier,
@@ -191,6 +192,57 @@ def _is_table_not_found(error: duckdb.Error) -> bool:
     return _TABLE_NOT_FOUND.search(str(error)) is not None
 
 
+# The strptime directives a date filter's `format` may have at Snowflake and Redshift, as their format elements
+# (https://github.com/ottogroup/koality/issues/686)
+# Not %y: Snowflake and Redshift read 69 as 2069, DuckDB as 1969
+_DATE_ELEMENTS = {"Y": "YYYY", "m": "MM", "b": "MON", "d": "DD", "H": "HH24", "M": "MI", "S": "SS"}
+_FORMAT_ELEMENTS = {"snowflake": {**_DATE_ELEMENTS, "f": "FF"}, "redshift": {**_DATE_ELEMENTS, "f": "US"}}
+
+
+def datetime_format(date_format: str, database: str) -> str:
+    """Return the strptime format `date_format` (a date filter's) in the format elements of `database`.
+
+    `database` is "snowflake" or "redshift"; a letter outside a directive is double-quoted, as both read it so.
+
+    Raises:
+        KoalityError: If `date_format` has a directive without an element there (e.g. %j), or a double quote.
+
+    Examples:
+        >>> datetime_format("%Y%m%d", "snowflake")
+        'YYYYMMDD'
+        >>> datetime_format("%d.%m.%YT%H", "redshift")
+        'DD.MM.YYYY"T"HH24'
+
+    """
+    elements = _FORMAT_ELEMENTS[database]
+    parts, index = [], 0
+    while index < len(date_format):
+        char = date_format[index]
+        if char == "%" and index + 1 < len(date_format):
+            directive = date_format[index + 1]
+            if directive == "%":
+                parts.append("%")
+            elif directive in elements:
+                parts.append(elements[directive])
+            else:
+                msg = (
+                    f"The date filter's format {date_format!r} has %{directive}, which koality can't write for "
+                    f"{database.capitalize()}: use {', '.join(f'%{key}' for key in elements)} and other characters"
+                )
+                raise KoalityError(msg)
+            index += 2
+            continue
+        if char == '"':
+            msg = (
+                f"The date filter's format {date_format!r} has a double quote, which koality can't write for "
+                f"{database.capitalize()}"
+            )
+            raise KoalityError(msg)
+        parts.append(f'"{char}"' if char.isalpha() else char)
+        index += 1
+    return "".join(parts)
+
+
 class SnowflakeBackend(Backend):
     """Runs SQL in Snowflake itself, through the extension's `snowflake_query` passthrough.
 
@@ -246,6 +298,19 @@ class SnowflakeBackend(Backend):
     def format_filter_value(self, value: object, operator: str) -> str:
         """Format a filter value as a Snowflake literal; LIKE has no default escape character, as in DuckDB."""
         return format_filter_value(value, operator, literal=snowflake_literal)
+
+    def date_column(self, column: str, date_format: str | None = None) -> str:
+        """Return `column` converted to a date, as Snowflake's SQL writes `SqlDialect.date_column`.
+
+        An epoch's day in UTC, as in koality's DuckDB session.
+        """
+        if date_format is None:
+            return super().date_column(column)
+        if (scale := EPOCH_FORMATS.get(date_format)) is not None:
+            # Floored, as DuckDB reads a fraction: a cast to a NUMBER would round to the next day
+            return f"CAST(TO_TIMESTAMP_NTZ(CAST(FLOOR({column}) AS NUMBER(38, 0)), {3 if scale > 1 else 0}) AS DATE)"
+        elements = self.format_filter_value(datetime_format(date_format, "snowflake"), "=")
+        return f"CAST(TO_TIMESTAMP_NTZ(TO_VARCHAR({column}), {elements}) AS DATE)"
 
     def regex_match(self, value: str, pattern: str) -> str:
         """Return a match anywhere in `value`, as DuckDB's `regexp_matches` (Snowflake's REGEXP_LIKE matches whole)."""

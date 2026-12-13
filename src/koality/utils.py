@@ -5,7 +5,9 @@ import contextlib
 import datetime as dt
 import functools
 import math
+import os
 import re
+import threading
 from ast import literal_eval
 from collections.abc import Callable, Collection, Generator, Iterable, Mapping
 from contextvars import ContextVar
@@ -390,11 +392,89 @@ def execute_query(
 
 #: The day of the run being set up, see `fixed_run_day`
 _RUN_DAY: ContextVar[dt.date | None] = ContextVar("run_day", default=None)
+#: The time zone of the run's days, see `fixed_time_zone`
+_TIME_ZONE: ContextVar[str | None] = ContextVar("time_zone", default=None)
+
+
+def run_time_zone() -> str | None:
+    """Return the time zone of the run's days (the config's `time_zone`) that `fixed_time_zone` set; None for UTC."""
+    return _TIME_ZONE.get()
+
+
+@contextlib.contextmanager
+def fixed_time_zone(time_zone: str | None) -> Generator[str | None]:
+    """Within this context, the run's days (`run_day`, today) are of `time_zone` (an IANA name), or UTC if None.
+
+    https://github.com/ottogroup/koality/issues/687
+
+    Examples:
+        >>> with fixed_time_zone("Pacific/Kiritimati"):
+        ...     run_time_zone()
+        'Pacific/Kiritimati'
+
+    """
+    token = _TIME_ZONE.set(time_zone)
+    try:
+        yield time_zone
+    finally:
+        _TIME_ZONE.reset(token)
+
+
+#: A connection of its own for `_in_duckdb`, the process it was made in (a forked one makes another), and its lock: a
+#: DuckDB connection isn't for concurrent queries
+_zone_connection: tuple[int, duckdb.DuckDBPyConnection] | None = None
+_zone_lock = threading.Lock()
+
+
+def _in_duckdb(sql: str, parameters: list[object]) -> Any:  # noqa: ANN401
+    """Return the value of `sql` with `parameters`, computed in DuckDB, whose time zones (ICU's) every platform has.
+
+    Not with Python's zoneinfo, which has no database on Windows without the tzdata package; the values going in and
+    out are naive, which needs none either (https://github.com/ottogroup/koality/issues/687).
+    """
+    global _zone_connection  # noqa: PLW0603
+    with _zone_lock:
+        if _zone_connection is None or _zone_connection[0] != os.getpid():
+            _zone_connection = (os.getpid(), duckdb.connect())
+        return _zone_connection[1].execute(sql, parameters).fetchall()[0][0]
+
+
+def is_time_zone(name: str) -> bool:
+    """Return whether `name` is an IANA time zone name DuckDB knows (e.g. Europe/Berlin, UTC), in its case.
+
+    Examples:
+        >>> is_time_zone("Europe/Berlin"), is_time_zone("Mars/Olympus")
+        (True, False)
+
+    """
+    return bool(_in_duckdb("SELECT count(*) FROM pg_timezone_names() WHERE name = ?", [name]))
+
+
+def today(time_zone: str | None = None) -> dt.date:
+    """Return today in `time_zone` (an IANA name), or UTC if None."""
+    now = dt.datetime.now(tz=dt.UTC).replace(tzinfo=None)
+    if time_zone is None:
+        return now.date()
+    return _in_duckdb("SELECT CAST(timezone(?, timezone('UTC', ?::TIMESTAMP)) AS DATE)", [time_zone, now])
+
+
+def day_start(day: dt.date, time_zone: str | None = None) -> dt.datetime:
+    """Return when `day` starts in `time_zone` (an IANA name, or UTC if None), as a naive UTC datetime.
+
+    Examples:
+        >>> day_start(dt.date(2024, 7, 1), "Europe/Berlin")
+        datetime.datetime(2024, 6, 30, 22, 0)
+
+    """
+    start = dt.datetime.combine(day, dt.time())
+    if time_zone is None:
+        return start
+    return _in_duckdb("SELECT timezone('UTC', timezone(?, ?::TIMESTAMP))", [time_zone, start])
 
 
 def run_day() -> dt.date:
-    """Return the day the checks run for: the one `fixed_run_day` set, otherwise today (UTC)."""
-    return _RUN_DAY.get() or dt.datetime.now(tz=dt.UTC).date()
+    """Return the day the checks run for: the one `fixed_run_day` set, otherwise today (UTC, or `run_time_zone`)."""
+    return _RUN_DAY.get() or today(run_time_zone())
 
 
 @contextlib.contextmanager
@@ -671,6 +751,42 @@ def is_text_sql(column: str) -> str:
     return f"regexp_matches(typeof({column}), '{TEXT_TYPE_NAME}')"
 
 
+#: The date filter's `format`s of a number of seconds or milliseconds since 1970 (https://github.com/ottogroup/koality/issues/686)
+EPOCH_FORMATS = {"epoch_s": 1, "epoch_ms": 1000}
+
+#: A strptime directive: % and a letter (or %% for a percent sign)
+_STRPTIME_DIRECTIVE = re.compile(r"%(.)")
+
+
+def date_format_problem(date_format: str) -> str | None:
+    """Return what's wrong with a date filter's `format` (see `SqlDialect.date_column`), None if nothing.
+
+    Examples:
+        >>> date_format_problem("%Y%m%d") is None
+        True
+        >>> date_format_problem("%d.%m.%Y %z")
+        "has a time zone (%z, %Z): a day's text in a time zone isn't supported"
+
+    """
+    if date_format in EPOCH_FORMATS:
+        return None
+    directives = _STRPTIME_DIRECTIVE.findall(date_format)
+    # Each % starts a directive, and one isn't %%
+    if not re.fullmatch(r"(?:[^%]|%.)*", date_format, re.DOTALL) or all(directive == "%" for directive in directives):
+        return "isn't a strptime format (e.g. %Y%m%d) or one of epoch_s and epoch_ms"
+    if {"z", "Z"} & set(directives):
+        return "has a time zone (%z, %Z): a day's text in a time zone isn't supported"
+    return None
+
+
+def day_of(dialect: "SqlDialect", column: str, date_format: object = None) -> str:
+    """Return `dialect.date_column` of `column` with the date filter's `format` (`date_format`), if it has one.
+
+    Without one as `date_column(column)`, which a third party's dialect may define without a format.
+    """
+    return dialect.date_column(column, str(date_format)) if date_format else dialect.date_column(column)
+
+
 class SqlDialect:
     """How filter conditions are written in SQL; DuckDB's by default.
 
@@ -717,24 +833,35 @@ class SqlDialect:
         """
         return quote_reserved(column)
 
-    def date_column(self, column: str) -> str:
-        """Return `column` converted to a date, as compared by date filters."""
-        return f"CAST({column} AS DATE)"
+    def date_column(self, column: str, date_format: str | None = None) -> str:
+        """Return `column` converted to a date, as compared by date filters.
+
+        `date_format` is the date filter's `format` (https://github.com/ottogroup/koality/issues/686): a strptime format
+        of the column's text or integer, or `epoch_s` / `epoch_ms` for a number of seconds or milliseconds since 1970
+        (its day as a TIMESTAMPTZ's, in the session's time zone).
+        """
+        if date_format is None:
+            return f"CAST({column} AS DATE)"
+        if divisor := EPOCH_FORMATS.get(date_format):
+            seconds = f"CAST({column} AS DOUBLE)" + (f" / {divisor}" if divisor > 1 else "")
+            return f"CAST(to_timestamp({seconds}) AS DATE)"
+        return f"CAST(strptime(CAST({column} AS VARCHAR), {self.format_filter_value(date_format, '=')}) AS DATE)"
 
     def date_literal(self, value: object) -> str:
         """Return the date `value` (an ISO date string) as a date literal."""
         return f"DATE {self.format_filter_value(value, '=')}"
 
-    def through_day(self, column: str, day: str) -> str:
+    def through_day(self, column: str, day: str, time_zone: str | None = None) -> str:
         """Return whether the timestamp or date `column` is on or before `day` (an ISO date).
 
         In DuckDB, text (e.g. from SQLite) with a time zone (`TEXT_TIME_ZONE`) is compared as the instant it is, as a
         FreshnessCheck reads its latest value (https://github.com/ottogroup/koality/issues/423,
         https://github.com/ottogroup/koality/issues/481); other values, and text with a zone DuckDB can't read (an
-        error only if it's the latest value), by their date.
+        error only if it's the latest value), by their date. Instants up to the end of `day` in `time_zone` (UTC if
+        None, https://github.com/ottogroup/koality/issues/687).
         """
-        next_day = (dt.date.fromisoformat(day) + dt.timedelta(days=1)).isoformat()
-        end = f"TIMESTAMPTZ '{next_day} 00:00:00+00'"
+        end_of_day = day_start(dt.date.fromisoformat(day) + dt.timedelta(days=1), time_zone)
+        end = f"TIMESTAMPTZ '{end_of_day.isoformat(sep=' ')}+00'"
         by_date = f"{self.date_column(column)} <= {self.date_literal(day)}"
         # As text, which binds for any type, though only text takes that branch; upper-cased for a z
         text = f"upper(trim(CAST({column} AS VARCHAR)))"

@@ -70,7 +70,8 @@ WHERE
 
 ## Pitfalls
 
-- **Time zones:** a timestamp without a time zone is read as UTC, so a column in local time is off by its offset
+- **Time zones:** a timestamp without a time zone is read as UTC (or in the config's
+  [`time_zone`](../configuration.md#time_zone)), so a column in local time is otherwise off by its offset
   from the other column if that one is in UTC (or has a zone); a `TIMESTAMPTZ` is the instant it is, in any session
   time zone. A source without date types (e.g. SQLite) gives text, read as a timestamp in UTC, or in its time zone
   if it has one after the time: an offset (`+02:00`, `-0500`, `Z`) or a name (`Europe/Berlin`, `UTC`). Text that

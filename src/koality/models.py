@@ -357,6 +357,9 @@ class FilterConfig(BaseModel):
         each: For an identifier filter, one result per value of `value` (a list, operator "=" or "IN"): the check
             runs once per value, as if written once per value, each with that value alone as its identifier
             (https://github.com/ottogroup/koality/issues/538).
+        format: For the date filter, how its column holds its day, if not as a date, timestamp or ISO text: a
+            strptime format of its text or integer (e.g. "%Y%m%d" for 20240105), or "epoch_s" / "epoch_ms" for
+            seconds / milliseconds since 1970 (https://github.com/ottogroup/koality/issues/686).
 
     """
 
@@ -368,6 +371,7 @@ class FilterConfig(BaseModel):
     type: FilterType = "other"
     parse_as_date: bool = False
     each: bool = False
+    format: str | None = None
 
     @model_validator(mode="after")
     def validate_operator_value_combination(self) -> Self:
@@ -1868,8 +1872,15 @@ def _validate_date_value(config: FilterConfig, label: str) -> None:
     (https://github.com/ottogroup/koality/issues/547).
     """
     # Imported here: koality.utils imports this module
-    from koality.utils import parse_date  # noqa: PLC0415
+    from koality.utils import date_format_problem, parse_date  # noqa: PLC0415
 
+    if config.format is not None:
+        if config.type != "date":
+            msg = f"{label} has a format, which only the date filter (type: date) takes"
+            raise ValueError(msg)
+        if problem := date_format_problem(config.format):
+            msg = f"{label} has the format {config.format!r}, which {problem}"
+            raise ValueError(msg)
     if config.type == "date" and config.operator in ("LIKE", "NOT LIKE"):
         msg = (
             f"{label} is the date filter, which compares its column cast to DATE and can't take the operator "
@@ -2012,8 +2023,23 @@ class Config(BaseModel):
     database_setup: str = ""
     # The attached database the tables are in; none for tables in DuckDB itself
     database_accessor: str = ""
+    # The time zone (an IANA name, e.g. Europe/Berlin) of the run's days: today, the DuckDB session's, a
+    # FreshnessCheck's day and timestamps without one; UTC without (https://github.com/ottogroup/koality/issues/687)
+    time_zone: str | None = Field(default=None, min_length=1)
     defaults: _GlobalDefaults = Field(default_factory=_GlobalDefaults)
     check_bundles: list[_CheckBundle]
+
+    @field_validator("time_zone")
+    @classmethod
+    def a_known_time_zone(cls, value: str | None) -> str | None:
+        """Require an IANA time zone name DuckDB knows (e.g. Europe/Berlin, UTC)."""
+        # Imported here: koality.utils imports this module
+        from koality.utils import is_time_zone  # noqa: PLC0415
+
+        if value is not None and not is_time_zone(value):
+            msg = f"time_zone {value!r} isn't a time zone: give an IANA name, e.g. Europe/Berlin or America/New_York"
+            raise ValueError(msg)
+        return value
 
     @field_validator("database_setup", "database_accessor", mode="before", json_schema_input_type=str | None)
     @classmethod
