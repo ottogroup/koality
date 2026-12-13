@@ -68,7 +68,7 @@ jobs:
       id-token: write # trusted publishing; the attestations' Sigstore signing certificates
       attestations: write # stores the build-provenance attestation in the repository
     steps:
-      # Only for uv.lock, which pins pypi-attestations
+      # Only for uv.lock, which pins pypi-attestations, and pyproject.toml, which pins the uv setup-uv installs
       - name: Acquire sources
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

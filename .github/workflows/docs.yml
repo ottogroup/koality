@@ -34,7 +34,8 @@ jobs:
     outputs:
       deploy: ${{ steps.gate.outputs.deploy }}
     steps:
-      # For uv.lock, which pins `packaging` (the `release` group) to compare the tags with
+      # For uv.lock, which pins `packaging` (the `release` group) to compare the tags with, and pyproject.toml, which
+      # pins the uv setup-uv installs
       - name: Acquire sources
         if: ${{ github.event_name == 'release' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
