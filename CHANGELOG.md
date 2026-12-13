@@ -137,6 +137,11 @@ Types of changes:
   Server's collation excludes but DuckDB keeps (e.g. `'OK'` for `!= 'ok'`), before DuckDB could filter the fetched rows
   again. Such a filter is no longer sent to SQL Server with the query of a check's rows (also a `FreshnessCheck`'s or
   `DateGapCheck`'s), only applied in DuckDB ([#526](https://github.com/ottogroup/koality/issues/526))
+- SQL Server: a `ReconciliationCheck`'s or `RowDiffCheck`'s side in SQL Server (`left_accessor`, `right_accessor`) with
+  a filter on a text value selected its rows by SQL Server's collation (e.g. `'OK'` for `= 'ok'`); its rows are fetched
+  and filtered again in DuckDB, which computes its aggregate or compared columns. A `ReconciliationCheck`'s side then
+  fetches the columns its `columns_left` or `columns_right` names (with the filters'), all without them
+  ([#528](https://github.com/ottogroup/koality/issues/528))
 - **BREAKING:** The checks reading a window of days ending on the date filter's day (`RollingValuesInSetCheck`,
   `ValueSetCheck` with `reference_days`, `RelCountChangeCheck`, `RelChangeCheck`, `IqrOutlierCheck`, `DriftCheck`,
   `DateGapCheck`) silently replaced a date filter with another operator than `=` (e.g. `>=`) by their window; they

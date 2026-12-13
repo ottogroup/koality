@@ -2311,6 +2311,85 @@ def test_values_at_a_postgres_column_of_a_nondeterministic_collation_are_duckdb_
 
 @pytest.mark.services
 @pytest.mark.parametrize("at_source", [False, True])
+def test_a_text_filter_selecting_fewer_rows_at_a_postgres_collation_selects_duckdb_s(
+    at_source: bool,  # noqa: FBT001
+    postgres_service: Service,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """A `!=`, `NOT IN`, `NOT LIKE` or range text filter on a case-insensitive collation's column selects DuckDB's rows.
+
+    A plain query that the extension sends to Postgres as a whole follows the collation (`SELECT s ... WHERE s != 'ok'`
+    drops 'OK'), but a filter it pushes into its scan doesn't, nor do koality's queries, which it stages into its own
+    catalog (DuckDB 2.0's extension): this pins that (https://github.com/ottogroup/koality/issues/529).
+    """
+    setup = postgres_service.database_setup
+    statements = (
+        "CREATE COLLATION IF NOT EXISTS koality_ci (provider = icu, locale = 'und-u-ks-level2', deterministic = false)",
+        "DROP TABLE IF EXISTS coll_fewer",
+        "CREATE TABLE coll_fewer (d DATE, s TEXT COLLATE koality_ci, ts TIMESTAMP)",
+        (
+            "INSERT INTO coll_fewer VALUES ('2024-01-10', 'ok', '2024-01-10 10:00'), "
+            "('2024-01-10', 'OK', '2024-01-10 11:00'), ('2024-01-10', 'Ok', '2024-01-10 12:00'), "
+            "('2024-01-10', 'Z', '2024-01-10 08:00'), ('2024-01-10', 'a', '2024-01-10 09:00'), "
+            "('2024-01-09', 'OK', '2024-01-09 10:00')"
+        ),
+    )
+    conn = _connect(setup)
+    try:
+        for statement in statements:
+            conn.execute(f"CALL postgres_execute('src', {sql_literal(statement)})")
+    finally:
+        conn.close()
+    filters = {
+        "not_equal": {"column": "s", "operator": "!=", "value": "ok"},
+        "not_in": {"column": "s", "operator": "NOT IN", "value": ["ok", "x"]},
+        "not_like": {"column": "s", "operator": "NOT LIKE", "value": "o%"},
+        "below": {"column": "s", "operator": "<", "value": "a"},
+    }
+    checks = [
+        {"check_type": "CountCheck", "check_column": "*", "metric_name": name, "filters": {name: f}}
+        for name, f in filters.items()
+    ]
+    not_ok = {"not_equal": filters["not_equal"]}
+    checks += [
+        {"check_type": "FreshnessCheck", "check_column": "ts", "unit": "hours", "filters": not_ok},
+        {"check_type": "DateGapCheck", "window_days": 2, "filters": not_ok},
+    ]
+    config = Config.model_validate(
+        {
+            "name": "collation-fewer",
+            "database_setup": setup,
+            "database_accessor": "src",
+            "defaults": {"table": "coll_fewer", "filters": DATE_FILTER, "aggregate_at_source": at_source},
+            "check_bundles": [{"name": "b", "checks": [{**check, "lower_threshold": 0} for check in checks]}],
+        },
+    )
+    try:
+        executor = make_executor(config)
+        executor.run()
+    finally:
+        conn = _connect(setup)
+        try:
+            conn.execute("CALL postgres_execute('src', 'DROP TABLE IF EXISTS coll_fewer')")
+        finally:
+            conn.close()
+
+    assert not executor.check_errored, executor.result_dicts
+    # DuckDB's: all but 'ok' aren't 'ok'; 'OK', 'Ok', 'Z' and 'a' don't start with 'o'; 'OK', 'Ok' and 'Z' are below
+    # 'a' in its byte order; the latest of the rows other than 'ok' is 'Ok' at 12:00, 12 hours before the day's end;
+    # 'OK' on 2024-01-09 leaves no gap
+    assert {result["METRIC_NAME"]: result["VALUE"] for result in executor.result_dicts} == {
+        "not_equal": 4.0,
+        "not_in": 4.0,
+        "not_like": 4.0,
+        "below": 3.0,
+        "ts_freshness_hours": 12.0,
+        "d_gap_days": 0.0,
+    }
+
+
+@pytest.mark.services
+@pytest.mark.parametrize("at_source", [False, True])
 def test_a_text_filter_selecting_fewer_rows_at_sql_server_selects_duckdb_s(
     at_source: bool,  # noqa: FBT001
     sqlserver_service: Service,
@@ -2390,6 +2469,79 @@ def test_a_text_filter_selecting_fewer_rows_at_sql_server_selects_duckdb_s(
         "from_day": 6.0,
         "ts_freshness_hours": 12.0,
         "d_gap_days": 0.0,
+    }
+
+
+# The same rows in SQL Server and in DuckDB: k, s, amount
+DIFF_ROWS = "(1, 'ok', 10.0), (2, 'OK', 20.0), (3, 'ok ', 30.0), (4, 'x', 40.0)"
+
+
+@pytest.mark.services
+def test_a_two_table_check_s_side_at_sql_server_selects_duckdb_s_rows(
+    sqlserver_service: Service,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """A side in SQL Server (`right_accessor`) selects the rows DuckDB does, not those of SQL Server's collation.
+
+    https://github.com/ottogroup/koality/issues/528
+    """
+    setup = sqlserver_service.database_setup
+    conn = _connect(setup)
+    try:
+        for statement in (
+            "DROP TABLE IF EXISTS dbo.diff",
+            "CREATE TABLE dbo.diff (d DATE, k INT, s NVARCHAR(10), amount FLOAT)",
+            f"INSERT INTO dbo.diff SELECT '2024-01-10', * FROM (VALUES {DIFF_ROWS}) v(k, s, amount)",  # noqa: S608
+        ):
+            conn.execute("SELECT mssql_exec('src', ?)", [statement]).fetchall()
+    finally:
+        conn.close()
+    rows = f"SELECT DATE '2024-01-10' AS d, * FROM (VALUES {DIFF_ROWS}) v(k, s, amount)"  # noqa: S608
+    local = f"ATTACH ':memory:' AS loc; CREATE TABLE loc.diff AS {rows}"
+    ok = {**DATE_FILTER, "s": {"column": "s", "value": "ok"}}
+    not_ok = {**DATE_FILTER, "s": {"column": "s", "operator": "!=", "value": "ok"}}
+    tables = {"left_table": "diff", "right_table": "diff", "right_accessor": "src"}
+    row_diff = {"check_type": "RowDiffCheck", "join_columns": ["k"], "compare_columns": ["amount"]}
+    reconciliation = {"check_type": "ReconciliationCheck", "difference": "absolute"}
+    checks = [
+        {**row_diff, "metric_name": "diff_ok", "count_missing": True, "filters": ok},
+        {**row_diff, "metric_name": "diff_not_ok", "count_missing": True, "filters": not_ok},
+        {**reconciliation, "name": "count_ok", "aggregate": "COUNT(*)", "filters": ok},
+        {**reconciliation, "name": "count_not_ok", "aggregate": "COUNT(*)", "filters": not_ok},
+        {
+            **reconciliation,
+            "name": "sum_ok",
+            "aggregate": "SUM({column:amount})",
+            # Qualified with its table's name, as at SQL Server
+            "aggregate_right": "SUM(diff.amount)",
+            "columns_right": ["amount"],
+            "filters": ok,
+        },
+    ]
+    executor = make_executor(
+        Config.model_validate(
+            {
+                "name": "remote-collation",
+                "database_setup": f"{setup}; {local}",
+                "database_accessor": "loc",
+                "defaults": {},
+                "check_bundles": [
+                    {"name": "bundle", "checks": [{**check, **tables, "upper_threshold": 0} for check in checks]},
+                ],
+            },
+        ),
+    )
+    executor.run()
+
+    assert not executor.check_errored, executor.result_dicts
+    assert all(check.remote_staged.keys() == {"right"} for check in executor.checks)
+    # Both sides select 'ok' (1), or 'OK', 'ok ' and 'x' (2, 3, 4), in DuckDB as in SQL Server
+    assert {result["METRIC_NAME"]: result["VALUE"] for result in executor.result_dicts} == {
+        "diff_ok": 0.0,
+        "diff_not_ok": 0.0,
+        "count_ok": 0.0,
+        "count_not_ok": 0.0,
+        "sum_ok": 0.0,
     }
 
 
