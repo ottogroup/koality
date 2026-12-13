@@ -229,9 +229,14 @@ def test_two_table_check_of_a_run_refuses_to_run_on_its_own_afterwards(
     config = Config.model_validate({"name": "two", "check_bundles": [{"name": "b", "checks": [check]}]})
     executor = CheckExecutor(config, duckdb_client=duckdb_client, send_alerts=False)
     executor.run()
+    (check,) = executor.checks
+    # How the run read its remote side stays
+    assert (check.remote_staged.keys(), check.remote_error is not None) == (
+        (set(), True) if aggregate == "nope_fn(i)" else ({"right"}, False)
+    )
 
     with pytest.raises(KoalityError, match="reads the database 'shop', whose data CheckExecutor fetches"):
-        executor.checks[0](duckdb_client)
+        check(duckdb_client)
 
 
 @pytest.mark.integration

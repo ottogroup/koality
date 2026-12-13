@@ -3412,14 +3412,19 @@ class TwoTableCheck(DataQualityCheck, abc.ABC):
         return MissingRows(empty_table, no_own_rows=side != "right", any_rows=side != "both")
 
     def _require_staged_data(self) -> None:
-        """Also refuse a side in another database (`left_accessor`, `right_accessor`) that the executor didn't stage."""
+        """Also refuse a side in another database (`left_accessor`, `right_accessor`) that the executor didn't stage.
+
+        The executor sets `remote_catalog` while it stages them, also when one fails (`remote_error`), and unsets it
+        after the run.
+        """
         super()._require_staged_data()
-        if self.remote_sides and self.remote_catalog is None and self.remote_error is None:
+        if self.remote_sides and self.remote_catalog is None:
             accessors = [self.accessors[side] for side in self.remote_sides]
             self._refuse_unstaged(accessors, "neither left_accessor nor right_accessor")
 
     def find_empty_table(self, duckdb_client: duckdb.DuckDBPyConnection) -> MissingRows | None:
         """Check that both tables have rows, unless a side couldn't be read at its source: then that's its error."""
+        self._require_staged_data()
         self.data_check_error = None
         if self.remote_error is not None:
             return None

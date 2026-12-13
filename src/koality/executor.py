@@ -2325,8 +2325,9 @@ class CheckExecutor:
         for check in self.checks:
             check.staging_catalog = None
             if isinstance(check, TwoTableCheck):
-                # So that the check, run on its own, refuses its remote sides again, not repeating this run's error
-                check.remote_catalog, check.remote_staged, check.remote_error = None, {}, None
+                # So that the check, run on its own, refuses its remote sides again, not repeating this run's error; its
+                # remote_staged and remote_error stay, which say how this run read them
+                check.remote_catalog = None
         try:
             self.duckdb_client.sql(f'DETACH DATABASE IF EXISTS "{self.staging_catalog}"')
         except duckdb.Error as e:
