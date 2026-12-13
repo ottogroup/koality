@@ -35,8 +35,8 @@ import json
 import logging
 import math
 import os
-import sys
 import signal
+import sys
 import threading
 import traceback
 import uuid

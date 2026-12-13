@@ -296,7 +296,8 @@ def test_an_interrupted_range(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     alerts = [{"type": "webhook", "url": "https://alerts.example/days"}]
     config_path = _config(tmp_path, [{**COUNT, "upper_threshold": 5}], log_path=str(log_path), alerts=alerts)
     result = CliRunner().invoke(
-        cli, ["run", "--config_path", str(config_path), "--from", "2024-01-04", "--to", "2024-01-06"],
+        cli,
+        ["run", "--config_path", str(config_path), "--from", "2024-01-04", "--to", "2024-01-06"],
     )
     assert result.exit_code == EXIT_INTERRUPTED
     header, message = log_path.read_text().splitlines()
