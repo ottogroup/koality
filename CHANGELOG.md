@@ -23,6 +23,14 @@ Types of changes:
   `window_days` days; off by default. A backend's `read_results` returns each row's `RESULT` too: `HISTORY_COLUMNS`
   has it, so a third party's backend that zips its own SELECT with it selects `RESULT` before `INSERT_TIMESTAMP`
   ([#558](https://github.com/ottogroup/koality/issues/558))
+- Databricks through a SQL warehouse, with the community `databricks` extension, is documented next to the Delta route
+  (with when to use which): it attaches a catalog that koality's default backend reads, with the fetch query's columns
+  and filters sent to the warehouse, for what only Databricks' engine serves (views, masked tables, other formats).
+  Not tested against Databricks: opt-in live tests (`tests/live_databricks/`, `poe test_databricks_live`) need a
+  workspace ([#572](https://github.com/ottogroup/koality/issues/572))
+- Snowflake: the docs say which day a `TIMESTAMP_LTZ` or `TIMESTAMP_TZ` value may belong to (the session's or its
+  offset's in Snowflake, the UTC day in DuckDB) and how to make them agree, and the opt-in live tests have a test of
+  it; not verified against Snowflake ([#574](https://github.com/ottogroup/koality/issues/574))
 - `result_accessor`: the attached database `result_table` and `keys_table` are in, if not `database_accessor`'s. Its
   backend writes them and reads `result_table`'s history for adaptive thresholds, so a BigQuery or Snowflake source,
   which takes every table name as its own, can stay read-only while the results go to e.g. a DuckDB file
