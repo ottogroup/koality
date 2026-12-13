@@ -2192,7 +2192,7 @@ class ValueSetCheck(ColumnTransformationCheck):
         in_set = self._matches(column, sorted_values(self.value_set), "IN", dialect)
         return f"AVG(CASE WHEN {in_set} THEN 1e0 ELSE 0e0 END)"
 
-    def _knno_own_rows(self) -> str:
+    def _known_rows(self) -> str:
         """Return the window's rows' value and day, and the first day of their value in the window."""
         day, _ = self._day()
         return f"""(
@@ -2203,7 +2203,7 @@ class ValueSetCheck(ColumnTransformationCheck):
             FROM
                 {self.table_ref(self.table)}
             {self.diagnostics_where()}
-        ) AS knno_own_rows"""
+        ) AS known_rows"""
 
     def _known_failing(self) -> str:
         """Return a row of the day whose value didn't occur before (NULL included), or did if too many did."""
@@ -2223,7 +2223,7 @@ class ValueSetCheck(ColumnTransformationCheck):
         SELECT
             AVG(IF(koality_value IS NOT NULL AND koality_first_day < {date}, 1, 0)) AS {self.name}
         FROM
-            {self._knno_own_rows()}
+            {self._known_rows()}
         WHERE
             koality_day = {date}
         """
@@ -2247,7 +2247,7 @@ class ValueSetCheck(ColumnTransformationCheck):
             koality_value AS value,
             COUNT(*) AS count
         FROM
-            {self._knno_own_rows()}
+            {self._known_rows()}
         WHERE
             koality_day = {date}
             AND ({self._known_failing()})
