@@ -23,14 +23,14 @@ Types of changes:
   `window_days` days; off by default. A backend's `read_results` returns each row's `RESULT` too: `HISTORY_COLUMNS`
   has it, so a third party's backend that zips its own SELECT with it selects `RESULT` before `INSERT_TIMESTAMP`
   ([#558](https://github.com/ottogroup/koality/issues/558))
-- `include`: bundles in files of their own, next to one file with the connection and the defaults. It takes paths or
-  glob patterns relative to the including file, each file a bundle or a list of bundles, added to `check_bundles` in
-  sorted order; the CLI (`-o`, `explain`, `validate`, `print`) and `Config.from_yaml(text, path)` read them as if
-  written there, and a validation error names the files of its bundles
-  ([#541](https://github.com/ottogroup/koality/issues/541))
-- `drop_filters`: the names of the defaults' filters a check doesn't take, set on a check or in a bundle's defaults,
-  e.g. the date filter for a table without its column; a check's own filter of a dropped name is its alone. A name
-  that isn't a filter of the defaults is an error ([#549](https://github.com/ottogroup/koality/issues/549))
+- Databricks through a SQL warehouse, with the community `databricks` extension, is documented next to the Delta route
+  (with when to use which): it attaches a catalog that koality's default backend reads, with the fetch query's columns
+  and filters sent to the warehouse, for what only Databricks' engine serves (views, masked tables, other formats).
+  Not tested against Databricks: opt-in live tests (`tests/live_databricks/`, `poe test_databricks_live`) need a
+  workspace ([#572](https://github.com/ottogroup/koality/issues/572))
+- Snowflake: the docs say which day a `TIMESTAMP_LTZ` or `TIMESTAMP_TZ` value may belong to (the session's or its
+  offset's in Snowflake, the UTC day in DuckDB) and how to make them agree, and the opt-in live tests have a test of
+  it; not verified against Snowflake ([#574](https://github.com/ottogroup/koality/issues/574))
 - `result_accessor`: the attached database `result_table` and `keys_table` are in, if not `database_accessor`'s. Its
   backend writes them and reads `result_table`'s history for adaptive thresholds, so a BigQuery or Snowflake source,
   which takes every table name as its own, can stay read-only while the results go to e.g. a DuckDB file
@@ -121,13 +121,17 @@ Types of changes:
   runs every check type against Delta tables in a directory, and the contract suite against emulated services against
   Parquet files on Azurite and fake-gcs-server, where it also pins that a date filter reads only its hive partition
   ([#570](https://github.com/ottogroup/koality/issues/570), [#573](https://github.com/ottogroup/koality/issues/573))
+- `include`: bundles in files of their own, next to one file with the connection and the defaults. It takes paths or
+  glob patterns relative to the including file, each file a bundle or a list of bundles, added to `check_bundles` in
+  sorted order; the CLI (`-o`, `explain`, `validate`, `print`) and `Config.from_yaml(text, path)` read them as if
+  written there, and a validation error names the files of its bundles
+  ([#541](https://github.com/ottogroup/koality/issues/541))
+- `drop_filters`: the names of the defaults' filters a check doesn't take, set on a check or in a bundle's defaults,
+  e.g. the date filter for a table without its column; a check's own filter of a dropped name is its alone. A name
+  that isn't a filter of the defaults is an error ([#549](https://github.com/ottogroup/koality/issues/549))
 
 ### Changed
 
-- `database_setup`, `database_accessor` and `defaults` are optional: left out or empty (e.g. `database_accessor:`),
-  they're `""`, `""` and `{}`, as configs wrote them out for tables in DuckDB itself; a bundle's empty `defaults:` is
-  none too
-  ([#550](https://github.com/ottogroup/koality/issues/550))
 - koality's own DuckDB connection runs in UTC (`SET TimeZone = 'UTC'`): a date filter on a TIMESTAMPTZ column selects
   its rows of the UTC day, not of the machine's time zone's day, as koality's dates (e.g. `today`) are UTC, and so
   do your own SQL's time functions (`current_date`, `date_trunc('day', …)` of a TIMESTAMPTZ) in a `CustomSqlCheck` or
@@ -159,6 +163,10 @@ Types of changes:
   boolean is the text `'true'` or `'false'` then (not `'True'` or `'t'`). Such a set is computed in DuckDB, not at
   the source with `aggregate_at_source`
   ([#546](https://github.com/ottogroup/koality/issues/546))
+- `database_setup`, `database_accessor` and `defaults` are optional: left out or empty (e.g. `database_accessor:`),
+  they're `""`, `""` and `{}`, as configs wrote them out for tables in DuckDB itself; a bundle's empty `defaults:` is
+  none too
+  ([#550](https://github.com/ottogroup/koality/issues/550))
 
 ### Deprecated
 
@@ -175,9 +183,6 @@ Types of changes:
 
 ### Fixed
 
-- An identifier filter with `operator: "!="` but no `column` passed validation and filtered nothing, so its check
-  read the rows it was meant to drop; it's now rejected as missing a column, as a filter of another type
-  ([#586](https://github.com/ottogroup/koality/issues/586))
 - `adaptive_thresholds` couldn't read the history from a `result_table` in SQLite, which stores `DATE` and
   `INSERT_TIMESTAMP` as text: from the second run on, the run stopped before any check ran; both are now read as a
   date and a timestamp from any catalog ([#545](https://github.com/ottogroup/koality/issues/545))
@@ -400,6 +405,9 @@ Types of changes:
   check of its table and filters fetch rows; if the source counts the rows, the aggregates are now run in parts (with
   a bound on failing parts), and only the failing ones' checks fetch rows
   ([#559](https://github.com/ottogroup/koality/issues/559))
+- An identifier filter with `operator: "!="` but no `column` passed validation and filtered nothing, so its check
+  read the rows it was meant to drop; it's now rejected as missing a column, as a filter of another type
+  ([#586](https://github.com/ottogroup/koality/issues/586))
 
 ### Security
 
