@@ -24,6 +24,7 @@ from koality.models import (
     DiagnosticsConfig,
     FilterConfig,
     _column_key,
+    forbidden_columns,
     is_nan_bound,
     merge_table_filters,
 )
@@ -1732,6 +1733,50 @@ class NullRatioCheck(ColumnTransformationCheck):
         return f"{self.in_memory_column} IS {'NOT ' if self.crossed == 'lower' else ''}NULL"
 
 
+_HEX_GROUP = "[0-9A-Fa-f]{1,4}"
+_OCTET = "(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])"
+_IPV4 = f"{_OCTET}([.]{_OCTET}){{3}}"
+_HOST_LABEL = "[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+_ISO_DATE = "[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])"
+_EMAIL_ATOM = "[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+"
+
+
+def _ipv6_forms() -> str:
+    """Return the forms of an IPv6 address as alternatives: 8 groups, `::` for 1 to 8 of them, an IPv4 address last."""
+    forms = [f"({_HEX_GROUP}:){{7}}{_HEX_GROUP}", f":(:|(:{_HEX_GROUP}){{1,7}})", f"({_HEX_GROUP}:){{7}}:"]
+    forms += [f"({_HEX_GROUP}:){{{n}}}(:|(:{_HEX_GROUP}){{1,{7 - n}}})" for n in range(1, 7)]
+    forms += [f"({_HEX_GROUP}:){{6}}{_IPV4}", f"::({_HEX_GROUP}:){{0,5}}{_IPV4}"]
+    forms += [f"({_HEX_GROUP}:){{{n}}}:({_HEX_GROUP}:){{0,{5 - n}}}{_IPV4}" for n in range(1, 6)]
+    return "|".join(forms)
+
+
+#: A RegexMatchCheck's `format`s, each an anchored pattern that every backend's regex dialect matches alike: DuckDB's
+#: and BigQuery's RE2, Snowflake's POSIX ERE (https://github.com/ottogroup/koality/issues/542). So only bracket
+#: expressions without backslashes (`[.]`, not `\.` or `\d`), no `.`, non-capturing groups, lookarounds, lazy
+#: quantifiers or flags; tests/unit/test_regex_formats.py pins them in DuckDB, Python and POSIX ERE (grep -E).
+REGEX_FORMATS: dict[str, str] = {
+    # A dot-atom local part (RFC 5322) and a host name with at least one dot, as HTML's e-mail input checks it
+    "email": f"^{_EMAIL_ATOM}([.]{_EMAIL_ATOM})*@{_HOST_LABEL}([.]{_HOST_LABEL})+$",
+    # Any version, either case
+    "uuid": "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$",
+    # http(s) with a host name (or IPv4 address), an optional port, then the characters RFC 3986 allows
+    "url": (
+        f"^[Hh][Tt][Tt][Pp][Ss]?://{_HOST_LABEL}([.]{_HOST_LABEL})*(:[0-9]{{1,5}})?"
+        "([/?#][A-Za-z0-9._~:/?#@!$&'()*+,;=%-]*)?$"
+    ),
+    "ipv4": f"^{_IPV4}$",
+    # Without a zone (`%eth0`)
+    "ipv6": f"^({_ipv6_forms()})$",
+    # A month's day up to 31, whatever the month
+    "iso_date": f"^{_ISO_DATE}$",
+    # T (or a space) between date and time, seconds and their fraction optional, then optionally Z or an offset
+    "iso_timestamp": (
+        f"^{_ISO_DATE}[Tt ]([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9]([.][0-9]{{1,9}})?)?"
+        "([Zz]|[+-]([01][0-9]|2[0-3])(:?[0-5][0-9])?)?$"
+    ),
+}
+
+
 class RegexMatchCheck(ColumnTransformationCheck):
     """Check the share of values matching a regex in a specific column of a table.
 
@@ -1741,6 +1786,9 @@ class RegexMatchCheck(ColumnTransformationCheck):
     Args:
         regex_to_match: The regular expression to be checked on check_column (e.g.,
                         "SHOP[0-9]{2}-.*" to check for a shop code prefix like "SHOP01-")
+        format: Instead of `regex_to_match`, a format whose vetted pattern (`REGEX_FORMATS`) values must match: one of
+            `email`, `uuid`, `url`, `ipv4`, `ipv6`, `iso_date` or `iso_timestamp`. The metric is then named
+            `<column>_<format>_format_ratio` (https://github.com/ottogroup/koality/issues/542).
 
     Example:
         ```python
@@ -1768,13 +1816,26 @@ class RegexMatchCheck(ColumnTransformationCheck):
         database_provider: DatabaseProvider | None,
         table: str,
         check_column: str,
-        regex_to_match: str,
+        regex_to_match: str | None = None,
         lower_threshold: float = -math.inf,
         upper_threshold: float = math.inf,
+        *,
+        format: str | None = None,  # noqa: A002
         **options: Unpack[ColumnCheckOptions],
     ) -> None:
         """Initialize the regex match check."""
-        self.regex_to_match = regex_to_match
+        if (regex_to_match is None) == (format is None):
+            msg = "RegexMatchCheck takes either regex_to_match or format"
+            raise KoalityError(msg)
+        if format is not None:
+            if not isinstance(format, str) or format not in REGEX_FORMATS:
+                msg = f"Unknown format {format!r}; one of {', '.join(REGEX_FORMATS)}"
+                raise KoalityError(msg)
+            # Not the name of a regex check of the column
+            self.transformation_name = f"{format}_format_ratio"
+        #: The format whose pattern values must match, None for a `regex_to_match` of the user's
+        self.format = format
+        self.regex_to_match = REGEX_FORMATS[format] if format is not None else regex_to_match
 
         super().__init__(
             database_accessor=database_accessor,
@@ -1800,7 +1861,8 @@ class RegexMatchCheck(ColumnTransformationCheck):
 
     def diagnostics_query(self) -> tuple[str, str]:
         """Return the most frequent values that don't match the pattern (NULL included); if too many match, those."""
-        description = "Values matching the pattern" if self.crossed == "upper" else "Values not matching the pattern"
+        pattern = f"the {self.format} format" if self.format else "the pattern"
+        description = f"Values matching {pattern}" if self.crossed == "upper" else f"Values not matching {pattern}"
         return description, self.values_query(self.failing_row_condition() or "")
 
     def failing_row_condition(self) -> str:
@@ -2005,15 +2067,17 @@ class ValueSetCheck(ColumnTransformationCheck):
         numbers' type, which fails on text that isn't a number and matches "01" with 1
         (https://github.com/ottogroup/koality/issues/484, https://github.com/ottogroup/koality/issues/509,
         https://github.com/ottogroup/koality/issues/546). On another column, as they are, e.g. "1" and 2.5 with an
-        integer column. Only in DuckDB's SQL (`typeof`): such a set isn't computed at the source (see
-        `source_aggregate`).
+        integer column. Only where `dialect` tells text columns by their type (`SqlDialect.is_text`, DuckDB's
+        `typeof`): elsewhere such a set isn't computed at the source (see `source_aggregate`).
         """
         typed = f"{column} {operator} {dialect.format_filter_value(values, operator)}"
         if not self.compared_as_text:
             return typed
+        if (is_text := dialect.is_text(column)) is None:
+            msg = f"{type(dialect).__name__} can't compare a set with numbers as text"
+            raise KoalityError(msg)
         texts = [_as_text(value) for value in values] if isinstance(values, list) else _as_text(values)
-        text = f"CAST({column} AS VARCHAR) {operator} {format_filter_value(texts, operator)}"
-        is_text = f"{is_text_sql(column)} OR starts_with(typeof({column}), 'ENUM(')"
+        text = f"CAST({column} AS VARCHAR) {operator} {dialect.format_filter_value(texts, operator)}"
         return f"CASE WHEN {is_text} THEN {text} ELSE {typed} END"
 
     def _occurrences(self, column: str, dialect: SqlDialect) -> list[str]:
@@ -2049,7 +2113,8 @@ class ValueSetCheck(ColumnTransformationCheck):
 
         None too where the source compares text otherwise than DuckDB: with `reference_days`, distinct values
         (`counts_distinct_exactly`), else a text value of the set (`compares_text_exactly`); and for a set with a
-        number or boolean, compared by the column's type in DuckDB (`_matches`).
+        number or boolean, compared as text with a text column (`_matches`), where the source's SQL can't tell one
+        (`SqlDialect.is_text`, e.g. BigQuery's, https://github.com/ottogroup/koality/issues/585).
         """
         if (column := self.source_column(dialect)) is None:
             return None
@@ -2059,15 +2124,15 @@ class ValueSetCheck(ColumnTransformationCheck):
             date_column = str((self.date_filter or {}).get("column"))
             day = dialect.date_column(dialect.column(date_column))
             return self._history_share(column, day, dialect.date_literal(self.date_filter_value))
-        # A set with a number or boolean is compared by the column's type in DuckDB (see `_matches`)
-        if self.compared_as_text or (
+        # A set with a number or boolean is compared as text with a text column (see `_matches`)
+        if (self.compared_as_text and dialect.is_text(column) is None) or (
             not dialect.compares_text_exactly and any(isinstance(value, str) for value in self.value_set)
         ):
             return None
         if self.direction == "set_in_values":
             return self._set_share(column, dialect)
-        values = dialect.format_filter_value(self.value_set, "IN")
-        return f"AVG(CASE WHEN {column} IN {values} THEN 1e0 ELSE 0e0 END)"
+        in_set = self._matches(column, sorted_values(self.value_set), "IN", dialect)
+        return f"AVG(CASE WHEN {in_set} THEN 1e0 ELSE 0e0 END)"
 
     def _knno_own_rows(self) -> str:
         """Return the window's rows' value and day, and the first day of their value in the window."""
@@ -4145,7 +4210,8 @@ class RelCountChangeCheck(DataQualityCheck):
             ),
             rolling_avgs AS (
                 SELECT
-                    AVG(dist_cnt) AS rolling_avg
+                    SUM(dist_cnt) AS rolling_sum,
+                    COUNT(*) AS rolling_count
                 FROM
                     base
                 WHERE
@@ -4168,8 +4234,9 @@ class RelCountChangeCheck(DataQualityCheck):
 
             SELECT
                 CASE
-                    WHEN rolling_avg = 0 THEN IF(dist_cnt = 0, 0.0, CAST('Infinity' AS DOUBLE))
-                    ELSE ROUND((dist_cnt - rolling_avg) / rolling_avg, 3)
+                    WHEN rolling_sum = 0 THEN IF(dist_cnt = 0, 0.0, CAST('Infinity' AS DOUBLE))
+                    -- (count - average) / average of whole numbers: one rounding, no floating-point error before it
+                    ELSE (dist_cnt * rolling_count - rolling_sum) * 1e0 / rolling_sum
                 END AS {self.name}
             FROM
                 dist_cnt_helper
@@ -4204,10 +4271,12 @@ class RelChangeCheck(DataQualityCheck):
     """Check the relative change of a day's aggregate (e.g. its revenue) from the average of the days before.
 
     The value is (the day's aggregate - the average of the days before) / the absolute value of that average, rounded
-    to 3 decimals, so an increase is positive also from a negative average. With `period` (e.g. 7), only every
-    `period`th day before counts (the same weekday). Days without rows (or with a NULL aggregate) are left out of the
-    average. From an average of 0, the change is 0 if the day's aggregate is 0 too, otherwise infinite, with the
-    aggregate's sign (https://github.com/ottogroup/koality/issues/443); without history it is NULL, which fails.
+    to 9 decimals to leave out floating-point error, so that a change below 5e-10 is 0
+    (https://github.com/ottogroup/koality/issues/584); an increase is positive also from a negative average.
+    With `period` (e.g. 7), only every `period`th day before counts (the same weekday). Days without rows (or with a
+    NULL aggregate) are left out of the average. From an average of 0, the change is 0 if the day's aggregate is 0
+    too, otherwise infinite, with the aggregate's sign (https://github.com/ottogroup/koality/issues/443); without
+    history it is NULL, which fails.
 
     Args:
         table: The table to check (e.g. "orders", or "dataset.orders" in BigQuery).
@@ -4356,7 +4425,7 @@ class RelChangeCheck(DataQualityCheck):
             CASE
                 WHEN koality_average = 0 AND koality_value = 0 THEN 0.0
                 WHEN koality_average = 0 THEN SIGN(koality_value) * CAST('Infinity' AS DOUBLE)
-                ELSE ROUND((koality_value - koality_average) / ABS(koality_average), 3)
+                ELSE ROUND((koality_value - koality_average) / ABS(koality_average), 9)
             END AS {self.name}
         FROM
             checked
@@ -5788,11 +5857,23 @@ class DriftCheck(DataQualityCheck):
         """
 
 
+def _like_pattern(pattern: str) -> str:
+    r"""Return a forbidden column's name as a LIKE pattern escaped by `\`: `*` as `%`, `?` as `_`.
+
+    >>> _like_pattern("*_ssn")
+    '%\\_ssn'
+    """
+    escaped = pattern.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return escaped.replace("*", "%").replace("?", "_")
+
+
 class SchemaCheck(DataQualityCheck):
     """Check that a table has the expected columns with the expected types: the number of those it lacks or mistypes.
 
     The value counts the columns of `expected` that the table doesn't have, or has with another type; its other
-    columns don't count, so an `upper_threshold` of 0 requires all of them. Column names are compared ignoring case,
+    columns count only with `allow_extra_columns: false` (each column not in `expected`) or when `forbidden` names
+    them (https://github.com/ottogroup/koality/issues/540), so an `upper_threshold` of 0 requires all of them (and no
+    other or forbidden one). Column names are compared ignoring case,
     types ignoring case and spaces, as the source names them: DuckDB's names for DuckDB and the databases it
     attaches (as `DESCRIBE` shows them, e.g. `VARCHAR`, `DECIMAL(18,3)` or `STRUCT(shop VARCHAR)`), BigQuery's for
     BigQuery (e.g. `STRING`, `INT64`; see `Backend.column_types`). The check reads no rows, so the filters only name
@@ -5801,6 +5882,10 @@ class SchemaCheck(DataQualityCheck):
     Args:
         table: The table to check (e.g. "orders", or "dataset.orders" in BigQuery).
         expected: Each expected column with its type, e.g. `{"order_id": "BIGINT", "shop": "VARCHAR"}`.
+        allow_extra_columns: Whether the table may have columns not in `expected` (default); if False, each counts.
+        forbidden: Names of columns the table must not have, each counted, e.g. `["email", "*_ssn"]`; `*` stands for
+            any characters and `?` for one, ignoring case. An expected column can't be forbidden by its name, and a
+            name with wildcards doesn't count the expected columns it matches.
         lower_threshold: The check fails if its result is below this.
         upper_threshold: The check fails if its result is above this, e.g. 0 for no missing or mistyped column.
         check_column: The column the results show (optional; the check doesn't use it).
@@ -5833,6 +5918,8 @@ class SchemaCheck(DataQualityCheck):
         lower_threshold: float = -math.inf,
         upper_threshold: float = math.inf,
         *,
+        allow_extra_columns: bool = True,
+        forbidden: Iterable[str] | None = None,
         check_column: str | None = None,
         **options: Unpack[CheckOptions],
     ) -> None:
@@ -5847,6 +5934,18 @@ class SchemaCheck(DataQualityCheck):
             msg = "expected names a column twice (column names are compared ignoring case)"
             raise KoalityError(msg)
         self.expected = dict(expected)
+        if isinstance(forbidden, str) or not all(isinstance(name, str) for name in forbidden or []):
+            msg = "forbidden is a list of column names, e.g. ['email', '*_ssn']"
+            raise KoalityError(msg)
+        try:
+            #: The names of forbidden columns in lower case (see `forbidden_columns`)
+            self.forbidden = forbidden_columns(list(forbidden or []), self.expected)
+        except ValueError as e:
+            raise KoalityError(str(e)) from e
+        self.allow_extra_columns = allow_extra_columns
+        #: Set by the executor to its backend's columns that the table doesn't store (e.g. BigQuery's `_PARTITIONTIME`),
+        #: upper-cased: they aren't unexpected, nor forbidden
+        self.pseudo_columns: frozenset[str] = frozenset()
         #: Set by the executor to the staged table holding the column types, fetched by `Backend.column_types`
         self.staged_table: str | None = None
         super().__init__(
@@ -5873,8 +5972,38 @@ class SchemaCheck(DataQualityCheck):
             return staged_table_ref(self.staging_catalog, self.staged_table)
         return f"(DESCRIBE {qualify_table_name('', self.table)})"
 
+    def _other_columns(self) -> str:
+        """Return the table's columns that count though not in `expected` (unexpected or forbidden ones), if any."""
+        if self.allow_extra_columns and not self.forbidden:
+            return ""
+        # An expected column isn't forbidden, also not by a name with wildcards
+        condition = "NOT EXISTS (SELECT 1 FROM expected WHERE LOWER(expected.column_name) = LOWER(actual.column_name))"
+        if self.allow_extra_columns:
+            forbidden = "\n                        OR ".join(
+                f"LOWER(actual.column_name) LIKE {sql_literal(_like_pattern(pattern))} ESCAPE '\\'"
+                for pattern in self.forbidden
+            )
+            condition += f"\n                    AND ({forbidden})"
+        if self.pseudo_columns:
+            pseudo = ", ".join(sql_literal(column) for column in sorted(self.pseudo_columns))
+            condition += f"\n                    AND UPPER(actual.column_name) NOT IN ({pseudo})"
+        return f"""
+                UNION ALL
+                SELECT
+                    {len(self.expected)} AS ordinal,
+                    actual.column_name,
+                    NULL AS expected_type,
+                    actual.column_type AS actual_type
+                FROM
+                    {self._columns()} AS actual
+                WHERE
+                    {condition}"""
+
     def _mismatches(self) -> str:
-        """Return the CTEs whose `mismatches` are the expected columns missing (without a type) or of another type."""
+        """Return the CTEs whose `mismatches` are the expected columns missing (without a type) or of another type.
+
+        And the other columns that count (`allow_extra_columns`, `forbidden`), without an expected type.
+        """
         expected = ",\n                ".join(
             f"({ordinal}, {sql_literal(column)}, {sql_literal(type_)})"
             for ordinal, (column, type_) in enumerate(self.expected.items())
@@ -5896,9 +6025,9 @@ class SchemaCheck(DataQualityCheck):
                     LEFT JOIN {self._columns()} AS actual ON LOWER(actual.column_name) = LOWER(expected.column_name)
                 WHERE
                     actual.column_type IS NULL
-                    OR UPPER(REPLACE(actual.column_type, ' ', '')) <> UPPER(REPLACE(expected.column_type, ' ', ''))
+                    OR UPPER(REPLACE(actual.column_type, ' ', '')) <> UPPER(REPLACE(expected.column_type, ' ', '')){self._other_columns()}
             )
-        """
+        """  # noqa: E501
 
     def assemble_query(self) -> str:
         """Assemble the query that counts the expected columns missing or of another type."""
@@ -5911,7 +6040,7 @@ class SchemaCheck(DataQualityCheck):
         """
 
     def diagnostics_query(self) -> tuple[str, str]:
-        """Return the expected columns missing or of another type, in the order of `expected`."""
+        """Return the expected columns missing or of another type, in the order of `expected`; then the others."""
         query = f"""
         {self._mismatches()}
         SELECT
@@ -5921,10 +6050,14 @@ class SchemaCheck(DataQualityCheck):
         FROM
             mismatches
         ORDER BY
-            ordinal
+            ordinal,
+            LOWER(column_name)
         LIMIT {self.diagnostics_sample_size}
         """
-        return "Columns missing or of another type (expected type, actual type)", query
+        if self.allow_extra_columns and not self.forbidden:
+            return "Columns missing or of another type (expected type, actual type)", query
+        others = "unexpected" if not self.allow_extra_columns else "forbidden"
+        return f"Columns missing, of another type or {others} (expected type, actual type)", query
 
     def assemble_data_exists_query(self) -> str:
         """Return a query that finds no missing data: the check reads the table's columns, not its rows."""

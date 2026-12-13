@@ -74,4 +74,4 @@ defaults:
 ## Notes
 
 - When `identifier_format` is `filter_name` or `column_name`, Koality validates that identifier filters across checks are consistent (same filter name or same column name respectively).
-- Identifier-type filters without a `column` or `value` are ignored when assembling WHERE clauses; they only affect naming. With `value: null` and `operator: "!="`, an identifier filter selects `IS NOT NULL`, as other filters do; its results are named so (e.g. `shop_code!=NULL`, or `!=NULL` with `identifier_format: filter_name` or `column_name`), not with the placeholder of a check over every row, and it needs a `column`.
+- Identifier-type filters without a `column` or `value` are ignored when assembling WHERE clauses; they only affect naming. With `value: null` and `operator: "!="`, an identifier filter selects `IS NOT NULL`, as other filters do; its results are named so (e.g. `shop_code!=NULL`, or `!=NULL` with `identifier_format: filter_name` or `column_name`), not with the placeholder of a check over every row. Since `!=` asks for a condition, such a filter needs a `column`, also without a value.

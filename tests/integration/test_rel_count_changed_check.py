@@ -225,9 +225,8 @@ def test_rel_count_change_check_with_timestamp_column(
     # - 2023-01-03: 2 distinct products (PROD-001, PROD-002)
     # Rolling window includes 2023-01-01, 2023-01-02, 2023-01-03
     # Historic avg (2023-01-01 and 2023-01-02): (3 + 3) / 2 = 3.0
-    # Current day 2023-01-03 appears to return 0 due to CAST behavior in dist_cnt_helper
-    # This results in: (0 - 3) / 3 = -1.0
-    assert result["VALUE"] == -0.333
+    # This results in: (2 - 3) / 3
+    assert result["VALUE"] == pytest.approx(-1 / 3)
 
 
 def test_rel_count_change_check_timestamp_data_exists(
@@ -258,7 +257,7 @@ def test_rel_count_change_check_timestamp_data_exists(
         ("*", True, "row_count_change", -0.25),
         ("*", False, "row_count_change", -0.25),
         # Distinct products per day: 3, 3, then 2 → (2 - 3) / 3
-        ("product_number", True, "product_number_count_change", -0.333),
+        ("product_number", True, "product_number_count_change", -1 / 3),
         # Products (none NULL) per day: 4, 4, then 3
         ("product_number", False, "product_number_value_count_change", -0.25),
     ],
@@ -357,3 +356,72 @@ def test_from_no_count_before_to_some_isnt_no_change(today: int, expected: float
     result = check(conn)
     assert result["VALUE"] == expected
     assert result["RESULT"] == ("FAIL" if expected == math.inf else "SUCCESS")
+
+
+def test_a_small_change_is_not_rounded_away() -> None:
+    """10,004 rows against 10,000 cross an upper_threshold of 0 (https://github.com/ottogroup/koality/issues/584)."""
+    conn = duckdb.connect()
+    conn.execute(
+        "CREATE TABLE t AS SELECT DATE '2024-01-09' AS d FROM range(10000) "
+        "UNION ALL SELECT DATE '2024-01-10' FROM range(10004)",
+    )
+    check = RelCountChangeCheck(
+        database_accessor="",
+        database_provider=None,
+        table="t",
+        check_column="*",
+        rolling_days=1,
+        filters={"date": {"column": "d", "value": "2024-01-10", "type": "date"}},
+        lower_threshold=-1,
+        upper_threshold=0,
+    )
+
+    result = check(conn)
+
+    assert (result["VALUE"], result["RESULT"]) == (pytest.approx(0.0004), "FAIL")
+
+
+@pytest.mark.parametrize(
+    ("counts", "value"),
+    [([3, 3, 4, 3], -0.1), ([3, 4, 4, 11], 2.0), ([6, 7, 7, 10], 0.5)],
+    ids=["-0.1", "2", "0.5"],
+)
+def test_a_change_on_a_threshold_has_no_floating_point_error(counts: list[int], value: float) -> None:
+    """The change of whole counts is exact up to its one rounding (https://github.com/ottogroup/koality/issues/584)."""
+    conn = duckdb.connect()
+    rows = [f"(DATE '2024-01-{7 + day:02d}')" for day, count in enumerate(counts) for _ in range(count)]
+    conn.execute(f"CREATE TABLE t AS SELECT * FROM (VALUES {', '.join(rows)}) v(d)")  # noqa: S608
+    check = RelCountChangeCheck(
+        database_accessor="",
+        database_provider=None,
+        table="t",
+        check_column="*",
+        rolling_days=3,
+        filters={"date": {"column": "d", "value": "2024-01-10", "type": "date"}},
+        lower_threshold=value,
+        upper_threshold=value,
+    )
+
+    result = check(conn)
+
+    assert (result["VALUE"], result["RESULT"]) == (value, "SUCCESS")
+
+
+def test_the_change_is_not_an_integer_division() -> None:
+    """Also where database_setup sets integer_division, the change of whole counts is a fraction."""
+    conn = duckdb.connect()
+    conn.execute("SET integer_division = true")
+    conn.execute(
+        "CREATE TABLE t AS SELECT DATE '2024-01-09' AS d FROM range(4) "
+        "UNION ALL SELECT DATE '2024-01-10' FROM range(3)",
+    )
+    check = RelCountChangeCheck(
+        database_accessor="",
+        database_provider=None,
+        table="t",
+        check_column="*",
+        rolling_days=1,
+        filters={"date": {"column": "d", "value": "2024-01-10", "type": "date"}},
+    )
+
+    assert check(conn)["VALUE"] == -0.25

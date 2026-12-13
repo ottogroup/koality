@@ -261,7 +261,7 @@ def test_a_match_rate_checks_is_not_null_identifier_filter_takes_each_tables_col
     if right is None:
         with pytest.raises(
             ValidationError,
-            match=r"'shop' has value null and operator '!=' \(IS NOT NULL\).* each table's filter of its name",
+            match=r"Filter 'shop' in check 'MatchRateCheck' \(bundle 'b'\) is missing a column",
         ):
             Config.model_validate(config)
         return

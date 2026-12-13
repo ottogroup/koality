@@ -86,4 +86,5 @@ reads, so their values are DuckDB's. To see the statements sent to ClickHouse, a
   keeps its NaN and infinity.
 - **ValueSetCheck at the source:** with `aggregate_at_source`, a `ValueSetCheck` of `direction: values_in_set` with
   a `value_set` (or a `RollingValuesInSetCheck`) fails the run: the extension crashes on its aggregate over `IN`
-  ([#580](https://github.com/ottogroup/koality/issues/580)). Without `aggregate_at_source`, its value is right.
+  ([#580](https://github.com/ottogroup/koality/issues/580)). Without `aggregate_at_source`, its value is right. A
+  `value_set` with a number or boolean is computed on fetched rows, also with `aggregate_at_source`.

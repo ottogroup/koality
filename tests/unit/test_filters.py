@@ -546,7 +546,7 @@ class TestAssembleWhereStatement:
 
         https://github.com/ottogroup/koality/issues/593
         """
-        with pytest.raises(ValueError, match=r"has value null and operator '!=' \(IS NOT NULL\) but no column"):
+        with pytest.raises(ValueError, match=r"Filter 'shop' in check 'CountCheck' \(bundle 'b'\) is missing a column"):
             self._is_not_null_config({})
 
     def test_null_with_other_filters(self) -> None:
@@ -1258,6 +1258,26 @@ def test_a_null_in_the_defaults_is_a_value_left_to_set(value: str) -> None:
     assert TestFilterValues._where(config) == "WHERE\n    shop_code IS NULL"  # noqa: SLF001
 
 
+@pytest.mark.parametrize("value", ["value: null, ", ""])
+@pytest.mark.parametrize("format_", ["identifier", "filter_name"])
+def test_an_identifier_filter_with_not_equal_needs_a_column(value: str, format_: str) -> None:
+    """Without one it selects nothing, so its check would read the rows `!=` drops (https://github.com/ottogroup/koality/issues/586)."""
+    with pytest.raises(ValueError, match=r"Filter 'shop' in check 'CountCheck' \(bundle 'b'\) is missing a column"):
+        Config.from_yaml(
+            f"""
+name: test
+database_setup: ""
+database_accessor: ""
+defaults:
+  identifier_format: {format_}
+  filters: {{shop: {{{value}operator: "!=", type: identifier}}}}
+check_bundles:
+  - name: b
+    checks: [{{check_type: CountCheck, table: t1, check_column: '*', upper_threshold: 1}}]
+""",
+        )
+
+
 def test_a_tuple_of_dates_is_parsed_as_a_list() -> None:
     """As format_filter_value takes it, e.g. from Python."""
     filters = DataQualityCheck.get_filters(
@@ -1492,3 +1512,18 @@ check_bundles:
 """,
     )
     assert len(create_checks(config)) == 2
+
+
+def test_a_shared_identifier_filter_with_not_equal_takes_its_column_from_both_tables() -> None:
+    """A two-table check's table filters give it one each (https://github.com/ottogroup/koality/issues/586)."""
+    sides = "filters_left: {shop: {column: s1}}, filters_right: {shop: {column: s2}}"
+    check = (
+        f"{{check_type: MatchRateCheck, left_table: l, right_table: r, check_column: id, join_columns: [id], {sides}}}"
+    )
+    config = _filter_config("{shop: {value: null, operator: '!=', type: identifier}}", check)
+    assert config.check_bundles[0].checks[0].filters_left["shop"].column == "s1"
+    with pytest.raises(ValueError, match=r"Filter 'shop' in check 'MatchRateCheck' \(bundle 'b'\) is missing a column"):
+        _filter_config(
+            "{shop: {value: null, operator: '!=', type: identifier}}",
+            check.replace(", filters_right: {shop: {column: s2}}", ""),
+        )

@@ -226,15 +226,20 @@ def test_printed_config_validates_again() -> None:
 
 
 @pytest.mark.parametrize("level", ["root", "bundle"])
-def test_null_defaults_are_a_validation_error(level: str) -> None:
-    """Test that an empty `defaults:` is reported as a validation error rather than crashing the merge."""
-    config = _config()
+def test_null_defaults_are_no_defaults(level: str) -> None:
+    """An empty `defaults:` is none, rather than crashing the merge (https://github.com/ottogroup/koality/issues/550)."""
+    config = _config(check={"lower_threshold": 1})
     if level == "root":
         config["defaults"] = None
     else:
         config["check_bundles"][0]["defaults"] = None
-    with pytest.raises(ValidationError):
-        Config.model_validate(config)
+    validated = Config.model_validate(config)
+    assert validated.check_bundles[0].defaults.filters == {}
+    assert validated.check_bundles[0].checks[0].lower_threshold == 1
+
+    # An overwrite of the bundle's defaults applies to an empty one too
+    _apply_overwrites_to_dict(config, [("check_bundles.orders.monitor_only", "true")])
+    assert Config.model_validate(config).check_bundles[0].checks[0].monitor_only
 
 
 def test_persist_results_must_match_result_table() -> None:
@@ -586,3 +591,43 @@ def test_validate_rejects_a_malformed_keys_table(tmp_path: Path) -> None:
 
     assert result.exit_code != 0
     assert "keys_table" in result.output
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param("", id="left out"),
+        pytest.param("database_setup:\ndatabase_accessor:\ndefaults:\n", id="empty"),
+    ],
+)
+def test_database_setup_accessor_and_defaults_are_optional(text: str, tmp_path: Path) -> None:
+    """Each has an empty default, also for an empty YAML key (https://github.com/ottogroup/koality/issues/550)."""
+    check = "{check_type: CountCheck, table: t, check_column: '*', lower_threshold: 1}"
+    checks = f"check_bundles:\n  - {{name: b, checks: [{check}]}}\n"
+    config = Config.from_yaml(f"name: minimal\n{text}{checks}")
+    assert (config.database_setup, config.database_accessor) == ("", "")
+    assert config.defaults.filters == {}
+    assert config.defaults.result_table is None
+    config_path = tmp_path / "checks.yaml"
+    config_path.write_text(f"name: minimal\n{text}{checks}")
+    # The overwrites of the defaults apply, also to an empty `defaults:`
+    overwrites = [
+        "-o",
+        "monitor_only=true",
+        "-o",
+        "defaults.result_table=res",
+        "-o",
+        "filters.day=2024-01-10",
+        "-o",
+        "filters.day.column=d",
+    ]
+    result = CliRunner().invoke(cli, ["print", "--config_path", str(config_path), *overwrites])
+    assert result.exit_code == 0, result.output
+    defaults = load_yaml(result.output)["defaults"]
+    day = defaults["filters"]["day"]
+    assert (defaults["monitor_only"], defaults["result_table"], str(day["value"]), day["column"]) == (
+        True,
+        "res",
+        "2024-01-10",
+        "d",
+    )
