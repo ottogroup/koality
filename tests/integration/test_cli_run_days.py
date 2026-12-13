@@ -3,6 +3,7 @@
 
 import datetime as dt
 import json
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +12,8 @@ import yaml
 from click.testing import CliRunner
 
 from koality.cli import EXIT_CHECKS_FAILED, EXIT_ERROR, EXIT_OK, cli
+from koality.exceptions import DatabaseError
+from koality.executor import CheckExecutor
 
 pytestmark = pytest.mark.integration
 
@@ -172,3 +175,49 @@ def test_a_selection_leaves_out_checks_without_a_date_filter(tmp_path: Path) -> 
     exit_code, report = _run(config_path, "--from", "2024-01-02", "--to", "2024-01-03", "--check-type", "CountCheck")
     assert exit_code == EXIT_OK
     assert [(check["index"], check["date"]) for check in report["checks"]] == [(0, "2024-01-02"), (0, "2024-01-03")]
+
+
+def test_a_later_day_that_fails_to_write(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The earlier days ran and were written: log_path, the report and the error's alert have their results."""
+    persist = CheckExecutor._persist  # noqa: SLF001
+    days: list[str] = []
+
+    def fail_on_the_second_day(executor: CheckExecutor) -> None:
+        days.append(str(executor.checks[0].result_date))
+        if len(days) == 2:
+            msg = "result_table can't be written"
+            raise DatabaseError(msg)
+        persist(executor)
+
+    sent: list[dict[str, Any]] = []
+    monkeypatch.setattr(CheckExecutor, "_persist", fail_on_the_second_day)
+    monkeypatch.setattr("koality.alerts._send", lambda _alert, body: sent.append(body))
+    log_path = tmp_path / "koality.log"
+    alerts = [{"type": "webhook", "url": "https://alerts.example/days"}]
+    config_path = _config(tmp_path, [{**COUNT, "upper_threshold": 5}], log_path=str(log_path), alerts=alerts)
+    result = CliRunner().invoke(
+        cli,
+        ["run", "--config_path", str(config_path), "--format", "json", "--from", "2024-01-04", "--to", "2024-01-06"],
+    )
+    assert result.exit_code == EXIT_ERROR
+    assert days == ["2024-01-04", "2024-01-05"]
+    report = json.loads(result.stdout[: result.stdout.rindex("}") + 1])
+    assert [check["date"] for check in report["checks"]] == ["2024-01-04"]
+    assert log_path.read_text().splitlines()[0].endswith('"days": FAIL (1 checks, 1 failed, 0 errored)')
+    (body,) = sent
+    assert "DatabaseError" in body["error"]
+    assert [check["date"] for check in body["checks"]] == ["2024-01-04"]
+
+
+def test_junit_tells_the_days_apart(tmp_path: Path) -> None:
+    """A check's test case of each day has its date, as CI systems merge test cases of the same name."""
+    config_path = _config(tmp_path, [COUNT])
+    args = ["--format", "junit", "--from", "2024-01-05", "--to", "2024-01-06"]
+    result = CliRunner().invoke(cli, ["run", "--config_path", str(config_path), *args])
+    assert result.exit_code == EXIT_CHECKS_FAILED
+    suites = ET.fromstring(result.stdout.encode())  # noqa: S314 (koality's own output)
+    names = [case.get("name") for case in suites.iter("testcase")]
+    assert names == [
+        "0: CountCheck row_count (ALL) on 2024-01-05",
+        "0: CountCheck row_count (ALL) on 2024-01-06",
+    ]

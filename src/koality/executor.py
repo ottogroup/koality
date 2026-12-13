@@ -275,21 +275,25 @@ def day_configs(
 
 
 def _date_filter_day(config: Config, selection: Selection) -> dt.date:
-    """Return the day of the selected checks' date filters, for `day_configs`."""
+    """Return the day of the selected checks' date filters, their results' DATE, for `day_configs`.
+
+    A two-table check's is its left table's, else its right table's (see `TwoTableCheck`).
+    """
     found: dict[dt.date, str] = {}
-    for bundle in config.check_bundles:
-        for index, check in enumerate(bundle.checks):
-            if not selection.selects(bundle.name, check):
-                continue
-            label = f"bundle {bundle.name!r}, check {index} ({check.check_type})"
-            date_filter = next((spec for spec in check.filters.values() if spec.type == "date"), None)
-            if date_filter is None or date_filter.value is None:
-                msg = (
-                    f"--from/--to set the day of the checks' date filter, but {label} has no date filter with a "
-                    "value: give it one, or leave it out with --bundle, --check-type or --exclude-tag"
-                )
-                raise KoalityError(msg)
-            found.setdefault(dt.date.fromisoformat(parse_date(str(date_filter.value))), label)
+    configs = [
+        (bundle.name, index, check) for bundle in config.check_bundles for index, check in enumerate(bundle.checks)
+    ]
+    for (name, index, check_config), check in zip(configs, create_checks(config), strict=True):
+        if not selection.selects(name, check_config):
+            continue
+        label = f"bundle {name!r}, check {index} ({check_config.check_type})"
+        if not check.date_filter or check.date_filter.get("value") is None:
+            msg = (
+                f"--from/--to set the day of the checks' date filter, but {label} has no date filter with a value: "
+                "give it one, or leave it out with --bundle, --check-type or --exclude-tag"
+            )
+            raise KoalityError(msg)
+        found.setdefault(dt.date.fromisoformat(str(check.date_filter["value"])), label)
     if len(found) > 1:
         on = "; ".join(f"{label} on {day}" for day, label in sorted(found.items()))
         msg = f"--from/--to move the checks' date filter, which must be on one day, but it's on several: {on}"
@@ -1134,8 +1138,15 @@ class CheckExecutor:
             except Exception as e:  # noqa: BLE001 - logged with its traceback
                 # Still sent, without the checks' records
                 self._log_traceback(logging.ERROR, "Could not collect the checks' records for the error alert", e)
+        config = self.config
+        if any(self.selection):
+            # Not to the destinations of bundles the run left out
+            names = {name for name, _ in self.selection.positions(config)}
+            config = config.model_copy(
+                update={"check_bundles": [bundle for bundle in config.check_bundles if bundle.name in names]},
+            )
         try:
-            send_run_error_alerts(self.config, error, checks_ran=checks_ran, records=records)
+            send_run_error_alerts(config, error, checks_ran=checks_ran, records=records)
         except Exception as e:  # noqa: BLE001 - logged with its traceback
             # An alert never changes the run's result
             self._log_traceback(logging.ERROR, "Could not send the alerts", e)
@@ -1821,15 +1832,15 @@ class CheckExecutor:
         table or column, so all of them can be reported at once. Names are compared case-insensitively; for a
         struct field such as `info.shop`, only the column (`info`) is looked up.
         """
-        labels = [
-            f"bundle '{bundle.name}', check {index} ({check.check_type})"
-            for bundle in self.config.check_bundles
-            for index, check in enumerate(bundle.checks)
-        ]
         tables: dict[tuple[str, str], set[str] | str] = {}
         problems = []
         fetched = bool(self.config.database_accessor)
         checks = self._instantiate_checks()
+        # Of the selected checks only
+        labels = [
+            f"bundle '{name}', check {index} ({type(check).__name__})"
+            for (name, index), check in zip(self.check_positions or [], checks, strict=True)
+        ]
         for label, check in zip(labels, checks, strict=True):
             for (accessor, table), columns in self._read_columns(check, fetched=fetched).items():
                 if (accessor, table) not in tables:
@@ -2290,7 +2301,7 @@ class CheckExecutor:
             else:
                 self.execute_checks()
         except (Exception, KeyboardInterrupt) as e:
-            self._report_run_error(e)
+            self._report_stopped_run(e, days_ran=bool(days and self.result_dicts))
             raise
         log.info("Ran %d checks", len(self.checks))
         # Before persisting the results, so that an alert goes out even if that fails
@@ -2304,8 +2315,9 @@ class CheckExecutor:
         if self.check_failed or self.check_warned:
             log.info(self.get_failed_checks_msg())
 
-        # One INSERT_TIMESTAMP for the run's results and keys
-        self.insert_timestamp = dt.datetime.now(tz=dt.UTC)
+        # One INSERT_TIMESTAMP for the run's results and keys; each day's was set as it was written
+        if not days:
+            self.insert_timestamp = dt.datetime.now(tz=dt.UTC)
         try:
             # The days' results were persisted as they ran
             self._persist_and_write_log(persist=not days)
@@ -2318,8 +2330,24 @@ class CheckExecutor:
 
         return self.result_dicts
 
+    def _report_stopped_run(self, error: BaseException, *, days_ran: bool) -> None:
+        """Report `error`, which stopped the run; after earlier days of `run(days)` ran (`days_ran`), with theirs.
+
+        As after a failure to write the results: `log_path` has the earlier days' results, and the error's alert their
+        records. An interruption, or one before any results, is reported as such (`_report_run_error`).
+        """
+        if not days_ran or _is_interruption(error):
+            self._report_run_error(error)
+            return
+        if self.log_path:
+            self._write_log(self.log_path, raises=False)
+        self._send_run_error_alerts(error, checks_ran=True)
+
     def _execute_days(self, days: Sequence[dt.date]) -> None:
-        """Execute the checks once per day of `days` and persist each day's results, for `run(days)`."""
+        """Execute the checks once per day of `days` and persist each day's results, for `run(days)`.
+
+        If a day stops with an error, `checks` and `result_dicts` are the earlier days', which were written.
+        """
         plan = day_configs(self.config, days, self.selection)
         config = self.config
         checks_: list[DataQualityCheck] = []
@@ -2330,14 +2358,14 @@ class CheckExecutor:
                 self.config = day_config
                 with fixed_run_day(day):
                     self.execute_checks()
+                self.insert_timestamp = dt.datetime.now(tz=dt.UTC)
+                self._persist()
                 checks_ += self.checks
                 positions += self.check_positions or []
                 results += self.result_dicts
-                self.insert_timestamp = dt.datetime.now(tz=dt.UTC)
-                self._persist()
         finally:
             self.config = config
-        self.checks, self.check_positions, self.result_dicts = checks_, positions, results
+            self.checks, self.check_positions, self.result_dicts = checks_, positions, results
         self.check_errored = any(check.status == "ERROR" for check in self.checks)
         self.check_failed = self.check_errored or any(check.status == "FAIL" for check in self.checks)
         self.check_warned = any(check.status == "WARN" for check in self.checks)

@@ -944,3 +944,37 @@ def test_day_configs_move_the_date_filters() -> None:
     assert (check.filters["day"].value, check.filters_right["day"].value) == ("2024-01-10", "2024-01-09")
     # The configuration itself stays
     assert config.check_bundles[0].checks[0].filters["day"].value == "yesterday"
+
+
+def test_day_configs_of_a_date_filter_of_the_tables_only() -> None:
+    """A two-table check's day is its left table's date filter's, without a shared one."""
+    config = Config.model_validate(
+        {
+            "name": "days",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {},
+            "check_bundles": [
+                {
+                    "name": "orders",
+                    "checks": [
+                        {
+                            "check_type": "MatchRateCheck",
+                            "left_table": "orders",
+                            "right_table": "customers",
+                            "check_column": "customer_id",
+                            "join_columns": ["customer_id"],
+                            "filters_left": {"day": {"column": "d", "value": "yesterday", "type": "date"}},
+                            "filters_right": {"day": {"column": "d", "value": "yesterday-1", "type": "date"}},
+                            "lower_threshold": 0.99,
+                        },
+                    ],
+                },
+            ],
+        },
+    )
+    with fixed_run_day(dt.date(2024, 3, 1)):
+        ((moved, day),) = day_configs(config, [dt.date(2024, 1, 10)])
+    (check,) = moved.check_bundles[0].checks
+    assert day == dt.date(2024, 1, 11)
+    assert (check.filters_left["day"].value, check.filters_right["day"].value) == ("2024-01-10", "2024-01-09")

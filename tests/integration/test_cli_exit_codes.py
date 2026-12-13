@@ -249,6 +249,22 @@ class TestRunExitCodes:
         assert process.returncode == EXIT_TERMINATED, stderr
         assert "INTERRUPTED: the run was interrupted" in log_path.read_text()
 
+    def test_interrupted_command_without_its_own_handling(
+        self,
+        runner: CliRunner,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Test that a command that doesn't handle an interruption exits with 130, not Click's 1 ("Aborted!")."""
+
+        def interrupted(*_args: object, **_kwargs: object) -> None:
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr("koality.cli._load_config_with_overwrites", interrupted)
+        result = runner.invoke(cli, ["print", "--config_path", str(_run_config(tmp_path, PASSING))])
+        assert result.exit_code == EXIT_INTERRUPTED, result.output
+        assert "Aborted!" not in result.output
+
     def test_undefined_variable(self, runner: CliRunner, tmp_path: Path) -> None:
         """Test that an undefined database_setup variable exits with 2."""
         config_path = _run_config(tmp_path, PASSING, database_setup="${UNDEFINED_VAR}")

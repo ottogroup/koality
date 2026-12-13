@@ -237,9 +237,10 @@ koality run --config_path checks.yaml --from today-30 --to yesterday
   columns on each day.
 - **Adaptive thresholds:** a day's results are written to `result_table` before the next day's checks run, so the
   later days' `adaptive_thresholds` read the earlier days'.
-- **One run:** one `database_setup`, one report (`--format`) and one alert of all days' checks, one block in
-  `log_path`, and the exit code of the worst day. A day that stops with an error stops the run with `2`, the earlier
-  days' results written.
+- **One run:** one `database_setup`, one report (`--format`; a JUnit test case's name ends with its day) and one
+  alert of all days' checks, one block in `log_path`, and the exit code of the worst day. A day that stops with an
+  error stops the run with `2`: the earlier days' results are written, and `log_path`, the report and the error's
+  alert have them.
 
 ### 4. Validate Configuration
 

@@ -11,6 +11,8 @@ import yaml
 from click.testing import CliRunner
 
 from koality.cli import EXIT_CHECKS_FAILED, EXIT_ERROR, EXIT_OK, cli
+from koality.executor import CheckExecutor, Selection
+from koality.models import Config
 
 pytestmark = pytest.mark.integration
 
@@ -150,3 +152,44 @@ def test_explain_tags(tmp_path: Path) -> None:
     assert result.exit_code == EXIT_OK, result.output
     checks = json.loads(result.stdout)["checks"]
     assert [(check["bundle"], check["index"]) for check in checks] == [("orders", 2), ("products", 0)]
+
+
+def test_missing_columns_of_the_selected_checks(tmp_path: Path) -> None:
+    """`find_missing_columns` of an executor with a selection looks up its checks' tables only."""
+    config = Config.model_validate(yaml.safe_load(_config(tmp_path).read_text()))
+    executor = CheckExecutor(config, selection=Selection(bundles=["products"]))
+    try:
+        (problem,) = executor.find_missing_columns()
+        assert problem.startswith("bundle 'products', check 0 (CountCheck): table 'products' can't be read")
+        executor.selection = Selection(tags=["nightly"])
+        assert executor.find_missing_columns() == []
+    finally:
+        executor.duckdb_client.close()
+
+
+def test_run_error_alerts_of_the_selected_bundles(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A run that fails before its checks alerts the selected bundles' destinations, not the others'."""
+    sent: list[str] = []
+    monkeypatch.setattr("koality.alerts._send", lambda alert, _body: sent.append(alert.url))
+    config_path = _config(tmp_path)
+    config = yaml.safe_load(config_path.read_text())
+    config["database_setup"] = "SELECT error('setup failed');"
+    for bundle in config["check_bundles"]:
+        bundle["defaults"]["alerts"] = [{"type": "webhook", "url": f"https://alerts.example/{bundle['name']}"}]
+    config_path.write_text(yaml.safe_dump(config))
+    exit_code, _ = _run(config_path, "--bundle", "orders")
+    assert exit_code == EXIT_ERROR
+    assert sent == ["https://alerts.example/orders"]
+
+
+def test_a_selection_error_replaces_an_earlier_log(tmp_path: Path) -> None:
+    """log_path says the run failed, so an earlier run's block doesn't read as this run's."""
+    log_path = tmp_path / "koality.log"
+    log_path.write_text('2020-01-01T00:00:00Z koality "selection": FAIL (1 checks, 1 failed, 0 errored)\n')
+    config_path = _config(tmp_path)
+    config = yaml.safe_load(config_path.read_text())
+    config["defaults"]["log_path"] = str(log_path)
+    config_path.write_text(yaml.safe_dump(config))
+    exit_code, _ = _run(config_path, "--bundle", "order")
+    assert exit_code == EXIT_ERROR
+    assert "ERROR: the run failed with KoalityError before its checks had results" in log_path.read_text()

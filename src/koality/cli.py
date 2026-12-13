@@ -59,6 +59,7 @@ from koality.executor import (
     Selection,
     _is_interruption,
     _log_path_problem,
+    _write_run_error,
     create_checks,
     day_configs,
 )
@@ -204,6 +205,16 @@ class _Group(click.Group):
         super().__init__(*args, **kwargs)
         if self.help:
             self.help = _format_help(self.help)
+
+    def invoke(self, ctx: click.Context) -> Any:  # noqa: ANN401
+        """Invoke the command; an interruption a command doesn't handle itself exits with 130, or 143 for SIGTERM.
+
+        Not with Click's "Aborted!" and 1, which `koality run` exits with for failed checks.
+        """
+        try:
+            return super().invoke(ctx)
+        except KeyboardInterrupt:
+            _exit_interrupted()
 
 
 @click.group(cls=_Group)
@@ -417,8 +428,8 @@ def run(
     exit code of the worst day. Each day moves the run by the days between it and the checks' date filter (which all
     selected checks need, on one day): the date filters' values move to it, and relative dates (e.g. today-7) by as
     many days. A day's results are written to result_table before the next day's checks run, so that their
-    adaptive_thresholds read them. A day that stops with an error stops the run (exit code 2), the earlier days'
-    results written.
+    adaptive_thresholds read them. A day that stops with an error stops the run (exit code 2): the earlier days'
+    results are written, and log_path, the report and the error's alert have them.
 
     The configuration's alerts (defaults.alerts) are sent after the checks ran, unless --no-alerts is given.
 
@@ -493,14 +504,25 @@ def run(
 def _check_run(config: Config, selection: Selection, days: list[dt.date]) -> None:
     """Raise KoalityError if `selection` names what `config` doesn't have or selects no check, or `days` don't fit.
 
-    Before database_setup runs, so a mistyped --bundle doesn't wait for (or change) the database.
+    Before database_setup runs, so a mistyped --bundle doesn't wait for (or change) the database; `log_path` says the
+    run failed, so that an earlier run's file doesn't read as this run's.
     """
+    try:
+        _check_selection(config, selection)
+        if days:
+            day_configs(config, days, selection)
+    except KoalityError as e:
+        if config.defaults.log_path:
+            _write_run_error(config, config.defaults.log_path, e)
+        raise
+
+
+def _check_selection(config: Config, selection: Selection) -> None:
+    """Raise KoalityError if `selection` names what `config` doesn't have, or selects no check."""
     selection.check(config)
     if any(selection) and not selection.positions(config):
         msg = f"No check matches the selection ({selection.options()})"
         raise KoalityError(msg)
-    if days:
-        day_configs(config, days, selection)
 
 
 def _days(first_day: str | None, last_day: str | None) -> list[dt.date]:

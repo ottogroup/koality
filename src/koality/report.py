@@ -68,7 +68,12 @@ def check_records(executor: CheckExecutor) -> list[dict[str, Any]]:
     thresholds are None, not infinite.
     """
     positions = executor.check_positions
-    if positions is None or not len(positions) == len(executor.checks) == len(executor.result_dicts):
+    if positions is None:
+        # An executor that didn't create its checks (`CheckExecutor._instantiate_checks`): all of the config's
+        positions = [
+            (bundle.name, index) for bundle in executor.config.check_bundles for index in range(len(bundle.checks))
+        ]
+    if not len(positions) == len(executor.checks) == len(executor.result_dicts):
         msg = "The executor hasn't run all its checks: render the report of an executor after its run()"
         raise ValueError(msg)
     records = []
@@ -200,6 +205,9 @@ def _junit(name: str, records: list[dict[str, Any]]) -> str:
         failures=str(totals["failed"]),
         errors=str(totals["errored"]),
     )
+    # A check of several days (`koality run --from/--to`) has a record each, told apart by the date, as CI systems merge
+    # test cases of the same name (https://github.com/ottogroup/koality/issues/539)
+    repeated = len({(record["bundle"], record["index"]) for record in records}) < len(records)
     for bundle in dict.fromkeys(record["bundle"] for record in records):
         bundle_records = [record for record in records if record["bundle"] == bundle]
         bundle_totals = summary(bundle_records)
@@ -216,7 +224,8 @@ def _junit(name: str, records: list[dict[str, Any]]) -> str:
             case = ET.SubElement(
                 suite,
                 "testcase",
-                name=f"{record['index']}: {record['check_type']} {record['metric']} ({record['identifier']})",
+                name=f"{record['index']}: {record['check_type']} {record['metric']} ({record['identifier']})"
+                + (f" on {record['date']}" if repeated else ""),
                 classname=f"{name}.{bundle}",
             )
             if record["result"] in ("FAIL", "ERROR"):
