@@ -369,6 +369,28 @@ def test_without_a_database_accessor_the_setting_changes_nothing() -> None:
     assert executor.checks[0].aggregate_table is None
 
 
+def test_a_regex_of_a_column_that_isn_t_text_names_the_cast() -> None:
+    """Its aggregate fails at the source, and its fetched rows give the error naming `cast: VARCHAR`.
+
+    https://github.com/ottogroup/koality/issues/592
+    """
+    regex = {
+        "check_type": "RegexMatchCheck",
+        "check_column": "d",
+        "regex_to_match": "^2024-01-10$",
+        "lower_threshold": 1,
+    }
+    executor = _executor(_config(regex, {**regex, "cast": "VARCHAR"}))
+
+    errored, cast = executor.run()
+
+    assert errored["RESULT"] == "ERROR"
+    assert "d is DATE, not text, which a regex matches: set `cast: VARCHAR`" in executor.checks[0].message
+    # Cast in DuckDB at the source
+    assert (cast["RESULT"], cast["VALUE"]) == ("SUCCESS", 1.0)
+    assert executor.checks[1].aggregate_table is not None
+
+
 def test_explain_shows_the_aggregate_queries() -> None:
     """In place of the fetch query of a table whose checks are all computed at the source."""
     explanation = explain(_config(NULLS, ROWS))
