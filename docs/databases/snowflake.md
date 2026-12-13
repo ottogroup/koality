@@ -116,6 +116,14 @@ the user's role decides.
   (`REGEXP_INSTR`, POSIX with Perl's `\d`, `\s` and `\w`), not DuckDB's RE2, so a pattern using syntax only RE2 has
   (e.g. the `(?i)` flag) can match differently. Without `aggregate_at_source`, the rows are fetched and the pattern
   runs in DuckDB.
+- **Collations:** a column, table, schema or account with a case-insensitive collation (e.g. `COLLATE 'en-ci'`)
+  compares and counts its text by it in Snowflake, e.g. `'ok'` and `'OK'` as one value, which koality doesn't detect.
+  So for such a column, a value computed in Snowflake follows the collation, where DuckDB compares exactly: a check
+  computed with `aggregate_at_source` that has a filter on a text value, compares text (a `ValueSetCheck`, a
+  `RangeRatioCheck` with text bounds) or counts distinct values, a `FreshnessCheck`'s latest value or a `DateGapCheck`'s
+  rows per day with a text filter, and a `ReconciliationCheck`'s side there. Set `aggregate_at_source: false` for its
+  checks (e.g. in their bundle's defaults) to compute them in DuckDB
+  ([#508](https://github.com/ottogroup/koality/issues/508)).
 - **Composite keys** of a `DuplicateCheck` computed with `aggregate_at_source` are compared by their values' text in
   Snowflake, so equal values written differently count as different there: the same instant in two `TIMESTAMP_TZ`
   offsets, or a FLOAT `0` and `-0`. Fetched, DuckDB compares the values.

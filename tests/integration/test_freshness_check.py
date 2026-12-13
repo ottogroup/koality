@@ -15,6 +15,7 @@ from koality.exceptions import DatabaseError
 from koality.executor import CheckExecutor
 from koality.explain import explain, to_text
 from koality.models import Config
+from koality.utils import fixed_run_day
 
 pytestmark = pytest.mark.integration
 
@@ -112,6 +113,59 @@ def test_reference_now_counts_to_the_current_time(accessor: str) -> None:
     now = dt.datetime.now(tz=dt.UTC).replace(tzinfo=None)
     expected = (now - dt.datetime(2024, 1, 12, 10)).total_seconds() / 3600  # noqa: DTZ001
     assert result["VALUE"] == pytest.approx(expected, abs=0.1)
+
+
+def test_a_run_for_a_past_day_measures_as_at_its_end(accessor: str) -> None:
+    """Without a date filter, the run's day is the results' DATE and the age's end: its later rows don't count.
+
+    https://github.com/ottogroup/koality/issues/492
+    """
+    conn = duckdb.connect()
+    if accessor:
+        conn.execute(f"ATTACH ':memory:' AS {accessor}")
+    conn.execute(EVENTS.format(p=f"{accessor}." if accessor else ""))
+    check = {
+        "check_type": "FreshnessCheck",
+        "table": "events",
+        "unit": "hours",
+        "check_column": "ts",
+        "lower_threshold": 0,
+    }
+    config = Config.model_validate(
+        {
+            "name": "freshness",
+            "database_setup": "",
+            "database_accessor": accessor,
+            "defaults": {},
+            "check_bundles": [{"name": "b", "checks": [check]}],
+        },
+    )
+
+    with fixed_run_day(dt.date(2024, 1, 10)):
+        (result,) = CheckExecutor(config, duckdb_client=conn, send_alerts=False).run()
+
+    # 2024-01-09 06:30 to the end of 2024-01-10, not 2024-01-12's row to now
+    assert (result["DATE"], result["VALUE"]) == ("2024-01-10", 41.5)
+
+
+def test_the_age_is_measured_when_the_check_runs() -> None:
+    """A row loaded after the check was created isn't newer than the time its age is measured to.
+
+    https://github.com/ottogroup/koality/issues/492
+    """
+    conn = duckdb.connect()
+    conn.execute("SET TimeZone = 'UTC'")
+    conn.execute(EVENTS.format(p=""))
+    check = {"check_type": "FreshnessCheck", "unit": "minutes", "check_column": "ts", "reference": "now"}
+    executor = CheckExecutor(_config("", check), duckdb_client=conn, send_alerts=False)
+    (freshness,) = executor._instantiate_checks()  # noqa: SLF001
+    time.sleep(0.01)
+    conn.execute("INSERT INTO events VALUES (current_date, CAST(now() AS TIMESTAMP), now(), 'A')")
+
+    result = freshness(conn)
+
+    assert result["RESULT"] == "SUCCESS"
+    assert 0 <= result["VALUE"] < 1
 
 
 def test_a_table_without_rows_is_missing_data(accessor: str) -> None:
@@ -395,6 +449,44 @@ def test_a_backend_s_database_error_from_the_latest_value(cause: duckdb.Error | 
         (result,) = executor.run()
         assert result["RESULT"] == "ERROR"
         assert "its latest value couldn't be fetched" in result["DIAGNOSTICS"]["error"]
+
+
+@pytest.mark.parametrize(
+    ("check", "value"),
+    [
+        # B's 2024-01-09 06:30, 41.5 hours before the end of 2024-01-10
+        ({"check_type": "FreshnessCheck", "check_column": "ts", "unit": "hours", "upper_threshold": 48}, 41.5),
+        # 2024-01-08 and 2024-01-10 without a row of B
+        ({"check_type": "DateGapCheck", "window_days": 3, "upper_threshold": 3}, 2.0),
+    ],
+    ids=["freshness", "date gap"],
+)
+def test_a_source_comparing_text_by_a_collation_gives_the_rows_to_duckdb(check: dict[str, Any], value: float) -> None:
+    """With a text filter, its source query is computed in DuckDB on the rows fetched with it, which it re-filters.
+
+    As at SQL Server, whose collation matches more rows (https://github.com/ottogroup/koality/issues/506).
+    """
+    conn = duckdb.connect()
+    conn.execute("ATTACH ':memory:' AS src")
+    conn.execute(EVENTS.format(p="src."))
+    config = _config("src", {**check, "filters": {"shop": {"column": "shop", "value": "B", "type": "identifier"}}})
+    executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
+    executor.backend.compares_text_exactly = False
+    queries: list[str] = []
+    query = executor.backend.query
+    executor.backend.query = lambda sql: queries.append(sql) or query(sql)  # ty: ignore[invalid-assignment]
+
+    (result,) = executor.run()
+
+    assert result["VALUE"] == value
+    (fetched,) = queries
+    assert fetched.startswith("SELECT d, shop")
+    assert "GROUP BY" not in fetched
+    assert "MAX(" not in fetched
+    # `koality explain` shows that query
+    (shown,) = explain(config, executor)["fetch_queries"]
+    assert shown["query"].startswith("SELECT d, shop")
+    assert "(rows of " in shown["table"]
 
 
 @pytest.mark.parametrize(

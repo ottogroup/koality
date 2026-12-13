@@ -145,6 +145,30 @@ def test_a_set_of_text_and_numbers_is_compared_as_text_on_a_text_column(
     ][: len(checks)]
 
 
+def test_a_set_of_text_and_numbers_is_compared_as_text_on_an_enum_column(source: tuple[str, bool]) -> None:
+    """E.g. a Postgres enum: DuckDB cast the text to the numbers' type too (https://github.com/ottogroup/koality/issues/509)."""
+    accessor, at_source = source
+    conn = duckdb.connect()
+    if accessor:
+        conn.execute(f"ATTACH ':memory:' AS {accessor}")
+    p = f"{accessor}." if accessor else ""
+    conn.execute(f"CREATE TABLE {p}orders (d DATE, shop ENUM('DE', 'AT', '5'))")
+    conn.execute(f"INSERT INTO {p}orders VALUES ('2024-01-10', 'DE'), ('2024-01-10', '5'), ('2024-01-10', 'AT')")  # noqa: S608
+    checks = [
+        {**SET, "value_set": ["DE", 5], "lower_threshold": 0},
+        {**SET, "value_set": ["DE", 5, 2.5], "direction": "set_in_values", "lower_threshold": 0},
+    ]
+    executor = CheckExecutor(_config(accessor, *checks, aggregate_at_source=at_source), duckdb_client=conn)
+
+    results = executor.run()
+
+    # DE and 5 of the 3 rows; DE and 5 of the set's 3 values occur
+    assert [(result["RESULT"], result["VALUE"]) for result in results] == [
+        ("SUCCESS", pytest.approx(2 / 3)),
+        ("SUCCESS", pytest.approx(2 / 3)),
+    ]
+
+
 def test_a_set_of_text_and_numbers_lists_the_numbers_as_text() -> None:
     """The set's values that don't occur on a text column."""
     check = {**SET, "value_set": ["DE", 5, 2.5, True], "direction": "set_in_values"}

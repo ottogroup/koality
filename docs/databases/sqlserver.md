@@ -87,12 +87,15 @@ shows each query's plan: a `Mssql Scan` with the T-SQL sent, or a `Mssql Catalog
 
 SQL Server compares text by the column's collation, by default case-insensitive and ignoring trailing spaces (e.g.
 `SQL_Latin1_General_CP1_CI_AS`), where DuckDB compares exactly. Without `aggregate_at_source` that doesn't change a
-check's value: the rows a filter fetches are filtered again in DuckDB, where the checks run (only a `FreshnessCheck`'s
-latest value is found by SQL Server). A value computed at the source would follow the collation: a filter on `'ok'`
+check's value: the rows a filter fetches are filtered again in DuckDB, where the checks run (but for a
+`FreshnessCheck`'s latest value and a `DateGapCheck`'s rows per day, see below). A value computed at the source would follow the collation: a filter on `'ok'`
 would also count the rows with `'OK'` and `'ok '`, and a `DuplicateCheck` would count them as one value. So with
 `aggregate_at_source`, koality doesn't compute a check at SQL Server that has a filter on a text value (a date filter
 is fine), compares text with a `ValueSetCheck`'s values or a `RangeRatioCheck`'s bounds or counts distinct values;
 their rows are fetched, and the values are DuckDB's ([#476](https://github.com/ottogroup/koality/issues/476)). A
-`ReconciliationCheck`'s side in SQL Server (`left_accessor` or `right_accessor`) is always computed there, and so is a
-`FreshnessCheck`'s latest value or a `DateGapCheck`'s rows per day, with or without `aggregate_at_source`: their
-text filters follow the collation ([#506](https://github.com/ottogroup/koality/issues/506)).
+`ReconciliationCheck`'s side in SQL Server (`left_accessor` or `right_accessor`) is always computed there: its text
+filters follow the collation. A `FreshnessCheck`'s latest value or a `DateGapCheck`'s rows per day is computed at the
+source too, with or without `aggregate_at_source`, except with a filter on a text value: then the rows that filter
+selects in SQL Server (only the columns the check reads) are fetched, and the latest value or the rows per day are
+computed in DuckDB, which filters them again ([#506](https://github.com/ottogroup/koality/issues/506)). For a
+`FreshnessCheck`, those are the rows of every day up to the checked one.
