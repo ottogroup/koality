@@ -32,6 +32,7 @@ koality's contract suite runs every check type against each tested database belo
 | Iceberg tables in AWS Glue, S3 Tables | the `iceberg` extension | not tested; follows DuckDB's docs | [AWS](aws.md) |
 | Delta tables in Unity Catalog OSS | the `unity_catalog` and `delta` extensions | CI, emulated (Unity Catalog OSS 0.7.0) | [Databricks and Unity Catalog](unity-catalog.md) |
 | Delta tables in Databricks' Unity Catalog | the `unity_catalog` and `delta` extensions | not tested; follows DuckDB's docs | [Databricks and Unity Catalog](unity-catalog.md) |
+| Databricks through a SQL warehouse | the community `databricks` extension | not tested against Databricks: opt-in live tests exist, never run ([#572](https://github.com/ottogroup/koality/issues/572)) | [Databricks and Unity Catalog](unity-catalog.md#through-a-sql-warehouse) |
 | Google BigQuery | the community `bigquery` extension | CI, emulated and live | [Configuration examples](../configuration.md#examples) |
 | Other databases DuckDB attaches (e.g. MotherDuck) | their extension | not tested | as a DuckDB file |
 | Amazon Athena | AWS's `athena` extension (repository `aws.amazon.com`) | not tested live: opt-in live tests exist, never run ([#189](https://github.com/ottogroup/koality/issues/189)) | [AWS](aws.md#amazon-athena) |
