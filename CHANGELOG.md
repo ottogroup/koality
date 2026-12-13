@@ -283,6 +283,10 @@ Types of changes:
 
 ### Fixed
 
+- Postgres: a filter with negative infinity (`x > -inf`, `value: "-inf"`, also in an `IN` list) selects DuckDB's rows:
+  the `postgres` extension sent it as `'inf'` in the filter it pushes into its scan, so `x > -inf` selected no rows
+  and `x = -inf` the `+Infinity` ones. Such a filter is applied in DuckDB only, and a check with it isn't computed at
+  the source ([#704](https://github.com/ottogroup/koality/issues/704))
 - A key written twice in a mapping of a configuration or an included file (e.g. a second `checks:` of a bundle,
   which dropped the first one's checks) is a configuration error naming the key and its line, not the last one kept
   silently ([#634](https://github.com/ottogroup/koality/issues/634))
@@ -671,6 +675,15 @@ Types of changes:
 
 ### Security
 
+- MySQL and MariaDB: a filter's text value with a backslash (e.g. a Windows path) on a table of the
+  `database_accessor` (or a two-table check's side there) can't change the statement sent to the server any more, and
+  selects DuckDB's rows. The `mysql` extension wrote it unescaped into the filter it pushes
+  into its scan, where MySQL reads a backslash as an escape: other rows, a syntax error, or, with
+  `aggregate_at_source`, a value (e.g. from a `database_setup` variable) that ended the literal and added a condition
+  (`OR 1=1`). Such a filter is applied in DuckDB only, and a check with it isn't computed at the source; a backend says
+  per filter whether its source applies it as DuckDB does (`SqlDialect.filter_at_source`)
+  ([#701](https://github.com/ottogroup/koality/issues/701)). So too at Postgres, which reads a backslash so with
+  `standard_conforming_strings` off ([#716](https://github.com/ottogroup/koality/issues/716))
 - An alert URL that Python's `urlsplit` rejects (e.g. an unclosed `[`, a character NFKC changes in a
   `user:password@`, or a password with an unencoded `?` or `#`) no longer raises out of sending, which skipped the
   other destinations and logged the URL's netloc with its password: that destination's failure is logged without the
