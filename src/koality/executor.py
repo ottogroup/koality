@@ -885,13 +885,13 @@ def _row_group(check: DataQualityCheck) -> frozenset:
 def source_aggregate(check: DataQualityCheck, backend: Backend) -> str | None:
     """Return the check's aggregate in `backend`'s SQL, None if its value isn't computed at the source.
 
-    Not where the source compares text by a collation (`compares_text_exactly`) and the check has a text filter, which
-    would select other rows than in DuckDB (https://github.com/ottogroup/koality/issues/476), nor where it computes
-    aggregates otherwise (`Backend.aggregates_like_duckdb`).
+    Not where a filter of the check selects other rows there than in DuckDB (`_inexact_filter`), e.g. a text filter
+    where the source compares text by a collation (https://github.com/ottogroup/koality/issues/476), nor where it
+    computes aggregates otherwise (`Backend.aggregates_like_duckdb`).
     """
     if not backend.aggregates_like_duckdb:
         return None
-    if not backend.compares_text_exactly and _has_text_filter(_row_group(check)):
+    if _inexact_filter(_row_group(check), backend, check.table):
         return None
     return check.source_aggregate(backend)
 
@@ -955,17 +955,12 @@ def _without_identifier_value(filter_group: frozenset) -> frozenset:
     return (filter_group - {found}) | {(name, without)}
 
 
-def _has_text_filter(filter_group: frozenset) -> bool:
-    """Return whether a filter of `filter_group` (see `_row_group`) compares with text, other than a date filter's."""
-    for _, cfg_items in filter_group:
-        cfg = dict(cfg_items)
-        value = cfg.get("value")
-        # A date filter compares dates; an identifier filter without a value (or "*") selects every row
-        if cfg.get("type") == "date" or (cfg.get("type") == "identifier" and value in (None, "*")):
-            continue
-        if any(isinstance(item, str) for item in (value if isinstance(value, (tuple, list)) else [value])):
-            return True
-    return False
+def _inexact_filter(filter_group: frozenset, backend: Backend, table: str) -> bool:
+    """Return whether a filter of `filter_group` (see `_row_group`) on `table` selects other rows at `backend`.
+
+    Than in DuckDB, or isn't applied there at all (`SqlDialect.filter_at_source`).
+    """
+    return any(backend.filter_at_source(dict(cfg_items), table) != "exact" for _, cfg_items in filter_group)
 
 
 def _aggregate_query(
@@ -991,12 +986,12 @@ def _aggregate_query(
     elif without_values and (identifier := _identifier_value_filter(filter_groups[0])) is not None:
         filter_groups = (filter_groups[0] - {identifier},)
     if len(filter_groups) == 1:
-        condition, _ = _group_condition(filter_groups[0], backend)
+        condition, _ = _group_condition(filter_groups[0], backend, table)
         group_by = ""
     else:
         found = [cast("tuple[str, frozenset]", _identifier_value_filter(filters)) for filters in filter_groups]
-        condition, _ = _group_condition(filter_groups[0] - {found[0]}, backend)
-        values = [_group_condition(frozenset({identifier}), backend)[0] for identifier in found]
+        condition, _ = _group_condition(filter_groups[0] - {found[0]}, backend, table)
+        values = [_group_condition(frozenset({identifier}), backend, table)[0] for identifier in found]
         grouped = "CASE " + " ".join(f"WHEN {value} THEN {index}" for index, value in enumerate(values)) + " END"
         matches = " + ".join(f"CASE WHEN {value} THEN 1 ELSE 0 END" for value in values)
         selected[:0] = [f"{grouped} AS koality_segment", f"SUM({matches}) AS koality_matches"]
@@ -1037,11 +1032,7 @@ freshness_staging = source_query_staging
 
 def fetches_source_rows(check: SourceQueryCheck, backend: Backend) -> bool:
     """Return whether a run fetches the rows of `check`'s source query from `backend` (see `source_fetch`)."""
-    return (
-        not backend.compares_text_exactly
-        and _has_text_filter(_filter_key(check.filters))
-        and check.source_where(backend) is not None
-    )
+    return _inexact_filter(_filter_key(check.filters), backend, check.table) and check.source_where(backend) is not None
 
 
 def source_fetch(check: SourceQueryCheck, backend: Backend) -> tuple[str, bool]:
@@ -1050,7 +1041,8 @@ def source_fetch(check: SourceQueryCheck, backend: Backend) -> tuple[str, bool]:
     Its source query, in `backend`'s SQL; but at a source comparing text by a collation (`compares_text_exactly`), e.g.
     SQL Server, whose extension sends a text filter to it as it is and where it may select more rows (e.g. 'OK' for
     'ok'), a check with a text filter fetches the rows it selects there (only the columns it reads), and its source
-    query is computed on them in DuckDB, which compares exactly (https://github.com/ottogroup/koality/issues/506).
+    query is computed on them in DuckDB, which compares exactly (https://github.com/ottogroup/koality/issues/506). So
+    too with another filter the source doesn't apply as DuckDB does (`SqlDialect.filter_at_source`).
     """
     table_ref = backend.table_ref(check.table)
     if not fetches_source_rows(check, backend) or (where := check.source_where(backend)) is None:
@@ -1125,8 +1117,10 @@ def fetches_remote_rows(check: TwoTableCheck, side: Literal["left", "right"], ba
     """
     if not backend.aggregates_like_duckdb:
         return True
-    filters = check.filters_left if side == "left" else check.filters_right
-    return not backend.compares_text_exactly and _has_text_filter(_filter_key(filters))
+    filters, table = (
+        (check.filters_left, check.left_table) if side == "left" else (check.filters_right, check.right_table)
+    )
+    return _inexact_filter(_filter_key(filters), backend, table)
 
 
 def remote_fetch(check: TwoTableCheck, side: Literal["left", "right"], backend: Backend) -> tuple[str, bool]:
@@ -1135,9 +1129,11 @@ def remote_fetch(check: TwoTableCheck, side: Literal["left", "right"], backend: 
     Its `remote_query`, in `backend`'s SQL; but at a source comparing text by a collation (`compares_text_exactly`),
     e.g. SQL Server, a side with a text filter fetches the rows its filters select there (`source_filters`, only the
     columns it reads), and its `remote_query` is computed on them in DuckDB, which filters them again exactly
-    (https://github.com/ottogroup/koality/issues/528).
+    (https://github.com/ottogroup/koality/issues/528). So too with another filter the source doesn't apply as DuckDB
+    does (`SqlDialect.filter_at_source`).
     """
-    table_ref = backend.table_ref(check.left_table if side == "left" else check.right_table)
+    table = check.left_table if side == "left" else check.right_table
+    table_ref = backend.table_ref(table)
     if not fetches_remote_rows(check, side, backend):
         return check.remote_query(side, backend, table_ref), False
     filters = check.filters_left if side == "left" else check.filters_right
@@ -1145,18 +1141,24 @@ def remote_fetch(check: TwoTableCheck, side: Literal["left", "right"], backend: 
     columns = [*read, *sorted(_filter_columns(filters, fetched=False))]
     select = "*" if "*" in columns else _fetched_select(columns, backend)
     where = DataQualityCheck.assemble_where_statement(
-        source_filters(filters, backend),
+        source_filters(filters, backend, table),
         strip_dotted_columns=False,
         dialect=backend,
     )
     return f"SELECT {select} FROM {table_ref} {where}", True  # noqa: S608
 
 
-def _group_condition(filter_group: frozenset, backend: Backend, *, fetched: bool = False) -> tuple[str, str]:
+def _group_condition(
+    filter_group: frozenset,
+    backend: Backend,
+    table: str | None = None,
+    *,
+    fetched: bool = False,
+) -> tuple[str, str]:
     """Return the condition of one check's filter group (its filters ANDed) and that of its date filters alone.
 
     Either is "" without conditions; a group without any selects all rows. With `fetched`, of rows DuckDB filters
-    again, without the filters the source would apply otherwise (see `source_filters`).
+    again, without the filters the source doesn't apply to the rows of `table` as DuckDB does (see `source_filters`).
     """
     filters: dict[str, dict[str, Any]] = {}
     ranges = []
@@ -1180,12 +1182,12 @@ def _group_condition(filter_group: frozenset, backend: Backend, *, fetched: bool
         return [condition] if (condition := statement.strip().removeprefix("WHERE").strip()) else []
 
     dates = where({name: cfg for name, cfg in filters.items() if cfg.get("type") == "date"})
-    applied = source_filters(filters, backend) if fetched else filters
+    applied = source_filters(filters, backend, table) if fetched else filters
     condition = " AND ".join(f"({condition})" for condition in [*ranges, *where(applied)])
     return condition, " AND ".join(f"({condition})" for condition in [*ranges, *dates])
 
 
-def _fetch_where(filter_groups: Iterable[frozenset], backend: Backend) -> str:
+def _fetch_where(filter_groups: Iterable[frozenset], backend: Backend, table: str | None = None) -> str:
     """Return the WHERE clause of the rows any of the checks' filter groups selects ("" for all rows).
 
     Each group is one check's rows (its filters, with a rolling window's date range instead of its day), so the
@@ -1195,7 +1197,7 @@ def _fetch_where(filter_groups: Iterable[frozenset], backend: Backend) -> str:
     """
     groups: set[tuple[str, str]] = set()
     for filter_group in filter_groups:
-        condition, date_condition = _group_condition(filter_group, backend, fetched=True)
+        condition, date_condition = _group_condition(filter_group, backend, table, fetched=True)
         if not condition:
             return ""
         groups.add((condition, date_condition))
@@ -1300,7 +1302,7 @@ def fetch_query(
                 select_parts.append(f"{backend.column(col)}{alias}")
         columns = ", ".join(select_parts)
 
-    where = _fetch_where(requirements["filters"], backend)
+    where = _fetch_where(requirements["filters"], backend, table)
     return f"""
             SELECT {columns}
             FROM {backend.table_ref(table)}
