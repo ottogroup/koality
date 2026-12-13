@@ -21,6 +21,7 @@ koality's contract suite runs every check type against each tested database belo
 | MySQL, MariaDB | the `mysql` extension | CI, emulated (MySQL 8.4, MariaDB 11.4) | [MySQL and MariaDB](mysql.md) |
 | SQL Server | the community `mssql` extension | CI, emulated (SQL Server 2022) | [SQL Server](sqlserver.md) |
 | ClickHouse | the community `clickhouse_scanner` extension | CI, emulated (ClickHouse 25.8) | [ClickHouse](clickhouse.md) |
+| Oracle | the community `oracle_scanner` or `oracle` extension | not tested: the services suite has no Oracle yet ([#571](https://github.com/ottogroup/koality/issues/571)) | [Oracle](oracle.md) |
 | Files on S3 (Parquet, CSV, JSON) | the `httpfs` extension | CI, emulated (moto) | [AWS](aws.md) |
 | Iceberg tables via a REST catalog | the `iceberg` extension | CI, emulated (Iceberg REST fixture) | [AWS](aws.md) |
 | Iceberg tables in AWS Glue, S3 Tables | the `iceberg` extension | not tested; follows DuckDB's docs | [AWS](aws.md) |

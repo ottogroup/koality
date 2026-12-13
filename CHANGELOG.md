@@ -26,6 +26,9 @@ Types of changes:
   tables, how NULLs, times and `FixedString` arrive) and tested: the contract suite against emulated services runs
   every check type against ClickHouse 25.8 and writes `result_table` and `keys_table` to it. It works through the
   default backend ([#568](https://github.com/ottogroup/koality/issues/568))
+- Oracle, through the community `oracle_scanner` or `oracle` extension, has a docs page: the configuration and where
+  Oracle could give other values than DuckDB (empty strings as NULL, linguistic comparisons, aggregate pushdown, a
+  `NUMBER` without precision as text). It isn't tested yet ([#571](https://github.com/ottogroup/koality/issues/571))
 - `window_days`: a check of a column's values or statistics (e.g. a `NullRatioCheck`, `SumCheck` or `ValueSetCheck`
   with a `value_set`) computes its value over a window of that many days, the date filter's day included, instead of
   the day's rows alone; its metric name ends in `_<window_days>d`. Not for a `CountCheck` or the checks with a window
