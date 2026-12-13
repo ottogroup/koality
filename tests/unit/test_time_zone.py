@@ -8,7 +8,7 @@ import pytest
 from koality.backends import BigQueryBackend
 from koality.backends.redshift import RedshiftBackend
 from koality.backends.snowflake import SnowflakeBackend
-from koality.checks import _epoch_utc
+from koality.checks import _epoch_us_utc
 from koality.exceptions import KoalityError
 from koality.executor import CheckExecutor, create_checks, day_configs
 from koality.models import Config
@@ -78,8 +78,8 @@ def test_the_sql_of_a_time_zone() -> None:
     """A day's end and timestamps without a time zone; without one, the SQL is as before."""
     assert "TIMESTAMPTZ '2024-01-06 00:00:00+00'" in DUCKDB_DIALECT.through_day("x", "2024-01-05")
     assert "TIMESTAMPTZ '2024-01-05 13:00:00+00'" in DUCKDB_DIALECT.through_day("x", "2024-01-05", "Australia/Sydney")
-    assert "ELSE epoch(CAST(x AS TIMESTAMP))" in _epoch_utc("x")
-    assert "ELSE epoch(timezone('Europe/Berlin', CAST(x AS TIMESTAMP)))" in _epoch_utc("x", "Europe/Berlin")
+    assert "ELSE epoch_us(CAST(x AS TIMESTAMP))" in _epoch_us_utc("x")
+    assert "ELSE epoch_us(timezone('Europe/Berlin', CAST(x AS TIMESTAMP)))" in _epoch_us_utc("x", "Europe/Berlin")
 
 
 @pytest.mark.parametrize("backend_type", [BigQueryBackend, SnowflakeBackend, RedshiftBackend])

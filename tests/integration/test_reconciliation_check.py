@@ -136,6 +136,114 @@ def test_a_failed_check_shows_both_aggregates(accessor: str) -> None:
     }
 
 
+# The same DOUBLEs in another order, whose sums differ in their last bit
+SAME_DOUBLES = """
+CREATE TABLE {p}src AS SELECT * FROM (VALUES (0.1::DOUBLE), (0.2), (0.3)) t(amount);
+CREATE TABLE {p}tgt AS SELECT * FROM (VALUES (0.3::DOUBLE), (0.2), (0.1)) t(amount);
+"""
+
+
+def _run_same_doubles(accessor: str, **options: Any) -> tuple[dict, ReconciliationCheck]:  # noqa: ANN401
+    conn = duckdb.connect()
+    if accessor:
+        conn.execute(f"ATTACH ':memory:' AS {accessor}")
+    conn.execute(SAME_DOUBLES.format(p=f"{accessor}." if accessor else ""))
+    check = {
+        "check_type": "ReconciliationCheck",
+        "left_table": "src",
+        "right_table": "tgt",
+        "name": "diff",
+        "aggregate": "SUM(amount)",
+        "lower_threshold": 0,
+        "upper_threshold": 0,
+        **options,
+    }
+    executor = CheckExecutor(_config(accessor, check), duckdb_client=conn, send_alerts=False)
+    (result,) = executor.run()
+    (reconciliation,) = executor.checks
+    assert isinstance(reconciliation, ReconciliationCheck)
+    return result, reconciliation
+
+
+def test_the_same_doubles_in_another_order_reconcile(accessor: str) -> None:
+    """The relative difference leaves out floating-point error: 0, not -1.85e-16.
+
+    https://github.com/ottogroup/koality/issues/644
+    """
+    result, _ = _run_same_doubles(accessor)
+
+    assert (result["VALUE"], result["RESULT"]) == (0, "SUCCESS")
+
+
+def test_a_failure_message_tells_the_aggregates_apart(accessor: str) -> None:
+    """The absolute difference isn't rounded; the message shows the aggregates with the digits that differ.
+
+    https://github.com/ottogroup/koality/issues/644
+    """
+    result, check = _run_same_doubles(accessor, difference="absolute")
+
+    assert result["RESULT"] == "FAIL"
+    assert check.message is not None
+    assert check.message.endswith("The left (right) aggregate: 0.6000000000000001 (0.6).")
+
+
+def test_the_relative_difference_of_whole_numbers_is_exact(accessor: str) -> None:
+    """Not rounded to 9 decimals: one row of 3 billion differs (https://github.com/ottogroup/koality/issues/644)."""
+    check = _check(
+        aggregate="COUNT(*) + 2999999997",
+        aggregate_right="COUNT(*) + 2999999998",
+        lower_threshold=0,
+        upper_threshold=0,
+    )
+
+    (result,) = _run(accessor, check)
+
+    assert (result["VALUE"], result["RESULT"]) == (pytest.approx(1 / 3e9), "FAIL")
+
+
+@pytest.mark.parametrize(
+    ("left", "right"),
+    [
+        # A cent of 20 billion, as DECIMALs
+        (
+            "MAX(CAST(amount AS DECIMAL(18, 2))) * 0 + 20000000000.01",
+            "MAX(CAST(revenue AS DECIMAL(18, 2))) * 0 + 20000000000.02",
+        ),
+        # A row of 5 trillion, as counts
+        ("COUNT(*) + 4999999999997", "COUNT(*) + 4999999999998"),
+    ],
+)
+def test_exact_aggregates_differ_by_their_last_unit(accessor: str, left: str, right: str) -> None:
+    """Only a DOUBLE aggregate's difference within floating-point error is 0.
+
+    https://github.com/ottogroup/koality/issues/644
+    """
+    check = _check(aggregate=left, aggregate_right=right, lower_threshold=0, upper_threshold=0)
+
+    (result,) = _run(accessor, check)
+
+    assert result["RESULT"] == "FAIL"
+    assert 0 < result["VALUE"] < 1e-12
+
+
+@pytest.mark.parametrize(
+    ("left", "right"),
+    [("5", "'inf'"), ("'inf'", "5"), ("'nan'", "5"), ("'nan'", "'nan'"), ("'inf'", "'inf'")],
+)
+def test_a_nan_or_infinite_double_aggregate_isn_t_within_the_tolerance(left: str, right: str) -> None:
+    """NaN and infinite differences fail, as without the tolerance (https://github.com/ottogroup/koality/issues/644)."""
+    check = _check(
+        aggregate=f"MAX(amount) * 0 + CAST({left} AS DOUBLE)",
+        aggregate_right=f"MAX(revenue) * 0 + CAST({right} AS DOUBLE)",
+        lower_threshold=0,
+        upper_threshold=0,
+    )
+
+    (result,) = _run("", check)
+
+    assert result["RESULT"] == "FAIL"
+
+
 def test_an_aggregate_of_more_than_one_row_errors() -> None:
     """A column that isn't aggregated has a value per row: an error, not one of them compared."""
     (result,) = _run("", _check(aggregate="amount", aggregate_right="revenue", upper_threshold=1))
@@ -320,7 +428,7 @@ def test_staging_again_clears_an_earlier_staging_s_error() -> None:
     ("options", "message"),
     [
         ({"right_table": "nope"}, "Failed to compute the aggregate of nope at mart"),
-        ({"right_accessor": "other"}, "Database accessor 'other' not found"),
+        ({"right_accessor": "other"}, "Database accessor 'other' isn't an attached database"),
     ],
 )
 def test_a_missing_table_or_database_stops_the_run(options: dict[str, Any], message: str) -> None:

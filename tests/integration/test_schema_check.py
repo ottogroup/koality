@@ -248,3 +248,21 @@ def test_explain_shows_the_pseudo_columns_left_out(monkeypatch: pytest.MonkeyPat
     explanation = explain(_config("src", {**check, "upper_threshold": 0}))
 
     assert "NOT IN ('_PARTITIONTIME')" in explanation["checks"][0]["query"]
+
+
+@pytest.mark.parametrize("forbidden", ["KUNDE_İD", "kunde_*", "ΣΟΣ", "σοσ", "?Ο?"])  # noqa: RUF001
+def test_a_forbidden_name_is_lower_cased_as_duckdb_lower_cases_the_columns(accessor: str, forbidden: str) -> None:
+    """Both sides by DuckDB's LOWER, which differs from Python's lower() for İ or a final Σ.
+
+    https://github.com/ottogroup/koality/issues/645
+    """
+    conn = duckdb.connect()
+    if accessor:
+        conn.execute(f"ATTACH ':memory:' AS {accessor}")
+    table = f"{accessor}.orders" if accessor else "orders"
+    conn.execute(f'CREATE TABLE {table} (d DATE, "KUNDE_İD" INTEGER, "ΣΟΣ" INTEGER)')
+    check = {"check_type": "SchemaCheck", "expected": {"d": "DATE"}, "forbidden": [forbidden], "upper_threshold": 0}
+
+    (result,) = CheckExecutor(_config(accessor, check), duckdb_client=conn, send_alerts=False).run()
+
+    assert (result["VALUE"], result["RESULT"]) == (1, "FAIL")

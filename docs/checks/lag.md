@@ -38,30 +38,31 @@ two columns as the check's column (`event_time, loaded_at`).
 ## Value
 
 `QUANTILE_CONT(end_column − start_column, quantile)` in `unit` over the day's rows, interpolated between the two
-nearest lags and rounded to 3 decimals; rows with a NULL in either column are left out. Named
+nearest lags; rows with a NULL in either column are left out. It isn't rounded, so a second over an
+`upper_threshold` fails it in any unit ([#643](https://github.com/ottogroup/koality/issues/643)). Named
 `<start_column>_<end_column>_lag_quantile_<quantile>_<unit>`, e.g. `event_time_loaded_at_lag_quantile_0_95_minutes`.
 The check passes if `lower_threshold <= value <= upper_threshold`.
 
 ## Generated SQL
 
 The query koality runs for the example above, on the rows it fetched for the checked day (see `koality explain`).
-Each timestamp is read as seconds since 1970 in UTC, whatever its type (see the time zones below):
+Each timestamp is read as microseconds since 1970 in UTC, whatever its type (see the time zones below):
 
 ```sql
 SELECT
-    ROUND(QUANTILE_CONT((
-        CASE
-            WHEN typeof(loaded_at) = 'TIMESTAMP WITH TIME ZONE' THEN epoch(CAST(loaded_at AS TIMESTAMPTZ))
-            WHEN regexp_matches(typeof(loaded_at), '^\w*VARCHAR(\((\d+|MAX)\))?$') AND regexp_matches(upper(trim(CAST(loaded_at AS VARCHAR))), '[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?\s*[^0-9:.\s]\S*$') THEN epoch(CAST(regexp_replace(upper(trim(CAST(loaded_at AS VARCHAR))), '\s+([+-][0-9]|Z$)', '\1') AS TIMESTAMPTZ))
-            ELSE epoch(CAST(loaded_at AS TIMESTAMP))
-        END
+    QUANTILE_CONT((
+        CAST(CASE
+            WHEN typeof(loaded_at) = 'TIMESTAMP WITH TIME ZONE' THEN epoch_us(CAST(loaded_at AS TIMESTAMPTZ))
+            WHEN regexp_matches(typeof(loaded_at), '^\w*VARCHAR(\((\d+|MAX)\))?$') AND regexp_matches(upper(trim(CAST(loaded_at AS VARCHAR))), '[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?\s*[^0-9:.\s]\S*$') THEN epoch_us(CAST(regexp_replace(upper(trim(CAST(loaded_at AS VARCHAR))), '\s+([+-][0-9]|Z$)', '\1') AS TIMESTAMPTZ))
+            ELSE epoch_us(CAST(loaded_at AS TIMESTAMP))
+        END AS HUGEINT)
         -
         CASE
-            WHEN typeof(event_time) = 'TIMESTAMP WITH TIME ZONE' THEN epoch(CAST(event_time AS TIMESTAMPTZ))
-            WHEN regexp_matches(typeof(event_time), '^\w*VARCHAR(\((\d+|MAX)\))?$') AND regexp_matches(upper(trim(CAST(event_time AS VARCHAR))), '[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?\s*[^0-9:.\s]\S*$') THEN epoch(CAST(regexp_replace(upper(trim(CAST(event_time AS VARCHAR))), '\s+([+-][0-9]|Z$)', '\1') AS TIMESTAMPTZ))
-            ELSE epoch(CAST(event_time AS TIMESTAMP))
+            WHEN typeof(event_time) = 'TIMESTAMP WITH TIME ZONE' THEN epoch_us(CAST(event_time AS TIMESTAMPTZ))
+            WHEN regexp_matches(typeof(event_time), '^\w*VARCHAR(\((\d+|MAX)\))?$') AND regexp_matches(upper(trim(CAST(event_time AS VARCHAR))), '[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?\s*[^0-9:.\s]\S*$') THEN epoch_us(CAST(regexp_replace(upper(trim(CAST(event_time AS VARCHAR))), '\s+([+-][0-9]|Z$)', '\1') AS TIMESTAMPTZ))
+            ELSE epoch_us(CAST(event_time AS TIMESTAMP))
         END
-    ) / 60, 0.95), 3) AS event_time_loaded_at_lag_quantile_0_95_minutes
+    ), 0.95) / 60000000 AS event_time_loaded_at_lag_quantile_0_95_minutes
 FROM
     "events"
 WHERE

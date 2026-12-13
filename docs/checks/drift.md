@@ -36,8 +36,9 @@ Plus the [options every check has](index.md#options-of-every-check).
 ## Value
 
 The checked day's values are compared with those of the `reference_days` days before it; NULLs don't count, and the
-other filters (e.g. an identifier filter) apply to both. Named `<column>_psi`, `<column>_psi_<bins>_bins` or
-`<column>_ks`. The check passes if `lower_threshold <= value <= upper_threshold`.
+other filters (e.g. an identifier filter) apply to both. The value isn't rounded, so a drift just above an
+`upper_threshold` fails it ([#643](https://github.com/ottogroup/koality/issues/643)). Named `<column>_psi`,
+`<column>_psi_<bins>_bins` or `<column>_ks`. The check passes if `lower_threshold <= value <= upper_threshold`.
 
 - **`psi`:** `SUM((actual - expected) * LN(actual / expected))` over the categories, where `actual` is a category's
   share of the checked day's values and `expected` its share of the reference days'. A share below 0.0001 (e.g. 0)
@@ -85,7 +86,7 @@ WITH
             value
     )
 SELECT
-    ROUND(SUM((actual - expected) * LN(actual / expected)), 4) AS payment_method_psi
+    SUM((actual - expected) * LN(actual / expected)) AS payment_method_psi
 FROM
     shares
 ```
