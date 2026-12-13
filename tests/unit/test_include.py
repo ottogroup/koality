@@ -207,3 +207,41 @@ def test_a_bundle_named_with_a_quote_is_listed(tmp_path: Path) -> None:
     result = CliRunner().invoke(cli, ["validate", "--config_path", str(config_path)])
     assert result.exit_code == EXIT_ERROR
     assert 'check_bundles.1 ("o\'reilly"): ' in result.output
+
+
+def test_the_configurations_own_file_in_another_spelling(tmp_path: Path) -> None:
+    """In another case, on a case-insensitive file system, isn't read as a bundle either.
+
+    https://github.com/ottogroup/koality/issues/640
+    """
+    config_path = _write(tmp_path, {"dqm/orders.yaml": _bundle("orders")}, "'*.yaml'")
+    other_spelling = config_path.with_name("Checks.yaml")
+    if not other_spelling.exists():
+        pytest.skip("a case-sensitive file system")
+    assert _names(Config.from_yaml(config_path.read_text(), path=other_spelling)) == ["own", "orders"]
+
+
+def test_a_file_matched_in_another_case_is_read_once(tmp_path: Path) -> None:
+    """On a case-insensitive file system (https://github.com/ottogroup/koality/issues/640)."""
+    config_path = _write(tmp_path, {"dqm/bundles/a.yaml": _bundle("a")}, "[bundles/a.yaml, bundles/A.yaml]")
+    if not (config_path.parent / "bundles" / "A.yaml").exists():
+        pytest.skip("a case-sensitive file system")
+    assert _names(Config.from_yaml(config_path.read_text(), path=config_path)) == ["own", "a"]
+
+
+def test_a_file_matched_by_a_hard_link_is_read_once(tmp_path: Path) -> None:
+    """Https://github.com/ottogroup/koality/issues/640."""
+    config_path = _write(tmp_path, {"dqm/bundles/a.yaml": _bundle("a")})
+    try:
+        (config_path.parent / "bundles" / "z.yaml").hardlink_to(config_path.parent / "bundles" / "a.yaml")
+    except OSError:
+        pytest.skip("no hard links")
+    assert _names(Config.from_yaml(config_path.read_text(), path=config_path)) == ["own", "a"]
+
+
+def test_a_bundle_without_checks_is_an_error(tmp_path: Path) -> None:
+    """As the model and the JSON Schema declare (https://github.com/ottogroup/koality/issues/635)."""
+    config_path = _write(tmp_path, {"dqm/bundles/x.yaml": "name: x\ndefaults: {table: orders}\n"})
+    result = CliRunner().invoke(cli, ["validate", "--config_path", str(config_path)])
+    assert result.exit_code == EXIT_ERROR
+    assert "check_bundles.1.checks\n  Field required" in result.output

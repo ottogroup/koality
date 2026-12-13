@@ -34,7 +34,46 @@ class _YamlLoader(yaml.SafeLoader):
     PyYAML follows YAML 1.1, which reads an unquoted yes/no/on/off (any case, e.g. the country code NO) as a boolean,
     12:30 as the base-60 number 750 and 010 as the octal number 8, so a filter value silently changes. In YAML 1.2,
     only true/false are booleans, 12:30 stays text and 010 is 10. Dates are still read as dates.
+
+    A key written twice in a mapping is an error, as YAML 1.2 requires (PyYAML keeps the last one, which e.g. silently
+    drops a bundle's first `checks`: https://github.com/ottogroup/koality/issues/634). A key of a merge (`<<: *base`)
+    can still be written again, which overrides the merged one.
     """
+
+    def __init__(self, stream: str) -> None:
+        """Read `stream`, as PyYAML's loader does."""
+        super().__init__(stream)
+        # The mappings whose keys were checked, by their node's id
+        self._checked_mappings: set[int] = set()
+
+    def flatten_mapping(self, node: yaml.MappingNode) -> None:
+        """Merge the mappings of `node`'s merge keys into it, after checking that no key of its own is written twice.
+
+        Here, as this is the first that changes a mapping's node: its merged keys come before its own, and it's
+        flattened in place, e.g. as a mapping merged into another one before its own construction.
+        """
+        if id(node) not in self._checked_mappings:
+            self._checked_mappings.add(id(node))
+            seen: set = set()
+            for key_node, _ in node.value:
+                if key_node.tag == "tag:yaml.org,2002:merge":
+                    # Not a merged key, but `<<` itself can't be written twice either (`<<: [*a, *b]` merges both)
+                    key_node = yaml.ScalarNode("tag:yaml.org,2002:str", "<<", key_node.start_mark)  # noqa: PLW2901
+                elif key_node.tag == "tag:yaml.org,2002:value":
+                    # A key `=`, which PyYAML's flattening reads as text
+                    key_node.tag = "tag:yaml.org,2002:str"
+                # Also keys that are equal in Python (true, 1 and 1.0), which its dict keeps one of
+                key = self.construct_object(key_node, deep=True)
+                try:
+                    duplicate = key in seen
+                except TypeError:
+                    # An unhashable key, which PyYAML reports
+                    continue
+                if duplicate:
+                    context, msg = "while constructing a mapping", f"found duplicate key {key!r}"
+                    raise yaml.constructor.ConstructorError(context, node.start_mark, msg, key_node.start_mark)
+                seen.add(key)
+        super().flatten_mapping(node)
 
 
 _YAML_12_INT = re.compile(r"^(?:[-+]?[0-9]+|0o[0-7]+|0x[0-9a-fA-F]+)$")
@@ -158,8 +197,8 @@ def _included_files(patterns: object, path: Path | str | None) -> list[Path]:
         msg = "include takes a file's path or a glob pattern, or a list of them, relative to the configuration's file"
         raise ValueError(msg)
     directory = Path(path).parent if path is not None else Path()
-    own = Path(path).resolve() if path is not None else None
-    seen: set[Path] = set()
+    own = _file_identity(Path(path)) if path is not None else None
+    seen: set[object] = set()
     files: list[Path] = []
     for pattern in patterns:
         matched = [
@@ -171,15 +210,29 @@ def _included_files(patterns: object, path: Path | str | None) -> list[Path]:
             # A path with glob's special characters, e.g. bundles/[eu].yaml
             matched = [directory / pattern]
         # Without the configuration's own file, which e.g. *.yaml matches
-        matched = [file for file in matched if file.resolve() != own]
+        matched = [file for file in matched if _file_identity(file) != own]
         if not matched:
             msg = f"include {pattern!r} matches no file in {str(directory)!r}"
             raise ValueError(msg)
         for file in matched:
-            if (resolved := file.resolve()) not in seen:
-                seen.add(resolved)
+            if (identity := _file_identity(file)) not in seen:
+                seen.add(identity)
                 files.append(file)
     return files
+
+
+def _file_identity(file: Path) -> object:
+    """Return what tells `file` apart from other files: its device and inode, else its resolved path.
+
+    Not the path alone, which spells a file in several ways on a case-insensitive file system (macOS's default:
+    `Checks.yaml` for `checks.yaml`), as does a hard link anywhere (https://github.com/ottogroup/koality/issues/640).
+    """
+    try:
+        stat = file.stat()
+    except OSError:
+        return file.resolve()
+    # A file system without inodes reports 0
+    return (stat.st_dev, stat.st_ino) if stat.st_ino else file.resolve()
 
 
 def included_bundles_note(error: ValidationError, data: object, sources: Mapping[int, Path]) -> str:
@@ -1993,7 +2046,9 @@ class Config(BaseModel):
                 else:
                     merged_checks.append(check)
 
-            bundle["checks"] = merged_checks
+            if "checks" in bundle:
+                # A bundle without is reported as missing its checks (https://github.com/ottogroup/koality/issues/635)
+                bundle["checks"] = merged_checks
             updated_bundles.append(bundle)
 
         data["check_bundles"] = updated_bundles

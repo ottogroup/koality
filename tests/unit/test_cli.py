@@ -214,6 +214,23 @@ class TestPrintCommand:
         printed = yaml.safe_load(outputs[0])  # JSON is YAML too
         assert printed["check_bundles"][0]["checks"][0]["value_set"] == [True, 3, "cancelled", "open", "shipped"]
 
+    def test_print_yaml_writes_a_shared_date_without_anchors(self, runner: CliRunner, tmp_path: Path) -> None:
+        """A date of the defaults' filter, one object in each check's, in full (https://github.com/ottogroup/koality/issues/637)."""
+        config_path = tmp_path / "checks.yaml"
+        config_path.write_text(
+            VALID_CONFIG.replace(
+                "monitor_only: true",
+                "monitor_only: true\n  filters:\n    day: {column: day, value: 2024-01-10, type: date}",
+            ),
+        )
+
+        result = runner.invoke(cli, ["print", "--config_path", str(config_path)])
+
+        assert result.exit_code == 0, result.output
+        assert "&id" not in result.output
+        assert "*id" not in result.output
+        assert result.output.count("value: 2024-01-10\n") == 2
+
     def test_print_yaml_writes_non_ascii_text_as_it_is(self, runner: CliRunner, tmp_path: Path) -> None:
         r"""Not as escapes such as `\xF6` (https://github.com/ottogroup/koality/issues/577)."""
         config_path = tmp_path / "checks.yaml"
@@ -2221,6 +2238,51 @@ def test_an_error_names_its_causes_while_they_are_koality_s_with_causes() -> Non
     # A chain that comes back to an error ends there
     source.__cause__ = error
     assert _with_causes(error) == "Failed to load data for table missing: Could not read the source"
+
+
+def test_an_error_leaves_out_a_cause_its_message_ends_with() -> None:
+    """E.g. the error naming a check's bundle, which ends with the check's (https://github.com/ottogroup/koality/issues/639)."""
+    source = DatabaseError("requires a filter with type='date'")
+    error = DatabaseError(f"Bundle 'bad', check 0 (RelCountChangeCheck): {source}")
+    error.__cause__ = source
+
+    assert _with_causes(error) == "Bundle 'bad', check 0 (RelCountChangeCheck): requires a filter with type='date'"
+
+
+def test_run_names_a_checks_creation_error_once(runner: CliRunner, tmp_path: Path) -> None:
+    """Https://github.com/ottogroup/koality/issues/639."""
+    config_path = tmp_path / "checks.yaml"
+    config_path.write_text(
+        VALID_CONFIG.replace("check_type: CountCheck", "check_type: RelCountChangeCheck\n        rolling_days: 2"),
+    )
+
+    result = runner.invoke(cli, ["run", "--config_path", str(config_path)])
+
+    assert result.exit_code == EXIT_ERROR
+    assert result.output.count("requires a filter with type='date'") == 1, result.output
+
+
+@pytest.mark.parametrize("bundles", ["[]", "[{name: empty, checks: []}]"])
+def test_a_configuration_without_checks_is_warned_about(
+    runner: CliRunner,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    bundles: str,
+) -> None:
+    """By validate and run, whose green run would read as "all checks passed".
+
+    https://github.com/ottogroup/koality/issues/635
+    """
+    config_path = tmp_path / "checks.yaml"
+    config_path.write_text(f"name: x\ncheck_bundles: {bundles}\n")
+
+    result = runner.invoke(cli, ["validate", "--config_path", str(config_path)])
+    assert result.exit_code == 0, result.output
+    assert "Warning: The configuration has no checks" in result.output
+
+    result = runner.invoke(cli, ["run", "--config_path", str(config_path)])
+    assert result.exit_code == 0, result.output
+    assert "The configuration has no checks" in caplog.text
 
 
 @pytest.mark.parametrize(
