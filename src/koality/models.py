@@ -2,12 +2,14 @@
 """Pydantic models for koality configuration validation."""
 
 import difflib
+import glob
 import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
+from pathlib import Path
 from typing import Annotated, Any, ClassVar, Literal, Self, get_args
 
 import yaml
@@ -17,6 +19,7 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    ValidationError,
     ValidationInfo,
     computed_field,
     field_serializer,
@@ -98,6 +101,107 @@ def load_yaml(text: str) -> Any:  # noqa: ANN401
 
     """
     return yaml.load(text, Loader=_YamlLoader)  # noqa: S506 (a SafeLoader)
+
+
+def include_bundles(data: object, path: Path | str | None = None) -> dict[int, Path]:
+    """Append the bundles of the files a configuration's `include` names to its `check_bundles`, and remove `include`.
+
+    `data` is the configuration read from the file at `path` (see `load_yaml`). `include` is a path or glob pattern
+    (`**` for any subdirectories), or a list of them, relative to `path`'s directory (the current directory without
+    `path`). Each pattern's files are taken in sorted order, after the configuration's own bundles; a file matched
+    twice, or the configuration's own file, is read once, resp. not at all. An included file holds a bundle (a
+    mapping, as an item of `check_bundles`) or a list of bundles; it can't include files itself. The included
+    bundles take the configuration's defaults as its own bundles do, and are validated with them: their names must
+    differ from all others (https://github.com/ottogroup/koality/issues/541).
+
+    Returns:
+        The file of each included bundle, by its index in `check_bundles`.
+
+    Raises:
+        ValueError: If `include` isn't a path or a list of them, a pattern matches no file, or an included file isn't
+            YAML or holds no bundle.
+        OSError: If an included file can't be read.
+
+    """
+    if not isinstance(data, dict) or "include" not in data:
+        return {}
+    files = _included_files(data.pop("include"), path)
+    if not files and data.get("check_bundles") is None:
+        # Reported as missing, rather than a configuration without checks
+        return {}
+    bundles = data.get("check_bundles")
+    bundles = list(bundles) if isinstance(bundles, list) else [] if bundles is None else bundles
+    if not isinstance(bundles, list):
+        # Left for the validation to report
+        return {}
+    sources: dict[int, Path] = {}
+    for file in files:
+        try:
+            content = load_yaml(file.read_text(encoding="utf-8"))
+        except (yaml.YAMLError, ValueError) as e:
+            msg = f"Included file '{file}' is invalid: {e}"
+            raise ValueError(msg) from e
+        if not (isinstance(content, dict) and content) and not (isinstance(content, list) and content):
+            msg = f"Included file '{file}' holds no bundle: expected a bundle (a mapping) or a list of bundles"
+            raise ValueError(msg)
+        for bundle in content if isinstance(content, list) else [content]:
+            sources[len(bundles)] = file
+            bundles.append(bundle)
+    data["check_bundles"] = bundles
+    return sources
+
+
+def _included_files(patterns: object, path: Path | str | None) -> list[Path]:
+    """Return the files `include` (`patterns`) names, relative to the directory of `path`; see `include_bundles`."""
+    patterns = [patterns] if isinstance(patterns, str) else patterns or []
+    if not (isinstance(patterns, list) and all(isinstance(pattern, str) and pattern.strip() for pattern in patterns)):
+        msg = "include takes a file's path or a glob pattern, or a list of them, relative to the configuration's file"
+        raise ValueError(msg)
+    directory = Path(path).parent if path is not None else Path()
+    own = Path(path).resolve() if path is not None else None
+    seen: set[Path] = set()
+    files: list[Path] = []
+    for pattern in patterns:
+        matched = [
+            directory / name
+            for name in sorted(glob.glob(pattern, root_dir=directory, recursive=True))  # noqa: PTH207 (root_dir)
+            if (directory / name).is_file()
+        ]
+        if not matched and (directory / pattern).is_file():
+            # A path with glob's special characters, e.g. bundles/[eu].yaml
+            matched = [directory / pattern]
+        # Without the configuration's own file, which e.g. *.yaml matches
+        matched = [file for file in matched if file.resolve() != own]
+        if not matched:
+            msg = f"include {pattern!r} matches no file in {str(directory)!r}"
+            raise ValueError(msg)
+        for file in matched:
+            if (resolved := file.resolve()) not in seen:
+                seen.add(resolved)
+                files.append(file)
+    return files
+
+
+def included_bundles_note(error: ValidationError, data: object, sources: Mapping[int, Path]) -> str:
+    """Return the files of the included bundles (`sources`, see `include_bundles`) an error of `data` is about.
+
+    Those of its locations' `check_bundles` indices, and those its messages name as a bundle; empty if there are none.
+    """
+    locations = [details["loc"] for details in error.errors()]
+    indices = {loc[1] for loc in locations if loc[:1] == ("check_bundles",) and len(loc) > 1}
+    text = str(error)
+    bundles = data.get("check_bundles") if isinstance(data, dict) else None
+    lines = []
+    for index, file in sorted(sources.items()):
+        bundle = bundles[index] if isinstance(bundles, list) and index < len(bundles) else None
+        name = bundle.get("name") if isinstance(bundle, dict) else None
+        # As the messages name a bundle, e.g. "bundle 'orders'" or "both named 'orders'"
+        named = isinstance(name, str) and any(
+            f"{word} {quoted}" in text for word in ("bundle", "named") for quoted in (repr(name), f"'{name}'")
+        )
+        if index in indices or named:
+            lines.append(f"  check_bundles.{index}" + (f" ({name!r})" if isinstance(name, str) else "") + f": {file}")
+    return "\n".join(["Bundles from included files:", *lines]) if lines else ""
 
 
 # Supported SQL comparison operators
@@ -529,6 +633,20 @@ class _CheckDefaults(_Defaults):
     # Appended to failure messages
     extra_info: str | None = None
     date_info: str | None = None
+    # The names of the filters a check doesn't take from the defaults, e.g. the date filter for a table without its
+    # column; see `Config.propagate_defaults_to_checks` (https://github.com/ottogroup/koality/issues/549)
+    drop_filters: list[str] | None = None
+
+    @field_validator("drop_filters", mode="before", json_schema_input_type=list[str] | None)
+    @classmethod
+    def split_filter_names(cls, value: object) -> object:
+        """Accept the names as text separated by commas, as `-o check_bundles.<b>.drop_filters=day,shop` sets them."""
+        return _names(value)
+
+
+def _names(value: object) -> object:
+    """Return text of names separated by commas (e.g. "day, shop") as their list, anything else as it is."""
+    return [name.strip() for name in value.split(",") if name.strip()] if isinstance(value, str) else value
 
 
 def _reject_unknown_keys(data: object, allowed: frozenset[str]) -> None:
@@ -650,6 +768,10 @@ class _GlobalDefaults(_Defaults):
     def reject_unknown_keys(cls, data: object) -> object:
         """Allow run-level settings and any key of any check type, since defaults are merged into all checks."""
         _reject_unknown_keys(data, _CHECK_FIELDS | frozenset(cls.model_fields) | frozenset(cls.model_computed_fields))
+        if isinstance(data, dict) and data.get("drop_filters") is not None:
+            # https://github.com/ottogroup/koality/issues/549
+            msg = "drop_filters is for a bundle's defaults or a check: leave a filter out of the defaults instead"
+            raise ValueError(msg)
         # persist_results is derived from result_table; it is only accepted so that printed configs validate again
         if isinstance(data, dict) and "persist_results" in data:
             if data["persist_results"] != (data.get("result_table") is not None):
@@ -1517,6 +1639,12 @@ def _all_filters(check: _Check) -> list[tuple[str, str, FilterConfig]]:
     return [(field, name, config) for field in fields for name, config in (getattr(check, field, None) or {}).items()]
 
 
+def _sides_give_column(check: _Check, name: str) -> bool:
+    """Return whether a two-table check's table filters both give a shared filter (`name`) its column."""
+    sides = (getattr(check, "filters_left", None), getattr(check, "filters_right", None))
+    return all(side is not None and name in side and side[name].column is not None for side in sides)
+
+
 def _identifier_filters(check: _Check) -> list[tuple[str, FilterConfig]]:
     """Return a check's identifier filters by name, also a MatchRateCheck's table-specific ones.
 
@@ -1586,6 +1714,37 @@ def _validate_date_value(config: FilterConfig, label: str) -> None:
             raise ValueError(msg) from None
 
 
+def _dropped_filters(
+    names: object,
+    defaults_filters: tuple[object, object],
+    where: str,
+    *,
+    of_bundle: bool = False,
+) -> set[str]:
+    """Return the names of the defaults' filters a `drop_filters` (`names`) of a check or a bundle's defaults drops.
+
+    `defaults_filters` are the global and the bundle's filters as written; `where` names the drop_filters' check or
+    bundle defaults (`of_bundle`); the global defaults' drop_filters is rejected. Raises a ValueError for a name that
+    isn't a filter of the defaults, or a filter dropped by the bundle's defaults that set it
+    (https://github.com/ottogroup/koality/issues/549).
+    """
+    names = _names(names)
+    if not (isinstance(names, list) and all(isinstance(name, str) for name in names)):
+        # None drops nothing; anything else than a list of names is reported by the model's validation
+        return set()
+    global_names, bundle_names = (set(filters) if isinstance(filters, dict) else set() for filters in defaults_filters)
+    if unknown := sorted(set(names) - global_names - bundle_names):
+        msg = (
+            f"drop_filters of {where} names {unknown}, but the defaults have no filter of that name; theirs are "
+            f"{sorted(global_names | bundle_names)}"
+        )
+        raise ValueError(msg)
+    if of_bundle and (own := sorted(set(names) & bundle_names)):
+        msg = f"{where[0].upper()}{where[1:]} both set and drop the filters {own}: remove them from filters instead"
+        raise ValueError(msg)
+    return set(names)
+
+
 def _check_defaults(values: dict) -> dict:
     """Return the defaults that are check fields; run-level settings stay global, unknown keys are reported."""
     return {key: value for key, value in values.items() if key in _CHECK_FIELDS}
@@ -1608,6 +1767,12 @@ class _CheckBundle(BaseModel):
     name: str
     defaults: _LocalDefaults = Field(default_factory=_LocalDefaults)
     checks: list[Annotated[CHECK, Field(discriminator="check_type")]]
+
+    @field_validator("defaults", mode="before", json_schema_input_type=_LocalDefaults | None)
+    @classmethod
+    def no_defaults_for_null(cls, value: object) -> object:
+        """Read an empty `defaults:` (null) as no defaults (https://github.com/ottogroup/koality/issues/550)."""
+        return {} if value is None else value
 
 
 class ExtensionConfig(BaseModel):
@@ -1635,24 +1800,55 @@ class Config(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     @classmethod
-    def from_yaml(cls, text: str) -> Self:
+    def from_yaml(cls, text: str, path: Path | str | None = None) -> Self:
         """Validate a configuration from YAML text, read as `koality run` reads it (see `load_yaml`).
 
+        With the bundles of the files its `include` names, relative to the directory of `path`, the file the text was
+        read from (the current directory without one); see `include_bundles`.
+
         Examples:
-            >>> Config.from_yaml(Path("checks.yaml").read_text())  # doctest: +SKIP
+            >>> Config.from_yaml(Path("checks.yaml").read_text(), path="checks.yaml")  # doctest: +SKIP
 
         """
-        return cls.model_validate(load_yaml(text) or {})
+        data = load_yaml(text) or {}
+        include_bundles(data, path)
+        return cls.model_validate(data)
 
     name: str
     # Installed if missing and loaded before database_setup runs, for connections koality creates
     extensions: list[ExtensionConfig] = Field(default_factory=list)
     # Where DuckDB installs and looks for extensions (DuckDB's default: ~/.duckdb/extensions)
     extension_directory: str | None = Field(default=None, min_length=1)
-    database_setup: str
-    database_accessor: str
-    defaults: _GlobalDefaults
+    # SQL run on connecting, e.g. ATTACH; none for tables in DuckDB itself or a connection passed to CheckExecutor
+    database_setup: str = ""
+    # The attached database the tables are in; none for tables in DuckDB itself
+    database_accessor: str = ""
+    defaults: _GlobalDefaults = Field(default_factory=_GlobalDefaults)
     check_bundles: list[_CheckBundle]
+
+    @field_validator("database_setup", "database_accessor", mode="before", json_schema_input_type=str | None)
+    @classmethod
+    def empty_text_for_null(cls, value: object) -> object:
+        """Read an empty key (`database_accessor:`, i.e. null) as none (https://github.com/ottogroup/koality/issues/550)."""
+        return "" if value is None else value
+
+    @field_validator("defaults", mode="before", json_schema_input_type=_GlobalDefaults | None)
+    @classmethod
+    def no_defaults_for_null(cls, value: object) -> object:
+        """Read an empty `defaults:` (null) as no defaults (https://github.com/ottogroup/koality/issues/550)."""
+        return {} if value is None else value
+
+    @model_validator(mode="before")
+    @classmethod
+    def reject_include(cls, data: object) -> object:
+        """Reject an `include` left to read: it names files relative to the configuration's (see `include_bundles`)."""
+        if isinstance(data, dict) and "include" in data:
+            msg = (
+                "include is read with the configuration's file: read it with Config.from_yaml(text, path) or the "
+                "koality CLI, or add the included bundles with include_bundles(data, path) before validating"
+            )
+            raise ValueError(msg)
+        return data
 
     @field_validator("check_bundles")
     @classmethod
@@ -1722,6 +1918,15 @@ class Config(BaseModel):
             bundle_defaults = _defaults_dict(bundle.get("defaults"))
             inherited = {**global_check_defaults, **_check_defaults(bundle_defaults)}
             bundle_filters = _valid_default_filters(bundle_defaults.get("filters"))
+            # The filters as written, also one of an unknown key, which the defaults' validation reports
+            defaults_filters = (defaults.get("filters"), bundle_defaults.get("filters"))
+            # Checked once, also for a bundle without checks
+            bundle_dropped = _dropped_filters(
+                bundle_defaults.get("drop_filters"),
+                defaults_filters,
+                f"the defaults of bundle {bundle.get('name')!r}",
+                of_bundle=True,
+            )
 
             merged_checks = []
             for check in checks:
@@ -1737,8 +1942,21 @@ class Config(BaseModel):
                     merged = {**{key: value for key, value in inherited.items() if key in accepted}, **check}
                     _drop_replaced_defaults(merged, check, bundle_defaults)
 
-                    # Deep merge for 'filters' dict
-                    merged["filters"] = cls._merge_filters(global_filters, bundle_filters, check.get("filters", {}))
+                    # Deep merge for 'filters' dict, without the defaults' filters the check drops
+                    dropped = (
+                        _dropped_filters(
+                            check["drop_filters"],
+                            defaults_filters,
+                            f"check {len(merged_checks)} of bundle {bundle.get('name')!r}",
+                        )
+                        if "drop_filters" in check
+                        else bundle_dropped
+                    )
+                    merged["filters"] = cls._merge_filters(
+                        {name: config for name, config in global_filters.items() if name not in dropped},
+                        {name: config for name, config in bundle_filters.items() if name not in dropped},
+                        check.get("filters", {}),
+                    )
                     _drop_inherited_nulls(merged["filters"], check.get("filters"))
                     _drop_inherited_table_nulls(merged, check)
                     # Key by key, as the filters, a type alone being the checked column's
@@ -1970,8 +2188,11 @@ class Config(BaseModel):
                         if field == "filters"
                         else f"{field}, or in a shared filter of its name, into which it merges"
                     )
-                    # Non-identifier filters must define a column
-                    if config.type != "identifier" and config.column is None:
+                    # Non-identifier filters must define a column, as must an identifier filter with "!=", which asks
+                    # for a condition, with or without a value (https://github.com/ottogroup/koality/issues/586)
+                    if (
+                        config.type != "identifier" or (config.operator == "!=" and not _sides_give_column(check, name))
+                    ) and config.column is None:
                         msg = (
                             f"Filter '{name}'{of_field} in check '{check.check_type}' "
                             f"(bundle '{bundle.name}') is missing a column. "
@@ -2125,10 +2346,29 @@ def config_json_schema() -> dict[str, Any]:
         for key, value in {**{key: check_properties[key] for key in sorted(_CHECK_FIELDS)}, **extra}.items():
             properties.setdefault(key, value)
         defs[name]["additionalProperties"] = False
+    # Only a bundle's defaults or a check drop the global defaults' filters
+    defs["_GlobalDefaults"]["properties"].pop("drop_filters", None)
     for name in ("_GlobalDefaults", "_LocalDefaults"):
         defs[name]["properties"]["check_type"] = {"anyOf": [check_properties["check_type"], {"type": "null"}]}
     for definition in defs.values():
         for value in definition.get("properties", {}).values():
             if isinstance(value.get("default"), float) and not math.isfinite(value["default"]):
                 del value["default"]
+    # Read with the configuration's file, not a field of Config: its bundles may all be in the included files
+    # (https://github.com/ottogroup/koality/issues/541)
+    pattern = {"type": "string", "pattern": r"\S"}
+    schema["properties"]["include"] = {
+        "anyOf": [pattern, {"type": "array", "items": pattern}, {"type": "null"}],
+        "description": (
+            "Files of bundles to add to check_bundles: paths or glob patterns relative to this file, each file a "
+            "bundle or a list of bundles"
+        ),
+        "title": "Include",
+    }
+    schema["required"] = [name for name in schema["required"] if name != "check_bundles"]
+    schema["anyOf"] = [
+        {"required": ["check_bundles"]},
+        # Not null, nor an empty list, which add no bundle
+        {"required": ["include"], "properties": {"include": {"anyOf": [pattern, {"type": "array", "minItems": 1}]}}},
+    ]
     return {"$schema": "https://json-schema.org/draft/2020-12/schema", "$id": SCHEMA_URL, **schema}

@@ -127,6 +127,14 @@ Types of changes:
   value (e.g. a count of 0) with its thresholds, any other check passes without a value; a two-table check with rows
   in one table runs as usual (but a `MatchRateCheck` without rows on the left passes). So a count that should be 0,
   or a table that is empty by design on some days, can pass ([#569](https://github.com/ottogroup/koality/issues/569))
+- `include`: bundles in files of their own, next to one file with the connection and the defaults. It takes paths or
+  glob patterns relative to the including file, each file a bundle or a list of bundles, added to `check_bundles` in
+  sorted order; the CLI (`-o`, `explain`, `validate`, `print`) and `Config.from_yaml(text, path)` read them as if
+  written there, and a validation error names the files of its bundles
+  ([#541](https://github.com/ottogroup/koality/issues/541))
+- `drop_filters`: the names of the defaults' filters a check doesn't take, set on a check or in a bundle's defaults,
+  e.g. the date filter for a table without its column; a check's own filter of a dropped name is its alone. A name
+  that isn't a filter of the defaults is an error ([#549](https://github.com/ottogroup/koality/issues/549))
 - `SchemaCheck`: `allow_extra_columns: false` counts each column of the table that isn't in `expected`, `forbidden`
   each column the table must not have (names with `*` and `?` as wildcards, e.g. `"*_ssn"`); the diagnostics list
   them after the expected ones ([#540](https://github.com/ottogroup/koality/issues/540))
@@ -167,6 +175,10 @@ Types of changes:
   boolean is the text `'true'` or `'false'` then (not `'True'` or `'t'`). Such a set is computed in DuckDB, not at
   the source with `aggregate_at_source`
   ([#546](https://github.com/ottogroup/koality/issues/546))
+- `database_setup`, `database_accessor` and `defaults` are optional: left out or empty (e.g. `database_accessor:`),
+  they're `""`, `""` and `{}`, as configs wrote them out for tables in DuckDB itself; a bundle's empty `defaults:` is
+  none too
+  ([#550](https://github.com/ottogroup/koality/issues/550))
 
 ### Deprecated
 
@@ -418,6 +430,9 @@ Types of changes:
 - A malformed column fetched as rows (e.g. `"my col`, an unbalanced quote) was quietly balanced in the fetch query
   (`"my col"`), so it only failed later in the check's own query; it is fetched as written
   ([#575](https://github.com/ottogroup/koality/issues/575))
+- An identifier filter with `operator: "!="` but no `column` passed validation and filtered nothing, so its check
+  read the rows it was meant to drop; it's now rejected as missing a column, as a filter of another type
+  ([#586](https://github.com/ottogroup/koality/issues/586))
 
 ### Security
 
