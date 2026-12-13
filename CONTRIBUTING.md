@@ -188,6 +188,23 @@ KOALITY_SNOWFLAKE_DATE_COLUMN=ORDER_DATE KOALITY_SNOWFLAKE_DATE=2024-01-31 \
 KOALITY_SNOWFLAKE_RESULTS_SCHEMA=DQ poe test_snowflake_live
 ```
 
+#### Live Amazon Redshift tests
+
+`tests/live_redshift/` checks koality against a real Redshift Serverless workgroup or provisioned cluster through AWS's
+DuckDB `redshift` extension: that it installs and attaches, that the backend's Redshift SQL runs there (the fetch
+query's literals, a `FreshnessCheck`'s source query), that results are written to Redshift and read back, and that
+`validate --connect` finds the columns in `SVV_ALL_COLUMNS`. **They have never been run**: there's no Redshift emulator,
+and the project has no AWS account, so CI doesn't run them. With a workgroup (or `KOALITY_REDSHIFT_CLUSTER` for a
+cluster), run them with credentials from the AWS credential chain and report the result in
+[#567](https://github.com/ottogroup/koality/issues/567):
+
+```bash
+KOALITY_REDSHIFT_LIVE=1 KOALITY_REDSHIFT_REGION=eu-central-1 KOALITY_REDSHIFT_WORKGROUP=analytics \
+KOALITY_REDSHIFT_ACCOUNT_ID=123456789012 KOALITY_REDSHIFT_DATABASE=dev KOALITY_REDSHIFT_TABLE=sales.orders \
+KOALITY_REDSHIFT_COLUMN=amount KOALITY_REDSHIFT_DATE_COLUMN=order_date KOALITY_REDSHIFT_DATE=2024-01-31 \
+KOALITY_REDSHIFT_RESULTS_SCHEMA=dq poe test_redshift_live
+```
+
 ### Code Quality
 
 We use [Ruff](https://docs.astral.sh/ruff/) for linting and formatting. It also formats the Python examples in

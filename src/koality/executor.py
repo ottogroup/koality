@@ -464,8 +464,11 @@ def source_aggregate(check: DataQualityCheck, backend: Backend) -> str | None:
     """Return the check's aggregate in `backend`'s SQL, None if its value isn't computed at the source.
 
     Not where the source compares text by a collation (`compares_text_exactly`) and the check has a text filter, which
-    would select other rows than in DuckDB (https://github.com/ottogroup/koality/issues/476).
+    would select other rows than in DuckDB (https://github.com/ottogroup/koality/issues/476), nor where it computes
+    aggregates otherwise (`Backend.aggregates_like_duckdb`).
     """
+    if not backend.aggregates_like_duckdb:
+        return None
     if not backend.compares_text_exactly and _has_text_filter(_row_group(check)):
         return None
     return check.source_aggregate(backend)
@@ -623,7 +626,12 @@ def remote_staging(
 
 
 def fetches_remote_rows(check: TwoTableCheck, side: Literal["left", "right"], backend: Backend) -> bool:
-    """Return whether a run fetches the rows of a two-table check's side from `backend` (see `remote_fetch`)."""
+    """Return whether a run fetches the rows of a two-table check's side from `backend` (see `remote_fetch`).
+
+    Also at a source that computes aggregates otherwise than DuckDB (`Backend.aggregates_like_duckdb`).
+    """
+    if not backend.aggregates_like_duckdb:
+        return True
     filters = check.filters_left if side == "left" else check.filters_right
     return not backend.compares_text_exactly and _has_text_filter(_filter_key(filters))
 

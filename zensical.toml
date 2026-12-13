@@ -57,6 +57,7 @@ nav = [
     { "AWS (S3, Iceberg)" = "databases/aws.md" },
     { "Databricks and Unity Catalog" = "databases/unity-catalog.md" },
     { "Snowflake" = "databases/snowflake.md" },
+    { "Amazon Redshift" = "databases/redshift.md" },
   ] },
   { "Recipes" = [
     { "GitHub Actions" = "recipes/github-actions.md" },

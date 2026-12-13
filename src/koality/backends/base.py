@@ -83,6 +83,12 @@ class Backend(SqlDialect, abc.ABC):
 
     reads_text_offsets = False
 
+    #: Whether the source computes koality's aggregates as DuckDB does (e.g. an AVG of a CASE of 1e0 and 0e0 as a
+    #: DOUBLE). A source where it doesn't (e.g. Redshift, whose AVG keeps a DECIMAL's scale and an integer's type)
+    #: computes no check's value: with `aggregate_at_source` the check's rows are fetched, and a two-table check's side
+    #: there is computed in DuckDB on the rows it selects (https://github.com/ottogroup/koality/issues/567)
+    aggregates_like_duckdb: ClassVar[bool] = True
+
     def masked(self, text: object) -> str:
         """Return `text` (e.g. an error) as text, with `masked_values` masked (`koality.utils.mask_values`), to log."""
         return mask_values(str(text), self.masked_values)

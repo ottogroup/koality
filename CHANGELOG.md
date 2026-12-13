@@ -29,6 +29,13 @@ Types of changes:
 - Oracle, through the community `oracle_scanner` or `oracle` extension, has a docs page: the configuration and where
   Oracle could give other values than DuckDB (empty strings as NULL, linguistic comparisons, aggregate pushdown, a
   `NUMBER` without precision as text). It isn't tested yet ([#571](https://github.com/ottogroup/koality/issues/571))
+- Amazon Redshift, through AWS's `redshift` extension: a `RedshiftBackend` for a handle it attaches, which isn't a
+  catalog, so koality sends its queries to Redshift through `redshift_query`, in Redshift's SQL (a `?` in a literal as
+  `CHR(63)`, which the driver would read as a parameter marker): only the needed rows and columns are fetched,
+  `result_table` and `keys_table` are written there, and column types come from `SVV_ALL_COLUMNS`.
+  `aggregate_at_source` computes nothing in Redshift, whose `AVG` keeps a `DECIMAL`'s scale (a backend's new
+  `aggregates_like_duckdb`). Not tested against Redshift: opt-in live tests (`tests/live_redshift/`,
+  `poe test_redshift_live`) need an AWS account ([#567](https://github.com/ottogroup/koality/issues/567))
 - `window_days`: a check of a column's values or statistics (e.g. a `NullRatioCheck`, `SumCheck` or `ValueSetCheck`
   with a `value_set`) computes its value over a window of that many days, the date filter's day included, instead of
   the day's rows alone; its metric name ends in `_<window_days>d`. Not for a `CountCheck` or the checks with a window
