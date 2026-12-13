@@ -45,7 +45,10 @@ of the `rolling_days` days before the checked day that are a multiple of `period
 if `lower_threshold <= value <= upper_threshold`.
 
 `aggregate: count` and `distinct_count` compare the counts [`RelCountChangeCheck`](rel_count_change.md) compares
-with `distinct: false` and `true`; this check adds the other aggregates and `period`.
+with `distinct: false` and `true`; this check adds the other aggregates and `period`. As there, a checked day without
+rows has a count of 0, so with [`missing_data: pass`](index.md#missing-data) it's a change of −100% from the days
+before, compared with the thresholds; `sum`, `avg`, `min` and `max` are NULL then, and pass without a value
+([#638](https://github.com/ottogroup/koality/issues/638)).
 
 ## Generated SQL
 

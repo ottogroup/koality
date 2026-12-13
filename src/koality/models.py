@@ -1656,26 +1656,30 @@ class _SchemaCheck(_Check):
 
 
 def forbidden_columns(forbidden: list[str] | None, expected: Mapping[str, str]) -> list[str]:
-    """Return a SchemaCheck's forbidden column names in lower case, once each.
+    """Return a SchemaCheck's forbidden column names, stripped, each once (ignoring case), as first written.
 
     `*` stands for any characters, `?` for one; a name with them doesn't forbid an expected column it matches (e.g.
-    `*_ssn` and an expected `hashed_ssn`), but an expected column can't be forbidden by its name.
+    `*_ssn` and an expected `hashed_ssn`), but an expected column can't be forbidden by its name. The names keep their
+    case: the check lower-cases them in DuckDB, as the table's columns, which may differ from Python's `lower()`
+    (e.g. for `İ`; https://github.com/ottogroup/koality/issues/645).
 
     >>> forbidden_columns(["Email", "*_SSN", "email"], {"hashed_ssn": "VARCHAR"})
-    ['email', '*_ssn']
+    ['Email', '*_SSN']
 
     Raises:
         ValueError: If a name is blank, or an expected column is forbidden by its name.
 
     """
-    patterns = list(dict.fromkeys(pattern.strip().lower() for pattern in forbidden or []))
-    if any(not pattern for pattern in patterns):
+    unique: dict[str, str] = {}
+    for pattern in forbidden or []:
+        unique.setdefault(pattern.strip().lower(), pattern.strip())
+    if "" in unique:
         msg = "forbidden columns can't be blank"
         raise ValueError(msg)
-    if clashes := [column for column in expected if column.lower() in patterns]:
+    if clashes := [column for column in expected if column.lower() in unique]:
         msg = f"expected columns can't be forbidden: {', '.join(clashes)}"
         raise ValueError(msg)
-    return patterns
+    return list(unique.values())
 
 
 # The keys each check type accepts, and every key some check type accepts (defaults may set any of them)

@@ -21,16 +21,18 @@ WITH
         ),
         distributions AS (
             SELECT
-                SUM(COUNT(*) FILTER (WHERE is_current)) OVER (ORDER BY value) / ANY_VALUE(current_rows) AS actual,
-                SUM(COUNT(*) FILTER (WHERE NOT is_current)) OVER (ORDER BY value) / ANY_VALUE(reference_rows)
-                    AS expected
+                SUM(COUNT(*) FILTER (WHERE is_current)) OVER (ORDER BY value) AS actual,
+                SUM(COUNT(*) FILTER (WHERE NOT is_current)) OVER (ORDER BY value) AS expected,
+                ANY_VALUE(current_rows) AS current_rows,
+                ANY_VALUE(reference_rows) AS reference_rows
             FROM
                 days, counts
             GROUP BY
                 value
         )
         SELECT
-            ROUND(MAX(ABS(actual - expected)), 4) AS amount_ks
+            MAX(ABS(actual * reference_rows - expected * current_rows)) * 1e0
+                / (CAST(ANY_VALUE(current_rows) AS DOUBLE) * ANY_VALUE(reference_rows)) AS amount_ks
         FROM
             distributions
 
