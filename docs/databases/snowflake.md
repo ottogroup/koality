@@ -125,6 +125,18 @@ database (e.g. a DuckDB file) with [`result_accessor`](../results.md#results-in-
   rows per day with a text filter, and a `ReconciliationCheck`'s side there. Set `aggregate_at_source: false` for its
   checks (e.g. in their bundle's defaults) to compute them in DuckDB
   ([#508](https://github.com/ottogroup/koality/issues/508)).
+- **The day of a `TIMESTAMP_LTZ` or `TIMESTAMP_TZ` column** (not verified against Snowflake,
+  [#574](https://github.com/ottogroup/koality/issues/574)): the date filter is sent to Snowflake as
+  `CAST(column AS DATE) = DATE '...'`, which takes a `TIMESTAMP_LTZ`'s date in the session's `TIMEZONE` (Snowflake's
+  default is `America/Los_Angeles`) and a `TIMESTAMP_TZ`'s in its own offset. DuckDB, where the checks run, filters the
+  fetched rows again by their day as they arrive, which for a timestamp with a time zone is its UTC day (koality's
+  DuckDB session is in UTC, unless `database_setup` sets another `TimeZone`). Where the two days differ, a check gets only the rows that are on the day in both, and a
+  check computed with `aggregate_at_source` counts Snowflake's day instead. `DATE` and `TIMESTAMP_NTZ` columns aren't
+  affected. Until this is verified (the opt-in live tests have a test for it), make the days agree:
+    - for a `TIMESTAMP_LTZ` column, set the time zone of the user koality connects as to UTC
+      (`ALTER USER koality SET TIMEZONE = 'UTC'`), so that Snowflake's day is the UTC day too;
+    - for a `TIMESTAMP_TZ` column with offsets other than UTC's, filter on a `DATE` column, e.g. of a view
+      (`CONVERT_TIMEZONE('UTC', ts)::DATE AS ts_day`).
 - **Composite keys** of a `DuplicateCheck` computed with `aggregate_at_source` are compared by their values' text in
   Snowflake, so equal values written differently count as different there: the same instant in two `TIMESTAMP_TZ`
   offsets, or a FLOAT `0` and `-0`. Fetched, DuckDB compares the values.

@@ -190,6 +190,9 @@ KOALITY_SNOWFLAKE_DATE_COLUMN=ORDER_DATE KOALITY_SNOWFLAKE_DATE=2024-01-31 \
 KOALITY_SNOWFLAKE_RESULTS_SCHEMA=DQ poe test_snowflake_live
 ```
 
+With `KOALITY_SNOWFLAKE_RESULTS_SCHEMA`, they also check which day a `TIMESTAMP_LTZ` or `TIMESTAMP_TZ` value belongs to
+(expected to fail, see [#574](https://github.com/ottogroup/koality/issues/574)): please report whether it fails.
+
 #### Live Amazon Redshift tests
 
 `tests/live_redshift/` checks koality against a real Redshift Serverless workgroup or provisioned cluster through AWS's
@@ -205,6 +208,23 @@ KOALITY_REDSHIFT_LIVE=1 KOALITY_REDSHIFT_REGION=eu-central-1 KOALITY_REDSHIFT_WO
 KOALITY_REDSHIFT_ACCOUNT_ID=123456789012 KOALITY_REDSHIFT_DATABASE=dev KOALITY_REDSHIFT_TABLE=sales.orders \
 KOALITY_REDSHIFT_COLUMN=amount KOALITY_REDSHIFT_DATE_COLUMN=order_date KOALITY_REDSHIFT_DATE=2024-01-31 \
 KOALITY_REDSHIFT_RESULTS_SCHEMA=dq poe test_redshift_live
+```
+
+#### Live Databricks tests
+
+`tests/live_databricks/` checks koality against a real Databricks SQL warehouse through the community `databricks`
+extension: that it installs and attaches a catalog, that the default backend reads it with the fetch query's date
+filter sent to the warehouse, that the checks' values are the same with `aggregate_at_source`, that results are
+written to the catalog and read back, and that `validate --connect` finds the columns. **They have never been run**:
+there's no Databricks emulator, and the project has no workspace, so CI doesn't run them. With a SQL warehouse, run
+them with a personal access token (or `KOALITY_DATABRICKS_CLIENT_ID` and `KOALITY_DATABRICKS_CLIENT_SECRET`) and report
+the result in [#572](https://github.com/ottogroup/koality/issues/572):
+
+```bash
+KOALITY_DATABRICKS_LIVE=1 KOALITY_DATABRICKS_HOST=my-workspace.cloud.databricks.com \
+KOALITY_DATABRICKS_WAREHOUSE_ID=abc123def456 KOALITY_DATABRICKS_TOKEN=dapi... KOALITY_DATABRICKS_CATALOG=main \
+KOALITY_DATABRICKS_TABLE=sales.orders KOALITY_DATABRICKS_COLUMN=amount KOALITY_DATABRICKS_DATE_COLUMN=order_date \
+KOALITY_DATABRICKS_DATE=2024-01-31 KOALITY_DATABRICKS_RESULTS_SCHEMA=dq poe test_databricks_live
 ```
 
 ### Code Quality
