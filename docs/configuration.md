@@ -694,6 +694,11 @@ are of too, also when it runs past midnight UTC ([#464](https://github.com/ottog
 `koality run --from/--to` runs a range of days, the date filter on each
 ([details](getting-started.md#run-a-range-of-days)).
 
+The column is converted to a date (`CAST(column AS DATE)`): a `DATE`, `TIMESTAMP`, `TIMESTAMPTZ` or ISO text. A
+value of the column that DuckDB can't convert (e.g. an empty text) is an `ERROR` of the checks filtering on it, and
+with a `database_accessor` of all checks reading the table's rows, which are fetched in one query; the other tables'
+checks run.
+
 ```yaml
 filters:
   partition_date:

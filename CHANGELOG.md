@@ -567,6 +567,23 @@ Types of changes:
 - The README's databases table lists the databases the docs' support table has (DuckLake, ClickHouse, files on Azure
   and Google Cloud Storage, Delta, Unity Catalog, Redshift, Databricks, Oracle), as tested there, which a unit test
   keeps so, and its commands `koality print` ([#633](https://github.com/ottogroup/koality/issues/633))
+- An unquoted ISO timestamp in YAML (`2024-03-20T12:00:00Z`) as a filter value, in a `value_set` or as a
+  `RangeRatioCheck` bound is the text it's written as, as a quoted one, not Python's text of a datetime
+  (`'2024-03-20 12:00:00+00:00'`), which a text column of ISO timestamps doesn't match. As of a quoted one, an
+  identifier filter's results get it in their `IDENTIFIER`, and at a source comparing text by a collation (SQL Server,
+  MySQL, MariaDB) a range filter of it is applied in DuckDB ([#682](https://github.com/ottogroup/koality/issues/682))
+- With a `database_accessor`, a value of a table's date filter column that DuckDB can't convert to a date (e.g. an
+  empty text) is the `ERROR` of the checks reading that table's rows, as without one, not the run's error, which
+  stopped the other tables' checks and wrote no results or report
+  ([#683](https://github.com/ottogroup/koality/issues/683))
+- `INSERT_TIMESTAMP` is the run's instant also in an existing `result_table` or `keys_table` whose column is a
+  `TIMESTAMP WITH TIME ZONE` (e.g. Postgres' `timestamptz`, ClickHouse's `DateTime64(6, 'UTC')`) with `SET TimeZone`
+  in `database_setup`, not off by the session time zone's offset, and `adaptive_thresholds` read it so
+  ([#684](https://github.com/ottogroup/koality/issues/684))
+- A relative date whose offset leaves the range of dates (e.g. `today-20240105`), in a filter or `--from/--to`, and a
+  `--from/--to` that moves the run's day or its checks' relative dates out of it, are a configuration or usage error
+  (exit code 2), not an `OverflowError`'s traceback; a window reaching before year 1 fetches all days up to its day
+  ([#685](https://github.com/ottogroup/koality/issues/685))
 
 ### Security
 

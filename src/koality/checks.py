@@ -568,6 +568,9 @@ class DataQualityCheck(abc.ABC):
     #: With `aggregate_at_source`, its row in `aggregate_table` if that has one per identifier value
     #: (`koality_segment`), staged for checks differing only in that value (https://github.com/ottogroup/koality/issues/538)
     aggregate_segment: int | None = None
+    #: Why its table's rows couldn't be fetched, for a value of the data (e.g. a date filter's text that isn't a date),
+    #: set by the executor: the check's error, not the run's (https://github.com/ottogroup/koality/issues/683)
+    fetch_error: str | None = None
 
     def __init__(
         self,
@@ -996,6 +999,9 @@ class DataQualityCheck(abc.ABC):
         """
         # Nothing of an earlier call's
         self.data_check_error = None
+        if self.fetch_error is not None:
+            # Its rows weren't fetched, which is its error (see `_query_result`)
+            return None
         try:
             rows = execute_query(
                 self.assemble_data_exists_query(),
@@ -1048,6 +1054,9 @@ class DataQualityCheck(abc.ABC):
 
     def _query_result(self, duckdb_client: duckdb.DuckDBPyConnection) -> tuple[list[dict], QueryError]:
         """Return the check query's rows and error; the data-exists query's error, if it couldn't read the filters."""
+        if self.fetch_error is not None:
+            # As its filters' error would be without a database_accessor
+            raise CheckError(self.fetch_error)
         if self.data_check_error is not None:
             # The same filters' or column's error, which the check's own query may not read (e.g. a CustomSqlCheck
             # without {where})
