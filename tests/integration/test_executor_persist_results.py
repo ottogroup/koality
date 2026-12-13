@@ -605,3 +605,41 @@ def test_identifiers_of_other_operators_are_their_own_results(duckdb_client: duc
         ("shop!=SHOP01", 4),
         ("shop=SHOP01", 2),
     ]
+
+
+@pytest.mark.parametrize("column_type", ["TIMESTAMPTZ", "TIMESTAMP"])
+@pytest.mark.parametrize("time_zone", ["America/Los_Angeles", "Asia/Kolkata", "UTC"])
+def test_insert_timestamp_is_the_runs_instant_in_any_session_time_zone(column_type: str, time_zone: str) -> None:
+    """Also into a TIMESTAMP WITH TIME ZONE, and read back so (https://github.com/ottogroup/koality/issues/684)."""
+    setup = (
+        "ATTACH ':memory:' AS res;"
+        'CREATE TABLE res.results ("DATE" DATE, METRIC_NAME VARCHAR, "TABLE" VARCHAR, IDENTIFIER VARCHAR, '
+        '"COLUMN" VARCHAR, "VALUE" DOUBLE, LOWER_THRESHOLD DOUBLE, UPPER_THRESHOLD DOUBLE, RESULT VARCHAR, '
+        f"INSERT_TIMESTAMP {column_type});"
+        f"{ORDERS.format(catalog='')}"
+        f"SET TimeZone = '{time_zone}';"
+    )
+    executor = CheckExecutor(_config(setup, "", "res.main.results"), send_alerts=False)
+    try:
+        executor.run()
+        run_at = executor.written_insert_timestamp
+        assert run_at is not None
+        conn = executor.duckdb_client
+        # As naive UTC: a TIMESTAMPTZ in Python needs zoneinfo, which Windows has no database of
+        written = conn.execute(
+            "SELECT DISTINCT timezone('UTC', INSERT_TIMESTAMP) FROM res.results"
+            if column_type == "TIMESTAMPTZ"
+            else "SELECT DISTINCT INSERT_TIMESTAMP FROM res.results",
+        ).fetchall()
+        history = executor.backend.read_results(
+            "res.main.results",
+            "IDENTIFIER",
+            ["row_count"],
+            (dt.date(2024, 1, 1), dt.date(2024, 1, 2)),
+        )
+    finally:
+        executor.duckdb_client.close()
+
+    utc = run_at.astimezone(dt.UTC).replace(tzinfo=None)
+    assert written == [(utc,)]
+    assert [row["INSERT_TIMESTAMP"] for row in history] == [utc]

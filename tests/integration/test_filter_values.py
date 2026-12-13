@@ -52,3 +52,39 @@ check_bundles:
 def test_a_filter_value_selects_the_rows_it_means(filters: str, count: int, accessor: str) -> None:
     """The check counts the rows the filter's value means, also fetched from an attached database."""
     assert _counts(filters, accessor) == [count]
+
+
+@pytest.mark.parametrize("accessor", ["", "src"])
+def test_an_unquoted_yaml_timestamp_selects_the_text_it_is_written_as(accessor: str) -> None:
+    """In a filter and a value set, on a text column of ISO timestamps (https://github.com/ottogroup/koality/issues/682)."""
+    conn = duckdb.connect()
+    prefix = ""
+    if accessor:
+        conn.execute(f"ATTACH ':memory:' AS {accessor}")
+        prefix = f"{accessor}."
+    rows = "('2024-03-20T08:00:00Z'), ('2024-03-20T12:00:00Z'), ('2024-03-20T18:00:00Z')"
+    conn.execute(f"CREATE TABLE {prefix}events AS SELECT * FROM (VALUES {rows}) AS t(created_at)")  # noqa: S608
+    config = Config.from_yaml(
+        f"""
+name: timestamps
+database_setup: ""
+database_accessor: "{accessor}"
+defaults: {{table: events, monitor_only: true}}
+check_bundles:
+  - name: b
+    checks:
+      - check_type: CountCheck
+        check_column: "*"
+        filters: {{at: {{column: created_at, value: 2024-03-20T12:00:00Z}}}}
+      - check_type: CountCheck
+        check_column: "*"
+        metric_name: rows_until_noon
+        filters: {{until: {{column: created_at, value: 2024-03-20T12:00:00Z, operator: "<="}}}}
+      - check_type: ValueSetCheck
+        check_column: created_at
+        direction: values_in_set
+        value_set: [2024-03-20T08:00:00Z, 2024-03-20T12:00:00Z, 2024-03-20T18:00:00Z]
+""",
+    )
+    results = CheckExecutor(config, duckdb_client=conn, send_alerts=False).run()
+    assert [result["VALUE"] for result in results] == [1, 2, 1.0]

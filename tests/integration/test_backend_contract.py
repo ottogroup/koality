@@ -3419,3 +3419,207 @@ def test_a_mysql_timestamp_is_read_in_the_connection_s_time_zone(
     assert not executor.check_errored, executor.result_dicts
     # From the latest value to the day's end: 13 hours from 11:00 UTC, 12 from 12:00 (11:00 UTC read in +01:00)
     assert [result["VALUE"] for result in executor.result_dicts] == [hours]
+
+
+# Text with backslashes, an escape in MySQL's and MariaDB's string literals but not in DuckDB's: the rows 'a\b' (twice),
+# 'x', 'y' and 'a\' (ending with a backslash), at 08:00 to 12:00
+BACKSLASH_TEXTS = ("a\\b", "a\\b", "x", "y", "a\\")
+BACKSLASH_FILTERS = {
+    "equal": {"column": "s", "value": "a\\b"},
+    "not_equal": {"column": "s", "operator": "!=", "value": "a\\b"},
+    "trailing": {"column": "s", "value": "a\\"},
+    "like": {"column": "s", "operator": "LIKE", "value": "a\\%"},
+    # Would end MySQL's literal early and select every row (OR 1=1), were the backslash sent as it is
+    "injected": {"column": "s", "operator": "IN", "value": ["a\\", "q\\' OR 1=1 -- "]},
+}
+
+
+@pytest.mark.services
+@pytest.mark.parametrize("service", ["mysql_service", "mariadb_service"])
+@pytest.mark.parametrize("at_source", [False, True])
+def test_a_filter_value_with_a_backslash_at_mysql_selects_duckdb_s_rows(
+    service: str,
+    at_source: bool,  # noqa: FBT001
+    request: pytest.FixtureRequest,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """A backslash in a filter's value is the value's, not an escape, and can't change the statement.
+
+    The extension writes the value as it is into the filter it pushes into its scan, which koality's staged queries
+    take (https://github.com/ottogroup/koality/issues/701).
+    """
+    setup = request.getfixturevalue(service).database_setup
+    rows = ", ".join(
+        # Escaped for MySQL's literal
+        f"('2024-01-10', '{text.replace(chr(92), chr(92) * 2)}', '2024-01-10 {8 + hour:02}:00')"
+        for hour, text in enumerate(BACKSLASH_TEXTS)
+    )
+    conn = _connect(setup)
+    try:
+        for statement in (
+            "DROP TABLE IF EXISTS paths",
+            "CREATE TABLE paths (d DATE, s VARCHAR(20), ts DATETIME)",
+            f"INSERT INTO paths VALUES {rows}",  # noqa: S608
+        ):
+            conn.execute(f"CALL mysql_execute('src', {sql_literal(statement)})")
+        assert sorted(text for (text,) in conn.execute("SELECT s FROM src.paths").fetchall()) == sorted(BACKSLASH_TEXTS)
+    finally:
+        conn.close()
+    checks = [
+        *(
+            {"check_type": "CountCheck", "check_column": "*", "metric_name": name, "filters": {name: f}}
+            for name, f in BACKSLASH_FILTERS.items()
+        ),
+        {
+            "check_type": "FreshnessCheck",
+            "check_column": "ts",
+            "unit": "hours",
+            "filters": {"s": BACKSLASH_FILTERS["equal"]},
+        },
+    ]
+    checks = [{**check, "table": "paths"} for check in checks]
+    local = "ATTACH ':memory:' AS loc; CREATE TABLE loc.paths AS SELECT * FROM src.paths"
+    reconciliation = {
+        "check_type": "ReconciliationCheck",
+        "left_table": "paths",
+        "right_table": "paths",
+        "right_accessor": "src",
+        "aggregate": "COUNT(*)",
+        "difference": "absolute",
+    }
+    results = {}
+    for accessor, bundle in (
+        ("src", checks),
+        ("loc", [{**reconciliation, "name": name, "filters": {name: f}} for name, f in BACKSLASH_FILTERS.items()]),
+    ):
+        config = Config.model_validate(
+            {
+                "name": "backslash",
+                "database_setup": f"{setup}; {local}",
+                "database_accessor": accessor,
+                "defaults": {"filters": DATE_FILTER, "aggregate_at_source": at_source},
+                "check_bundles": [{"name": "b", "checks": [{**check, "lower_threshold": 0} for check in bundle]}],
+            },
+        )
+        executor = make_executor(config)
+        executor.run()
+        assert not executor.check_errored, executor.result_dicts
+        results[accessor] = {result["METRIC_NAME"]: result["VALUE"] for result in executor.result_dicts}
+
+    # DuckDB's: 'a\b' twice; 'x', 'y' and 'a\'; 'a\'; 'a\b' twice and 'a\'; 'a\'. The latest 'a\b' is at 09:00,
+    # 15 hours before the day's end
+    assert results["src"] == {
+        "equal": 2.0,
+        "not_equal": 3.0,
+        "trailing": 1.0,
+        "like": 3.0,
+        "injected": 1.0,
+        "ts_freshness_hours": 15.0,
+    }
+    # Each side selects DuckDB's rows
+    assert set(results["loc"].values()) == {0.0}
+
+
+@pytest.mark.services
+@pytest.mark.parametrize("at_source", [False, True])
+def test_a_filter_value_with_a_backslash_at_postgres_without_standard_strings_selects_duckdb_s_rows(
+    at_source: bool,  # noqa: FBT001
+    postgres_service: Service,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """With standard_conforming_strings off, Postgres reads a backslash in a literal as an escape, as MySQL does.
+
+    https://github.com/ottogroup/koality/issues/716
+    """
+    setup = postgres_service.database_setup
+    rows = ", ".join(f"('2024-01-10', {sql_literal(text)})" for text in BACKSLASH_TEXTS)
+    conn = _connect(setup)
+    try:
+        for statement in (
+            "DROP TABLE IF EXISTS paths",
+            "CREATE TABLE paths (d DATE, s TEXT)",
+            f"INSERT INTO paths VALUES {rows}",  # noqa: S608
+            "ALTER DATABASE koality SET standard_conforming_strings = off",
+        ):
+            conn.execute(f"CALL postgres_execute('src', {sql_literal(statement)})")
+    finally:
+        conn.close()
+    try:
+        values = _values_per_filter(setup, "paths", BACKSLASH_FILTERS, make_executor, at_source=at_source)
+    finally:
+        conn = _connect(setup)
+        try:
+            conn.execute("CALL postgres_execute('src', 'ALTER DATABASE koality RESET standard_conforming_strings')")
+        finally:
+            conn.close()
+
+    assert values == {"equal": 2.0, "not_equal": 3.0, "trailing": 1.0, "like": 3.0, "injected": 1.0}
+
+
+def _values_per_filter(setup: str, table: str, filters: dict, make_executor: Callable, *, at_source: bool) -> dict:
+    """Return a CountCheck's value of `table` per filter, a run each (several checks' filters are fetched ORed).
+
+    "no rows" for a filter selecting none (its result is `data_exists`).
+    """
+    values = {}
+    for name, single_filter in filters.items():
+        check = {"check_type": "CountCheck", "check_column": "*", "metric_name": name, "filters": {name: single_filter}}
+        config = Config.model_validate(
+            {
+                "name": "pushed-filters",
+                "database_setup": setup,
+                "database_accessor": "src",
+                "defaults": {"table": table, "filters": DATE_FILTER, "aggregate_at_source": at_source},
+                "check_bundles": [{"name": "b", "checks": [{**check, "lower_threshold": 0}]}],
+            },
+        )
+        executor = make_executor(config)
+        executor.run()
+        assert not executor.check_errored, executor.result_dicts
+        (result,) = executor.result_dicts
+        values[name] = "no rows" if result["METRIC_NAME"] == "data_exists" else result["VALUE"]
+    return values
+
+
+# Filters with negative infinity, which the postgres extension sends as 'inf'; the rows are -inf, inf twice, 1.5, 2.5
+# and 3.5
+NEGATIVE_INFINITY_FILTERS = {
+    "equal": {"column": "x", "value": "-inf"},
+    "not_equal": {"column": "x", "operator": "!=", "value": "-inf"},
+    "above": {"column": "x", "operator": ">", "value": -math.inf},
+    "at_most": {"column": "x", "operator": "<=", "value": "-Infinity"},
+    "in": {"column": "x", "operator": "IN", "value": ["-inf", 1.5]},
+    "below_infinity": {"column": "x", "operator": "<", "value": "inf"},
+}
+
+
+@pytest.mark.services
+@pytest.mark.parametrize("at_source", [False, True])
+def test_a_filter_with_negative_infinity_at_postgres_selects_duckdb_s_rows(
+    at_source: bool,  # noqa: FBT001
+    postgres_service: Service,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """`x > -inf` keeps all but -inf, not only NaN (https://github.com/ottogroup/koality/issues/704)."""
+    setup = postgres_service.database_setup
+    statements = (
+        "DROP TABLE IF EXISTS ratios",
+        "CREATE TABLE ratios (d DATE, x DOUBLE PRECISION)",
+        "INSERT INTO ratios SELECT '2024-01-10', x::float8 FROM unnest('{-inf,inf,inf,1.5,2.5,3.5}'::text[]) x",
+    )
+    conn = _connect(setup)
+    try:
+        for statement in statements:
+            conn.execute(f"CALL postgres_execute('src', {sql_literal(statement)})")
+    finally:
+        conn.close()
+    values = _values_per_filter(setup, "ratios", NEGATIVE_INFINITY_FILTERS, make_executor, at_source=at_source)
+
+    assert values == {
+        "equal": 1.0,
+        "not_equal": 5.0,
+        "above": 5.0,
+        "at_most": 1.0,
+        "in": 2.0,
+        "below_infinity": 4.0,
+    }

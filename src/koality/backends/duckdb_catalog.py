@@ -4,14 +4,22 @@
 import datetime as dt
 import logging
 import math
-from typing import ClassVar
+from collections.abc import Mapping
+from typing import Any, ClassVar
 
 import duckdb
 
 from koality.backends.base import HISTORY_COLUMNS, Backend, keys_columns, result_columns
 from koality.exceptions import DatabaseError
 from koality.models import DatabaseProvider
-from koality.utils import SqlDialect, qualify_table_name, quote_identifier, split_catalog
+from koality.utils import (
+    FilterAtSource,
+    SqlDialect,
+    filter_values,
+    qualify_table_name,
+    quote_identifier,
+    split_catalog,
+)
 
 log = logging.getLogger(__name__)
 
@@ -27,6 +35,21 @@ _COLLATED_DISTINCT = frozenset({"mssql", "mysql"})
 # (https://github.com/ottogroup/koality/issues/585): ClickHouse's extension crashes on an aggregate over `IN`
 # (https://github.com/ottogroup/koality/issues/580), Oracle's sends the aggregate to Oracle, whose comparisons differ
 _NO_TYPEOF_AGGREGATES = frozenset({"clickhouse", "oracle"})
+# Types of attached databases whose extension writes a text value into the filter it pushes into its scan without
+# escaping a backslash, which the source may read as an escape: MySQL and MariaDB always, Postgres with
+# standard_conforming_strings off (https://github.com/ottogroup/koality/issues/701,
+# https://github.com/ottogroup/koality/issues/716)
+_BACKSLASH_ESCAPES = frozenset({"mysql", "postgres"})
+
+
+def _negative_infinity(value: object) -> bool:
+    """Return whether `value` is negative infinity, also as text DuckDB reads as one (e.g. '-inf', '-Infinity')."""
+    if isinstance(value, str):
+        try:
+            value = float(value)
+        except ValueError:
+            return False
+    return isinstance(value, float) and value == -math.inf
 
 
 def _finite(value: object) -> object:
@@ -61,6 +84,7 @@ class DuckDBBackend(Backend):
         self.compares_text_exactly = catalog_type not in _COLLATED_LITERALS
         self.counts_distinct_exactly = catalog_type not in _COLLATED_DISTINCT
         self._tells_text = self.compares_text_exactly and catalog_type not in _NO_TYPEOF_AGGREGATES
+        self._catalog_types: dict[str | None, str] = {}
 
     def through_day(self, column: str, day: str) -> str:
         """Return whether `column` is on or before `day`, also text with a time zone (see `SqlDialect.through_day`)."""
@@ -74,6 +98,41 @@ class DuckDBBackend(Backend):
         (`_NO_TYPEOF_AGGREGATES`): a set with numbers is computed on fetched rows there.
         """
         return SqlDialect.is_text(self, column) if self._tells_text else None
+
+    def filter_at_source(self, config: Mapping[str, Any], table: str | None = None) -> FilterAtSource:
+        """Return how the source applies the filter `config` (see `SqlDialect.filter_at_source`).
+
+        Also "none" for a value the catalog's extension writes wrongly into the filter it pushes into its scan of the
+        table, which koality's staged queries take: a text value with a backslash for MySQL and MariaDB, which read it
+        as an escape, so another value, an invalid statement or one the value changes
+        (https://github.com/ottogroup/koality/issues/701), and for Postgres, which may too (`_BACKSLASH_ESCAPES`);
+        negative infinity for Postgres, sent as `'inf'` (https://github.com/ottogroup/koality/issues/704).
+        """
+        at_source = super().filter_at_source(config, table)
+        if at_source == "none" or config.get("type") == "date":
+            return at_source
+        values = filter_values(config)
+        catalog_type = self._catalog_type(table)
+        if catalog_type in _BACKSLASH_ESCAPES and any(isinstance(value, str) and "\\" in value for value in values):
+            return "none"
+        if catalog_type == "postgres" and any(_negative_infinity(value) for value in values):
+            return "none"
+        return at_source
+
+    def _catalog_type(self, table: str | None) -> str:
+        """Return the type of the attached database `table` is in (the accessor's without a table), lower-cased."""
+        if table not in self._catalog_types:
+            type_ = self.database_provider.type if self.database_provider is not None else None
+            if table is not None:
+                try:
+                    type_ = self._database_of(table)[1] or type_
+                except duckdb.InterruptException:
+                    raise
+                except (duckdb.Error, ValueError):
+                    # E.g. a malformed name, the check's own query's error
+                    pass
+            self._catalog_types[table] = str(type_ or "").lower()
+        return self._catalog_types[table]
 
     def table_ref(self, table: str) -> str:
         """Return `table` qualified with the accessor catalog, or a TEMP table of that name if only that exists."""
@@ -118,9 +177,17 @@ class DuckDBBackend(Backend):
         # Cast, since a catalog without these types stores them as text, e.g. SQLite; a row whose text isn't one is
         # skipped (https://github.com/ottogroup/koality/issues/545). A no-op on a DATE or TIMESTAMP column
         casts = {"DATE": "DATE", "INSERT_TIMESTAMP": "TIMESTAMP"}
+        try:
+            with_time_zone = self._has_time_zone(target)
+        except duckdb.Error:
+            # E.g. a table that doesn't exist yet, which the query below tells
+            with_time_zone = False
         selected = ", ".join(
             f"{quote_identifier(identifier_column)} AS IDENTIFIER"
             if name == "IDENTIFIER"
+            # Its instant in UTC, as written, in any session time zone (https://github.com/ottogroup/koality/issues/684)
+            else f"timezone('UTC', {quote_identifier(name)}) AS {quote_identifier(name)}"
+            if name == "INSERT_TIMESTAMP" and with_time_zone
             else f"TRY_CAST({quote_identifier(name)} AS {casts[name]}) AS {quote_identifier(name)}"
             if name in casts
             else quote_identifier(name)
@@ -167,14 +234,6 @@ class DuckDBBackend(Backend):
         target = qualify_table_name(self.database_accessor, table)
         column_definitions = ", ".join(f"{quote_identifier(name)} {type_}" for name, type_ in columns.items())
         column_list = ", ".join(quote_identifier(name) for name in columns)
-        # A list parameter per column, unnested into the rows: a statement of one parameter per value takes DuckDB
-        # about 20 KB of memory per row to prepare, gigabytes for a keys_table's many rows
-        # (https://github.com/ottogroup/koality/issues/553)
-        selected = ", ".join(
-            "?::TIMESTAMP" if name == "INSERT_TIMESTAMP" else f"UNNEST(?::{type_}[])" for name, type_ in columns.items()
-        )
-        # Stored as naive UTC
-        insert_timestamp = now.replace(tzinfo=None)
         try:
             # One INSERT, so a failing row persists nothing and attached databases get a single statement
             # A database without infinity (MySQL's DOUBLE, SQL Server's FLOAT) stores an open threshold as NULL
@@ -182,16 +241,32 @@ class DuckDBBackend(Backend):
             database = self._database_of(table)
             _, catalog_type = database
             finite_only = catalog_type in _WITHOUT_INFINITY
+            # Only if it doesn't exist: Postgres checks CREATE on the schema even for CREATE TABLE IF NOT EXISTS, which
+            # a user who may only INSERT into the table lacks (https://github.com/ottogroup/koality/issues/187)
+            if self._table_exists(target):
+                with_time_zone = self._has_time_zone(target)
+            else:
+                self.duckdb_client.sql(f"CREATE TABLE IF NOT EXISTS {target} ({column_definitions})")
+                with_time_zone = False
+            # Naive UTC, or into a TIMESTAMP WITH TIME ZONE its instant, which DuckDB would read a naive value into in
+            # the session's time zone (https://github.com/ottogroup/koality/issues/684). Bound naive and converted in
+            # SQL: an aware value would need Python's zoneinfo, which Windows has no database of
+            insert_timestamp = (now.astimezone(dt.UTC) if now.tzinfo else now).replace(tzinfo=None)
+            # A list parameter per column, unnested into the rows: a statement of one parameter per value takes DuckDB
+            # about 20 KB of memory per row to prepare, gigabytes for a keys_table's many rows
+            # (https://github.com/ottogroup/koality/issues/553)
+            selected = ", ".join(
+                ("timezone('UTC', ?::TIMESTAMP)" if with_time_zone else "?::TIMESTAMP")
+                if name == "INSERT_TIMESTAMP"
+                else f"UNNEST(?::{type_}[])"
+                for name, type_ in columns.items()
+            )
             values = [
                 insert_timestamp
                 if name == "INSERT_TIMESTAMP"
                 else [_finite(row.get(name)) if finite_only else row.get(name) for row in rows]
                 for name in columns
             ]
-            # Only if it doesn't exist: Postgres checks CREATE on the schema even for CREATE TABLE IF NOT EXISTS, which
-            # a user who may only INSERT into the table lacks (https://github.com/ottogroup/koality/issues/187)
-            if not self._table_exists(target):
-                self.duckdb_client.sql(f"CREATE TABLE IF NOT EXISTS {target} ({column_definitions})")
             self.duckdb_client.execute(
                 f"INSERT INTO {target} ({column_list}) SELECT {selected}",
                 values,
@@ -209,6 +284,11 @@ class DuckDBBackend(Backend):
                 target,
             )
         return target
+
+    def _has_time_zone(self, target: str) -> bool:
+        """Return whether the INSERT_TIMESTAMP column of the table `target` is a TIMESTAMP WITH TIME ZONE."""
+        relation = self.duckdb_client.query(f"SELECT {quote_identifier('INSERT_TIMESTAMP')} FROM {target} LIMIT 0")  # noqa: S608
+        return str(relation.types[0]) == "TIMESTAMP WITH TIME ZONE"
 
     def write_problem(self, table: str) -> str | None:
         """Return why `table` can't be written: its database is attached read-only, or its schema doesn't exist.

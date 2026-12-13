@@ -21,6 +21,7 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    PlainSerializer,
     ValidationError,
     ValidationInfo,
     computed_field,
@@ -35,7 +36,8 @@ class _YamlLoader(yaml.SafeLoader):
 
     PyYAML follows YAML 1.1, which reads an unquoted yes/no/on/off (any case, e.g. the country code NO) as a boolean,
     12:30 as the base-60 number 750 and 010 as the octal number 8, so a filter value silently changes. In YAML 1.2,
-    only true/false are booleans, 12:30 stays text and 010 is 10. Dates are still read as dates.
+    only true/false are booleans, 12:30 stays text and 010 is 10. Dates are still read as dates; a timestamp stays its
+    text (see `_construct_timestamp`).
 
     A key written twice in a mapping is an error, as YAML 1.2 requires (PyYAML keeps the last one, which e.g. silently
     drops a bundle's first `checks`: https://github.com/ottogroup/koality/issues/634). A key of a merge (`<<: *base`)
@@ -104,6 +106,21 @@ def _construct_bool(loader: _YamlLoader, node: yaml.ScalarNode) -> bool:
         raise yaml.constructor.ConstructorError(None, None, msg, node.start_mark) from e
 
 
+# A timestamp as ISO 8601 writes it (and DuckDB reads it), e.g. 2024-03-20T12:00:00Z or 2024-03-20 12:00:00.5+01:00
+_ISO_TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}(:?\d{2})?)?$")
+
+
+def _construct_timestamp(loader: _YamlLoader, node: yaml.ScalarNode) -> date | str:
+    """Return a YAML date as a date, an ISO timestamp as its text (e.g. 2024-03-20T12:00:00Z, not a datetime).
+
+    A datetime's text in SQL would be Python's (`2024-03-20 12:00:00+00:00`), which a text column holding the value as
+    written doesn't match (https://github.com/ottogroup/koality/issues/682). A timestamp YAML reads but ISO doesn't
+    (e.g. `2024-3-5 1:00:00` or `2024-03-20 12:00:00 +01:00`) is still Python's text, which DuckDB reads.
+    """
+    value = loader.construct_scalar(node)
+    return value if _ISO_TIMESTAMP.match(value) else loader.construct_yaml_timestamp(node)
+
+
 _YAML_11_TAGS = frozenset({"tag:yaml.org,2002:bool", "tag:yaml.org,2002:int", "tag:yaml.org,2002:float"})
 _YamlLoader.yaml_implicit_resolvers = {
     first: [(tag, regexp) for tag, regexp in resolvers if tag not in _YAML_11_TAGS]
@@ -128,6 +145,7 @@ _YamlLoader.add_implicit_resolver(
 )
 _YamlLoader.add_constructor("tag:yaml.org,2002:int", _construct_int)
 _YamlLoader.add_constructor("tag:yaml.org,2002:bool", _construct_bool)
+_YamlLoader.add_constructor("tag:yaml.org,2002:timestamp", _construct_timestamp)
 
 
 def load_yaml(text: str, path: Path | str | None = None) -> Any:  # noqa: ANN401
@@ -140,6 +158,8 @@ def load_yaml(text: str, path: Path | str | None = None) -> Any:  # noqa: ANN401
     Examples:
         >>> load_yaml("country: NO\nflag: true\ntime: 12:30\ncode: 010")
         {'country': 'NO', 'flag': True, 'time': '12:30', 'code': 10}
+        >>> load_yaml("day: 2024-03-20\nat: 2024-03-20T12:00:00Z")
+        {'day': datetime.date(2024, 3, 20), 'at': '2024-03-20T12:00:00Z'}
 
     """
     try:
@@ -438,8 +458,21 @@ def is_nan_bound(value: object) -> bool:
     return isinstance(value, float) and math.isnan(value)
 
 
+def _json_threshold(value: float) -> float | str:
+    """Return an open threshold (-inf, inf) as JSON's "-Infinity" or "Infinity", which reads back as one.
+
+    Not as null, pydantic's default, which a threshold isn't (https://github.com/ottogroup/koality/issues/690).
+    """
+    return value if math.isfinite(value) else str(value).replace("inf", "Infinity")
+
+
 # A threshold: a number, or -inf (lower) / inf (upper) for an open side
-Threshold = Annotated[float, NotABool, AfterValidator(_not_nan)]
+Threshold = Annotated[
+    float,
+    NotABool,
+    AfterValidator(_not_nan),
+    PlainSerializer(_json_threshold, when_used="json"),
+]
 
 # A number of days of a check's window; a string such as "7" from `--overwrites` is the number
 NumberOfDays = Annotated[int, Field(ge=1), NotABool]
@@ -1283,8 +1316,13 @@ class _RangeRatioCheck(_WindowedCheck):
             raise ValueError(msg)
         try:
             inverted = not any(isinstance(bound, str | None) for bound in bounds) and bounds[0] > bounds[1]  # ty: ignore[unsupported-operator]
-        except TypeError:
-            # Bounds of different types (e.g. a number and a date) are compared by the database, as is text
+            # ISO timestamps (an unquoted YAML one is its text, https://github.com/ottogroup/koality/issues/682):
+            # inverted if both as instants and as text, so in any column type
+            if all(isinstance(bound, str) for bound in bounds) and bounds[0] > bounds[1]:  # ty: ignore[unsupported-operator]
+                first, last = (datetime.fromisoformat(str(bound).upper()) for bound in bounds)
+                inverted = first > last
+        except (TypeError, ValueError):
+            # Bounds of different types (e.g. a number and a date) are compared by the database, as is other text
             inverted = False
         if inverted:
             msg = f"RangeRatioCheck's min_value ({self.min_value!r}) is above its max_value ({self.max_value!r})"
@@ -1889,10 +1927,17 @@ def _validate_date_value(config: FilterConfig, label: str) -> None:
         try:
             parse_date(str(value))
         except ValueError:
-            msg = (
-                f"{label} has the value {str(value)!r}, which isn't a date: expected an ISO date (e.g. 2024-01-31), "
-                "or today, yesterday or tomorrow with an optional offset in days (e.g. yesterday-2)"
-            )
+            if re.match(r"(today|yesterday|tomorrow)[+-]\d+$", str(value).strip(), re.IGNORECASE):
+                # https://github.com/ottogroup/koality/issues/685
+                msg = (
+                    f"{label} has the value {str(value)!r}, whose offset takes it out of the range of dates "
+                    "(years 1 to 9999)"
+                )
+            else:
+                msg = (
+                    f"{label} has the value {str(value)!r}, which isn't a date: expected an ISO date (e.g. "
+                    "2024-01-31), or today, yesterday or tomorrow with an optional offset in days (e.g. yesterday-2)"
+                )
             raise ValueError(msg) from None
 
 
