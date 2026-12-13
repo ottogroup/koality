@@ -31,7 +31,9 @@ Plus the [options every check has](index.md#options-of-every-check).
 
 ## Value
 
-`QUANTILE_CONT(column, quantile)` over the day's rows, interpolated between the two nearest values; NULLs are
+`QUANTILE_CONT(column * 1e0, quantile)` over the day's rows, interpolated between the two nearest values as DOUBLEs
+(also of a `DECIMAL` column, whose own interpolation DuckDB would cut off at its scale:
+[#664](https://github.com/ottogroup/koality/issues/664)); NULLs are
 left out. Named `<column>_quantile_<quantile>`, e.g. `delivery_hours_quantile_0_95`. The check passes if
 `lower_threshold <= value <= upper_threshold`.
 
@@ -41,7 +43,7 @@ The query koality runs for the example above, on the rows it fetched for the che
 
 ```sql
 SELECT
-    QUANTILE_CONT(delivery_hours, 0.95) AS delivery_hours_quantile_0_95
+    QUANTILE_CONT(delivery_hours * 1e0, 0.95) AS delivery_hours_quantile_0_95
 FROM
     "orders"
 WHERE

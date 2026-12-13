@@ -15,7 +15,7 @@ import uuid
 from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, Literal, NamedTuple
+from typing import Any, Literal, NamedTuple, cast
 
 import duckdb
 from tqdm import tqdm
@@ -25,6 +25,7 @@ from koality.adaptive import apply_adaptive_thresholds
 from koality.backends import Backend, backend_for
 from koality.backends.base import keys_columns, result_columns
 from koality.checks import (
+    CheckOrigin,
     ColumnTransformationCheck,
     CustomSqlCheck,
     DataQualityCheck,
@@ -67,6 +68,7 @@ from koality.utils import (
     flat_column,
     format_sql,
     has_unterminated_name,
+    identifier_selects,
     identify_database_provider,
     mask_values,
     parse_date,
@@ -145,6 +147,15 @@ def _is_interruption(error: BaseException) -> bool:
     return (isinstance(error, RuntimeError) and str(error) == "Query interrupted") or any(
         isinstance(cause, duckdb.InterruptException) for cause in (error, error.__cause__)
     )
+
+
+def run_error_text(error: BaseException) -> str:
+    """Return how reports and alerts name `error`, which stopped a run: `interrupted`, or its type only.
+
+    Not its text, which may repeat database_setup's variables (e.g. a password in a connection string), which the
+    executor can't mask (https://github.com/ottogroup/koality/issues/216).
+    """
+    return "interrupted" if _is_interruption(error) else f"{type(error).__name__} (see the run's log)"
 
 
 def _write_run_error(config: Config, log_path: str, error: BaseException, *, interrupted: bool = False) -> None:
@@ -290,13 +301,12 @@ def _date_filter_day(config: Config, selection: Selection) -> dt.date:
     A two-table check's is its left table's, else its right table's (see `TwoTableCheck`).
     """
     found: dict[dt.date, str] = {}
-    configs = [
-        (bundle.name, index, check) for bundle in config.check_bundles for index, check in enumerate(bundle.checks)
-    ]
-    for (name, index, check_config), check in zip(configs, create_checks(config), strict=True):
-        if not selection.selects(name, check_config):
+    for check in create_checks(config):
+        origin = cast("CheckOrigin", check.origin)
+        check_config = configured_check(config, check)
+        if not selection.selects(origin.bundle, check_config):
             continue
-        label = f"bundle {name!r}, check {index} ({check_config.check_type})"
+        label = f"bundle {origin.bundle!r}, check {origin.index} ({check_config.check_type})"
         if not check.date_filter or check.date_filter.get("value") is None:
             msg = (
                 f"--from/--to set the day of the checks' date filter, but {label} has no date filter with a value: "
@@ -326,6 +336,14 @@ def _moved(config: Config, shift: dt.timedelta) -> Config:
     return moved
 
 
+def configured_check(config: Config, check: DataQualityCheck) -> CHECK:
+    """Return the config's check that `create_checks` created `check` from (see `DataQualityCheck.origin`)."""
+    if check.origin is None:
+        msg = "The check wasn't created from a configuration (create_checks)"
+        raise ValueError(msg)
+    return config.check_bundles[check.origin.bundle_position].checks[check.origin.index]
+
+
 def create_checks(
     config: Config,
     database_provider: DatabaseProvider | None = None,
@@ -353,8 +371,12 @@ def _create_checks(config: Config, database_provider: DatabaseProvider | None) -
     # The first check of each result's key (metric, table, column, identifier, DATE): its bundle, index and what it
     # measures. Checks measuring the same value, e.g. once monitor_only and once failing the run, may share a key
     seen: dict[tuple[str, str, str, str, str], tuple[str, int, dict[str, Any]]] = {}
-    for check_bundle in config.check_bundles:
-        for index, check_config in enumerate(check_bundle.checks):
+    for bundle_position, check_bundle in enumerate(config.check_bundles):
+        for index, check_config in (
+            (index, segment)
+            for index, configured in enumerate(check_bundle.checks)
+            for segment in _segments(configured)
+        ):
             check_factory = CHECK_MAP[check_config.check_type]
             check_kwargs = check_config.model_dump(exclude={"check_type", "tags", "drop_filters"}, exclude_none=True)
             # A MatchRateCheck merges its table filters into the shared ones again: with a `value: null` dropped, a
@@ -397,8 +419,32 @@ def _create_checks(config: Config, database_provider: DatabaseProvider | None) -
                     f"give one {rename} (https://github.com/ottogroup/koality/issues/240)"
                 )
                 raise KoalityError(msg)
+            check.origin = CheckOrigin(check_bundle.name, bundle_position, index)
             checks.append(check)
     return checks
+
+
+def _segments(check_config: CHECK) -> list[CHECK]:
+    """Return the check `check_config` once per value of its identifier filter with `each`, else as it is.
+
+    Each copy's filter has one of the values with "=", and so has a two-table check's table filter of its name, as if
+    the check were written once per value (https://github.com/ottogroup/koality/issues/538).
+    """
+    each = next(((name, spec) for name, spec in check_config.filters.items() if spec.each), None)
+    if each is None:
+        return [check_config]
+    name, spec = each
+    values = spec.value if isinstance(spec.value, list) else [spec.value]
+    segments = []
+    # Each value once: a value listed twice would give the same result twice
+    for value in {repr(value): value for value in values}.values():
+        segment = check_config.model_copy(deep=True)
+        for side in ("filters", "filters_left", "filters_right"):
+            filters = getattr(segment, side, None) or {}
+            if name in filters and (side == "filters" or filters[name].value == spec.value):
+                filters[name] = filters[name].model_copy(update={"value": value, "operator": "=", "each": False})
+        segments.append(segment)
+    return segments
 
 
 # A check's options that don't change the value it measures (see `_measured`)
@@ -854,33 +900,60 @@ def source_aggregate(check: DataQualityCheck, backend: Backend) -> str | None:
 def aggregate_staging(
     checks: Iterable[DataQualityCheck],
     backend: Backend,
-) -> dict[str, tuple[Callable[[], str], list[DataQualityCheck]]]:
+) -> dict[str, tuple[Callable[..., str], list[DataQualityCheck]]]:
     """Return a staged table name per table and filters whose checks' values are computed at the source.
 
     Each name has a function returning the query, in `backend`'s SQL, that computes the aggregates
     (`source_aggregate`) of those checks, one column each (the same aggregate once), and the rows as `koality_rows`,
     and the checks that read it; their `aggregate_table` and `aggregate_column` are set
     (https://github.com/ottogroup/koality/issues/238). The query is written when called: a connected backend looks the
-    table up (`table_ref`), which can fail, e.g. on a broken view.
+    table up (`table_ref`), which can fail, e.g. on a broken view. Its `aggregates` (column: aggregate) select others.
+
+    Checks whose filters differ only in their identifier filter's value (operator "="), e.g. those of an identifier
+    filter's `each`, share one query with a row per value, `koality_segment` (`GROUP BY`): each reads its row
+    (`aggregate_segment`, https://github.com/ottogroup/koality/issues/538).
     """
     groups: dict[tuple[str, frozenset], list[tuple[DataQualityCheck, str]]] = {}
     for check in checks:
         if (aggregate := source_aggregate(check, backend)) is not None:
             # Its own rows, e.g. a rolling window's days
             groups.setdefault((check.table, _row_group(check)), []).append((check, aggregate))
-    staging: dict[str, tuple[Callable[[], str], list[DataQualityCheck]]] = {}
-    for index, ((table, filters), members) in enumerate(groups.items()):
+    segmented: dict[tuple[str, frozenset], list[frozenset]] = {}
+    for table, filters in groups:
+        segmented.setdefault((table, _without_identifier_value(filters)), []).append(filters)
+    staging: dict[str, tuple[Callable[..., str], list[DataQualityCheck]]] = {}
+    for index, ((table, _), segments) in enumerate(segmented.items()):
         name = f"koality_aggregates_{index}"
         columns: dict[str, str] = {}
-        for check, aggregate in members:
-            check.aggregate_table = name
-            check.aggregate_column = columns.setdefault(aggregate, f"koality_value_{len(columns)}")
-        selected = ",\n                ".join(
-            ["COUNT(*) AS koality_rows", *(f"{aggregate} AS {column}" for aggregate, column in columns.items())],
-        )
-        query = functools.partial(_aggregate_query, table, filters, selected, backend)
-        staging[name] = (query, [check for check, _ in members])
+        members = []
+        for segment, filters in enumerate(segments):
+            for check, aggregate in groups[table, filters]:
+                check.aggregate_table = name
+                check.aggregate_column = columns.setdefault(aggregate, f"koality_value_{len(columns)}")
+                check.aggregate_segment = segment if len(segments) > 1 else None
+                members.append(check)
+        aggregates = {column: aggregate for aggregate, column in columns.items()}
+        query = functools.partial(_aggregate_query, table, tuple(segments), backend, aggregates=aggregates)
+        staging[name] = (query, members)
     return staging
+
+
+def _identifier_value_filter(filter_group: frozenset) -> tuple[str, frozenset] | None:
+    """Return the identifier filter of `filter_group` (see `_row_group`) that selects one value with "=", if any."""
+    for name, cfg_items in filter_group:
+        cfg = dict(cfg_items)
+        if cfg.get("type") == "identifier" and cfg.get("operator", "=") == "=" and identifier_selects(cfg):
+            return name, cfg_items
+    return None
+
+
+def _without_identifier_value(filter_group: frozenset) -> frozenset:
+    """Return `filter_group` without its identifier filter's value, if it selects one (`_identifier_value_filter`)."""
+    if (found := _identifier_value_filter(filter_group)) is None:
+        return filter_group
+    name, cfg_items = found
+    without = frozenset((key, value) for key, value in cfg_items if key != "value")
+    return (filter_group - {found}) | {(name, without)}
 
 
 def _has_text_filter(filter_group: frozenset) -> bool:
@@ -896,14 +969,47 @@ def _has_text_filter(filter_group: frozenset) -> bool:
     return False
 
 
-def _aggregate_query(table: str, filters: frozenset, selected: str, backend: Backend) -> str:
-    """Return the query of `selected` (the aggregates of `aggregate_staging`) on the rows of `table` and `filters`."""
-    condition, _ = _group_condition(filters, backend)
+def _aggregate_query(
+    table: str,
+    filter_groups: tuple[frozenset, ...],
+    backend: Backend,
+    *,
+    aggregates: Mapping[str, str],
+    segment: int | None = None,
+    without_values: bool = False,
+) -> str:
+    """Return the query of `aggregates` (column: aggregate, see `aggregate_staging`) on the rows of `table`.
+
+    Those of the one filter group in `filter_groups` (or of the one at the position `segment`; `without_values`: of
+    the rows of all values, without the identifier filter, for a count), or of several that
+    differ only in their identifier filter's value: then a row per group, its position as `koality_segment`, selected
+    by its identifier filter's condition, and `koality_matches`, the values its rows match (more than its rows where a
+    source takes two values as one, e.g. `1` and `"01"` of a number column, see `_stage_grouped_values`).
+    """
+    selected = ["COUNT(*) AS koality_rows", *(f"{aggregate} AS {column}" for column, aggregate in aggregates.items())]
+    if segment is not None:
+        filter_groups = (filter_groups[segment],)
+    elif without_values and (identifier := _identifier_value_filter(filter_groups[0])) is not None:
+        filter_groups = (filter_groups[0] - {identifier},)
+    if len(filter_groups) == 1:
+        condition, _ = _group_condition(filter_groups[0], backend)
+        group_by = ""
+    else:
+        found = [cast("tuple[str, frozenset]", _identifier_value_filter(filters)) for filters in filter_groups]
+        condition, _ = _group_condition(filter_groups[0] - {found[0]}, backend)
+        values = [_group_condition(frozenset({identifier}), backend)[0] for identifier in found]
+        grouped = "CASE " + " ".join(f"WHEN {value} THEN {index}" for index, value in enumerate(values)) + " END"
+        matches = " + ".join(f"CASE WHEN {value} THEN 1 ELSE 0 END" for value in values)
+        selected[:0] = [f"{grouped} AS koality_segment", f"SUM({matches}) AS koality_matches"]
+        any_value = " OR ".join(values)
+        condition = f"{condition} AND ({any_value})" if condition else any_value
+        group_by = f"\n            GROUP BY {grouped}"
+    columns = ",\n                ".join(selected)
     return f"""
             SELECT
-                {selected}
+                {columns}
             FROM {backend.table_ref(table)}
-            {f"WHERE {condition}" if condition else ""}
+            {f"WHERE {condition}" if condition else ""}{group_by}
             """  # noqa: S608
 
 
@@ -1274,6 +1380,14 @@ class CheckExecutor:
         self.check_durations: list[float] = []
         #: The INSERT_TIMESTAMP of the rows the latest run wrote into `result_table` or `keys_table`, None if none
         self.written_insert_timestamp: dt.datetime | None = None
+        #: Each check's (in the order of `checks`) of a run of several days, whose days each write their own; empty
+        #: otherwise, when all have `written_insert_timestamp` (https://github.com/ottogroup/koality/issues/649)
+        self.check_insert_timestamps: list[dt.datetime | None] = []
+        #: The error (`run_error_text`: its type, or `interrupted`) that stopped the latest run after (some of) its
+        #: checks had results: writing them or log_path, or on the day `stopped_on` of a run of several days; None if
+        #: none, for the reports (https://github.com/ottogroup/koality/issues/648). Not the error itself, whose
+        #: traceback would keep the executor and its connection alive.
+        self.run_error: str | None = None
         try:
             _check_settings(config)
             self._check_log_path()
@@ -1312,8 +1426,6 @@ class CheckExecutor:
         self.checks: list[DataQualityCheck] = []
         # The day of `run(days)` that stopped with an error (see `_report_stopped_run`)
         self._stopped_on: dt.date | None = None
-        #: Where each of `checks` is in the config: its bundle's name and its index in the bundle; None before a run
-        self.check_positions: list[tuple[str, int]] | None = None
         self.check_failed = False
         self.check_errored = False
         # A check with severity: warning crossed its thresholds (WARN), or missing_data: warn found none, which doesn't
@@ -1392,6 +1504,11 @@ class CheckExecutor:
         """Write to `log_path`, if any, that the run stopped with `error` before its checks had results."""
         if self.log_path:
             _write_run_error(self.config, self.log_path, error, interrupted=_is_interruption(error))
+
+    @property
+    def stopped_on(self) -> dt.date | None:
+        """The day of a run of several days that stopped with `run_error`, None if none."""
+        return self._stopped_on if self.run_error is not None else None
 
     @property
     def backend(self) -> Backend:
@@ -1790,7 +1907,99 @@ class CheckExecutor:
                     msg = f"Failed to compute aggregates at the source for {members[0].table}"
                     self._log_fatal(msg, e)
                     raise DatabaseError(msg) from e
-                self._stage_aggregate_parts(backend, staged, members, e)
+                self._stage_aggregate_parts(backend, staged, make_query, members, e)
+            self._stage_grouped_values(backend, make_query, staged, members)
+
+    def _stage_grouped_values(
+        self,
+        backend: Backend,
+        make_query: Callable[..., str],
+        staged: str,
+        members: list[DataQualityCheck],
+    ) -> None:
+        """Complete the staged aggregates (`staged`) of `members` that have a row per identifier value.
+
+        A value without rows has no row in a `GROUP BY`: it gets one of no rows (`koality_rows` 0), so that its checks
+        have missing data, as with a query of their own, without another query at the source; those that compare their
+        value of no rows with their thresholds (`missing_data: pass` and `value_without_rows`, e.g. a count's 0) fetch
+        their (no) rows instead, as without `aggregate_at_source`. If a row matched several values (`koality_matches`),
+        e.g. `1` and `"01"` of a number column, which the `CASE` gave the first, each value's aggregates are computed in
+        a query of its own (https://github.com/ottogroup/koality/issues/538).
+        """
+        grouped = [
+            check for check in members if check.aggregate_table is not None and check.aggregate_segment is not None
+        ]
+        # Its table, or the parts it was split into (see `_stage_aggregate_parts`)
+        found: dict[str, set[int]] = {}
+        overlap = False
+        for table in dict.fromkeys(cast("str", check.aggregate_table) for check in grouped):
+            relation = self._staged_table(table)
+            query = f"SELECT BOOL_OR(koality_matches > koality_rows), LIST(koality_segment) FROM {relation}"  # noqa: S608
+            ((overlapping, segments),) = self.duckdb_client.execute(query).fetchall()
+            overlap, found[table] = overlap or bool(overlapping), set(segments or [])
+        if overlap:
+            log.info(
+                "Rows of %s match several identifier values: computing each value's aggregates apart",
+                grouped[0].table,
+            )
+            self._stage_values_apart(backend, make_query, staged, grouped)
+            return
+        missing: set[tuple[str, int]] = set()
+        for check in grouped:
+            table, segment = cast("str", check.aggregate_table), cast("int", check.aggregate_segment)
+            if segment not in found[table] and (table, segment) not in missing:
+                self.duckdb_client.execute(
+                    f"INSERT INTO {self._staged_table(table)} (koality_segment, koality_rows) VALUES (?, 0)",  # noqa: S608
+                    [segment],
+                )
+                missing.add((table, segment))
+        for check in grouped:
+            if (check.aggregate_table, check.aggregate_segment) in missing and (
+                check.missing_data == "pass" and check.value_without_rows
+            ):
+                check.aggregate_table, check.aggregate_column, check.aggregate_segment = None, "", None
+
+    def _stage_values_apart(
+        self,
+        backend: Backend,
+        make_query: Callable[..., str],
+        staged: str,
+        grouped: list[DataQualityCheck],
+    ) -> None:
+        """Stage the aggregates of `grouped` (checks of the staged `staged`) in a query per identifier value.
+
+        A value's query that fails is split up as one of a table and filters (`_stage_aggregate_parts`). After about
+        twice the halvings of the values' number of failing values (e.g. each times out), the others fetch rows.
+        """
+        segments = sorted({cast("int", check.aggregate_segment) for check in grouped})
+        failures_left = 2 * len(segments).bit_length()
+        skipped: list[DataQualityCheck] = []
+        for segment in segments:
+            name = f"{staged}_value_{segment}"
+            of_value = [check for check in grouped if check.aggregate_segment == segment]
+            aggregates = {check.aggregate_column: source_aggregate(check, backend) or "" for check in of_value}
+            query = functools.partial(make_query, segment=segment)
+            for check in of_value:
+                check.aggregate_table, check.aggregate_segment = name, None
+            if failures_left <= 0:
+                skipped += of_value
+                continue
+            try:
+                self._stage_aggregate_query(backend, name, query(aggregates=aggregates))
+            except (duckdb.Error, DatabaseError) as e:
+                if _is_interruption(e):
+                    raise
+                failures_left -= 1
+                self._stage_aggregate_parts(backend, name, query, of_value, e)
+        if skipped:
+            log.warning(
+                "Could not compute aggregates at the source for %s for %d identifier values, fetching rows for the "
+                "other values' checks without trying them",
+                grouped[0].table,
+                2 * len(segments).bit_length(),
+            )
+            for check in skipped:
+                check.aggregate_table, check.aggregate_column = None, ""
 
     def _stage_aggregate_query(self, backend: Backend, staged: str, query: str) -> None:
         """Run `query` (of aggregates, see `aggregate_staging`) at the source and stage its row as `staged`."""
@@ -1804,6 +2013,7 @@ class CheckExecutor:
         self,
         backend: Backend,
         staged: str,
+        make_query: Callable[..., str],
         members: list[DataQualityCheck],
         error: duckdb.Error | DatabaseError,
     ) -> None:
@@ -1826,7 +2036,14 @@ class CheckExecutor:
             aggregates.setdefault(check.aggregate_column, source_aggregate(check, backend) or "")
         failed: dict[str, BaseException] = {}
         pending: list[tuple[list[str], BaseException]] = []
-        if counting_error := self._stage_aggregate_part(backend, f"{staged}_rows", members[0], {}):
+        if counting_error := self._stage_aggregate_part(backend, f"{staged}_rows", make_query, {}):
+            grouped = [check for check in members if check.aggregate_segment is not None]
+            without_values = functools.partial(make_query, without_values=True)
+            if grouped and not self._stage_aggregate_part(backend, f"{staged}_all", without_values, {}):
+                # Rows of several identifier values that can't be counted, though those of all can (e.g. a value the
+                # column can't be compared with): a query per value, so that only a failing value's checks fetch rows
+                self._stage_values_apart(backend, make_query, staged, grouped)
+                return
             failed = dict.fromkeys(aggregates, counting_error)
         else:
             pending.append((list(aggregates), error))
@@ -1842,7 +2059,7 @@ class CheckExecutor:
                 name = f"{staged}_{index}"
                 index += 1
                 selected = {column: aggregates[column] for column in part}
-                if part_error := self._stage_aggregate_part(backend, name, members[0], selected):
+                if part_error := self._stage_aggregate_part(backend, name, make_query, selected):
                     pending.append((part, part_error))
                     failures_left -= 1
                     continue
@@ -1861,7 +2078,7 @@ class CheckExecutor:
             log.warning(
                 "Could not compute aggregates at the source for %s, fetching rows for %s: %s",
                 members[0].table,
-                ", ".join(check.name for check in failing),
+                ", ".join(dict.fromkeys(check.name for check in failing)),
                 error_text,
             )
             for check in failing:
@@ -1871,19 +2088,12 @@ class CheckExecutor:
         self,
         backend: Backend,
         staged: str,
-        check: DataQualityCheck,
+        make_query: Callable[..., str],
         aggregates: dict[str, str],
     ) -> duckdb.Error | DatabaseError | None:
-        """Stage `aggregates` (column: aggregate) of the rows of `check`'s table and filters as `staged`; its error."""
-        selected = ",\n                ".join(
-            ["COUNT(*) AS koality_rows", *(f"{aggregate} AS {column}" for column, aggregate in aggregates.items())],
-        )
+        """Stage `aggregates` (column: aggregate) of `make_query`'s rows (see `aggregate_staging`) as `staged`."""
         try:
-            self._stage_aggregate_query(
-                backend,
-                staged,
-                _aggregate_query(check.table, _row_group(check), selected, backend),
-            )
+            self._stage_aggregate_query(backend, staged, make_query(aggregates=aggregates))
         except (duckdb.Error, DatabaseError) as e:
             if _is_interruption(e):
                 raise
@@ -2084,20 +2294,11 @@ class CheckExecutor:
         """Create the selected checks (`selection`), with their merged defaults and the executor's settings."""
         # All of them, also those the selection leaves out: their settings are checked together (e.g. that two checks'
         # metrics can be told apart), as in a run of all of them
-        created = create_checks(self.config, self.database_provider)
-        configs = [
-            (bundle.name, index, check)
-            for bundle in self.config.check_bundles
-            for index, check in enumerate(bundle.checks)
+        return [
+            check
+            for check in create_checks(self.config, self.database_provider)
+            if self.selection.selects(cast("CheckOrigin", check.origin).bundle, configured_check(self.config, check))
         ]
-        kept = [
-            ((name, index), check)
-            for (name, index, config), check in zip(configs, created, strict=True)
-            if self.selection.selects(name, config)
-        ]
-        # Reported with the checks (`check_records`)
-        self.check_positions = [position for position, _ in kept]
-        return [check for _, check in kept]
 
     def find_missing_columns(self) -> list[str]:
         """Return a problem for each source table or column the checks read that the database doesn't have.
@@ -2111,16 +2312,10 @@ class CheckExecutor:
         tables: dict[tuple[str, str], set[str] | str] = {}
         problems = []
         fetched = bool(self.config.database_accessor)
-        # Not the positions of the run's checks, which its report names them by
-        positions = self.check_positions
         checks = self._instantiate_checks()
-        # Of the selected checks only
-        labels = [
-            f"bundle '{name}', check {index} ({type(check).__name__})"
-            for (name, index), check in zip(self.check_positions or [], checks, strict=True)
-        ]
-        self.check_positions = positions
-        for label, check in zip(labels, checks, strict=True):
+        for check in checks:
+            origin = cast("CheckOrigin", check.origin)
+            label = f"bundle '{origin.bundle}', check {origin.index} ({type(check).__name__})"
             for (accessor, table), columns in self._read_columns(check, fetched=fetched).items():
                 if (accessor, table) not in tables:
                     try:
@@ -2144,7 +2339,8 @@ class CheckExecutor:
                     continue
                 as_written = self._as_written(check, accessor, fetched=fetched)
                 problems.extend(self._column_problems(label, table, where, columns, available, as_written=as_written))
-        return [*problems, *self._write_problems(checks)]
+        # Once per check: those of an identifier filter's `each` find the same (https://github.com/ottogroup/koality/issues/538)
+        return list(dict.fromkeys([*problems, *self._write_problems(checks)]))
 
     @staticmethod
     def _column_problems(
@@ -2320,8 +2516,8 @@ class CheckExecutor:
         """
         self.started_at, started = dt.datetime.now(tz=dt.UTC), time.perf_counter()
         self.duration_seconds, self.check_durations, self.written_insert_timestamp = None, [], None
+        self.check_insert_timestamps, self.run_error = [], None
         self.checks = []
-        self.check_positions = None
         self.result_dicts = []
         self.check_failed = self.check_errored = True
         self.check_warned = False
@@ -2645,7 +2841,10 @@ class CheckExecutor:
             log.warning("Deprecated: %s", deprecation)
 
     def run(self, days: Sequence[dt.date] = ()) -> list[dict]:
-        """Execute all checks, send the config's alerts, persist the results and write the log; return the results.
+        """Execute all checks, persist the results, write the log and send the config's alerts; return the results.
+
+        The alerts go last, so that one interrupted (e.g. by a SIGTERM while a webhook answers slowly) doesn't lose the
+        results (https://github.com/ottogroup/koality/issues/647); a run interrupted before them sends none.
 
         With `days` (`koality run --from/--to`), the checks run once per day, oldest first, the config moved to it
         (`day_configs`). A day's results and keys are persisted before the next day's checks run, so that the next
@@ -2657,14 +2856,12 @@ class CheckExecutor:
             >>> results = CheckExecutor(config).run()  # doctest: +SKIP
 
         """
-        # Imported here: koality.alerts uses koality.report, which imports this module
-        from koality.alerts import send_alerts  # noqa: PLC0415
-
         self._warn_deprecations()
         if not any(bundle.checks for bundle in self.config.check_bundles):
             # Its run is green, which reads as "all checks passed" (https://github.com/ottogroup/koality/issues/635)
             log.warning("The configuration has no checks, so the run checks nothing")
         self._stopped_on = None
+        self.run_error = None
         try:
             if days:
                 self._execute_days(days)
@@ -2674,14 +2871,6 @@ class CheckExecutor:
             self._report_stopped_run(e)
             raise
         log.info("Ran %d checks", len(self.checks))
-        # Before persisting the results, so that an alert goes out even if that fails
-        if self.send_alerts:
-            try:
-                send_alerts(self)
-            except Exception as e:  # noqa: BLE001 - logged with its traceback
-                # An alert never changes the run's result
-                self._log_traceback(logging.ERROR, "Could not send the alerts", e)
-
         if self.check_failed or self.check_warned:
             log.info(self.get_failed_checks_msg())
 
@@ -2691,12 +2880,17 @@ class CheckExecutor:
         try:
             # The days' results were persisted as they ran
             self._persist_and_write_log(persist=not days)
-        except Exception as e:
-            # The checks' alert went out, but the run fails (https://github.com/ottogroup/koality/issues/217);
-            # an interruption isn't an error to alert about
+        except (Exception, KeyboardInterrupt) as e:
+            self.run_error = run_error_text(e)
+            # The checks' alert still goes out, then the error's: the run fails
+            # (https://github.com/ottogroup/koality/issues/217); an interruption isn't an error to alert about
             if not _is_interruption(e):
+                self._send_checks_alerts()
                 self._send_run_error_alerts(e, checks_ran=True)
             raise
+        # After the results are persisted and log_path is written, so that an alert interrupted (e.g. by a SIGTERM
+        # while waiting for a webhook) doesn't lose them (https://github.com/ottogroup/koality/issues/647)
+        self._send_checks_alerts()
 
         return self.result_dicts
 
@@ -2720,37 +2914,43 @@ class CheckExecutor:
                 "there.",
             )
 
-    def _report_stopped_run(self, error: BaseException) -> None:
-        """Report `error`, which stopped the run, to `log_path` and the alerts.
+    def _send_checks_alerts(self) -> None:
+        """Send the config's alerts about the checks' results (`koality.alerts.send_alerts`), if `send_alerts`.
 
-        A day of `run(days)` after checks had results (`_stopped_on`): the checks' alert of their results, then the
-        error's, and a `log_path` block that says the run failed on that day, with their failures. An interruption, or
-        an error before any results, as before them (`_report_run_error`).
+        A failure to send is logged: an alert never changes the run's result.
         """
-        if self._stopped_on is None or not self.result_dicts:
-            self._report_run_error(error)
-            return
-        if _is_interruption(error):
-            # Not alerted, as any interruption
-            if self.log_path:
-                try:
-                    self._write_log_file(self.log_path, stopped=(error, self._stopped_on))
-                except OSError:
-                    log.exception("Could not write the log file %s", self.log_path)
+        if not self.send_alerts:
             return
         # Imported here: koality.alerts uses koality.report, which imports this module
         from koality.alerts import send_alerts  # noqa: PLC0415
 
+        try:
+            send_alerts(self)
+        except Exception as e:  # noqa: BLE001 - logged with its traceback
+            self._log_traceback(logging.ERROR, "Could not send the alerts", e)
+
+    def _report_stopped_run(self, error: BaseException) -> None:
+        """Report `error`, which stopped the run, to `log_path` and the alerts.
+
+        A day of `run(days)` after checks had results (`_stopped_on`): `run_error` for the report, a `log_path` block
+        that says the run failed (or was interrupted) on that day, with their failures, then, unless interrupted, the
+        checks' alert of their results and the error's. An error or interruption before any results as any such
+        (`_report_run_error`).
+        """
+        if self._stopped_on is None or not self.result_dicts:
+            self._report_run_error(error)
+            return
+        # First, so that the report says it also if an alert is interrupted
+        self.run_error = run_error_text(error)
         if self.log_path:
             try:
                 self._write_log_file(self.log_path, stopped=(error, self._stopped_on))
             except OSError:
                 log.exception("Could not write the log file %s", self.log_path)
-        if self.send_alerts:
-            try:
-                send_alerts(self)
-            except Exception as e:  # noqa: BLE001 - logged with its traceback
-                self._log_traceback(logging.ERROR, "Could not send the alerts", e)
+        if _is_interruption(error):
+            # Not alerted, as any interruption
+            return
+        self._send_checks_alerts()
         self._send_run_error_alerts(error, stopped_on=self._stopped_on)
 
     def _execute_days(self, days: Sequence[dt.date]) -> None:
@@ -2759,18 +2959,19 @@ class CheckExecutor:
         If a day stops with an error, it is `_stopped_on`, and `checks` and `result_dicts` are those that had results:
         the earlier days', and the day's if writing them failed. `started_at` is the first day's start, and
         `duration_seconds` and `check_durations` are all days' (loading the data and running the checks, as a day's), so
-        that the reports' run covers the range; `written_insert_timestamp` is the latest day's that wrote rows.
+        that the reports' run covers the range; `written_insert_timestamp` is the latest day's that wrote rows, and
+        `check_insert_timestamps` each check's day's.
         """
         self._stopped_on = None
         plan = day_configs(self.config, days, self.selection)
         config = self.config
         checks_: list[DataQualityCheck] = []
-        positions: list[tuple[str, int]] = []
         results: list[dict] = []
         started_at: dt.datetime | None = None
         duration = 0.0
         durations: list[float] = []
         written: dt.datetime | None = None
+        timestamps: list[dt.datetime | None] = []
         try:
             for day, (day_config, run_day_) in zip(sorted(set(days)), plan, strict=True):
                 self._stopped_on = day
@@ -2782,20 +2983,23 @@ class CheckExecutor:
                     started_at = started_at or self.started_at
                     duration += self.duration_seconds or 0.0
                 checks_ += self.checks
-                positions += self.check_positions or []
                 results += self.result_dicts
                 durations += self.check_durations
+                # With the checks, so that the lists stay alike, then the day's once written
+                day_checks = len(self.checks)
+                timestamps += [None] * day_checks
                 self.insert_timestamp = dt.datetime.now(tz=dt.UTC)
                 try:
                     self._persist()
                 finally:
                     written = self.written_insert_timestamp or written
+                    timestamps[len(timestamps) - day_checks :] = [self.written_insert_timestamp] * day_checks
             self._stopped_on = None
         finally:
             self.config = config
-            self.checks, self.check_positions, self.result_dicts = checks_, positions, results
+            self.checks, self.result_dicts = checks_, results
             self.started_at, self.duration_seconds, self.check_durations = started_at, duration, durations
-            self.written_insert_timestamp = written
+            self.written_insert_timestamp, self.check_insert_timestamps = written, timestamps
         self.check_errored = any(check.status == "ERROR" for check in self.checks)
         self.check_failed = self.check_errored or any(check.status == "FAIL" for check in self.checks)
         self.check_warned = any(check.status == "WARN" for check in self.checks)
@@ -2810,26 +3014,33 @@ class CheckExecutor:
     def _persist_and_write_log(self, *, persist: bool = True) -> None:
         """Persist the results and keys, then write `log_path`: also if persisting fails, whose error is then raised.
 
-        Written also then, so that an earlier run's file doesn't report its failures as this run's.
+        Written also then, so that an earlier run's file doesn't report its failures as this run's; if persisting was
+        interrupted, its header says so, not the checks' result of a run that went through.
         """
         try:
             if persist:
                 self._persist()
-        except BaseException:
+        except BaseException as e:
             if self.log_path:
-                self._write_log(self.log_path, raises=False)
+                self._write_log(self.log_path, raises=False, stopped=(e, None) if _is_interruption(e) else None)
             raise
         if self.log_path:
             self._write_log(self.log_path)
 
-    def _write_log(self, log_path: str, *, raises: bool = True) -> None:
+    def _write_log(
+        self,
+        log_path: str,
+        *,
+        raises: bool = True,
+        stopped: tuple[BaseException, dt.date | None] | None = None,
+    ) -> None:
         """Write the run's block to `log_path` (`_write_log_file`), or raise a KoalityError that says it couldn't.
 
         A KoalityError, which the CLI reports without a traceback (https://github.com/ottogroup/koality/issues/556);
         only logged without `raises`, e.g. after persisting the results failed, whose error the run raises.
         """
         try:
-            self._write_log_file(log_path)
+            self._write_log_file(log_path, stopped=stopped)
         except OSError as e:
             msg = f"Could not write the log file '{log_path}'"
             if not raises:
@@ -2837,13 +3048,14 @@ class CheckExecutor:
                 return
             raise KoalityError(msg) from e
 
-    def _write_log_file(self, log_path: str, stopped: tuple[BaseException, dt.date] | None = None) -> None:
+    def _write_log_file(self, log_path: str, stopped: tuple[BaseException, dt.date | None] | None = None) -> None:
         """Write the run's block to `log_path`: a header line with its result, then the failure messages.
 
         Overwritten (`log_mode: overwrite`), the file holds the latest run's failures, and is removed after a run
         without, so that it never reports an earlier run's (https://github.com/ottogroup/koality/issues/198); appended
         (`log_mode: append`), every run adds its block. With `stopped`, the error that stopped a run of several days
-        on a day, after the checks had results: the header says so (`_report_stopped_run`).
+        on a day, after the checks had results: the header says so (`_report_stopped_run`); with no day, an interruption
+        while writing the results (`_persist_and_write_log`).
         """
         # As koality.report's check_records
         results = [
@@ -2870,12 +3082,17 @@ class CheckExecutor:
         header = f"{status} ({counts})"
         if stopped is not None:
             error, day = stopped
-            header = (
-                f"INTERRUPTED: the run was interrupted on {day}, after {len(results)} checks had results"
-                if _is_interruption(error)
-                else f"ERROR: the run failed with {type(error).__name__} on {day}, after {len(results)} checks had "
-                "results (see the run's log)"
-            )
+            if not _is_interruption(error):
+                # Without a day, as a run that went through: writing its results failed, which the run's log says
+                if day is not None:
+                    header = (
+                        f"ERROR: the run failed with {type(error).__name__} on {day}, after {len(results)} checks had "
+                        "results (see the run's log)"
+                    )
+            elif day is None:
+                header = f"INTERRUPTED: the run was interrupted after {len(results)} checks had results, writing them"
+            else:
+                header = f"INTERRUPTED: the run was interrupted on {day}, after {len(results)} checks had results"
         lines = [_log_header(self.config, header), *messages]
         _write_log_block(self.config, log_path, "".join(f"{line}\n" for line in lines))
         log.info("DQM outputs were written to %s", log_path)

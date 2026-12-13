@@ -90,7 +90,7 @@ INSERT INTO {p}loads VALUES
         # Interpolated between 60 and 120
         ({"quantile": 0.75}, 90),
         ({"quantile": 1, "unit": "hours"}, 2),
-        ({"quantile": 0.5, "unit": "days"}, round(1 / 24, 3)),
+        ({"quantile": 0.5, "unit": "days"}, 1 / 24),
     ],
 )
 def test_values(conn: duckdb.DuckDBPyConnection, accessor: str, check: dict[str, Any], value: float) -> None:
@@ -176,3 +176,42 @@ def test_sqlite_text_with_the_writer_s_offset(tmp_path: Path) -> None:
     result = _run(conn, "src", "")
 
     assert result["VALUE"] == 60
+
+
+@pytest.mark.parametrize(("unit", "threshold"), [("minutes", 60), ("hours", 1), ("days", 1 / 24)])
+@pytest.mark.parametrize(
+    ("loaded", "result"),
+    [("11:00:00.123457", "SUCCESS"), ("11:00:00.123458", "FAIL"), ("11:00:01.123457", "FAIL")],
+)
+def test_a_lag_just_over_the_threshold_fails_in_any_unit(
+    conn: duckdb.DuckDBPyConnection,
+    accessor: str,
+    unit: str,
+    threshold: float,
+    loaded: str,
+    result: str,
+) -> None:
+    """Unrounded and of whole microseconds: an hour passes, a microsecond more fails in every unit.
+
+    https://github.com/ottogroup/koality/issues/643
+    """
+    sql = f"""
+    CREATE TABLE {{p}}loads (d DATE, started TIMESTAMP, ended TIMESTAMP);
+    INSERT INTO {{p}}loads VALUES
+        (DATE '2024-01-10', TIMESTAMP '2024-01-10 10:00:00.123457', TIMESTAMP '2024-01-10 {loaded}');
+    """  # noqa: S608
+    lag = _run(conn, accessor, sql, unit=unit, upper_threshold=threshold)
+
+    assert lag["RESULT"] == result
+    assert (lag["VALUE"] == threshold) is (result == "SUCCESS")
+
+
+def test_extreme_timestamps_don_t_overflow(conn: duckdb.DuckDBPyConnection, accessor: str) -> None:
+    """Microseconds from DuckDB's earliest to its latest timestamps are more than a BIGINT holds."""
+    sql = """
+    CREATE TABLE {p}loads (d DATE, started TIMESTAMP, ended TIMESTAMP);
+    INSERT INTO {p}loads VALUES (DATE '2024-01-10', TIMESTAMP '-290000-01-01', TIMESTAMP '294000-01-01');
+    """
+    lag = _run(conn, accessor, sql, unit="days", upper_threshold=1e9)
+
+    assert lag["VALUE"] == pytest.approx(584000 * 365.2425, rel=1e-4)

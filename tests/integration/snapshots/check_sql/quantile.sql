@@ -1,6 +1,6 @@
 -- query
 SELECT
-            QUANTILE_CONT(amount, 0.5) AS amount_quantile_0_5
+            QUANTILE_CONT(amount * 1e0, 0.5) AS amount_quantile_0_5
         FROM
             "koality_stage"."koality_23c44ce3"."ShopOrders"
 

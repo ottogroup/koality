@@ -3,6 +3,7 @@
 
 import difflib
 import glob
+import json
 import math
 import re
 from collections.abc import Iterable, Mapping
@@ -353,6 +354,9 @@ class FilterConfig(BaseModel):
             When type="date", the value is automatically parsed as a date.
         parse_as_date: If True, the value will be parsed as a date even for type="other".
             Useful for filters that need date parsing but aren't the primary date filter.
+        each: For an identifier filter, one result per value of `value` (a list, operator "=" or "IN"): the check
+            runs once per value, as if written once per value, each with that value alone as its identifier
+            (https://github.com/ottogroup/koality/issues/538).
 
     """
 
@@ -363,6 +367,7 @@ class FilterConfig(BaseModel):
     operator: FilterOperator = "="
     type: FilterType = "other"
     parse_as_date: bool = False
+    each: bool = False
 
     @model_validator(mode="after")
     def validate_operator_value_combination(self) -> Self:
@@ -375,12 +380,24 @@ class FilterConfig(BaseModel):
         if self.value is None and self.operator == "=":
             return self
 
-        if self.value is None:
+        if self.each:
+            # A value per result: a list, or one value (e.g. from `-o`), with "=" or "IN" alike
+            if self.operator not in ("=", "IN"):
+                msg = (
+                    f'each takes the operator "=" or "IN" (a result per value), not {self.operator!r}: '
+                    "set each: false for one result of the filter"
+                )
+                raise ValueError(msg)
+        elif self.value is None:
             if self.operator not in ("=", "!="):
                 msg = f"None/null values can only be used with = or != operators, got: {self.operator}"
                 raise ValueError(msg)
         elif isinstance(self.value, list):
-            if self.operator not in ("IN", "NOT IN"):
+            if self.operator == "=" and "each" in self.model_fields_set:
+                # A check's `each: false` of a filter of listed values with `each` (in the defaults): one result over
+                # all of them, as with IN (https://github.com/ottogroup/koality/issues/538)
+                self.operator = "IN"
+            elif self.operator not in ("IN", "NOT IN"):
                 msg = f"List values can only be used with IN/NOT IN operators, got: {self.operator}"
                 raise ValueError(msg)
         elif self.operator in ("IN", "NOT IN"):
@@ -882,6 +899,8 @@ class _Check(_CheckDefaults):
     not_from_defaults: ClassVar[frozenset[str]] = frozenset()
     # Whether the check compares its value to lower_threshold and upper_threshold (IqrOutlierCheck computes its own)
     uses_thresholds: ClassVar[bool] = True
+    # Whether an identifier filter's `each` gives a result per value (not a SchemaCheck, which reads no rows)
+    takes_each: ClassVar[bool] = True
 
     @field_validator("check_column")
     @classmethod
@@ -934,6 +953,53 @@ class _Check(_CheckDefaults):
                 f"{self.lower_threshold} and {self.upper_threshold}: only an infinite value would pass {origin}"
             )
             raise ValueError(msg)
+        return self
+
+    @model_validator(mode="after")
+    def validate_each(self) -> Self:
+        """Validate the filters with `each`: identifier filters of listed values, shared by a two-table check's tables.
+
+        A two-table check's table filter of an `each` filter's name takes its values from it, so it doesn't set its own
+        (https://github.com/ottogroup/koality/issues/538).
+        """
+        for field, name, config in _all_filters(self):
+            shared = self.filters.get(name)
+            if (
+                field != "filters"
+                and shared is not None
+                and shared.each
+                and (config.value, config.each)
+                != (
+                    shared.value,
+                    True,
+                )
+            ):
+                msg = (
+                    f"Filter {name!r} of {field} sets its own value or each, but each: true of the shared filter "
+                    f"{name!r} gives both tables its values"
+                )
+                raise ValueError(msg)
+            if not config.each:
+                continue
+            label = f"Filter {name!r}" + ("" if field == "filters" else f" of {field}")
+            if field != "filters" and (shared is None or not shared.each):
+                msg = f"{label} has each: true, which goes on the shared filter of the check's tables (filters)"
+                raise ValueError(msg)
+            if not self.takes_each:
+                check_type = get_args(type(self).model_fields["check_type"].annotation)[0]
+                msg = f"{label} has each: true, which a {check_type} doesn't take: it reads no rows; set each: false"
+                raise ValueError(msg)
+            if config.type != "identifier":
+                msg = f"{label} has each: true, which only an identifier filter (type: identifier) takes"
+                raise ValueError(msg)
+            if config.value is None or config.value in ("*", []):
+                msg = (
+                    f"{label} has each: true but no values to give a result each: list them in its value "
+                    "(a result per distinct value of the column is planned in "
+                    "https://github.com/ottogroup/koality/issues/538)"
+                )
+                raise ValueError(msg)
+            _validate_each_names(label, name, config)
         return self
 
     @model_validator(mode="after")
@@ -1588,6 +1654,7 @@ class _SchemaCheck(_Check):
     forbidden: list[str] | None = None
     # Only shown in the results
     reads_check_column: ClassVar[bool] = False
+    takes_each: ClassVar[bool] = False
 
     @field_validator("expected")
     @classmethod
@@ -1609,26 +1676,30 @@ class _SchemaCheck(_Check):
 
 
 def forbidden_columns(forbidden: list[str] | None, expected: Mapping[str, str]) -> list[str]:
-    """Return a SchemaCheck's forbidden column names in lower case, once each.
+    """Return a SchemaCheck's forbidden column names, stripped, each once (ignoring case), as first written.
 
     `*` stands for any characters, `?` for one; a name with them doesn't forbid an expected column it matches (e.g.
-    `*_ssn` and an expected `hashed_ssn`), but an expected column can't be forbidden by its name.
+    `*_ssn` and an expected `hashed_ssn`), but an expected column can't be forbidden by its name. The names keep their
+    case: the check lower-cases them in DuckDB, as the table's columns, which may differ from Python's `lower()`
+    (e.g. for `İ`; https://github.com/ottogroup/koality/issues/645).
 
     >>> forbidden_columns(["Email", "*_SSN", "email"], {"hashed_ssn": "VARCHAR"})
-    ['email', '*_ssn']
+    ['Email', '*_SSN']
 
     Raises:
         ValueError: If a name is blank, or an expected column is forbidden by its name.
 
     """
-    patterns = list(dict.fromkeys(pattern.strip().lower() for pattern in forbidden or []))
-    if any(not pattern for pattern in patterns):
+    unique: dict[str, str] = {}
+    for pattern in forbidden or []:
+        unique.setdefault(pattern.strip().lower(), pattern.strip())
+    if "" in unique:
         msg = "forbidden columns can't be blank"
         raise ValueError(msg)
-    if clashes := [column for column in expected if column.lower() in patterns]:
+    if clashes := [column for column in expected if column.lower() in unique]:
         msg = f"expected columns can't be forbidden: {', '.join(clashes)}"
         raise ValueError(msg)
-    return patterns
+    return list(unique.values())
 
 
 # The keys each check type accepts, and every key some check type accepts (defaults may set any of them)
@@ -1708,6 +1779,28 @@ def merge_table_filters(shared: object, own: Mapping[str, object]) -> dict[str, 
         base, override = as_dict(shared_filters.get(name), set_only=False), as_dict(config, set_only=True)
         merged[name] = {**base, **override} if isinstance(base, Mapping) and isinstance(override, Mapping) else config
     return merged
+
+
+def _validate_each_names(label: str, name: str, config: FilterConfig) -> None:
+    """Raise a ValueError if two values of an `each` filter's list (`config`) would name their results alike."""
+    # Imported here: koality.utils imports this module
+    from koality.utils import identifier_name  # noqa: PLC0415
+
+    named: dict[str, object] = {}
+    values = config.value if isinstance(config.value, list) else [config.value]
+    if "*" in values:
+        msg = f'{label} lists "*", which names a result of every row, not a value'
+        raise ValueError(msg)
+    # By value: 1, 1.0 and true are equal in Python, though not in SQL
+    equal: dict[object, object] = {}
+    for value in values:
+        if type(other := equal.setdefault(value, value)) is not type(value):
+            msg = f"{label} lists {other!r} and {value!r}: list values of one type"
+            raise ValueError(msg)
+        identifier = identifier_name(name, {**config.model_dump(), "value": value, "operator": "="})[1]
+        if (other := named.setdefault(identifier, value)) != value or type(other) is not type(value):
+            msg = f"{label} lists {other!r} and {value!r}, whose results would both be named {identifier!r}"
+            raise ValueError(msg)
 
 
 def _all_filters(check: _Check) -> list[tuple[str, str, FilterConfig]]:
@@ -2398,6 +2491,7 @@ DEPRECATED_CHECK_TYPES = {"ValuesInSetCheck": "ValueSetCheck"}
 
 #: Where the docs publish the configuration's JSON Schema (`koality schema` writes it)
 SCHEMA_URL = "https://ottogroup.github.io/koality/schema.json"
+BUNDLE_SCHEMA_URL = "https://ottogroup.github.io/koality/bundle-schema.json"
 
 #: Where the docs list the check types
 CHECKS_URL = "https://ottogroup.github.io/koality/checks/"
@@ -2603,3 +2697,28 @@ def config_json_schema() -> dict[str, Any]:
         {"required": ["include"], "properties": {"include": {"anyOf": [pattern, {"type": "array", "minItems": 1}]}}},
     ]
     return {"$schema": "https://json-schema.org/draft/2020-12/schema", "$id": SCHEMA_URL, **schema}
+
+
+def bundle_json_schema() -> dict[str, Any]:
+    """Return the JSON Schema of a file that a configuration's `include` reads: a bundle, or a list of bundles.
+
+    With the definitions of `config_json_schema` that a bundle uses, so its checks and defaults are those of a bundle
+    in `check_bundles` (https://github.com/ottogroup/koality/issues/641).
+    """
+    defs = config_json_schema()["$defs"]
+    bundle = {"$ref": "#/$defs/_CheckBundle"}
+    used: set[str] = set()
+    pending = ["_CheckBundle"]
+    while pending:
+        if (name := pending.pop()) not in used:
+            used.add(name)
+            pending.extend(re.findall(r'"#/\$defs/([^"]+)"', json.dumps(defs[name])))
+    return {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": BUNDLE_SCHEMA_URL,
+        "title": "koality bundle file",
+        "description": "A file of bundles that a koality configuration's include reads: a bundle or a list of bundles",
+        # Not an empty list, which holds no bundle
+        "anyOf": [bundle, {"type": "array", "items": bundle, "minItems": 1}],
+        "$defs": {name: definition for name, definition in defs.items() if name in used},
+    }

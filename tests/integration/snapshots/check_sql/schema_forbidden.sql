@@ -26,9 +26,9 @@ WITH
                     (DESCRIBE "ShopOrders") AS actual
                 WHERE
                     NOT EXISTS (SELECT 1 FROM expected WHERE LOWER(expected.column_name) = LOWER(actual.column_name))
-                    AND (LOWER(actual.column_name) LIKE 'sku%' ESCAPE '\'
-                        OR LOWER(actual.column_name) LIKE 'stat_s' ESCAPE '\'
-                        OR LOWER(actual.column_name) LIKE 'nope' ESCAPE '\')
+                    AND (LOWER(actual.column_name) LIKE LOWER('SKU%') ESCAPE '\'
+                        OR LOWER(actual.column_name) LIKE LOWER('stat_s') ESCAPE '\'
+                        OR LOWER(actual.column_name) LIKE LOWER('nope') ESCAPE '\')
             )
 
         SELECT

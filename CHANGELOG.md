@@ -18,6 +18,14 @@ Types of changes:
 
 ### Added
 
+- An identifier filter's `each: true` gives a check a result per value of its list (e.g. per shop), as if the check were
+  written once per value: each value is compared to the thresholds alone, has its own row in `result_table` and
+  `keys_table`, its own `adaptive_thresholds` history and alert line, and a value without rows has missing data. One
+  line in the `defaults` fans out every check; reports keep the check's `bundle` and `index` for each of its results,
+  told apart by their `identifier`. With `aggregate_at_source`, checks differing only in their identifier filter's value
+  share one query at the source, with a row per value (`GROUP BY`), also when written one by one. Each created check has
+  its place in the config, `DataQualityCheck.origin` (bundle, its position, index), which replaces
+  `CheckExecutor.check_positions` (new in this release) ([#538](https://github.com/ottogroup/koality/issues/538))
 - `koality run --from/--to` runs the checks once per day of a range, oldest first, in one call (backfills, the
   history of `adaptive_thresholds`): each day moves the date filters to it and relative dates by as many days, and its
   results are written before the next day runs, so its adaptive thresholds read them. One `database_setup`, report,
@@ -159,6 +167,14 @@ Types of changes:
   `koality_version` and `insert_timestamp` (of its rows in `result_table` and `keys_table`), and each check's
   `duration_seconds`; the JUnit XML a `time` per test case, suite and the run, and a suite's `timestamp`; the
   Markdown report the run's duration ([#566](https://github.com/ottogroup/koality/issues/566))
+- A JSON Schema of the files `include` reads (a bundle or a list of bundles), for completion and validation in an
+  editor: `koality schema --included` prints it, and the docs publish it as
+  https://ottogroup.github.io/koality/bundle-schema.json next to the configuration's
+  ([#641](https://github.com/ottogroup/koality/issues/641))
+- `-o` sets an option that is a list of names (`tags`, `check_columns`, `columns`, `join_columns`,
+  `compare_columns`, `forbidden`, `diagnostics.key_columns`, ...) from names separated by commas, as `drop_filters`,
+  e.g. `-o check_bundles.orders.tags=nightly,slow` (or `[nightly, slow]`); an empty value is an empty list
+  ([#636](https://github.com/ottogroup/koality/issues/636))
 
 ### Changed
 
@@ -222,6 +238,11 @@ Types of changes:
   filter selects rows, no longer after a left table's filter that only names the results (`ALL`), and after both tables'
   (`shop_l=DE vs shop_r=AT`) when both select other rows ([#608](https://github.com/ottogroup/koality/issues/608),
   [#610](https://github.com/ottogroup/koality/issues/610))
+- The checks' alert goes out after the run wrote its results and `log_path`, no longer before: a SIGTERM or SIGINT
+  while a webhook answers slowly lost the finished run (no rows in `result_table`, no report, an earlier run's
+  `log_path`). If writing the results fails, the checks' alert still goes out, then the error's; if it's interrupted,
+  none, as from any interrupted run (before, the checks' alert had gone out). The webhook's JSON report of the checks'
+  alert now has the run's `insert_timestamp` ([#647](https://github.com/ottogroup/koality/issues/647))
 
 - A misspelled `check_type` (also of the defaults), option or key names the closest valid one (`Did you mean
   'NullRatioCheck'?`, also for `null_ratio`) and the check by its bundle and index, and links the check types' docs
@@ -269,6 +290,37 @@ Types of changes:
 - `include` tells files apart by their identity, not their path: the including file isn't read as a bundle, and a
   file matched twice is read once, also in another case on a case-insensitive file system (macOS's default) or by a
   hard link ([#640](https://github.com/ottogroup/koality/issues/640))
+- `FreshnessCheck`, `LagCheck` and `DriftCheck` no longer round their value in SQL (3 or 4 decimals) before comparing
+  and storing it, so that a value just over a threshold fails it, in any unit: an age of 24 hours and a second passed
+  `upper_threshold: 24` in hours and days, and a PSI of 0.00004 passed `upper_threshold: 0`. Ages and lags are
+  computed from whole microseconds and divided once, and the KS statistic from whole counts, so that a value right at
+  a threshold isn't moved across it by floating-point error. Stored `VALUE`s have more decimals
+  ([#643](https://github.com/ottogroup/koality/issues/643))
+- `ReconciliationCheck`'s relative difference of a DOUBLE or FLOAT aggregate is 0 up to 1e-12 of the larger
+  aggregate, as floating-point error: the same DOUBLEs summed in another order failed thresholds of 0. That of exact
+  aggregates (e.g. COUNTs, DECIMAL SUMs) is as it was. The failure message shows both aggregates with the
+  digits that tell them apart (`0.6000000000000001 (0.6)`, not `0.6 (0.6)`); the docs say the absolute difference of
+  DOUBLE sums needs a tolerance ([#644](https://github.com/ottogroup/koality/issues/644))
+- `adaptive_thresholds` rounded a learned bound's floating-point error outwards to a whole sixth digit (0.105 became
+  0.105001, 0.18 became 0.179999): a bound within a few units in the last place of a number of 12 significant digits
+  is that number before it's rounded outwards ([#646](https://github.com/ottogroup/koality/issues/646))
+- `SchemaCheck`'s `forbidden` names were lower-cased in Python and the table's columns in DuckDB, which disagree on
+  some letters (`İ`, a final `Σ`), so a forbidden column named as configured wasn't found: both are now lower-cased
+  by DuckDB ([#645](https://github.com/ottogroup/koality/issues/645))
+- With `missing_data: pass`, a `RelChangeCheck` of `count` or `distinct_count` on a day without rows passed without a
+  value, while a `RelCountChangeCheck` of the same counts failed with −100%: the day's count is now 0, compared with
+  the thresholds as there; `sum`, `avg`, `min` and `max` still pass without a value
+  ([#638](https://github.com/ottogroup/koality/issues/638))
+- `QuantileCheck` of a `DECIMAL` column cut the interpolated quantile off at the column's scale (the median of 2 and
+  3 was 2), and of a `FLOAT` column interpolated in 32 bits: it's now the quantile of the column as DOUBLEs
+  (`column * 1e0`). `DriftCheck`'s bin edges of a `DECIMAL` or `FLOAT` column are too
+  ([#664](https://github.com/ottogroup/koality/issues/664))
+- `DriftCheck` with `bins` wrote the bins' quantile fractions rounded to 6 decimals, so that for e.g. `bins: 3`, 6 or
+  9 an edge that is a value lay beside it (2.999998 instead of 3), which moved the value into another bin: they're
+  now written exactly ([#665](https://github.com/ottogroup/koality/issues/665))
+- `AverageCheck` of a `DECIMAL` or `HUGEINT` column gave another value with `aggregate_at_source` (`AVG(column * 1e0)`)
+  than on the fetched rows (`AVG(column)`), which could flip a result at a threshold: both compute
+  `AVG(column * 1e0)` ([#666](https://github.com/ottogroup/koality/issues/666))
 - A backend's `DatabaseError` while fetching a table's rows ended the run with its bare message: it's now
   `Failed to load data for table <t>` (logged as fatal), as DuckDB's errors, and `koality run`'s message names the
   backend's error's cause too; and a missing table, with `diagnostics.key_columns` set, was fetched a second time
@@ -568,6 +620,21 @@ Types of changes:
 - The README's databases table lists the databases the docs' support table has (DuckLake, ClickHouse, files on Azure
   and Google Cloud Storage, Delta, Unity Catalog, Redshift, Databricks, Oracle), as tested there, which a unit test
   keeps so, and its commands `koality print` ([#633](https://github.com/ottogroup/koality/issues/633))
+- The report of a run that stopped after its checks (or some days') had results read as a clean run (e.g. a Markdown ✅
+  and a JUnit XML without errors for a `--from/--to` run that failed on its third day): it now says so, a Markdown 💥
+  headline with a line that says why, a JUnit suite `koality run` with an `<error>`, and the JSON report's `error` and
+  `stopped_on`; also a run interrupted after its checks had results writes its report
+  ([#648](https://github.com/ottogroup/koality/issues/648))
+- The JSON report of a `--from/--to` run had only the last day's `insert_timestamp`, so the other days' checks couldn't
+  be joined to their rows: each check now has the `insert_timestamp` of its own rows
+  ([#649](https://github.com/ottogroup/koality/issues/649))
+- A run interrupted while writing its results wrote `log_path` with its checks' result, as for a run that went through:
+  its header now says `INTERRUPTED: the run was interrupted after <n> checks had results, writing them`; and an
+  interruption while looking up whether `result_table` can be written was taken for a table that can't be read, and
+  the run went on ([#647](https://github.com/ottogroup/koality/issues/647))
+- `koality explain --bundle/--check-type/--tag` showed fetch and aggregate queries that read the columns, rows and
+  aggregates of the checks it left out, and estimated their cost; it now stages and fetches for the selected checks
+  only, as a run of them ([#642](https://github.com/ottogroup/koality/issues/642))
 
 ### Security
 
