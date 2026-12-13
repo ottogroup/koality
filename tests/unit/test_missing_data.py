@@ -76,14 +76,16 @@ def test_only_checks_with_a_value_without_rows_compute_it() -> None:
     ("row", "expected"),
     [
         (("", ""), None),
-        (("l", "left"), MissingRows("l", own_rows=True, any_rows=True)),
-        (("r", "right"), MissingRows("r", own_rows=False, any_rows=True)),
-        (("l", "both"), MissingRows("l", own_rows=True, any_rows=False)),
+        (("l", "left"), MissingRows("l", no_own_rows=True, any_rows=True)),
+        (("r", "right"), MissingRows("r", no_own_rows=False, any_rows=True)),
+        (("l", "both"), MissingRows("l", no_own_rows=True, any_rows=False)),
+        # A subclass's query without the side: as a single table's
+        (("r",), MissingRows("r")),
         # The same table on both sides: the side tells which
-        (("t", "right"), MissingRows("t", own_rows=False, any_rows=True)),
+        (("t", "right"), MissingRows("t", no_own_rows=False, any_rows=True)),
     ],
 )
-def test_a_two_table_check_knows_the_side_without_rows(row: tuple[str, str], expected: MissingRows | None) -> None:
+def test_a_two_table_check_knows_the_side_without_rows(row: tuple[str, ...], expected: MissingRows | None) -> None:
     """The data-exists query's second column says which side has no rows."""
     check = MatchRateCheck(
         database_accessor="",

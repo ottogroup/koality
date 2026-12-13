@@ -154,7 +154,7 @@ check_bundles:
 
 After the checks ran, each alert sends one message if a check has a result in its `on` (`fail`, which includes
 missing data, also of monitor-only checks, which otherwise don't fail, `error`, and `warn`, a check with
-`severity: warning` that crossed its thresholds): the counts and a line per such check with its message, e.g.
+`severity: warning` that crossed its thresholds, or missing data with `missing_data: warn`): the counts and a line per such check with its message, e.g.
 
 ```text
 ❌ koality: orders-checks
@@ -215,7 +215,8 @@ ALL: Metric customer_id_null_ratio failed on 2024-01-09 for orders. Value 0.3300
 
 It starts with the identifier (`ALL` without an identifier filter) and ends with the check's
 [diagnostics](#diagnostics) and `extra_info`, if any. Missing data gives `No data in <table> on <date> for:
-<identifiers>`, which lists every identifier without data, and a missing table found by a check's query (e.g. a
+<identifiers>` (`... on <date> (warning) for: ...` with `missing_data: warn`), which lists every identifier without
+data, and a missing table found by a check's query (e.g. a
 `SchemaCheck`'s) `Table <table> not found for: <identifiers>`.
 
 ### The log file

@@ -448,13 +448,13 @@ class MissingRows:
     Attributes:
         table: The table without rows, its `data_exists` result's TABLE (of a two-table check, the left one if both
             are without).
-        own_rows: Whether the check has no rows of its own: a two-table check's left table has none.
+        no_own_rows: Whether the check has no rows of its own: a two-table check's left table has none.
         any_rows: Whether another table of the check has rows: a two-table check's left or right table.
 
     """
 
     table: str
-    own_rows: bool = True
+    no_own_rows: bool = True
     any_rows: bool = False
 
 
@@ -1090,7 +1090,7 @@ class DataQualityCheck(abc.ABC):
         self.crossed = None
         # With missing_data: pass, a check without rows of its own whose value isn't defined then passes without one
         missing = self.missing_rows
-        skipped = missing is not None and missing.own_rows and not self.value_without_rows
+        skipped = missing is not None and missing.no_own_rows and not self.value_without_rows
         try:
             result, error = ([], None) if skipped else self._query_result(duckdb_client)
         except CheckError as e:
@@ -2063,7 +2063,7 @@ class ValueSetCheck(ColumnTransformationCheck):
         values = dialect.format_filter_value(self.value_set, "IN")
         return f"AVG(CASE WHEN {column} IN {values} THEN 1e0 ELSE 0e0 END)"
 
-    def _known_rows(self) -> str:
+    def _knno_own_rows(self) -> str:
         """Return the window's rows' value and day, and the first day of their value in the window."""
         day, _ = self._day()
         return f"""(
@@ -2074,7 +2074,7 @@ class ValueSetCheck(ColumnTransformationCheck):
             FROM
                 {self.table_ref(self.table)}
             {self.diagnostics_where()}
-        ) AS known_rows"""
+        ) AS knno_own_rows"""
 
     def _known_failing(self) -> str:
         """Return a row of the day whose value didn't occur before (NULL included), or did if too many did."""
@@ -2094,7 +2094,7 @@ class ValueSetCheck(ColumnTransformationCheck):
         SELECT
             AVG(IF(koality_value IS NOT NULL AND koality_first_day < {date}, 1, 0)) AS {self.name}
         FROM
-            {self._known_rows()}
+            {self._knno_own_rows()}
         WHERE
             koality_day = {date}
         """
@@ -2118,7 +2118,7 @@ class ValueSetCheck(ColumnTransformationCheck):
             koality_value AS value,
             COUNT(*) AS count
         FROM
-            {self._known_rows()}
+            {self._knno_own_rows()}
         WHERE
             koality_day = {date}
             AND ({self._known_failing()})
@@ -3228,10 +3228,11 @@ class TwoTableCheck(DataQualityCheck, abc.ABC):
         With rows on one side, e.g. a MatchRateCheck's match rate of an empty right table (0), the value is defined,
         which `missing_data: pass` compares with the thresholds as usual.
         """
-        if not rows or not rows[0][0]:
+        # A subclass's query may not say the side (one column, as before)
+        if not rows or not rows[0][0] or len(rows[0]) < 2:  # noqa: PLR2004
             return super()._missing_rows(rows)
         empty_table, side = rows[0][:2]
-        return MissingRows(empty_table, own_rows=side != "right", any_rows=side != "both")
+        return MissingRows(empty_table, no_own_rows=side != "right", any_rows=side != "both")
 
     def find_empty_table(self, duckdb_client: duckdb.DuckDBPyConnection) -> MissingRows | None:
         """Check that both tables have rows, unless a side couldn't be read at its source: then that's its error."""

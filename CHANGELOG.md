@@ -27,8 +27,8 @@ Types of changes:
   before) fails as `data_exists`; `warn` makes it a `WARN` that doesn't fail the run; `pass` runs the check on no
   rows: a `CountCheck`, `RelCountChangeCheck`, `CustomSqlCheck`, `ReconciliationCheck` or `RowDiffCheck` compares its
   value (e.g. a count of 0) with its thresholds, any other check passes without a value; a two-table check with rows
-  in one table runs as usual. So a count that should be 0, or a table that is empty by design on some days, can pass
-  ([#569](https://github.com/ottogroup/koality/issues/569))
+  in one table runs as usual (but a `MatchRateCheck` without rows on the left passes). So a count that should be 0,
+  or a table that is empty by design on some days, can pass ([#569](https://github.com/ottogroup/koality/issues/569))
 - `result_accessor`: the attached database `result_table` and `keys_table` are in, if not `database_accessor`'s. Its
   backend writes them and reads `result_table`'s history for adaptive thresholds, so a BigQuery or Snowflake source,
   which takes every table name as its own, can stay read-only while the results go to e.g. a DuckDB file

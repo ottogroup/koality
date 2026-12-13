@@ -109,7 +109,8 @@ without rows: with `pass`, it runs as usual, e.g. a match rate of 0 against an e
 (e.g. a relative difference from a left table without rows); a `MatchRateCheck` without rows on the left passes
 without a value. A NULL passes only if neither table has rows.
 
-A table that doesn't exist isn't missing data: it still stops the run (or fails as `table_exists`). With `pass`, a
+A check that passes without running isn't validated either: e.g. a misspelled `check_column` shows only on a day
+with rows. A table that doesn't exist isn't missing data: it still stops the run (or fails as `table_exists`). With `pass`, a
 check without a value writes its own result (`VALUE` NULL) to `result_table`, which
 [adaptive thresholds](#adaptive-thresholds) skip; with `warn`, the `data_exists` result has `RESULT` `WARN`.
 

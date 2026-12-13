@@ -11,7 +11,7 @@ SELECT
                 "koality_stage"."koality_23c44ce3"."ShopOrders"
             WHERE
     CAST(d AS DATE) BETWEEN (DATE '2024-01-10' - INTERVAL 3 DAY) AND DATE '2024-01-10'
-        ) AS known_rows
+        ) AS knno_own_rows
         WHERE
             koality_day = DATE '2024-01-10'
 
