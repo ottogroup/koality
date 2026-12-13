@@ -46,6 +46,15 @@ REPORT_FORMATS: tuple[ReportFormat, ...] = ("json", "junit", "markdown")
 # What XML 1.0 can't contain, not even escaped, e.g. a control character in a value of a check's message
 _XML_ILLEGAL = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
 
+# Markdown's punctuation (GitHub's too: `~` strikes through, `$` starts math), `_` apart from within a word, where
+# it doesn't emphasize, e.g. in a metric `order_id_null_ratio`
+_MARKDOWN_SPECIAL = re.compile(r"[\\`*\[\]!#~$|]|(?<![^\W_])_|_(?![^\W_])")
+# What GitHub may read as a mention of a user or team, or a reference to an issue or commit (e.g. `@name`, `#1`,
+# `owner/repo#1`, `owner/repo@sha`, `GH-1`): an `@` or `#` before a letter, digit or `_` (ASCII, as GitHub's
+# patterns), a `GH-` before a digit
+_MARKDOWN_REFERENCE = re.compile(r"[@#](?=[A-Za-z0-9_])|(?<![A-Za-z0-9_])GH-(?=[0-9])", re.IGNORECASE)
+_LINE_BREAK = re.compile(r"\r\n?|\n")
+
 _MARKDOWN_ICONS = {"SUCCESS": "✅", "FAIL": "❌", "ERROR": "💥", "WARN": "⚠️", "MONITOR_ONLY": "👀"}
 
 
@@ -228,8 +237,15 @@ def _junit(name: str, records: list[dict[str, Any]]) -> str:
 
 
 def _cell(value: object) -> str:
-    """Return `value` for a Markdown table cell: HTML and pipes escaped, on one line, e.g. a value `'<NA>'` shows."""
-    return html.escape(_value(value), quote=False).replace("|", "\\|").replace("\n", " ")
+    """Return `value` as literal Markdown text, on one line, e.g. in a table cell.
+
+    HTML and Markdown are escaped, e.g. a value `'<NA>'` shows and `![x](url)` is no image, and a mention such as
+    `@name` (or a reference such as `#1`) is broken by a zero-width space, so that posting the report doesn't notify
+    anyone (https://github.com/ottogroup/koality/issues/562). A URL is escaped as any other text: GitHub still links
+    it, though the link may then not lead quite there (e.g. with a `#` or `_` escaped in it).
+    """
+    text = _MARKDOWN_REFERENCE.sub("\\g<0>\u200b", _LINE_BREAK.sub(" ", html.escape(_value(value), quote=False)))
+    return _MARKDOWN_SPECIAL.sub(r"\\\g<0>", text)
 
 
 def _thresholds(record: dict[str, Any]) -> str:

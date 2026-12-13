@@ -44,6 +44,34 @@ def test_markdown_escapes_html_so_values_show() -> None:
     assert "<NA>" not in out
 
 
+@pytest.mark.parametrize(
+    ("value", "shown"),
+    [
+        ("![x](https://example.com/a.png)", r"\!\[x\](https://example.com/a.png)"),
+        ("t *x* `a` ~~s~~ $1$ \\", r"t \*x\* \`a\` \~\~s\~\~ \$1\$ \\"),
+        ("_x_ __y__ a_b_", r"\_x\_ \_\_y\_\_ a_b\_"),
+        ("@octocat, @org/team, #12", "@\u200boctocat, @\u200borg/team, \\#\u200b12"),
+        (
+            "owner/repo#12 owner/repo@abc1234 café@octocat",
+            "owner/repo\\#\u200b12 owner/repo@\u200babc1234 café@\u200boctocat",
+        ),
+        ("GH-12, gh-3, AGH-1", "GH-\u200b12, gh-\u200b3, AGH-1"),
+        ("a|b\r\nc\rd\ne", r"a\|b c d e"),
+    ],
+)
+def test_markdown_shows_values_literally(value: str, shown: str) -> None:
+    """Markdown in a value or name isn't rendered and doesn't mention anyone (https://github.com/ottogroup/koality/issues/562).
+
+    No image, link or formatting, no notification of a user or team, and one line; `_` within a word, as in a metric,
+    stays as it is.
+    """
+    out = report._markdown(value, [_record(bundle=value, message=f"ALL: Values not in the set: '{value}' (1)")])  # noqa: SLF001
+
+    assert out.startswith(f"## ❌ koality: {shown}\n")
+    assert f"| ❌ | {shown} | 0: ValuesInSetCheck | status_values_in_set_ratio |" in out
+    assert f"- **{shown}, check 0:** ALL: Values not in the set: '{shown}' (1)\n" in out
+
+
 def test_failing_rows_keys_are_listed_under_the_failure() -> None:
     """Text quoted, so a text 'NULL' isn't a NULL; in Markdown as a list item, not continuing the message."""
     keys = [{"order_id": 1, "shop": "NULL"}, {"order_id": 2, "shop": None}]
