@@ -11,7 +11,7 @@ from click.testing import CliRunner
 
 from koality.cli import cli
 from koality.init import TEMPLATE
-from koality.models import SCHEMA_URL, Config, config_json_schema
+from koality.models import BUNDLE_SCHEMA_URL, SCHEMA_URL, Config, bundle_json_schema, config_json_schema, load_yaml
 
 pytestmark = pytest.mark.unit
 
@@ -19,7 +19,9 @@ pytestmark = pytest.mark.unit
 jsonschema = pytest.importorskip("jsonschema")
 
 PUBLISHED = Path(__file__).parents[2] / "docs" / "schema.json"
+PUBLISHED_BUNDLE = Path(__file__).parents[2] / "docs" / "bundle-schema.json"
 VALIDATOR = jsonschema.Draft202012Validator(config_json_schema())
+BUNDLE_VALIDATOR = jsonschema.Draft202012Validator(bundle_json_schema())
 
 
 def _config(**bundle: object) -> dict:
@@ -156,3 +158,65 @@ def test_an_unknown_check_type_in_bundle_defaults_fails_the_schema() -> None:
     with pytest.raises(ValueError, match="Unknown check_type"):
         Config.model_validate(copy.deepcopy(config))
     assert list(VALIDATOR.iter_errors(config))
+
+
+def test_the_published_bundle_schema_is_current() -> None:
+    """docs/bundle-schema.json, the schema of an included file (https://github.com/ottogroup/koality/issues/641)."""
+    assert json.loads(PUBLISHED_BUNDLE.read_text()) == bundle_json_schema(), (
+        "docs/bundle-schema.json is out of date: run `uv run koality schema --bundle > docs/bundle-schema.json`"
+    )
+
+
+def test_koality_schema_bundle_prints_the_bundle_schema() -> None:
+    """`koality schema --bundle` prints it, with its published URL as `$id`, a valid JSON Schema."""
+    result = CliRunner().invoke(cli, ["schema", "--bundle"])
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output) == bundle_json_schema()
+    assert json.loads(result.output)["$id"] == BUNDLE_SCHEMA_URL
+    jsonschema.Draft202012Validator.check_schema(bundle_json_schema())
+
+
+BUNDLE = """
+name: orders
+defaults:
+  table: orders
+checks:
+  - {check_type: CountCheck, check_column: "*", lower_threshold: 100}
+"""
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param(BUNDLE, id="a bundle"),
+        pytest.param(
+            f"- {BUNDLE.strip().replace(chr(10), chr(10) + '  ')}\n- {{name: other, checks: []}}",
+            id="a list",
+        ),
+    ],
+)
+def test_an_included_file_passes_the_bundle_schema(tmp_path: Path, content: str) -> None:
+    """A bundle or a list of bundles, as `include` reads them, and not the configuration's."""
+    (tmp_path / "orders.yaml").write_text(content)
+    config_path = tmp_path / "checks.yaml"
+    config_path.write_text("name: x\ninclude: orders.yaml\n")
+    Config.from_yaml(config_path.read_text(), path=config_path)  # koality accepts it
+
+    assert not list(BUNDLE_VALIDATOR.iter_errors(load_yaml(content)))
+    assert list(VALIDATOR.iter_errors(load_yaml(content)))
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param("[]", id="no bundle"),
+        pytest.param("{name: orders}", id="no checks"),
+        pytest.param("{name: orders, checks: [{check_type: CountChek}]}", id="unknown check type"),
+        pytest.param("{name: orders, checks: [], include: x.yaml}", id="an include"),
+        pytest.param("name: x\ncheck_bundles: [{name: b, checks: []}]", id="a configuration"),
+    ],
+)
+def test_what_include_rejects_fails_the_bundle_schema(content: str) -> None:
+    """https://github.com/ottogroup/koality/issues/641."""
+    assert list(BUNDLE_VALIDATOR.iter_errors(load_yaml(content)))

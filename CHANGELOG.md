@@ -18,6 +18,14 @@ Types of changes:
 
 ### Added
 
+- A JSON Schema of the files `include` reads (a bundle or a list of bundles), for completion and validation in an
+  editor: `koality schema --bundle` prints it, and the docs publish it as
+  https://ottogroup.github.io/koality/bundle-schema.json next to the configuration's
+  ([#641](https://github.com/ottogroup/koality/issues/641))
+- `-o` sets an option that is a list of names (`tags`, `check_columns`, `columns`, `join_columns`,
+  `compare_columns`, `forbidden`, `diagnostics.key_columns`, ...) from names separated by commas, as `drop_filters`,
+  e.g. `-o check_bundles.orders.tags=nightly,slow` (or `[nightly, slow]`); an empty value is an empty list
+  ([#636](https://github.com/ottogroup/koality/issues/636))
 - `koality run --from/--to` runs the checks once per day of a range, oldest first, in one call (backfills, the
   history of `adaptive_thresholds`): each day moves the date filters to it and relative dates by as many days, and its
   results are written before the next day runs, so its adaptive thresholds read them. One `database_setup`, report,
