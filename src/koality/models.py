@@ -6,12 +6,13 @@ import glob
 import json
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import Annotated, Any, ClassVar, Literal, Self, get_args
+from types import UnionType
+from typing import Annotated, Any, ClassVar, Literal, Self, TypeAliasType, Union, get_args, get_origin
 
 import yaml
 from pydantic import (
@@ -129,18 +130,36 @@ _YamlLoader.add_constructor("tag:yaml.org,2002:int", _construct_int)
 _YamlLoader.add_constructor("tag:yaml.org,2002:bool", _construct_bool)
 
 
-def load_yaml(text: str) -> Any:  # noqa: ANN401
+def load_yaml(text: str, path: Path | str | None = None) -> Any:  # noqa: ANN401
     r"""Parse YAML text as koality reads configurations: safely, with YAML 1.2's booleans and numbers.
 
     Only true/false are booleans; an unquoted yes/no/on/off (e.g. the country code NO) stays text, as does 12:30, and
-    010 is the number 10 (see `_YamlLoader`).
+    010 is the number 10 (see `_YamlLoader`). A syntax error is located in `path`, the file the text was read from,
+    rather than in "<unicode string>" (https://github.com/ottogroup/koality/issues/661).
 
     Examples:
         >>> load_yaml("country: NO\nflag: true\ntime: 12:30\ncode: 010")
         {'country': 'NO', 'flag': True, 'time': '12:30', 'code': 10}
 
     """
-    return yaml.load(text, Loader=_YamlLoader)  # noqa: S506 (a SafeLoader)
+    try:
+        # Its Reader rejects a control character at once
+        loader = _YamlLoader(text)
+    except yaml.reader.ReaderError as e:
+        if path is not None:
+            e.name = str(path)
+        raise
+    if path is not None:
+        loader.name = str(path)
+    try:
+        return loader.get_single_data()
+    except yaml.MarkedYAMLError as e:
+        if e.context == "while scanning an alias":
+            # E.g. a CountCheck's check_column: * without its quotes
+            e.note = 'Hint: YAML reads an unquoted * as an alias (*name); quote it, e.g. check_column: "*"'
+        raise
+    finally:
+        loader.dispose()
 
 
 def include_bundles(data: object, path: Path | str | None = None) -> dict[int, Path]:
@@ -177,7 +196,7 @@ def include_bundles(data: object, path: Path | str | None = None) -> dict[int, P
     sources: dict[int, Path] = {}
     for file in files:
         try:
-            content = load_yaml(file.read_text(encoding="utf-8"))
+            content = load_yaml(file.read_text(encoding="utf-8"), file)
         except (yaml.YAMLError, ValueError) as e:
             msg = f"Included file '{file}' is invalid: {e}"
             raise ValueError(msg) from e
@@ -731,8 +750,8 @@ def _reject_unknown_keys(data: object, allowed: frozenset[str]) -> None:
     if unknown:
         hints = []
         for key in unknown:
-            close = difflib.get_close_matches(str(key), allowed, n=1)
-            hints.append(f"{key!r}" + (f" (did you mean {close[0]!r}?)" if close else ""))
+            close = _closest(str(key), allowed)
+            hints.append(f"{key!r}" + (f" (did you mean {close!r}?)" if close else ""))
         msg = f"Unknown key(s): {', '.join(hints)}"
         raise ValueError(msg)
 
@@ -740,7 +759,8 @@ def _reject_unknown_keys(data: object, allowed: frozenset[str]) -> None:
 def _reject_unknown_check_type(value: str | None) -> None:
     """Raise a ValueError unless `value` is None or the check type of a config model in `CHECK`."""
     if value is not None and value not in _CHECK_FIELDS_BY_TYPE:
-        msg = f"Unknown check_type {value!r}; expected one of {sorted(_CHECK_FIELDS_BY_TYPE)}"
+        names = [name for name in _CHECK_FIELDS_BY_TYPE if name not in DEPRECATED_CHECK_TYPES]
+        msg = f"Unknown check_type {value!r}.{_did_you_mean(value, names)} (All check types: {CHECKS_URL})"
         raise ValueError(msg)
 
 
@@ -1972,7 +1992,7 @@ class Config(BaseModel):
             >>> Config.from_yaml(Path("checks.yaml").read_text(), path="checks.yaml")  # doctest: +SKIP
 
         """
-        data = load_yaml(text) or {}
+        data = load_yaml(text, path) or {}
         include_bundles(data, path)
         return cls.model_validate(data)
 
@@ -2437,6 +2457,19 @@ class Config(BaseModel):
             raise ValueError(msg)
         return self
 
+    @classmethod
+    def model_validate(cls, obj: Any, *args: Any, **kwargs: Any) -> Self:  # noqa: ANN401 - as BaseModel.model_validate
+        """Validate `obj`, an error naming the closest valid name for a misspelled check_type or key.
+
+        Pydantic's own messages list all check types, resp. say "Extra inputs are not permitted"
+        (https://github.com/ottogroup/koality/issues/654). Not in a validator: pydantic makes a ValidationError raised
+        there its own.
+        """
+        try:
+            return super().model_validate(obj, *args, **kwargs)
+        except ValidationError as e:
+            raise _with_suggestions(e, obj) from None
+
     def deprecations(self) -> list[str]:
         """Return a warning per check of a deprecated type, naming it and what replaces it.
 
@@ -2459,6 +2492,133 @@ DEPRECATED_CHECK_TYPES = {"ValuesInSetCheck": "ValueSetCheck"}
 #: Where the docs publish the configuration's JSON Schema (`koality schema` writes it)
 SCHEMA_URL = "https://ottogroup.github.io/koality/schema.json"
 BUNDLE_SCHEMA_URL = "https://ottogroup.github.io/koality/bundle-schema.json"
+
+#: Where the docs list the check types
+CHECKS_URL = "https://ottogroup.github.io/koality/checks/"
+
+
+class _SuggestingValidationError(ValidationError):
+    """A Config's ValidationError whose messages of unknown check types and keys name the closest valid name.
+
+    Its `errors()` and text have them instead of pydantic's (and without its link to the error type's explanation); the
+    errors' types and locations are pydantic's (https://github.com/ottogroup/koality/issues/654).
+    """
+
+    # By the index of the error in errors()
+    messages: dict[int, str]
+
+    def errors(self, *args: Any, **kwargs: Any) -> list[Any]:  # noqa: ANN401 - as ValidationError.errors
+        """Return the errors, with the suggesting messages."""
+        errors = super().errors(*args, **kwargs)
+        for index, message in self.messages.items():
+            errors[index]["msg"] = message
+        return errors
+
+    def __str__(self) -> str:
+        """Return pydantic's text, with the suggesting messages."""
+        text = super().__str__()
+        for index, detail in enumerate(super().errors()):
+            if (message := self.messages.get(index)) is not None:
+                # E.g. "  Extra inputs are not permitted [type=extra_forbidden]\n    For further information visit ..."
+                original = f"  {detail['msg']} [type={detail['type']}]"
+                link = f"\n    For further information visit {detail['url']}" if "url" in detail else ""
+                text = text.replace(original + link, f"  {message} [type={detail['type']}]", 1)
+        return text
+
+
+def _with_suggestions(error: ValidationError, data: object) -> ValidationError:
+    """Return `error` of validating `data` as a Config, its unknown check types and keys with the closest valid name."""
+    messages = {}
+    for index, detail in enumerate(error.errors()):
+        loc = detail["loc"]
+        tag = (detail.get("ctx") or {}).get("tag")
+        if detail["type"] == "union_tag_invalid" and isinstance(tag, str):
+            names = [name for name in _CHECK_MODELS_BY_TYPE if name not in DEPRECATED_CHECK_TYPES]
+            message = (
+                f"{_check_label(data, loc)}unknown check_type {tag!r}.{_did_you_mean(tag, names)} "
+                f"(All check types: {CHECKS_URL})"
+            )
+        elif detail["type"] == "extra_forbidden" and loc:
+            model = _model_at(loc[:-1])
+            names = list(model.model_fields) if model is not None else []
+            kind = "option" if model in _CHECK_MODELS_BY_TYPE.values() else "key"
+            message = f"{_check_label(data, loc)}unknown {kind} {loc[-1]!r}.{_did_you_mean(str(loc[-1]), names)}"
+        else:
+            continue
+        messages[index] = message[:1].upper() + message[1:]
+    if not messages:
+        return error
+    details: list[Any] = [
+        {"type": detail["type"], "loc": detail["loc"], "input": detail["input"]}
+        | ({"ctx": detail["ctx"]} if "ctx" in detail else {})
+        for detail in error.errors()
+    ]
+    suggesting = _SuggestingValidationError.from_exception_data(error.title, details, hide_input=True)
+    suggesting.messages = messages
+    return suggesting
+
+
+def _did_you_mean(name: str, names: Iterable[str]) -> str:
+    """Return " Did you mean '<the closest of names>'?", or "" if none is close (see `_closest`)."""
+    close = _closest(name, names)
+    return f" Did you mean {close!r}?" if close else ""
+
+
+def _closest(name: str, names: Iterable[str]) -> str | None:
+    """Return the closest of `names` to `name`, ignoring case, _, - and spaces, or None if none is close."""
+    by_normalized = {re.sub(r"[_\- ]", "", candidate.lower()): candidate for candidate in names}
+    close = difflib.get_close_matches(re.sub(r"[_\- ]", "", name.lower()), by_normalized, n=1)
+    return by_normalized[close[0]] if close else None
+
+
+def _check_label(data: object, loc: tuple[int | str, ...]) -> str:
+    """Return "bundle '<name>', check <i>: " for a location in check_bundles.<i>.checks.<j>, else ""."""
+    if loc[:1] != ("check_bundles",) or len(loc) < 4 or loc[2] != "checks":  # noqa: PLR2004 - its bundle and check
+        return ""
+    bundles = data.get("check_bundles") if isinstance(data, dict) else None
+    index = loc[1]
+    bundle = bundles[index] if isinstance(bundles, list) and isinstance(index, int) and index < len(bundles) else None
+    name = bundle.get("name") if isinstance(bundle, dict) else None
+    check_type = f" ({loc[4]})" if len(loc) > 5 else ""  # noqa: PLR2004 - the check's type, then its key
+    return (
+        f"bundle {name!r}, check {loc[3]}{check_type}: " if isinstance(name, str) else f"check {loc[3]}{check_type}: "
+    )
+
+
+def _model_at(loc: tuple[int | str, ...]) -> type[BaseModel] | None:
+    """Return the model a Config validates the value at `loc` with, e.g. CountCheck's at its check's location."""
+    types: list[object] = [Config]
+    for part in loc:
+        found: list[object] = []
+        for kind in _members(types):
+            if isinstance(kind, type) and issubclass(kind, BaseModel):
+                if isinstance(part, str) and part in kind.model_fields:
+                    found.append(kind.model_fields[part].annotation)
+                elif kind is _CHECK_MODELS_BY_TYPE.get(str(part)) or kind.__name__ == part:
+                    # A discriminated union's tag, resp. a union's member (e.g. diagnostics' DiagnosticsConfig)
+                    found.append(kind)
+            elif get_origin(kind) is list and isinstance(part, int):
+                found.append(get_args(kind)[0])
+            elif get_origin(kind) is dict and isinstance(part, str):
+                found.append(get_args(kind)[1])
+        types = found
+    models = [kind for kind in _members(types) if isinstance(kind, type) and issubclass(kind, BaseModel)]
+    return models[0] if len(models) == 1 else None
+
+
+def _members(types: list[object]) -> list[object]:
+    """Return `types` with each union, type alias and Annotated replaced by the types it is of."""
+    members: list[object] = []
+    for kind in types:
+        if isinstance(kind, TypeAliasType):
+            members.extend(_members([kind.__value__]))
+        elif get_origin(kind) is Annotated:
+            members.extend(_members([get_args(kind)[0]]))
+        elif get_origin(kind) in (Union, UnionType):
+            members.extend(_members(list(get_args(kind))))
+        else:
+            members.append(kind)
+    return members
 
 
 def _allow_repeated_items(schema: dict[str, Any]) -> None:
