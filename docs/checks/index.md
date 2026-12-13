@@ -91,7 +91,7 @@ isn't compared, so it doesn't warn either (e.g. in a trial run with `-o defaults
 |---|---|
 | `fail` (default) | the check fails as `data_exists` (`FAIL`), also with `monitor_only` or `severity: warning` |
 | `warn` | a `data_exists` warning (`WARN`): reported, alerted (`on: [warn]`) and written to the log file, without failing the run |
-| `pass` | the check runs on no rows: a `CountCheck` (0), `CustomSqlCheck` (its query's value, e.g. a `COUNT(*)`'s 0), `ReconciliationCheck` or `RowDiffCheck` (e.g. the right table's rows against none on the left) compares its value with its thresholds; a NULL value, and any other check, passes (`SUCCESS`, or `MONITOR_ONLY`) without a value |
+| `pass` | the check runs on no rows: a `CountCheck` (0), `RelCountChangeCheck` (−100% from the days before), `CustomSqlCheck` (its query's value, e.g. a `COUNT(*)`'s 0), `ReconciliationCheck` or `RowDiffCheck` (e.g. the right table's rows against none on the left) compares its value with its thresholds; a NULL value, and any other check, passes (`SUCCESS`, or `MONITOR_ONLY`) without a value |
 
 For example, a count that should be 0, or a table without rows on weekends:
 
@@ -104,10 +104,10 @@ For example, a count that should be 0, or a table without rows on weekends:
     status: {column: status, value: failed}
 ```
 
-A check of two tables (`MatchRateCheck`, `ReconciliationCheck`, `RowDiffCheck`) whose left table has rows but whose
-right table has none isn't without rows: with `pass`, it runs as usual, e.g. a match rate of 0, and a NULL fails.
-Days without rows on purpose don't pass a check of the days before either: a `RelCountChangeCheck` of such a day
-passes without a value, rather than compare a change of −100%.
+A check of two tables (`MatchRateCheck`, `ReconciliationCheck`, `RowDiffCheck`) with rows in one of them isn't
+without rows: with `pass`, it runs as usual, e.g. a match rate of 0 against an empty right table, and a NULL fails
+(e.g. a relative difference from a left table without rows); a `MatchRateCheck` without rows on the left passes
+without a value. A NULL passes only if neither table has rows.
 
 A table that doesn't exist isn't missing data: it still stops the run (or fails as `table_exists`). With `pass`, a
 check without a value writes its own result (`VALUE` NULL) to `result_table`, which

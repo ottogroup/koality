@@ -110,7 +110,7 @@ def test_warn_is_a_data_exists_warning_that_does_not_fail_the_run(tmp_path: Path
     ]
     assert (executor.check_failed, executor.check_errored, executor.check_warned) == (False, False, True)
     (record,) = check_records(executor)
-    assert (record["result"], record["message"]) == ("WARN", f"No data in jobs on {DAY} for: ALL")
+    assert (record["result"], record["message"]) == ("WARN", f"No data in jobs on {DAY} (warning) for: ALL")
     persisted = executor.duckdb_client.execute('SELECT METRIC_NAME, "TABLE", RESULT FROM dqm').fetchall()
     assert persisted == [("data_exists", "jobs", "WARN")]
     assert "WARN (1 checks, 1 warned)" in log_path.read_text()
@@ -278,16 +278,22 @@ def test_explain_shows_missing_data() -> None:
             (0, 3),
             (3.0, "FAIL"),
         ),
-        # A relative difference from the left table's 0 is NULL: no value, which passes
+        # A relative difference from the left table's 0 is NULL, which fails as usual: the right table has rows
         (
             {"check_type": "ReconciliationCheck", "name": "rows", "aggregate": "COUNT(*)", "upper_threshold": 1},
             (0, 3),
-            (None, "SUCCESS"),
+            (None, "FAIL"),
         ),
+        # Neither has rows: 0 against 0, or a NULL, which passes
         (
             {"check_type": "ReconciliationCheck", "name": "rows", "aggregate": "COUNT(*)", "upper_threshold": 1},
             (0, 0),
             (0.0, "SUCCESS"),
+        ),
+        (
+            {"check_type": "ReconciliationCheck", "name": "amount", "aggregate": "SUM(k)", "upper_threshold": 1},
+            (0, 0),
+            (None, "SUCCESS"),
         ),
         # A SUM of no rows on the right is NULL, which fails as usual: the left has rows
         (
@@ -330,3 +336,81 @@ def test_pass_of_a_two_table_check_with_an_empty_side(
     (result,) = CheckExecutor(config, duckdb_client=conn, send_alerts=False).run()
 
     assert (result["VALUE"], result["RESULT"]) == expected
+
+
+def test_pass_of_the_same_table_on_both_sides_tells_the_sides_apart() -> None:
+    """A MatchRateCheck of one table's two days: no rows on the right day is a match rate of 0, not a missing left."""
+    conn = duckdb.connect()
+    conn.execute("CREATE TABLE t AS SELECT i AS k, DATE '2024-01-09' AS d FROM range(3) r(i)")
+    check = {
+        "check_type": "MatchRateCheck",
+        "left_table": "t",
+        "right_table": "t",
+        "check_column": "k",
+        "join_columns": ["k"],
+        "lower_threshold": 0.9,
+        "filters_left": {"d": {"column": "d", "value": "2024-01-09", "type": "date"}},
+        "filters_right": {"d": {"column": "d", "value": "2024-01-10", "type": "date"}},
+    }
+    config = Config.model_validate(
+        {
+            "name": "same",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {"missing_data": "pass"},
+            "check_bundles": [{"name": "b", "checks": [check]}],
+        },
+    )
+
+    (result,) = CheckExecutor(config, duckdb_client=conn, send_alerts=False).run()
+
+    assert (result["VALUE"], result["RESULT"]) == (0.0, "FAIL")
+
+
+def test_pass_of_a_rel_count_change_compares_a_drop_to_no_rows() -> None:
+    """A day without rows is a change of -100% from the days before, which a RelCountChangeCheck compares."""
+    checks = [
+        {
+            "check_type": "RelCountChangeCheck",
+            "check_column": "*",
+            "rolling_days": 3,
+            "lower_threshold": -0.5,
+            "upper_threshold": 0.5,
+        },
+    ]
+    conn = duckdb.connect()
+    conn.execute(
+        "CREATE TABLE jobs AS SELECT DATE '2024-01-09' - CAST(d AS INT) AS run_date FROM range(4) a(d), range(10)",
+    )
+    config = _config(checks, missing_data="pass", day="2024-01-10").model_copy(update={"database_setup": ""})
+
+    (result,) = CheckExecutor(config, duckdb_client=conn, send_alerts=False).run()
+
+    assert (result["VALUE"], result["RESULT"]) == (-1.0, "FAIL")
+
+
+def test_warned_and_failed_missing_data_are_messages_of_their_own() -> None:
+    """The failure messages group missing data per table and date, a warning's apart from a failure's."""
+    shop = {"column": "status", "type": "identifier"}
+    checks = [
+        {
+            "check_type": "CountCheck",
+            "check_column": "*",
+            "lower_threshold": 1,
+            "filters": {"s": {**shop, "value": "a"}},
+        },
+        {
+            "check_type": "CountCheck",
+            "check_column": "*",
+            "lower_threshold": 1,
+            "missing_data": "warn",
+            "filters": {"s": {**shop, "value": "b"}},
+        },
+    ]
+
+    executor = _run(_config(checks))
+
+    assert executor.get_failed_checks_msg().split("\n") == [
+        f"No data in jobs on {DAY} (warning) for: status=b",
+        f"No data in jobs on {DAY} for: status=a",
+    ]

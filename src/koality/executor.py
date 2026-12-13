@@ -33,6 +33,7 @@ from koality.checks import (
     FreshnessCheck,
     IqrOutlierCheck,
     LagCheck,
+    MissingRows,
     ReconciliationCheck,
     RelChangeCheck,
     RelCountChangeCheck,
@@ -956,8 +957,8 @@ class CheckExecutor:
         self.result_dicts: list[dict] = []
         self.persist_results = self.config.defaults.persist_results
 
-        # The table without rows (or None) per dataset, see `_get_dataset_cache_key`
-        self._data_existence_cache: dict[tuple, str | None] = {}
+        # The rows missing (or None) per dataset, see `_get_dataset_cache_key`
+        self._data_existence_cache: dict[tuple, MissingRows | None] = {}
         self._data_check_errors: dict[tuple, duckdb.Error | None] = {}
         # Unique per executor, so it never collides with user catalogs or concurrent executors
         self.staging_catalog = f"koality_stage_{uuid.uuid4().hex}"
