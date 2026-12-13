@@ -1179,19 +1179,20 @@ def test_the_date_filter_rejects_like(operator: str) -> None:
         _filter_config(f"{{day: {{column: d, value: '2024-01-10', type: date, operator: {operator}}}}}")
 
 
-def test_a_checks_date_filter_rejects_like() -> None:
-    """Also when the check is created in Python, without the config model."""
+@pytest.mark.parametrize("operator", ["LIKE", "like"])
+def test_a_checks_date_filter_rejects_like(operator: str) -> None:
+    """Also when the check is created in Python, without the config model, in any case."""
     from koality.checks import CountCheck  # noqa: PLC0415
     from koality.exceptions import KoalityError  # noqa: PLC0415
 
-    with pytest.raises(KoalityError, match=r"The date filter 'd' .* can't take the operator LIKE"):
+    with pytest.raises(KoalityError, match=f"The date filter 'd' .* can't take the operator {operator}"):
         CountCheck(
             database_accessor="",
             database_provider=None,
             table="t",
             check_column="*",
             lower_threshold=1,
-            filters={"d": {"column": "d", "type": "date", "operator": "LIKE", "value": "2024-01-10"}},
+            filters={"d": {"column": "d", "type": "date", "operator": operator, "value": "2024-01-10"}},
         )
 
 

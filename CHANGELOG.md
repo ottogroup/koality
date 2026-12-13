@@ -319,7 +319,8 @@ Types of changes:
   `database_accessor`, stopping the run); it's a configuration error now
   ([#547](https://github.com/ottogroup/koality/issues/547))
 - `ReconciliationCheck`'s relative difference divides by the left aggregate's absolute value: from a negative left
-  aggregate (e.g. a `SUM` of refunds), a right one below it was a positive difference
+  aggregate (e.g. a `SUM` of refunds), a right one below it was a positive difference. Such a check's earlier results
+  in `result_table` (e.g. the history of its `adaptive_thresholds`) have the other sign
   ([#548](https://github.com/ottogroup/koality/issues/548))
 - An identifier filter with `value: null` and the operator `!=` selects `IS NOT NULL`, as other filters do; it was
   dropped, so the check read the rows with a NULL too ([#551](https://github.com/ottogroup/koality/issues/551))

@@ -1093,7 +1093,11 @@ class DataQualityCheck(abc.ABC):
             elif check_value is not None and check_value > self.upper_threshold:
                 self.crossed = "upper"
             self.diagnostics = self.diagnose(duckdb_client)
-            value_string = f"{result_dict['VALUE']:.{FLOAT_PRECISION}f}" if result_dict["VALUE"] is not None else "NULL"
+            value_string = (
+                _value_text(result_dict["VALUE"], self.lower_threshold, self.upper_threshold)
+                if result_dict["VALUE"] is not None
+                else "NULL"
+            )
             self.message = (
                 f"{self.identifier}: Metric {self.name} {'failed' if result == 'FAIL' else 'warned'} on "
                 f"{date}{self.date_info_string} "
@@ -1181,7 +1185,7 @@ class DataQualityCheck(abc.ABC):
                     "(which, unlike the date filter, doesn't cast the column to DATE)"
                 )
                 raise KoalityError(msg)
-            if filter_type == "date" and config_dict.get("operator") in ("LIKE", "NOT LIKE"):
+            if filter_type == "date" and str(config_dict.get("operator")).upper() in ("LIKE", "NOT LIKE"):
                 # A DATE can't be matched with LIKE, which the config model also checks
                 # (https://github.com/ottogroup/koality/issues/547)
                 msg = (
@@ -1729,6 +1733,22 @@ class RegexMatchCheck(ColumnTransformationCheck):
         regex = sql_literal(self.regex_to_match)
         matches = f"COALESCE(regexp_matches({self.in_memory_column}, {regex}), FALSE)"
         return matches if self.crossed == "upper" else f"NOT {matches}"
+
+
+def _value_text(value: float, lower: float, upper: float) -> str:
+    """Return a crossing value with `FLOAT_PRECISION` decimals, or more where those would put it between the thresholds.
+
+    E.g. a ratio of 0.00001 against an `upper_threshold` of 0 is "0.00001", not "0.0000"
+    (https://github.com/ottogroup/koality/issues/544).
+    """
+    text = f"{value:.{FLOAT_PRECISION}f}"
+    if lower <= value <= upper:
+        return text
+    for decimals in range(FLOAT_PRECISION + 1, 16):
+        if not lower <= float(text) <= upper:
+            break
+        text = f"{value:.{decimals}f}"
+    return text
 
 
 def _as_text(value: object) -> object:
