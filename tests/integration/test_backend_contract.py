@@ -1309,7 +1309,8 @@ def _computed_at_the_source(case: Case) -> bool:
 
 
 AGGREGATE_CASES = [case for case in CASES if _computed_at_the_source(case)]
-# A backend's extension that fails on a case's source aggregate, by (backend, case)
+# A backend's extension that fails on a case's source aggregate, by (backend, case); strict, so a fixed extension's
+# XPASS says to remove its entries (and the caveat in its docs page)
 SOURCE_AGGREGATE_FAILURES = {
     # clickhouse_scanner crashes on an aggregate over `IN` (https://github.com/ottogroup/koality/issues/580)
     ("clickhouse", "values_in_set"): "https://github.com/ottogroup/koality/issues/580",

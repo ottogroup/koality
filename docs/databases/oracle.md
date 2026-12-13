@@ -80,8 +80,9 @@ Oracle's semantics differ from DuckDB's in ways that could change a value rather
   `NLS_SORT`, e.g. case-insensitively, as a collation does: a pushed-down text filter could then select other rows than
   DuckDB would (as with SQL Server, [#526](https://github.com/ottogroup/koality/issues/526)).
 - **Aggregates.** `oracle_scanner` computes `COUNT` (also some `COUNT(DISTINCT)`), `SUM`, `AVG`, `MIN` and `MAX` in
-  Oracle by default (`oracle_aggregate_pushdown`), where they follow Oracle's comparisons; with `aggregate_at_source`,
-  `SET oracle_aggregate_pushdown = false` keeps them DuckDB's.
+  Oracle by default (`oracle_aggregate_pushdown`), where they follow Oracle's comparisons. That covers the aggregates
+  koality runs on the source itself: a `FreshnessCheck`'s `MAX`, a `DateGapCheck`'s rows per day, and every check's
+  with `aggregate_at_source`. `SET oracle_aggregate_pushdown = false`, as above, keeps them DuckDB's.
 - **Numbers.** A `NUMBER` without precision arrives as text in `oracle_scanner` (`oracle_unconstrained_number`, by
   default `'varchar'`), so e.g. a `SumCheck` or `MaxCheck` on it fails or compares text; set it to `'double'` or
   `'decimal(38, 10)'`. `oracle` reads it as a `DOUBLE` (`oracle_number_as`).

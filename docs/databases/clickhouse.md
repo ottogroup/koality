@@ -84,6 +84,6 @@ reads, so their values are DuckDB's. To see the statements sent to ClickHouse, a
 - **Other types:** a `FixedString(n)` arrives padded with `\0` bytes to its length, so filter and compare it with the
   padding (as in ClickHouse itself); `LowCardinality(String)` arrives as text, `Decimal` as `DECIMAL`, and a `Float64`
   keeps its NaN and infinity.
-- **ValueSetCheck at the source:** with `aggregate_at_source`, a `ValueSetCheck` (or `RollingValuesInSetCheck`)
-  fails the run: the extension crashes on its aggregate over `IN`
+- **ValueSetCheck at the source:** with `aggregate_at_source`, a `ValueSetCheck` of `direction: values_in_set` with
+  a `value_set` (or a `RollingValuesInSetCheck`) fails the run: the extension crashes on its aggregate over `IN`
   ([#580](https://github.com/ottogroup/koality/issues/580)). Without `aggregate_at_source`, its value is right.
