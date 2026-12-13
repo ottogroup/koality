@@ -6,13 +6,15 @@ Purpose: Guide Copilot to produce accurate, minimal, and maintainable changes fo
 - Name: Koality – Data quality monitoring (DQM) library using DuckDB
 - Language: Python
 - Key domains: data quality checks (null ratios, regex matches, values-in-set, duplicates, counts, occurrence, IQR outliers, match-rate between tables, rolling count change), YAML config, DuckDB SQL
-- CLI: Click-based command `koality --config_path <file>`
+- CLI: Click-based command `koality run --config_path <file>`
 
 ## Architecture (what matters for Copilot)
 - src/koality/checks.py
-  - Base classes: DataQualityCheck → ColumnTransformationCheck
-  - Concrete checks: NullRatioCheck, RegexMatchCheck, ValueSetCheck (a required `direction`, `values_in_set` or `set_in_values`, and its set: a fixed `value_set` or the `reference_days` days before's values; ValuesInSetCheck is its deprecated alias, `Config.deprecations`) (+ RollingValuesInSetCheck, a ValueSetCheck over a window of days), DuplicateCheck (+ composite keys: `check_columns`), DistinctRatioCheck, CountCheck, SumCheck, StddevCheck, QuantileCheck, StringLengthCheck, RangeRatioCheck, OccurrenceCheck, IqrOutlierCheck, MatchRateCheck, RelCountChangeCheck, FreshnessCheck and DateGapCheck (`SourceQueryCheck`s: fetch only their `source_query`'s result, `MAX(column)` or the rows per day of a window, per distinct query: `executor.source_query_staging`), DriftCheck (PSI/KS of the day against `reference_days`), CustomSqlCheck (the user's `sql` with `{table}`/`{where}`/`{column:...}`; fetches its `columns` or `*`), ConditionCheck (a CustomSqlCheck of the share of rows meeting `condition`), ReconciliationCheck (an `aggregate`'s difference between `left_table` and `right_table`; with MatchRateCheck a `TwoTableCheck`, each table with its own filters; a table in another attached database, `left_accessor`/`right_accessor`, has its aggregate computed there by `CheckExecutor.backend_of(accessor)`, `_stage_remote_sides`), SchemaCheck (missing or mistyped `expected` columns; fetches only `Backend.column_types` per table: `executor.schema_staging`)
+  - Base classes: DataQualityCheck → ColumnTransformationCheck, TwoTableCheck, SourceQueryCheck
+  - Concrete checks: NullRatioCheck, RegexMatchCheck, ValueSetCheck (a required `direction`, `values_in_set` or `set_in_values`, and its set: a fixed `value_set` or the `reference_days` days before's values; ValuesInSetCheck is its deprecated alias, `Config.deprecations`) (+ RollingValuesInSetCheck, a ValueSetCheck over a window of days), DuplicateCheck (+ composite keys: `check_columns`), DistinctRatioCheck, CountCheck, AverageCheck, MaxCheck, MinCheck, SumCheck, StddevCheck, QuantileCheck, StringLengthCheck, RangeRatioCheck, OccurrenceCheck, IqrOutlierCheck, LagCheck (a quantile of `end_column - start_column`), MatchRateCheck, RelCountChangeCheck, RelChangeCheck (a day's `aggregate` against the average of the days before), FreshnessCheck and DateGapCheck (`SourceQueryCheck`s: fetch only their `source_query`'s result, `MAX(column)` or the rows per day of a window, per distinct query: `executor.source_query_staging`), DriftCheck (PSI/KS of the day against `reference_days`), CustomSqlCheck (the user's `sql` with `{table}`/`{where}`/`{column:...}`; fetches its `columns` or `*`), ConditionCheck (a CustomSqlCheck of the share of rows meeting `condition`), ReconciliationCheck (an `aggregate`'s difference between `left_table` and `right_table`; with MatchRateCheck a `TwoTableCheck`, each table with its own filters; a table in another attached database, `left_accessor`/`right_accessor`, has its aggregate computed there by `CheckExecutor.backend_of(accessor)`, `_stage_remote_sides`), RowDiffCheck (a `TwoTableCheck` too: the share of `join_columns` keys whose `compare_columns` differ), SchemaCheck (missing or mistyped `expected` columns; fetches only `Backend.column_types` per table: `executor.schema_staging`)
+  - `executor.CHECK_MAP` has every check type; `tests/unit/test_agents_and_readme.py` checks that the list above names each
   - Each check assembles SQL, runs via DuckDB, then compares against thresholds
+  - Filters: `DataQualityCheck.get_filters()` resolves a check's `filters` (relative dates, the `date` and `identifier` filters) and `DataQualityCheck.assemble_where_statement()` builds the WHERE clause from them
   - With `defaults.aggregate_at_source`, a check whose `source_aggregate(dialect)` isn't None gets its value computed at the source: `executor.aggregate_staging` groups them per table and filters into one query in the backend's SQL (`SqlDialect.regex_match`/`row_value` where sources differ), staged as one row the check reads
 - src/koality/executor.py
   - CheckExecutor loads YAML config, instantiates checks from CHECK_MAP, runs them, aggregates results, can persist results
@@ -28,14 +30,14 @@ Purpose: Guide Copilot to produce accurate, minimal, and maintainable changes fo
 - src/koality/extensions.py
   - Installs (if missing) and loads the config's `extensions` before `database_setup`; `koality setup` installs them ahead of a run
 - src/koality/utils.py
-  - `identify_database_provider()` inspects attached DBs (used to pick the backend); filters built via `assemble_where_statement()` from `{name}_filter_*` pairs
+  - `identify_database_provider()` inspects attached DBs (used to pick the backend); `mask_values()` masks `database_setup` variable values (`-dsv`) in errors and logs; `substitute_variables()` fills them into `database_setup`
 
 ## Setup and developer commands
 - Dependencies: `uv sync --all-groups` (the `docs` group needs a non-free-threaded CPython; `uv sync --group dev` otherwise)
 - Tests: `poe test` (or `poe test_unit`, `poe test_integration`)
 - Lint/format: `poe lint` (check), `poe format` (auto-fix)
 - Docs (Zensical, configured in `zensical.toml`): `poe docs_serve`, `poe docs_build` (strict); needs a non-free-threaded CPython
-- Security: `poe check_vulnerable_dependencies`, `poe check_unused_dependencies`
+- Security: `poe check_vulnerable_dependencies`, `poe check_unused_dependencies`, `poe check_githubactions` (zizmor on `.github/`: the workflows and `dependabot.yml`)
 
 ## Testing guidance
 - Tests live in `tests/unit` and `tests/integration` with pytest markers; pytest also runs the `>>>` docstring examples in `src/` as doctests (`--doctest-modules`, marked `unit` by `src/conftest.py`), and `tests/unit/test_docstring_examples.py` runs the ```` ```python ```` (and unlabeled) ones on their own (an example imports what it uses) and checks them with ruff and ty
@@ -53,21 +55,24 @@ Purpose: Guide Copilot to produce accurate, minimal, and maintainable changes fo
 - Prefer using existing utilities (e.g., filter assembly, provider detection) over new helpers
 - Avoid introducing new dependencies unless strictly necessary
 - Follow existing patterns for new checks: subclass appropriate base, implement SQL assembly method(s), compare to thresholds, ensure serialization/aggregation compatibility
-- A new check needs two changes: the class in `checks.py` (a simple column check only sets `transformation_name` and implements `transformation_statement`) and its config model, added to the `CHECK` union in `models.py`; `executor.CHECK_MAP` looks the class up by its `check_type`
+- A new check needs two changes: the class in `checks.py` (a simple column check only sets `transformation_name` and implements `transformation_statement`) and its config model, added to the `CHECK` union in `models.py`; `executor.CHECK_MAP` looks the class up by its `check_type`; name it in the list of concrete checks above too (a unit test checks it)
 - Keep comments sparse and only where non-obvious
 
 ## Configuration model expectations
 - YAML → Pydantic `Config` with default propagation
-- Filter system: checks accept `{name}_filter_column` + `{name}_filter_value` parameter pairs; use `get_filters()` and `assemble_where_statement()`
+- `include` (paths or glob patterns, relative to the config's file) appends the bundles of other files to `check_bundles` when the file is read, before validation (`models.include_bundles`)
+- Filter system: a check's `filters` maps a name to a `FilterConfig` (`column`, `value`, `operator`, `type`: `date`/`identifier`/`other`, `parse_as_date`), merged by name from `defaults` and the bundle's defaults (`drop_filters` leaves some out); a `TwoTableCheck` adds `filters_left`/`filters_right`; `-o name=value` overrides a filter's value in `defaults`; use `get_filters()` and `assemble_where_statement()`
+- `defaults.result_table`/`keys_table` are written to `database_accessor`'s database, or to `result_accessor`'s if set (e.g. a DuckDB file next to a read-only source)
 - Source-specific SQL (table references, literals, reads, writes) belongs in the database's backend in `src/koality/backends/`; don't branch on the provider elsewhere
 
 ## CLI behavior
-- Primary command: `koality --config_path <file>`
+- Primary command: `koality run --config_path <file>` (see below)
 - `koality --version` shows koality's and DuckDB's versions
 - `koality setup --config_path <file>` installs the config's DuckDB extensions without running checks
 - `koality extensions install NAME[@REPOSITORY]... [--extension_directory] [--force]` installs extensions by name, without a config; `koality extensions list` lists the installed ones
 - `koality validate --config_path <file> [--connect]` validates the config as `run` loads it; `--connect` also checks tables and columns via `Backend.columns`
 - `koality init --template | --table <t> [--database_setup] [--database_accessor] [--extension] [--date_column | --no_date_column] [-dsv] [--output]` writes a starter config; with `--table` it profiles the table (`SUMMARIZE` of its latest date's rows), proposes checks and sets thresholds around their results on that data (`src/koality/init.py`)
+- `koality print --config_path <file> [--format model|yaml|json] [--indent] [-o] [-dsv] [--show-secrets]` prints the resolved config after default propagation; `database_setup` keeps its `${VAR}` placeholders unless `--show-secrets`
 - `koality schema` prints the config's JSON Schema (`models.config_json_schema`); `docs/schema.json` publishes it and must be regenerated (`uv run koality schema > docs/schema.json`) after a config model change, which `tests/unit/test_schema.py` checks
 - `koality run --config_path <file> [--format json|junit|markdown] [--output <file>] [--no-alerts] [--bundle] [--check-type] [--tag] [--exclude-tag] [--from --to]` runs the selected checks (`executor.Selection`, all by default), with `--from/--to` once per day of a range (`CheckExecutor.run(days)`, `executor.day_configs`), and writes a report of the results after the checks ran (`src/koality/report.py`: `check_records` per check, `render` per format); the executor sends the config's `alerts` (Slack, Teams, webhook; `src/koality/alerts.py`, stdlib `urllib`) after the checks ran, logging failures to send
 - `koality explain --config_path <file> [--bundle] [--check-type] [--tag] [--exclude-tag] [--format text|json] [--connect] [--price-per-tib] [--compare-aggregate-at-source]` shows each check's resolved filters, thresholds and SQL plus the per-table fetch queries, without reading data (`src/koality/explain.py`; the fetch SQL comes from `executor.data_requirements` and `executor.fetch_query`); with `--connect`, a backend's `plan_estimate` bytes (BigQuery's dry runs) add up to the run's estimate (`cost`)

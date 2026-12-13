@@ -105,7 +105,8 @@ def test_run_masks_a_sql_escaped_variable_value_duckdb_shows_unescaped(tmp_path:
     result = CliRunner().invoke(cli, [*command, "--config_path", str(config_path), "-dsv", "TOKEN=Pa55''wordQuoteXY"])
 
     assert result.exit_code != 0
-    assert "/nonexistent/***/x.db" in result.output
+    # DuckDB on Windows writes the path with backslashes
+    assert "/nonexistent/***/x.db" in result.output.replace("\\", "/")
     assert "wordQuoteXY" not in result.output
 
 
