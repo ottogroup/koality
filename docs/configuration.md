@@ -587,7 +587,9 @@ filters:
 
 The identifier value appears in check results and failure messages. How it's formatted depends on the `identifier_format` global setting.
 
-For more details about naming-only identifier filters and the `identifier_placeholder` option, see the guide: [Identifier filters and naming](identifier_filters.md).
+For more details about naming-only identifier filters and the `identifier_placeholder` option, see the guides:
+[Naming-only identifier filters](identifier_filters.md#naming-only-identifier-filters) and
+[Identifier placeholder](identifier_placeholder.md).
 
 ### Date Filters
 
