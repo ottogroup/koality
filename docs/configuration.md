@@ -154,8 +154,14 @@ no rows; if they can't be fetched, the result stands without diagnostics
 comparison with NaN is false, while koality's values follow DuckDB, where NaN is larger than every number
 ([#385](https://github.com/ottogroup/koality/issues/385)), and neither is a check with a
 [`cast`](#reading-columns-as-another-type), as BigQuery's `SAFE_CAST` converts some text otherwise than DuckDB's
-`TRY_CAST`. If a source can't run a query (e.g. a function it lacks),
-koality logs a warning and fetches those checks' rows instead.
+`TRY_CAST`. Likewise where a source compares text by a collation, by default case-insensitively, where DuckDB compares
+exactly: in SQL Server, a check with a filter on a text value, a `ValueSetCheck` with text values or a
+`RangeRatioCheck` with a text bound isn't computed at the source, and in SQL Server, MySQL and MariaDB neither is a
+check counting distinct values (`DuplicateCheck`, `DistinctRatioCheck`, a distinct `CountCheck`, a `ValueSetCheck`
+with `reference_days`), also on a numeric column, whose type koality doesn't look up for it
+([#476](https://github.com/ottogroup/koality/issues/476)); `koality explain` shows this with `--connect`, which finds
+the source's type. If a source can't run a query (e.g. a function it lacks), koality logs a warning and fetches those
+checks' rows instead.
 `koality explain` shows the queries. Without a `database_accessor`, the checks read the source directly, so the
 setting changes nothing.
 
@@ -406,6 +412,10 @@ The `identifier_format` option controls how the identifier filter value appears 
 **Default**: `identifier`
 
 **Consistency requirement**: When using `filter_name` or `column_name` format, all identifier filters across all checks must use the same filter name or column name respectively. This ensures consistent column headers in results. The `identifier` format has no such restriction since it always uses `IDENTIFIER` as the column header.
+
+With `column_name`, an identifier filter on a struct's field (`column: meta.shop`) names the field `META.SHOP`. BigQuery
+column names can't have a dot, so a BigQuery `result_table` or `keys_table` names the column `META_SHOP`; other
+databases keep `META.SHOP` ([#472](https://github.com/ottogroup/koality/issues/472)).
 
 ```yaml
 defaults:

@@ -75,6 +75,9 @@ Types of changes:
   DuckDB reads, but from fetched rows for BigQuery, whose `SAFE_CAST` converts some text otherwise; a
   `FreshnessCheck`'s latest value is read with it there
   ([#455](https://github.com/ottogroup/koality/issues/455))
+- The MySQL docs say how a `TIMESTAMP` is read on a server whose time zone isn't UTC (as the connection's local time)
+  and recommend `SET mysql_session_time_zone = '+00:00'` before the `ATTACH`, which the services suite tests
+  ([#485](https://github.com/ottogroup/koality/issues/485))
 
 ### Changed
 
@@ -222,6 +225,18 @@ Types of changes:
   numbers or booleans (e.g. `[x, 5]`) errored on a text column; such a set is compared as text with a text column, as
   before with another one, and computed in DuckDB, not at the source
   ([#484](https://github.com/ottogroup/koality/issues/484))
+- With `aggregate_at_source`, a value computed at a source comparing text by a case-insensitive collation differed
+  from DuckDB's (a filter on `'ok'` also counted `'OK'` and `'ok '`). Now a check isn't computed in SQL Server if it
+  has a filter on a text value, a `ValueSetCheck`'s text values or a `RangeRatioCheck`'s text bound, nor in SQL
+  Server, MySQL or MariaDB if it counts distinct values; their rows are fetched
+  ([#476](https://github.com/ottogroup/koality/issues/476))
+- A text column the `mssql` extension types as `MSSQL_VARCHAR(n)` or `MSSQL_NVARCHAR(n)` (its default) is text: a
+  `FreshnessCheck` on it failed, and `koality init` proposed no `ValueSetCheck` or `DuplicateCheck` for it
+  ([#477](https://github.com/ottogroup/koality/issues/477))
+- With `identifier_format: column_name`, an identifier filter on a struct's field (`META.SHOP`) named a column BigQuery
+  rejects in a BigQuery `result_table` or `keys_table`: there it is `META_SHOP`. A `ReconciliationCheck`'s aggregate
+  computed in BigQuery kept a trailing semicolon before a `#` comment
+  ([#472](https://github.com/ottogroup/koality/issues/472))
 
 ### Security
 

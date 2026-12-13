@@ -528,6 +528,19 @@ def text_timestamptz(text: str, cast: str = "CAST") -> str:
     return rf"{cast}(regexp_replace({text}, '\s+([+-][0-9]|Z$)', '\1') AS TIMESTAMPTZ)"
 
 
+#: The name `typeof` gives text: VARCHAR or an extension's alias of it, e.g. the mssql extension's MSSQL_VARCHAR(30),
+#: MSSQL_NVARCHAR(10) or MSSQL_NVARCHAR(MAX); not a list or struct of text
+TEXT_TYPE_NAME = r"^\w*VARCHAR(\((\d+|MAX)\))?$"
+
+
+def is_text_sql(column: str) -> str:
+    """Return whether `column` is text (`TEXT_TYPE_NAME`), as DuckDB SQL.
+
+    https://github.com/ottogroup/koality/issues/477
+    """
+    return f"regexp_matches(typeof({column}), '{TEXT_TYPE_NAME}')"
+
+
 class SqlDialect:
     """How filter conditions are written in SQL; DuckDB's by default.
 
@@ -551,6 +564,16 @@ class SqlDialect:
     #: SAFE_CAST of '2024-01-10 08:00' to a DATE is NULL) computes no check with a `cast` at the source
     #: (https://github.com/ottogroup/koality/issues/455)
     casts_like_duckdb: bool = True
+
+    #: Whether text is compared with a literal (a filter's value, a value set's) exactly, as in DuckDB. A source
+    #: comparing by a collation (e.g. SQL Server's, by default case-insensitive and ignoring trailing spaces)
+    #: computes no check at the source that does (https://github.com/ottogroup/koality/issues/476)
+    compares_text_exactly: bool = True
+
+    #: Whether distinct text values are told apart exactly, as in DuckDB. A source counting them by a collation (e.g.
+    #: SQL Server's or MySQL's, where 'ok' and 'OK' are one value) computes no check counting distinct values at the
+    #: source (https://github.com/ottogroup/koality/issues/476)
+    counts_distinct_exactly: bool = True
 
     def format_filter_value(self, value: object, operator: str) -> str:
         """Format a filter value (or the parenthesized list for IN / NOT IN) as an SQL literal."""
@@ -588,7 +611,7 @@ class SqlDialect:
         # A TIMESTAMPTZ as its instant too, whatever the session's time zone (https://github.com/ottogroup/koality/issues/422)
         return (
             f"CASE WHEN typeof({column}) = 'TIMESTAMP WITH TIME ZONE' THEN TRY_CAST({column} AS TIMESTAMPTZ) < {end} "
-            f"WHEN typeof({column}) = 'VARCHAR' AND regexp_matches({text}, '{TEXT_TIME_ZONE}') "
+            f"WHEN {is_text_sql(column)} AND regexp_matches({text}, '{TEXT_TIME_ZONE}') "
             f"THEN COALESCE({text_timestamptz(text, 'TRY_CAST')} < {end}, {by_date}) ELSE {by_date} END"
         )
 
