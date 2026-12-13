@@ -12,7 +12,7 @@ import pytest
 import yaml
 from click.testing import CliRunner
 
-from koality.cli import EXIT_CHECKS_FAILED, EXIT_ERROR, EXIT_OK, cli
+from koality.cli import EXIT_CHECKS_FAILED, EXIT_ERROR, EXIT_INTERRUPTED, EXIT_OK, cli
 from koality.executor import CheckExecutor
 from koality.models import Config
 from koality.report import render
@@ -226,9 +226,39 @@ def test_report_is_written_when_writing_the_log_fails_after_the_checks(
     )
 
     assert result.exit_code == EXIT_ERROR
-    assert json.loads(report.read_text())["summary"]["failed"] == 1
+    written = json.loads(report.read_text())
+    assert written["summary"]["failed"] == 1
+    # Which the report says (https://github.com/ottogroup/koality/issues/648)
+    assert (written["error"], written["stopped_on"]) == ("KoalityError (see the run's log)", None)
     assert f"Error: Could not write the log file '{log_path}': [Errno 13] Permission denied" in result.stderr
     assert "Traceback" not in result.output
+
+
+def test_an_interruption_while_writing_the_results(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """log_path and the report say that the run was interrupted, not the checks' result of a run that went through.
+
+    Found with https://github.com/ottogroup/koality/issues/647
+    """
+
+    def interrupted(*_: object) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(CheckExecutor, "load_to_database", interrupted)
+    log_path = tmp_path / "koality.log"
+    result = CliRunner().invoke(
+        cli,
+        [
+            *("run", "--config_path", str(_config(tmp_path, CHECKS[:2]))),
+            *("-o", f"defaults.log_path={log_path}", "-o", "defaults.result_table=dqm", "--format", "markdown"),
+        ],
+    )
+
+    assert result.exit_code == EXIT_INTERRUPTED
+    (header, _) = log_path.read_text().splitlines()
+    assert header.endswith("INTERRUPTED: the run was interrupted after 2 checks had results, writing them")
+    assert result.stdout.startswith(
+        "## 💥 koality: shop&lt;&amp;&gt;checks\n\n**The run was interrupted after its checks ran.**\n",
+    )
 
 
 def test_exit_zero_still_writes_the_report(tmp_path: Path) -> None:

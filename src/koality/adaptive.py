@@ -24,7 +24,7 @@ import math
 import statistics
 from collections import Counter
 from collections.abc import Iterable
-from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
+from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_EVEN, Decimal
 
 from koality.backends import Backend
 from koality.checks import DataQualityCheck
@@ -35,6 +35,10 @@ log = logging.getLogger(__name__)
 
 # Significant digits of a threshold from history, e.g. 0.0123457 rather than 0.012345678912
 _SIGNIFICANT_DIGITS = 6
+# Significant digits a computed bound is rounded to first if that moves it by floating-point error only
+_EXACT_DIGITS = 12
+# The units in the last place a bound's floating-point error is at most
+_FLOAT_ERROR_ULPS = 16
 
 
 def adaptive_bounds(values: list[float], config: AdaptiveThresholdsConfig) -> tuple[float, float]:
@@ -62,7 +66,7 @@ def adaptive_bounds(values: list[float], config: AdaptiveThresholdsConfig) -> tu
         lower = -math.inf
     elif config.how == "lower":
         upper = math.inf
-    return _round(lower, ROUND_FLOOR), _round(upper, ROUND_CEILING)
+    return _round(lower, ROUND_FLOOR, values), _round(upper, ROUND_CEILING, values)
 
 
 def check_date(check: DataQualityCheck) -> dt.date:
@@ -230,9 +234,32 @@ def _describe(check: DataQualityCheck) -> str:
     return f"{check.identifier}: {check.name} on {check.table}"
 
 
-def _round(value: float, rounding: str) -> float:
-    # Outwards (down for lower, up for upper), so rounding never excludes a value the bounds include
+def _round(value: float, rounding: str, values: Iterable[float] = ()) -> float:
+    """Return `value` rounded to `_SIGNIFICANT_DIGITS` significant digits by `rounding` (outwards: floor or ceiling).
+
+    Outwards, so rounding never excludes a value the bounds include; but not a bound's floating-point error, which
+    would move it by a whole last digit, e.g. 0.10500000000000001 to 0.105001: a bound within a few units in the last
+    place of a number of 12 significant digits is that number (https://github.com/ottogroup/koality/issues/646),
+    unless that excludes one of the history's `values` the bound includes (e.g. a constant 0.30000000000000004).
+
+    >>> _round(0.10500000000000001, ROUND_CEILING), _round(0.17999999999999997, ROUND_FLOOR)
+    (0.105, 0.18)
+    >>> _round(0.1050001, ROUND_CEILING), _round(-0.0350001, ROUND_FLOOR)
+    (0.105001, -0.0350001)
+    >>> _round(10000000.000001, ROUND_CEILING)
+    10000100.0
+    """
     if not math.isfinite(value) or value == 0:
         return value
+
+    def significant(number: Decimal, digits: int, how: str) -> Decimal:
+        return number.quantize(Decimal(1).scaleb(number.adjusted() - digits + 1), rounding=how)
+
     exact = Decimal(value)
-    return float(exact.quantize(Decimal(1).scaleb(exact.adjusted() - _SIGNIFICANT_DIGITS + 1), rounding=rounding))
+    snapped = significant(exact, _EXACT_DIGITS, ROUND_HALF_EVEN)
+    if abs(float(snapped) - value) <= _FLOAT_ERROR_ULPS * math.ulp(value):
+        rounded = float(significant(snapped, _SIGNIFICANT_DIGITS, rounding))
+        upper = rounding == ROUND_CEILING
+        if not any(rounded < v <= value if upper else value <= v < rounded for v in values):
+            return rounded
+    return float(significant(exact, _SIGNIFICANT_DIGITS, rounding))

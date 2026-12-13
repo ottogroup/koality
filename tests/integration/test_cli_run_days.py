@@ -14,6 +14,8 @@ from click.testing import CliRunner
 from koality.cli import EXIT_CHECKS_FAILED, EXIT_ERROR, EXIT_INTERRUPTED, EXIT_OK, cli
 from koality.exceptions import DatabaseError
 from koality.executor import CheckExecutor
+from koality.models import Config
+from koality.report import render
 
 pytestmark = pytest.mark.integration
 
@@ -208,6 +210,8 @@ def test_a_later_day_that_stops_with_an_error(tmp_path: Path, monkeypatch: pytes
     dates = ["2024-01-04", "2024-01-05"] if step == "_persist" else ["2024-01-04"]
     report = json.loads(result.stdout[: result.stdout.rindex("}") + 1])
     assert [check["date"] for check in report["checks"]] == dates
+    # https://github.com/ottogroup/koality/issues/648
+    assert (report["error"], report["stopped_on"]) == ("DatabaseError (see the run's log)", "2024-01-05")
     (header,) = log_path.read_text().splitlines()
     assert header.endswith(
         f"ERROR: the run failed with DatabaseError on 2024-01-05, after {len(dates)} checks had results (see the run's "
@@ -297,13 +301,76 @@ def test_an_interrupted_range(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     config_path = _config(tmp_path, [{**COUNT, "upper_threshold": 5}], log_path=str(log_path), alerts=alerts)
     result = CliRunner().invoke(
         cli,
-        ["run", "--config_path", str(config_path), "--from", "2024-01-04", "--to", "2024-01-06"],
+        ["run", "--config_path", str(config_path), "--format", "json", "--from", "2024-01-04", "--to", "2024-01-06"],
     )
     assert result.exit_code == EXIT_INTERRUPTED
     header, message = log_path.read_text().splitlines()
     assert header.endswith("INTERRUPTED: the run was interrupted on 2024-01-05, after 1 checks had results")
     assert "failed on 2024-01-04" in message
     assert sent == []
+    # The report of the checks that had results, which says so (https://github.com/ottogroup/koality/issues/648)
+    report = json.loads(result.stdout[: result.stdout.rindex("}") + 1])
+    assert [check["date"] for check in report["checks"]] == ["2024-01-04"]
+    assert (report["error"], report["stopped_on"]) == ("interrupted", "2024-01-05")
+
+
+def _stop_on_the_second_day(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make a run's second day stop with a DatabaseError before its checks have results."""
+    run_checks = CheckExecutor._run_checks  # noqa: SLF001
+    calls: list[None] = []
+
+    def fail_on_the_second_day(executor: CheckExecutor) -> list[dict]:
+        calls.append(None)
+        if len(calls) == 2:
+            msg = "the source can't be read"
+            raise DatabaseError(msg)
+        return run_checks(executor)
+
+    monkeypatch.setattr(CheckExecutor, "_run_checks", fail_on_the_second_day)
+
+
+def test_the_markdown_and_junit_reports_of_a_range_that_stopped_say_so(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Not a clean run of passed checks (https://github.com/ottogroup/koality/issues/648)."""
+    config_path = _config(tmp_path, [COUNT])
+    days = ["--from", "2024-01-04", "--to", "2024-01-06"]
+    stopped = "The run failed on 2024-01-05, after 1 checks had results: DatabaseError (see the run's log)"
+
+    _stop_on_the_second_day(monkeypatch)
+    markdown = CliRunner().invoke(cli, ["run", "--config_path", str(config_path), "--format", "markdown", *days])
+    _stop_on_the_second_day(monkeypatch)
+    junit = CliRunner().invoke(cli, ["run", "--config_path", str(config_path), "--format", "junit", *days])
+
+    assert markdown.exit_code == junit.exit_code == EXIT_ERROR
+    assert markdown.stdout.startswith(f"## 💥 koality: days\n\n**{stopped}**\n\n1 checks: 1 passed")
+    suites = ET.fromstring(junit.stdout.encode())  # noqa: S314 (koality's own output)
+    assert (suites.get("tests"), suites.get("failures"), suites.get("errors")) == ("2", "0", "1")
+    (error,) = suites.iter("error")
+    assert error.get("message") == stopped
+
+
+def test_each_check_has_its_day_s_insert_timestamp(tmp_path: Path) -> None:
+    """Each day's rows have their own INSERT_TIMESTAMP, which joins its checks to them.
+
+    https://github.com/ottogroup/koality/issues/649
+    """
+    config = Config.model_validate(yaml.safe_load(_config(tmp_path, [COUNT]).read_text()))
+    executor = CheckExecutor(config, send_alerts=False)
+    executor.run([dt.date(2024, 1, 4), dt.date(2024, 1, 5), dt.date(2024, 1, 6)])
+
+    report = json.loads(render(executor, "json"))
+
+    rows = executor.duckdb_client.sql('SELECT CAST("DATE" AS VARCHAR), INSERT_TIMESTAMP FROM results').fetchall()
+    assert len({timestamp for _, timestamp in rows}) == 3
+    assert sorted(rows) == [
+        # Stored as a TIMESTAMP in UTC
+        (check["date"], dt.datetime.fromisoformat(check["insert_timestamp"]).replace(tzinfo=None))
+        for check in report["checks"]
+    ]
+    # The run's is the latest day's
+    assert report["insert_timestamp"] == report["checks"][-1]["insert_timestamp"]
 
 
 def test_a_range_with_missing_data_and_run_metadata(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
