@@ -249,3 +249,84 @@ def test_explain_shows_missing_data() -> None:
     assert [check["missing_data"] for check in explain(_config(checks))["checks"]] == ["fail", "warn", "pass"]
     assert text.count("Missing data:") == 2
     assert "Missing data: warns (WARN) without failing the run" in text
+
+
+@pytest.mark.parametrize(
+    ("check", "rows", "expected"),
+    [
+        # No rows on the left: no match rate, which passes
+        (
+            {"check_type": "MatchRateCheck", "check_column": "k", "join_columns": ["k"], "lower_threshold": 0.9},
+            (0, 3),
+            (None, "SUCCESS"),
+        ),
+        # Rows on the left but none on the right: a match rate of 0, compared as usual
+        (
+            {"check_type": "MatchRateCheck", "check_column": "k", "join_columns": ["k"], "lower_threshold": 0.9},
+            (3, 0),
+            (0.0, "FAIL"),
+        ),
+        # A COUNT(*) of the right table differs from the left one's 0
+        (
+            {
+                "check_type": "ReconciliationCheck",
+                "name": "rows",
+                "aggregate": "COUNT(*)",
+                "difference": "absolute",
+                "upper_threshold": 1,
+            },
+            (0, 3),
+            (3.0, "FAIL"),
+        ),
+        # A relative difference from the left table's 0 is NULL: no value, which passes
+        (
+            {"check_type": "ReconciliationCheck", "name": "rows", "aggregate": "COUNT(*)", "upper_threshold": 1},
+            (0, 3),
+            (None, "SUCCESS"),
+        ),
+        (
+            {"check_type": "ReconciliationCheck", "name": "rows", "aggregate": "COUNT(*)", "upper_threshold": 1},
+            (0, 0),
+            (0.0, "SUCCESS"),
+        ),
+        # A SUM of no rows on the right is NULL, which fails as usual: the left has rows
+        (
+            {"check_type": "ReconciliationCheck", "name": "amount", "aggregate": "SUM(k)", "upper_threshold": 1},
+            (3, 0),
+            (None, "FAIL"),
+        ),
+        (
+            {
+                "check_type": "RowDiffCheck",
+                "join_columns": ["k"],
+                "compare_columns": ["v"],
+                "count_missing": True,
+                "upper_threshold": 0.1,
+            },
+            (0, 3),
+            (1.0, "FAIL"),
+        ),
+    ],
+)
+def test_pass_of_a_two_table_check_with_an_empty_side(
+    check: dict[str, Any],
+    rows: tuple[int, int],
+    expected: tuple[float | None, str],
+) -> None:
+    """Without rows on the left, the check runs if its value is defined, or passes; with rows on the left, as usual."""
+    conn = duckdb.connect()
+    for table, count in zip(("l", "r"), rows, strict=True):
+        conn.execute(f"CREATE TABLE {table} AS SELECT i AS k, i AS v FROM range({count}) t(i)")  # noqa: S608
+    config = Config.model_validate(
+        {
+            "name": "two",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {"missing_data": "pass"},
+            "check_bundles": [{"name": "b", "checks": [{**check, "left_table": "l", "right_table": "r"}]}],
+        },
+    )
+
+    (result,) = CheckExecutor(config, duckdb_client=conn, send_alerts=False).run()
+
+    assert (result["VALUE"], result["RESULT"]) == expected

@@ -460,8 +460,9 @@ class CheckOptions(TypedDict, total=False):
         missing_data: What filters that select no rows give (https://github.com/ottogroup/koality/issues/569):
             "fail" (default): the check fails as `data_exists`; "warn": a `data_exists` warning (WARN), which
             doesn't fail the run; "pass": the check runs, and a check whose value is defined without rows
-            (`value_without_rows`, e.g. a CountCheck's 0) compares it with its thresholds, while any other passes
-            (SUCCESS) without a value. A missing table still fails (`table_exists`).
+            (`value_without_rows`, e.g. a CountCheck's 0) compares it with its thresholds, while a NULL value and any
+            other check pass (SUCCESS) without a value; a two-table check with rows on the left runs as usual
+            (`own_rows_missing`). A missing table still fails (`table_exists`).
         diagnostics: What a failed check reports about its data: `{"enabled": bool, "sample_size": int}` (enabled,
             with 10 values, by default), or False to turn it off. See `DataQualityCheck.diagnose`.
         adaptive_thresholds: Thresholds from the check's history in `result_table`, which `CheckExecutor` sets
@@ -991,6 +992,10 @@ class DataQualityCheck(abc.ABC):
         empty_table = rows[0][0] if rows else self.table
         return empty_table or None
 
+    def own_rows_missing(self, empty_table: str) -> bool:  # noqa: ARG002
+        """Return whether no rows of `empty_table` leave the check without rows of its own (see `missing_data`)."""
+        return True
+
     def missing_data_result(self, empty_table: str | None) -> dict:
         """Return the `data_exists` result of its filters selecting no rows of `empty_table`, by `missing_data`.
 
@@ -1001,7 +1006,7 @@ class DataQualityCheck(abc.ABC):
         if empty_table is None:
             return {}
         if self.missing_data == "pass":
-            self.rows_missing = True
+            self.rows_missing = self.own_rows_missing(empty_table)
             return {}
         self.message = self.missing_data_message(empty_table)
         self.status = "WARN" if self.missing_data == "warn" else "FAIL"
@@ -3194,6 +3199,14 @@ class TwoTableCheck(DataQualityCheck, abc.ABC):
             raise CheckError(msg)
         return super()._check(duckdb_client, query)
 
+    def own_rows_missing(self, empty_table: str) -> bool:
+        """Return whether `empty_table` is the left table: with rows on the left, the check's value is defined.
+
+        E.g. a MatchRateCheck's of an empty right table is 0, which `missing_data: pass` compares with its thresholds
+        as usual. The left table is checked for rows first, so with the same table on both sides, it's the left one.
+        """
+        return empty_table == self.left_table
+
     def find_empty_table(self, duckdb_client: duckdb.DuckDBPyConnection) -> str | None:
         """Check that both tables have rows, unless a side couldn't be read at its source: then that's its error."""
         self.data_check_error = None
@@ -3470,6 +3483,8 @@ class ReconciliationCheck(TwoTableCheck):
     remote_action: ClassVar[str] = "compute the aggregate of"
     remote_result: ClassVar[str] = "aggregate"
     remote_failure: ClassVar[str] = "an aggregate couldn't be computed at its source"
+    #: Without rows on the left, the right one's aggregate may still differ, e.g. a COUNT(*) (see `missing_data`)
+    value_without_rows = True
 
     def __init__(
         self,
@@ -3719,6 +3734,9 @@ class RowDiffCheck(TwoTableCheck):
         ```
 
     """
+
+    #: Without rows on the left, the right one's keys are still missing there (see `missing_data`)
+    value_without_rows = True
 
     def __init__(
         self,
