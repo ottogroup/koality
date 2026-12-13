@@ -146,24 +146,34 @@ def test_output_writes_the_report_to_a_file_also_when_checks_fail(tmp_path: Path
     assert json.loads(report.read_text())["summary"]["failed"] == 1
 
 
-def test_report_is_written_when_writing_the_log_fails_after_the_checks(tmp_path: Path) -> None:
-    """The checks ran, so a failure after them (here: log_path in a missing directory) still writes the report."""
+def test_report_is_written_when_writing_the_log_fails_after_the_checks(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The checks ran, so a failure after them (here: writing log_path) still writes the report.
+
+    The failure is reported without a traceback (https://github.com/ottogroup/koality/issues/556).
+    """
     config = _config(tmp_path, CHECKS[:2])
     report = tmp_path / "report.json"
+    log_path = tmp_path / "failed.log"
 
-    exit_code, _ = _run(
-        "--config_path",
-        str(config),
-        "-o",
-        f"defaults.log_path={tmp_path / 'missing' / 'failed.log'}",
-        "--format",
-        "json",
-        "--output",
-        str(report),
+    def failing(*_: object) -> None:
+        raise PermissionError(13, "Permission denied", str(log_path))
+
+    monkeypatch.setattr("koality.executor._write_log_block", failing)
+    result = CliRunner().invoke(
+        cli,
+        [
+            *("run", "--config_path", str(config), "-o", f"defaults.log_path={log_path}"),
+            *("--format", "json", "--output", str(report)),
+        ],
     )
 
-    assert exit_code == EXIT_ERROR
+    assert result.exit_code == EXIT_ERROR
     assert json.loads(report.read_text())["summary"]["failed"] == 1
+    assert f"Error: Could not write the log file '{log_path}': [Errno 13] Permission denied" in result.stderr
+    assert "Traceback" not in result.output
 
 
 def test_exit_zero_still_writes_the_report(tmp_path: Path) -> None:

@@ -48,6 +48,14 @@ so an account that may insert into an existing table needn't be allowed to creat
 `koality run` uses an in-memory DuckDB session. If `result_table` resolves to an in-memory database (e.g. no
 `database_accessor` and no attached file), the results are lost when koality exits, and koality logs a warning.
 
+A `result_table` or `keys_table` that can't be written stops the run before its checks query the source (exit code
+`2`), and `koality validate --connect` reports it: an existing table without a column the run writes, e.g. the
+identifier column after `identifier_format` changed, and in a database DuckDB attaches as a catalog (not BigQuery's or
+Snowflake's), one in a database attached `READ_ONLY` (keep it in another attached database instead, see
+[Results in another database](#results-in-another-database)) or in a schema that doesn't exist. Its columns are looked up for it (for BigQuery and
+Snowflake, a query of the dataset's or database's `INFORMATION_SCHEMA`)
+([#552](https://github.com/ottogroup/koality/issues/552), [#557](https://github.com/ottogroup/koality/issues/557)).
+
 ### Results in another database
 
 Set `defaults.result_accessor` to the name of another database attached in `database_setup` to keep `result_table`
@@ -237,6 +245,9 @@ whose checks ran but whose `result_table` can't be written exits with 2, but its
 
 The error's type only: its text may repeat `database_setup`'s variables, e.g. a password, which the run's log masks.
 A run whose configuration can't be loaded doesn't know its `log_path` and writes nothing.
+A `log_path` that can't be written (its directory doesn't exist or can't be written, or it's a directory) stops the
+run before its checks (exit code `2`), and `koality validate --connect` reports it; a file that can't be written after
+the checks ran fails the run with `Could not write the log file` ([#556](https://github.com/ottogroup/koality/issues/556)).
 `koality validate --connect` and `koality explain --connect` don't run the checks and never write the file; in Python,
 create a `CheckExecutor` that won't run the checks (e.g. to call `find_missing_columns()`) with `writes_log=False`, so
 that a failing `database_setup` doesn't replace the latest run's file.

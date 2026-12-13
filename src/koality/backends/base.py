@@ -199,6 +199,18 @@ class Backend(SqlDialect, abc.ABC):
         """
         return None
 
+    def write_target_columns(self, table: str) -> list[str]:
+        """Return the column names of `table`, a `result_table` or `keys_table`, where `write_results` writes it.
+
+        Compared with the columns a run writes before its checks run (https://github.com/ottogroup/koality/issues/557).
+        The default is `columns`'s.
+
+        Raises:
+            duckdb.Error | koality.exceptions.DatabaseError: If the table doesn't exist or can't be read.
+
+        """
+        return self.columns(table)
+
     def write_keys(
         self,
         keys_table: str,  # noqa: ARG002

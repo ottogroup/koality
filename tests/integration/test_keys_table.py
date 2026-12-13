@@ -110,16 +110,34 @@ def test_no_failing_keys_create_no_table() -> None:
     assert conn.execute("SELECT COUNT(*) FROM duckdb_tables() WHERE table_name = 'failing_keys'").fetchone() == (0,)
 
 
-def test_a_failing_write_fails_the_run(tmp_path: Path) -> None:
+def test_a_failing_write_fails_the_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """As for result_table: the checks ran, but the run fails, after the log file is written."""
     log_path = tmp_path / "dqm.log"
-    config = _config(NULLS, keys_table="nope.failing_keys", log_path=str(log_path))
+    config = _config(NULLS, log_path=str(log_path))
     conn = duckdb.connect()
     conn.execute(ORDERS)
+
+    def failing(*_: object) -> str:
+        msg = "Could not persist keys to failing_keys"
+        raise DatabaseError(msg)
+
+    monkeypatch.setattr(DuckDBBackend, "write_keys", failing)
 
     with pytest.raises(DatabaseError, match="Could not persist keys"):
         CheckExecutor(config, duckdb_client=conn, send_alerts=False).run()
     assert log_path.is_file()
+
+
+def test_a_keys_table_in_a_missing_schema_fails_before_the_checks(tmp_path: Path) -> None:
+    """Found before the checks query the source, not after they ran (https://github.com/ottogroup/koality/issues/552)."""
+    config = _config(NULLS, keys_table="nope.failing_keys", log_path=str(tmp_path / "dqm.log"))
+    conn = duckdb.connect()
+    conn.execute(ORDERS)
+    executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
+
+    with pytest.raises(DatabaseError, match=r"keys_table 'nope.failing_keys': .*schema \"nope\" does not exist"):
+        executor.run()
+    assert executor.result_dicts == []
 
 
 def test_keys_table_can_t_be_result_table_or_malformed() -> None:

@@ -362,6 +362,24 @@ Types of changes:
   ([#536](https://github.com/ottogroup/koality/issues/536))
 - The identifier filters and identifier placeholder docs pages have headings, so their sections are in the table of
   contents and can be linked ([#543](https://github.com/ottogroup/koality/issues/543))
+- A `result_table` or `keys_table` in a database attached `READ_ONLY`, or in a schema that doesn't exist, was refused
+  only when the results were written, after every check ran; `koality validate --connect` called it valid. Both now
+  report it before the checks query the source ([#552](https://github.com/ottogroup/koality/issues/552))
+- An existing `result_table` or `keys_table` without a column the run writes (e.g. the identifier column after
+  `identifier_format` changed) was found only when the results were written; a run and `koality validate --connect`
+  now report it before the checks ([#557](https://github.com/ottogroup/koality/issues/557))
+- A `log_path` that can't be written was found only by the first run with failed checks, which exited with a
+  traceback; the executor and `koality validate --connect` now refuse it up front, and a failure to write it after the
+  checks is reported as `Could not write the log file` ([#556](https://github.com/ottogroup/koality/issues/556))
+- Importing `koality.executor` (also through `koality.report` and others) configured the root logger
+  (`logging.basicConfig`), and `CheckExecutor(verbose=True)` left its logger at DEBUG level for later executors; only
+  the CLI configures logging now, and sets that logger to DEBUG for `koality run --verbose`. In Python, `verbose`
+  queries are logged at DEBUG level on `koality.executor`, which the application configures
+  ([#555](https://github.com/ottogroup/koality/issues/555))
+- With `aggregate_at_source`, one aggregate the source can't compute (e.g. a `SumCheck` of a text column) made every
+  check of its table and filters fetch rows; if the source counts the rows, the aggregates are now run in parts (with
+  a bound on failing parts), and only the failing ones' checks fetch rows
+  ([#559](https://github.com/ottogroup/koality/issues/559))
 
 ### Security
 

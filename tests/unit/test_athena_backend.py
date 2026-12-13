@@ -5,6 +5,7 @@ https://github.com/ottogroup/koality/issues/189 (not tested against a real Athen
 """
 
 import datetime as dt
+from pathlib import Path
 
 import duckdb
 import pytest
@@ -115,3 +116,15 @@ def test_result_accessor_writes_a_plain_result_table_into_another_database() -> 
     assert _executor("dqm_results", result_accessor="nowhere").find_missing_columns() == [
         "result_accessor: Database accessor 'nowhere' not found in duckdb databases.",
     ]
+
+
+def test_a_result_table_in_another_read_only_database_is_refused_too(tmp_path: Path) -> None:
+    """As by the default backend (https://github.com/ottogroup/koality/issues/552)."""
+    path = tmp_path / "results.duckdb"
+    duckdb.connect(str(path)).close()
+    executor = _executor("results.main.dqm_results")
+    executor.duckdb_client.execute(f"DETACH results; ATTACH '{path}' AS results (READ_ONLY)")
+
+    (problem,) = executor.find_missing_columns()
+
+    assert "its database 'results' is attached read-only" in problem
