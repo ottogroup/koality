@@ -316,13 +316,13 @@ def test_keys_are_inserted_in_batches(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_the_history_is_read_through_redshift() -> None:
     """The result_table columns adaptive thresholds learn from; none before the table exists."""
     backend = _Recording(
-        "SELECT DATE '2024-01-09', 'row_count', 'orders', '*', 'ALL', 5.0, TIMESTAMP '2024-01-09 06:00:00'",
+        "SELECT DATE '2024-01-09', 'row_count', 'orders', '*', 'ALL', 5.0, 'FAIL', TIMESTAMP '2024-01-09 06:00:00'",
     )
     dates = (dt.date(2024, 1, 1), dt.date(2024, 1, 10))
 
     rows = backend.read_results("dq.results", "IDENTIFIER", ["row_count"], dates)
 
-    assert [(row["DATE"], row["VALUE"]) for row in rows] == [(dt.date(2024, 1, 9), 5.0)]
+    assert [(row["DATE"], row["VALUE"], row["RESULT"]) for row in rows] == [(dt.date(2024, 1, 9), 5.0, "FAIL")]
     assert "\"DATE\" >= DATE '2024-01-01' AND \"DATE\" < DATE '2024-01-10'" in backend.sent[0]
     assert _Recording(errors=[NOT_FOUND]).read_results("dq.results", "IDENTIFIER", ["row_count"], dates) == []
     with pytest.raises(DatabaseError, match="Could not read the history"):
