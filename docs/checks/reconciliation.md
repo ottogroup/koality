@@ -45,9 +45,9 @@ The difference of the right table's aggregate from the left one's, each over its
 and its own filters). Relative, it's divided by the left one's absolute value, so a right aggregate below the left
 one is negative also from a negative left one (e.g. a `SUM` of refunds); it's 0 when both are 0, and NULL when only
 the left one is, which fails; a NULL aggregate (e.g. the `SUM` of no values) also gives NULL. The check passes if
-`lower_threshold <= value <= upper_threshold`. In the results, `TABLE` is `<left_table>_VS_<right_table>`, and the
-checked day and identifier are the left table's (else the right table's), as in a `MatchRateCheck`. A table without
-rows for its filters fails as missing data (`data_exists`).
+`lower_threshold <= value <= upper_threshold`. In the results, `TABLE` is `<left_table>_VS_<right_table>`, the
+checked day is the left table's (else the right table's), and the identifier that of the table whose identifier filter
+selects rows, as in a `MatchRateCheck`. A table without rows for its filters fails as missing data (`data_exists`).
 
 A failed check lists both aggregates ([diagnostics](../results.md#diagnostics)).
 

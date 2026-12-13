@@ -46,8 +46,9 @@ but not a value. The value is the share of differing keys among the keys in both
 the keys of either table), between 0 and 1, named `row_diff_ratio`; without such a key (nothing compared), it's NULL,
 which fails. It isn't rounded, so a single differing key of millions still crosses an `upper_threshold` of 0. The
 check passes if `lower_threshold <= value <= upper_threshold`. In the results, `TABLE` is
-`<left_table>_VS_<right_table>`, and the checked day and identifier are the left table's (else the right table's), as
-in a `MatchRateCheck`. A table without rows for its filters fails as missing data (`data_exists`).
+`<left_table>_VS_<right_table>`, the checked day is the left table's (else the right table's), and the identifier that
+of the table whose identifier filter selects rows, as in a `MatchRateCheck`. A table without rows for its filters
+fails as missing data (`data_exists`).
 
 A failed check lists the first differing keys, NULL first, with the columns that differ (or `only in the left table`,
 `only in the right table`) in its [diagnostics](../results.md#diagnostics), and with

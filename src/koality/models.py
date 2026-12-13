@@ -216,7 +216,8 @@ FilterType = Literal["date", "identifier", "other"]
 FilterValue = str | bool | int | float | date | datetime | list[str | bool | int | float | date | datetime] | None
 
 # Identifier column naming options for result output
-# - "identifier": outputs "column=value" format (e.g., "shop_code=EC0601")
+# - "identifier": outputs "column=value" format (e.g., "shop_code=EC0601"; "shop_code!=EC0601", "shop_code IN (A, B)"
+#   with another operator, see `koality.utils.identifier_name`)
 # - "filter_name": uses the filter name as column header (e.g., "shop_id")
 # - "column_name": uses the database column name as header (e.g., "shop_code")
 IdentifierFormat = Literal["identifier", "filter_name", "column_name"]

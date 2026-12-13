@@ -7,7 +7,7 @@ import functools
 import math
 import re
 from ast import literal_eval
-from collections.abc import Callable, Collection, Generator, Iterable
+from collections.abc import Callable, Collection, Generator, Iterable, Mapping
 from contextvars import ContextVar
 from logging import getLogger
 from typing import Any
@@ -238,6 +238,93 @@ def identifier_column_name(column: str) -> str:
         return column.upper()
     names = (re.sub(r"\W", "_", part) for part in parts)
     return ".".join(f"_{name}" if name[:1].isdigit() else name for name in names).upper()
+
+
+#: Operators written apart from the column and value in a result's identifier (`shop IN (AT, DE)`); the others are
+#: joined to them (`shop!=DE`)
+_WORD_OPERATORS = frozenset({"IN", "NOT IN", "LIKE", "NOT LIKE"})
+
+
+def identifier_selects(config: Mapping[str, Any]) -> bool:
+    """Return whether an identifier filter selects rows, as `assemble_where_statement` writes it.
+
+    It doesn't (it only names the results) without a column, or without a value (or with `"*"`), unless with `!=`
+    (IS NOT NULL).
+
+    Examples:
+        >>> identifier_selects({"column": "shop", "value": "DE"}), identifier_selects({"column": "shop"})
+        (True, False)
+        >>> identifier_selects({"column": "shop", "operator": "!="})
+        True
+
+    """
+    value = config.get("value")
+    if not config.get("column") or (isinstance(value, str) and value == "*"):
+        return False
+    return value is not None or config.get("operator", "=") == "!="
+
+
+def identifier_name(
+    filter_name: str,
+    config: Mapping[str, Any],
+    identifier_format: str = "identifier",
+    placeholder: str = "ALL",
+) -> tuple[str, str]:
+    """Return the result's identifier column and identifier of the identifier filter `filter_name` (its `config`).
+
+    With `identifier_format: identifier` the identifier column is `IDENTIFIER` and the identifier `column=value`; with
+    `filter_name` or `column_name` the column is the filter's name or its column, upper-cased, and the identifier the
+    value. An operator other than `=` is part of the name (https://github.com/ottogroup/koality/issues/608), joined
+    to the value (`!=`, `<`, `<=`, `>`, `>=`) or apart from it (`IN`, `NOT IN`, `LIKE`, `NOT LIKE`), with a list as
+    `(AT, DE)`, sorted and without duplicates. `value: null` with `!=` (IS NOT NULL) is `!=NULL`; a filter that only
+    names the results (no column, no value, or `"*"`) is named with `=`, without a value as `placeholder`.
+
+    Examples:
+        >>> identifier_name("shop", {"column": "shop", "value": "DE"})
+        ('IDENTIFIER', 'shop=DE')
+        >>> identifier_name("shop", {"column": "shop", "value": "DE", "operator": "!="})
+        ('IDENTIFIER', 'shop!=DE')
+        >>> identifier_name("shop", {"column": "shop", "value": ["DE", "AT"], "operator": "IN"})
+        ('IDENTIFIER', 'shop IN (AT, DE)')
+        >>> identifier_name("shop_id", {"column": "shop", "value": "D%", "operator": "LIKE"}, "filter_name")
+        ('SHOP_ID', 'LIKE D%')
+        >>> identifier_name("shop_id", {"column": "shop", "operator": "!="}, "column_name")
+        ('SHOP', '!=NULL')
+        >>> identifier_name("shop_id", {"column": "shop"}, "column_name")
+        ('SHOP', 'ALL')
+
+    """
+    value = config.get("value")
+    column = config.get("column") or ""
+    operator = config.get("operator") or "="
+    if value is None and operator == "!=" and column:
+        # It selects the rows whose column isn't NULL, not every row: named so, its results aren't those of a check
+        # over every row (https://github.com/ottogroup/koality/issues/593)
+        value = "NULL"
+    elif value is None:
+        # No specific value: every identifier
+        operator, value = "=", placeholder
+    elif not column or (isinstance(value, str) and value == "*"):
+        # Every identifier as well: it selects no rows, whatever the operator
+        operator = "="
+    if isinstance(value, (list, tuple, set, frozenset)) or operator in ("IN", "NOT IN"):
+        # Sorted and without duplicates, as written in SQL a list of one value (`format_filter_value`): the same
+        # values in another order (or a set's, which changes between runs) give the same name
+        values = value if isinstance(value, (list, tuple, set, frozenset)) else [value]
+        # Of each type, as SQL tells them apart (True isn't 1)
+        unique = {(type(item), item): item for item in values}.values()
+        text = "(" + ", ".join(str(item) for item in sorted_values(unique)) + ")"
+    else:
+        text = str(value)
+    separator = " " if operator in _WORD_OPERATORS else ""
+    condition = text if operator == "=" else f"{operator}{separator}{text}"
+
+    if identifier_format == "identifier":
+        return "IDENTIFIER", f"{column}{separator}{operator}{separator}{text}" if column else condition
+    if identifier_format == "filter_name":
+        return filter_name.upper(), condition
+    # column_name
+    return (identifier_column_name(column) if column else "IDENTIFIER"), condition
 
 
 def qualify_table_name(database_accessor: str, table: str) -> str:
