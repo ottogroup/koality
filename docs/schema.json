@@ -51,6 +51,11 @@
           "minimum": 2,
           "title": "Min History",
           "type": "integer"
+        },
+        "exclude_failed": {
+          "default": false,
+          "title": "Exclude Failed",
+          "type": "boolean"
         }
       },
       "title": "AdaptiveThresholdsConfig",

@@ -18,6 +18,10 @@ Types of changes:
 
 ### Added
 
+- `adaptive_thresholds.exclude_failed`: leave the days whose result was `FAIL` or `WARN` (e.g. an anomaly the
+  thresholds caught) out of a check's history, so that one anomaly doesn't widen its `zscore` thresholds for the next
+  `window_days` days; off by default. A backend's `read_results` returns each row's `RESULT` too
+  ([#558](https://github.com/ottogroup/koality/issues/558))
 - `result_accessor`: the attached database `result_table` and `keys_table` are in, if not `database_accessor`'s. Its
   backend writes them and reads `result_table`'s history for adaptive thresholds, so a BigQuery or Snowflake source,
   which takes every table name as its own, can stay read-only while the results go to e.g. a DuckDB file

@@ -81,9 +81,10 @@ def apply_adaptive_thresholds(checks: Iterable[DataQualityCheck], backend: Backe
     """Set the thresholds of the checks with `adaptive_thresholds` from their history in `result_table`.
 
     A check's history are the values of its earlier results (same METRIC_NAME, TABLE, COLUMN and identifier) of the
-    `window_days` days before its date, the last one per day, without errors. With at least `min_history` values, its
-    thresholds become those of `adaptive_bounds`, within its configured `lower_threshold` and `upper_threshold`;
-    with fewer, they stay as configured.
+    `window_days` days before its date, the last one per day, without errors (and, with `exclude_failed`, without the
+    days whose last result failed or warned). With at least `min_history` values, its thresholds become those of
+    `adaptive_bounds`, within its configured `lower_threshold` and `upper_threshold`; with fewer, they stay as
+    configured.
     """
     checks = list(checks)
     adaptive = [check for check in checks if check.adaptive_thresholds is not None]
@@ -120,7 +121,8 @@ def apply_adaptive_thresholds(checks: Iterable[DataQualityCheck], backend: Backe
         inserted = row["INSERT_TIMESTAMP"]
         previous = latest.setdefault(key, {}).get(date)
         if previous is None or (inserted is not None and (previous[0] is None or inserted >= previous[0])):
-            latest[key][date] = (inserted, float(value))
+            # A backend of a third party may not read RESULT
+            latest[key][date] = (inserted, float(value), row.get("RESULT"))
     for check in adaptive:
         _apply(check, latest.get(_key(check), {}), windows[id(check)])
 
@@ -130,7 +132,12 @@ def _apply(check: DataQualityCheck, history: dict[dt.date, tuple], window: tuple
     if config is None:
         return
     start, end = window
-    values = [value for date, (_, value) in sorted(history.items()) if start <= date < end]
+    # With exclude_failed, a day whose last result failed or warned (e.g. an anomaly) doesn't widen the thresholds
+    # (https://github.com/ottogroup/koality/issues/558)
+    excluded = ("FAIL", "WARN") if config.exclude_failed else ()
+    values = [
+        value for date, (_, value, result) in sorted(history.items()) if start <= date < end and result not in excluded
+    ]
     if len(values) < config.min_history:
         log.info(
             "%s: %d of the %d values its adaptive thresholds need, so only its configured thresholds apply",

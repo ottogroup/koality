@@ -479,6 +479,10 @@ class AdaptiveThresholdsConfig(BaseModel):
     #: How many values of the history the thresholds need; until then (a warm-up), only the fixed thresholds apply.
     #: By default 7, or window_days if that's fewer
     min_history: Annotated[int, Field(ge=2), NotABool] = 7
+    #: Leave out the days whose result was FAIL or WARN (e.g. an anomaly the thresholds caught), so that it doesn't
+    #: widen the thresholds of the next window_days days; such a day counts as one without a value towards
+    #: min_history (https://github.com/ottogroup/koality/issues/558)
+    exclude_failed: bool = False
 
     @model_validator(mode="after")
     def validate_min_history(self) -> Self:
