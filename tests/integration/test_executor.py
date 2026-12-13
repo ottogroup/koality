@@ -834,17 +834,35 @@ def test_a_directory_at_log_path_is_refused_and_left(tmp_path: Path) -> None:
     assert tmp_path.is_dir()
 
 
-@pytest.mark.parametrize("problem", ["missing directory", "read-only directory", "read-only file", "locked directory"])
+def _skip_unless_modes_stop_writing(*, of_a_directory: bool) -> None:
+    """Skip a test of a mode (chmod) that doesn't stop this user: root, or a directory's on Windows.
+
+    Windows takes a file's read-only attribute (what chmod 0o444 sets), but ignores a directory's for writing in it.
+    """
+    if os.name == "nt":
+        if of_a_directory:
+            pytest.skip("Windows ignores a directory's read-only attribute")
+    elif os.geteuid() == 0:
+        pytest.skip("file modes don't stop root from writing")
+
+
+@pytest.mark.parametrize(
+    "problem",
+    ["missing directory", "file as directory", "read-only directory", "read-only file", "locked directory"],
+)
 def test_a_log_path_that_can_t_be_written_fails_before_the_run(
     tmp_path: Path,
     problem: str,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Not only when a run with failed checks writes it (https://github.com/ottogroup/koality/issues/556)."""
-    if problem != "missing directory" and (os.name == "nt" or os.geteuid() == 0):
-        pytest.skip("file modes don't stop this user from writing")
+    if problem in ("read-only directory", "read-only file", "locked directory"):
+        _skip_unless_modes_stop_writing(of_a_directory=problem != "read-only file")
     log_path = tmp_path / "missing" / "failed.log"
-    if problem == "read-only file":
+    if problem == "file as directory":
+        log_path = tmp_path / "file" / "failed.log"
+        log_path.parent.write_text("not a directory\n")
+    elif problem == "read-only file":
         log_path = tmp_path / "failed.log"
         log_path.write_text("the latest run's failures\n")
         log_path.chmod(0o444)
@@ -863,6 +881,8 @@ def test_a_log_path_that_can_t_be_written_fails_before_the_run(
     finally:
         if problem in ("read-only directory", "locked directory"):
             log_path.parent.chmod(0o755)
+        elif problem == "read-only file":
+            log_path.chmod(0o644)
     # Without trying to write the run's error to it
     assert "Could not write the log file" not in caplog.text
     assert CheckExecutor(_count_config(log_path, 1000), send_alerts=False, writes_log=False).log_path is None
@@ -893,8 +913,7 @@ def test_a_run_without_failures_removes_an_earlier_log_file_if_persisting_fails(
 @pytest.mark.parametrize("log_mode", ["overwrite", "append"])
 def test_a_writable_log_file_in_a_read_only_directory(tmp_path: Path, log_mode: str) -> None:
     """Overwritten, a run without failures removes the file, which the directory must allow; appended, it needn't."""
-    if os.name == "nt" or os.geteuid() == 0:
-        pytest.skip("file modes don't stop this user from writing")
+    _skip_unless_modes_stop_writing(of_a_directory=True)
     log_path = tmp_path / "logs" / "failed.log"
     log_path.parent.mkdir()
     log_path.write_text("the latest run's failures\n")
@@ -912,6 +931,7 @@ def test_a_writable_log_file_in_a_read_only_directory(tmp_path: Path, log_mode: 
 def test_a_log_file_that_can_t_be_written_after_persisting_failed_leaves_that_error(
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The run raises the persisting error; the log file's is logged (https://github.com/ottogroup/koality/issues/556)."""
     conn = duckdb.connect(":memory:")
@@ -923,14 +943,16 @@ def test_a_log_file_that_can_t_be_written_after_persisting_failed_leaves_that_er
         msg = "Could not persist results to dqm_results"
         raise DatabaseError(msg)
 
+    def not_writable(*_: object) -> None:
+        raise PermissionError(13, "Permission denied", str(log_path))
+
     executor.persist_results = True
     executor.load_to_database = failing
-    tmp_path.chmod(0o555)
-    try:
-        with pytest.raises(DatabaseError, match="Could not persist results"):
-            executor.run()
-    finally:
-        tmp_path.chmod(0o755)
+    # Not by a mode, which doesn't stop root, nor Windows for a directory
+    monkeypatch.setattr("koality.executor._write_log_block", not_writable)
+
+    with pytest.raises(DatabaseError, match="Could not persist results"):
+        executor.run()
 
     assert f"Could not write the log file '{log_path}'" in caplog.text
 
