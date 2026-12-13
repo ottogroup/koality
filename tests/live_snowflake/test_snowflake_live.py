@@ -11,6 +11,7 @@ import datetime as dt
 import uuid
 from typing import Any
 
+import duckdb
 import pytest
 
 from koality.backends import SnowflakeBackend
@@ -102,3 +103,69 @@ def test_columns_come_from_information_schema(snowflake: Snowflake) -> None:
     assert executor.find_missing_columns() == []
     types = executor.backend.column_types(snowflake.table)
     assert snowflake.column.upper() in {column.upper() for column in types}
+
+
+@pytest.mark.parametrize("type_", ["TIMESTAMP_LTZ", "TIMESTAMP_TZ"])
+@pytest.mark.parametrize("aggregate_at_source", [False, True])
+@pytest.mark.xfail(
+    reason="https://github.com/ottogroup/koality/issues/574: Snowflake's CAST(... AS DATE) of a timestamp with a time "
+    "zone follows the session's TIMEZONE (or the value's offset), DuckDB's the UTC day; unverified, never run",
+    raises=AssertionError,
+    strict=False,
+)
+def test_a_timestamp_with_a_time_zone_belongs_to_its_utc_day(
+    snowflake: Snowflake,
+    type_: str,
+    *,
+    aggregate_at_source: bool,
+) -> None:
+    """The day's rows are those of its UTC day, with and without aggregate_at_source.
+
+    Five instants written with the offset -08:00 (America/Los_Angeles, Snowflake's default TIMEZONE), so that their UTC
+    day and their day there differ: two are on 2024-01-10 UTC, three on 2024-01-10 there, and one on both. For a
+    TIMESTAMP_LTZ, Snowflake's day follows the session's TIMEZONE, so it's skipped if that gives the UTC day.
+    """
+    if not snowflake.results_schema:
+        pytest.skip("Set KOALITY_SNOWFLAKE_RESULTS_SCHEMA to a schema the user may create tables in.")
+    table = f"{snowflake.results_schema}.KOALITY_LIVE_TZ_{uuid.uuid4().hex.upper()}"
+    config = Config.model_validate(
+        {
+            "name": "snowflake-live-tz",
+            "extensions": [{"name": "snowflake", "repository": "community"}],
+            "database_setup": snowflake.database_setup,
+            "database_accessor": "sf",
+            "defaults": {
+                "table": table,
+                "aggregate_at_source": aggregate_at_source,
+                "filters": {"day": {"column": "TS", "value": "2024-01-10", "type": "date"}},
+            },
+            "check_bundles": [
+                {"name": "tz", "checks": [{"check_type": "CountCheck", "check_column": "*", "monitor_only": True}]},
+            ],
+        },
+    )
+    executor = CheckExecutor(config)
+    try:
+        ((_, timezone, *_),) = executor.backend.query("SHOW PARAMETERS LIKE 'TIMEZONE' IN SESSION").fetchall()
+    except duckdb.Error:
+        # Only for the messages
+        timezone = "unknown"
+    days = executor.backend.query(
+        "SELECT CAST(CAST('2024-01-10 00:30:00 +00:00' AS TIMESTAMP_LTZ) AS DATE), "
+        "CAST(CAST('2024-01-10 23:30:00 +00:00' AS TIMESTAMP_LTZ) AS DATE)",
+    ).fetchall()
+    if type_ == "TIMESTAMP_LTZ" and days == [(dt.date(2024, 1, 10), dt.date(2024, 1, 10))]:
+        pytest.skip(f"The session's TIMEZONE is {timezone}, where a TIMESTAMP_LTZ's day is its UTC day")
+    executor.backend.query(f"CREATE TABLE {table} (TS {type_})")
+    try:
+        executor.backend.query(
+            f"INSERT INTO {table} VALUES ('2024-01-09 16:30:00 -08:00'), ('2024-01-10 15:30:00 -08:00'), "  # noqa: S608
+            "('2024-01-10 16:30:00 -08:00'), ('2024-01-09 15:30:00 -08:00'), ('2024-01-10 23:00:00 -08:00')",
+        )
+
+        (result,) = executor.run()
+
+        # 2024-01-10 00:30 and 23:30 UTC (not Snowflake's 3 on its day, nor the 1 on both)
+        assert result["VALUE"] == 2, f"session TIMEZONE {timezone}"
+    finally:
+        executor.backend.query(f"DROP TABLE IF EXISTS {table}")

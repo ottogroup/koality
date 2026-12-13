@@ -20,6 +20,7 @@ database_accessor: string       # Database accessor prefix for tables
 defaults:                       # Global default settings
   monitor_only: bool            # If true, checks don't fail the run
   severity: error | warning     # warning: crossing the thresholds warns (WARN) without failing the run
+  missing_data: fail | warn | pass  # What filters that select no rows give (default: fail)
   result_table: string          # Table to store results (optional)
   keys_table: string            # Table to store failed checks' failing rows' keys (optional)
   keys_limit: int               # At most this many keys per check in keys_table (default: 10000)
@@ -398,6 +399,7 @@ Global defaults are applied to all checks unless overridden at the bundle or che
 |---------------------|--------|---------------------------------------------------------------|
 | `monitor_only`      | bool   | If `true`, check failures don't fail the overall run          |
 | `severity`          | string | `error` (default), or `warning`: crossing the thresholds warns (`WARN`) without failing the run |
+| `missing_data`      | string | `fail` (default), `warn` or `pass`: what filters that select no rows give ([details](checks/index.md#missing-data)) |
 | `result_table`      | string | Table to append check results to, resolved like a check's `table` ([details](results.md#the-result-table)) |
 | `keys_table`        | string | Table to append failed checks' failing rows' keys to, a row each ([details](results.md#the-keys-table)) |
 | `keys_limit`        | int    | At most this many failing rows' keys per check in `keys_table` (default: 10000) |

@@ -23,6 +23,14 @@ Types of changes:
   `window_days` days; off by default. A backend's `read_results` returns each row's `RESULT` too: `HISTORY_COLUMNS`
   has it, so a third party's backend that zips its own SELECT with it selects `RESULT` before `INSERT_TIMESTAMP`
   ([#558](https://github.com/ottogroup/koality/issues/558))
+- Databricks through a SQL warehouse, with the community `databricks` extension, is documented next to the Delta route
+  (with when to use which): it attaches a catalog that koality's default backend reads, with the fetch query's columns
+  and filters sent to the warehouse, for what only Databricks' engine serves (views, masked tables, other formats).
+  Not tested against Databricks: opt-in live tests (`tests/live_databricks/`, `poe test_databricks_live`) need a
+  workspace ([#572](https://github.com/ottogroup/koality/issues/572))
+- Snowflake: the docs say which day a `TIMESTAMP_LTZ` or `TIMESTAMP_TZ` value may belong to (the session's or its
+  offset's in Snowflake, the UTC day in DuckDB) and how to make them agree, and the opt-in live tests have a test of
+  it; not verified against Snowflake ([#574](https://github.com/ottogroup/koality/issues/574))
 - `result_accessor`: the attached database `result_table` and `keys_table` are in, if not `database_accessor`'s. Its
   backend writes them and reads `result_table`'s history for adaptive thresholds, so a BigQuery or Snowflake source,
   which takes every table name as its own, can stay read-only while the results go to e.g. a DuckDB file
@@ -113,6 +121,12 @@ Types of changes:
   runs every check type against Delta tables in a directory, and the contract suite against emulated services against
   Parquet files on Azurite and fake-gcs-server, where it also pins that a date filter reads only its hive partition
   ([#570](https://github.com/ottogroup/koality/issues/570), [#573](https://github.com/ottogroup/koality/issues/573))
+- `missing_data` (a check's, or in the defaults): what filters that select no rows give. `fail` (the default, as
+  before) fails as `data_exists`; `warn` makes it a `WARN` that doesn't fail the run; `pass` runs the check on no
+  rows: a `CountCheck`, `RelCountChangeCheck`, `CustomSqlCheck`, `ReconciliationCheck` or `RowDiffCheck` compares its
+  value (e.g. a count of 0) with its thresholds, any other check passes without a value; a two-table check with rows
+  in one table runs as usual (but a `MatchRateCheck` without rows on the left passes). So a count that should be 0,
+  or a table that is empty by design on some days, can pass ([#569](https://github.com/ottogroup/koality/issues/569))
 
 ### Changed
 
@@ -396,6 +410,19 @@ Types of changes:
   check of its table and filters fetch rows; if the source counts the rows, the aggregates are now run in parts (with
   a bound on failing parts), and only the failing ones' checks fetch rows
   ([#559](https://github.com/ottogroup/koality/issues/559))
+- The Markdown report put a failed check's query in a code block that a line of three backticks in the query closed
+  early, showing the rest as Markdown (images, mentions); the block's fence is now longer than any run of backticks
+  in the query ([#576](https://github.com/ottogroup/koality/issues/576))
+- `koality init` and `koality print` wrote non-ASCII text in YAML as escapes (`"Gr\xF6\xDFe"`); they write it as it
+  is (`Größe`), as `koality print --format json` does; to a standard output whose encoding isn't UTF (e.g. a
+  redirected one's on Windows, cp1252) still as escapes, which any encoding takes
+  ([#577](https://github.com/ottogroup/koality/issues/577))
+- With `aggregate_at_source`, a missing table that a backend reports in a `DatabaseError` (from DuckDB's catalog
+  error) made its checks fetch their rows, one more query that failed the same way, instead of stopping the run at
+  once ([#579](https://github.com/ottogroup/koality/issues/579))
+- A malformed column fetched as rows (e.g. `"my col`, an unbalanced quote) was quietly balanced in the fetch query
+  (`"my col"`), so it only failed later in the check's own query; it is fetched as written
+  ([#575](https://github.com/ottogroup/koality/issues/575))
 
 ### Security
 

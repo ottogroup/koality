@@ -154,7 +154,7 @@ check_bundles:
 
 After the checks ran, each alert sends one message if a check has a result in its `on` (`fail`, which includes
 missing data, also of monitor-only checks, which otherwise don't fail, `error`, and `warn`, a check with
-`severity: warning` that crossed its thresholds): the counts and a line per such check with its message, e.g.
+`severity: warning` that crossed its thresholds, or missing data with `missing_data: warn`): the counts and a line per such check with its message, e.g.
 
 ```text
 ❌ koality: orders-checks
@@ -190,13 +190,14 @@ A message that lists only warnings is titled `⚠️` instead of `❌`.
 
 | Code | Meaning                                                                                                   |
 |------|-----------------------------------------------------------------------------------------------------------|
-| `0`  | All checks passed, or only warned (`severity: warning`).                                                  |
+| `0`  | All checks passed, or only warned (`severity: warning`, or `missing_data: warn`).                         |
 | `1`  | At least one check failed: its value is outside its thresholds, or its data is missing.                   |
 | `2`  | At least one check errored (e.g. its query failed), the configuration or database setup is invalid, a table is missing, or data could not be loaded from the `database_accessor` database. |
 | `130`| The run was interrupted (e.g. Ctrl-C or SIGINT).                                                       |
 
 Checks with `monitor_only: true` or `severity: warning` never fail a run because of their thresholds, but missing
-data still fails it and errors still count. This matches `CheckExecutor.check_failed` and
+data still fails it (unless their [`missing_data`](checks/index.md#missing-data) is `warn` or `pass`) and errors still
+count. This matches `CheckExecutor.check_failed` and
 `CheckExecutor.check_errored` in Python, which are both `True` after a `run()` that raised before its checks had
 results; the reason is the exception, not in `get_failed_checks_msg()`. A warning's `WARN` sets
 `CheckExecutor.check_warned` instead.
@@ -214,7 +215,8 @@ ALL: Metric customer_id_null_ratio failed on 2024-01-09 for orders. Value 0.3300
 
 It starts with the identifier (`ALL` without an identifier filter) and ends with the check's
 [diagnostics](#diagnostics) and `extra_info`, if any. Missing data gives `No data in <table> on <date> for:
-<identifiers>`, which lists every identifier without data, and a missing table found by a check's query (e.g. a
+<identifiers>` (`... on <date> (warning) for: ...` with `missing_data: warn`), which lists every identifier without
+data, and a missing table found by a check's query (e.g. a
 `SchemaCheck`'s) `Table <table> not found for: <identifiers>`.
 
 ### The log file
@@ -237,7 +239,7 @@ whose checks ran but whose `result_table` can't be written exits with 2, but its
 | Result | Exit code | Header |
 |---|---|---|
 | all checks passed | `0` | `PASS (<n> checks)` |
-| a check with `severity: warning` crossed its thresholds, none failed or errored | `0` | `WARN (<n> checks, <warned> warned)` |
+| a check with `severity: warning` crossed its thresholds (or one with `missing_data: warn` had no data), none failed or errored | `0` | `WARN (<n> checks, <warned> warned)` |
 | a check failed (also missing data) | `1` | `FAIL (<n> checks, <failed> failed, <errored> errored)`, and `, <warned> warned` if one did |
 | a check errored | `2` | `ERROR (<n> checks, <failed> failed, <errored> errored)` |
 | the run stopped before its checks had results, e.g. `database_setup` failed or a table couldn't be fetched | `2` | `ERROR: the run failed with <error type> before its checks had results (see the run's log)`, without messages |

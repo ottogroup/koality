@@ -19,6 +19,7 @@ from koality.exceptions import DatabaseError, KoalityError
 from koality.executor import (
     CheckExecutor,
     _fetch_where,
+    _fetched_select,
     _filter_key,
     _required_columns,
     aggregate_staging,
@@ -675,6 +676,16 @@ def test_a_source_query_s_rows_are_fetched_with_quoted_columns() -> None:
 
     assert of_rows
     assert query.startswith('SELECT d, "load time", SHOP FROM')
+
+
+@pytest.mark.unit
+def test_a_fetched_malformed_column_is_kept_as_written() -> None:
+    """Not balanced into a valid name, so the fetch fails on it (https://github.com/ottogroup/koality/issues/575)."""
+    backend = DuckDBBackend(duckdb.connect(), "", None)
+
+    assert _fetched_select(['"my col', "b", '"ok"'], backend) == 'b, "ok", "my col'
+    # Not taken for the valid name it would be balanced
+    assert _fetched_select(['"a..b"', "a..b"], backend) == '"a..b", a..b'
 
 
 @pytest.mark.unit
