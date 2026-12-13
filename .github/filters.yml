@@ -54,8 +54,9 @@ dependencies:
   - ".github/filters.yml"
   - ".github/workflows/checks.yml"
 
-# zizmor
+# zizmor, which audits the workflows and Dependabot's configuration
 actions:
   - ".github/workflows/**"
+  - ".github/dependabot.yml"
   - "zizmor.yml"
   - ".github/filters.yml"

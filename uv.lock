@@ -698,7 +698,7 @@ dev = [
     { name = "ruff", specifier = ">=0.15.14,<1" },
     { name = "ty", specifier = ">=0.0.40,<1" },
     { name = "types-pyyaml", specifier = ">=6.0.12.11,<7" },
-    { name = "zizmor", specifier = ">=1.2.2,<2" },
+    { name = "zizmor", specifier = ">=1.15.0,<2" },
 ]
 docs = [
     { name = "griffe-pydantic", specifier = ">=1.1,<2" },

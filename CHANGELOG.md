@@ -509,6 +509,13 @@ Types of changes:
   a source that compares text by a collation, casts otherwise or computes none, where a run fetches some or all of their
   rows: it now says so (in JSON, `aggregates_assume_duckdb_source`)
   ([#607](https://github.com/ottogroup/koality/issues/607))
+- `AGENTS.md` named a primary command that doesn't exist (`koality --config_path`, which is `koality run
+  --config_path`) and filter parameters (`{name}_filter_*`) that don't either; it now describes the `filters` mapping,
+  `include`, `result_accessor` and `koality print`, and names every check type, which a unit test keeps so
+  ([#627](https://github.com/ottogroup/koality/issues/627))
+- The README's databases table lists the databases the docs' support table has (DuckLake, ClickHouse, files on Azure
+  and Google Cloud Storage, Delta, Unity Catalog, Redshift, Databricks, Oracle), as tested there, which a unit test
+  keeps so, and its commands `koality print` ([#633](https://github.com/ottogroup/koality/issues/633))
 
 ### Security
 
@@ -575,6 +582,10 @@ Types of changes:
   ([#501](https://github.com/ottogroup/koality/issues/501))
 - The GitHub Actions recipe restores no cache (no uv cache, no cache of DuckDB's extensions) in its job, which holds
   the warehouse's credentials ([#497](https://github.com/ottogroup/koality/issues/497))
+- Dependabot proposes a version only once it's a week old (`cooldown`), so a compromised release can be noticed and
+  yanked first, and zizmor (`poe check_githubactions`) audits `.github/`, Dependabot's configuration too, not only the
+  workflows. The Coverage, Docs and Release workflows grant no permissions at the workflow level (`permissions: {}`);
+  each job grants its own ([#626](https://github.com/ottogroup/koality/issues/626))
 
 ## [1.1.0] - 2026-12-08
 
