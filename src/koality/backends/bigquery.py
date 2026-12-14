@@ -507,9 +507,14 @@ class BigQueryBackend(Backend):
         """Return BigQuery's `REGEXP_CONTAINS`, which matches anywhere in `value` as DuckDB's `regexp_matches`."""
         return f"REGEXP_CONTAINS({value}, {pattern})"
 
-    def row_value(self, columns: list[str]) -> str:
-        """Return `columns` as JSON text: BigQuery can't count distinct STRUCTs, and the text keeps NULLs equal."""
-        return f"TO_JSON_STRING(STRUCT({', '.join(columns)}))"
+    def row_value(self, columns: list[str]) -> None:  # noqa: ARG002
+        """Return None: a composite key's duplicates are counted on fetched rows, by DuckDB's typed values.
+
+        BigQuery can't count distinct STRUCTs, and their JSON text (`TO_JSON_STRING`) compares texts, not values, e.g.
+        maybe a FLOAT64 `0` and `-0` as two, which DuckDB takes for one (https://github.com/ottogroup/koality/issues/771,
+        as Snowflake's, https://github.com/ottogroup/koality/issues/753).
+        """
+        return
 
     # SAFE_CAST parses text otherwise than DuckDB's TRY_CAST (e.g. a DATE of '2024-01-10 08:00' is NULL), so a check
     # with a `cast` isn't computed at the source; only a FreshnessCheck's latest value is (https://github.com/ottogroup/koality/issues/455)

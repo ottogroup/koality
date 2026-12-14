@@ -413,16 +413,19 @@ def test_an_interrupted_latest_value_stops_a_run_without_a_database_accessor(mon
 @pytest.mark.parametrize(
     ("cause", "stops"),
     [
-        (None, False),
+        (duckdb.BinderException("Binder Error: Referenced column nope not found"), False),
         (duckdb.CatalogException("Catalog Error: Table with name events does not exist!"), True),
         (duckdb.InterruptException("INTERRUPT Error: Interrupted!"), True),
+        (duckdb.IOException("IO Error: Connection refused"), True),
+        (None, True),
     ],
-    ids=["another error", "a missing table", "an interruption"],
+    ids=["an error of the SQL", "a missing table", "an interruption", "a lost connection", "another error"],
 )
 def test_a_backend_s_database_error_from_the_latest_value(cause: duckdb.Error | None, stops: bool) -> None:  # noqa: FBT001
-    """It's the check's error, as a duckdb.Error is, unless its cause is a missing table or an interruption.
+    """By its cause, as a duckdb.Error: the check's error if of its SQL; a missing table, an interruption, others stop.
 
-    Both stop the run (https://github.com/ottogroup/koality/issues/396, https://github.com/ottogroup/koality/issues/393).
+    https://github.com/ottogroup/koality/issues/396, https://github.com/ottogroup/koality/issues/393,
+    https://github.com/ottogroup/koality/issues/767
     """
     error = DatabaseError("Could not read the latest value")
     error.__cause__ = cause
@@ -442,7 +445,7 @@ def test_a_backend_s_database_error_from_the_latest_value(cause: duckdb.Error | 
     executor.backend.query = failing  # ty: ignore[invalid-assignment]
 
     if stops:
-        # An interruption is raised as it is, a missing table as the run's error
+        # An interruption is raised as it is, others as the run's error
         with pytest.raises(DatabaseError, match="Could not read" if interrupted else "Failed to load the latest value"):
             executor.run()
     else:
@@ -549,8 +552,9 @@ def test_a_later_fetch_clears_an_earlier_fetch_s_error(check: dict[str, Any]) ->
     query = executor.backend.query
 
     def failing(sql: str) -> duckdb.DuckDBPyRelation:  # noqa: ARG001
-        msg = "transient"
-        raise DatabaseError(msg)
+        # The check's error (`_is_check_error`), not one that stops the run
+        msg = "Binder Error: transient"
+        raise duckdb.BinderException(msg)
 
     executor.backend.query = failing  # ty: ignore[invalid-assignment]
     executor.fetch_data_into_memory(executor.get_data_requirements())
@@ -799,3 +803,26 @@ def test_an_age_just_over_the_threshold_fails_in_any_unit(
 
     assert freshness["RESULT"] == result
     assert (freshness["VALUE"] == threshold) is (result == "SUCCESS")
+
+
+def test_a_plain_error_at_a_source_in_its_own_sql_is_the_checks() -> None:
+    """E.g. Snowflake's SQL error, whose type doesn't tell what failed (https://github.com/ottogroup/koality/issues/767)."""
+    conn = duckdb.connect()
+    conn.execute("ATTACH ':memory:' AS src")
+    conn.execute(EVENTS.format(p="src."))
+    executor = CheckExecutor(
+        _config("src", {"check_type": "FreshnessCheck", "check_column": "ts", "unit": "hours", "upper_threshold": 48}),
+        duckdb_client=conn,
+        send_alerts=False,
+    )
+    executor.backend.parses_like_duckdb = False  # ty: ignore[invalid-assignment]
+
+    def failing(sql: str) -> duckdb.DuckDBPyRelation:  # noqa: ARG001
+        msg = "SQL compilation error: invalid identifier 'TS'"
+        raise duckdb.Error(msg)
+
+    executor.backend.query = failing  # ty: ignore[invalid-assignment]
+
+    (result,) = executor.run()
+    assert result["RESULT"] == "ERROR"
+    assert "its latest value couldn't be fetched" in result["DIAGNOSTICS"]["error"]

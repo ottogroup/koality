@@ -174,7 +174,9 @@ check_bundles:
 
 `COUNT(*)`, `SUM(x)` and `COUNT(DISTINCT x)` are written alike in most databases; use `aggregate_right` where the
 right table's needs another. An aggregate that database can't run (e.g. a function it lacks) is the check's error
-(`ERROR`); a table missing there stops the run, as for a table whose rows are fetched. `koality explain` shows the
+(`ERROR`); a table missing there and another error (e.g. a lost connection, but at BigQuery, Snowflake or Redshift,
+whose errors don't tell) stop the run, as for a table whose rows are fetched
+([#767](https://github.com/ottogroup/koality/issues/767)). `koality explain` shows the
 query, and `koality validate --connect` binds it in its database
 ([#370](https://github.com/ottogroup/koality/issues/370), [#650](https://github.com/ottogroup/koality/issues/650)).
 

@@ -171,6 +171,20 @@ def _is_interruption(error: BaseException) -> bool:
     )
 
 
+def _is_checks_own(error: BaseException, backend: Backend | None = None) -> bool:
+    """Return whether `error` of a query at `backend`, or a backend's `DatabaseError`'s cause, is a check's own error.
+
+    By `_is_check_error`; but at a source whose SQL isn't DuckDB's (`Backend.parses_like_duckdb` False, e.g.
+    BigQuery, Snowflake, Redshift), whose extension raises its errors as types that don't tell what failed (e.g.
+    Snowflake's SQL error as a plain `duckdb.Error`, Redshift's as an IO error, BigQuery's denied permission as a
+    binder error), any error but a missing table or an interruption, as before
+    (https://github.com/ottogroup/koality/issues/767).
+    """
+    if backend is not None and not backend.parses_like_duckdb:
+        return not (_is_missing_table(error) or _is_missing_table(error.__cause__) or _is_interruption(error))
+    return any(_is_check_error(cause) for cause in (error, error.__cause__))
+
+
 def run_error_text(error: BaseException) -> str:
     """Return how reports and alerts name `error`, which stopped a run: `interrupted`, or its type only.
 
@@ -1164,7 +1178,38 @@ def _inexact_readers(
     return readers
 
 
-def _copied_columns(table: str, readers: Iterable[DataQualityCheck], backend: Backend) -> str:
+def direct_copy_query(
+    table: str,
+    readers: Iterable[DataQualityCheck],
+    groups: Iterable[frozenset],
+    backend: Backend,
+    *,
+    columns_known: bool = True,
+) -> str:
+    """Return the query a run sends to stage the rows of `table` that `readers` read (see `_inexact_readers`).
+
+    Without `columns_known`, the table's columns aren't looked up (see `_fetched_select`).
+    """
+    columns = _copied_columns(table, readers, backend, columns_known=columns_known)
+    return f"SELECT {columns} FROM {backend.table_ref(table)} {_fetch_where(groups, backend, table)}"  # noqa: S608
+
+
+def direct_copy_ref(catalog: str, index: int, table: str) -> tuple[str, str]:
+    """Return the quoted schema and table of the copy of `table` at the position `index` of `_inexact_readers`.
+
+    In a schema of its own, named as the table, whose name a filter may qualify a column with.
+    """
+    schema = quote_identifier(f"koality_copy_{index}")
+    return schema, f"{quote_identifier(catalog)}.{schema}.{quote_identifier(split_table_name(table)[-1])}"
+
+
+def _copied_columns(
+    table: str,
+    readers: Iterable[DataQualityCheck],
+    backend: Backend,
+    *,
+    columns_known: bool = True,
+) -> str:
     """Return the select list of the columns of `table` that `readers` read, for its copy (`_stage_direct_copies`).
 
     As a fetch with a database_accessor selects them (`_required_columns`), but each by its own name, which the checks
@@ -1178,9 +1223,9 @@ def _copied_columns(table: str, readers: Iterable[DataQualityCheck], backend: Ba
         keys.update(_key_columns(check))
     if "*" in columns:
         return "*"
-    if (table_columns := _table_columns(table, backend)) is not None:
+    if columns_known and (table_columns := _table_columns(table, backend)) is not None:
         columns -= {key for key in keys if _top_level_column(key) not in table_columns}
-    return _fetched_select(columns, backend, table)
+    return _fetched_select(columns, backend, table, columns_known=columns_known)
 
 
 def source_aggregate(check: DataQualityCheck, backend: Backend) -> str | None:
@@ -1429,23 +1474,30 @@ def fetches_source_rows(check: SourceQueryCheck, backend: Backend) -> bool:
     return _inexact_filter(_filter_key(check.filters), backend, check.table) and check.source_where(backend) is not None
 
 
-def source_fetch(check: SourceQueryCheck, backend: Backend) -> tuple[str, bool]:
+def source_fetch(check: SourceQueryCheck, backend: Backend, *, columns_known: bool = True) -> tuple[str, bool]:
     """Return the query a run sends to the source for `check`'s source query, and whether it fetches rows.
 
     Its source query, in `backend`'s SQL; but at a source comparing text by a collation (`compares_text_exactly`), e.g.
     SQL Server, whose extension sends a text filter to it as it is and where it may select more rows (e.g. 'OK' for
     'ok'), a check with a text filter fetches the rows it selects there (only the columns it reads), and its source
     query is computed on them in DuckDB, which compares exactly (https://github.com/ottogroup/koality/issues/506). So
-    too with another filter the source doesn't apply as DuckDB does (`SqlDialect.filter_at_source`).
+    too with another filter the source doesn't apply as DuckDB does (`SqlDialect.filter_at_source`). Without
+    `columns_known`, the table's columns aren't looked up (see `_fetched_select`).
     """
     table_ref = backend.table_ref(check.table)
     if not fetches_source_rows(check, backend) or (where := check.source_where(backend)) is None:
         return check.source_query(backend, table_ref), False
-    select = _fetched_select(_staged_check_columns(check), backend, check.table)
+    select = _fetched_select(_staged_check_columns(check), backend, check.table, columns_known=columns_known)
     return f"SELECT {select} FROM {table_ref} {where}", True  # noqa: S608
 
 
-def _fetched_select(columns: Iterable[str], backend: Backend, table: str | None = None) -> str:
+def _fetched_select(
+    columns: Iterable[str],
+    backend: Backend,
+    table: str | None = None,
+    *,
+    columns_known: bool = True,
+) -> str:
     """Return the select list of the top-level columns of `columns`, each once, for a fetch of rows from `backend`.
 
     Compared ignoring case, as DuckDB does (`TS` and `ts` are one; the first spelling in sorted order is kept). A name
@@ -1456,18 +1508,24 @@ def _fetched_select(columns: Iterable[str], backend: Backend, table: str | None 
     references, on which DuckDB then computes it: with `table`'s columns (`Backend.columns`), of any one that isn't a
     column of it, e.g. `x * 10` or `orders.x` (the column `x` qualified with its table), while a column named `x * 10`
     is fetched as it is (https://github.com/ottogroup/koality/issues/731); without them, of a call or a cast (e.g. a
-    filter's `CAST(x AS DOUBLE)`).
+    filter's `CAST(x AS DOUBLE)`). Without `columns_known` (e.g. `koality explain` without a connection), they
+    aren't looked up, and each name an expression references is taken for a column of the table, as a run of a table
+    with that column fetches it (https://github.com/ottogroup/koality/issues/770).
     """
     columns = sorted(columns)
-    table_columns = _table_columns(table, backend) if any(_may_be_expression(c, table) for c in columns) else None
+    table_columns: Mapping[str, str] | None = None
+    if table is not None and any(_may_be_expression(c, table) for c in columns):
+        table_columns = _table_columns(table, backend) if columns_known else {}
     names: dict[str, str] = {}
     malformed: list[str] = []
     for column in columns:
-        referenced = (
-            _expression_columns(column)
-            if table_columns is None
-            else _columns_of_expression(column, cast("str", table), table_columns)
-        )
+        if table_columns is None:
+            referenced = _expression_columns(column)
+        elif columns_known or _may_be_expression(column, table):
+            referenced = _columns_of_expression(column, cast("str", table), table_columns)
+        else:
+            # A name, also not looked up: as written
+            referenced = []
         if referenced:
             for name in referenced:
                 # As a plain name is fetched (DuckDB's parse doesn't say whether it was quoted)
@@ -1604,14 +1662,21 @@ def fetches_remote_rows(check: TwoTableCheck, side: Literal["left", "right"], ba
     return _inexact_filter(_filter_key(filters), backend, table)
 
 
-def remote_fetch(check: TwoTableCheck, side: Literal["left", "right"], backend: Backend) -> tuple[str, bool]:
+def remote_fetch(
+    check: TwoTableCheck,
+    side: Literal["left", "right"],
+    backend: Backend,
+    *,
+    columns_known: bool = True,
+) -> tuple[str, bool]:
     """Return the query a run sends to a two-table check's side in another database, and whether it fetches rows.
 
     Its `remote_query`, in `backend`'s SQL; but at a source comparing text by a collation (`compares_text_exactly`),
     e.g. SQL Server, a side with a text filter fetches the rows its filters select there (`source_filters`, only the
     columns it reads), and its `remote_query` is computed on them in DuckDB, which filters them again exactly
     (https://github.com/ottogroup/koality/issues/528). So too with another filter the source doesn't apply as DuckDB
-    does (`SqlDialect.filter_at_source`).
+    does (`SqlDialect.filter_at_source`). Without `columns_known`, the table's columns aren't looked up (see
+    `_fetched_select`).
     """
     table = check.left_table if side == "left" else check.right_table
     table_ref = backend.table_ref(table)
@@ -1620,7 +1685,7 @@ def remote_fetch(check: TwoTableCheck, side: Literal["left", "right"], backend: 
     filters = check.filters_left if side == "left" else check.filters_right
     read = check.side_columns(fetched=True)[0 if side == "left" else 1]
     columns = [*read, *sorted(_filter_columns(filters, fetched=False))]
-    select = "*" if "*" in columns else _fetched_select(columns, backend, table)
+    select = "*" if "*" in columns else _fetched_select(columns, backend, table, columns_known=columns_known)
     where = DataQualityCheck.assemble_where_statement(
         source_filters(filters, backend, table),
         strip_dotted_columns=False,
@@ -2180,6 +2245,8 @@ class CheckExecutor:
                 self.duckdb_client.close()
             raise
         self._backend: Backend | None = None
+        # The error `_stop` raised last, which a staging path's handler of its query's errors passes on
+        self._stopped: DatabaseError | None = None
         # The staged tables of each table's fetch (see `_fetch_table`), and the one of each filter group
         self._staged_parts: dict[str, int] = {}
         self._staged_groups: dict[str, dict[frozenset, int]] = {}
@@ -2257,8 +2324,15 @@ class CheckExecutor:
         exc: BaseException | None,
         traceback: TracebackType | None,
     ) -> None:
-        """Close the executor (`close()`)."""
-        self.close()
+        """Close the executor (`close()`); a failure to close it is logged, not raised.
+
+        It doesn't replace the error that ended the block, nor fail a block that did its work, e.g. a run whose
+        results are written (https://github.com/ottogroup/koality/issues/736); `close()` raises it.
+        """
+        try:
+            self.close()
+        except Exception as e:  # noqa: BLE001 - the block's work is done, or its own error is the one raised
+            log.warning("Could not close the executor's connection: %s", self._error_text(e))
 
     def _check_log_path(self) -> None:
         """Raise a KoalityError if `log_path` can't be written (`_log_path_problem`), without writing that to it."""
@@ -2443,8 +2517,10 @@ class CheckExecutor:
 
         A ReconciliationCheck's aggregate, one row per side, or a RowDiffCheck's rows (`TwoTableCheck.remote_query`, at
         a source comparing text by a collation maybe computed on the rows fetched from it, see `remote_fetch`). A
-        missing table stops the run, as when fetching rows; another error (e.g. a function that source lacks) is the
-        check's own error (https://github.com/ottogroup/koality/issues/370). An earlier staging's error and staged
+        missing table stops the run, as when fetching rows; an error of the SQL or the data (`_is_check_error`, e.g. a
+        function that source lacks) is the check's own error (https://github.com/ottogroup/koality/issues/370), as is
+        a missing table only its query names; another (e.g. a lost connection) stops the run
+        (https://github.com/ottogroup/koality/issues/767). An earlier staging's error and staged
         sides are cleared first, so that checks staged again don't keep them
         (https://github.com/ottogroup/koality/issues/507).
         """
@@ -2488,13 +2564,19 @@ class CheckExecutor:
                     self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {staged} AS SELECT * FROM relation")  # noqa: S608
                 check.remote_staged[side] = name
             except (duckdb.Error, DatabaseError) as e:
-                # An interruption, also one a backend wraps, stops the run, not only this check
-                if _is_interruption(e):
+                # An interruption, also one a backend wraps, stops the run, not only this check; so does an error of
+                # DuckDB's own step (`_stage_on_rows`)
+                if _is_interruption(e) or e is self._stopped:
                     raise
                 # A backend may raise a DatabaseError too, a missing table's then its cause
                 # (https://github.com/ottogroup/koality/issues/533)
                 # Not a table only the check's query names (https://github.com/ottogroup/koality/issues/667)
-                if (_is_missing_table(e) or _is_missing_table(e.__cause__)) and not self._has_table(backend, table):
+                missing_table = _is_missing_table(e) or _is_missing_table(e.__cause__)
+                # As another error that isn't the check's own (`_is_check_error`), e.g. a lost connection
+                # (https://github.com/ottogroup/koality/issues/767)
+                if (missing_table and not self._has_table(backend, table)) or not (
+                    missing_table or _is_checks_own(e, backend)
+                ):
                     self._stop(f"Failed to {check.remote_action} {table} at {accessor or 'DuckDB'}", e, [check])
                     continue
                 self._remote_side_failed(check, table, accessor, e)
@@ -2525,6 +2607,12 @@ class CheckExecutor:
         except duckdb.Error as e:
             if _is_interruption(e):
                 raise
+            # Another error than the check's (`_is_check_error`, of DuckDB's whatever the source), e.g. of memory,
+            # stops the run
+            if not (_is_missing_table(e) or _is_check_error(e)):
+                self._stop(f"Failed to {check.remote_action} {table} at {accessor or 'DuckDB'}", e, [check])
+                return False
+            # The check's error, also a table only its query names
             self._remote_side_failed(check, table, accessor, e)
             return False
         finally:
@@ -2565,7 +2653,8 @@ class CheckExecutor:
             self._binding.extend((check, f"{msg}: {self._problem_text(error)}") for check in checks)
             return
         self._log_fatal(msg, error)
-        raise DatabaseError(msg) from error
+        self._stopped = DatabaseError(msg)
+        raise self._stopped from error
 
     def _problem_text(self, error: object) -> str:
         """Return `error` (with a DatabaseError's cause) on one line, masked, without DuckDB's quote of the query.
@@ -2704,39 +2793,12 @@ class CheckExecutor:
         self._attach_staging_catalog()
         backend = self.backend
         names_by_table: dict[str, dict[str, str]] = {}
-        failed: dict[str, str] = {}
+        # Each check's error of its rows' fetch, by its id
+        failed: dict[int, str] = {}
         for table, requirements in data_requirements.items():
-            try:
-                names_by_table[table] = self._fetch_rows(table, requirements, backend)
-            except (duckdb.Error, DatabaseError) as e:
-                # A backend may raise a DatabaseError too (https://github.com/ottogroup/koality/issues/595); one of an
-                # interruption stops the run as it is, which wrapped once more wouldn't read as one
-                if isinstance(e, DatabaseError) and _is_interruption(e):
-                    raise
-                if self._binding is not None:
-                    # An interruption DuckDB raises as it is stops the validation, as a wrapped one does the run
-                    if _is_interruption(e):
-                        raise
-                    names_by_table[table] = self._fetch_failed(table, e, backend)
-                    continue
-                msg = f"Failed to load data for table {table}"
-                # An error of the data (e.g. a date filter's text that isn't a date) is the error of the checks
-                # reading the table, as without a database_accessor; one of the SQL, which the checks share, stops the
-                # run (`_is_check_error`, https://github.com/ottogroup/koality/issues/683,
-                # https://github.com/ottogroup/koality/issues/749)
-                if check_error := next(
-                    (error for error in (e, e.__cause__) if _is_check_error(error, sql_errors=False)),
-                    None,
-                ):
-                    # Without the context of the query staging them
-                    error_text = self._error_text(check_error).split("\n", 1)[0]
-                    log.warning("%s: %s", msg, error_text)
-                    failed[table] = f"the rows of {table} couldn't be fetched: {error_text}"
-                    continue
-                self._log_fatal(msg, e)
-                raise DatabaseError(msg) from e
+            names_by_table[table] = self._fetch_or_fail(table, requirements, backend, failed)
         for check in self.checks:
-            check.fetch_error = next((failed[table] for table in _fetched_tables(check) if table in failed), None)
+            check.fetch_error = failed.get(id(check))
 
         self._fetch_source_queries(backend)
         self._stage_column_types(backend)
@@ -2746,6 +2808,120 @@ class CheckExecutor:
             # The names its struct fields were fetched under (https://github.com/ottogroup/koality/issues/225)
             check.fetched_names = {table: names_by_table.get(table, {}) for table in check.source_tables()}
             check.staged_parts = self._staged_parts_of(check)
+
+    def _fetch_or_fail(  # noqa: C901
+        self,
+        table: str,
+        requirements: Mapping[str, set],
+        backend: Backend,
+        failed: dict[int, str],
+    ) -> dict[str, str]:
+        """Fetch `table`'s rows (`_fetch_rows`); its checks' errors go into `failed` (by their id) if it fails for one.
+
+        Return the names its struct fields were fetched under (none if it failed). An error of the data is the error of
+        all checks reading the table; one of the SQL, of the checks whose own fetch fails (`_own_sql_errors`); another
+        stops the run (raised).
+        """
+        attributed = False
+        while True:
+            try:
+                return self._fetch_rows(table, requirements, backend)
+            except (duckdb.Error, DatabaseError) as e:
+                # A backend may raise a DatabaseError too (https://github.com/ottogroup/koality/issues/595); one of an
+                # interruption stops the run as it is, which wrapped once more wouldn't read as one
+                if isinstance(e, DatabaseError) and _is_interruption(e):
+                    raise
+                if self._binding is not None:
+                    # An interruption DuckDB raises as it is stops the validation, as a wrapped one does the run
+                    if _is_interruption(e):
+                        raise
+                    return self._fetch_failed(table, e, backend)
+                msg = f"Failed to load data for table {table}"
+                # An error of the data (e.g. a date filter's text that isn't a date) is the error of the checks
+                # reading the table, as without a database_accessor (`_is_check_error`,
+                # https://github.com/ottogroup/koality/issues/683, https://github.com/ottogroup/koality/issues/749)
+                if check_error := next(
+                    (error for error in (e, e.__cause__) if _is_check_error(error, sql_errors=False)),
+                    None,
+                ):
+                    # Without the context of the query staging them
+                    error_text = self._error_text(check_error).split("\n", 1)[0]
+                    log.warning("%s: %s", msg, error_text)
+                    for check in self.checks:
+                        if table in _fetched_tables(check):
+                            failed.setdefault(id(check), f"the rows of {table} couldn't be fetched: {error_text}")
+                    return {}
+                # One of the SQL may be one check's (e.g. its misspelled filter column): then the others' rows are
+                # fetched without its (https://github.com/ottogroup/koality/issues/766)
+                # By DuckDB's types of errors, also at a source whose errors don't tell (`_is_checks_own`): taking e.g.
+                # an outage there for the checks' would bind each of them, and blame those it hits
+                own = None if attributed or not _is_checks_own(e) else self._own_sql_errors(table, backend, e)
+                if own is None:
+                    self._log_fatal(msg, e)
+                    raise DatabaseError(msg) from e
+                errors, others = own
+                for check_id, error_text in errors.items():
+                    # A check reading two tables keeps the first table's error
+                    failed.setdefault(check_id, error_text)
+                if others is None:
+                    return {}
+                requirements, attributed = others, True
+
+    def _own_sql_errors(
+        self,
+        table: str,
+        backend: Backend,
+        error: BaseException,
+    ) -> tuple[dict[int, str], Mapping[str, set] | None] | None:
+        """Return the checks whose own fetch of `table` fails for an error of their SQL, and the others' requirements.
+
+        After `table`'s fetch for all its checks failed with an error of the SQL (`error`, see `_is_check_error`), e.g.
+        of one check's misspelled filter column: each check's fetch is bound (`Backend.bind`), and an error of its SQL
+        is its own error, as without a database_accessor; the other checks' rows are then fetched without it (None if
+        there are none) (https://github.com/ottogroup/koality/issues/766). None (the run stops) if the source can't
+        bind a query without running it, no check's fetch fails on its own, or all fail at a source whose SQL isn't
+        DuckDB's (`Backend.parses_like_duckdb`), which may raise e.g. a denied permission as an error of the SQL; one
+        failing otherwise (e.g. a lost connection) stops the run with its error (raised).
+        """
+        readers = [check for check in self.checks if table in _fetched_tables(check)]
+        # The fetch's error, which the run's stop by a check's binding wouldn't say
+        log.warning("Failed to load data for table %s: %s", table, self._problem_text(error))
+        # Looked up once, if any check fetches all columns with a struct field (see `_columns_fetched_with`)
+        table_columns = self._columns_fetched_with(table, data_requirements(readers)[table], backend)
+        errors: dict[int, str] = {}
+        for check in readers:
+            # Without the key columns, which didn't fail it (see `_fetch_rows`)
+            requirements = {**data_requirements([check])[table], "key_columns": set()}
+            try:
+                self._bind_fetch(table, requirements, backend, table_columns)
+            except NotImplementedError:
+                return None
+            except (duckdb.Error, DatabaseError) as e:
+                if _is_interruption(e):
+                    raise
+                if not _is_checks_own(e):
+                    # It stops the run, e.g. a lost connection
+                    msg = f"Failed to load data for table {table}"
+                    self._log_fatal(msg, e)
+                    raise DatabaseError(msg) from e
+                error_text = self._problem_text(e)
+                log.warning("Failed to load data for table %s for %s: %s", table, check.name, error_text)
+                errors[id(check)] = f"the rows of {table} couldn't be fetched: {error_text}"
+        if not errors or (len(errors) == len(readers) and not backend.parses_like_duckdb):
+            return None
+        others = [check for check in readers if id(check) not in errors]
+        return errors, data_requirements(others)[table] if others else None
+
+    @staticmethod
+    def _bind_fetch(table: str, requirements: Mapping[str, set], backend: Backend, table_columns: list[str]) -> None:
+        """Bind the queries fetching `table`'s rows of `requirements` (see `fetch_query`, `Backend.bind`).
+
+        Raises:
+            NotImplementedError: If `backend` can't bind a query without running it.
+
+        """
+        for index in range(len(fetch_parts(requirements))):
+            backend.bind(fetch_query(table, requirements, backend, table_columns, index))
 
     def _fetch_rows(self, table: str, all_requirements: Mapping[str, set], backend: Backend) -> dict[str, str]:
         """Fetch `table`'s required rows (see `_fetch_table`), without the diagnostics' key columns if they fail it."""
@@ -3150,8 +3326,10 @@ class CheckExecutor:
     def _fetch_source_queries(self, backend: Backend) -> None:
         """Stage the result of each check's source query, e.g. a latest value, fetched from the source.
 
-        See `source_query_staging`. A fetch that fails other than for a missing table (e.g. a column that isn't a date)
-        is the error of the checks that read it, not the run's (https://github.com/ottogroup/koality/issues/327).
+        See `source_query_staging`. A fetch that fails for an error of its SQL or data (`_is_check_error`, e.g. a column
+        that isn't a date) is the error of the checks that read it, not the run's
+        (https://github.com/ottogroup/koality/issues/327); a missing table and other errors (e.g. a lost connection)
+        stop the run (https://github.com/ottogroup/koality/issues/767).
         """
         for check in self.checks:
             if isinstance(check, FreshnessCheck):
@@ -3162,15 +3340,17 @@ class CheckExecutor:
                 self._stage_fetched_source_query(check, staged, backend)
             except (duckdb.Error, DatabaseError) as e:
                 # Not the checks' error: an interruption, also one a backend wraps, stops the run
-                # (https://github.com/ottogroup/koality/issues/393)
-                if _is_interruption(e):
+                # (https://github.com/ottogroup/koality/issues/393); so does an error of DuckDB's own step
+                if _is_interruption(e) or e is self._stopped:
                     raise
                 # A backend may raise a DatabaseError too (see `Backend`), a missing table's then its cause
                 # (https://github.com/ottogroup/koality/issues/396)
                 # e.g. "the latest value" (a check's "its latest value"); of the check's table, not of the staged one,
                 # which differs per value of an identifier filter's `each` (https://github.com/ottogroup/koality/issues/759)
                 msg = f"Failed to load the {check.staged_description.removeprefix('its ')} of {check.table}"
-                if _is_missing_table(e) or _is_missing_table(e.__cause__):
+                # As other errors that aren't the check's own, e.g. a lost connection (`_is_check_error`,
+                # https://github.com/ottogroup/koality/issues/767)
+                if _is_missing_table(e) or _is_missing_table(e.__cause__) or not _is_checks_own(e, backend):
                     readers = [other for other in self.checks if getattr(other, "staged_table", None) == staged]
                     self._stop(msg, e, readers)
                     continue
@@ -3203,11 +3383,22 @@ class CheckExecutor:
             alias = quote_identifier(split_table_name(check.table)[-1])
             select_query = check.source_query(DUCKDB_DIALECT, f"{rows} AS {alias}")
             self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {self._staged_table(staged)} AS {select_query}")
+        except duckdb.Error as e:
+            # In DuckDB, whatever the source: by DuckDB's rule (`_is_check_error`), e.g. memory stops the run
+            if self._binding is None and not (_is_interruption(e) or _is_checks_own(e)):
+                description = check.staged_description.removeprefix("its ")
+                self._stop(f"Failed to load the {description} of {check.table}", e, [check])
+            raise
         finally:
             self.duckdb_client.sql(f"DROP TABLE IF EXISTS {rows}")
 
     def _stage_column_types(self, backend: Backend) -> None:
-        """Stage the column types of each table the SchemaChecks read (see `schema_staging`)."""
+        """Stage the column types of each table the SchemaChecks read (see `schema_staging`).
+
+        A lookup failing for an error of the SQL or the data (`_is_check_error`, e.g. a view whose query no longer
+        binds) is the error of the checks reading it; a missing table and other errors stop the run
+        (https://github.com/ottogroup/koality/issues/767).
+        """
         for staged, check in schema_staging(self.checks, backend).items():
             try:
                 staged_table = self._staged_table(staged)
@@ -3224,7 +3415,18 @@ class CheckExecutor:
                 if _is_interruption(e):
                     raise
                 readers = [other for other in self.checks if getattr(other, "staged_table", None) == staged]
-                self._stop(f"Failed to load the column types of {check.table}", e, readers)
+                msg = f"Failed to load the column types of {check.table}"
+                # An error of the SQL or the data is the checks' own, as of their other queries (e.g. a view that no
+                # longer binds); a missing table and others (e.g. a lost connection) stop the run (`_is_check_error`,
+                # https://github.com/ottogroup/koality/issues/767)
+                # Not at a source whose errors don't tell (`_is_checks_own`): no check's SQL looks them up
+                if self._binding is not None or not backend.parses_like_duckdb or not _is_checks_own(e):
+                    self._stop(msg, e, readers)
+                    continue
+                problem = self._problem_text(e)
+                log.warning("%s: %s", msg, problem)
+                for reader in readers:
+                    reader.fetch_error = f"the column types of {check.table} couldn't be fetched: {problem}"
 
     def _stage_source_queries(self) -> None:  # noqa: C901
         """Without a database_accessor, compute each check's source query (e.g. a latest value) once, into staging.
@@ -4034,7 +4236,7 @@ class CheckExecutor:
             segment.each_error = conflict
         return segment
 
-    def _stage_direct_copies(self) -> None:
+    def _stage_direct_copies(self) -> None:  # noqa: C901
         """Without a database_accessor, stage the rows of a table whose source applies a check's filter otherwise.
 
         DuckDB pushes a check's filters into its scan of a table of an attached database, also through a view, whose
@@ -4049,30 +4251,28 @@ class CheckExecutor:
             check.staged_copies, check.fetch_error = {}, None
         for index, (table, (readers, groups)) in enumerate(_inexact_readers(self.checks, backend).items()):
             try:
-                select = (
-                    f"SELECT {_copied_columns(table, readers, backend)} FROM {backend.table_ref(table)} "  # noqa: S608
-                    f"{_fetch_where(groups, backend, table)}"
-                )
+                select = direct_copy_query(table, readers, groups, backend)
                 if self._binding is not None:
                     # Its columns without reading rows, see `find_missing_columns`
                     select = f"SELECT * FROM ({select}\n) LIMIT 0"  # noqa: S608
                 if self.verbose:
                     log.debug("Staging the rows of %s, filtered again in DuckDB\nQuery:\n%s", table, format_sql(select))
                 self._attach_staging_catalog()
-                # In a schema of its own, named as the table, whose name a filter may qualify a column with
-                schema = quote_identifier(f"koality_copy_{index}")
+                schema, staged = direct_copy_ref(self.staging_catalog, index, table)
                 self.duckdb_client.sql(f"CREATE SCHEMA IF NOT EXISTS {quote_identifier(self.staging_catalog)}.{schema}")
-                staged = (
-                    f"{quote_identifier(self.staging_catalog)}.{schema}.{quote_identifier(split_table_name(table)[-1])}"
-                )
                 self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {staged} AS {select}")
             except (duckdb.Error, DatabaseError, ValueError) as e:
                 # An interruption isn't a failure to read the table as it is after: the run stops
                 if _is_interruption(e):
                     raise
-                # A missing table is its checks' own error; another is that of the checks reading the copy, which
-                # mustn't read the table with their filter pushed into its scan instead
-                if not (_is_missing_table(e) or _is_missing_table(e.__cause__)):
+                # A missing table is its checks' own error; one of the SQL or the data is that of the checks reading
+                # the copy, which mustn't read the table with their filter pushed into its scan instead; another (e.g.
+                # a lost connection) stops the run (`_is_check_error`, https://github.com/ottogroup/koality/issues/767)
+                missing_table = _is_missing_table(e) or _is_missing_table(e.__cause__)
+                if not (missing_table or isinstance(e, ValueError) or _is_checks_own(e)):
+                    self._stop(f"Failed to stage the rows of {table} for its checks' filters", e, readers)
+                    continue
+                if not missing_table:
                     error_text = self._error_text(e).split("\n", 1)[0]
                     log.warning("Could not stage the rows of %s for its checks' filters: %s", table, error_text)
                     for check in readers:

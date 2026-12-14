@@ -76,8 +76,16 @@ generates for the example and the pitfalls to know.
    filters or the column in the query whether its data exists, of the SQL (e.g. a misspelled or invalid filter
    column, a function that doesn't exist) or of the data (a value that can't be cast or doesn't match a date filter's
    `format`), and the other checks run. With a `database_accessor`, the table's fetch, which its checks share, makes
-   an error of the data the `ERROR` of all checks reading it; one of the SQL stops the run there. A missing table, an
-   interruption and other errors (e.g. of the connection or a broken file) stop the run
+   an error of the data the `ERROR` of all checks reading it, and one of the SQL that of the checks whose own fetch
+   fails with it ([#766](https://github.com/ottogroup/koality/issues/766)). The same rule holds for what a check
+   fetches by itself: a latest value or date gaps, a side in another database, a `SchemaCheck`'s column types
+   ([#767](https://github.com/ottogroup/koality/issues/767)). A source in its own SQL (BigQuery, Snowflake,
+   Redshift) raises its errors as types that don't tell what failed (e.g. a denied permission as an error of the SQL,
+   an SQL error as a plain or IO error): there, any error of a check's own query but a missing table is the check's
+   (not of a `SchemaCheck`'s column types, which stops the run); a table's fetch, which its checks share, takes only
+   an error of DuckDB's types of SQL errors (e.g. BigQuery's binder error) for some checks' own, and stops the run if
+   every check reading the table fails. A missing table, an interruption and other errors (e.g. of the
+   connection or a broken file) stop the run
    ([#747](https://github.com/ottogroup/koality/issues/747), [#749](https://github.com/ottogroup/koality/issues/749)).
    With [`adaptive_thresholds`](#adaptive-thresholds), the thresholds come from the check's earlier values.
 5. **Diagnostics:** a failed check of most types runs one more query to show what made it fail, e.g. the values

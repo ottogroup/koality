@@ -18,12 +18,15 @@ from koality.executor import (
     CheckExecutor,
     Selection,
     _date_window_days,
+    _inexact_readers,
     _required_columns,
     aggregate_staging,
     check_groups,
     configured_check,
     create_checks,
     data_requirements,
+    direct_copy_query,
+    direct_copy_ref,
     fetch_parts,
     fetch_query,
     fetched_columns,
@@ -259,6 +262,7 @@ def _explain(
     if fetched:
         schema_staging(checks, backend)
     _name_remote_aggregates(checks)
+    copies = {} if fetched else _name_copies(checks, backend)
     explained = []
     tables: dict[str, None] = {}
     # The staged latest values the selected checks read
@@ -316,8 +320,11 @@ def _explain(
             entry["schema_changes"] = list(check.on)
         if connected and not fetched and not remote:
             # Without a database_accessor, the check's query reads the source tables itself (not the staged aggregate
-            # of a table in another database, planned among the fetch queries)
+            # of a table in another database, planned among the fetch queries); one reading a copy, which explain
+            # doesn't stage, is planned on the table, to find its query's errors
+            copies_read, check.staged_copies = check.staged_copies, {}
             entry.update(_plan(backend, check.query))
+            check.staged_copies = copies_read
         explained.append(entry)
 
     # The rows of each table, and the source query's result of each FreshnessCheck and DateGapCheck
@@ -336,7 +343,7 @@ def _explain(
         + [
             (
                 f"{check.table} ({'rows of ' * fetches_source_rows(check, backend)}{check.source_label}, as {name})",
-                functools.partial(_source_query, check, backend),
+                functools.partial(_source_query, check, backend, connected=connected),
             )
             for name, check in source_queries.items()
             if name in staged
@@ -348,13 +355,15 @@ def _explain(
         ]
     )
     fetch_queries = (
-        [_fetch_entry(table, query, backend, connected=connected) for table, query in sources] if fetched else []
-    ) + [
-        _remote_entry(check, side, backend_of, connected=connected)
-        for check in checks
-        if isinstance(check, TwoTableCheck)
-        for side in check.remote_sides
-    ]
+        ([_fetch_entry(table, query, backend, connected=connected) for table, query in sources] if fetched else [])
+        + _copy_entries(copies, backend, connected=connected)
+        + [
+            _remote_entry(check, side, backend_of, connected=connected)
+            for check in checks
+            if isinstance(check, TwoTableCheck)
+            for side in check.remote_sides
+        ]
+    )
     return {
         "backend": backend.type,
         "connected": connected,
@@ -405,6 +414,42 @@ def _name_remote_aggregates(checks: list[DataQualityCheck]) -> None:
         check.remote_staged[side] = name
 
 
+def _name_copies(
+    checks: list[DataQualityCheck],
+    backend: Backend,
+) -> dict[str, tuple[list[DataQualityCheck], set[frozenset]]]:
+    """Have the checks read the rows a run without a database_accessor stages of their table; return those copies.
+
+    Of a table whose source applies a check's filter otherwise, by table, with the checks reading it and their filter
+    groups (see `CheckExecutor._stage_direct_copies`, https://github.com/ottogroup/koality/issues/713,
+    https://github.com/ottogroup/koality/issues/770).
+    """
+    copies = _inexact_readers(checks, backend)
+    for index, (table, (readers, _)) in enumerate(copies.items()):
+        for check in readers:
+            check.staged_copies = {**check.staged_copies, table: direct_copy_ref(STAGING_CATALOG, index, table)[1]}
+    return copies
+
+
+def _copy_entries(
+    copies: dict[str, tuple[list[DataQualityCheck], set[frozenset]]],
+    backend: Backend,
+    *,
+    connected: bool,
+) -> list[dict[str, Any]]:
+    """Return the entries of the queries staging `copies` (see `_name_copies`), with the checks reading each."""
+    entries = []
+    for index, (table, (readers, groups)) in enumerate(copies.items()):
+        label = (
+            f"{table} (rows for the filters its source applies otherwise, as {direct_copy_ref('', index, table)[0]})"
+        )
+        query = functools.partial(direct_copy_query, table, readers, groups, backend, columns_known=connected)
+        entries.append(
+            {**_fetch_entry(label, query, backend, connected=connected), "read_by": [check.name for check in readers]},
+        )
+    return entries
+
+
 def _shown_tables(check: DataQualityCheck, check_tables: list[str]) -> list[str]:
     """Return the tables `check` reads: `check_tables`, and a two-table check's table in another database."""
     if not isinstance(check, TwoTableCheck):
@@ -413,9 +458,12 @@ def _shown_tables(check: DataQualityCheck, check_tables: list[str]) -> list[str]
     return list(dict.fromkeys([*check_tables, *remote]))
 
 
-def _source_query(check: SourceQueryCheck, backend: Backend) -> str:
-    """Return the query a run sends to the source for `check`'s source query (see `executor.source_fetch`)."""
-    return source_fetch(check, backend)[0]
+def _source_query(check: SourceQueryCheck, backend: Backend, *, connected: bool) -> str:
+    """Return the query a run sends to the source for `check`'s source query (see `executor.source_fetch`).
+
+    Unconnected, without the table's columns, which a run looks up for an expression's (`executor._fetched_select`).
+    """
+    return source_fetch(check, backend, columns_known=connected)[0]
 
 
 def _fetch_entry(table: str, query: Callable[[], str], backend: Backend, *, connected: bool) -> dict[str, Any]:
@@ -458,7 +506,8 @@ def _remote_entry(
     if fetches_remote_rows(check, side, backend):
         label = f"{table} (rows read for {check.name} at {accessor or 'DuckDB'})"
     # The query a run sends (see `executor.remote_fetch`)
-    return _fetch_entry(label, lambda: remote_fetch(check, side, backend)[0], backend, connected=connected)
+    query = functools.partial(remote_fetch, check, side, backend, columns_known=connected)
+    return _fetch_entry(label, lambda: query()[0], backend, connected=connected)
 
 
 def to_json(explanation: dict[str, Any], *, indent: int = 2) -> str:
@@ -604,7 +653,17 @@ def _time_zone_lines(explanation: dict[str, Any]) -> list[str]:
 def _data_lines(explanation: dict[str, Any]) -> list[str]:
     """Return where the checks read the data, and which source the aggregates at the source assume, if any."""
     if not explanation["staging_catalog"]:
-        return ["Data: the checks read their tables directly (no database_accessor)"]
+        copies = [fetch for fetch in explanation["fetch_queries"] if "read_by" in fetch]
+        if not copies:
+            return ["Data: the checks read their tables directly (no database_accessor)"]
+        read_by = sorted({name for fetch in copies for name in fetch["read_by"]})
+        return [
+            (
+                "Data: the checks read their tables directly (no database_accessor), but for the rows a run stages "
+                f"first into the staging catalog {STAGING_CATALOG} (a run adds a unique suffix), as their source "
+                f"applies a filter otherwise, which {', '.join(read_by)} read"
+            ),
+        ]
     accessor, catalog = explanation["database_accessor"], explanation["staging_catalog"]
     data = f"Data: fetched from '{accessor}' into the staging catalog {catalog} (a run adds a unique suffix)"
     lines = [f"{data}, where the checks read it"]
@@ -660,11 +719,14 @@ def to_text(explanation: dict[str, Any]) -> str:
             (
                 "Fetch queries (one per source table, for all checks of the run, or a part per days that read other "
                 "columns; a FreshnessCheck's latest value; a DateGapCheck's rows per day; the aggregate of a table in "
-                "another database):"
+                "another database; without a database_accessor, a table's rows staged for the filters its source "
+                "applies otherwise):"
             ),
         ]
         for fetch in explanation["fetch_queries"]:
             lines += ["", f"  {fetch['table']}:"]
+            if fetch.get("read_by"):
+                lines.append(f"    Read by: {', '.join(fetch['read_by'])}")
             if fetch["query"] is not None:
                 lines.append(format_sql(fetch["query"], margin="    "))
             lines += _plan_lines(fetch, backend, connected=explanation["connected"])
