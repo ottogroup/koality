@@ -6,6 +6,7 @@ import contextlib
 import http.client
 import io
 import logging
+import re
 import socket
 import ssl
 import threading
@@ -815,6 +816,7 @@ def test_an_answer_cut_short_or_not_http_is_logged_without_its_bytes(
         raise error
 
     monkeypatch.setattr(alerts.urllib.request.OpenerDirector, "open", open_)
+    monkeypatch.setattr(alerts, "_RETRY_WAITS", (0, 0))
 
     with caplog.at_level(logging.ERROR, logger="koality.alerts"):
         alerts._send(AlertConfig(type="slack", url="https://hooks.example/x"), {"text": ""})  # noqa: SLF001
@@ -852,11 +854,34 @@ class _Server:
 
     def _send(self, connection: socket.socket) -> None:
         with connection, contextlib.suppress(OSError):
-            self.requests.append(connection.recv(65536))
+            connection.settimeout(5)
+            self.requests.append(_read_request(connection))
             for chunk in self._answer():
                 connection.sendall(chunk)
             self.answered = True
+            # Closed only after the client: Windows resets a connection closed with data unread, and the client may
+            # then get the reset instead of the answer
+            connection.shutdown(socket.SHUT_WR)
+            while connection.recv(65536):
+                pass
         self.ended.set()
+
+
+def _read_request(connection: socket.socket) -> bytes:
+    """Return a request read from `connection`: an HTTP one's head and body, or a TLS handshake's first bytes."""
+    request = b""
+    while True:
+        head, separator, body = request.partition(b"\r\n\r\n")
+        if separator:
+            length = re.search(rb"(?im)^content-length:\s*(\d+)", head)
+            if len(body) >= (int(length[1]) if length else 0):
+                return request
+        elif request.startswith(b"\x16"):
+            return request
+        chunk = connection.recv(65536)
+        if not chunk:
+            return request
+        request += chunk
 
 
 @pytest.fixture
