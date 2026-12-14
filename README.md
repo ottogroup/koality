@@ -183,8 +183,8 @@ from pathlib import Path
 from koality import CheckExecutor
 from koality.models import Config
 
-executor = CheckExecutor(Config.from_yaml(Path("checks.yaml").read_text()))
-results = executor.run()
+with CheckExecutor(Config.from_yaml(Path("checks.yaml").read_text())) as executor:
+    results = executor.run()
 if executor.check_failed:
     print(executor.get_failed_checks_msg())
 ```
