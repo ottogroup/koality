@@ -142,10 +142,12 @@ def test_a_failed_check_s_keys_reach_keys_table() -> None:
     assert rows == [('{"k": "a"}',)]
 
 
-def test_a_failed_check_with_an_expression_filter_column_gets_its_diagnostics() -> None:
-    """Its rows are fetched with the columns the expression reads, on which the diagnostics compute it.
+@pytest.mark.parametrize("aggregate_at_source", [True, False])
+def test_a_failed_check_with_an_expression_filter_column_gets_its_diagnostics(aggregate_at_source: bool) -> None:  # noqa: FBT001
+    """Its rows are fetched with the columns the expression reads, on which its query and diagnostics compute it.
 
-    https://github.com/ottogroup/koality/issues/758
+    https://github.com/ottogroup/koality/issues/758, and fetched to run the check
+    (https://github.com/ottogroup/koality/issues/765)
     """
     shop = {"shop": {"column": "upper(k)", "value": "A", "type": "identifier"}}
     keyed = {**NULLS, "upper_threshold": 0, "diagnostics": {"key_columns": ["amount"]}}
@@ -153,12 +155,13 @@ def test_a_failed_check_with_an_expression_filter_column_gets_its_diagnostics() 
     config = Config.model_validate(
         {
             **_config(keyed, pattern).model_dump(mode="json", exclude_unset=True),
-            "defaults": {"table": "orders", "filters": {**DAY, **shop}, "aggregate_at_source": True},
+            "defaults": {"table": "orders", "filters": {**DAY, **shop}, "aggregate_at_source": aggregate_at_source},
         },
     )
 
     nulls, regex = _executor(config).run()
 
+    assert [(result["RESULT"], result["VALUE"]) for result in (nulls, regex)] == [("FAIL", 0.5), ("FAIL", 0)]
     assert nulls["DIAGNOSTICS"] == {"description": "Failing rows", "keys": [{"amount": 5.0}]}
     assert regex["DIAGNOSTICS"]["rows"] == [{"value": None, "count": 1}, {"value": "x", "count": 1}]
 

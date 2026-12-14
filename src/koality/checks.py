@@ -345,6 +345,80 @@ def _thresholds(lower_threshold: float, upper_threshold: float) -> tuple[float, 
 QueryError = duckdb.Error | str | None
 
 
+# The start of strptime's error for a text that doesn't match a date filter's `format`, a value of the data; DuckDB
+# raises other invalid input (e.g. a truncated Parquet file) as the same type
+_STRPTIME_ERROR = "Invalid Input Error: Could not parse string "
+# DuckDB's catalog error of a function or type an expression names that doesn't exist
+_MISSING_FUNCTION_OR_TYPE = re.compile(
+    r"\b(scalar function|aggregate function|type) with name \S+ does not exist",
+    re.IGNORECASE,
+)
+
+
+def _is_check_error(error: object, *, sql_errors: bool = True) -> bool:
+    """Return whether a DuckDB error of a check's query is the check's own `ERROR`, not one that stops the run.
+
+    The rule for a check's data-exists query and, with a `database_accessor`, its table's fetch (whose error is that of
+    all checks reading its rows): an error of the data is the check's, a value that can't be cast (DuckDB's
+    `DataError`) or doesn't match a date filter's `format` (strptime's); with `sql_errors`, also one of its SQL, a
+    misspelled or invalid filter column (binder, parser) or a function or type that doesn't exist; the other checks
+    run. A missing table (`_is_missing_table`), an interruption and any other error, e.g. of the connection, the
+    source's files, a table function of an extension that isn't loaded or the database itself (IO, HTTP, memory, other
+    invalid input, an extension's plain `duckdb.Error`), stop the run (https://github.com/ottogroup/koality/issues/428,
+    https://github.com/ottogroup/koality/issues/747, https://github.com/ottogroup/koality/issues/749).
+
+    A table's fetch takes no `sql_errors`: its checks share it, so one check's SQL error can't be told from the
+    others' (https://github.com/ottogroup/koality/issues/766), and a source in its own SQL (e.g. BigQuery) raises its
+    errors as types that don't tell what failed (e.g. a denied permission as a binder error).
+
+    Examples:
+        >>> _is_check_error(duckdb.ParserException("Parser Error: syntax error at or near ';'"))
+        True
+        >>> _is_check_error(duckdb.CatalogException("Catalog Error: Scalar Function with name nope does not exist!"))
+        True
+        >>> _is_check_error(
+        ...     duckdb.InvalidInputException('Invalid Input Error: Could not parse string "0" according to')
+        ... )
+        True
+        >>> _is_check_error(
+        ...     duckdb.InvalidInputException("Invalid Input Error: File 'x' too small to be a Parquet file")
+        ... )
+        False
+        >>> _is_check_error(duckdb.CatalogException("Catalog Error: Table with name orders does not exist!"))
+        False
+        >>> _is_check_error(
+        ...     duckdb.CatalogException(
+        ...         "Catalog Error: Table Function with name delta_scan is not in the "
+        ...         "catalog, but it exists in the delta extension."
+        ...     )
+        ... )
+        False
+        >>> _is_check_error(duckdb.CatalogException("Catalog Error: Type with name decimla does not exist!"))
+        True
+        >>> _is_check_error(duckdb.BinderException("Binder Error: Not found: Dataset p:ds"))
+        False
+        >>> _is_check_error(duckdb.IOException("IO Error: Connection refused"))
+        False
+        >>> _is_check_error(duckdb.BinderException("Binder Error: Referenced column nope not found"), sql_errors=False)
+        False
+
+    """
+    if isinstance(error, duckdb.DataError) or (
+        isinstance(error, duckdb.InvalidInputException) and str(error).startswith(_STRPTIME_ERROR)
+    ):
+        return True
+    if not sql_errors:
+        return False
+    if isinstance(error, duckdb.CatalogException):
+        # Of a function or type the SQL names, not of a missing table, or a table function (e.g. of an extension that
+        # isn't loaded, whose message names the extension instead)
+        return _MISSING_FUNCTION_OR_TYPE.search(str(error)) is not None
+    # A source may raise a missing table as a binder error (e.g. BigQuery's "Not found: Dataset")
+    return isinstance(error, duckdb.BinderException | duckdb.ParserException | duckdb.SyntaxException) and not (
+        _is_missing_table(error)
+    )
+
+
 def _is_missing_table(error: object) -> bool:
     """Return whether a query's error says that its table doesn't exist (a check's `table_exists` failure).
 
@@ -924,9 +998,9 @@ class DataQualityCheck(abc.ABC):
         With `aggregate_at_source`, the executor computes it at the source, next to the other checks' of the same
         table and filters, instead of fetching their rows (https://github.com/ottogroup/koality/issues/238). Written in
         SQL every source understands, e.g. `CASE` rather than `IF` or `COUNTIF`, which Snowflake lacks, and shares of
-        floats (`1e0`), as Snowflake divides and averages integers to a scale of 6 digits (an average or a standard
-        deviation too)
-        (https://github.com/ottogroup/koality/issues/448); what differs goes through `dialect`.
+        floats (`dialect.float_one`), as Snowflake divides and averages integers to a scale of 6 digits (an average or a
+        standard deviation too) (https://github.com/ottogroup/koality/issues/448,
+        https://github.com/ottogroup/koality/issues/752); what differs goes through `dialect`.
         """
         return None
 
@@ -989,17 +1063,20 @@ class DataQualityCheck(abc.ABC):
         """Return what made the failed (or, with `error`, errored) check fail, as `diagnostics`; None if off or none.
 
         For a failed check, `{"description": ..., "rows": [...]}`: the rows of `diagnostics_query`. For an errored
-        check, `{"description": ..., "query": ..., "error": ...}`: the check's query and its error, described as the
-        query's failure unless `query_failed` is False (the check's own error, e.g. a value that isn't a number). If
-        the diagnostics query itself fails, `{"description": ..., "error": ...}`, so a failing diagnostics query
-        never stops a run.
+        check, `{"description": ..., "query": ..., "error": ...}`: the check's query (none if what it reads couldn't be
+        read at its source, `_unread`) and its error, described as the query's failure unless `query_failed` is False
+        (the check's own error, e.g. a value that isn't a number). If the diagnostics query itself fails,
+        `{"description": ..., "error": ...}`, so a failing diagnostics query never stops a run.
         """
         self._require_staged_data()
         if self.diagnostics_sample_size is None:
             return None
         if error is not None:
             description = "The check's query failed" if query_failed else "The check errored"
-            return {"description": description, "query": format_sql(self.query), "error": error}
+            # Not a query that didn't run, which would read the connection's own table in place of the source's
+            # (https://github.com/ottogroup/koality/issues/723)
+            query = {} if self._unread() else {"query": format_sql(self.query)}
+            return {"description": description, **query, "error": error}
         if self._aggregated():
             # Computed at the source: its rows weren't fetched (https://github.com/ottogroup/koality/issues/238)
             return None
@@ -1114,10 +1191,10 @@ class DataQualityCheck(abc.ABC):
             # Not the check's error: the run stops (https://github.com/ottogroup/koality/issues/395)
             raise
         except duckdb.Error as e:
-            if isinstance(e, duckdb.BinderException | duckdb.ConversionException) and not _is_missing_table(e):
+            if _is_check_error(e):
                 # Of the check's filters or column (e.g. one misspelled, or a value that can't be cast): the check's
-                # error, not the run's (https://github.com/ottogroup/koality/issues/428); kept, as its own query may
-                # not read them (e.g. a CustomSqlCheck without {where})
+                # error, not the run's; kept, as its own query may not read them (e.g. a CustomSqlCheck without
+                # {where})
                 self.data_check_error = e
                 return None
             msg = f"Error while executing data check query on {self.table}"
@@ -1188,6 +1265,12 @@ class DataQualityCheck(abc.ABC):
             error = e
         return data, error
 
+    def _unread(self) -> bool:
+        """Return whether what the check reads couldn't be read at its source: a side or a source query's result."""
+        return (isinstance(self, TwoTableCheck) and self.remote_error is not None) or (
+            isinstance(self, SourceQueryCheck) and self.source_error is not None
+        )
+
     def read_types(self, duckdb_client: duckdb.DuckDBPyConnection) -> None:  # noqa: B027 - a hook
         """Set what the check's query depends on of its data's types, bound without reading rows; before `query` runs.
 
@@ -1209,10 +1292,7 @@ class DataQualityCheck(abc.ABC):
         try:
             # The data-exists query as a run sends it (`find_empty_table`), its own through the check's `_check`; not
             # the former if a side or source query couldn't be read, which a run reports as the check's error
-            unread = (isinstance(self, TwoTableCheck) and self.remote_error is not None) or (
-                isinstance(self, SourceQueryCheck) and self.source_error is not None
-            )
-            queries = [] if unread else [(self.assemble_data_exists_query(), DataQualityCheck._check)]
+            queries = [] if self._unread() else [(self.assemble_data_exists_query(), DataQualityCheck._check)]
             for query, check in [*queries, (self.query, None)]:
                 bound = f"SELECT * FROM ({query}\n) LIMIT 0"
                 _, error = check(self, duckdb_client, bound) if check else self._check(duckdb_client, bound)
@@ -1849,7 +1929,7 @@ class NullRatioCheck(ColumnTransformationCheck):
         return f"""
             CASE
                 WHEN COUNT(*) = 0 THEN 0.0
-                ELSE COUNTIF({self.in_memory_column} IS NULL) / COUNT(*)
+                ELSE COUNTIF({self.in_memory_column} IS NULL) * 1e0 / COUNT(*)
             END AS {self.name}
         """
 
@@ -1857,7 +1937,8 @@ class NullRatioCheck(ColumnTransformationCheck):
         """Return the share of NULLs, as `transformation_statement`, in `dialect`'s SQL."""
         if (column := self.source_column(dialect)) is None:
             return None
-        return f"CASE WHEN COUNT(*) = 0 THEN 0.0 ELSE (COUNT(*) - COUNT({column})) * 1e0 / COUNT(*) END"
+        one = dialect.float_one
+        return f"CASE WHEN COUNT(*) = 0 THEN 0.0 ELSE (COUNT(*) - COUNT({column})) * {one} / COUNT(*) END"
 
     def diagnostics_query(self) -> tuple[str, str] | None:
         """Return the NULL rows per identifier, if an identifier filter names a column but no value (all of them).
@@ -2006,7 +2087,8 @@ class RegexMatchCheck(ColumnTransformationCheck):
         if (column := self.source_column(dialect)) is None:
             return None
         regex = dialect.format_filter_value(self.regex_to_match, "=")
-        return f"AVG(CASE WHEN {dialect.regex_match(column, regex)} THEN 1e0 ELSE 0e0 END)"
+        match = dialect.regex_match(column, regex)
+        return f"AVG(CASE WHEN {match} THEN {dialect.float_one} ELSE {dialect.float_zero} END)"
 
     def diagnostics_query(self) -> tuple[str, str]:
         """Return the most frequent values that don't match the pattern (NULL included); if too many match, those."""
@@ -2283,10 +2365,10 @@ class ValueSetCheck(ColumnTransformationCheck):
 
     def _set_share(self, column: str, dialect: SqlDialect) -> str:
         """Return the share of the set's values that `column` has, in `dialect`'s SQL."""
-        return f"({' + '.join(self._occurrences(column, dialect))}) * 1e0 / {len(self.value_set)}"
+        return f"({' + '.join(self._occurrences(column, dialect))}) * {dialect.float_one} / {len(self.value_set)}"
 
     @staticmethod
-    def _history_share(column: str, day: str, date: str) -> str:
+    def _history_share(column: str, day: str, date: str, dialect: SqlDialect = DUCKDB_DIALECT) -> str:
         """Return the share of the distinct values of the days before `date` that occur on it, 1 without any.
 
         `day` is a row's day, `date` the date filter's day (both as dates). On the window's rows, the values of both
@@ -2296,7 +2378,8 @@ class ValueSetCheck(ColumnTransformationCheck):
         before = f"COUNT(DISTINCT CASE WHEN {day} < {date} THEN {column} END)"
         on_day = f"COUNT(DISTINCT CASE WHEN {day} = {date} THEN {column} END)"
         both = f"({before} + {on_day} - COUNT(DISTINCT {column}))"
-        return f"CASE WHEN {before} = 0 THEN 1e0 ELSE {both} * 1e0 / {before} END"
+        one = dialect.float_one
+        return f"CASE WHEN {before} = 0 THEN {one} ELSE {both} * {one} / {before} END"
 
     def source_aggregate(self, dialect: SqlDialect) -> str | None:
         """Return the check's value in `dialect`'s SQL; None for the known values, which aren't one aggregate.
@@ -2313,7 +2396,7 @@ class ValueSetCheck(ColumnTransformationCheck):
                 return None
             date_column = str((self.date_filter or {}).get("column"))
             day = day_of(dialect, dialect.column(date_column), self.date_format)
-            return self._history_share(column, day, dialect.date_literal(self.date_filter_value))
+            return self._history_share(column, day, dialect.date_literal(self.date_filter_value), dialect)
         # A set with a number or boolean is compared as text with a text column (see `_matches`)
         if (self.compared_as_text and dialect.is_text(column) is None) or (
             not dialect.compares_text_exactly and any(isinstance(value, str) for value in self.value_set)
@@ -2322,7 +2405,7 @@ class ValueSetCheck(ColumnTransformationCheck):
         if self.direction == "set_in_values":
             return self._set_share(column, dialect)
         in_set = self._matches(column, sorted_values(self.value_set), "IN", dialect)
-        return f"AVG(CASE WHEN {in_set} THEN 1e0 ELSE 0e0 END)"
+        return f"AVG(CASE WHEN {in_set} THEN {dialect.float_one} ELSE {dialect.float_zero} END)"
 
     def _known_rows(self) -> str:
         """Return the window's rows' value and day, and the first day of their value in the window."""
@@ -2691,7 +2774,8 @@ class DuplicateCheck(ColumnTransformationCheck):
     def source_aggregate(self, dialect: SqlDialect) -> str | None:
         """Return the number of duplicates in `dialect`'s SQL (a composite key as its `row_value`).
 
-        None where distinct values are counted otherwise than in DuckDB (`counts_distinct_exactly`).
+        None where distinct values are counted otherwise than in DuckDB (`counts_distinct_exactly`), and for a composite
+        key where `dialect` has no `row_value`.
         """
         if not dialect.counts_distinct_exactly:
             return None
@@ -2700,7 +2784,8 @@ class DuplicateCheck(ColumnTransformationCheck):
             return None
         if self.check_columns is None:
             return f"COUNT(*) - COUNT(DISTINCT {columns[0]})"
-        return f"COUNT(*) - COUNT(DISTINCT {dialect.row_value([str(column) for column in columns])})"
+        row = dialect.row_value([str(column) for column in columns])
+        return None if row is None else f"COUNT(*) - COUNT(DISTINCT {row})"
 
     def cast_columns(self) -> list[str]:
         """Return the key's columns, which a `cast` converts."""
@@ -2777,12 +2862,12 @@ class DistinctRatioCheck(ColumnTransformationCheck):
     def source_aggregate(self, dialect: SqlDialect) -> str | None:
         """Return the distinct values divided by the values in `dialect`'s SQL; None as in `DuplicateCheck`'s."""
         column = self.source_column(dialect)
-        return None if column is None or not dialect.counts_distinct_exactly else self._ratio(column)
+        return None if column is None or not dialect.counts_distinct_exactly else self._ratio(column, dialect)
 
     @staticmethod
-    def _ratio(column: str) -> str:
+    def _ratio(column: str, dialect: SqlDialect = DUCKDB_DIALECT) -> str:
         """Return the distinct values of `column` divided by its values, NULL without values."""
-        return f"COUNT(DISTINCT {column}) * 1e0 / NULLIF(COUNT({column}), 0)"
+        return f"COUNT(DISTINCT {column}) * {dialect.float_one} / NULLIF(COUNT({column}), 0)"
 
     def diagnostics_query(self) -> tuple[str, str] | None:
         """Return the most repeated values; None if there are too many distinct values, which no rows explain."""
@@ -2898,16 +2983,16 @@ class AverageCheck(ColumnTransformationCheck):
     def source_aggregate(self, dialect: SqlDialect) -> str | None:
         """Return the average in `dialect`'s SQL."""
         column = self.source_column(dialect)
-        return None if column is None else self.average(column)
+        return None if column is None else self.average(column, dialect)
 
     @staticmethod
-    def average(column: str) -> str:
+    def average(column: str, dialect: SqlDialect = DUCKDB_DIALECT) -> str:
         """Return the average of `column` as DOUBLEs, in DuckDB as at the source.
 
         So that `aggregate_at_source` doesn't change it (https://github.com/ottogroup/koality/issues/666); of DOUBLEs,
         as a source's SUM of integers may overflow (e.g. BigQuery's INT64) and its AVG keep their type (SQL Server).
         """
-        return f"AVG({column} * 1e0)"
+        return f"AVG({column} * {dialect.float_one})"
 
 
 class MaxCheck(ColumnTransformationCheck):
@@ -2999,7 +3084,7 @@ class StddevCheck(ColumnTransformationCheck):
     def source_aggregate(self, dialect: SqlDialect) -> str | None:
         """Return the sample standard deviation in `dialect`'s SQL."""
         column = self.source_column(dialect)
-        return None if column is None else f"STDDEV_SAMP({column} * 1e0)"
+        return None if column is None else f"STDDEV_SAMP({column} * {dialect.float_one})"
 
 
 class QuantileCheck(ColumnTransformationCheck):
@@ -3127,7 +3212,7 @@ class StringLengthCheck(ColumnTransformationCheck):
         if (column := self.source_column(dialect)) is None:
             return None
         length = f"LENGTH({column})"
-        return f"{self.aggregate.upper()}({length}{' * 1e0' if self.aggregate == 'avg' else ''})"
+        return f"{self.aggregate.upper()}({length}{f' * {dialect.float_one}' if self.aggregate == 'avg' else ''})"
 
     def diagnostics_query(self) -> tuple[str, str] | None:
         """Return the longest values above the upper threshold (max) or the shortest below the lower one (min)."""
@@ -3249,7 +3334,7 @@ class RangeRatioCheck(ColumnTransformationCheck):
             for operator, bound in ((">=", self.min_value), ("<=", self.max_value))
             if bound is not None
         ]
-        return f"AVG(CASE WHEN {' AND '.join(bounds)} THEN 1e0 ELSE 0e0 END)"
+        return f"AVG(CASE WHEN {' AND '.join(bounds)} THEN {dialect.float_one} ELSE {dialect.float_zero} END)"
 
     def diagnostics_query(self) -> tuple[str, str]:
         """Return the most frequent values outside the range (NULL included); those in it if too many are."""
@@ -3746,7 +3831,7 @@ class MatchRateCheck(TwoTableCheck):
             SELECT
                 CASE
                     WHEN COUNT(*) = 0 THEN 0.0
-                    ELSE COUNTIF(righty.in_right_table IS TRUE) / COUNT(*)
+                    ELSE COUNTIF(righty.in_right_table IS TRUE) * 1e0 / COUNT(*)
                 END AS {self.name}
             FROM
                 lefty
@@ -3766,7 +3851,10 @@ class ReconciliationCheck(TwoTableCheck):
     the SUM of no values) also gives NULL. If an aggregate is a DOUBLE or FLOAT (e.g. a SUM of DOUBLEs, which depends on
     the rows' order), a relative difference up to 1e-12 of the larger aggregate is 0, as floating-point error; that of
     exact aggregates (e.g. COUNTs and DECIMAL SUMs) is as it is. The absolute difference isn't rounded, so that of
-    DOUBLEs needs a tolerance (https://github.com/ottogroup/koality/issues/644).
+    DOUBLEs needs a tolerance (https://github.com/ottogroup/koality/issues/644). Of an aggregate that is one `SUM(x)`
+    or `AVG(x)`, a difference within the rounding error the sides' sums can carry is 0 too: (n - 1) * 2^-53 of each
+    side's `SUM(ABS(x))` (`AVG(ABS(x))`) of its n summed values, at most 1e-12 of it; so DOUBLEs netting to about 0
+    differ by 0 (https://github.com/ottogroup/koality/issues/676).
 
     Args:
         left_table: The table compared against, e.g. the source (e.g. "staging.orders").
@@ -3817,6 +3905,8 @@ class ReconciliationCheck(TwoTableCheck):
     #: A relative difference of DOUBLE aggregates up to this is floating-point error, 0: about 4500 times a DOUBLE's
     #: precision
     FLOAT_TOLERANCE: ClassVar[str] = "1e-12"
+    #: A DOUBLE's unit roundoff, 2^-53: a sum of n values carries at most (n - 1) times it of their absolute values
+    UNIT_ROUNDOFF: ClassVar[str] = "1.1102230246251565e-16"
     remote_action: ClassVar[str] = "compute the aggregate of"
     remote_result: ClassVar[str] = "aggregate"
     remote_failure: ClassVar[str] = "an aggregate couldn't be computed at its source"
@@ -3885,7 +3975,9 @@ class ReconciliationCheck(TwoTableCheck):
         )
 
     def remote_query(self, side: Literal["left", "right"], dialect: SqlDialect, table_ref: str) -> str:
-        """Return the query of a side's rows (`koality_rows`) and aggregate (`koality_value`) at its own source.
+        """Return the query of a side's rows (`koality_rows`), aggregate (`koality_value`) and `_scale` at its source.
+
+        The `_scale` as `koality_scale` and `koality_summed`.
 
         In `dialect`'s SQL (its source's), with its filters; `table_ref` is how that source names the table.
         """
@@ -3903,13 +3995,20 @@ class ReconciliationCheck(TwoTableCheck):
         )
         filters = self.filters_left if side == "left" else self.filters_right
         where = self.assemble_where_statement(filters, strip_dotted_columns=False, dialect=dialect)
+        scale, summed = self._scale(aggregate, dialect)
         # The aggregate on lines of its own: a trailing comment in it ends at its line
         return f"""
         SELECT
             COUNT(*) AS koality_rows,
             (
 {aggregate}
-            ) AS koality_value
+            ) AS koality_value,
+            (
+{scale}
+            ) AS koality_scale,
+            (
+{summed}
+            ) AS koality_summed
         FROM
             {table_ref}
         {where}
@@ -3918,6 +4017,57 @@ class ReconciliationCheck(TwoTableCheck):
     def _remote_rows(self, remote: str) -> str:
         """Return the number of rows of a remote side's table, staged with its aggregate (`koality_rows`)."""
         return f"(SELECT koality_rows FROM {remote})"
+
+    @staticmethod
+    def _magnitude(aggregate: str, dialect: SqlDialect) -> tuple[str, str] | None:
+        """Return the function (SUM or AVG) and `dialect.magnitude` of the values of an `aggregate` that is one of them.
+
+        None of another aggregate, e.g. `COUNT(*)`, `SUM(DISTINCT x)`, `SUM(x) FILTER (...)` or `SUM(a) - SUM(b)`, or
+        if `dialect` has no magnitude (https://github.com/ottogroup/koality/issues/676).
+        """
+        # Its code, of the same length: a literal's or a placeholder's characters as `x`, a comment's as spaces
+        skeleton = "".join(
+            " " * len(text)
+            if kind == "comment"
+            else text
+            if kind == "code" and not text.startswith("{column:")
+            else "x" * len(text)
+            for kind, text in _sql_parts(aggregate, backslash_escapes=dialect.backslash_escapes)
+        )
+        if (call := re.match(r"\s*(SUM|AVG)\s*\(", skeleton, re.IGNORECASE)) is None:
+            return None
+        depth, end, top = 0, None, []
+        for position in range(call.end() - 1, len(skeleton)):
+            depth += {"(": 1, ")": -1}.get(skeleton[position], 0)
+            if depth == 0:
+                end = position
+                break
+            top.append(skeleton[position] if depth == 1 else " ")
+        argument = "".join(top[1:])
+        if (
+            end is None
+            or skeleton[end + 1 :].strip()
+            or not argument.strip()
+            or "," in argument
+            # A modifier of the aggregate, e.g. BigQuery's `HAVING MAX d`, isn't part of a value
+            or re.match(r"\s*(DISTINCT|ALL)\b", argument, re.IGNORECASE)
+            or re.search(r"\b(ORDER\s+BY|(IGNORE|RESPECT)\s+NULLS|HAVING\s+(MAX|MIN)|LIMIT)\b", argument, re.IGNORECASE)
+        ):
+            return None
+        magnitude = dialect.magnitude(f"({aggregate[call.end() : end]})")
+        return None if magnitude is None else (call.group(1).upper(), magnitude)
+
+    def _scale(self, aggregate: str, dialect: SqlDialect) -> tuple[str, str]:
+        """Return the SUM (AVG) of the absolute values `aggregate` sums (averages), and how many aren't 0.
+
+        What a DOUBLE one's rounding error is relative to, e.g. `SUM(ABS(x))` of `SUM(x)` (`_magnitude`); NULLs for a
+        relative difference without one or for an absolute difference.
+        """
+        found = self._magnitude(aggregate, dialect) if self.difference == "relative" else None
+        if found is None:
+            return "NULL", "NULL"
+        function, magnitude = found
+        return f"{function}({magnitude})", f"COUNT(NULLIF({magnitude}, 0))"
 
     @staticmethod
     def _aggregate(aggregate: str, option: str) -> str:
@@ -3953,39 +4103,64 @@ class ReconciliationCheck(TwoTableCheck):
         """Return the query of a side's aggregate, `koality_value`, on its table's rows (or staged at its source).
 
         And `koality_inexact`: whether it is a floating-point number (DOUBLE or FLOAT), with floating-point error,
-        rather than an exact one (e.g. a COUNT or a DECIMAL SUM).
+        rather than an exact one (e.g. a COUNT or a DECIMAL SUM); and `koality_error`, the most rounding error a SUM
+        (AVG) of its `koality_summed` values (not 0) whose absolute values sum (average) to its `_scale` can carry,
+        (n - 1) * 2^-53 of that, at most `FLOAT_TOLERANCE` of it; NULL without a scale, or of an exact aggregate
+        (https://github.com/ottogroup/koality/issues/676).
         """
-        inexact = "typeof(koality_value) IN ('DOUBLE', 'FLOAT') AS koality_inexact"
+        inexact = "typeof(koality_value) IN ('DOUBLE', 'FLOAT')"
+        # TRY_CAST: a source may stage a NULL without a scale as text (e.g. Snowflake's)
+        scale = "TRY_CAST(koality_scale AS DOUBLE)"
+        summed = "TRY_CAST(koality_summed AS BIGINT)"
+        bound = f"LEAST(GREATEST({summed} - 1, 0) * {self.UNIT_ROUNDOFF}, {self.FLOAT_TOLERANCE})"
+        error = f"IF({inexact} AND isfinite({scale}), {bound} * {scale}, NULL) AS koality_error"
         if remote := self._remote(side):
             return f"""
-                SELECT CAST(koality_value AS DOUBLE) AS koality_value, {inexact} FROM {remote}"""
+                SELECT
+                    CAST(koality_value AS DOUBLE) AS koality_value,
+                    {inexact} AS koality_inexact,
+                    {error}
+                FROM
+                    {remote}"""
         table = self.left_table if side == "left" else self.right_table
         aggregate = self.aggregate if side == "left" else self.aggregate_right or self.aggregate
         filters = self.filters_left if side == "left" else self.filters_right
-        aggregate = in_sql_code(
-            aggregate,
-            lambda code: CustomSqlCheck.COLUMN_PLACEHOLDER.sub(
-                lambda match: self.in_memory_name(match.group(1).strip(), table),
-                code,
-            ),
-            backslash_escapes=False,
+        aggregate, magnitude, summed = (
+            in_sql_code(
+                sql,
+                lambda code: CustomSqlCheck.COLUMN_PLACEHOLDER.sub(
+                    lambda match: self.in_memory_name(match.group(1).strip(), table),
+                    code,
+                ),
+                backslash_escapes=False,
+            )
+            for sql in (aggregate, *self._scale(aggregate, DUCKDB_DIALECT))
         )
         # On lines of its own: a trailing comment in the aggregate ends at its line. As a scalar subquery: DuckDB
         # rejects more than one row (e.g. of a column that isn't aggregated) instead of comparing an arbitrary one
         return f"""
                 SELECT
                     CAST(koality_value AS DOUBLE) AS koality_value,
-                    {inexact}
+                    {inexact} AS koality_inexact,
+                    {error}
                 FROM (
-                    SELECT (
+                    SELECT koality_side.* FROM (SELECT (
                         SELECT
-                            (
+                            struct_pack(
+                                koality_summed := (
+{summed}
+                                ),
+                                koality_value := (
 {aggregate}
+                                ),
+                                koality_scale := (
+{magnitude}
+                                )
                             )
                         FROM
                             {self.table_ref(table)}
                         {self._where(filters, table)}
-                    ) AS koality_value
+                    ) AS koality_side)
                 )"""
 
     def assemble_query(self) -> str:
@@ -3995,13 +4170,18 @@ class ReconciliationCheck(TwoTableCheck):
         else:
             # 0 within floating-point error of a DOUBLE aggregate, e.g. of the same DOUBLEs summed in another order;
             # exact aggregates (e.g. COUNTs, DECIMAL SUMs) as they are (https://github.com/ottogroup/koality/issues/644)
+            # Or within the rounding error the sides' sums can carry (`koality_error`), so also of DOUBLEs that net
+            # to about 0 (https://github.com/ottogroup/koality/issues/676)
             value = f"""CASE
-                    WHEN lefty.koality_value = 0 THEN IF(righty.koality_value = 0, 0.0, NULL)
                     WHEN (lefty.koality_inexact OR righty.koality_inexact)
                         AND isfinite(lefty.koality_value) AND isfinite(righty.koality_value)
                         AND ABS(righty.koality_value - lefty.koality_value)
-                        <= {self.FLOAT_TOLERANCE} * GREATEST(ABS(lefty.koality_value), ABS(righty.koality_value))
+                        <= GREATEST(
+                            {self.FLOAT_TOLERANCE} * GREATEST(ABS(lefty.koality_value), ABS(righty.koality_value)),
+                            COALESCE(lefty.koality_error, 0) + COALESCE(righty.koality_error, 0)
+                        )
                         THEN 0.0
+                    WHEN lefty.koality_value = 0 THEN IF(righty.koality_value = 0, 0.0, NULL)
                     ELSE (righty.koality_value - lefty.koality_value) / ABS(lefty.koality_value)
                 END"""
         return f"""
@@ -4271,7 +4451,7 @@ class RowDiffCheck(TwoTableCheck):
         return f"""
         {self._keys()}
         SELECT
-            COUNTIF({self.failing_key_condition()}) / NULLIF({keys}, 0) AS {self.name}
+            COUNTIF({self.failing_key_condition()}) * 1e0 / NULLIF({keys}, 0) AS {self.name}
         FROM
             keys
         """
@@ -5039,14 +5219,8 @@ class SourceQueryCheck(DataQualityCheck, abc.ABC):
         self.data_check_error = None
         if self.source_error is not None:
             return None
-        try:
-            return super().find_empty_table(duckdb_client)
-        except DatabaseError as e:
-            if isinstance(e.__cause__, duckdb.BinderException | duckdb.ConversionException) and not _is_missing_table(
-                e.__cause__,
-            ):
-                return None
-            raise
+        # Its columns' errors are kept by the base class (`_is_check_error`)
+        return super().find_empty_table(duckdb_client)
 
     def _check(self, duckdb_client: duckdb.DuckDBPyConnection, query: str) -> tuple[list[dict], QueryError]:
         """Run the check's query, unless its source query's result couldn't be fetched: then that is its error."""
@@ -6026,17 +6200,60 @@ class DriftCheck(DataQualityCheck):
             quantiles = ", ".join(repr(i / self.bins) for i in range(1, self.bins))
             # A bin is the number of edges below a value; equal edges (a frequent value) are one. A number's edges
             # are of DOUBLEs (`number_edge`): DuckDB cuts off a DECIMAL's at its scale; a date's or time's are of its
-            # values (https://github.com/ottogroup/koality/issues/664)
+            # values (https://github.com/ottogroup/koality/issues/664). An edge's position, (n - 1) * i / bins, is in
+            # integers: whole, the value there; else a number's is interpolated between the values around it by the
+            # remainder, a date's or time's by QUANTILE_CONT. QUANTILE_CONT computes the position in floating point,
+            # e.g. 62.99999999999999 for 0.7 of 91 values, an edge just below the value (and so it in the bin above)
+            # (https://github.com/ottogroup/koality/issues/703)
             groups = "binned"
             binning = f"""
-        edges AS (
-            SELECT DISTINCT
-                UNNEST(QUANTILE_CONT(value, [{quantiles}])) AS edge,
-                UNNEST(QUANTILE_CONT(TRY_CAST(value AS DOUBLE), [{quantiles}])) AS number_edge
+        quantiles AS (
+            SELECT
+                QUANTILE_CONT(value, [{quantiles}]) AS edges,
+                COUNT(*) - 1 AS last
             FROM
                 days
             WHERE
                 NOT is_current
+        ),
+        positions AS (
+            SELECT
+                edges[i] AS edge,
+                last * i // {self.bins} AS position,
+                last * i % {self.bins} AS remainder
+            FROM
+                quantiles, range(1, {self.bins}) AS bins(i)
+        ),
+        ranked AS (
+            SELECT
+                value,
+                TRY_CAST(value AS DOUBLE) AS number,
+                ROW_NUMBER() OVER (ORDER BY value) - 1 AS position
+            FROM
+                days
+            WHERE
+                NOT is_current
+        ),
+        edges AS (
+            SELECT DISTINCT
+                IF(remainder = 0, below.value, positions.edge) AS edge,
+                CASE
+                    WHEN remainder = 0 THEN below.number
+                    WHEN isfinite(below.number) AND isfinite(above.number)
+                        THEN below.number + (above.number - below.number) * remainder / {self.bins}
+                    -- QUANTILE_CONT's next to an infinity (its, not the NaN of inf - inf)
+                    ELSE TRY_CAST(positions.edge AS DOUBLE)
+                END AS number_edge
+            FROM
+                positions
+            LEFT JOIN
+                ranked AS below
+            ON
+                below.position = positions.position
+            LEFT JOIN
+                ranked AS above
+            ON
+                remainder > 0 AND above.position = positions.position + 1
         ),
         binned AS (
             SELECT
@@ -6051,14 +6268,14 @@ class DriftCheck(DataQualityCheck):
             binning = ""
         # NULL without rows on a side (GREATEST would skip the NULL)
         actual, expected = (
-            f"IF(ANY_VALUE({rows}) IS NULL, NULL, GREATEST(COUNT(*) FILTER (WHERE {side}) / ANY_VALUE({rows}), "
+            f"IF(ANY_VALUE({rows}) IS NULL, NULL, GREATEST(COUNT(*) FILTER (WHERE {side}) * 1e0 / ANY_VALUE({rows}), "
             f"{self.PSI_EPSILON}))"
             for side, rows in (("is_current", "current_rows"), ("NOT is_current", "reference_rows"))
         )
         raw = (
             """
-                COUNT(*) FILTER (WHERE is_current) / ANY_VALUE(current_rows) AS share,
-                COUNT(*) FILTER (WHERE NOT is_current) / ANY_VALUE(reference_rows) AS reference_share,"""
+                COUNT(*) FILTER (WHERE is_current) * 1e0 / ANY_VALUE(current_rows) AS share,
+                COUNT(*) FILTER (WHERE NOT is_current) * 1e0 / ANY_VALUE(reference_rows) AS reference_share,"""
             if unclamped
             else ""
         )

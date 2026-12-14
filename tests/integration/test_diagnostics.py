@@ -356,6 +356,28 @@ def test_an_errored_check_reports_its_query_and_error(conn: duckdb.DuckDBPyConne
     assert result["DIAGNOSTICS"]["query"].startswith("SELECT\n")
 
 
+def test_an_unfetched_source_query_s_error_shows_no_query() -> None:
+    """Not the check's query of a staged result that wasn't staged (https://github.com/ottogroup/koality/issues/723)."""
+    conn = duckdb.connect()
+    conn.execute("ATTACH ':memory:' AS src; CREATE TABLE src.t AS SELECT DATE '2024-01-10' AS d")
+    check = {
+        "check_type": "FreshnessCheck",
+        "unit": "hours",
+        "table": "t",
+        "check_column": "missing",
+        "upper_threshold": 1,
+        "filters": {"d": {"column": "d", "value": "2024-01-10", "type": "date"}},
+    }
+    config = {"name": "n", "database_setup": "", "database_accessor": "src", "defaults": {}}
+    config = Config.model_validate({**config, "check_bundles": [{"name": "b", "checks": [check]}]})
+
+    (result,) = CheckExecutor(config, duckdb_client=conn, send_alerts=False).run()
+
+    assert result["RESULT"] == "ERROR"
+    assert result["DIAGNOSTICS"].keys() == {"description", "error"}
+    assert "couldn't be fetched" in result["DIAGNOSTICS"]["error"]
+
+
 @pytest.mark.parametrize(
     ("query", "error"),
     [("SELECT nonsense FROM nowhere", "nowhere"), ("SELECT CAST(status AS INTEGER) AS value FROM t", "Conversion")],

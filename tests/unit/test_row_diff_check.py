@@ -106,8 +106,8 @@ def test_the_value_counts_missing_keys_only_if_asked() -> None:
     (check,) = create_checks(_config())
     (missing,) = create_checks(_config(count_missing=True))
 
-    assert "COUNTIF(koality_differs_0) / NULLIF(COUNTIF(koality_in_both), 0)" in check.query
-    assert "COUNTIF(NOT koality_in_both OR koality_differs_0) / NULLIF(COUNT(*), 0)" in missing.query
+    assert "COUNTIF(koality_differs_0) * 1e0 / NULLIF(COUNTIF(koality_in_both), 0)" in check.query
+    assert "COUNTIF(NOT koality_in_both OR koality_differs_0) * 1e0 / NULLIF(COUNT(*), 0)" in missing.query
 
 
 def test_keys_go_to_keys_table_only_with_it() -> None:

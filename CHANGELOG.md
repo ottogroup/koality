@@ -18,12 +18,6 @@ Types of changes:
 
 ### Added
 
-- `koality init` for several tables in one call: `--table` repeated, or `--tables` glob patterns of the database's
-  `schema.table` names (e.g. `sales.*`, all tables of a schema) with `--exclude`. One configuration with a bundle per
-  table, each with its own date filter or none; a table that can't be profiled is left out and named in the header.
-  A repeated `--table` kept only the last. `Backend.tables()` lists a database's tables (`DuckDBBackend`: DuckDB's
-  catalog; BigQuery, Snowflake and Redshift can't list theirs yet)
-  ([#632](https://github.com/ottogroup/koality/issues/632))
 - `SchemaCheck` takes `expected: previous`: the table's columns at the last run, which each run appends to the new
   `defaults.schema_table` (`keys_table`'s columns, the columns as JSON in `KEYS`), so a column `added`, `removed` or
   `retyped` since counts (`on`), without listing the columns ([#631](https://github.com/ottogroup/koality/issues/631))
@@ -35,6 +29,12 @@ Types of changes:
   failure isn't sent again every run, and `on: [recovered]` lists the checks that pass again; a webhook's checks
   then have their `previous_result` and `previous_metric`. `Backend.read_latest` reads each check's latest row
   ([#630](https://github.com/ottogroup/koality/issues/630))
+- `SECURITY.md`, how to report a vulnerability privately and the supported versions, and the docs' "Security model":
+  a configuration is code; only plain `koality validate` may run on a configuration from others, e.g. a pull
+  request's, in a job without secrets ([#745](https://github.com/ottogroup/koality/issues/745))
+- The results page's "Personal data": a failed check's diagnostics list values of the data, which go to the log,
+  `log_path`, the reports and the alerts, and `keys_table` keeps failing rows' keys; how to keep them out
+  ([#740](https://github.com/ottogroup/koality/issues/740))
 - `CheckExecutor.close()` and `with CheckExecutor(config) as executor:` close the connection the executor created,
   with what its `database_setup` attached, so another executor of the configuration can attach the same files; a
   connection passed in stays open. `koality validate --connect`, `explain --connect` and the Python examples use it
@@ -220,6 +220,29 @@ Types of changes:
 - `-o` sets the configuration's own settings too: `name`, `database_setup`, `database_accessor`,
   `extension_directory` and `time_zone`, e.g. `-o database_accessor=prod_db` for another environment's database
   ([#700](https://github.com/ottogroup/koality/issues/700))
+- An identifier filter's `each: true` gives a check a result per value of its list (e.g. per shop), as if the check were
+  written once per value: each value is compared to the thresholds alone, has its own row in `result_table` and
+  `keys_table`, its own `adaptive_thresholds` history and alert line, and a value without rows has missing data (the
+  values without rows share their table's one `data_exists` row, as all missing data does,
+  [#743](https://github.com/ottogroup/koality/issues/743)). One
+  line in the `defaults` fans out every check; reports keep the check's `bundle` and `index` for each of its results,
+  told apart by their `identifier`. With `aggregate_at_source`, checks differing only in their identifier filter's value
+  share one query at the source, with a row per value (`GROUP BY`), also when written one by one. Each created check has
+  its place in the config, `DataQualityCheck.origin` (bundle, its position, index), which replaces
+  `CheckExecutor.check_positions` (new in this release) ([#538](https://github.com/ottogroup/koality/issues/538))
+- A `cast` option for checks of one table: `TRY_CAST(column AS type)` wherever the check reads a column, e.g. text
+  dates or numbers in a staging table; a type alone (`cast: DATE`) for the checked column, or a mapping of columns to
+  types, merged key by key from the defaults. Filter columns aren't cast, and a cast column's metric name says its
+  type (e.g. `amount_as_decimal_18_2_range_ratio`). With `aggregate_at_source`, a cast check is computed at a source
+  DuckDB reads, but from fetched rows for BigQuery and Snowflake, which convert some text otherwise; a
+  `FreshnessCheck`'s latest value is read with it there
+  ([#455](https://github.com/ottogroup/koality/issues/455))
+- `koality init` for several tables in one call: `--table` repeated, or `--tables` glob patterns of the database's
+  `schema.table` names (e.g. `sales.*`, all tables of a schema) with `--exclude`. One configuration with a bundle per
+  table, each with its own date filter or none; a table that can't be profiled is left out and named in the header.
+  A repeated `--table` kept only the last. `Backend.tables()` lists a database's tables (`DuckDBBackend`: DuckDB's
+  catalog; BigQuery, Snowflake and Redshift can't list theirs yet)
+  ([#632](https://github.com/ottogroup/koality/issues/632))
 
 ### Changed
 
@@ -355,6 +378,33 @@ Types of changes:
   query. A source that can't skip rows by their date (e.g. a CSV file) is scanned once per part:
   `fetch_in_parts: false` (in the `defaults`, a bundle's defaults or on a check of the table) keeps a table's one fetch.
   `koality explain` shows each part ([#669](https://github.com/ottogroup/koality/issues/669))
+- A key that only a check sets (e.g. a `ValueSetCheck`'s `direction`, `metric_name`) in the `defaults` is still an
+  unknown key, now said to be an argument of those check types that isn't taken from the defaults
+  ([#744](https://github.com/ottogroup/koality/issues/744))
+- A `ValueSetCheck` (and `ValuesInSetCheck`, `RollingValuesInSetCheck`) whose `value_set` has a number or boolean
+  (e.g. `[1, 2]`) compares it as text with a text or ENUM column, as a set mixing text and numbers: DuckDB cast the
+  column to the numbers' type, counting `'01'` as `1` and erroring on text that isn't a number instead of failing. A
+  boolean is the text `'true'` or `'false'` then (not `'True'` or `'t'`). With `aggregate_at_source`, such a set is
+  computed in DuckDB where the source's SQL can't tell a text column by its type (see the entry of
+  [#585](https://github.com/ottogroup/koality/issues/585))
+  ([#546](https://github.com/ottogroup/koality/issues/546))
+- `koality validate --connect` binds the queries a run sends instead of looking names up, so that it fails where the run
+  would: at the source each table's fetch query, each query of aggregates computed at the source, each source query and
+  each query of a side in another database (`Backend.bind`: DuckDB binds a `LIMIT 0` of it, which reads no rows;
+  BigQuery's dry run; Snowflake's and Redshift's `EXPLAIN`), then each check's own queries in DuckDB on empty tables of
+  the columns and types those return (`DataQualityCheck.query_error`). So a type error or a function DuckDB lacks is
+  reported too, and no column the run binds is reported missing: an expression filter column computed at the source with
+  `aggregate_at_source` ([#650](https://github.com/ottogroup/koality/issues/650)), a schema-qualified column on a side
+  in another database or a schema's macro ([#668](https://github.com/ottogroup/koality/issues/668)). Each problem is the
+  run's error for the check (`Failed to load data for table orders: Binder Error: ...`), masked as the run's; the
+  message starts `Configuration '...' would fail when run:`, and a valid one ends `its queries bind on its database.`
+  Names are still looked up where a source's backend can't bind a query (`Backend.bind` raises `NotImplementedError`),
+  for what only the diagnostics read, and, without a `database_accessor`, a filter column's expression (the lookups of
+  [#599](https://github.com/ottogroup/koality/issues/599) and [#616](https://github.com/ottogroup/koality/issues/616)),
+  whose problem the bind may report too, so it can be listed twice for a check. Where a source can't tell a query's
+  columns without running it (BigQuery, Snowflake, Redshift), the checks' own queries on its data aren't bound. An error
+  a query raises only on rows (e.g. a filter value that can't be cast) still shows in the run only
+  ([#650](https://github.com/ottogroup/koality/issues/650))
 
 ### Deprecated
 
@@ -371,8 +421,21 @@ Types of changes:
 
 ### Fixed
 
-- `koality init --table 'sales."my.orders"'` names its bundle `my_orders`, not `orders"`: the table's own name, with
-  other characters than letters, digits and `_` as `_` ([#768](https://github.com/ottogroup/koality/issues/768))
+- Under `SET integer_division = true` (e.g. in `database_setup`), koality's SQL still divides as DOUBLEs:
+  `NullRatioCheck`'s, `MatchRateCheck`'s and `RowDiffCheck`'s shares and `DriftCheck`'s PSI shares (also in its
+  diagnostics) were integer divisions, 0 or 1, so e.g. any drift's PSI was about 0
+  ([#675](https://github.com/ottogroup/koality/issues/675))
+- `DriftCheck` with `bins`: an edge's position among the reference days' values is computed in integers, so an edge
+  at a whole position is the value there and a number's other edges are interpolated exactly, not QUANTILE_CONT's
+  floating-point result just below them (0.7 of 0 to 90 was 62.99999999999999, of 0 to 45 31.499999999999996), which
+  put a value equal to the edge in the bin above ([#703](https://github.com/ottogroup/koality/issues/703))
+- `ReconciliationCheck`: of an aggregate that is one `SUM(x)` or `AVG(x)` of DOUBLEs, a difference within the rounding
+  error the sums can carry is 0: each side's (n - 1) · 2^-53 of its `SUM(ABS(x))` of its n summed values, at most 1e-12
+  of it, computed with it (at its source too). So the same DOUBLEs netting to about 0 in another order reconcile, not
+  -50% or NULL ([#676](https://github.com/ottogroup/koality/issues/676))
+- An errored two-table check whose side in another database couldn't be read (or a source query check whose result
+  couldn't be fetched) has no `query` in its diagnostics, which showed the connection's own table in place of the
+  side's ([#723](https://github.com/ottogroup/koality/issues/723))
 - MySQL, MariaDB and Postgres: the rules for filters the extensions push wrongly into their scans (a backslash, negative
   infinity, a `FLOAT`, ENUM, `citext` or `character(n)` column) also hold without a `database_accessor`, for a table
   qualified with its catalog (e.g. `src.paths`), and for a DuckDB view over such a table, into whose scan DuckDB pushes
@@ -403,6 +466,20 @@ Types of changes:
 - A FreshnessCheck's or DateGapCheck's source query that fails names the check's table ("Failed to load the latest
   value of orders"), not its internal staged table, so `koality validate --connect` lists it once per check, not once
   per value of an identifier filter's `each` ([#759](https://github.com/ottogroup/koality/issues/759))
+- Snowflake (unverified): shares and averages computed with `aggregate_at_source` are of `CAST(1 AS DOUBLE)`, not
+  `1e0`, a fixed-point NUMBER there, which divided to 6 decimals, so a tiny share of failing rows was 0
+  ([#752](https://github.com/ottogroup/koality/issues/752))
+- Snowflake: a composite-key `DuplicateCheck` with `aggregate_at_source` counts on fetched rows, not on Snowflake's
+  `TO_VARCHAR` texts, which drop a timestamp's microseconds and a FLOAT's digits
+  ([#753](https://github.com/ottogroup/koality/issues/753))
+- BigQuery (unverified): a filter with `>` or `>=` a number on a `FLOAT64` column, or with a NaN value, is applied in
+  DuckDB only, as BigQuery dropped the NaN rows DuckDB selects (NaN is its largest number)
+  ([#754](https://github.com/ottogroup/koality/issues/754))
+- BigQuery (unverified): a run's results longer than BigQuery's 1 MB query limit (about 4,500) are inserted in several
+  statements; keys' INSERTs are kept below it too ([#755](https://github.com/ottogroup/koality/issues/755))
+- BigQuery and Snowflake (unverified): a text filter with `!=`, `NOT IN`, `NOT LIKE`, `<`, `<=`, `>` or `>=` is applied
+  in DuckDB only on a column a case-insensitive collation may compare (BigQuery: one with a collation; Snowflake: any
+  text column), as it would drop rows such as `'OK'` there ([#756](https://github.com/ottogroup/koality/issues/756))
 - Postgres `real` and MySQL/MariaDB `FLOAT` columns: a filter selects DuckDB's rows (`x = 0.1` those of 0.1). The
   extensions compared the value they push into their scan in double precision, where the stored `0.1` isn't `0.1`, so
   `x = 0.1` reported missing data. A filter on such a column is applied in DuckDB only, and a check with it isn't
@@ -865,6 +942,56 @@ Types of changes:
 - `koality init` passes over DuckDB's (and Postgres') infinite dates, read as 9999-12-31 or 0001-01-01, when it chooses
   the day to profile: it profiled that day, which no row has
   ([#717](https://github.com/ottogroup/koality/issues/717))
+- One rule for which errors of a check's data-exists query and, with a `database_accessor`, of its table's fetch are
+  the check's `ERROR` (`_is_check_error`): those of the data (a value that can't be cast or doesn't match a date
+  filter's `format`) and, but in the fetch its table's checks share, those of its SQL (binder, parser, a missing
+  function or type); a missing table, an interruption and other errors (e.g. IO, a broken file) stop the run.
+  Without a `database_accessor`, a filter column that's a syntax error (`amount > 0` compared with `= TRUE`) or
+  calls a missing function stopped the whole run (exit code 2, no report), while `koality validate --connect`
+  reported it as that check's error ([#747](https://github.com/ottogroup/koality/issues/747)); a date filter's value
+  that doesn't match its `format` (where DuckDB reads it, not BigQuery, Snowflake or Redshift) stopped it with and
+  without one. Each is now the `ERROR` of the checks reading those rows, and the other checks run
+  ([#749](https://github.com/ottogroup/koality/issues/749))
+- `koality explain` shows the time zone of a run's DuckDB session (the configuration's `time_zone`, or else UTC, with
+  `--connect` the zone `database_setup` left the session in), on which the days of the queries shown depend: a
+  `Time zone:` line with the `SET TimeZone` to run before a copied query, and `time_zone` and `time_zone_configured`
+  in the JSON ([#762](https://github.com/ottogroup/koality/issues/762))
+- `-o` gives a filter that takes a list of values (an identifier filter's `each`, `IN`, `NOT IN`, as a check's filter
+  is merged from the defaults; also a check's `each: false`, for one result over all of them) a YAML list
+  (`-o 'shop=[A, C]'`) instead of the one text value `[A, C]`, and an `IN` or `NOT IN` filter one value as the list of
+  it; a comma outside of a list (`-o shop=A,C`), which may separate values or be part of one, is an error for `each`
+  and `IN` instead of one value ([#763](https://github.com/ottogroup/koality/issues/763))
+- With a `database_accessor`, a filter column (or a check's column) that's a call or a cast, e.g. `upper(shop_id)` or
+  `CAST(ts AS DATE)`, works: a table's fetch selects the columns it reads, on which the checks compute it, instead of
+  the expression, on whose rows every check of the table failed with a Binder Error
+  ([#765](https://github.com/ottogroup/koality/issues/765))
+- Docs: with `identifier_format: filter_name` or `column_name`, every check needs an identifier filter, and the `-o`
+  examples of the configuration and getting-started pages work on the pages' configurations
+  ([#742](https://github.com/ottogroup/koality/issues/742), [#751](https://github.com/ottogroup/koality/issues/751));
+  `identifier_placeholder` names only naming-only identifier filters' results, which need those formats, and its
+  example is a valid configuration ([#750](https://github.com/ottogroup/koality/issues/750)); the docs test validates
+  the YAML blocks without check bundles (e.g. only `defaults`) and runs the pages' `koality` commands through
+  `koality explain`
+- Docs: missing data's result (four keys in Python, one `data_exists` row per table, date and result with the
+  identifiers joined) ([#743](https://github.com/ottogroup/koality/issues/743)); the adaptive thresholds' example of
+  checks with the same history ([#741](https://github.com/ottogroup/koality/issues/741)); `aggregate_at_source`'s cost,
+  BigQuery's 10 MiB minimum, `verbose`, `identifier_placeholder`, a filter's `format` and a check's own arguments in
+  the configuration page ([#744](https://github.com/ottogroup/koality/issues/744)); MaxCheck/MinCheck of a date or
+  text column, the checks' configuration errors raised when the checks are created, the `explain` sample
+  ([#751](https://github.com/ottogroup/koality/issues/751)); the landing page's features, check types and commands, as
+  the README's ([#748](https://github.com/ottogroup/koality/issues/748)); the Unreleased entries a later one
+  contradicted ([#746](https://github.com/ottogroup/koality/issues/746))
+- `keys_table` outside BigQuery and Snowflake was written in one INSERT of a parameter per value, which took DuckDB
+  about 20 KB of memory per row to prepare (about 2 GB for 100,000 keys); it's now one INSERT of a list per column
+  of up to 10,000 rows, more batch by batch (see the entry of [#694](https://github.com/ottogroup/koality/issues/694))
+  ([#553](https://github.com/ottogroup/koality/issues/553))
+- A `ValueSetCheck`, `ValuesInSetCheck` or `RollingValuesInSetCheck` whose `value_set` mixes text (or dates) with
+  numbers or booleans (e.g. `[x, 5]`) errored on a text column; such a set is compared as text with a text column, as
+  before with another one (with `aggregate_at_source`, computed at the source as the entry of
+  [#585](https://github.com/ottogroup/koality/issues/585) says)
+  ([#484](https://github.com/ottogroup/koality/issues/484))
+- `koality init --table 'sales."my.orders"'` names its bundle `my_orders`, not `orders"`: the table's own name, with
+  other characters than letters, digits and `_` as `_` ([#768](https://github.com/ottogroup/koality/issues/768))
 
 ### Security
 

@@ -75,8 +75,9 @@ FROM
 
 ## Pitfalls
 
-- Without a date filter, the check is a configuration error, and so is a date filter of several days (an operator
-  other than `=`): the window ends on its day ([#520](https://github.com/ottogroup/koality/issues/520)).
+- Without a date filter, the check is a configuration error (`koality validate` reports it; in Python, `create_checks`
+  and `executor.run()` raise a `KoalityError`, while `Config` accepts it), and so is a date filter of several days (an
+  operator other than `=`): the window ends on its day ([#520](https://github.com/ottogroup/koality/issues/520)).
 - A window without any rows isn't missing data (`data_exists`): all its days are gaps.
 - A table that starts within the window (e.g. a new one) has gaps before its first day: shorten `window_days`.
 - Days without rows on purpose (e.g. weekends of a business-day feed) are gaps too: allow them with

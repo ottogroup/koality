@@ -23,4 +23,4 @@ AVG(amount * 1e0)
 AVG(amount * 1e0)
 
 -- source aggregate (snowflake)
-AVG(amount * 1e0)
+AVG(amount * CAST(1 AS DOUBLE))

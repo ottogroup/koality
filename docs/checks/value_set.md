@@ -115,7 +115,8 @@ WHERE
   ([#585](https://github.com/ottogroup/koality/issues/585)).
 - A value that occurs only on some days (e.g. a shop that sells on weekdays) is missing on the others with
   `set_in_values`: lower `lower_threshold`.
-- With `reference_days` and no date filter, the check is a configuration error.
+- With `reference_days` and no date filter, the check is a configuration error (`koality validate` reports it; in
+  Python, `create_checks` and `executor.run()` raise a `KoalityError`, while `Config` accepts it).
 - A day without rows fails as missing data (`data_exists`), but with `reference_days` and `set_in_values`, where only
   a window without rows does: a day without rows misses all the days before's values, so its value is 0.
 - The value's name doesn't include `reference_days`: after changing it, a check's earlier results (e.g. the history

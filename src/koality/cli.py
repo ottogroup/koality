@@ -49,7 +49,7 @@ from typing import Annotated, Any, Literal, NoReturn, Union, get_args, get_origi
 import click
 import duckdb
 import yaml
-from pydantic import TypeAdapter, ValidationError
+from pydantic import ValidationError
 from yaml.nodes import ScalarNode, SequenceNode
 
 from koality.alerts import url_warnings
@@ -70,12 +70,14 @@ from koality.explain import failed_plans, to_json, to_text
 from koality.extensions import SETUP_INSTALL_HINT, ExtensionError, connect, interrupt_connections, load_extensions
 from koality.init import TEMPLATE, combine_configs, default_schema, matching_tables, propose_config, same_tables_once
 from koality.models import (
+    _BOOL,
     _CHECK_FIELDS,
     CHECK,
     SCHEMA_URL,
     Config,
     DiagnosticsConfig,
     ExtensionConfig,
+    OverwrittenFilterValue,
     _did_you_mean,
     _GlobalDefaults,
     _names,
@@ -85,6 +87,7 @@ from koality.models import (
     include_bundles,
     included_bundles_note,
     load_yaml,
+    yaml_list_of_scalars,
 )
 from koality.report import REPORT_FORMATS, ReportFormat, render
 from koality.utils import (
@@ -1010,10 +1013,6 @@ def _inherit_mapping(target: object, parts: list[str], *levels: dict[str, Any]) 
             return
 
 
-# As the config reads a boolean (e.g. diagnostics: false)
-_BOOL = TypeAdapter(bool)
-
-
 def _reads_as_false(value: object) -> bool:
     """Return whether the config reads `value` as false, also as an overwrite leaves it (e.g. "false", "off", 0).
 
@@ -1167,6 +1166,9 @@ def _set_filter_field(
         # Left for the config's validation to report
         return
 
+    if field_name == "value":
+        # Read as a list where the check's filter, merged from the defaults, takes one (`OverwrittenFilterValue`)
+        value = OverwrittenFilterValue(value)
     if filter_name not in filters:
         # Filter doesn't exist - create it with the specified field
         # This handles cases where the filter is inherited from defaults
@@ -1207,10 +1209,11 @@ def _set_single_field(
     filters = target.get("filters")
     if isinstance(filters, dict) and field_name in filters:
         filter_config = filters[field_name]
+        # Read as a list where the check's filter, merged from the defaults, takes one (`OverwrittenFilterValue`)
         if isinstance(filter_config, dict):
-            filter_config["value"] = value
+            filter_config["value"] = OverwrittenFilterValue(value)
         else:
-            filters[field_name] = value
+            filters[field_name] = OverwrittenFilterValue(value)
     elif (
         is_check_level
         and field_name not in _KNOWN_CHECK_FIELDS
@@ -1288,13 +1291,8 @@ def _list_of_names(value: str) -> list[str] | str:
     """
     if not ((text := value.strip()).startswith("[") and text.endswith("]")):
         return _names(value)  # ty:ignore[invalid-return-type] (a list, of text)
-    try:
-        node = yaml.compose(text, Loader=_YamlLoader)
-    except yaml.YAMLError:
-        return value
-    if isinstance(node, SequenceNode) and all(isinstance(item, ScalarNode) for item in node.value):
-        return [item.value for item in node.value]
-    return value
+    listed = yaml_list_of_scalars(text)
+    return value if listed is None else listed
 
 
 def _convert_value(field_name: str, value: str, *, of_model: bool = True) -> str | int | float | list[str]:
