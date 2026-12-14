@@ -6,6 +6,7 @@ https://github.com/ottogroup/koality/issues/368
 
 import datetime as dt
 import json
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, cast
 
@@ -128,6 +129,25 @@ def test_a_failing_write_fails_the_run(tmp_path: Path, monkeypatch: pytest.Monke
     assert log_path.is_file()
 
 
+def test_keys_that_can_t_be_written_leave_no_results() -> None:
+    """Written together, so that the run can run again without its results appended twice.
+
+    https://github.com/ottogroup/koality/issues/679
+    """
+    conn = duckdb.connect()
+    conn.execute(ORDERS)
+    columns = ", ".join(
+        f'"{name}" {type_}' for name, type_ in keys_columns("IDENTIFIER", DuckDBBackend.TYPE_NAMES).items()
+    )
+    # It has the run's columns, so it isn't refused before the checks, but its rows can't be inserted
+    conn.execute(f"CREATE TABLE failing_keys ({columns}, extra INTEGER NOT NULL)")
+
+    with pytest.raises(DatabaseError, match="neither the run's results nor its keys were persisted"):
+        CheckExecutor(_config(NULLS, result_table="dqm_results"), duckdb_client=conn, send_alerts=False).run()
+
+    assert conn.execute("SELECT COUNT(*) FROM dqm_results").fetchone() == (0,)
+
+
 def test_a_keys_table_in_a_missing_schema_fails_before_the_checks(tmp_path: Path) -> None:
     """Found before the checks query the source, not after they ran (https://github.com/ottogroup/koality/issues/552)."""
     config = _config(NULLS, keys_table="nope.failing_keys", log_path=str(tmp_path / "dqm.log"))
@@ -203,6 +223,156 @@ def test_duckdb_writes_the_keys_in_one_insert_of_a_list_per_column() -> None:
         "FROM failing_keys",
     ).fetchone()
     assert written == (10_000, 10_000, dt.date(2024, 1, 10), dt.datetime(2024, 1, 11), 0)  # noqa: DTZ001
+
+
+def test_duckdb_writes_more_keys_than_a_batch_in_one_insert_from_a_temp_table(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Bound a batch at a time into a TEMP table, then appended in one INSERT, so a failing row persists nothing.
+
+    https://github.com/ottogroup/koality/issues/694
+    """
+    monkeypatch.setattr(DuckDBBackend, "INSERT_BATCH_SIZE", 3)
+    conn = duckdb.connect()
+    statements: list[tuple[str, list]] = []
+
+    class Recording:
+        def __getattr__(self, name: str) -> object:
+            return getattr(conn, name)
+
+        def execute(self, sql: str, parameters: list | None = None) -> duckdb.DuckDBPyConnection:
+            statements.append((sql, parameters or []))
+            return conn.execute(sql, parameters)
+
+    backend = DuckDBBackend(cast("duckdb.DuckDBPyConnection", Recording()), "", None)
+    rows = [{"DATE": "2024-01-10", "METRIC_NAME": "m", "KEYS": json.dumps({"id": key})} for key in range(10)]
+    now = dt.datetime(2024, 1, 11, tzinfo=dt.UTC)
+
+    backend.write_keys("failing_keys", rows, "IDENTIFIER", now)
+
+    inserts = [(sql, parameters) for sql, parameters in statements if sql.startswith("INSERT")]
+    assert [len(parameters[-2]) for _, parameters in inserts[:-1]] == [3, 3, 3, 1]
+    staged = inserts[0][0].split()[2]
+    assert staged.startswith('"temp".main.koality_append_rows_')
+    assert all(sql.startswith(f"INSERT INTO {staged} SELECT ") for sql, _ in inserts[:-1])
+    assert inserts[-1][0].startswith('INSERT INTO "failing_keys" (')
+    assert inserts[-1][0].endswith(f" FROM {staged}")
+    written = conn.execute('SELECT COUNT(*), COUNT(DISTINCT "KEYS"), MIN("INSERT_TIMESTAMP") FROM failing_keys')
+    assert written.fetchone() == (10, 10, dt.datetime(2024, 1, 11))  # noqa: DTZ001
+    assert conn.execute("SELECT COUNT(*) FROM duckdb_tables() WHERE temporary").fetchone() == (0,)
+
+    # A row that can't be written, in the last batch: none of the batches' rows are
+    with pytest.raises(DatabaseError, match='Could not persist keys to "failing_keys"'):
+        backend.write_keys("failing_keys", [*rows, {"DATE": "not a date"}], "IDENTIFIER", now)
+    assert conn.execute("SELECT COUNT(*) FROM failing_keys").fetchone() == (10,)
+    assert conn.execute("SELECT COUNT(*) FROM duckdb_tables() WHERE temporary").fetchone() == (0,)
+
+
+@pytest.mark.parametrize("batch_size", [10, 3])
+def test_the_keys_insert_timestamp_is_the_instant_in_a_timestamptz_column(
+    batch_size: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In one INSERT and through the TEMP table, in a session time zone other than UTC.
+
+    https://github.com/ottogroup/koality/issues/684, https://github.com/ottogroup/koality/issues/694
+    """
+    monkeypatch.setattr(DuckDBBackend, "INSERT_BATCH_SIZE", batch_size)
+    conn = duckdb.connect()
+    conn.execute("SET TimeZone = 'America/Los_Angeles'")
+    names = {**keys_columns("IDENTIFIER", DuckDBBackend.TYPE_NAMES), "INSERT_TIMESTAMP": "TIMESTAMPTZ"}
+    conn.execute(f"CREATE TABLE failing_keys ({', '.join(f'"{name}" {type_}' for name, type_ in names.items())})")
+    rows = [{"DATE": "2024-01-10", "METRIC_NAME": "m", "KEYS": json.dumps({"id": key})} for key in range(5)]
+
+    DuckDBBackend(conn, "", None).write_keys(
+        "failing_keys",
+        rows,
+        "IDENTIFIER",
+        dt.datetime(2024, 1, 11, tzinfo=dt.UTC),
+    )
+
+    written = conn.execute(
+        """SELECT DISTINCT timezone('UTC', "INSERT_TIMESTAMP"), COUNT(*) FROM failing_keys GROUP BY 1""",
+    )
+    assert written.fetchall() == [(dt.datetime(2024, 1, 11), 5)]  # noqa: DTZ001
+
+
+def test_the_run_s_keys_are_made_as_the_backend_reads_them(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Not a list of them all: a backend writing them in batches holds a batch's rows.
+
+    https://github.com/ottogroup/koality/issues/694
+    """
+    monkeypatch.setattr(DuckDBBackend, "INSERT_BATCH_SIZE", 2)
+    written: list[Sequence[dict]] = []
+    append = DuckDBBackend._append  # noqa: SLF001
+
+    def recording(self: DuckDBBackend, table: str, rows: Sequence[dict], *arguments: Any) -> str:  # noqa: ANN401
+        if table == "failing_keys":
+            written.append(rows)
+        return append(self, table, rows, *arguments)
+
+    monkeypatch.setattr(DuckDBBackend, "_append", recording)
+    second = {**NULLS, "metric_name": "second", "diagnostics": {"key_columns": ["order_id"]}}
+
+    conn, _ = _run(_config(NULLS, second))
+
+    (rows,) = written
+    assert not isinstance(rows, list)
+    assert len(rows) == 6
+    as_listed = list(rows)
+    assert [rows[index] for index in range(6)] == as_listed == rows[:]
+    assert rows[-1] == as_listed[5]
+    assert rows[2:4] == as_listed[2:4]
+    assert as_listed[3] == {
+        "DATE": "2024-01-10",
+        "METRIC_NAME": "second",
+        "TABLE": "orders",
+        "IDENTIFIER": "ALL",
+        "COLUMN": "status",
+        "KEYS": '{"order_id": 1}',
+    }
+    with pytest.raises(IndexError):
+        rows[6]
+    assert len(_keys(conn)) == 6
+
+
+def test_each_row_is_made_once_and_a_third_party_backend_gets_a_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    """DuckDB reads a column at a time, from the rows made once; a backend of a third party gets a list, as before.
+
+    https://github.com/ottogroup/koality/issues/694
+    """
+    from koality import executor as executor_module  # noqa: PLC0415
+
+    made: list[str] = []
+    row = executor_module._KeysRows._row  # noqa: SLF001
+
+    def counted(check: object, keys: dict[str, Any]) -> dict[str, Any]:
+        made.append(json.dumps(keys))
+        return row(check, keys)  # ty: ignore[invalid-argument-type]
+
+    monkeypatch.setattr(executor_module._KeysRows, "_row", staticmethod(counted))  # noqa: SLF001
+
+    conn, _ = _run(_config(NULLS))
+
+    assert len(made) == len(_keys(conn)) == 3
+
+    received: list[object] = []
+
+    class ThirdParty(DuckDBBackend):
+        def write_keys(self, keys_table: str, rows: Sequence[dict], *arguments: Any) -> str:  # noqa: ANN401
+            received.append(rows)
+            return super().write_keys(keys_table, rows, *arguments)
+
+    monkeypatch.setattr(
+        CheckExecutor,
+        "result_backend",
+        property(lambda self: ThirdParty(self.duckdb_client, "", None)),
+    )
+    _run(_config(NULLS))
+
+    (rows,) = received
+    assert isinstance(rows, list)
+    assert len(rows) == 3
 
 
 def test_the_keys_are_strict_json() -> None:

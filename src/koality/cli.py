@@ -88,6 +88,7 @@ from koality.models import (
 )
 from koality.report import REPORT_FORMATS, ReportFormat, render
 from koality.utils import (
+    fixed_time_zone,
     mask_values,
     parse_date,
     sorted_values,
@@ -373,6 +374,11 @@ def _selection_options(verb: str) -> Callable[[Callable[..., Any]], Callable[...
     default=False,
     help="Don't send the configuration's alerts, e.g. for a trial run.",
 )
+@click.option(
+    "--progress/--no-progress",
+    default=None,
+    help="Show a progress bar of the checks on stderr, or not; by default only if stderr is a terminal.",
+)
 @_selection_options("run")
 @click.option(
     "--from",
@@ -390,6 +396,7 @@ def run(
     report_format: ReportFormat | None,
     output: Path | None,
     no_alerts: bool,  # noqa: FBT001
+    progress: bool | None,  # noqa: FBT001
     bundles: tuple[str, ...],
     check_types: tuple[str, ...],
     tags: tuple[str, ...],
@@ -477,6 +484,8 @@ def run(
     try:
         variables = _get_variables_with_env(database_setup_variable)
         config = _read_config(config_path, overwrites, variables)
+        # Relative days (e.g. today-30) of the config's time zone (https://github.com/ottogroup/koality/issues/687)
+        days = _days(first_day, last_day, config.time_zone)
         selection = Selection(bundles, check_types, tags, exclude_tags)
         _check_run(config, selection, days)
         check_executor = CheckExecutor(
@@ -485,6 +494,7 @@ def run(
             verbose=verbose,
             send_alerts=not no_alerts,
             masked_values=variables.values(),
+            progress=progress,
         )
         _run_and_report(check_executor, report_format, output, days)
     except click.UsageError:
@@ -544,15 +554,16 @@ def _check_selection(config: Config, selection: Selection) -> None:
         raise KoalityError(msg)
 
 
-def _days(first_day: str | None, last_day: str | None) -> list[dt.date]:
-    """Return the days from `first_day` to `last_day` (--from, --to), none without them."""
+def _days(first_day: str | None, last_day: str | None, time_zone: str | None = None) -> list[dt.date]:
+    """Return the days from `first_day` to `last_day` (--from, --to; relative ones in `time_zone`), none without."""
     if first_day is None and last_day is None:
         return []
     if first_day is None or last_day is None:
         msg = "--from and --to go together: the first and the last day of the range"
         raise click.UsageError(msg)
     try:
-        first, last = (dt.date.fromisoformat(parse_date(day)) for day in (first_day, last_day))
+        with fixed_time_zone(time_zone):
+            first, last = (dt.date.fromisoformat(parse_date(day)) for day in (first_day, last_day))
     except ValueError as e:
         msg = f"--from and --to take a date, e.g. 2024-01-31 or yesterday-7: {e}"
         raise click.UsageError(msg) from None
@@ -612,6 +623,11 @@ def _run_and_report(
         _write_report(check_executor, report_format, output)
 
 
+def _says_its_cause(error: BaseException) -> bool:
+    """Return whether `error`'s message already is or ends with its cause's, e.g. a DatabaseSetupError's."""
+    return str(error) == str(error.__cause__) or str(error).endswith(f": {error.__cause__}")
+
+
 def _with_causes(error: BaseException) -> str:
     """Return `error`'s message with its cause's, and theirs while a cause is a KoalityError with one too.
 
@@ -627,8 +643,8 @@ def _with_causes(error: BaseException) -> str:
             break
         seen.add(id(error))
         # Not a cause the message already ends with, e.g. that of the error naming a check's bundle, which ends with
-        # the check's own error (https://github.com/ottogroup/koality/issues/639)
-        if not text.endswith(f": {error}"):
+        # the check's own error (https://github.com/ottogroup/koality/issues/639), or is, e.g. a DatabaseSetupError's
+        if text != str(error) and not text.endswith(f": {error}"):
             text += f": {error}"
     # E.g. the attached databases of a missing table's (https://github.com/ottogroup/koality/issues/659)
     return "\n".join([text, *getattr(top, "__notes__", [])])
@@ -1459,7 +1475,7 @@ def validate(  # noqa: C901, PLR0912, PLR0915
         # DuckDB's interruption, e.g. of the connections a stop signal interrupts (`_stop_on_signals`)
         if _is_interruption(e):
             _exit_interrupted()
-        cause = f": {e.__cause__}" if isinstance(e, DatabaseError) and e.__cause__ else ""
+        cause = f": {e.__cause__}" if isinstance(e, DatabaseError) and e.__cause__ and not _says_its_cause(e) else ""
         msg = f"Could not check the queries of '{config_path}' on its database: {e}{cause}"
         raise RunError(_mask_variables(msg, variables)) from e
     except KeyboardInterrupt:
@@ -1490,7 +1506,7 @@ def _find_missing_columns(config: Config, variables: dict[str, str]) -> list[str
     try:
         problems = executor.find_missing_columns()
     finally:
-        executor.duckdb_client.close()
+        executor.close()
     # Checked here, where the run's database is, not by validate without --connect, which may run elsewhere (e.g. in
     # CI) (https://github.com/ottogroup/koality/issues/556)
     if config.defaults.log_path and (problem := _log_path_problem(config.defaults.log_path, config.defaults.log_mode)):
@@ -1643,7 +1659,7 @@ def explain(  # noqa: C901, PLR0912, PLR0915
     except duckdb.InterruptException:
         _exit_interrupted()
     except (KoalityError, ValueError, duckdb.Error) as e:
-        cause = f": {e.__cause__}" if isinstance(e, DatabaseError) and e.__cause__ else ""
+        cause = f": {e.__cause__}" if isinstance(e, DatabaseError) and e.__cause__ and not _says_its_cause(e) else ""
         msg = f"Could not explain '{config_path}': {e}{cause}"
         raise RunError(_mask_variables(msg, variables)) from e
     except KeyboardInterrupt:
@@ -1657,7 +1673,7 @@ def explain(  # noqa: C901, PLR0912, PLR0915
         raise SystemExit(EXIT_ERROR) from e
     finally:
         if executor is not None:
-            executor.duckdb_client.close()
+            executor.close()
     # Plans and plan errors may repeat what database_setup attached, so variable values are masked in them as in
     # error messages; masking the whole output would also hide the config's own text and could break the JSON
     for entry in [*explanation["checks"], *explanation["fetch_queries"]]:

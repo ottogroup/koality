@@ -34,6 +34,9 @@ from koality.utils import (
     TEXT_TIME_ZONE,
     SqlDialect,
     column_name_part,
+    date_format_problem,
+    day_of,
+    day_start,
     execute_query,
     flat_column,
     format_filter_value,
@@ -46,11 +49,13 @@ from koality.utils import (
     quote_identifier,
     quote_reserved,
     run_day,
+    run_time_zone,
     sorted_values,
     split_table_name,
     sql_literal,
     text_timestamptz,
     to_set,
+    today,
 )
 
 FLOAT_PRECISION = 4
@@ -268,22 +273,30 @@ def _quantile_name(quantile: float) -> str:
     return f"quantile_{format(Decimal(repr(quantile)).normalize(), 'f').replace('.', '_')}"
 
 
-def _epoch_us_utc(column: str) -> str:
+def _epoch_us_utc(column: str, time_zone: str | None = None) -> str:
     """Return the microseconds since 1970 of the timestamp or date `column` (a BIGINT), as DuckDB SQL.
 
     A TIMESTAMPTZ as the instant it is, a timestamp without a time zone (or a date, from the start of its day) as UTC,
-    in any session time zone (https://github.com/ottogroup/koality/issues/422); text (e.g. from SQLite) as a
-    timestamp in UTC, or in its time zone if it has one, which DuckDB's cast to TIMESTAMP would drop: one it can't
-    read is an error. Each branch binds for any of these types.
+    or in `time_zone` (https://github.com/ottogroup/koality/issues/687), in any session time zone
+    (https://github.com/ottogroup/koality/issues/422); text (e.g. from SQLite) as a timestamp without one, or in its
+    time zone if it has one, which DuckDB's cast to TIMESTAMP would drop: one it can't read is an error. Each branch
+    binds for any of these types.
     """
     text = f"upper(trim(CAST({column} AS VARCHAR)))"
     has_zone = f"{is_text_sql(column)} AND regexp_matches({text}, '{TEXT_TIME_ZONE}')"
     branches = [
         f"WHEN typeof({column}) = 'TIMESTAMP WITH TIME ZONE' THEN epoch_us(CAST({column} AS TIMESTAMPTZ))",
         f"WHEN {has_zone} THEN epoch_us({text_timestamptz(text)})",
-        f"ELSE epoch_us(CAST({column} AS TIMESTAMP))",
+        f"ELSE {_epoch_us_of_local(column, time_zone)}",
     ]
     return "CASE\n" + "".join(f"    {branch}\n" for branch in branches) + "END"
+
+
+def _epoch_us_of_local(value: str, time_zone: str | None) -> str:
+    """Return the microseconds since 1970 of the timestamp without a time zone (or date) `value`, in `time_zone`/UTC."""
+    if time_zone is None:
+        return f"epoch_us(CAST({value} AS TIMESTAMP))"
+    return f"epoch_us(timezone({sql_literal(time_zone)}, CAST({value} AS TIMESTAMP)))"
 
 
 def _is_nan(value: object) -> bool:
@@ -371,6 +384,24 @@ def source_filters(
     (https://github.com/ottogroup/koality/issues/526).
     """
     return {name: cfg for name, cfg in filters.items() if dialect.filter_at_source(cfg, table) != "none"}
+
+
+def _date_format(filter_name: str, filter_type: str, date_format: object) -> str:
+    """Return a filter's `format`, how the date filter's column holds its day, which the config model also checks.
+
+    https://github.com/ottogroup/koality/issues/686
+
+    Raises:
+        KoalityError: If the filter isn't the date filter, or the format doesn't work (see `date_format_problem`).
+
+    """
+    problem = date_format_problem(str(date_format))
+    if filter_type != "date" or problem:
+        msg = f"The filter '{filter_name}' has the format {date_format!r}, which " + (
+            problem or "only the date filter (type: date) takes"
+        )
+        raise KoalityError(msg)
+    return str(date_format)
 
 
 def _metric_name(metric_name: str | None) -> str | None:
@@ -667,8 +698,9 @@ class DataQualityCheck(abc.ABC):
         self.identifier_placeholder = identifier_placeholder
 
         #: The day the check runs for (see `run_day`), which relative date filters are of: its result's DATE without a
-        #: date filter's value (https://github.com/ottogroup/koality/issues/464)
-        self.run_day = run_day()
+        #: date filter's value (https://github.com/ottogroup/koality/issues/464); and the time zone of its days (None:
+        #: UTC), of the config's `time_zone` (https://github.com/ottogroup/koality/issues/687)
+        self.run_day, self.time_zone = run_day(), run_time_zone()
         # for where filter handling
         self.filters = self.get_filters(filters or {})
 
@@ -797,6 +829,16 @@ class DataQualityCheck(abc.ABC):
     def in_memory_date_column(self) -> str:
         """Return the date filter's column as in-memory queries name it (see `in_memory_name`), or "" without one."""
         return self.in_memory_name(str(self.date_filter["column"])) if self.date_filter else ""
+
+    @property
+    def date_format(self) -> str | None:
+        """Return the date filter's `format`, how its column holds its day (see `SqlDialect.date_column`)."""
+        return (self.date_filter or {}).get("format")
+
+    @property
+    def in_memory_day(self) -> str:
+        """Return the day of the date filter's column in in-memory queries, as a DuckDB date (see `date_column`)."""
+        return day_of(DUCKDB_DIALECT, self.in_memory_date_column, self.date_format)
 
     def _validate_table_names(self) -> None:
         """Fail at construction on malformed table names instead of when a query is assembled."""
@@ -1377,6 +1419,8 @@ class DataQualityCheck(abc.ABC):
             }
             if column is not None:
                 entry["column"] = column
+            if config_dict.get("format") is not None:
+                entry["format"] = _date_format(filter_name, filter_type, config_dict["format"])
 
             filters[filter_name] = entry
 
@@ -1532,7 +1576,7 @@ class DataQualityCheck(abc.ABC):
             # Cast date columns for proper comparison
             is_date_filter = filter_dict.get("type") == "date"
             if is_date_filter:
-                column = dialect.date_column(column)
+                column = day_of(dialect, column, filter_dict.get("format"))
 
             # Handle NULL values with IS NULL / IS NOT NULL
             if value is None:
@@ -1742,11 +1786,10 @@ class ColumnTransformationCheck(DataQualityCheck, abc.ABC):
         """Return the WHERE statement of the check's rows: with a window, its days (the day and the days before)."""
         if not self.days_before:
             return super().diagnostics_where()
-        date_col = self.in_memory_date_column
         date_val = str((self.date_filter or {}).get("value"))
         where = (
             "WHERE\n    "
-            f"CAST({date_col} AS DATE) BETWEEN (DATE '{date_val}' - INTERVAL {self.days_before} DAY) "
+            f"{self.in_memory_day} BETWEEN (DATE '{date_val}' - INTERVAL {self.days_before} DAY) "
             f"AND DATE '{date_val}'"
         )
         if where_statement := self._where(self.filters):
@@ -2175,7 +2218,7 @@ class ValueSetCheck(ColumnTransformationCheck):
 
     def _day(self) -> tuple[str, str]:
         """Return a row's day and the date filter's day, as in-memory SQL dates."""
-        return f"CAST({self.in_memory_date_column} AS DATE)", f"DATE '{self.date_filter_value}'"
+        return f"{self.in_memory_day}", f"DATE '{self.date_filter_value}'"
 
     def transformation_statement(self) -> str:
         """Return the SQL statement of the check's value (see the class's docstring)."""
@@ -2250,7 +2293,7 @@ class ValueSetCheck(ColumnTransformationCheck):
             if self._known or not dialect.counts_distinct_exactly:
                 return None
             date_column = str((self.date_filter or {}).get("column"))
-            day = dialect.date_column(dialect.column(date_column))
+            day = day_of(dialect, dialect.column(date_column), self.date_format)
             return self._history_share(column, day, dialect.date_literal(self.date_filter_value))
         # A set with a number or boolean is compared as text with a text column (see `_matches`)
         if (self.compared_as_text and dialect.is_text(column) is None) or (
@@ -4377,7 +4420,6 @@ class RelCountChangeCheck(DataQualityCheck):
             msg = "RelCountChangeCheck requires a filter with type='date'"
             raise KoalityError(msg)
 
-        date_col = self.in_memory_date_column
         date_val = self.date_filter["value"]
 
         # Without a count before, from none to some isn't no change: an unbounded increase, which an upper threshold
@@ -4386,16 +4428,16 @@ class RelCountChangeCheck(DataQualityCheck):
         WITH
             base AS (
                 SELECT
-                    CAST({date_col} AS DATE) AS date_col_cast,
+                    {self.in_memory_day} AS date_col_cast,
                     {self.count_statement()} AS dist_cnt
                 FROM
                     {self.table_ref(self.table)}
                 WHERE
-                    CAST({date_col} AS DATE) BETWEEN (DATE '{date_val}' - INTERVAL {self.rolling_days} DAY)
+                    {self.in_memory_day} BETWEEN (DATE '{date_val}' - INTERVAL {self.rolling_days} DAY)
                     AND DATE '{date_val}'
                 {where_statement}
                 GROUP BY
-                    CAST({date_col} AS DATE)
+                    {self.in_memory_day}
             ),
             rolling_avgs AS (
                 SELECT
@@ -4446,11 +4488,10 @@ class RelCountChangeCheck(DataQualityCheck):
             msg = "RelCountChangeCheck requires a filter with type='date'"
             raise KoalityError(msg)
 
-        date_col = self.in_memory_date_column
         date_val = self.date_filter["value"]
 
         # Laid out as the other checks' WHERE, the day's condition first (https://github.com/ottogroup/koality/issues/197)
-        where = f"WHERE\n    CAST({date_col} AS DATE) = DATE '{date_val}'"
+        where = f"WHERE\n    {self.in_memory_day} = DATE '{date_val}'"
         if where_statement := self._where(self.filters):
             where += "\nAND\n" + where_statement.removeprefix("WHERE\n")
         return f"{data_exists_query}\n{where}"
@@ -4570,7 +4611,7 @@ class RelChangeCheck(DataQualityCheck):
         """Return the CTE `days`: the aggregate (`koality_value`) of each day (`koality_day`) of the window."""
         column = "*" if self.check_column == "*" else self.in_memory_column
         aggregate = self.AGGREGATES[self.aggregate].format(column)
-        date_column = f"CAST({self.in_memory_date_column} AS DATE)"
+        date_column = f"{self.in_memory_day}"
         where = self._where(self.filters)
         where = "AND\n" + where.removeprefix("WHERE\n") if where else ""
         return f"""
@@ -4668,7 +4709,7 @@ class RelChangeCheck(DataQualityCheck):
 
     def assemble_data_exists_query(self) -> str:
         """Assemble the query that finds no rows on the checked day."""
-        where = f"WHERE\n    CAST({self.in_memory_date_column} AS DATE) = {self._day}"
+        where = f"WHERE\n    {self.in_memory_day} = {self._day}"
         if where_statement := self._where(self.filters):
             where += "\nAND\n" + where_statement.removeprefix("WHERE\n")
         return f"""
@@ -4779,7 +4820,8 @@ class IqrOutlierCheck(ColumnTransformationCheck):
             msg = "IqrOutlierCheck requires a date filter for the IQR calculation."
             raise KoalityError(msg)
 
-        date_col = self.in_memory_date_column
+        # As before a date filter's format (https://github.com/ottogroup/koality/issues/686), DATE() of its column
+        day = f"DATE({self.in_memory_date_column})" if self.date_format is None else self.in_memory_day
         date_val = self.date_filter["value"]
 
         filters = {k: v for k, v in self.filters.items() if v["type"] != "date"}
@@ -4805,12 +4847,12 @@ class IqrOutlierCheck(ColumnTransformationCheck):
         WITH
             base AS (
                 SELECT
-                    DATE({date_col}) AS koality_day,
+                    {day} AS koality_day,
                     {self.in_memory_column} AS koality_value
                 FROM
                     {self.table_ref(self.table)}
                 WHERE
-                    DATE({date_col}) BETWEEN (DATE '{date_val}' - INTERVAL {self.interval_days} DAY)
+                    {day} BETWEEN (DATE '{date_val}' - INTERVAL {self.interval_days} DAY)
                     AND DATE '{date_val}'
                     {where_statement}
             ),
@@ -4915,7 +4957,7 @@ class IqrOutlierCheck(ColumnTransformationCheck):
         if self.date_filter:
             # Laid out as the other checks' WHERE, the day's condition first
             # (https://github.com/ottogroup/koality/issues/197)
-            where = f"WHERE\n    CAST({self.in_memory_date_column} AS DATE) = DATE '{self.date_filter['value']}'"
+            where = f"WHERE\n    {self.in_memory_day} = DATE '{self.date_filter['value']}'"
             if where_statement:
                 where += "\nAND\n" + where_statement.removeprefix("WHERE\n")
             where_statement = where
@@ -5081,11 +5123,20 @@ class FreshnessCheck(SourceQueryCheck):
             upper_threshold=upper_threshold,
             **options,
         )
+        if self.date_format is not None and _column_key(str((self.date_filter or {}).get("column"))) == _column_key(
+            check_column,
+        ):
+            # Its values aren't timestamps (https://github.com/ottogroup/koality/issues/686)
+            msg = (
+                f"FreshnessCheck can't check the date filter's own column {check_column!r} with a format "
+                f"({self.date_format!r}): its values aren't timestamps; check a timestamp column of the table"
+            )
+            raise KoalityError(msg)
         #: The last day whose rows count, None for all
         self.last_day: dt.date | None = None
         if reference == "date" and self.date_filter and self.date_filter.get("value") is not None:
             self.last_day = dt.date.fromisoformat(parse_date(str(self.date_filter["value"])))
-        elif self.run_day < dt.datetime.now(tz=dt.UTC).date():
+        elif self.run_day < today(self.time_zone):
             # A run for a past day (`create_checks(config, day=...)`), whose results' DATE it is, measures as at its end
             # (https://github.com/ottogroup/koality/issues/492)
             self.last_day = self.run_day
@@ -5103,7 +5154,7 @@ class FreshnessCheck(SourceQueryCheck):
         if self.last_day is None:
             return now
         # The end of the day, or now while the day lasts (e.g. a date filter of today)
-        return min(dt.datetime.combine(self.last_day + dt.timedelta(days=1), dt.time()), now)
+        return min(day_start(self.last_day + dt.timedelta(days=1), self.time_zone), now)
 
     @property
     def date_column(self) -> str | None:
@@ -5151,7 +5202,7 @@ class FreshnessCheck(SourceQueryCheck):
                 self.check_column,
             )
             # Read as the latest value is (a text timestamp in its time zone)
-            bound = dialect.through_day(latest, day)
+            bound = self._through_day(dialect, latest, day)
             # A cast value that can't be converted is kept, so its rows count as data (`koality_values`), if another
             # column bounds them to the day: otherwise rows of any day would count
             conditions = [f"({bound} OR {latest} IS NULL)" if latest != raw and other_date_column else bound]
@@ -5159,10 +5210,23 @@ class FreshnessCheck(SourceQueryCheck):
             if other_date_column:
                 # Also on the date filter's column: rows of later days don't count, and a partitioned source (e.g.
                 # BigQuery with require_partition_filter) gets a filter on its partition column; not cast
-                conditions.append(dialect.through_day(dialect.column(str(self.date_column)), day))
+                date_column = dialect.column(str(self.date_column))
+                conditions.append(
+                    self._through_day(dialect, date_column, day)
+                    if self.date_format is None
+                    else f"{day_of(dialect, date_column, self.date_format)} <= {dialect.date_literal(day)}",
+                )
             for condition in conditions:
                 where = f"{where}\n    AND {condition}" if where else f"WHERE\n    {condition}"
         return where
+
+    def _through_day(self, dialect: SqlDialect, column: str, day: str) -> str:
+        """Return `dialect.through_day` of `column` and `day`, in the check's time zone.
+
+        Only with the config's `time_zone`, which a third party's backend may not take
+        (https://github.com/ottogroup/koality/issues/687).
+        """
+        return dialect.through_day(column, day, self.time_zone) if self.time_zone else dialect.through_day(column, day)
 
     @property
     def source_label(self) -> str:
@@ -5181,13 +5245,17 @@ class FreshnessCheck(SourceQueryCheck):
         # DuckDB can't read is an error (https://github.com/ottogroup/koality/issues/423,
         # https://github.com/ottogroup/koality/issues/481)
         text = "upper(trim(latest))"
+        local = _epoch_us_of_local("latest", self.time_zone)
         latest = (
             f"CASE WHEN regexp_matches({text}, '{TEXT_TIME_ZONE}') THEN epoch_us({text_timestamptz(text)}) "
-            "ELSE epoch_us(CAST(latest AS TIMESTAMP)) END"
+            f"ELSE {local} END"
             if self._latest_is_text and self.text_as_instant
-            else "epoch_us(CAST(latest AS TIMESTAMP))"
+            else local
             if self._latest_is_text
             else "epoch_us(latest)"
+            if self.time_zone is None
+            # A date or timestamp without a time zone in the config's (https://github.com/ottogroup/koality/issues/687)
+            else f"CASE WHEN typeof(latest) = 'TIMESTAMP WITH TIME ZONE' THEN epoch_us(latest) ELSE {local} END"
         )
         # Unrounded, so that a second over a threshold fails in any unit: whole microseconds (as HUGEINTs, which
         # DuckDB's extreme timestamps don't overflow), divided once (`* 1e0`: also under `SET integer_division = true`)
@@ -5331,8 +5399,8 @@ class LagCheck(ColumnTransformationCheck):
 
     def transformation_statement(self) -> str:
         """Return the SQL statement of the quantile of the lags in `unit`."""
-        start = _epoch_us_utc(self.read_name(self.start_column))
-        end = _epoch_us_utc(self.read_name(self.end_column))
+        start = _epoch_us_utc(self.read_name(self.start_column), self.time_zone)
+        end = _epoch_us_utc(self.read_name(self.end_column), self.time_zone)
         # Of whole microseconds (as HUGEINTs, which DuckDB's extreme timestamps don't overflow), divided once,
         # unrounded (https://github.com/ottogroup/koality/issues/643)
         lag = f"(\nCAST({end} AS HUGEINT)\n-\n{start}\n)"
@@ -5437,7 +5505,7 @@ class DateGapCheck(SourceQueryCheck):
         It applies the check's filters, with the window's days instead of the date filter's day (`source_where`).
         `table_ref` is how the source names the table (by default as in DuckDB itself).
         """
-        day = dialect.date_column(dialect.column(self.check_column))
+        day = day_of(dialect, dialect.column(self.check_column), self.date_format)
         return f"""
         SELECT
             {day} AS koality_day,
@@ -5457,7 +5525,7 @@ class DateGapCheck(SourceQueryCheck):
             self.table,
         )
         where = self.assemble_where_statement(filters, strip_dotted_columns=False, dialect=dialect)
-        day = dialect.date_column(dialect.column(self.check_column))
+        day = day_of(dialect, dialect.column(self.check_column), self.date_format)
         first, last = (dialect.date_literal(date.isoformat()) for date in (self.first_day, self.last_day))
         window = f"{day} BETWEEN {first} AND {last}"
         return f"{where}\n    AND {window}" if where else f"WHERE\n    {window}"
@@ -5898,7 +5966,7 @@ class DriftCheck(DataQualityCheck):
 
     def _date_column(self) -> str:
         """Return the date filter's column cast to a date, flattened as fetched (see `in_memory_date_column`)."""
-        return f"CAST({self.in_memory_date_column} AS DATE)"
+        return f"{self.in_memory_day}"
 
     def _rows(self) -> str:
         """Return the CTEs `days` (the rows: `is_current` and `value`) and `counts` (each side's number of rows)."""

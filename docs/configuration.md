@@ -16,6 +16,7 @@ extensions:                     # DuckDB extensions to install (if missing) and 
 extension_directory: string     # Where extensions are installed (optional, DuckDB's default otherwise)
 database_setup: string          # SQL to set up database connections (optional)
 database_accessor: string       # Database accessor prefix for tables (optional: tables in DuckDB itself)
+time_zone: string               # The time zone of the run's days, e.g. Europe/Berlin (optional: UTC)
 
 defaults:                       # Global default settings (optional)
   monitor_only: bool            # If true, checks don't fail the run
@@ -157,6 +158,30 @@ and reads a `TEMP` table of that name instead. It never reads a table from any o
 
 For BigQuery, `table` (e.g. `dataset.table` or `project.dataset.table`) is put in backticks, part by part if a part
 is quoted.
+
+### time_zone
+
+koality's days are UTC days by default. A team whose data is in local days sets the time zone of the run's days, an
+IANA name ([#687](https://github.com/ottogroup/koality/issues/687)):
+
+```yaml
+time_zone: Europe/Berlin
+```
+
+It is the zone of:
+
+- `today`, `yesterday` and `tomorrow` (also in `--from/--to`), and the results' `DATE` without a date filter: a run
+  at 08:00 in Sydney checks Sydney's yesterday;
+- the DuckDB session while the checks run (`SET TimeZone` as a run starts, also on a connection passed to
+  `CheckExecutor`, and set back to the session's own zone as it ends, also on an error), so a date filter takes a
+  `TIMESTAMPTZ`'s (and an epoch `format`'s) day there;
+- a [FreshnessCheck](checks/freshness.md)'s day: its end, and where a `TIMESTAMPTZ`'s rows are cut;
+- timestamps without a time zone (and dates) a FreshnessCheck or [LagCheck](checks/lag.md) reads: their local time.
+
+`INSERT_TIMESTAMP` and the reports' times stay UTC. Without `time_zone`, all of it is UTC, as before (a `SET TimeZone`
+in `database_setup` then changes only the session's). BigQuery, Snowflake and Redshift compute a timestamp's day in
+their own SQL and time zone, so `time_zone` is an error with them for now (when `koality run` reads from them; a
+`result_accessor` there is fine); the databases DuckDB attaches take it.
 
 ### Computing aggregates at the source
 
@@ -696,8 +721,9 @@ When `type: date` is set, the value is automatically parsed as a date. Supported
 
 A value that isn't a date is a configuration error. The date filter's value is its results' `DATE`, so it takes one
 date, not a list; without a value (e.g. `value: null` with `operator: "!="`, any date), the results' `DATE` is the
-day the check runs (UTC). A run has one day, the one its checks are created on as it starts, which relative dates
-are of too, also when it runs past midnight UTC ([#464](https://github.com/ottogroup/koality/issues/464)).
+day the check runs (UTC, or in [`time_zone`](#time_zone)). A run has one day, the one its checks are created on as it
+starts, which relative dates are of too, also when it runs past midnight
+([#464](https://github.com/ottogroup/koality/issues/464)).
 `koality run --from/--to` runs a range of days, the date filter on each
 ([details](getting-started.md#run-a-range-of-days)).
 
@@ -705,6 +731,35 @@ The column is converted to a date (`CAST(column AS DATE)`): a `DATE`, `TIMESTAMP
 value of the column that DuckDB can't convert (e.g. an empty text) is an `ERROR` of the checks filtering on it, and
 with a `database_accessor` of all checks reading the table's rows, which are fetched in one query; the other tables'
 checks run.
+
+A column that holds its day otherwise takes a `format` ([#686](https://github.com/ottogroup/koality/issues/686)):
+
+| `format` | The column | Its day |
+|---|---|---|
+| a strptime format, e.g. `"%Y%m%d"` or `"%d.%m.%Y"` | text or an integer, e.g. `20240105` or `05.01.2024` | as written |
+| `epoch_s` | seconds since 1970-01-01 (a number) | as a `TIMESTAMPTZ`'s: its UTC day, or in `time_zone` |
+| `epoch_ms` | milliseconds since 1970-01-01 (a number) | as a `TIMESTAMPTZ`'s: its UTC day, or in `time_zone` |
+
+```yaml
+filters:
+  partition_date:
+    column: order_day     # e.g. 20240105
+    value: yesterday
+    type: date
+    format: "%Y%m%d"
+```
+
+Every check reads the day so (the fetch from a `database_accessor`, `aggregate_at_source`, the windows of rolling
+checks, a `DateGapCheck`'s days, a `FreshnessCheck`'s cut), in the source's SQL where the source runs it: DuckDB's
+`strptime`; BigQuery's `PARSE_DATETIME`, with `%Y`, `%y`, `%m`, `%d`, `%H`, `%M`, `%S` and `%b`, which it reads as
+strptime does; Snowflake's and Redshift's format elements, with `%Y`, `%m`, `%b`, `%d`, `%H`, `%M`, `%S` and `%f` (not
+`%y`: they read `69` as 2069). Another directive there is an error when the run builds its queries. A format with a
+time zone (`%z`, `%Z`) isn't supported. Only the date filter (`type: date`) takes a `format`; its `value` is written as
+always (e.g. `2024-01-05` or `yesterday`). The column converted can't prune a source's partitions (e.g. a BigQuery
+table partitioned by an integer range of `order_day`), so the source reads all of them, and a table that requires a
+partition filter needs another filter on its partition column. A FreshnessCheck can't check the date filter's own
+column with a `format`, whose values aren't timestamps. A value that doesn't match the format (e.g. a `0` for an
+unknown day) is an error, as a text that isn't a date without one.
 
 ```yaml
 filters:

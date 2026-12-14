@@ -1,10 +1,12 @@
 # Copyright (c) 2026 koality maintainers
 """Module containing the actual check execution logic."""
 
+import bisect
 import contextlib
 import copy
 import datetime as dt
 import functools
+import itertools
 import json
 import logging
 import math
@@ -15,9 +17,10 @@ import time
 import traceback
 import uuid
 from collections import defaultdict
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Generator, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
-from typing import Any, Literal, NamedTuple, Self, cast
+from types import TracebackType
+from typing import Any, Literal, NamedTuple, Self, cast, overload
 
 import duckdb
 from tqdm import tqdm
@@ -52,7 +55,7 @@ from koality.checks import (
     staged_table_ref,
     validate_table_name,
 )
-from koality.exceptions import CheckError, DatabaseError, KoalityError
+from koality.exceptions import CheckError, DatabaseError, DatabaseSetupError, KoalityError, wrapped_error
 from koality.extensions import connect, load_extensions
 from koality.models import (
     _CHECK_FIELDS_BY_TYPE,
@@ -66,7 +69,9 @@ from koality.utils import (
     _PLAIN_NAME,
     DUCKDB_DIALECT,
     attached_databases,
+    day_of,
     fixed_run_day,
+    fixed_time_zone,
     flat_column,
     format_sql,
     has_unterminated_name,
@@ -77,6 +82,7 @@ from koality.utils import (
     quote_identifier,
     run_day,
     split_table_name,
+    sql_literal,
     warning_of_created_databases,
 )
 
@@ -321,7 +327,8 @@ def day_configs(
         KoalityError: If a selected check has no date filter with a value, or the date filters are on several days.
 
     """
-    today = run_day()
+    with fixed_time_zone(config.time_zone):
+        today = run_day()
     with fixed_run_day(today):
         anchor = _date_filter_day(config, selection)
         moved = []
@@ -409,7 +416,8 @@ def create_checks(
             identifier and DATE, so their results couldn't be told apart.
 
     """
-    with fixed_run_day(day or run_day()):
+    # Today in the config's time zone (https://github.com/ottogroup/koality/issues/687)
+    with fixed_time_zone(config.time_zone), fixed_run_day(day or run_day()):
         return _create_checks(config, database_provider)
 
 
@@ -888,7 +896,9 @@ def _date_window(check: DataQualityCheck) -> dict[str, Any] | None:
         # All days up to the date, also of a window reaching before year 1
         start_iso = None
     # A tuple of ISO dates, which is hashable
-    return {"column": date_col, "operator": "BETWEEN", "value": (start_iso, end_iso), "type": "date"}
+    window = {"column": date_col, "operator": "BETWEEN", "value": (start_iso, end_iso), "type": "date"}
+    # How its column holds its day (https://github.com/ottogroup/koality/issues/686)
+    return {**window, "format": date_filter["format"]} if date_filter.get("format") is not None else window
 
 
 def data_requirements(checks: Iterable[DataQualityCheck]) -> defaultdict[str, defaultdict[str, set]]:
@@ -1240,7 +1250,7 @@ def _group_condition(
         if name != "__date_range__":
             filters[name] = cfg
             continue
-        column = backend.date_column(backend.column(str(cfg["column"])))
+        column = day_of(backend, backend.column(str(cfg["column"])), cfg.get("format"))
         start, end = cfg["value"]
         if start:
             ranges.append(f"{column} BETWEEN {backend.date_literal(start)} AND {backend.date_literal(end)}")
@@ -1556,6 +1566,56 @@ def _check_settings(config: Config) -> None:
             validate_table_name(table, name)
 
 
+class _KeysRows(Sequence[dict[str, Any]]):
+    """The `keys_table` rows of checks' failing keys (see `CheckExecutor.write_failing_keys`), made when read.
+
+    So a backend writing them in batches holds a batch's rows, not all of them
+    (https://github.com/ottogroup/koality/issues/694).
+    """
+
+    def __init__(self, checks: Iterable[DataQualityCheck]) -> None:
+        self._checks = [check for check in checks if check.result is not None and check.failing_keys]
+        # The index after each check's last row: the rows of the checks up to it
+        self._ends = list(itertools.accumulate(len(check.failing_keys) for check in self._checks))
+
+    def __len__(self) -> int:
+        return self._ends[-1] if self._ends else 0
+
+    @staticmethod
+    def _row(check: DataQualityCheck, keys: dict[str, Any]) -> dict[str, Any]:
+        # Imported here: koality.report imports this module
+        from koality.report import _plain  # noqa: PLC0415
+
+        result = check.result or {}
+        return {
+            "DATE": result["DATE"],
+            "METRIC_NAME": result["METRIC_NAME"],
+            "TABLE": result["TABLE"],
+            check.identifier_column: check.identifier,
+            "COLUMN": result["COLUMN"],
+            # Key columns differ between checks, so a JSON object of each row's; strict JSON, as in the reports
+            "KEYS": json.dumps(_plain(keys), ensure_ascii=False),
+        }
+
+    def __iter__(self) -> Iterator[dict[str, Any]]:
+        return (self._row(check, keys) for check in self._checks for keys in check.failing_keys)
+
+    @overload
+    def __getitem__(self, index: int) -> dict[str, Any]: ...
+    @overload
+    def __getitem__(self, index: slice) -> list[dict[str, Any]]: ...
+    def __getitem__(self, index: int | slice) -> dict[str, Any] | list[dict[str, Any]]:
+        if isinstance(index, slice):
+            return [self[position] for position in range(*index.indices(len(self)))]
+        position = index + len(self) if index < 0 else index
+        if not 0 <= position < len(self):
+            msg = "keys row index out of range"
+            raise IndexError(msg)
+        number = bisect.bisect_right(self._ends, position)
+        check = self._checks[number]
+        return self._row(check, check.failing_keys[position - (self._ends[number - 1] if number else 0)])
+
+
 class CheckExecutor:
     """Provide all the logic to actually run checks.
 
@@ -1579,6 +1639,41 @@ class CheckExecutor:
             The executor's `log_path` attribute (the config's, or None without `writes_log`) is where its runs write;
             set after creating it, it takes another file, or None for none. With it, a `log_path` that can't be
             written is refused when the executor is created (https://github.com/ottogroup/koality/issues/556).
+        progress: Whether a run shows a progress bar of its checks on stderr: by default only if stderr is a terminal
+            and tqdm's environment variable TQDM_DISABLE isn't set (https://github.com/ottogroup/koality/issues/692).
+
+    An executor that created its connection (without `duckdb_client`) keeps it, and what its `database_setup`
+    attached, open for further runs until `close()`; used as a context manager, it's closed at the end of the `with`
+    block (https://github.com/ottogroup/koality/issues/691):
+
+    ```python
+    from koality import CheckExecutor
+    from koality.models import Config
+
+    config = Config.model_validate(
+        {
+            "name": "shop",
+            "database_setup": "CREATE TABLE orders AS SELECT 1 AS amount;",
+            "check_bundles": [
+                {
+                    "name": "orders",
+                    "checks": [
+                        {"check_type": "CountCheck", "table": "orders", "check_column": "*", "lower_threshold": 1},
+                    ],
+                },
+            ],
+        },
+    )
+    with CheckExecutor(config, send_alerts=False) as executor:
+        results = executor.run()
+    ```
+
+    Raises:
+        DatabaseSetupError: If the config's `database_setup` fails (a `DatabaseError`, and DuckDB's `duckdb.Error` as
+            before, with DuckDB's error as its cause).
+        DatabaseError: If the `database_accessor` isn't attached.
+        KoalityError: If the `log_path` can't be written, or an extension can't be installed or loaded
+            (`ExtensionError`).
 
     """
 
@@ -1592,6 +1687,7 @@ class CheckExecutor:
         writes_log: bool = True,
         masked_values: Iterable[str] = (),
         selection: Selection = Selection(),  # noqa: B008 - immutable
+        progress: bool | None = None,
     ) -> None:
         """Initialize the check executor with configuration and optional DuckDB client.
 
@@ -1601,6 +1697,7 @@ class CheckExecutor:
         """
         self.send_alerts = send_alerts
         self.selection = selection
+        self.progress = progress
         # A single value is one, not its characters
         self.masked_values = (masked_values,) if isinstance(masked_values, str) else tuple(masked_values)
         self.verbose = config.defaults.verbose if verbose is None else verbose
@@ -1637,6 +1734,9 @@ class CheckExecutor:
             self.duckdb_client = (
                 duckdb_client if duckdb_client is not None else connect(self.config.extension_directory)
             )
+            # What `close()` closes, also if `duckdb_client` is replaced afterwards
+            self._created_connection = self.duckdb_client if self._owns_connection else None
+            self._closed = False
         except (Exception, KeyboardInterrupt) as e:
             self._report_run_error(e, alert=writes_log)
             raise
@@ -1645,14 +1745,16 @@ class CheckExecutor:
             if self._owns_connection:
                 load_extensions(self.duckdb_client, self.config.extensions)
                 with warning_of_created_databases(self.config.database_setup, self.masked_values):
-                    self.duckdb_client.query(self.config.database_setup)
+                    self._run_database_setup()
             if self.config.database_accessor:
                 self.database_provider = identify_database_provider(self.duckdb_client, self.config.database_accessor)
         except BaseException as e:
             # Before closing, so that a failing close() doesn't leave an earlier run's log file
             if isinstance(e, Exception | KeyboardInterrupt):
-                # Also to the alerts, but not from an executor that doesn't run the checks (e.g. validate --connect)
-                self._report_run_error(e, alert=writes_log)
+                # Also to the alerts, but not from an executor that doesn't run the checks (e.g. validate --connect);
+                # DuckDB's error, whose type they name, not its wrapper's
+                reported = e.__cause__ if isinstance(e, DatabaseSetupError) and e.__cause__ else e
+                self._report_run_error(reported, alert=writes_log)
             # Nobody gets the executor, so its own connection would stay open
             if self._owns_connection:
                 self.duckdb_client.close()
@@ -1691,6 +1793,42 @@ class CheckExecutor:
         self._untyped: set[str] = set()
         self._unbindable: set[str] = set()
         self._unbound_checks: set[int] = set()
+
+    def _run_database_setup(self) -> None:
+        """Run the config's `database_setup`, raising its error as a DatabaseSetupError, a DatabaseError and DuckDB's.
+
+        So `except KoalityError` and the earlier `except duckdb.Error` both catch it; an interruption stays DuckDB's
+        (https://github.com/ottogroup/koality/issues/693).
+        """
+        try:
+            self.duckdb_client.query(self.config.database_setup)
+        except duckdb.InterruptException:
+            raise
+        except duckdb.Error as e:
+            raise wrapped_error(DatabaseSetupError, e) from e
+
+    def close(self) -> None:
+        """Close the connection the executor created, with what its `database_setup` attached; again does nothing.
+
+        A connection passed as `duckdb_client`, or assigned to it afterwards, stays open: it's the caller's. Called at
+        the end of a `with` block of the executor (https://github.com/ottogroup/koality/issues/691).
+        """
+        if self._created_connection is not None:
+            self._created_connection.close()
+            self._closed = True
+
+    def __enter__(self) -> Self:
+        """Return the executor, which `close()` closes at the end of the `with` block."""
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        """Close the executor (`close()`)."""
+        self.close()
 
     def _check_log_path(self) -> None:
         """Raise a KoalityError if `log_path` can't be written (`_log_path_problem`), without writing that to it."""
@@ -1794,6 +1932,7 @@ class CheckExecutor:
             )
             # A backend logs some errors itself (https://github.com/ottogroup/koality/issues/465)
             backend.masked_values = self.masked_values
+            self._check_time_zone(backend, self.config.database_accessor)
             self._backend = backend
             self._backend_key = key
         return backend
@@ -1801,13 +1940,15 @@ class CheckExecutor:
     @backend.setter
     def backend(self, backend: Backend) -> None:
         backend.masked_values = self.masked_values
+        self._check_time_zone(backend, self.config.database_accessor)
         self._backend = backend
         self._backend_assigned = True
 
-    def backend_of(self, accessor: str) -> Backend:
+    def backend_of(self, accessor: str, *, reads_days: bool = True) -> Backend:
         """Return the backend of the attached database `accessor`: `backend` for the config's `database_accessor`.
 
-        For a two-table check's table in another database (https://github.com/ottogroup/koality/issues/370).
+        For a two-table check's table in another database (https://github.com/ottogroup/koality/issues/370). One that
+        `reads_days` of a source (not only writes results) must take the config's `time_zone` (`_check_time_zone`).
 
         Raises:
             DatabaseError: If no database of that name is attached.
@@ -1826,7 +1967,21 @@ class CheckExecutor:
                 owns_connection=self._owns_connection,
             )
             backend.masked_values = self.masked_values
+        if reads_days:
+            self._check_time_zone(backend, accessor)
         return backend
+
+    def _check_time_zone(self, backend: Backend, accessor: str) -> None:
+        """Raise a KoalityError if the config has a `time_zone`, whose days `backend`'s SQL doesn't take.
+
+        https://github.com/ottogroup/koality/issues/687
+        """
+        if self.config.time_zone not in (None, "UTC", "Etc/UTC") and not backend.applies_time_zone:
+            msg = (
+                f"time_zone isn't supported with {type(backend).__name__} ({accessor}): its source computes a "
+                "timestamp's day in its own time zone, not the config's"
+            )
+            raise KoalityError(msg)
 
     @property
     def result_backend(self) -> Backend:
@@ -1840,7 +1995,8 @@ class CheckExecutor:
 
         """
         accessor = self.config.defaults.result_accessor
-        return self.backend if accessor is None else self.backend_of(accessor)
+        # Writing results computes no day of the source's
+        return self.backend if accessor is None else self.backend_of(accessor, reads_days=False)
 
     def _stage_remote_sides(self) -> None:  # noqa: C901
         """Read what a two-table check reads of a table in another database at that source, and stage it.
@@ -2036,6 +2192,7 @@ class CheckExecutor:
                     str(filter_config.get("value")),
                     filter_config.get("operator"),
                     filter_config.get("type"),
+                    filter_config.get("format"),
                 )
                 filters_items.append(filter_tuple)
 
@@ -2049,6 +2206,7 @@ class CheckExecutor:
                     str(filter_config.get("value")),
                     filter_config.get("operator"),
                     filter_config.get("type"),
+                    filter_config.get("format"),
                 )
                 filters_items.append(filter_tuple)
 
@@ -2060,6 +2218,7 @@ class CheckExecutor:
                     str(filter_config.get("value")),
                     filter_config.get("operator"),
                     filter_config.get("type"),
+                    filter_config.get("format"),
                 )
                 filters_items.append(filter_tuple)
 
@@ -3020,7 +3179,36 @@ class CheckExecutor:
         this run's only (https://github.com/ottogroup/koality/issues/212). Until its checks have run, `check_errored`
         and `check_failed` are True, so a run that raises doesn't read as a clean one
         (https://github.com/ottogroup/koality/issues/322).
+
+        With the config's `time_zone`, the DuckDB session is in it while the checks are instantiated and run, then back
+        in its zone before (see `_session_time_zone`).
         """
+        with self._session_time_zone():
+            self._execute_checks()
+
+    @contextlib.contextmanager
+    def _session_time_zone(self) -> Generator[None]:
+        """Set the DuckDB session's TimeZone to the config's `time_zone` within, then back to its own, also on an error.
+
+        Set as each run starts, also on a connection passed in, whose other executors (or database_setup) may have set
+        another, and set back so that it doesn't stay for a later executor or the caller's own queries
+        (https://github.com/ottogroup/koality/issues/687). Without a `time_zone`, the session is left as it is.
+        """
+        if not self.config.time_zone:
+            yield
+            return
+        previous = self.duckdb_client.execute("SELECT current_setting('TimeZone')").fetchall()[0][0]
+        self.duckdb_client.execute(f"SET TimeZone = {sql_literal(self.config.time_zone)}")
+        try:
+            yield
+        finally:
+            try:
+                self.duckdb_client.execute(f"SET TimeZone = {sql_literal(previous)}")
+            except duckdb.Error as e:
+                log.warning("Could not set the DuckDB session's time zone back to %s: %s", previous, e)
+
+    def _execute_checks(self) -> None:
+        """Instantiate and execute all checks, for `execute_checks`."""
         self.started_at, started = dt.datetime.now(tz=dt.UTC), time.perf_counter()
         self.duration_seconds, self.check_durations, self.written_insert_timestamp = None, [], None
         self.check_insert_timestamps, self.run_error = [], None
@@ -3138,7 +3326,7 @@ class CheckExecutor:
     def _run_checks(self) -> list[dict]:
         """Run all instantiated checks against the in-memory data and return their results."""
         results = []
-        for check_instance in tqdm(self.checks, desc="Executing checks", unit="check"):
+        for check_instance in tqdm(self.checks, desc="Executing checks", unit="check", **self._progress_options()):
             started = time.perf_counter()
             # From now on, we query the in-memory DB, so we don't need the accessor
             cache_key = self._get_dataset_cache_key(check_instance)
@@ -3166,6 +3354,16 @@ class CheckExecutor:
                 results.append(check_instance.check(self.duckdb_client))
             self.check_durations.append(time.perf_counter() - started)
         return results
+
+    def _progress_options(self) -> dict[str, bool | None]:
+        """Return tqdm's `disable` by `progress`: by default None, only on a terminal, not into a CI or scheduler log.
+
+        Without `progress`, tqdm's own TQDM_DISABLE (e.g. 1) still turns it off (https://github.com/ottogroup/koality/issues/692).
+        """
+        if self.progress is not None:
+            return {"disable": not self.progress}
+        # Any value but an empty one, which tqdm would read as showing it anyway
+        return {"disable": True if os.environ.get("TQDM_DISABLE") else None}
 
     def _aggregate_checks_msgs(self, msg_list: list[str]) -> list[str]:
         """Aggregate a list of (failure) check messages.
@@ -3283,68 +3481,70 @@ class CheckExecutor:
 
         The backend of the attached database (`result_backend`: `result_accessor`'s, or `database_accessor`'s) writes
         them (see `koality.backends`): for DuckDB-attached databases, `result_table` is created if needed and resolved
-        like a check's `table`; for BigQuery, it is written through BigQuery itself.
+        like a check's `table`; for BigQuery, it is written through BigQuery itself. A run with `keys_table` doesn't
+        call this, but writes the results with its keys (`_persist`).
         """
+        results = self._results_to_write()
+        if results is None:
+            return
+        result_table, rows = results
+        # The run's: keys_table's rows get the same INSERT_TIMESTAMP, so they can be joined to their results
+        now = self.insert_timestamp or dt.datetime.now(tz=dt.UTC)
+        target = self.result_backend.write_results(result_table, rows, self._identifier_column(), now)
+        self.written_insert_timestamp = now
+        log.info("%d entries were persisted to %s", len(rows), target)
+
+    def _results_to_write(self) -> tuple[str, list[dict]] | None:
+        """Return `result_table` and the rows `load_to_database` appends to it, or None if there are none (logged)."""
         result_table = self.result_table
         if result_table is None:
             log.info("result_table is None. Results were not persisted.")
-            return
-
+            return None
         if len(self.result_dicts) == 0:
             log.info("No entries in results from checks, so no results were persisted.")
-            return
+            return None
+        return result_table, self._aggregate_result_dicts(self.result_dicts)
 
-        # Get the identifier column name from the first check (all checks have the same column name)
-        identifier_column = self.checks[0].identifier_column if self.checks else "IDENTIFIER"
-        rows = self._aggregate_result_dicts(self.result_dicts)
-        # The run's: keys_table's rows get the same INSERT_TIMESTAMP, so they can be joined to their results
-        now = self.insert_timestamp or dt.datetime.now(tz=dt.UTC)
-
-        target = self.result_backend.write_results(result_table, rows, identifier_column, now)
-        self.written_insert_timestamp = now
-        log.info("%d entries were persisted to %s", len(rows), target)
+    def _identifier_column(self) -> str:
+        """Return the name of the identifier column, the same for all checks."""
+        return self.checks[0].identifier_column if self.checks else "IDENTIFIER"
 
     def write_failing_keys(self) -> None:
         """Append the keys of the failed checks' failing rows to `keys_table`, a row each (see `keys_columns`).
 
         Those of the checks with `diagnostics.key_columns`, up to `keys_limit` each, collected when they ran
-        (https://github.com/ottogroup/koality/issues/368).
+        (https://github.com/ottogroup/koality/issues/368). A run doesn't call this, but writes them with its results
+        (`_persist`).
         """
-        # Imported here: koality.report imports this module
-        from koality.report import _plain  # noqa: PLC0415
-
         if self.keys_table is None:
             return
-        rows = [
-            {
-                "DATE": check.result["DATE"],
-                "METRIC_NAME": check.result["METRIC_NAME"],
-                "TABLE": check.result["TABLE"],
-                check.identifier_column: check.identifier,
-                "COLUMN": check.result["COLUMN"],
-                # Key columns differ between checks, so a JSON object of each row's; strict JSON, as in the reports
-                "KEYS": json.dumps(_plain(keys), ensure_ascii=False),
-            }
-            for check in self.checks
-            if check.result is not None
-            for keys in check.failing_keys
-        ]
-        if not rows:
-            # A RowDiffCheck's keys are its join columns
-            if not any(
-                check.diagnostics_key_columns
-                or (isinstance(check, RowDiffCheck) and check.diagnostics_sample_size is not None)
-                for check in self.checks
-            ):
-                log.warning("keys_table is set, but no check has diagnostics.key_columns, so it gets no keys")
-            else:
-                log.info("No failing rows' keys, so none were written to %s", self.keys_table)
+        rows = self._keys_to_write()
+        if rows is None:
             return
-        identifier_column = self.checks[0].identifier_column
         now = self.insert_timestamp or dt.datetime.now(tz=dt.UTC)
-        target = self.result_backend.write_keys(self.keys_table, rows, identifier_column, now)
+        target = self.result_backend.write_keys(self.keys_table, rows, self._identifier_column(), now)
         self.written_insert_timestamp = now
         log.info("%d failing rows' keys were persisted to %s", len(rows), target)
+
+    def _keys_to_write(self) -> Sequence[dict] | None:
+        """Return the rows `write_failing_keys` appends to `keys_table`, or None if there are none, saying why.
+
+        Made when read (`_KeysRows`) for a built-in backend, which writes them in batches; a list for a third party's
+        backend (also a subclass of koality's), which may take them as a list, as before.
+        """
+        rows = _KeysRows(self.checks)
+        if rows:
+            return rows if type(self.result_backend).__module__.startswith("koality.") else list(rows)
+        # A RowDiffCheck's keys are its join columns
+        if not any(
+            check.diagnostics_key_columns
+            or (isinstance(check, RowDiffCheck) and check.diagnostics_sample_size is not None)
+            for check in self.checks
+        ):
+            log.warning("keys_table is set, but no check has diagnostics.key_columns, so it gets no keys")
+        else:
+            log.info("No failing rows' keys, so none were written to %s", self.keys_table)
+        return None
 
     def __call__(self) -> list[dict]:
         """Run the checks: the same as `run()`, which reads better; kept so that existing code keeps working."""
@@ -3368,9 +3568,20 @@ class CheckExecutor:
         (https://github.com/ottogroup/koality/issues/539).
 
         Examples:
-            >>> results = CheckExecutor(config).run()  # doctest: +SKIP
+            >>> with CheckExecutor(config) as executor:  # doctest: +SKIP
+            ...     results = executor.run()
+
+        Raises:
+            DatabaseError: If a table's data can't be loaded, or the results can't be written (with the database's
+                error as its cause). A check that fails or errors is a result (`FAIL`, `ERROR`), not an exception.
+            KoalityError: If the executor is closed (`close()`), or the checks' settings don't work together (see
+                `create_checks`).
 
         """
+        # Not if a connection of the caller's was assigned since, which close() left open
+        if self._closed and self.duckdb_client is self._created_connection:
+            msg = "The executor is closed (close(), or the end of its with block): create another one to run again"
+            raise KoalityError(msg)
         self._warn_deprecations()
         # Not a clean run's state while it raises before its checks ran, as in `execute_checks`
         self.checks, self.result_dicts = [], []
@@ -3526,11 +3737,33 @@ class CheckExecutor:
         self.check_warned = any(check.status == "WARN" for check in self.checks)
 
     def _persist(self) -> None:
-        """Append the results to `result_table` and the failing rows' keys to `keys_table`, if set."""
-        if self.persist_results:
-            self.load_to_database()
-        if self.keys_table is not None:
-            self.write_failing_keys()
+        """Append the results to `result_table` and the failing rows' keys to `keys_table`, if set.
+
+        Both together (`Backend.write_run`): in one transaction where the backend can, so that a run whose keys can't be
+        written leaves no results behind, which a run again would append a second time; elsewhere the keys first
+        (https://github.com/ottogroup/koality/issues/679).
+        """
+        if self.keys_table is None:
+            if self.persist_results:
+                self.load_to_database()
+            return
+        results = self._results_to_write() if self.persist_results else None
+        keys = self._keys_to_write()
+        if results is None and keys is None:
+            return
+        # The run's, both tables': the keys can be joined to their results
+        now = self.insert_timestamp or dt.datetime.now(tz=dt.UTC)
+        results_target, keys_target = self.result_backend.write_run(
+            results,
+            None if keys is None else (self.keys_table, keys),
+            self._identifier_column(),
+            now,
+        )
+        self.written_insert_timestamp = now
+        if keys is not None:
+            log.info("%d failing rows' keys were persisted to %s", len(keys), keys_target)
+        if results is not None:
+            log.info("%d entries were persisted to %s", len(results[1]), results_target)
 
     def _persist_and_write_log(self, *, persist: bool = True) -> None:
         """Persist the results and keys, then write `log_path`: also if persisting fails, whose error is then raised.
