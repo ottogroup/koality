@@ -100,6 +100,8 @@ two-table check's table in another database, still query the source once per val
 - `each` sits on the identifier filter, so one line in the `defaults` (global or a bundle's) gives every check a
   result per value. A check sets `each: false` (or leaves the filter out with `drop_filters`) to keep one result.
 - The value is a list (operator `=` or `IN`), or a single value, e.g. from `-o filters.shop_id=EC0601`, for one result.
+  `-o` lists values as YAML does, `-o 'filters.shop_id=[EC0601, EC0602]'`; `-o filters.shop_id=EC0601,EC0602` is an
+  error, as a comma may also be part of a value ([#763](https://github.com/ottogroup/koality/issues/763)).
   A value listed twice gives one result; two values named alike (e.g. `1` and `"1"`) are an error.
 - With `aggregate_at_source`, where a source takes two values as one (e.g. `"1"` and `"01"` of a number column, whose
   rows the `GROUP BY` gives the first), or the values' rows can't be counted by value though they can all together (e.g.

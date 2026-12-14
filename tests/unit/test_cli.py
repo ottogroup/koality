@@ -19,6 +19,7 @@ import duckdb
 import pytest
 import yaml
 from click.testing import CliRunner
+from pydantic import ValidationError
 
 from koality.cli import (
     _LIST_FIELDS,
@@ -2369,6 +2370,159 @@ def test_an_overwrite_sets_a_list_of_names_separated_by_commas() -> None:
     for value, converted in (("[2024]", ["2024"]), ("[]", []), ("[a],[b]", "[a],[b]"), ("[[a]]", "[[a]]")):
         _apply_overwrites_to_dict(config, [("check_bundles.b.0.tags", value)])
         assert config["check_bundles"][0]["checks"][0]["tags"] == converted
+
+
+def _overwritten_filters(overwrites: list[tuple[str, str]], **bundle: object) -> list[dict[str, object]]:
+    """Return each check's filters' values after `overwrites`, as the config validates them."""
+    config = {
+        "name": "x",
+        "database_setup": "",
+        "database_accessor": "",
+        "defaults": {
+            "filters": {
+                "shop": {"column": "shop", "value": "A", "type": "identifier"},
+                "kind": {"column": "kind", "value": ["x"], "operator": "IN"},
+                "note": {"column": "n", "value": "x"},
+            },
+        },
+        "check_bundles": [
+            {
+                "name": "b",
+                "checks": [
+                    {"check_type": "CountCheck", "table": "t", "check_column": "*", "lower_threshold": 1},
+                    {
+                        "check_type": "CountCheck",
+                        "table": "t",
+                        "check_column": "*",
+                        "lower_threshold": 1,
+                        "drop_filters": ["shop"],
+                    },
+                ],
+                **bundle,
+            },
+        ],
+    }
+    _apply_overwrites_to_dict(config, overwrites)
+    checks = Config.model_validate(config).check_bundles[0].checks
+    return [{name: spec.value for name, spec in check.filters.items()} for check in checks]
+
+
+def test_an_overwrite_gives_a_filter_of_each_or_in_a_yaml_list() -> None:
+    """As each check's filter, merged from the defaults, takes it (https://github.com/ottogroup/koality/issues/763)."""
+    each = {"defaults": {"filters": {"shop": {"each": True}}}}
+
+    # each set by the bundle, the value by the defaults; a check that drops it has its own
+    first, second = _overwritten_filters(
+        [
+            ("shop", "[A, 'C,D']"),
+            ("check_bundles.b.1.filters.shop.column", "name"),
+            ("check_bundles.b.1.shop", "Smith, Inc"),
+            ("kind", "y"),
+        ],
+        **each,
+    )
+    assert first == {"shop": ["A", "C,D"], "kind": ["y"], "note": "x"}
+    assert second == {"kind": ["y"], "note": "x", "shop": "Smith, Inc"}
+    # A filter of one value keeps its text, also one in brackets or with a comma
+    (first, _) = _overwritten_filters([("shop", "[A, B]"), ("note", "[x, y]")])
+    assert (first["shop"], first["note"]) == ("[A, B]", "[x, y]")
+    assert type(first["shop"]) is str
+    # Its operator or each set by an overwrite too
+    (first, _) = _overwritten_filters([("filters.shop.operator", "IN"), ("shop", "[A, B]")])
+    assert first["shop"] == ["A", "B"]
+    # A comma may separate values or be part of one
+    for value, error in (("A,C", r'ambiguous.*\["A", "C"\].*\["A,C"\]'), ("[A, [B]]", "isn't a YAML list")):
+        with pytest.raises(ValidationError, match=error):
+            _overwritten_filters([("shop", value)], **each)
+
+
+def test_an_overwrite_the_defaults_take_otherwise_than_their_checks_is_read_by_the_checks() -> None:
+    """The defaults' filter doesn't refuse a value its checks read as one, or don't read."""
+    (first, second) = _overwritten_filters(
+        [
+            ("filters.shop.each", "true"),
+            ("check_bundles.b.0.filters.shop.each", "false"),
+            ("check_bundles.b.0.drop_filters", "kind"),
+            ("check_bundles.b.1.drop_filters", "kind,shop"),
+            ("shop", "Smith, Inc"),
+            ("kind", "a,b"),
+        ],
+    )
+
+    assert (first, second) == ({"shop": "Smith, Inc", "note": "x"}, {"note": "x"})
+    # A list, for each: false one result over all values; IN takes one value as the list of it
+    (first, _) = _overwritten_filters(
+        [
+            ("filters.shop.each", "true"),
+            ("check_bundles.b.0.filters.shop.each", "false"),
+            ("shop", "[A, C]"),
+            ("kind", "y"),
+        ],
+    )
+    assert (first["shop"], first["kind"]) == (["A", "C"], ["y"])
+    # Not one of none, which IN refuses
+    with pytest.raises(ValidationError, match="IN/NOT IN operators require a list value"):
+        _overwritten_filters([("kind", "")])
+
+
+def test_print_shows_an_overwritten_value_of_the_defaults_filters_left(runner: CliRunner, tmp_path: Path) -> None:
+    """The defaults keep a two-table side's filters for the checks, with the value as its text."""
+    config_path = tmp_path / "checks.yaml"
+    config_path.write_text(
+        dedent(
+            """
+            name: t
+            database_setup: ""
+            defaults:
+              filters_left: {kind: {column: k, value: a}}
+            check_bundles:
+              - name: b
+                checks:
+                  - check_type: MatchRateCheck
+                    left_table: l
+                    right_table: r
+                    check_column: id
+                    join_columns: [id]
+                    lower_threshold: 1
+            """,
+        ),
+    )
+
+    result = runner.invoke(cli, ["print", "--config_path", str(config_path), "-o", "defaults.filters_left.kind=z"])
+
+    assert result.exit_code == 0, result.output
+    printed = yaml.safe_load(result.stdout)
+    assert printed["defaults"]["filters_left"]["kind"]["value"] == "z"
+
+
+def test_an_overwrite_of_a_two_table_side_takes_its_own_filter_s_operator() -> None:
+    """A check's own filters_left replaces the defaults' whole, so its filter's "=" reads the value as text."""
+    config = {
+        "name": "x",
+        "database_setup": "",
+        "database_accessor": "",
+        "defaults": {"filters_left": {"kind": {"column": "k", "operator": "IN", "value": ["a"]}}},
+        "check_bundles": [
+            {
+                "name": "b",
+                "checks": [
+                    {
+                        "check_type": "MatchRateCheck",
+                        "left_table": "l",
+                        "right_table": "r",
+                        "check_column": "id",
+                        "join_columns": ["id"],
+                        "lower_threshold": 1,
+                        "filters_left": {"kind": {"column": "k", "value": "z"}},
+                    },
+                ],
+            },
+        ],
+    }
+    _apply_overwrites_to_dict(config, [("check_bundles.b.0.filters_left.kind", "[a, b]")])
+
+    (check,) = Config.model_validate(config).check_bundles[0].checks
+    assert check.filters_left["kind"].value == "[a, b]"
 
 
 def test_a_list_of_names_is_told_by_its_type() -> None:

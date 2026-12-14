@@ -490,6 +490,47 @@ def test_a_source_comparing_text_by_a_collation_gives_the_rows_to_duckdb(check: 
 
 
 @pytest.mark.parametrize(
+    ("check", "value"),
+    [
+        ({"check_type": "FreshnessCheck", "check_column": "ts", "unit": "hours", "upper_threshold": 48}, 41.5),
+        ({"check_type": "DateGapCheck", "window_days": 3, "upper_threshold": 3}, 2.0),
+    ],
+    ids=["freshness", "date gap"],
+)
+def test_the_rows_fetched_for_a_filter_on_an_expression_or_a_qualified_column_are_its_columns(
+    check: dict[str, Any],
+    value: float,
+) -> None:
+    """Not the expression or the qualified name as a column, which the fetch can't select.
+
+    https://github.com/ottogroup/koality/issues/731
+    """
+    conn = duckdb.connect()
+    conn.execute("ATTACH ':memory:' AS src")
+    conn.execute(EVENTS.format(p="src."))
+    filters = {
+        "shop": {"column": "events.shop", "value": "B", "type": "identifier"},
+        "suffixed": {"column": "shop || '!'", "value": "B!"},
+    }
+    config = _config("src", {**check, "filters": filters})
+    executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
+    # As at SQL Server, whose rows are fetched for a text filter (https://github.com/ottogroup/koality/issues/506)
+    executor.backend.compares_text_exactly = False
+    queries: list[str] = []
+    query = executor.backend.query
+    executor.backend.query = lambda sql: queries.append(sql) or query(sql)  # ty: ignore[invalid-assignment]
+
+    (result,) = executor.run()
+
+    assert result["VALUE"] == value
+    # After looking up the table's columns
+    *_, fetched = queries
+    assert fetched.startswith(
+        "SELECT d, shop, ts FROM" if check["check_type"] == "FreshnessCheck" else "SELECT d, shop FROM",
+    )
+
+
+@pytest.mark.parametrize(
     "check",
     [
         {"check_type": "FreshnessCheck", "check_column": "ts", "unit": "hours", "upper_threshold": 48},

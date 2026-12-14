@@ -25,7 +25,8 @@ defaults:                       # Global default settings (optional)
   result_table: string          # Table to store results (optional)
   keys_table: string            # Table to store failed checks' failing rows' keys (optional)
   keys_limit: int               # At most this many keys per check in keys_table (default: 10000)
-  result_accessor: string       # The attached database result_table and keys_table are in (default: database_accessor)
+  schema_table: string          # Table to keep the columns of SchemaChecks with expected: previous in (optional)
+  result_accessor: string       # The attached database result_table, keys_table and schema_table are in (default: database_accessor)
   aggregate_at_source: bool     # Compute aggregate checks at the source, not on fetched rows (default: false)
   fetch_in_parts: bool          # Fetch a table in parts by days that read other columns (default: true)
   log_path: string              # File path to write failed checks log (optional)
@@ -81,7 +82,7 @@ of them. Some arguments are a check's own and never come from the defaults, as t
 type's page says which). In the defaults, one that no check type takes from there is an unknown key (`'direction' (an
 argument of ValueSetCheck that isn't taken from the defaults: set it on the check)`); one that another check type
 takes from there (e.g. `window_days` for a `DateGapCheck`) is rejected if none of the checks it applies to takes it.
-Run-level settings such as `result_table`, `keys_table`, `log_path`, `log_mode` and `verbose` are only allowed in the top-level `defaults`.
+Run-level settings such as `result_table`, `keys_table`, `schema_table`, `log_path`, `log_mode` and `verbose` are only allowed in the top-level `defaults`.
 Each bundle needs its `checks`; `koality validate` and `koality run` warn about a configuration without any check.
 
 ### Editor support
@@ -228,7 +229,11 @@ no rows; if they can't be fetched, the result stands without diagnostics
 ([#238](https://github.com/ottogroup/koality/issues/238)). In BigQuery, `MinCheck` and a `RangeRatioCheck` without
 `max_value` aren't computed at the source but on fetched rows: BigQuery's `MIN` returns NaN if any value is NaN, and a
 comparison with NaN is false, while koality's values follow DuckDB, where NaN is larger than every number
-([#385](https://github.com/ottogroup/koality/issues/385)), and neither is a check with a
+([#385](https://github.com/ottogroup/koality/issues/385)); for the same reason a filter with `>` or `>=` a number on a
+`FLOAT64` column (by `INFORMATION_SCHEMA.COLUMN_FIELD_PATHS`) or an expression of names other than columns (e.g.
+`SAFE_CAST(x AS FLOAT64)`), or with a NaN value, isn't sent to BigQuery, which would
+drop the NaN rows DuckDB selects: DuckDB applies it to the fetched rows, with or without `aggregate_at_source`
+([#754](https://github.com/ottogroup/koality/issues/754)). Neither is a check with a
 [`cast`](#reading-columns-as-another-type), as BigQuery's `SAFE_CAST` converts some text otherwise than DuckDB's
 `TRY_CAST`. Likewise where a source compares text by a collation, by default case-insensitively, where DuckDB compares
 exactly: in SQL Server, a check with a filter on a text value, a `ValueSetCheck` with text values or a
@@ -237,12 +242,19 @@ check counting distinct values (`DuplicateCheck`, `DistinctRatioCheck`, a distin
 with `reference_days`), also on a numeric column, whose type koality doesn't look up for it
 ([#476](https://github.com/ottogroup/koality/issues/476)); `koality explain` shows this with `--connect`, which finds
 the source's type. A case-insensitive collation configured in BigQuery (`default_collation = 'und:ci'`, or
-`COLLATE 'und:ci'` on a column) or Snowflake (e.g. `COLLATE 'en-ci'`) isn't detected: set `aggregate_at_source: false`
-for the checks of such a column, whose text filters, compared texts and distinct counts would follow it there; a
-`FreshnessCheck`'s or `DateGapCheck`'s text filter, computed at the source either way, follows it too
-([#508](https://github.com/ottogroup/koality/issues/508)). If a source can't run a query (e.g. a function it lacks), koality
-runs its aggregates in parts to find those that fail (unless it can't even count the rows), logs a warning naming
-their checks, and fetches only those checks' rows instead ([#559](https://github.com/ottogroup/koality/issues/559)).
+`COLLATE 'und:ci'` on a column) or Snowflake (e.g. `COLLATE 'en-ci'`) isn't detected for the checks: set
+`aggregate_at_source: false` for the checks of such a column, whose `=`, `IN` and `LIKE` text filters, compared texts
+and distinct counts would follow it there; a `FreshnessCheck`'s or `DateGapCheck`'s such filter, computed at the source
+either way, follows it too ([#508](https://github.com/ottogroup/koality/issues/508)). A text filter with `!=`,
+`NOT IN`, `NOT LIKE`, `<`, `<=`, `>` or `>=`, which would select fewer rows under the collation, is applied in DuckDB
+only, with or without `aggregate_at_source`: in BigQuery on a column with a collation (from
+`INFORMATION_SCHEMA.COLUMN_FIELD_PATHS`, of every table a wildcard table matches), in Snowflake on a text column, as
+its `INFORMATION_SCHEMA` doesn't tell the collation; also where these can't be looked up
+([#756](https://github.com/ottogroup/koality/issues/756)). The types and collations are looked up once per table and
+run (also by `koality explain --connect`, whose cost estimate leaves that query out), only for a table with such a
+filter. If a source can't run a query (e.g. a function it lacks),
+koality runs its aggregates in parts to find those that fail (unless it can't even count the rows), logs a warning
+naming their checks, and fetches only those checks' rows instead ([#559](https://github.com/ottogroup/koality/issues/559)).
 `koality explain` shows the queries. Without a `database_accessor`, the checks read the source directly, so the
 setting changes nothing.
 
@@ -511,7 +523,8 @@ Global defaults are applied to all checks unless overridden at the bundle or che
 | `result_table`      | string | Table to append check results to, resolved like a check's `table` ([details](results.md#the-result-table)) |
 | `keys_table`        | string | Table to append failed checks' failing rows' keys to, a row each ([details](results.md#the-keys-table)) |
 | `keys_limit`        | int    | At most this many failing rows' keys per check in `keys_table` (default: 10000) |
-| `result_accessor`   | string | The attached database `result_table` and `keys_table` are in, if not `database_accessor`'s ([details](results.md#results-in-another-database)) |
+| `schema_table`      | string | Table that keeps the columns of the tables of `SchemaCheck`s with `expected: previous` ([details](results.md#the-schema-table)) |
+| `result_accessor`   | string | The attached database `result_table`, `keys_table` and `schema_table` are in, if not `database_accessor`'s ([details](results.md#results-in-another-database)) |
 | `aggregate_at_source` | bool | Compute aggregate checks' values at the source instead of fetching their rows ([details](#computing-aggregates-at-the-source)) |
 | `fetch_in_parts` | bool | Fetch a table in parts where checks of other days read other columns (default: `true`); also of a bundle's defaults or a check ([details](#fetching-a-table-in-parts)) |
 | `log_path`          | string | File path to write failed checks log                          |
@@ -1095,6 +1108,13 @@ value is an empty list, which e.g. `tags` takes): `tags`, `drop_filters`, `check
 `compare_columns`, `forbidden` and `diagnostics.key_columns` (and the `_left`/`_right` ones of a two-table check). A
 name with a comma in it is quoted in the YAML list (`'...check_columns=["total, net", id]'`); a `value_set`, of values
 rather than names, can't be set with `-o`.
+
+A filter's value that a check's filter, as merged from the defaults, takes as a list (an identifier filter with
+`each: true`, or the operator `IN` or `NOT IN`) is a YAML list: `-o 'shop_id=[A, C]'`, a value with a comma quoted in
+it (`'shop_id=["A,C", B]'`); one value alone is the list of it for `IN` and `NOT IN`, and a list one result over all
+values for a check's `each: false`. A comma outside of a list is an error there
+rather than read either way, as it may separate values or be part of one
+([#763](https://github.com/ottogroup/koality/issues/763)); another filter's value stays its text.
 
 ### Overwrite Levels
 

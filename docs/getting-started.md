@@ -199,6 +199,23 @@ except KoalityError as e:
     print(f"The run stopped: {e}")
 ```
 
+koality logs to the `koality` logger and leaves configuring logging to the application. It escapes the control
+characters of text from the data or a server in its messages, but a record's exception (`exc_info`, e.g. for an error
+tracker) is the error as it is, whose message may quote a value of the checked data with its control characters (e.g.
+an escape sequence that clears a terminal, or a line break that starts a line of its own in a CI log). koality's own
+outputs escape them (the CLI's log, `log_path`, the reports and the alerts); what an application's handlers write is
+the application's to decide. `koality.utils.EscapingFormatter`, which the CLI's log uses, escapes them:
+
+```python
+import logging
+
+from koality.utils import EscapingFormatter
+
+handler = logging.StreamHandler()
+handler.setFormatter(EscapingFormatter(logging.BASIC_FORMAT))
+logging.getLogger("koality").addHandler(handler)
+```
+
 ### 3. Run Checks via CLI
 
 ```bash
@@ -392,6 +409,7 @@ koality explain --config_path checks.yaml -o partition_date=2024-01-01 -dsv PROJ
 ```text
 Backend: duckdb (not connected; --connect uses the attached database's)
 Data: fetched from 'my_db' into the staging catalog koality_stage (a run adds a unique suffix), where the checks read it
+Time zone: UTC (a run's DuckDB session, unless database_setup sets another; to reproduce its queries, first: SET TimeZone = 'UTC';)
 
 Bundle 'orders_checks', check 0: NullRatioCheck (order_id_null_ratio)
   Tables: orders
@@ -408,6 +426,12 @@ Fetch queries (one per source table, for all checks of the run, or a part per da
     FROM "my_db"."orders"
     WHERE (CAST(date AS DATE) = DATE '2024-01-01')
 ```
+
+A line after `Data:` names the time zone a run's DuckDB session is in, its [`time_zone`](configuration.md#time_zone)
+or else UTC (with `--connect`, the zone `database_setup` left the session in), with the statement to run first when
+you copy a query into DuckDB, as a `TIMESTAMPTZ` date filter column's day depends on it: `Time zone: Europe/Berlin (a
+run's DuckDB session; to reproduce its queries, first: SET TimeZone = 'Europe/Berlin';)`. In JSON, `time_zone`, and
+`time_zone_configured` false without a `time_zone` ([#762](https://github.com/ottogroup/koality/issues/762)).
 
 Without `--connect`, no database is contacted and the SQL is written for DuckDB; with
 [`aggregate_at_source`](configuration.md#computing-aggregates-at-the-source), the checks computed at the source are

@@ -72,8 +72,14 @@ generates for the example and the pitfalls to know.
    code 2).
 3. **The value:** otherwise its query computes the value (`koality explain` shows the query).
 4. **The result:** the check passes (`SUCCESS`) if `lower_threshold <= value <= upper_threshold`, and fails (`FAIL`)
-   otherwise, also if the value is NULL. A query that errors gives `ERROR`. With
-   [`adaptive_thresholds`](#adaptive-thresholds), the thresholds come from the check's earlier values.
+   otherwise, also if the value is NULL. A query that errors gives `ERROR`. So does, before that, an error of the
+   filters or the column in the query whether its data exists, of the SQL (e.g. a misspelled or invalid filter
+   column, a function that doesn't exist) or of the data (a value that can't be cast or doesn't match a date filter's
+   `format`), and the other checks run. With a `database_accessor`, the table's fetch, which its checks share, makes
+   an error of the data the `ERROR` of all checks reading it; one of the SQL stops the run there. A missing table, an
+   interruption and other errors (e.g. of the connection or a broken file) stop the run
+   ([#747](https://github.com/ottogroup/koality/issues/747), [#749](https://github.com/ottogroup/koality/issues/749)).
+   With [`adaptive_thresholds`](#adaptive-thresholds), the thresholds come from the check's earlier values.
 5. **Diagnostics:** a failed check of most types runs one more query to show what made it fail, e.g. the values
    that aren't in the set, which its failure message lists ([diagnostics](../results.md#diagnostics)).
 
