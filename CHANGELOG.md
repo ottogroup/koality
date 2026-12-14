@@ -756,6 +756,21 @@ Types of changes:
   ([#667](https://github.com/ottogroup/koality/issues/667))
 - `ValueSetCheck` with `reference_days` names its subquery `known_rows` again, not `knno_own_rows`
   ([#688](https://github.com/ottogroup/koality/issues/688))
+- A run writes its results and failing rows' keys together: in one transaction where both tables are in one database
+  DuckDB attaches as a catalog (a DuckDB file, DuckLake, PostgreSQL, MySQL, MariaDB, SQLite), so a run whose keys
+  can't be written leaves no results behind, which running it again appended a second time; elsewhere (BigQuery,
+  Snowflake, Redshift, SQL Server, two databases) the keys first, and an error after them says they were written. A
+  backend's `write_run` writes both; its default calls `write_keys`, then `write_results`
+  ([#679](https://github.com/ottogroup/koality/issues/679))
+- Runs that create `result_table` or `keys_table` at the same time (e.g. the first runs of configurations sharing
+  them) all persist their rows: a `CREATE TABLE` that loses the race, as PostgreSQL's `IF NOT EXISTS` does, uses the
+  table the other run created, and MySQL and MariaDB get a plain `CREATE TABLE`, as DuckDB's extension sends `IF NOT
+  EXISTS` as a `DROP TABLE IF EXISTS` first, which dropped another run's table with its rows
+  ([#678](https://github.com/ottogroup/koality/issues/678))
+- A write of the results or keys that finds a SQLite database locked by another run (`database is locked`) is tried
+  again for about half a minute instead of losing the run's results; the docs say which result databases runs that
+  overlap can share (a DuckDB file takes one process at a time)
+  ([#680](https://github.com/ottogroup/koality/issues/680))
 
 ### Security
 

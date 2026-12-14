@@ -316,6 +316,49 @@ class Backend(SqlDialect, abc.ABC):
         msg = f"{type(self).__name__} can't write keys_table"
         raise DatabaseError(msg)
 
+    def write_run(
+        self,
+        results: tuple[str, list[dict]] | None,
+        keys: tuple[str, Sequence[dict]] | None,
+        identifier_column: str,
+        now: dt.datetime,
+    ) -> tuple[str | None, str | None]:
+        """Append a run's results and its failing rows' keys, each `(table, rows)` or None; return where they went.
+
+        The default writes the keys (`write_keys`), then the results (`write_results`): if the results can't be
+        written, what's left behind are keys, which no result's INSERT_TIMESTAMP joins, not results without their keys,
+        which a run again would append a second time (https://github.com/ottogroup/koality/issues/679). The error then
+        says that the keys were written. A backend that can write both in one transaction overrides this. One that can't
+        write keys (doesn't override `write_keys`) writes the results first, as it did.
+        """
+        if keys is not None and results is not None and type(self).write_keys is Backend.write_keys:
+            results_target = self.write_results(*results, identifier_column, now)
+            return results_target, self.write_keys(*keys, identifier_column, now)
+        try:
+            keys_target = None if keys is None else self.write_keys(*keys, identifier_column, now)
+        except DatabaseError as e:
+            if results is None:
+                raise
+            # Written in batches (e.g. BigQuery's), some may have been
+            msg = (
+                f"{e}, so the run's results weren't persisted; keys written in batches may have been in part, with "
+                f"the INSERT_TIMESTAMP {(now.astimezone(dt.UTC) if now.tzinfo else now).replace(tzinfo=None)}"
+            )
+            raise DatabaseError(msg) from e.__cause__ or e
+        if results is None:
+            return None, keys_target
+        try:
+            results_target = self.write_results(*results, identifier_column, now)
+        except DatabaseError as e:
+            if keys is None:
+                raise
+            msg = (
+                f"{e}, after the run's {len(keys[1])} failing rows' keys were persisted to {keys_target} with the "
+                f"INSERT_TIMESTAMP {(now.astimezone(dt.UTC) if now.tzinfo else now).replace(tzinfo=None)}"
+            )
+            raise DatabaseError(msg) from e.__cause__ or e
+        return results_target, keys_target
+
     @abc.abstractmethod
     def write_results(self, result_table: str, rows: list[dict], identifier_column: str, now: dt.datetime) -> str:
         """Append result `rows` to `result_table`, creating it if needed, and return where they were written.

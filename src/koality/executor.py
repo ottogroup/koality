@@ -3280,59 +3280,70 @@ class CheckExecutor:
 
         The backend of the attached database (`result_backend`: `result_accessor`'s, or `database_accessor`'s) writes
         them (see `koality.backends`): for DuckDB-attached databases, `result_table` is created if needed and resolved
-        like a check's `table`; for BigQuery, it is written through BigQuery itself.
+        like a check's `table`; for BigQuery, it is written through BigQuery itself. A run with `keys_table` doesn't
+        call this, but writes the results with its keys (`_persist`).
         """
+        results = self._results_to_write()
+        if results is None:
+            return
+        result_table, rows = results
+        # The run's: keys_table's rows get the same INSERT_TIMESTAMP, so they can be joined to their results
+        now = self.insert_timestamp or dt.datetime.now(tz=dt.UTC)
+        target = self.result_backend.write_results(result_table, rows, self._identifier_column(), now)
+        self.written_insert_timestamp = now
+        log.info("%d entries were persisted to %s", len(rows), target)
+
+    def _results_to_write(self) -> tuple[str, list[dict]] | None:
+        """Return `result_table` and the rows `load_to_database` appends to it, or None if there are none (logged)."""
         result_table = self.result_table
         if result_table is None:
             log.info("result_table is None. Results were not persisted.")
-            return
-
+            return None
         if len(self.result_dicts) == 0:
             log.info("No entries in results from checks, so no results were persisted.")
-            return
+            return None
+        return result_table, self._aggregate_result_dicts(self.result_dicts)
 
-        # Get the identifier column name from the first check (all checks have the same column name)
-        identifier_column = self.checks[0].identifier_column if self.checks else "IDENTIFIER"
-        rows = self._aggregate_result_dicts(self.result_dicts)
-        # The run's: keys_table's rows get the same INSERT_TIMESTAMP, so they can be joined to their results
-        now = self.insert_timestamp or dt.datetime.now(tz=dt.UTC)
-
-        target = self.result_backend.write_results(result_table, rows, identifier_column, now)
-        self.written_insert_timestamp = now
-        log.info("%d entries were persisted to %s", len(rows), target)
+    def _identifier_column(self) -> str:
+        """Return the name of the identifier column, the same for all checks."""
+        return self.checks[0].identifier_column if self.checks else "IDENTIFIER"
 
     def write_failing_keys(self) -> None:
         """Append the keys of the failed checks' failing rows to `keys_table`, a row each (see `keys_columns`).
 
         Those of the checks with `diagnostics.key_columns`, up to `keys_limit` each, collected when they ran
-        (https://github.com/ottogroup/koality/issues/368).
+        (https://github.com/ottogroup/koality/issues/368). A run doesn't call this, but writes them with its results
+        (`_persist`).
         """
         if self.keys_table is None:
             return
-        rows = _KeysRows(self.checks)
-        if not rows:
-            # A RowDiffCheck's keys are its join columns
-            if not any(
-                check.diagnostics_key_columns
-                or (isinstance(check, RowDiffCheck) and check.diagnostics_sample_size is not None)
-                for check in self.checks
-            ):
-                log.warning("keys_table is set, but no check has diagnostics.key_columns, so it gets no keys")
-            else:
-                log.info("No failing rows' keys, so none were written to %s", self.keys_table)
+        rows = self._keys_to_write()
+        if rows is None:
             return
-        identifier_column = self.checks[0].identifier_column
         now = self.insert_timestamp or dt.datetime.now(tz=dt.UTC)
-        # A third party's backend (also a subclass of koality's) may take them as a list, as before
-        built_in = type(self.result_backend).__module__.startswith("koality.")
-        target = self.result_backend.write_keys(
-            self.keys_table,
-            rows if built_in else list(rows),
-            identifier_column,
-            now,
-        )
+        target = self.result_backend.write_keys(self.keys_table, rows, self._identifier_column(), now)
         self.written_insert_timestamp = now
         log.info("%d failing rows' keys were persisted to %s", len(rows), target)
+
+    def _keys_to_write(self) -> Sequence[dict] | None:
+        """Return the rows `write_failing_keys` appends to `keys_table`, or None if there are none, saying why.
+
+        Made when read (`_KeysRows`) for a built-in backend, which writes them in batches; a list for a third party's
+        backend (also a subclass of koality's), which may take them as a list, as before.
+        """
+        rows = _KeysRows(self.checks)
+        if rows:
+            return rows if type(self.result_backend).__module__.startswith("koality.") else list(rows)
+        # A RowDiffCheck's keys are its join columns
+        if not any(
+            check.diagnostics_key_columns
+            or (isinstance(check, RowDiffCheck) and check.diagnostics_sample_size is not None)
+            for check in self.checks
+        ):
+            log.warning("keys_table is set, but no check has diagnostics.key_columns, so it gets no keys")
+        else:
+            log.info("No failing rows' keys, so none were written to %s", self.keys_table)
+        return None
 
     def __call__(self) -> list[dict]:
         """Run the checks: the same as `run()`, which reads better; kept so that existing code keeps working."""
@@ -3525,11 +3536,33 @@ class CheckExecutor:
         self.check_warned = any(check.status == "WARN" for check in self.checks)
 
     def _persist(self) -> None:
-        """Append the results to `result_table` and the failing rows' keys to `keys_table`, if set."""
-        if self.persist_results:
-            self.load_to_database()
-        if self.keys_table is not None:
-            self.write_failing_keys()
+        """Append the results to `result_table` and the failing rows' keys to `keys_table`, if set.
+
+        Both together (`Backend.write_run`): in one transaction where the backend can, so that a run whose keys can't be
+        written leaves no results behind, which a run again would append a second time; elsewhere the keys first
+        (https://github.com/ottogroup/koality/issues/679).
+        """
+        if self.keys_table is None:
+            if self.persist_results:
+                self.load_to_database()
+            return
+        results = self._results_to_write() if self.persist_results else None
+        keys = self._keys_to_write()
+        if results is None and keys is None:
+            return
+        # The run's, both tables': the keys can be joined to their results
+        now = self.insert_timestamp or dt.datetime.now(tz=dt.UTC)
+        results_target, keys_target = self.result_backend.write_run(
+            results,
+            None if keys is None else (self.keys_table, keys),
+            self._identifier_column(),
+            now,
+        )
+        self.written_insert_timestamp = now
+        if keys is not None:
+            log.info("%d failing rows' keys were persisted to %s", len(keys), keys_target)
+        if results is not None:
+            log.info("%d entries were persisted to %s", len(results[1]), results_target)
 
     def _persist_and_write_log(self, *, persist: bool = True) -> None:
         """Persist the results and keys, then write `log_path`: also if persisting fails, whose error is then raised.

@@ -22,6 +22,7 @@ import math
 import os
 import platform
 import statistics
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -2543,6 +2544,83 @@ def test_results_persist_to_mysql(
     ]
     assert types["DATE"] == "date"
     assert types["VALUE"] == "double"
+
+
+RACE_RUNS = 8
+
+
+@pytest.mark.services
+@pytest.mark.parametrize(
+    ("service", "drop"),
+    [
+        ("postgres_service", "CALL postgres_execute('src', 'DROP TABLE IF EXISTS {table}')"),
+        ("mysql_service", "CALL mysql_execute('src', 'DROP TABLE IF EXISTS {table}')"),
+        ("mariadb_service", "CALL mysql_execute('src', 'DROP TABLE IF EXISTS {table}')"),
+    ],
+)
+def test_runs_creating_result_and_keys_tables_together_all_persist(
+    service: str,
+    drop: str,
+    request: pytest.FixtureRequest,
+) -> None:
+    """Runs writing a result_table and keys_table that don't exist yet, at once, all persist their rows.
+
+    Postgres fails a CREATE TABLE IF NOT EXISTS racing another's (https://github.com/ottogroup/koality/issues/678), and
+    MySQL's extension sends it as a DROP TABLE IF EXISTS and a CREATE, which dropped another run's table with its rows.
+    """
+    setup = request.getfixturevalue(service).database_setup
+    day = dt.date(2024, 1, 10)
+    result = {
+        "DATE": day,
+        "METRIC_NAME": "row_count",
+        "TABLE": "t",
+        "IDENTIFIER": "ALL",
+        "VALUE": 1.0,
+        "RESULT": "FAIL",
+    }
+    key = {"DATE": day, "METRIC_NAME": "row_count", "TABLE": "t", "IDENTIFIER": "ALL", "KEYS": "{}"}
+    # A few rounds, as a race needn't happen in each
+    for _ in range(3):
+        conn = _connect(setup)
+        try:
+            for table in ("race_results", "race_keys"):
+                conn.execute(drop.format(table=table))
+        finally:
+            conn.close()
+        connections = [_connect(setup) for _ in range(RACE_RUNS)]
+        ready = threading.Barrier(RACE_RUNS)
+        errors: list[BaseException] = []
+
+        def write(
+            run: int,
+            conn: duckdb.DuckDBPyConnection,
+            ready: threading.Barrier = ready,
+            errors: list[BaseException] = errors,
+        ) -> None:
+            backend = DuckDBBackend(conn, "src", None)
+            ready.wait()
+            try:
+                now = dt.datetime(2024, 1, 10, 0, 0, run, tzinfo=dt.UTC)
+                backend.write_run(("race_results", [result]), ("race_keys", [key]), "IDENTIFIER", now)
+            except DatabaseError as e:
+                errors.append(e)
+
+        threads = [threading.Thread(target=write, args=item) for item in enumerate(connections)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        for conn in connections:
+            conn.close()
+
+        assert not errors, [f"{error}: {error.__cause__}" for error in errors]
+        conn = _connect(setup)
+        try:
+            for table in ("race_results", "race_keys"):
+                written = conn.execute(f'SELECT DISTINCT "INSERT_TIMESTAMP" FROM src.{table}').fetchall()  # noqa: S608
+                assert len(written) == RACE_RUNS, table
+        finally:
+            conn.close()
 
 
 def test_open_threshold_is_null_in_a_catalog_without_infinity_without_accessor(

@@ -129,6 +129,25 @@ def test_a_failing_write_fails_the_run(tmp_path: Path, monkeypatch: pytest.Monke
     assert log_path.is_file()
 
 
+def test_keys_that_can_t_be_written_leave_no_results() -> None:
+    """Written together, so that the run can run again without its results appended twice.
+
+    https://github.com/ottogroup/koality/issues/679
+    """
+    conn = duckdb.connect()
+    conn.execute(ORDERS)
+    columns = ", ".join(
+        f'"{name}" {type_}' for name, type_ in keys_columns("IDENTIFIER", DuckDBBackend.TYPE_NAMES).items()
+    )
+    # It has the run's columns, so it isn't refused before the checks, but its rows can't be inserted
+    conn.execute(f"CREATE TABLE failing_keys ({columns}, extra INTEGER NOT NULL)")
+
+    with pytest.raises(DatabaseError, match="neither the run's results nor its keys were persisted"):
+        CheckExecutor(_config(NULLS, result_table="dqm_results"), duckdb_client=conn, send_alerts=False).run()
+
+    assert conn.execute("SELECT COUNT(*) FROM dqm_results").fetchone() == (0,)
+
+
 def test_a_keys_table_in_a_missing_schema_fails_before_the_checks(tmp_path: Path) -> None:
     """Found before the checks query the source, not after they ran (https://github.com/ottogroup/koality/issues/552)."""
     config = _config(NULLS, keys_table="nope.failing_keys", log_path=str(tmp_path / "dqm.log"))
