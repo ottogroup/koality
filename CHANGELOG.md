@@ -415,6 +415,21 @@ Types of changes:
 
 ### Fixed
 
+- Under `SET integer_division = true` (e.g. in `database_setup`), koality's SQL still divides as DOUBLEs:
+  `NullRatioCheck`'s, `MatchRateCheck`'s and `RowDiffCheck`'s shares and `DriftCheck`'s PSI shares (also in its
+  diagnostics) were integer divisions, 0 or 1, so e.g. any drift's PSI was about 0
+  ([#675](https://github.com/ottogroup/koality/issues/675))
+- `DriftCheck` with `bins`: an edge's position among the reference days' values is computed in integers, so an edge
+  at a whole position is the value there and a number's other edges are interpolated exactly, not QUANTILE_CONT's
+  floating-point result just below them (0.7 of 0 to 90 was 62.99999999999999, of 0 to 45 31.499999999999996), which
+  put a value equal to the edge in the bin above ([#703](https://github.com/ottogroup/koality/issues/703))
+- `ReconciliationCheck`: of an aggregate that is one `SUM(x)` or `AVG(x)` of DOUBLEs, a difference within the rounding
+  error the sums can carry is 0: each side's (n - 1) · 2^-53 of its `SUM(ABS(x))` of its n summed values, at most 1e-12
+  of it, computed with it (at its source too). So the same DOUBLEs netting to about 0 in another order reconcile, not
+  -50% or NULL ([#676](https://github.com/ottogroup/koality/issues/676))
+- An errored two-table check whose side in another database couldn't be read (or a source query check whose result
+  couldn't be fetched) has no `query` in its diagnostics, which showed the connection's own table in place of the
+  side's ([#723](https://github.com/ottogroup/koality/issues/723))
 - MySQL, MariaDB and Postgres: the rules for filters the extensions push wrongly into their scans (a backslash, negative
   infinity, a `FLOAT`, ENUM, `citext` or `character(n)` column) also hold without a `database_accessor`, for a table
   qualified with its catalog (e.g. `src.paths`), and for a DuckDB view over such a table, into whose scan DuckDB pushes

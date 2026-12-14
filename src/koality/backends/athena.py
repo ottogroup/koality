@@ -30,6 +30,10 @@ class AthenaBackend(DuckDBBackend):
         """
         return None
 
+    def magnitude(self, value: str) -> str | None:  # noqa: ARG002
+        """Return None, as `is_text`: whether the extension evaluates DuckDB's `typeof` is untested."""
+        return None
+
     def write_problem(self, table: str) -> str | None:
         """Return that a table in Athena's catalog can't be written, as Athena is read-only; another's as DuckDB's."""
         catalog, _ = split_catalog(self.database_accessor, table)

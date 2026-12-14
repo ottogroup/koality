@@ -55,7 +55,7 @@ WITH
                     koality_key_0, koality_null_key
             )
         SELECT
-            COUNTIF(NOT koality_in_both OR koality_differs_0 OR koality_differs_1) / NULLIF(COUNT(*), 0) AS row_diff_ratio
+            COUNTIF(NOT koality_in_both OR koality_differs_0 OR koality_differs_1) * 1e0 / NULLIF(COUNT(*), 0) AS row_diff_ratio
         FROM
             keys
 

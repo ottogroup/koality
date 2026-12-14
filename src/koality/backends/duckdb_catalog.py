@@ -263,12 +263,16 @@ class DuckDBBackend(Backend):
         """
         return SqlDialect.is_text(self, column) if self._tells_text else None
 
+    def magnitude(self, value: str) -> str | None:
+        """Return `SqlDialect.magnitude` by DuckDB's `typeof`, None where DuckDB may not evaluate it (see `is_text`)."""
+        return SqlDialect.magnitude(self, value) if self._tells_text else None
+
     def for_table(self, table: str | None) -> "DuckDBBackend":
         """Return this backend as it computes a check's value on `table`, by the type of the database it's in.
 
-        `compares_text_exactly`, `counts_distinct_exactly` and `is_text` are the accessor's and those of the type of the
-        database `table` is in, or of a DuckDB view's tables (`_catalog_types_of`), e.g. SQL Server's collation for a
-        table qualified into an attached SQL Server while the accessor is a DuckDB file
+        `compares_text_exactly`, `counts_distinct_exactly`, `is_text` and `magnitude` are the accessor's and those of
+        the type of the database `table` is in, or of a DuckDB view's tables (`_catalog_types_of`), e.g. SQL Server's
+        collation for a table qualified into an attached SQL Server while the accessor is a DuckDB file
         (https://github.com/ottogroup/koality/issues/715).
         """
         types = self._catalog_types_of(table)

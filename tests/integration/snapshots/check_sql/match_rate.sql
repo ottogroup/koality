@@ -20,7 +20,7 @@ WITH
             SELECT
                 CASE
                     WHEN COUNT(*) = 0 THEN 0.0
-                    ELSE COUNTIF(righty.in_right_table IS TRUE) / COUNT(*)
+                    ELSE COUNTIF(righty.in_right_table IS TRUE) * 1e0 / COUNT(*)
                 END AS shop_matchrate
             FROM
                 lefty
