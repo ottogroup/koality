@@ -392,6 +392,20 @@ def test_a_bin_edge_between_two_values_is_interpolated_exactly() -> None:
     assert psi == pytest.approx(_exact_binned_psi(46, 10, [31.5]))
 
 
+def test_a_bin_edge_next_to_an_infinity_is_it() -> None:
+    """Not NaN (inf - inf), which no value is above: -inf's bin and the others' stay apart, as with QUANTILE_CONT."""
+    conn = duckdb.connect()
+    conn.execute(
+        "CREATE TABLE events AS SELECT DATE '2024-01-09' AS d, x::DOUBLE AS x "
+        "FROM (VALUES ('-inf'), ('-inf'), ('-inf'), ('-inf'), ('1'), ('2')) t(x) "
+        "UNION ALL SELECT DATE '2024-01-10', x FROM (VALUES (1.0), (2.0)) t(x)",
+    )
+    day = {"day": {"column": "d", "value": "2024-01-10", "type": "date"}}
+    check = DriftCheck("", None, "events", "x", reference_days=1, method="psi", bins=3, filters=day)
+
+    assert check(conn)["VALUE"] == pytest.approx(_psi([(0, 4 / 6), (1, 2 / 6)]))
+
+
 def test_bin_edges_brute_force() -> None:
     """For 2 to 99 values in 10 or 11 bins, a value at an edge (one a DOUBLE holds exactly) is in the bin up to it.
 

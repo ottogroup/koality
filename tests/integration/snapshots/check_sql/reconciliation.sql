@@ -4,7 +4,7 @@ WITH
                 SELECT
                     CAST(koality_value AS DOUBLE) AS koality_value,
                     typeof(koality_value) IN ('DOUBLE', 'FLOAT') AS koality_inexact,
-                    IF(typeof(koality_value) IN ('DOUBLE', 'FLOAT') AND isfinite(CAST(koality_scale AS DOUBLE)), LEAST(GREATEST(koality_summed - 1, 0) * 1.1102230246251565e-16, 1e-12) * CAST(koality_scale AS DOUBLE), NULL) AS koality_error
+                    IF(typeof(koality_value) IN ('DOUBLE', 'FLOAT') AND isfinite(TRY_CAST(koality_scale AS DOUBLE)), LEAST(GREATEST(TRY_CAST(koality_summed AS BIGINT) - 1, 0) * 1.1102230246251565e-16, 1e-12) * TRY_CAST(koality_scale AS DOUBLE), NULL) AS koality_error
                 FROM (
                     SELECT koality_side.* FROM (SELECT (
                         SELECT
@@ -30,7 +30,7 @@ SUM(ABS(TRY_CAST(IF(typeof((amount)) IN ('DOUBLE', 'FLOAT'), (amount), NULL) AS 
                 SELECT
                     CAST(koality_value AS DOUBLE) AS koality_value,
                     typeof(koality_value) IN ('DOUBLE', 'FLOAT') AS koality_inexact,
-                    IF(typeof(koality_value) IN ('DOUBLE', 'FLOAT') AND isfinite(CAST(koality_scale AS DOUBLE)), LEAST(GREATEST(koality_summed - 1, 0) * 1.1102230246251565e-16, 1e-12) * CAST(koality_scale AS DOUBLE), NULL) AS koality_error
+                    IF(typeof(koality_value) IN ('DOUBLE', 'FLOAT') AND isfinite(TRY_CAST(koality_scale AS DOUBLE)), LEAST(GREATEST(TRY_CAST(koality_summed AS BIGINT) - 1, 0) * 1.1102230246251565e-16, 1e-12) * TRY_CAST(koality_scale AS DOUBLE), NULL) AS koality_error
                 FROM (
                     SELECT koality_side.* FROM (SELECT (
                         SELECT

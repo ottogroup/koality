@@ -350,8 +350,11 @@ class SnowflakeBackend(Backend):
         return f"TRY_CAST({value} AS {snowflake_types.get(duckdb_type, type_)})"
 
     def magnitude(self, value: str) -> str:
-        """Return the absolute value of the number `value` as a FLOAT, also of an exact one (TRY_CAST takes text)."""
-        return f"ABS(CAST({value} AS FLOAT))"
+        """Return the absolute value of the number `value` as a FLOAT, also of an exact one; NULL if it isn't one.
+
+        Through its text: Snowflake's TRY_CAST takes only text.
+        """
+        return f"ABS(TRY_CAST(TO_VARCHAR({value}) AS FLOAT))"
 
     def row_value(self, columns: list[str]) -> str:
         """Return `columns` as one text, equal for equal values (NULLs too), e.g. `n` + `v3:abc` for NULL and 'abc'.

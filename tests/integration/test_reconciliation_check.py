@@ -738,6 +738,21 @@ def test_null_rows_don_t_widen_the_tolerance() -> None:
     assert check(conn)["RESULT"] == "FAIL"
 
 
+def test_a_side_staged_with_text_nulls_for_its_scale(monkeypatch: pytest.MonkeyPatch) -> None:
+    """As a source may type a NULL (e.g. Snowflake's, staged as VARCHAR): no scale, not a binder error."""
+    conn = duckdb.connect()
+    conn.execute(
+        "CREATE TABLE staged AS SELECT 3 AS koality_rows, 5.0::DOUBLE AS koality_value, "
+        "NULL::VARCHAR AS koality_scale, NULL::VARCHAR AS koality_summed",
+    )
+    check = ReconciliationCheck("", None, "staged", "staged", "d", "COUNT(*)", upper_threshold=0)
+    monkeypatch.setattr(check, "_remote", lambda _side: "staged")
+
+    (row,) = conn.sql(check.assemble_query()).fetchall()
+
+    assert row == (0.0,)
+
+
 def test_an_expression_of_a_table_of_one_row() -> None:
     """Not an aggregate function: a pre-computed total's only row, as before the scale of a SUM or AVG."""
     conn = duckdb.connect()

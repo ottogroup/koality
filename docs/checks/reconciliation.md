@@ -50,11 +50,12 @@ floating-point error; that of exact aggregates (e.g. a `COUNT` or a `SUM` of DEC
 ([#644](https://github.com/ottogroup/koality/issues/644)). For an aggregate that is one `SUM(x)` or `AVG(x)`, a
 difference within the rounding error the two sums can carry is 0 too: the sum of each side's (n - 1) · 2^-53 of its
 `SUM(ABS(x))` (`AVG(ABS(x))`) of its n summed values (not NULL or 0), computed with it (at its source too), at most
-1e-12 of it; of a side whose aggregate is DOUBLE or FLOAT, and in DuckDB only of DOUBLE or FLOAT values `x`, as a SUM
-or AVG of exact numbers (e.g. DECIMALs or BIGINTs) carries none (BigQuery and Snowflake count every number). A source
-where DuckDB may not evaluate `typeof` (e.g. Oracle, Athena, or another backend's SQL) has none. So DOUBLEs that net to about 0 (e.g. payments and their refunds)
-differ by 0 as well, while a difference of more than a sum can carry still shows
-([#676](https://github.com/ottogroup/koality/issues/676)). The check passes if
+1e-12 of it; of a side whose aggregate is DOUBLE or FLOAT, and in DuckDB only of DOUBLE or FLOAT values `x`, as a SUM or
+AVG of exact numbers (e.g. DECIMALs or BIGINTs) carries none (in BigQuery and Snowflake, every number counts, e.g. of an
+AVG of INT64s). A side computed at Oracle, ClickHouse, SQL Server or Athena, where DuckDB may not evaluate `typeof`, or
+at a third-party backend's source, has none; one computed in DuckDB on rows fetched from its source (e.g. Redshift's)
+has one. So DOUBLEs that net to about 0 (e.g. payments and their refunds) differ by 0 as well, while a difference of
+more than a sum can carry still shows ([#676](https://github.com/ottogroup/koality/issues/676)). The check passes if
 `lower_threshold <= value <= upper_threshold`. In the results, `TABLE` is `<left_table>_VS_<right_table>`, the
 checked day is the left table's (else the right table's), and the identifier that of the table whose identifier filter
 selects rows, as in a `MatchRateCheck`. A table without rows for its filters fails as missing data (`data_exists`).
@@ -72,9 +73,9 @@ WITH
         SELECT
             CAST(koality_value AS DOUBLE) AS koality_value,
             typeof(koality_value) IN ('DOUBLE', 'FLOAT') AS koality_inexact,
-            IF(typeof(koality_value) IN ('DOUBLE', 'FLOAT') AND isfinite(CAST(koality_scale AS DOUBLE)),
-                LEAST(GREATEST(koality_summed - 1, 0) * 1.1102230246251565e-16, 1e-12) * CAST(koality_scale AS DOUBLE),
-                NULL) AS koality_error
+            IF(typeof(koality_value) IN ('DOUBLE', 'FLOAT') AND isfinite(TRY_CAST(koality_scale AS DOUBLE)),
+                LEAST(GREATEST(TRY_CAST(koality_summed AS BIGINT) - 1, 0) * 1.1102230246251565e-16, 1e-12)
+                * TRY_CAST(koality_scale AS DOUBLE), NULL) AS koality_error
         FROM (
             SELECT koality_side.* FROM (SELECT (
                 SELECT
@@ -101,9 +102,9 @@ WITH
         SELECT
             CAST(koality_value AS DOUBLE) AS koality_value,
             typeof(koality_value) IN ('DOUBLE', 'FLOAT') AS koality_inexact,
-            IF(typeof(koality_value) IN ('DOUBLE', 'FLOAT') AND isfinite(CAST(koality_scale AS DOUBLE)),
-                LEAST(GREATEST(koality_summed - 1, 0) * 1.1102230246251565e-16, 1e-12) * CAST(koality_scale AS DOUBLE),
-                NULL) AS koality_error
+            IF(typeof(koality_value) IN ('DOUBLE', 'FLOAT') AND isfinite(TRY_CAST(koality_scale AS DOUBLE)),
+                LEAST(GREATEST(TRY_CAST(koality_summed AS BIGINT) - 1, 0) * 1.1102230246251565e-16, 1e-12)
+                * TRY_CAST(koality_scale AS DOUBLE), NULL) AS koality_error
         FROM (
             SELECT koality_side.* FROM (SELECT (
                 SELECT

@@ -49,11 +49,13 @@ WITH
         edges AS (
             SELECT DISTINCT
                 IF(remainder = 0, below.value, positions.edge) AS edge,
-                IF(
-                    remainder = 0,
-                    below.number,
-                    below.number + (above.number - below.number) * remainder / 2
-                ) AS number_edge
+                CASE
+                    WHEN remainder = 0 THEN below.number
+                    WHEN isfinite(below.number) AND isfinite(above.number)
+                        THEN below.number + (above.number - below.number) * remainder / 2
+                    -- QUANTILE_CONT's next to an infinity (its, not the NaN of inf - inf)
+                    ELSE TRY_CAST(positions.edge AS DOUBLE)
+                END AS number_edge
             FROM
                 positions
             LEFT JOIN

@@ -160,6 +160,7 @@ def test_explain_shows_the_check_reading_the_staged_aggregate() -> None:
         ("SUM(amount) / 100", None),
         ("SUM(amount ORDER BY d)", None),
         ("SUM(amount HAVING MAX d)", None),
+        ("SUM(ignore + respect)", ("SUM", "ignore + respect")),
         ("SUMMARY(amount)", None),
         ("MAX(amount)", None),
     ],
@@ -198,8 +199,8 @@ def test_a_remote_side_computes_the_scale_in_its_sql() -> None:
     snowflake = check.remote_query("right", SnowflakeBackend(conn, "sf", None), "r")
     count = ReconciliationCheck("", None, "l", "r", "n", "COUNT(*)", right_accessor="bq")
 
-    assert "SUM(ABS(SAFE_CAST((amount) AS FLOAT64)))\n            ) AS koality_scale" in bigquery
-    assert "SUM(ABS(CAST((amount) AS FLOAT)))\n            ) AS koality_scale" in snowflake
+    assert "SUM(ABS(SAFE_CAST(CAST((amount) AS STRING) AS FLOAT64)))\n            ) AS koality_scale" in bigquery
+    assert "SUM(ABS(TRY_CAST(TO_VARCHAR((amount)) AS FLOAT)))\n            ) AS koality_scale" in snowflake
     assert "NULL\n            ) AS koality_scale" in count.remote_query("right", DUCKDB_DIALECT, "r")
     # Only a relative difference compares with it
     absolute = ReconciliationCheck("", None, "l", "r", "n", "SUM(amount)", difference="absolute", right_accessor="bq")

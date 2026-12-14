@@ -3955,7 +3955,8 @@ class ReconciliationCheck(TwoTableCheck):
             or not argument.strip()
             or "," in argument
             # A modifier of the aggregate, e.g. BigQuery's `HAVING MAX d`, isn't part of a value
-            or re.search(r"\b(DISTINCT|ALL|ORDER|HAVING|LIMIT|IGNORE|RESPECT)\b", argument, re.IGNORECASE)
+            or re.match(r"\s*(DISTINCT|ALL)\b", argument, re.IGNORECASE)
+            or re.search(r"\b(ORDER\s+BY|(IGNORE|RESPECT)\s+NULLS|HAVING\s+(MAX|MIN)|LIMIT)\b", argument, re.IGNORECASE)
         ):
             return None
         magnitude = dialect.magnitude(f"({aggregate[call.end() : end]})")
@@ -4013,12 +4014,11 @@ class ReconciliationCheck(TwoTableCheck):
         (https://github.com/ottogroup/koality/issues/676).
         """
         inexact = "typeof(koality_value) IN ('DOUBLE', 'FLOAT')"
-        scale = "CAST(koality_scale AS DOUBLE)"
-        error = (
-            f"IF({inexact} AND isfinite({scale}), "
-            f"LEAST(GREATEST(koality_summed - 1, 0) * {self.UNIT_ROUNDOFF}, {self.FLOAT_TOLERANCE}) * {scale}, NULL) "
-            "AS koality_error"
-        )
+        # TRY_CAST: a source may stage a NULL without a scale as text (e.g. Snowflake's)
+        scale = "TRY_CAST(koality_scale AS DOUBLE)"
+        summed = "TRY_CAST(koality_summed AS BIGINT)"
+        bound = f"LEAST(GREATEST({summed} - 1, 0) * {self.UNIT_ROUNDOFF}, {self.FLOAT_TOLERANCE})"
+        error = f"IF({inexact} AND isfinite({scale}), {bound} * {scale}, NULL) AS koality_error"
         if remote := self._remote(side):
             return f"""
                 SELECT
@@ -6147,11 +6147,13 @@ class DriftCheck(DataQualityCheck):
         edges AS (
             SELECT DISTINCT
                 IF(remainder = 0, below.value, positions.edge) AS edge,
-                IF(
-                    remainder = 0,
-                    below.number,
-                    below.number + (above.number - below.number) * remainder / {self.bins}
-                ) AS number_edge
+                CASE
+                    WHEN remainder = 0 THEN below.number
+                    WHEN isfinite(below.number) AND isfinite(above.number)
+                        THEN below.number + (above.number - below.number) * remainder / {self.bins}
+                    -- QUANTILE_CONT's next to an infinity (its, not the NaN of inf - inf)
+                    ELSE TRY_CAST(positions.edge AS DOUBLE)
+                END AS number_edge
             FROM
                 positions
             LEFT JOIN
