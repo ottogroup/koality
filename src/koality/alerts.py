@@ -14,6 +14,10 @@ defaults:
       url: ${SLACK_WEBHOOK_URL}
       on: [fail, error]
 ```
+
+With `changes: true`, an alert lists only the checks whose result isn't their last one in `result_table`, and with
+`recovered` in its `on`, the checks that pass again (https://github.com/ottogroup/koality/issues/630): the executor
+reads those last results before the checks run (`last_results`).
 """
 
 import base64
@@ -31,10 +35,13 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Sequence
+from collections import Counter
+from collections.abc import Iterable, Sequence
 from http import HTTPStatus
 from typing import Any, NamedTuple
 
+from koality.backends import Backend
+from koality.checks import DataQualityCheck
 from koality.executor import _MISSING_DATA_MESSAGE, CheckExecutor, run_error_text
 from koality.models import AlertConfig, Config, alert_url_problem
 from koality.report import check_records, counts_line, json_report, run_metadata, summary
@@ -64,6 +71,8 @@ _MAX_BODY_WAIT = 2
 _MAX_LOGGED = 200
 _VARIABLE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _RESULTS = {"fail": "FAIL", "error": "ERROR", "warn": "WARN"}
+# The results of missing data, a row per table, date and result in result_table, with the identifiers joined
+_MISSING_DATA_METRICS = ("data_exists", "table_exists")
 # Markup characters of Slack's mrkdwn and Teams' Markdown; an _ within a word (snake_case) is none
 _UNDERSCORE = r"(?<![^\W_])_|_(?![^\W_])"
 _SLACK_MARKUP = re.compile(rf"[*~`]|{_UNDERSCORE}")
@@ -79,11 +88,156 @@ def send_alerts(executor: CheckExecutor) -> None:
     if not found:
         return
     records = check_records(executor)
+    # Each check's last result before the run, if an alert reads them (aligned with records, which are per check)
+    last = executor.last_results
+    with_last = [
+        {**record, "previous_result": previous[0], "previous_metric": previous[1]}
+        for record, check in zip(records, executor.checks, strict=True)
+        for previous in [last.get(id(check)) or (None, None)]
+    ]
     for alert, bundles in found:
-        alert_records = _bundles_records(executor.config, records, bundles)
-        results = {_RESULTS[on] for on in alert.on}
-        if any(record["result"] in results for record in alert_records):
+        alert_records = _bundles_records(executor.config, with_last if alert.reads_history else records, bundles)
+        listed, recovered, _ = _reported(alert_records, alert.on, changes=alert.changes)
+        if listed or recovered:
             _send(alert, payload(alert, executor.config.name, alert_records, run=run_metadata(executor)))
+
+
+def reads_history(config: Config) -> bool:
+    """Return whether an alert of `config` compares the checks' results with their last ones (`last_results`)."""
+    return any(alert.reads_history for alert, _ in destinations(config))
+
+
+def last_results(
+    checks: Sequence[DataQualityCheck],
+    backend: Backend,
+    result_table: str,
+    identifier_column: str,
+) -> dict[int, tuple[str, str] | None]:
+    """Return each check's last RESULT and METRIC_NAME in `result_table` (by the check's `id`), None if it has none.
+
+    Read before the checks run (https://github.com/ottogroup/koality/issues/630): the latest of its own results (same
+    METRIC_NAME, TABLE, COLUMN and identifier), of any date, and of the missing data of a table it reads (one of a
+    two-table check's) whose identifiers include its own (a FAIL, or a WARN with `missing_data: warn`). Missing data is
+    a row per table, date and result, for all checks of the table with an identifier, so it's taken for each, also
+    one that another check's filters found no rows for. Checks of the run with the same key (e.g. a check twice, once
+    `monitor_only`) can't be told apart in result_table: they have none, with a warning.
+    """
+    keys = Counter(_key(check) for check in checks)
+    if shared := sorted({_key(check) for check in checks if keys[_key(check)] > 1}, key=str):
+        log.warning(
+            "Checks of the run have the same metric, table, column and identifier (%s), so their last results in "
+            "result_table can't be told apart: alerts take their results as changed",
+            "; ".join(f"{identifier}: {name} on {table}" for name, table, _, identifier in shared),
+        )
+    metric_names = sorted({check.name for check in checks} | set(_MISSING_DATA_METRICS))
+    tables = sorted({table for check in checks for table in [check.table, *check.source_tables()] if table})
+    rows = backend.read_latest(result_table, identifier_column, metric_names, tables)
+    own: dict[tuple, dict] = {}
+    missing: dict[str, list[dict]] = {}
+    for row in rows:
+        if row["METRIC_NAME"] in _MISSING_DATA_METRICS:
+            missing.setdefault(row["TABLE"], []).append(row)
+        else:
+            own[row["METRIC_NAME"], row["TABLE"], row["COLUMN"], row["IDENTIFIER"]] = row
+    # By the run's identifiers, which a joined one of missing data is split into, once per row
+    known = {str(check.identifier) for check in checks}
+    listed = {joined: _identifiers(joined, known) for joined in {str(row["IDENTIFIER"]) for row in rows}}
+    found: dict[int, tuple[str, str] | None] = {}
+    for check in checks:
+        if keys[_key(check)] > 1:
+            found[id(check)] = None
+            continue
+        # Its own row first, which max() keeps over missing data of the same run (e.g. another check's filters')
+        candidates = [] if (row := own.get(_key(check))) is None else [row]
+        candidates += [
+            row
+            # A two-table check's missing table is of its label, its missing data of its tables
+            for table in dict.fromkeys([check.table, *check.source_tables()])
+            for row in missing.get(table, [])
+            if str(check.identifier) in listed[str(row["IDENTIFIER"])]
+        ]
+        latest = max(candidates, key=_inserted) if candidates else None
+        found[id(check)] = None if latest is None else (latest["RESULT"], latest["METRIC_NAME"])
+    return found
+
+
+def _key(check: DataQualityCheck) -> tuple:
+    """Return a check's key in result_table: its METRIC_NAME, TABLE, COLUMN and identifier."""
+    return (check.name, check.table, check.check_column, check.identifier)
+
+
+def _identifiers(joined: str, known: Iterable[str]) -> set[str]:
+    """Return the `known` identifiers in `joined`, identifiers joined by ", " (`CheckExecutor.aggregate_values`).
+
+    Not split at each ", ", which an identifier may have too (e.g. `shop IN (AT, DE)`): read from the start, a known
+    identifier, the longest first, or else the text up to the next ", " (another run's identifier). From the end
+    back, each item's start once, so that thousands of identifiers take no recursion.
+
+    >>> sorted(_identifiers("DE, IN (AT, DE, FR)", {"DE", "IN (AT, DE, FR)"})), _identifiers("FR", {"F"})
+    (['DE', 'IN (AT, DE, FR)'], set())
+    """
+    # The known identifiers by their first item, the longest first
+    by_first: dict[str, list[str]] = {}
+    for identifier in sorted(set(known), key=len, reverse=True):
+        by_first.setdefault(identifier.split(", ", 1)[0], []).append(identifier)
+    starts = [0, *(match.end() for match in re.finditer(", ", joined))]
+    # The known identifiers of a reading from each item's start to the end, None if there's none
+    found: dict[int, set[str] | None] = {len(joined): set()}
+    for start in reversed(starts):
+        end = joined.find(", ", start)
+        item = joined[start:] if end < 0 else joined[start:end]
+        found[start] = None
+        for identifier, is_known in [*((known_, True) for known_ in by_first.get(item, [])), (item, False)]:
+            if not joined.startswith(identifier, start):
+                continue
+            after = start + len(identifier)
+            if after == len(joined):
+                rest = found[after]
+            elif joined.startswith(", ", after):
+                rest = found.get(after + 2)
+            else:
+                continue
+            if rest is not None:
+                found[start] = rest | ({identifier} if is_known else set())
+                break
+    return found[0] or set()
+
+
+def _inserted(row: dict) -> tuple:
+    """Return a key that orders rows by INSERT_TIMESTAMP, one without first."""
+    return (0,) if row["INSERT_TIMESTAMP"] is None else (1, row["INSERT_TIMESTAMP"])
+
+
+def _reported(
+    records: list[dict[str, Any]],
+    on: Sequence[str],
+    *,
+    changes: bool,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
+    """Return the `records` an alert reports: those listed, those recovered, and how many are left out as unchanged.
+
+    Listed are those with a result in `on`; with `changes`, only those whose result isn't their `previous_result`.
+    Recovered, with `recovered` in `on`, are those that pass after a last result in `on` (fail, error or warn), or,
+    with `recovered` alone, after one that failed or errored.
+    """
+    results = {_RESULTS[result] for result in on if result in _RESULTS}
+    matching = [record for record in records if record["result"] in results]
+    # Also a FAIL of missing data after one of the check's thresholds (or the other way round): another metric
+    listed = [
+        record
+        for record in matching
+        if not changes
+        or record.get("previous_result") != record["result"]
+        or record.get("previous_metric") != record.get("metric")
+    ]
+    recovered: list[dict[str, Any]] = []
+    if "recovered" in on:
+        # From a result the alert is on; with `recovered` alone, from a failure or error
+        failed = {_RESULTS[result] for result in on if result in _RESULTS} or {"FAIL", "ERROR"}
+        recovered = [
+            record for record in records if record["result"] == "SUCCESS" and record.get("previous_result") in failed
+        ]
+    return listed, recovered, len(matching) - len(listed)
 
 
 def send_run_error_alerts(
@@ -105,7 +259,8 @@ def send_run_error_alerts(
     `stopped_on`, it stopped a run of several days on that day, after the `records` of the days before had results
     (https://github.com/ottogroup/koality/issues/539).
     """
-    for alert, bundles in destinations(config):
+    # One message per destination: alerts that differ only in `changes` get the same error
+    for alert, bundles in _urls(config):
         if "error" in alert.on:
             alert_records = [] if records is None else _bundles_records(config, records, bundles)
             _send(
@@ -136,15 +291,23 @@ def destinations(config: Config) -> list[tuple[AlertConfig, set[int]]]:
     """Return each distinct alert of `config` with the positions of the bundles that send it.
 
     A bundle sends its `defaults.alerts`, or, without them, the global `defaults.alerts`. Bundles that send the same
-    alert (type, URL and `on`, in any order) share its message.
+    alert (type, URL, `on` in any order, and `changes`) share its message.
     """
     found: dict[tuple, tuple[AlertConfig, set[int]]] = {}
     for position, bundle in enumerate(config.check_bundles):
         alerts = config.defaults.alerts if bundle.defaults.alerts is None else bundle.defaults.alerts
         for alert in alerts:
-            key = (alert.type, alert.url.strip(), frozenset(alert.on))
+            key = (alert.type, alert.url.strip(), frozenset(alert.on), alert.changes)
             found.setdefault(key, (alert, set()))[1].add(position)
     return list(found.values())
+
+
+def _urls(config: Config) -> list[tuple[AlertConfig, set[int]]]:
+    """Return `destinations`, those that differ only in `changes` as one (whose checks' messages differ, not more)."""
+    merged: dict[tuple, tuple[AlertConfig, set[int]]] = {}
+    for alert, bundles in destinations(config):
+        merged.setdefault((alert.type, alert.url.strip(), frozenset(alert.on)), (alert, set()))[1].update(bundles)
+    return list(merged.values())
 
 
 def url_warnings(config: Config) -> list[str]:
@@ -156,7 +319,7 @@ def url_warnings(config: Config) -> list[str]:
     (https://github.com/ottogroup/koality/issues/466).
     """
     found = []
-    for alert, bundles in destinations(config):
+    for alert, bundles in _urls(config):
         try:
             problem = alert_url_problem(resolve_url(alert.url).strip())
         except ValueError:
@@ -176,13 +339,15 @@ def message(
     *,
     checks_ran: bool = False,
     stopped_on: str | None = None,
+    changes: bool = False,
 ) -> tuple[str, list[str]]:
     """Return an alert's title and lines: the counts, then a line per check with a result in `on`, or the error.
 
     Missing data (or a missing table) is a line per table and date, with its identifiers and number of checks, as in
     the log, before the other checks' lines (https://github.com/ottogroup/koality/issues/564). With `checks_ran`, the
     error stopped the run after its checks, writing their results; with `stopped_on`, a run of several days on
-    that day, after the `records` had results.
+    that day, after the `records` had results. With `changes` and `recovered` in `on`, see `_reported`: the
+    recovered checks' lines follow, then how many checks were left out as unchanged.
     """
     if error is not None:
         if stopped_on is not None:
@@ -192,8 +357,7 @@ def message(
         else:
             line = f"The run failed before its checks had results: {run_error_text(error)}"
         return f"💥 koality: {name}", [line]
-    results = {_RESULTS[result] for result in on}
-    listed = [record for record in records if record["result"] in results]
+    listed, recovered, unchanged = _reported(records, on, changes=changes)
     # Per what's missing and result: a FAIL, or a WARN with missing_data: warn
     missing: dict[tuple[str, str], list[str]] = {}
     items: list[tuple[str, int]] = []
@@ -217,11 +381,29 @@ def message(
         )
         for (subject, result), identifiers in missing.items()
     ]
+    items += [
+        (
+            (
+                f"{record['bundle']}, check {record['index']} ({record['check_type']}): passes again "
+                f"(last result: {record['previous_result']})"
+            ),
+            1,
+        )
+        for record in recovered
+    ]
     lines = [counts_line(summary(records)), *(text for text, _ in items[:_MAX_LISTED])]
     if len(items) > _MAX_LISTED:
         lines.append(f"… and {sum(checks for _, checks in items[_MAX_LISTED:])} more")
-    # Only warnings: none of the alert's checks failed the run
-    icon = "⚠️" if listed and all(record["result"] == "WARN" for record in listed) else "❌"
+    if unchanged:
+        lines.append(f"{unchanged} more check{'s' if unchanged > 1 else ''} with the same result as in their last run")
+    # Only warnings: none of the alert's checks failed the run; only recoveries: none fails (or warns, with warn in
+    # on), also one that isn't listed
+    failing = {"FAIL", "ERROR", *(("WARN",) if "warn" in on else ())}
+    if not listed and recovered:
+        failed = [record for record in records if record["result"] in failing]
+        icon = "✅" if not failed else "⚠️" if all(record["result"] == "WARN" for record in failed) else "❌"
+    else:
+        icon = "⚠️" if listed and all(record["result"] == "WARN" for record in listed) else "❌"
     return f"{icon} koality: {name}", lines
 
 
@@ -239,7 +421,15 @@ def payload(
 
     A webhook's has the JSON report, with the `run`'s metadata (`run_metadata`), if given.
     """
-    title, (first, *items) = message(name, records, alert.on, error, checks_ran=checks_ran, stopped_on=stopped_on)
+    title, (first, *items) = message(
+        name,
+        records,
+        alert.on,
+        error,
+        checks_ran=checks_ran,
+        stopped_on=stopped_on,
+        changes=alert.changes,
+    )
     if alert.type == "slack":
         lines = [f"*{_slack(title)}*", _slack(first), *(f"• {_slack(item)}" for item in items)]
         return {"text": "\n".join(lines)}

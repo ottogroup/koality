@@ -1,6 +1,7 @@
 # Copyright (c) 2026 koality maintainers
 """Alerts: a run's failed checks POSTed to Slack, Microsoft Teams or a webhook (here: a local HTTP server)."""
 
+import datetime as dt
 import gc
 import json
 import logging
@@ -14,7 +15,9 @@ import duckdb
 import pytest
 import yaml
 from click.testing import CliRunner
+from pydantic import ValidationError
 
+from koality.backends import DuckDBBackend
 from koality.cli import EXIT_CHECKS_FAILED, EXIT_ERROR, EXIT_INTERRUPTED, EXIT_OK, cli
 from koality.exceptions import DatabaseError
 from koality.executor import CheckExecutor
@@ -484,3 +487,177 @@ def test_an_interrupted_alert_keeps_the_finished_run(
     # The run went through: only its alert was interrupted
     assert report["error"] is None
     assert report["insert_timestamp"] is not None
+
+
+def _history_config(tmp_path: Path, alerts: list[dict], statuses: list[str], checks: list[dict]) -> Path:
+    """Return a config whose results go to a file, so runs one after another have a history; orders' `statuses`."""
+    # Closes an earlier run's connection, which its exit (an exception in CliRunner) may keep, with the file attached
+    gc.collect()
+    rows = ", ".join(f"(DATE '2024-01-10', '{status}')" for status in statuses) or "(DATE '2024-01-09', 'open')"
+    path = tmp_path / "history.yaml"
+    path.write_text(
+        yaml.safe_dump(
+            {
+                "name": "shop-checks",
+                "database_setup": (
+                    f"CREATE TABLE orders AS SELECT * FROM (VALUES {rows}) v(d, status);\n"  # noqa: S608
+                    f"ATTACH '{(tmp_path / 'results.duckdb').as_posix()}' AS res;"
+                ),
+                "database_accessor": "",
+                "defaults": {
+                    "alerts": alerts,
+                    "result_table": "res.main.dqm_results",
+                    "table": "orders",
+                    "filters": {"day": {"column": "d", "value": "2024-01-10", "type": "date"}},
+                },
+                "check_bundles": [{"name": "orders", "checks": checks}],
+            },
+        ),
+    )
+    return path
+
+
+def test_changes_alerts_only_on_a_check_whose_result_changed(tmp_path: Path, webhook: Webhook) -> None:
+    """A failure is sent once, not again while it fails; a new failure is, with a count of the known ones.
+
+    https://github.com/ottogroup/koality/issues/630
+    """
+    alerts = [{"type": "slack", "url": f"{webhook.url}/slack", "changes": True}]
+    # Fails with 2 rows, passes with 3
+    other = {**PASSING, "lower_threshold": 3}
+
+    assert _run(_history_config(tmp_path, alerts, ["open", "lost"], [FAILING, other])) == EXIT_CHECKS_FAILED
+    assert _run(_history_config(tmp_path, alerts, ["open", "lost"], [FAILING, other])) == EXIT_CHECKS_FAILED
+    (first,) = webhook.bodies("/slack")
+    assert "check 0 (ValuesInSetCheck)" in first["text"]
+    assert "check 1 (CountCheck)" in first["text"]
+    assert "same result" not in first["text"]
+
+    # The second check passes, then fails again: a change each time, the first check's known failure counted
+    assert _run(_history_config(tmp_path, alerts, ["open", "x", "lost"], [FAILING, other])) == EXIT_CHECKS_FAILED
+    assert len(webhook.bodies("/slack")) == 1
+    assert _run(_history_config(tmp_path, alerts, ["open", "lost"], [FAILING, other])) == EXIT_CHECKS_FAILED
+    *_, again = webhook.bodies("/slack")
+    assert "check 0 (ValuesInSetCheck)" not in again["text"]
+    assert "• orders, check 1 (CountCheck)" in again["text"]
+    assert again["text"].endswith("• 1 more check with the same result as in their last run")
+
+
+def test_recovered_alerts_on_a_check_that_passes_again(tmp_path: Path, webhook: Webhook) -> None:
+    """`recovered`: a check that passes after failing or erroring, once; not one that always passed."""
+    alerts = [{"type": "webhook", "url": f"{webhook.url}/hook", "on": ["fail", "recovered"], "changes": True}]
+
+    assert _run(_history_config(tmp_path, alerts, ["open", "lost"], [PASSING, FAILING])) == EXIT_CHECKS_FAILED
+    assert _run(_history_config(tmp_path, alerts, ["open"], [PASSING, FAILING])) == EXIT_OK
+    assert _run(_history_config(tmp_path, alerts, ["open"], [PASSING, FAILING])) == EXIT_OK
+
+    failed, recovered = webhook.bodies("/hook")
+    assert failed["text"].startswith("❌ koality: shop-checks\n")
+    assert [check["previous_result"] for check in failed["checks"]] == [None, None]
+    assert recovered["text"] == (
+        "✅ koality: shop-checks\n2 checks: 2 passed, 0 failed, 0 errored.\n"
+        "- orders, check 1 (ValuesInSetCheck): passes again (last result: FAIL)"
+    )
+    assert [check["previous_result"] for check in recovered["checks"]] == ["SUCCESS", "FAIL"]
+
+
+def test_missing_data_that_stays_missing_isnt_a_change(tmp_path: Path, webhook: Webhook) -> None:
+    """Missing data is a row per table in result_table, with the identifiers joined: a check's last result too."""
+    alerts = [{"type": "webhook", "url": f"{webhook.url}/hook", "on": ["fail", "recovered"], "changes": True}]
+    by_shop = {**PASSING, "filters": {"shop": {"column": "status", "value": "open", "type": "identifier"}}}
+
+    assert _run(_history_config(tmp_path, alerts, [], [PASSING, by_shop])) == EXIT_CHECKS_FAILED
+    assert _run(_history_config(tmp_path, alerts, [], [PASSING, by_shop])) == EXIT_CHECKS_FAILED
+    assert _run(_history_config(tmp_path, alerts, ["open"], [PASSING, by_shop])) == EXIT_OK
+
+    missing, recovered = webhook.bodies("/hook")
+    assert "No data in orders" in missing["text"]
+    assert [check["previous_result"] for check in recovered["checks"]] == ["FAIL", "FAIL"]
+    assert recovered["text"].count("passes again (last result: FAIL)") == 2
+
+
+def test_alerts_without_changes_read_no_history(
+    tmp_path: Path,
+    webhook: Webhook,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An alert as before (no changes, no recovered) sends every failure and reads nothing from result_table."""
+
+    def fail(*_: object, **__: object) -> list[dict]:
+        raise AssertionError
+
+    monkeypatch.setattr(DuckDBBackend, "read_latest", fail)
+    alerts = [{"type": "webhook", "url": f"{webhook.url}/hook"}]
+
+    for _ in range(2):
+        assert _run(_history_config(tmp_path, alerts, ["open", "lost"], [FAILING])) == EXIT_CHECKS_FAILED
+
+    assert len(webhook.bodies("/hook")) == 2
+    assert all("previous_result" not in body["checks"][0] for body in webhook.bodies("/hook"))
+
+
+def test_last_results_that_cant_be_read_alert_as_without_changes(
+    tmp_path: Path,
+    webhook: Webhook,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A history that can't be read is logged; the alert then takes each result as changed, and the run goes on."""
+
+    def fail(*_: object, **__: object) -> list[dict]:
+        msg = "permission denied"
+        raise DatabaseError(msg)
+
+    alerts = [{"type": "webhook", "url": f"{webhook.url}/hook", "changes": True}]
+    assert _run(_history_config(tmp_path, alerts, ["open", "lost"], [FAILING])) == EXIT_CHECKS_FAILED
+    monkeypatch.setattr(DuckDBBackend, "read_latest", fail)
+
+    assert _run(_history_config(tmp_path, alerts, ["open", "lost"], [FAILING])) == EXIT_CHECKS_FAILED
+
+    assert len(webhook.bodies("/hook")) == 2
+    assert "Could not read the checks' last results from result_table" in caplog.text
+
+
+def test_a_run_of_several_days_compares_each_day_with_the_one_before(webhook: Webhook) -> None:
+    """Each day's results are written before the next day's checks run, so a failure of two days is sent once."""
+    config = Config.model_validate(
+        {
+            "name": "days",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {
+                "alerts": [{"type": "webhook", "url": f"{webhook.url}/hook", "changes": True}],
+                "result_table": "dqm_results",
+                "table": "orders",
+                "filters": {"day": {"column": "d", "value": "2024-01-10", "type": "date"}},
+            },
+            "check_bundles": [{"name": "orders", "checks": [FAILING]}],
+        },
+    )
+    client = duckdb.connect()
+    client.execute(
+        "CREATE TABLE orders AS SELECT * FROM (VALUES (DATE '2024-01-09', 'lost'), (DATE '2024-01-10', 'lost')) "
+        "v(d, status)",
+    )
+
+    with CheckExecutor(config, duckdb_client=client) as executor:
+        executor.run([dt.date(2024, 1, 9), dt.date(2024, 1, 10)])
+
+    (body,) = webhook.bodies("/hook")
+    assert [check["previous_result"] for check in body["checks"]] == [None, "FAIL"]
+    assert body["text"].count("ValuesInSetCheck") == 1
+
+
+def test_changes_and_recovered_need_a_result_table() -> None:
+    """Without result_table, there are no last results to compare with: the config is rejected."""
+    for alert in ({"changes": True}, {"on": ["fail", "recovered"]}):
+        with pytest.raises(ValidationError, match=r"set defaults\.result_table"):
+            Config.model_validate(
+                {
+                    "name": "x",
+                    "database_setup": "",
+                    "database_accessor": "",
+                    "defaults": {"alerts": [{"type": "slack", "url": "https://hooks.example/x", **alert}]},
+                    "check_bundles": [{"name": "b", "checks": [{**PASSING, "table": "orders"}]}],
+                },
+            )

@@ -1844,6 +1844,10 @@ class CheckExecutor:
 
         self.result_dicts: list[dict] = []
         self.persist_results = self.config.defaults.persist_results
+        #: Each check's last RESULT and METRIC_NAME in result_table before the run (by the check's id), if an alert
+        #: compares with it
+        #: (`koality.alerts.last_results`, https://github.com/ottogroup/koality/issues/630)
+        self.last_results: dict[int, tuple[str, str] | None] = {}
 
         # The rows missing (or None) per dataset, see `_get_dataset_cache_key`
         self._data_existence_cache: dict[tuple, MissingRows | None] = {}
@@ -3320,6 +3324,7 @@ class CheckExecutor:
                 check.keys_limit = self.config.defaults.keys_limit
         if self.result_table is not None:
             apply_adaptive_thresholds(self.checks, self.result_backend, self.result_table)
+            self._read_last_results()
 
         # Now, fetch all data into memory if using a database accessor
         # this is required so that we can run all checks against the in-memory data and rely solely on
@@ -3341,6 +3346,32 @@ class CheckExecutor:
 
         self.result_dicts = results
         self.duration_seconds = time.perf_counter() - started
+
+    def _read_last_results(self) -> None:
+        """Read the checks' last results from result_table if an alert compares with them, before they're written.
+
+        One that can't be read is logged: the alerts then take each result as changed, as without `changes`.
+        """
+        if not self.send_alerts or self.result_table is None:
+            return
+        # Imported here: koality.alerts imports this module
+        from koality.alerts import last_results, reads_history  # noqa: PLC0415
+
+        if not reads_history(self.config):
+            return
+        try:
+            found = last_results(self.checks, self.result_backend, self.result_table, self._identifier_column())
+        except Exception as e:
+            if _is_interruption(e):
+                raise
+            log.warning(
+                "Could not read the checks' last results from result_table, so the alerts take each result as "
+                "changed: %s",
+                _masked(str(e), self.masked_values),
+            )
+            found = {}
+        # Every check's, also None, replacing that of an earlier check of the same id
+        self.last_results.update({id(check): found.get(id(check)) for check in self.checks})
 
     def _stage(self) -> None:
         """Stage what the checks read, as a run does before running them.
@@ -3683,6 +3714,7 @@ class CheckExecutor:
             log.warning("The configuration has no checks, so the run checks nothing")
         self._stopped_on = None
         self.run_error = None
+        self.last_results = {}
         try:
             if days:
                 self._execute_days(days)
