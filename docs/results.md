@@ -44,7 +44,10 @@ For BigQuery, `result_table` (`dataset.table` or `project.dataset.table`) is put
 so a dash or a quoted part works there too, and the
 attached database must not be `READ_ONLY`. The table uses the corresponding BigQuery types (`FLOAT64`, `DATE`,
 `TIMESTAMP`, `STRING`). koality inserts into it and creates it only if BigQuery doesn't find it (e.g. on the first run),
-so an account that may insert into an existing table needn't be allowed to create tables.
+so an account that may insert into an existing table needn't be allowed to create tables. A run's results are one
+INSERT, so all or none are written, unless it's longer than the 1 MB BigQuery takes (from about 4,500 results): then
+they're written in as few INSERTs as fit, and if one fails, the error says how many rows the ones before wrote, with
+their `INSERT_TIMESTAMP` ([#755](https://github.com/ottogroup/koality/issues/755)).
 
 `koality run` uses an in-memory DuckDB session. If `result_table` resolves to an in-memory database (e.g. no
 `database_accessor` and no attached file), the results are lost when koality exits, and koality logs a warning.
@@ -103,9 +106,17 @@ defaults:
 Its columns are `DATE`, `METRIC_NAME`, `TABLE`, the identifier column and `COLUMN`, as in the check's result, `KEYS`,
 the row's key columns as a JSON object (e.g. `{"order_id": 17}`, as checks may have other key columns), and
 `INSERT_TIMESTAMP`, the same as the run's results', so the keys can be joined to them. It's resolved, created and written like `result_table` (it can't be the same table), also through
-BigQuery (in INSERTs of at most 1,000 rows); a run without failing keys writes nothing, and koality warns if no
+BigQuery (in INSERTs of at most 1,000 rows and 1 MB); a run without failing keys writes nothing, and koality warns if no
 check has `key_columns`. Writing it fails the run as writing `result_table` does: the log file is written, then the
 checks' alert and the error's go out.
+
+### The schema table
+
+`defaults.schema_table` keeps the columns of the tables of [`SchemaCheck`s with
+`expected: previous`](checks/schema.md#changes-since-the-last-run), which the next run compares with: a row per
+check and run, with `keys_table`'s columns (`DATE`, `METRIC_NAME`, `TABLE`, the identifier column, `COLUMN`, `KEYS`
+and `INSERT_TIMESTAMP`), `KEYS` the table's columns and their types as a JSON object. It's created and written like
+`result_table`, after it ([#631](https://github.com/ottogroup/koality/issues/631)).
 
 ### Writing the results and keys together
 

@@ -18,6 +18,9 @@ Types of changes:
 
 ### Added
 
+- `SchemaCheck` takes `expected: previous`: the table's columns at the last run, which each run appends to the new
+  `defaults.schema_table` (`keys_table`'s columns, the columns as JSON in `KEYS`), so a column `added`, `removed` or
+  `retyped` since counts (`on`), without listing the columns ([#631](https://github.com/ottogroup/koality/issues/631))
 - `adaptive_thresholds` take a `period` (as `RelChangeCheck`'s), e.g. 7: only the same weekday before the check's
   date makes up its history, so data with a weekly pattern doesn't fail every weekend; `window_days` then defaults to
   28 such days (28 × `period`), `min_history` counts them (by default 7, or `window_days // period` if fewer), and
@@ -362,6 +365,22 @@ Types of changes:
 
 ### Fixed
 
+- MySQL, MariaDB and Postgres: the rules for filters the extensions push wrongly into their scans (a backslash, negative
+  infinity, a `FLOAT`, ENUM, `citext` or `character(n)` column) also hold without a `database_accessor`, for a table
+  qualified with its catalog (e.g. `src.paths`), and for a DuckDB view over such a table, into whose scan DuckDB pushes
+  a filter on the view. Without an accessor, a check with such a filter reads its table's rows staged without it
+  ([#713](https://github.com/ottogroup/koality/issues/713))
+- SQL Server: a table qualified into an attached SQL Server while the `database_accessor` is another database (e.g. a
+  DuckDB file) is filtered and computed by SQL Server's collation rules, not the accessor's: a `!=` text filter no
+  longer drops `'OK'` for `'ok'` with `aggregate_at_source` ([#715](https://github.com/ottogroup/koality/issues/715))
+- The rows fetched for a source query or a two-table check's side read the columns of a filter on an operator
+  expression (e.g. `x * 10`) or on a column qualified with its table (`orders.x`), not the expression as a column, which
+  failed the fetch; a column whose name looks like an expression (e.g. `my-col`) is still fetched as it is, by the
+  table's columns ([#731](https://github.com/ottogroup/koality/issues/731))
+- `adaptive_thresholds` with `result_table` in MySQL, MariaDB or Postgres: a check whose identifier, table or column
+  has a backslash finds its history; the conditions of the history read with such a value aren't sent, where the
+  extension wrote them unescaped, so the history was empty or the run stopped
+  ([#737](https://github.com/ottogroup/koality/issues/737))
 - Python API: `CheckExecutor` refuses a selection whose bundles, check types and tags all exist but together select no
   check, as `koality run` does (`KoalityError`: "No check matches the selection"), instead of a green run of none;
   `Selection.check` has the rule, `allow_empty=True` leaves it out (`koality explain` says so instead)
@@ -376,16 +395,20 @@ Types of changes:
 - A FreshnessCheck's or DateGapCheck's source query that fails names the check's table ("Failed to load the latest
   value of orders"), not its internal staged table, so `koality validate --connect` lists it once per check, not once
   per value of an identifier filter's `each` ([#759](https://github.com/ottogroup/koality/issues/759))
-- One rule for which errors of a check's data-exists query and, with a `database_accessor`, of its table's fetch are
-  the check's `ERROR` (`_is_check_error`): those of the data (a value that can't be cast or doesn't match a date
-  filter's `format`) and, but in the fetch its table's checks share, those of its SQL (binder, parser, a missing
-  function or type); a missing table, an interruption and other errors (e.g. IO, a broken file) stop the run.
-  Without a `database_accessor`, a filter column that's a syntax error (`amount > 0` compared with `= TRUE`) or
-  calls a missing function stopped the whole run (exit code 2, no report), while `koality validate --connect`
-  reported it as that check's error ([#747](https://github.com/ottogroup/koality/issues/747)); a date filter's value
-  that doesn't match its `format` (where DuckDB reads it, not BigQuery, Snowflake or Redshift) stopped it with and
-  without one. Each is now the `ERROR` of the checks reading those rows, and the other checks run
-  ([#749](https://github.com/ottogroup/koality/issues/749))
+- Snowflake (unverified): shares and averages computed with `aggregate_at_source` are of `CAST(1 AS DOUBLE)`, not
+  `1e0`, a fixed-point NUMBER there, which divided to 6 decimals, so a tiny share of failing rows was 0
+  ([#752](https://github.com/ottogroup/koality/issues/752))
+- Snowflake: a composite-key `DuplicateCheck` with `aggregate_at_source` counts on fetched rows, not on Snowflake's
+  `TO_VARCHAR` texts, which drop a timestamp's microseconds and a FLOAT's digits
+  ([#753](https://github.com/ottogroup/koality/issues/753))
+- BigQuery (unverified): a filter with `>` or `>=` a number on a `FLOAT64` column, or with a NaN value, is applied in
+  DuckDB only, as BigQuery dropped the NaN rows DuckDB selects (NaN is its largest number)
+  ([#754](https://github.com/ottogroup/koality/issues/754))
+- BigQuery (unverified): a run's results longer than BigQuery's 1 MB query limit (about 4,500) are inserted in several
+  statements; keys' INSERTs are kept below it too ([#755](https://github.com/ottogroup/koality/issues/755))
+- BigQuery and Snowflake (unverified): a text filter with `!=`, `NOT IN`, `NOT LIKE`, `<`, `<=`, `>` or `>=` is applied
+  in DuckDB only on a column a case-insensitive collation may compare (BigQuery: one with a collation; Snowflake: any
+  text column), as it would drop rows such as `'OK'` there ([#756](https://github.com/ottogroup/koality/issues/756))
 - Postgres `real` and MySQL/MariaDB `FLOAT` columns: a filter selects DuckDB's rows (`x = 0.1` those of 0.1). The
   extensions compared the value they push into their scan in double precision, where the stored `0.1` isn't `0.1`, so
   `x = 0.1` reported missing data. A filter on such a column is applied in DuckDB only, and a check with it isn't
@@ -848,9 +871,29 @@ Types of changes:
 - `koality init` passes over DuckDB's (and Postgres') infinite dates, read as 9999-12-31 or 0001-01-01, when it chooses
   the day to profile: it profiled that day, which no row has
   ([#717](https://github.com/ottogroup/koality/issues/717))
+- One rule for which errors of a check's data-exists query and, with a `database_accessor`, of its table's fetch are
+  the check's `ERROR` (`_is_check_error`): those of the data (a value that can't be cast or doesn't match a date
+  filter's `format`) and, but in the fetch its table's checks share, those of its SQL (binder, parser, a missing
+  function or type); a missing table, an interruption and other errors (e.g. IO, a broken file) stop the run.
+  Without a `database_accessor`, a filter column that's a syntax error (`amount > 0` compared with `= TRUE`) or
+  calls a missing function stopped the whole run (exit code 2, no report), while `koality validate --connect`
+  reported it as that check's error ([#747](https://github.com/ottogroup/koality/issues/747)); a date filter's value
+  that doesn't match its `format` (where DuckDB reads it, not BigQuery, Snowflake or Redshift) stopped it with and
+  without one. Each is now the `ERROR` of the checks reading those rows, and the other checks run
+  ([#749](https://github.com/ottogroup/koality/issues/749))
 
 ### Security
 
+- A query's error quoting a value of the data (e.g. a cast's `Could not convert string '...'`), and a webhook's answer
+  to a failed alert, are logged and reported with their control characters escaped as a failed check's diagnostics
+  show values (e.g. `\x1b`, `\n`): in the log, the `log_path` file, the Markdown report and the error of
+  `koality run`, an escape sequence of the data could clear the terminal, and a line break add lines of its choosing,
+  e.g. a forged log line or a GitHub Actions workflow command (`::error ...`). The CLI's log escapes a traceback's
+  messages too (`koality.utils.EscapingFormatter`); a record's `exc_info` stays the error, for an application's
+  handlers
+  ([#739](https://github.com/ottogroup/koality/issues/739), [#712](https://github.com/ottogroup/koality/issues/712))
+- CI: the CodeQL workflow grants no permissions at the workflow level, where a job added without its own would have
+  had `security-events: write` ([#651](https://github.com/ottogroup/koality/issues/651))
 - MySQL and MariaDB: a filter's text value with a backslash (e.g. a Windows path) on a table of the
   `database_accessor` (or a two-table check's side there) can't change the statement sent to the server any more, and
   selects DuckDB's rows. The `mysql` extension wrote it unescaped into the filter it pushes

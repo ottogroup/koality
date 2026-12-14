@@ -14,7 +14,6 @@ import os
 import re
 import threading
 import time
-import traceback
 import uuid
 from collections import defaultdict
 from collections.abc import Callable, Collection, Generator, Iterable, Iterator, Mapping, Sequence
@@ -78,6 +77,9 @@ from koality.utils import (
     DUCKDB_DIALECT,
     attached_databases,
     day_of,
+    escape_control,
+    escaped_error,
+    escaped_traceback,
     fixed_run_day,
     fixed_time_zone,
     flat_column,
@@ -1019,14 +1021,94 @@ def _row_group(check: DataQualityCheck) -> frozenset:
     return _filter_key(group)
 
 
+def _direct_row_groups(check: DataQualityCheck) -> list[tuple[str, frozenset]]:
+    """Return each table `check` reads in DuckDB without a database_accessor, with the filter group of its rows there.
+
+    Its own rows (`_row_group`, a DateGapCheck's of its window, a CustomSqlCheck's as with a database_accessor, also
+    for `{table}` without `{where}`); a FreshnessCheck's of every day (its query bounds them); each side of a two-table
+    check that isn't in another database, by its filters. None of a SchemaCheck, which reads column types.
+    """
+    if isinstance(check, SchemaCheck):
+        return []
+    if isinstance(check, TwoTableCheck):
+        return [
+            (table, _filter_key(filters))
+            for side, table, filters in (
+                ("left", check.left_table, check.filters_left),
+                ("right", check.right_table, check.filters_right),
+            )
+            if side not in check.remote_sides
+        ]
+    if isinstance(check, FreshnessCheck):
+        group = {n: f for n, f in check.filters.items() if f.get("type") != "date"}
+        if check.date_filter and check.date_filter.get("column") and check.last_day is not None:
+            # Its query's rows up to its day, by a day more: a text timestamp is read at its offset there
+            end = (check.last_day + dt.timedelta(days=1)).isoformat()
+            window = {
+                "column": check.date_filter["column"],
+                "operator": "BETWEEN",
+                "value": (None, end),
+                "type": "date",
+            }
+            if check.date_filter.get("format") is not None:
+                window["format"] = check.date_filter["format"]
+            group["__date_range__"] = window
+        return [(check.table, _filter_key(group))]
+    return [(check.table, _row_group(check))]
+
+
+def _inexact_readers(
+    checks: Iterable[DataQualityCheck],
+    backend: Backend,
+) -> dict[str, tuple[list[DataQualityCheck], set[frozenset]]]:
+    """Return each table with a filter of a check that `backend` applies otherwise than DuckDB (`_inexact_filter`).
+
+    With the checks reading it with one (`_direct_row_groups`), and all their filter groups of it.
+    """
+    readers: dict[str, tuple[list[DataQualityCheck], set[frozenset]]] = {}
+    for check in checks:
+        groups_by_table: dict[str, list[frozenset]] = {}
+        for table, group in _direct_row_groups(check):
+            groups_by_table.setdefault(table, []).append(group)
+        for table, groups in groups_by_table.items():
+            if any(_inexact_filter(group, backend, table) for group in groups):
+                table_readers, table_groups = readers.setdefault(table, ([], set()))
+                table_readers.append(check)
+                table_groups.update(groups)
+    return readers
+
+
+def _copied_columns(table: str, readers: Iterable[DataQualityCheck], backend: Backend) -> str:
+    """Return the select list of the columns of `table` that `readers` read, for its copy (`_stage_direct_copies`).
+
+    As a fetch with a database_accessor selects them (`_required_columns`), but each by its own name, which the checks
+    read without one: a struct field's column, an expression's columns (`_fetched_select`); `*` if a check reads all.
+    A diagnostics' key column the table lacks isn't selected: it's the check's `keys_error`, not the copy's.
+    """
+    columns: set[str] = set()
+    keys: set[str] = set()
+    for check in readers:
+        columns.update(_required_columns(check).get(table, set()))
+        keys.update(_key_columns(check))
+    if "*" in columns:
+        return "*"
+    if (table_columns := _table_columns(table, backend)) is not None:
+        columns -= {key for key in keys if _top_level_column(key) not in table_columns}
+    return _fetched_select(columns, backend, table)
+
+
 def source_aggregate(check: DataQualityCheck, backend: Backend) -> str | None:
     """Return the check's aggregate in `backend`'s SQL, None if its value isn't computed at the source.
 
     Not where a filter of the check selects other rows there than in DuckDB (`_inexact_filter`), e.g. a text filter
     where the source compares text by a collation (https://github.com/ottogroup/koality/issues/476), nor where it
-    computes aggregates otherwise (`Backend.aggregates_like_duckdb`).
+    computes aggregates otherwise (`Backend.aggregates_like_duckdb`). As the check's table's database computes it
+    (`SqlDialect.for_table`), e.g. by SQL Server's collation (https://github.com/ottogroup/koality/issues/715).
     """
     if not backend.aggregates_like_duckdb or (aggregate := check.source_aggregate(backend)) is None:
+        return None
+    dialect = backend.for_table(check.table)
+    if dialect is not backend and (aggregate := check.source_aggregate(dialect)) is None:
         return None
     return None if _inexact_filter(_row_group(check), backend, check.table) else aggregate
 
@@ -1182,24 +1264,34 @@ def source_fetch(check: SourceQueryCheck, backend: Backend) -> tuple[str, bool]:
     table_ref = backend.table_ref(check.table)
     if not fetches_source_rows(check, backend) or (where := check.source_where(backend)) is None:
         return check.source_query(backend, table_ref), False
-    select = _fetched_select(_staged_check_columns(check), backend)
+    select = _fetched_select(_staged_check_columns(check), backend, check.table)
     return f"SELECT {select} FROM {table_ref} {where}", True  # noqa: S608
 
 
-def _fetched_select(columns: Iterable[str], backend: Backend) -> str:
+def _fetched_select(columns: Iterable[str], backend: Backend, table: str | None = None) -> str:
     """Return the select list of the top-level columns of `columns`, each once, for a fetch of rows from `backend`.
 
     Compared ignoring case, as DuckDB does (`TS` and `ts` are one; the first spelling in sorted order is kept). A name
     configured quoted, or that isn't a plain name (e.g. `my-col`), is quoted (e.g. `"load time"`,
     https://github.com/ottogroup/koality/issues/532); each is written as the backend writes a column. A malformed
     name (e.g. `"my col`, an unbalanced quote) is kept as written, so the fetch fails on it rather than the check's
-    query on the fetched rows (https://github.com/ottogroup/koality/issues/575). Of an expression (a call or a cast,
-    e.g. a filter's `CAST(x AS DOUBLE)`), the columns it references, on which DuckDB then computes it.
+    query on the fetched rows (https://github.com/ottogroup/koality/issues/575). Of an expression, the columns it
+    references, on which DuckDB then computes it: with `table`'s columns (`Backend.columns`), of any one that isn't a
+    column of it, e.g. `x * 10` or `orders.x` (the column `x` qualified with its table), while a column named `x * 10`
+    is fetched as it is (https://github.com/ottogroup/koality/issues/731); without them, of a call or a cast (e.g. a
+    filter's `CAST(x AS DOUBLE)`).
     """
+    columns = sorted(columns)
+    table_columns = _table_columns(table, backend) if any(_may_be_expression(c, table) for c in columns) else None
     names: dict[str, str] = {}
     malformed: list[str] = []
-    for column in sorted(columns):
-        if referenced := _expression_columns(column):
+    for column in columns:
+        referenced = (
+            _expression_columns(column)
+            if table_columns is None
+            else _columns_of_expression(column, cast("str", table), table_columns)
+        )
+        if referenced:
             for name in referenced:
                 # As a plain name is fetched (DuckDB's parse doesn't say whether it was quoted)
                 names.setdefault(
@@ -1215,6 +1307,74 @@ def _fetched_select(columns: Iterable[str], backend: Backend) -> str:
         quoted = column.lstrip().startswith('"') or not _PLAIN_NAME.fullmatch(name)
         names.setdefault(name.lower(), backend.column(quote_identifier(name) if quoted else name))
     return ", ".join([*(names[key] for key in sorted(names)), *malformed])
+
+
+def _may_be_expression(column: str, table: str | None) -> bool:
+    """Return whether `column` may be an expression of `table`'s columns, not one, which only its columns tell.
+
+    Not a name, a quoted one or a struct field's path; but a path starting with a name of `table`'s (e.g. `orders.x`).
+    """
+    try:
+        parts = split_table_name(column)
+    except ValueError:
+        # E.g. `"Amount" * 10`
+        return True
+    if len(parts) == 1 and (_PLAIN_NAME.fullmatch(column) or column.lstrip().startswith('"')):
+        return False
+    if _is_plain_name(column):
+        try:
+            qualifiers = {part.lower() for part in split_table_name(table or "")}
+        except ValueError:
+            return False
+        return parts[0].lower() in qualifiers
+    return True
+
+
+def _table_columns(table: str | None, backend: Backend) -> dict[str, str] | None:
+    """Return `table`'s columns at `backend` by their lower-cased names, None without a table or if they can't be read.
+
+    Then a fetch fails on a column it lacks, as it would anyway.
+    """
+    if table is None:
+        return None
+    try:
+        return {column.lower(): column for column in backend.columns(table)}
+    except (duckdb.Error, DatabaseError) as e:
+        if _is_interruption(e):
+            raise
+        log.debug("Could not look up the columns of %s: %s", table, e)
+        return None
+
+
+def _columns_of_expression(column: str, table: str, table_columns: Mapping[str, str]) -> list[str]:
+    """Return the columns of `table` (`table_columns`, see `_table_columns`) that `column`, if not one, references.
+
+    As `table_columns` names them; [] for a column of `table` (also a struct field of one), or one DuckDB can't read.
+    A name that isn't a column is kept, so the fetch fails on it.
+    """
+    try:
+        if split_table_name(column)[0].lower() in table_columns:
+            return []
+    except ValueError:
+        pass
+    read = _referenced_columns(column)
+    if isinstance(read, str) or not read:
+        return []
+    try:
+        qualifiers = tuple(part.lower() for part in split_table_name(table))
+    except ValueError:
+        qualifiers = ()
+    referenced = []
+    for path in sorted(read):
+        # The part after the table's name (or a suffix of its qualified name) qualifying it, if any
+        lengths = [
+            length
+            for length in range(len(qualifiers) + 1)
+            if len(path) > length and path[:length] == qualifiers[len(qualifiers) - length :]
+        ]
+        found = next((path[length] for length in lengths if path[length] in table_columns), path[lengths[-1]])
+        referenced.append(table_columns.get(found, found))
+    return referenced
 
 
 def schema_staging(checks: Iterable[DataQualityCheck], backend: Backend | None = None) -> dict[str, SchemaCheck]:
@@ -1283,7 +1443,7 @@ def remote_fetch(check: TwoTableCheck, side: Literal["left", "right"], backend: 
     filters = check.filters_left if side == "left" else check.filters_right
     read = check.side_columns(fetched=True)[0 if side == "left" else 1]
     columns = [*read, *sorted(_filter_columns(filters, fetched=False))]
-    select = "*" if "*" in columns else _fetched_select(columns, backend)
+    select = "*" if "*" in columns else _fetched_select(columns, backend, table)
     where = DataQualityCheck.assemble_where_statement(
         source_filters(filters, backend, table),
         strip_dotted_columns=False,
@@ -1641,7 +1801,7 @@ class _OtherThreads(logging.Filter):
 
 def _check_settings(config: Config) -> None:
     """Validate the tables the run writes, before connecting."""
-    for name in ("result_table", "keys_table"):
+    for name in ("result_table", "keys_table", "schema_table"):
         if (table := getattr(config.defaults, name)) is not None:
             validate_table_name(table, name)
 
@@ -1787,6 +1947,9 @@ class CheckExecutor:
         # Checked before connecting, since it needs no database
         self.result_table = self.config.defaults.result_table
         self.keys_table = self.config.defaults.keys_table
+        #: Where the columns of SchemaChecks with `expected: previous` are kept between runs
+        #: (https://github.com/ottogroup/koality/issues/631)
+        self.schema_table = self.config.defaults.schema_table
         #: When the latest run persisted its results and keys (their INSERT_TIMESTAMP), None before
         self.insert_timestamp: dt.datetime | None = None
         #: When the latest run started (UTC), how many seconds loading its data and running its checks took, and each
@@ -2228,7 +2391,8 @@ class CheckExecutor:
         """Return `error` (with a DatabaseError's cause) on one line, masked, without DuckDB's quote of the query."""
         cause = f": {error.__cause__}" if isinstance(error, DatabaseError) and error.__cause__ else ""
         text = f"{error}{cause}".split("\nLINE ", 1)[0]
-        return mask_values(" ".join(line.strip() for line in text.splitlines() if line.strip()), self.masked_values)
+        one_line = " ".join(line.strip() for line in text.splitlines() if line.strip())
+        return escape_control(mask_values(one_line, self.masked_values))
 
     def _remote_side_failed(self, check: TwoTableCheck, table: str, accessor: str, error: Exception) -> None:
         """Log that a two-table check's side couldn't be computed at `accessor`, the check's own error."""
@@ -2850,7 +3014,9 @@ class CheckExecutor:
         rows = self._staged_table(f"{staged}_rows")
         self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {rows} AS SELECT * FROM relation")  # noqa: S608
         try:
-            select_query = check.source_query(DUCKDB_DIALECT, rows)
+            # Named as the source's table, which a filter may qualify a column with
+            alias = quote_identifier(split_table_name(check.table)[-1])
+            select_query = check.source_query(DUCKDB_DIALECT, f"{rows} AS {alias}")
             self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {self._staged_table(staged)} AS {select_query}")
         finally:
             self.duckdb_client.sql(f"DROP TABLE IF EXISTS {rows}")
@@ -2920,6 +3086,7 @@ class CheckExecutor:
         """Free staged data once checks have run."""
         for check in self.checks:
             check.staging_catalog = None
+            check.staged_copies = {}
             if isinstance(check, TwoTableCheck):
                 # So that the check, run on its own, refuses its remote sides again, not repeating this run's error; its
                 # remote_staged and remote_error stay, which say how this run read them
@@ -3109,7 +3276,7 @@ class CheckExecutor:
                 if _is_interruption(e):
                     raise
                 cause = f": {e.__cause__}" if isinstance(e, DatabaseError) and e.__cause__ else ""
-                tables[accessor, table] = (f"{e}{cause}".splitlines() or [type(e).__name__])[0]
+                tables[accessor, table] = escape_control((f"{e}{cause}".splitlines() or [type(e).__name__])[0])
         available = tables[accessor, table]
         if isinstance(available, str):
             # Bound, its binding reported it
@@ -3203,6 +3370,7 @@ class CheckExecutor:
             for name, table, columns_of in (
                 ("result_table", self.result_table if self.persist_results else None, result_columns),
                 ("keys_table", self.keys_table, keys_columns),
+                ("schema_table", self.schema_table if self._previous_schema_checks(checks) else None, keys_columns),
             )
             if table is not None
         ]
@@ -3347,6 +3515,7 @@ class CheckExecutor:
         if self.result_table is not None:
             apply_adaptive_thresholds(self.checks, self.result_backend, self.result_table)
             self._read_last_results()
+        self._read_previous_schemas()
 
         # Now, fetch all data into memory if using a database accessor
         # this is required so that we can run all checks against the in-memory data and rely solely on
@@ -3368,6 +3537,52 @@ class CheckExecutor:
 
         self.result_dicts = results
         self.duration_seconds = time.perf_counter() - started
+
+    @staticmethod
+    def _previous_schema_checks(checks: Iterable[DataQualityCheck]) -> list[SchemaCheck]:
+        """Return the SchemaChecks with `expected: previous` (https://github.com/ottogroup/koality/issues/631)."""
+        return [check for check in checks if isinstance(check, SchemaCheck) and check.compares_previous]
+
+    def _read_previous_schemas(self) -> None:
+        """Set the `previous` columns of SchemaChecks with `expected: previous` from schema_table, before they run.
+
+        Each check's latest row there (same METRIC_NAME, TABLE, COLUMN and identifier), of any date. One that can't be
+        read stops the run, as adaptive thresholds' history does, rather than run the checks without it.
+        """
+        checks = self._previous_schema_checks(self.checks)
+        if not checks or self.schema_table is None:
+            return
+        rows = self.result_backend.read_latest(
+            self.schema_table,
+            self._identifier_column(),
+            sorted({check.name for check in checks}),
+            sorted({check.table for check in checks}),
+            columns=("KEYS",),
+        )
+        found = {(row["METRIC_NAME"], row["TABLE"], row["COLUMN"], row["IDENTIFIER"]): row["KEYS"] for row in rows}
+        for check in checks:
+            columns = found.get((check.name, check.table, check.check_column, check.identifier))
+            try:
+                # Before the check runs, so that its query (e.g. in the log) is the one it runs
+                check.previous = None if columns is None else dict(json.loads(columns))
+            except (TypeError, ValueError) as e:
+                msg = f"schema_table {self.schema_table} has no columns as JSON for {check.table}: {columns!r}"
+                raise DatabaseError(msg) from e
+
+    def _schema_rows(self) -> list[dict]:
+        """Return the rows to append to schema_table: the columns each SchemaCheck with `expected: previous` found."""
+        return [
+            {
+                "DATE": check.result_date,
+                "METRIC_NAME": check.name,
+                "TABLE": check.table,
+                check.identifier_column: check.identifier,
+                "COLUMN": check.check_column,
+                "KEYS": json.dumps(check.current_columns, ensure_ascii=False),
+            }
+            for check in self._previous_schema_checks(self.checks)
+            if check.current_columns is not None
+        ]
 
     def _read_last_results(self) -> None:
         """Read the checks' last results from result_table if an alert compares with them, before they're written.
@@ -3407,7 +3622,55 @@ class CheckExecutor:
                 self._stage_aggregates(self.backend)
             self.fetch_data_into_memory(self.get_data_requirements())
         else:
+            self._stage_direct_copies()
             self._stage_source_queries()
+
+    def _stage_direct_copies(self) -> None:
+        """Without a database_accessor, stage the rows of a table whose source applies a check's filter otherwise.
+
+        DuckDB pushes a check's filters into its scan of a table of an attached database, also through a view, whose
+        extension may apply one otherwise than DuckDB (`SqlDialect.filter_at_source`), e.g. MySQL reads a backslash in a
+        value as an escape. So the rows of such a table that the checks with such a filter select by their other
+        filters are staged, all their columns, and those checks read them (`DataQualityCheck.staged_copies`), applying
+        all their filters in DuckDB (https://github.com/ottogroup/koality/issues/713). Rows that can't be staged
+        aren't: the checks read the table as it is, and report its error.
+        """
+        backend = self.backend
+        for check in self.checks:
+            check.staged_copies, check.fetch_error = {}, None
+        for index, (table, (readers, groups)) in enumerate(_inexact_readers(self.checks, backend).items()):
+            try:
+                select = (
+                    f"SELECT {_copied_columns(table, readers, backend)} FROM {backend.table_ref(table)} "  # noqa: S608
+                    f"{_fetch_where(groups, backend, table)}"
+                )
+                if self._binding is not None:
+                    # Its columns without reading rows, see `find_missing_columns`
+                    select = f"SELECT * FROM ({select}\n) LIMIT 0"  # noqa: S608
+                if self.verbose:
+                    log.debug("Staging the rows of %s, filtered again in DuckDB\nQuery:\n%s", table, format_sql(select))
+                self._attach_staging_catalog()
+                # In a schema of its own, named as the table, whose name a filter may qualify a column with
+                schema = quote_identifier(f"koality_copy_{index}")
+                self.duckdb_client.sql(f"CREATE SCHEMA IF NOT EXISTS {quote_identifier(self.staging_catalog)}.{schema}")
+                staged = (
+                    f"{quote_identifier(self.staging_catalog)}.{schema}.{quote_identifier(split_table_name(table)[-1])}"
+                )
+                self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {staged} AS {select}")
+            except (duckdb.Error, DatabaseError, ValueError) as e:
+                # An interruption isn't a failure to read the table as it is after: the run stops
+                if _is_interruption(e):
+                    raise
+                # A missing table is its checks' own error; another is that of the checks reading the copy, which
+                # mustn't read the table with their filter pushed into its scan instead
+                if not (_is_missing_table(e) or _is_missing_table(e.__cause__)):
+                    error_text = self._error_text(e).split("\n", 1)[0]
+                    log.warning("Could not stage the rows of %s for its checks' filters: %s", table, error_text)
+                    for check in readers:
+                        check.fetch_error = f"the rows of {table} couldn't be staged for its filters: {error_text}"
+                continue
+            for check in readers:
+                check.staged_copies = {**check.staged_copies, table: staged}
 
     def _mask_checks(self, results: list[dict]) -> None:
         """Mask `masked_values` in the errored checks' messages and diagnostics and in `results`' DIAGNOSTICS.
@@ -3447,11 +3710,13 @@ class CheckExecutor:
     def _log_traceback(self, level: int, msg: str, error: BaseException) -> None:
         """Log `msg` about `error` at `level`, with its traceback, masked_values masked.
 
-        Not with `exc_info`, which would repeat them (https://github.com/ottogroup/koality/issues/501).
+        With `exc_info`, unless that would repeat them (https://github.com/ottogroup/koality/issues/501): then as text,
+        its messages' control characters escaped (https://github.com/ottogroup/koality/issues/739). A handler's
+        formatter escapes `exc_info`'s (the CLI's: `koality.utils.EscapingFormatter`).
         """
         if self.masked_values:
-            text = "".join(traceback.format_exception(error))
-            log.log(level, "%s\n%s", msg, mask_values(text, self.masked_values))
+            text = mask_values(escaped_traceback(error), self.masked_values).rstrip("\n")
+            log.log(level, "%s\n%s", msg, text)
         else:
             log.log(level, msg, exc_info=error)
 
@@ -3463,8 +3728,11 @@ class CheckExecutor:
             log.debug(msg, exc_info=error)
 
     def _error_text(self, error: BaseException) -> str:
-        """Return `error`'s text with `masked_values` masked, for the log: a query's error may repeat them."""
-        return mask_values(str(error), self.masked_values)
+        """Return `error`'s text with `masked_values` masked, for the log: a query's error may repeat them.
+
+        Its control characters escaped: it may quote the data (https://github.com/ottogroup/koality/issues/739).
+        """
+        return escaped_error(mask_values(str(error), self.masked_values))
 
     def _run_checks(self) -> list[dict]:
         """Run all instantiated checks against the in-memory data and return their results."""
@@ -3886,6 +4154,26 @@ class CheckExecutor:
         written leaves no results behind, which a run again would append a second time; elsewhere the keys first
         (https://github.com/ottogroup/koality/issues/679).
         """
+        self._persist_results_and_keys()
+        # After them, so that a change whose result couldn't be written isn't taken as the columns to compare with
+        if self.schema_table is not None and (schema_rows := self._schema_rows()):
+            now = self.insert_timestamp or dt.datetime.now(tz=dt.UTC)
+            try:
+                target = self.result_backend.write_keys(self.schema_table, schema_rows, self._identifier_column(), now)
+            except DatabaseError as e:
+                # Logged, not raised: the results are written, and a run again would append them a second time; the
+                # next run compares with the columns before, finding the change again
+                log.error(  # noqa: TRY400 - the error, without its traceback
+                    "Could not write the tables' columns to schema_table %s, so the next run compares with the "
+                    "columns before: %s",
+                    self.schema_table,
+                    _masked(str(e), self.masked_values),
+                )
+            else:
+                log.info("The columns of %d tables were persisted to %s", len(schema_rows), target)
+
+    def _persist_results_and_keys(self) -> None:
+        """Append the results and keys, for `_persist`."""
         if self.keys_table is None:
             if self.persist_results:
                 self.load_to_database()

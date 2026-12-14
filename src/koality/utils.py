@@ -4,16 +4,18 @@
 import contextlib
 import datetime as dt
 import functools
+import logging
 import math
 import os
 import re
 import threading
+import traceback
 from ast import literal_eval
 from collections.abc import Callable, Collection, Generator, Iterable, Mapping
 from contextvars import ContextVar
 from logging import getLogger
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Self
 
 import duckdb
 
@@ -703,6 +705,89 @@ def to_set(value: object) -> set[Any]:
     return set(value)
 
 
+# C0 and C1 control characters (with DEL; C1 has NEL), Unicode's line and paragraph separators, and its
+# bidirectional controls, which would show the rest of a line reordered
+_CONTROL_CHARACTERS = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+
+
+def escape_control(text: str) -> str:
+    r"""Return `text` with its control characters escaped as `repr()` escapes them, e.g. ESC as `\x1b`.
+
+    For text from the data or a server, e.g. a query's error quoting a value, or a webhook's answer: logged or reported
+    as it is, it could clear a terminal or add lines of its choosing to the log, e.g. a forged log line or a GitHub
+    Actions workflow command (https://github.com/ottogroup/koality/issues/739,
+    https://github.com/ottogroup/koality/issues/712). As a failed check's diagnostics show the data's values, but
+    without doubling backslashes, e.g. of a Windows path: a value's own text `\n` reads as an escaped line break.
+
+    Examples:
+        >>> print(escape_control("Could not convert string 'x\x1b[2J\n::error::' to INT32"))
+        Could not convert string 'x\x1b[2J\n::error::' to INT32
+
+    """
+    return _CONTROL_CHARACTERS.sub(lambda match: repr(match[0])[1:-1], text)
+
+
+# DuckDB's quote of the query an error is about, at its end: its line and a marker under the error's position
+_QUERY_CONTEXT = re.compile(r"\n\n(LINE \d+: [^\n]*)\n( *\^+ *)\Z")
+
+
+def escaped_error(error: object) -> str:
+    r"""Return the text of `error` (e.g. DuckDB's) escaped as `escape_control` escapes it, but for its query's quote.
+
+    DuckDB's quote of the query (`LINE 1: ...` and the `^` under the error's position) stays on its own lines, which
+    the data can't add more than a line of `^` to.
+
+    Examples:
+        >>> print(escaped_error('Parser Error: at or near "SELEC"\n\nLINE 1: SELEC 1\n        ^^^^^'))
+        Parser Error: at or near "SELEC"
+        <BLANKLINE>
+        LINE 1: SELEC 1
+                ^^^^^
+
+    """
+    text = str(error)
+    if context := _QUERY_CONTEXT.search(text):
+        return "\n".join([escape_control(text[: context.start()]), "", escape_control(context[1]), context[2]])
+    return escape_control(text)
+
+
+def escaped_traceback(error: BaseException) -> str:
+    """Return `error`'s traceback, as `traceback.format_exception` does, with its errors' messages escaped.
+
+    With their control characters escaped (`escaped_error`), as a query's error may quote the data; the frames and
+    the lines between chained errors as they are.
+    """
+    # Also of an exception group's errors, indented by "|"
+    kept = ("File ", "Traceback (most recent call last):", "Exception Group Traceback", "+-", "\n")
+    return "".join(
+        chunk
+        if chunk.lstrip(" |").startswith(kept)
+        else escaped_error(chunk.removesuffix("\n")) + "\n" * chunk.endswith("\n")
+        for chunk in traceback.format_exception(error)
+    )
+
+
+class EscapingFormatter(logging.Formatter):
+    """A log formatter that escapes control characters (`escape_control`), e.g. for a terminal or a CI log.
+
+    In a traceback (`exc_info`), its errors' messages, which may quote the data (`escaped_traceback`); in the message,
+    all but its line breaks, which are koality's own (e.g. of a query): text from the data or a server is escaped,
+    line breaks too, where koality logs it (https://github.com/ottogroup/koality/issues/739). `koality`'s CLI logs
+    with it; an application's own handlers format koality's records as they do.
+    """
+
+    def formatMessage(self, record: logging.LogRecord) -> str:  # noqa: N802 - logging's name
+        """Return the record's formatted message with its control characters but line breaks escaped."""
+        return "\n".join(escape_control(line) for line in super().formatMessage(record).split("\n"))
+
+    def formatException(self, ei: Any) -> str:  # noqa: ANN401, N802 - logging's name and type
+        """Return the traceback of `ei` (`sys.exc_info()`'s) with its errors' messages escaped."""
+        error = ei[1] if isinstance(ei, tuple) else None
+        if not isinstance(error, BaseException):
+            return super().formatException(ei)
+        return escaped_traceback(error).rstrip("\n")
+
+
 # Shorter database_setup variable values are not masked: they rarely are secrets, and masking them would garble
 # messages
 MIN_MASKED_LENGTH = 4
@@ -725,11 +810,13 @@ def mask_values(text: str, values: Iterable[str]) -> str:
     """
     # In the order of `values` (a dict, not a set), so that of two overlapping values the same one is masked each run
     renderings = dict.fromkeys(
-        rendering
+        escaped
         for value in values
         if len(value) >= MIN_MASKED_LENGTH
         for quote in ("'", '"')
         for rendering in (value, value.replace(quote * 2, quote), value.replace(quote, quote * 2))
+        # Also as an error's text escaped (`escape_control`) repeats it, e.g. a key of several lines
+        for escaped in (rendering, escape_control(rendering))
     )
     for value in sorted(renderings, key=len, reverse=True):
         if len(value) < MIN_MASKED_LENGTH:
@@ -917,6 +1004,32 @@ def filter_values(config: Mapping[str, Any]) -> list[object]:
     return list(value) if isinstance(value, (list, tuple, set, frozenset)) else [value]
 
 
+# A quoted name (in double quotes or backticks) or a word of a filter's column, which may be an expression
+_COLUMN_NAME = re.compile(r'"((?:[^"]|"")*)"|`((?:[^`\\]|\\.)*)`|([^\W\d][\w$]*)')
+_WORD = re.compile(r"[^\W\d][\w$]*")
+
+
+def column_names(column: str) -> set[str]:
+    """Return the lower-cased names `column` (a name, a struct field's path or an expression) may reference.
+
+    Every quoted name and word of it, so also e.g. a function's name: more than it references, never fewer (more names
+    than DuckDB's parser finds, `executor._referenced_columns`, which a backend can't import).
+
+    Examples:
+        >>> sorted(column_names('CAST("Status" AS VARCHAR)')), sorted(column_names("Größe"))
+        (['as', 'cast', 'status', 'varchar'], ['größe'])
+        >>> sorted(column_names("info.`my status`")), sorted(column_names("CONCAT('`', status, '`')"))
+        (['info', 'my', 'my status', 'status'], ["', status, '", 'concat', 'status'])
+
+    """
+    names = {
+        (quoted.replace('""', '"') or backticked.replace("\\`", "`") or word).lower()
+        for quoted, backticked, word in _COLUMN_NAME.findall(column)
+    }
+    # Also every word inside quotes, e.g. of a backtick in a string literal ('`', status, '`')
+    return names | {word.lower() for word in _WORD.findall(column)}
+
+
 def compares_text(config: Mapping[str, Any]) -> bool:
     """Return whether the filter `config` compares its column with text, other than a date filter.
 
@@ -967,9 +1080,23 @@ class SqlDialect:
     #: source (https://github.com/ottogroup/koality/issues/476)
     counts_distinct_exactly: bool = True
 
+    #: A float 1 and 0, by which a source aggregate computes a share or an average as a float: `1e0` and `0e0`, but in
+    #: Snowflake a number with an exponent is a fixed-point NUMBER, whose division and average have 6 decimals
+    #: (https://github.com/ottogroup/koality/issues/752)
+    float_one: str = "1e0"
+    float_zero: str = "0e0"
+
     def format_filter_value(self, value: object, operator: str) -> str:
         """Format a filter value (or the parenthesized list for IN / NOT IN) as an SQL literal."""
         return format_filter_value(value, operator)
+
+    def for_table(self, table: str | None) -> Self:  # noqa: ARG002
+        """Return this dialect as it computes a check's value on `table`, e.g. `compares_text_exactly` of its database.
+
+        This one; a backend reading tables of databases of other types (e.g. DuckDB's attached ones) returns one with
+        that database's (https://github.com/ottogroup/koality/issues/715).
+        """
+        return self
 
     def filter_at_source(self, config: Mapping[str, Any], table: str | None = None) -> FilterAtSource:  # noqa: ARG002
         """Return how the source applies the filter `config` (of a check on `table`) to the rows it sends.
@@ -978,8 +1105,12 @@ class SqlDialect:
         more; it's sent, the rows are filtered again in DuckDB, and no value is computed there. "none": it isn't sent,
         DuckDB alone applies it. At a source comparing text by a collation (`compares_text_exactly` False) a text filter
         is "wider" with `=`, `IN` or `LIKE`, else "none": e.g. `!= 'ok'` would drop 'OK' there
-        (https://github.com/ottogroup/koality/issues/526); every other filter is "exact".
+        (https://github.com/ottogroup/koality/issues/526). Where NaN isn't the largest value (`nan_is_largest`), a
+        filter with a NaN value is "none": NaN equals itself in DuckDB, not e.g. in BigQuery
+        (https://github.com/ottogroup/koality/issues/754). Every other filter is "exact".
         """
+        if not self.nan_is_largest and any(isinstance(v, float) and math.isnan(v) for v in filter_values(config)):
+            return "none"
         if self.compares_text_exactly or not compares_text(config):
             return "exact"
         return "wider" if config.get("operator", "=") in ("=", "IN", "LIKE") else "none"
@@ -1044,8 +1175,12 @@ class SqlDialect:
         """
         return f"{is_text_sql(column)} OR starts_with(typeof({column}), 'ENUM(')"
 
-    def row_value(self, columns: list[str]) -> str:
-        """Return `columns` as one value, equal for equal values (NULLs too), e.g. to count distinct combinations."""
+    def row_value(self, columns: list[str]) -> str | None:
+        """Return `columns` as one value, equal for equal values (NULLs too), e.g. to count distinct combinations.
+
+        None where SQL can't write such a value: a composite key's duplicates are then counted on fetched rows
+        (https://github.com/ottogroup/koality/issues/753).
+        """
         return f"({', '.join(columns)})"
 
     def try_cast(self, value: str, type_: str) -> str:

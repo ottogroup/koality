@@ -8309,12 +8309,20 @@
           "type": "string"
         },
         "expected": {
-          "additionalProperties": {
-            "type": "string"
-          },
-          "minProperties": 1,
-          "title": "Expected",
-          "type": "object"
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "minProperties": 1,
+              "type": "object"
+            },
+            {
+              "const": "previous",
+              "type": "string"
+            }
+          ],
+          "title": "Expected"
         },
         "allow_extra_columns": {
           "default": true,
@@ -8335,6 +8343,27 @@
           ],
           "default": null,
           "title": "Forbidden"
+        },
+        "on": {
+          "anyOf": [
+            {
+              "items": {
+                "enum": [
+                  "added",
+                  "removed",
+                  "retyped"
+                ],
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "On"
         }
       },
       "required": [

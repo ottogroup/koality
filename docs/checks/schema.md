@@ -28,9 +28,10 @@ check_bundles:
 
 | Option | Required | Meaning |
 |---|---|---|
-| `expected` | yes | each expected column with its type, as the database names it (see below) |
+| `expected` | yes | each expected column with its type, as the database names it (see below), or `previous`: the table's columns at the last run ([below](#changes-since-the-last-run)) |
 | `allow_extra_columns` | no | `false` to count each column of the table that isn't in `expected` (default `true`) |
 | `forbidden` | no | columns the table must not have, each counted, e.g. `[email, "*_ssn"]`: `*` stands for any characters, `?` for one, ignoring case |
+| `on` | no | with `expected: previous`, the changes that count: `added`, `removed`, `retyped` (default: all three) |
 
 `check_column` isn't needed; set on the check, it is only shown in the results. Plus the
 [options every check has](index.md#options-of-every-check).
@@ -114,6 +115,50 @@ SELECT
 FROM
     mismatches
 ```
+
+## Changes since the last run
+
+For tables you only read (sources owned by other teams), listing every column is work to keep up to date; what matters
+is whether anything changed. With `expected: previous`, the expected columns are the table's columns with their types
+at the last run, which every run appends to [`schema_table`](../results.md#the-schema-table)
+([#631](https://github.com/ottogroup/koality/issues/631)):
+
+```yaml
+defaults:
+  result_table: dqm_results
+  schema_table: dqm_schemas        # the columns of the last run, to compare with
+check_bundles:
+  - name: sources
+    checks:
+      - check_type: SchemaCheck
+        table: crm.customers
+        expected: previous
+        on: [removed, retyped]     # default: [added, removed, retyped]
+        upper_threshold: 0
+      - check_type: SchemaCheck
+        table: crm.contracts
+        expected: previous
+        severity: warning          # any change warns, without failing the run
+        upper_threshold: 0
+```
+
+The value is the number of changes in `on`: a column `added`, `removed`, or `retyped` (names as the table has them, case
+included, types ignoring case and spaces, as above), plus the `forbidden` columns, each column once, listed as `Columns
+changed since the last run (type then, type now): 'customer_id' ('INTEGER', 'BIGINT'), 'email' ('VARCHAR', NULL)`. The
+last run is the check's latest row in `schema_table` (the same metric, table, column and identifier, of any date); the
+first run has none and counts only the forbidden columns.
+
+- **Once per change:** each run writes the columns it found, also when they changed, so the next run compares with them:
+  a change fails (or warns) one run, then the new columns are expected (by `koality run`, `CheckExecutor.run()`). A
+  check whose table is missing, or that errors, writes none, and neither does a run whose results can't be written (or
+  whose columns can't be: logged as an error, as its results are written), so the next run compares with the columns
+  before.
+- **Its own table:** `schema_table` has [`keys_table`'s columns](../results.md#the-keys-table), with the table's columns
+  and their types as a JSON object in `KEYS`, e.g. `{"customer_id": "BIGINT", "email": "VARCHAR"}`. It's created and
+  written as `result_table` is (in `result_accessor`'s database, if set), after the results; it can't be `result_table`
+  or `keys_table`. If it can't be read, the run stops with an error (exit code 2).
+- `forbidden` columns count every run, also the first; `allow_extra_columns: false` counts the added columns, as `added`
+  in `on` does. Columns are compared by their exact names here, as both are the table's own.
 
 ## Pitfalls
 

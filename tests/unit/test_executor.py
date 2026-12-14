@@ -890,6 +890,194 @@ def test_a_two_table_check_s_label_isn_t_looked_up_as_a_table(monkeypatch: pytes
 
 
 @pytest.mark.unit
+def test_a_table_qualified_into_sql_server_is_filtered_and_computed_by_its_collation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Not by the DuckDB accessor's rules: SQL Server's `!=` drops 'OK' for 'ok' (https://github.com/ottogroup/koality/issues/715)."""
+    backend = DuckDBBackend(duckdb.connect(), "loc", _provider("duckdb"))
+    monkeypatch.setattr(
+        backend,
+        "_database_of",
+        lambda table: (None, "mssql" if table.startswith("mssqldb.") else "duckdb"),
+    )
+    not_ok = {"column": "s", "operator": "!=", "value": "ok"}
+    ok = {"column": "s", "value": "ok"}
+    tables = {"remote": "mssqldb.dbo.orders", "local": "orders"}
+    checks = [
+        {"check_type": "CountCheck", "check_column": "*", "metric_name": f"{where}_{name}", "table": table}
+        | {"filters": {name: f}}
+        for where, table in tables.items()
+        for name, f in (("not_ok", not_ok), ("ok", ok))
+    ]
+    checks += [
+        {"check_type": "DistinctRatioCheck", "check_column": "s", "metric_name": f"{where}_distinct", "table": table}
+        for where, table in tables.items()
+    ]
+    config = Config.model_validate(
+        {
+            "name": "collation",
+            "database_setup": "",
+            "database_accessor": "loc",
+            "defaults": {"aggregate_at_source": True},
+            "check_bundles": [{"name": "b", "checks": [{**check, "lower_threshold": 0} for check in checks]}],
+        },
+    )
+    created = create_checks(config)
+
+    aggregate_staging(created, backend)
+
+    assert backend.filter_at_source(not_ok, "mssqldb.dbo.orders") == "none"
+    assert backend.filter_at_source(ok, "mssqldb.dbo.orders") == "wider"
+    assert backend.filter_at_source(not_ok, "orders") == "exact"
+    computed_there = {check.name for check in created if check.aggregate_table is not None}
+    assert computed_there == {"local_not_ok", "local_ok", "local_distinct"}
+    # The accessor's own rules are kept
+    assert backend.for_table("orders") is backend
+
+
+@pytest.mark.unit
+def test_a_view_over_a_table_of_another_database_is_filtered_by_that_database_s_rules(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """DuckDB pushes a filter on the view into that table's scan (https://github.com/ottogroup/koality/issues/713).
+
+    Also through a view over the view, with the table named without its catalog in a view of that catalog, or through
+    a table macro; not a view over DuckDB's own tables.
+    """
+    conn = duckdb.connect()
+    for statement in (
+        "ATTACH ':memory:' AS src",
+        "ATTACH ':memory:' AS loc",
+        "CREATE TABLE src.paths (d DATE, s VARCHAR)",
+        "CREATE TABLE loc.own (d DATE, s VARCHAR)",
+        "CREATE VIEW loc.v AS SELECT d, s AS t FROM src.paths",
+        'CREATE VIEW loc."v of v" AS SELECT * FROM loc.v',
+        "CREATE VIEW src.inner_view AS SELECT * FROM paths",
+        "CREATE VIEW loc.w AS SELECT * FROM src.inner_view",
+        "CREATE VIEW loc.local AS SELECT * FROM own",
+        "CREATE MACRO paths_of() AS TABLE SELECT * FROM src.paths",
+        "CREATE VIEW loc.via_macro AS SELECT s AS t FROM paths_of()",
+    ):
+        conn.execute(statement)
+    backend = DuckDBBackend(conn, "loc", _provider("duckdb"))
+    # `src` stands for a MySQL database
+    types = backend._attached_types()  # noqa: SLF001
+    monkeypatch.setattr(backend, "_attached_types", lambda: {**types, "src": "mysql"})
+    backslash = {"column": "t", "value": "a\\b"}
+
+    views = ("v", '"v of v"', "w", "via_macro", "local", "own")
+    assert [backend.filter_at_source(backslash, view) for view in views] == [
+        "none",
+        "none",
+        "none",
+        "none",
+        "exact",
+        "exact",
+    ]
+
+
+@pytest.mark.unit
+def test_a_check_without_an_accessor_reads_rows_staged_without_a_filter_its_source_applies_otherwise(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """DuckDB would push the filter into the source's scan: it's applied to rows staged without it instead.
+
+    Only of checks with such a filter, with their other filters; the others read the table as it is
+    (https://github.com/ottogroup/koality/issues/713).
+    """
+    conn = duckdb.connect()
+    conn.execute("ATTACH ':memory:' AS src")
+    conn.execute(
+        "CREATE TABLE src.paths AS SELECT * FROM (VALUES (DATE '2024-01-10', 'a\\b', 1), (DATE '2024-01-10', 'x', 2),"
+        " (DATE '2024-01-09', 'a\\b', 3), (DATE '2024-01-12', 'a\\b', 4)) v(d, s, n)",
+    )
+    # `src` stands for a MySQL database
+    monkeypatch.setattr(DuckDBBackend, "_database_of", lambda _self, table: (None, "mysql" if "src" in table else None))
+    day = {"day": {"column": "d", "value": "2024-01-10", "type": "date"}}
+    backslash = {"s": {"column": "s", "value": "a\\b"}}
+    checks = [
+        {"check_type": "CountCheck", "check_column": "*", "metric_name": "backslash", "filters": {**day, **backslash}},
+        {"check_type": "CountCheck", "check_column": "*", "metric_name": "day", "filters": day},
+        {"check_type": "FreshnessCheck", "check_column": "d", "unit": "days", "filters": {**day, **backslash}},
+        # Its column qualified with the table's name
+        {
+            "check_type": "CountCheck",
+            "check_column": "*",
+            "metric_name": "qualified",
+            "filters": {**day, "s": {"column": "paths.s", "value": "a\\b"}},
+        },
+        # Its SQL without {where} reads the copy's rows, as the fetched rows with a database_accessor
+        {
+            "check_type": "CustomSqlCheck",
+            "name": "copied_rows",
+            "sql": "SELECT COUNT(*) FROM {table}",
+            "filters": {**day, **backslash},
+        },
+    ]
+    config = Config.model_validate(
+        {
+            "name": "copies",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {"table": "src.paths"},
+            "check_bundles": [{"name": "b", "checks": [{**check, "lower_threshold": 0} for check in checks]}],
+        },
+    )
+    executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
+    copies: list[dict[str, int]] = []
+    stage = CheckExecutor._stage_direct_copies  # noqa: SLF001
+
+    def staged(self: CheckExecutor) -> None:
+        stage(self)
+        copies.extend(
+            {
+                table: conn.execute(f"SELECT COUNT(*) FROM {ref}").fetchall()[0][0]  # noqa: S608
+                for table, ref in check.staged_copies.items()
+            }
+            for check in self.checks
+        )
+
+    monkeypatch.setattr(CheckExecutor, "_stage_direct_copies", staged)
+
+    results = {result["METRIC_NAME"]: result["VALUE"] for result in executor.run()}
+
+    assert results == {"backslash": 1.0, "day": 2.0, "d_freshness_days": 1.0, "qualified": 1.0, "copied_rows": 3.0}
+    # Three rows: the day's, and those up to the day after for the FreshnessCheck; not the plain count's
+    assert copies == [{"src.paths": 3}, {}, {"src.paths": 3}, {"src.paths": 3}, {"src.paths": 3}]
+    assert all(not check.staged_copies for check in executor.checks)
+
+
+@pytest.mark.unit
+def test_a_copy_that_can_t_be_staged_is_its_readers_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Not a read of the table with the filter pushed into its scan (https://github.com/ottogroup/koality/issues/713)."""
+    conn = duckdb.connect()
+    conn.execute("ATTACH ':memory:' AS src")
+    conn.execute("CREATE TABLE src.paths AS SELECT DATE '2024-01-10' AS d, 'a\\b' AS s")
+    monkeypatch.setattr(DuckDBBackend, "_database_of", lambda _self, table: (None, "mysql" if "src" in table else None))
+    filters = {"day": {"column": "d", "value": "2024-01-10", "type": "date"}, "s": {"column": "s", "value": "a\\b"}}
+    checks = [
+        {"check_type": "CountCheck", "check_column": "*"},
+        # A column the table lacks, which the copy fails on
+        {"check_type": "NullRatioCheck", "check_column": "nope"},
+    ]
+    config = Config.model_validate(
+        {
+            "name": "copy-failed",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {"table": "src.paths", "filters": filters},
+            "check_bundles": [{"name": "b", "checks": [{**check, "lower_threshold": 0} for check in checks]}],
+        },
+    )
+    executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
+
+    executor.run()
+
+    assert [check.status for check in executor.checks] == ["ERROR", "ERROR"]
+    assert "couldn't be staged for its filters" in executor.checks[0].message
+
+
+@pytest.mark.unit
 def test_an_interruption_while_looking_up_a_table_s_catalog_stops_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
     """Ctrl+C or SIGTERM isn't taken for a name that can't be looked up (https://github.com/ottogroup/koality/issues/393)."""
     backend = DuckDBBackend(duckdb.connect(), "src", _provider("mysql"))
@@ -1005,6 +1193,26 @@ def test_a_source_query_s_rows_are_fetched_with_quoted_columns() -> None:
 
     assert of_rows
     assert query.startswith('SELECT d, "load time", SHOP FROM')
+
+
+@pytest.mark.unit
+def test_a_fetched_expression_reads_the_columns_it_references_if_it_isn_t_one_of_the_table(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An operator expression or a table-qualified column isn't selected as a name (https://github.com/ottogroup/koality/issues/731).
+
+    A column whose name looks like an expression is, as is a struct field of a column.
+    """
+    backend = DuckDBBackend(duckdb.connect(), "", None)
+    monkeypatch.setattr(backend, "columns", lambda _table: ["ts", "X", "a", "b", "my-col", "y * 2", "info"])
+    columns = ["ts", "x * 10", "orders.x", "sales.orders.a", "a || b", "my-col", "y * 2", "info.shop", "nope + 1"]
+
+    assert _fetched_select(columns, backend, "sales.orders") == 'a, b, info, "my-col", nope, ts, X, "y * 2"'
+    assert _fetched_select(['"X" * 10'], backend, "sales.orders") == "X"
+    # A qualified column the table lacks by its own name, on which the fetch fails
+    assert _fetched_select(["orders.gone"], backend, "sales.orders") == "gone"
+    # Without the table's columns, as before: a call's or a cast's columns, anything else as a name
+    assert _fetched_select(["ts", "CAST(x AS DOUBLE)", "x * 10"], backend) == 'ts, x, "x * 10"'
 
 
 @pytest.mark.unit

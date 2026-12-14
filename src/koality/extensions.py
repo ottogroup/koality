@@ -16,7 +16,7 @@ import duckdb
 
 from koality.exceptions import KoalityError
 from koality.models import ExtensionConfig
-from koality.utils import sql_literal
+from koality.utils import escaped_error, sql_literal
 
 log = logging.getLogger(__name__)
 
@@ -107,7 +107,8 @@ def load_extensions(
             _load(duckdb_client, extension)
         except duckdb.Error as e:
             msg = (
-                f"Could not load DuckDB extension '{extension.name}' with DuckDB {duckdb.__version__}: {e}\n"
+                f"Could not load DuckDB extension '{extension.name}' with DuckDB {duckdb.__version__}: "
+                f"{escaped_error(e)}\n"
                 "If it was installed for another DuckDB version or is damaged, reinstall it with "
                 "`koality setup --force` (or `koality extensions install --force`); an extension from a custom "
                 "repository must also be signed."
@@ -180,5 +181,5 @@ def _install(
         else:
             duckdb_client.install_extension(extension.name, force_install=force_install, repository_url=repository)
     except duckdb.Error as e:
-        msg = f"Could not install DuckDB extension '{extension.name}'{source}: {e}\n{install_hint}"
+        msg = f"Could not install DuckDB extension '{extension.name}'{source}: {escaped_error(e)}\n{install_hint}"
         raise ExtensionError(msg) from e
