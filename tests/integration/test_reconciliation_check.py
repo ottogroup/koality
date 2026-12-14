@@ -409,8 +409,9 @@ def test_staging_again_clears_an_earlier_staging_s_error() -> None:
     query = backend.query
 
     def failing(sql: str) -> duckdb.DuckDBPyRelation:  # noqa: ARG001
-        msg = "transient"
-        raise DatabaseError(msg)
+        # The check's error (`_is_check_error`), not one that stops the run
+        msg = "Binder Error: transient"
+        raise duckdb.BinderException(msg)
 
     backend.query = failing  # ty: ignore[invalid-assignment]
     executor._stage_remote_sides()  # noqa: SLF001
@@ -783,3 +784,24 @@ def test_an_errored_side_in_another_database_shows_no_query(accessor: str) -> No
     assert result["RESULT"] == "ERROR"
     assert result["DIAGNOSTICS"].keys() == {"description", "error"}
     assert "couldn't be computed at its source" in result["DIAGNOSTICS"]["error"]
+
+
+def test_another_error_of_the_query_on_fetched_rows_stops_the_run(caplog: pytest.LogCaptureFixture) -> None:
+    """DuckDB's, whatever the source's errors: e.g. a file it can't read (https://github.com/ottogroup/koality/issues/767).
+
+    Once: not taken for the source's error again by its handler of the side's query.
+    """
+    conn, config = _across(
+        aggregate_right="SUM({column:revenue}) + (SELECT COUNT(*) FROM read_parquet('missing.parquet'))",
+    )
+    executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
+    mart = executor.backend_of("mart")
+    # Its rows are fetched, and its aggregate computed in DuckDB, at a source whose own errors don't tell
+    mart.aggregates_like_duckdb = False  # ty: ignore[invalid-assignment]
+    mart.parses_like_duckdb = False  # ty: ignore[invalid-assignment]
+
+    with pytest.raises(DatabaseError, match="Failed to compute the aggregate of sales at mart") as raised:
+        executor.run()
+    assert type(raised.value) is DatabaseError
+    assert isinstance(raised.value.__cause__, duckdb.IOException)
+    assert caplog.text.count("Failed to compute the aggregate of sales at mart") == 1

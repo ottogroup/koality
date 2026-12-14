@@ -492,3 +492,101 @@ def test_fetch_in_parts_false_shows_the_one_fetch(tmp_path: Path) -> None:
 
     assert [fetch["table"] for fetch in explanation["fetch_queries"]] == ["orders"]
     assert all('"koality_stage".main."orders"' in check["query"] for check in explanation["checks"])
+
+
+def test_explain_shows_the_copy_a_run_without_an_accessor_stages(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its query among the fetch queries, the checks reading it, and their SQL reading the copy.
+
+    https://github.com/ottogroup/koality/issues/770
+    """
+    from koality.executor import CheckExecutor  # noqa: PLC0415
+    from koality.explain import explain, to_text  # noqa: PLC0415
+    from koality.models import Config  # noqa: PLC0415
+
+    conn = duckdb.connect()
+    conn.execute("ATTACH ':memory:' AS src")
+    conn.execute("CREATE TABLE src.paths AS SELECT DATE '2024-01-10' AS d, 'a\\b' AS s, 1 AS n")
+    # `src` stands for a MySQL database, which reads a backslash in a value as an escape
+    monkeypatch.setattr(DuckDBBackend, "_database_of", lambda _self, table: (None, "mysql" if "src" in table else None))
+    day = {"day": {"column": "d", "value": "2024-01-10", "type": "date"}}
+    checks = [
+        {
+            "check_type": "CountCheck",
+            "metric_name": "backslash",
+            "filters": {**day, "s": {"column": "s", "value": "a\\b"}},
+        },
+        {"check_type": "CountCheck", "metric_name": "day", "filters": day},
+    ]
+    config = Config.model_validate(
+        {
+            "name": "copies",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {"table": "src.paths", "check_column": "*"},
+            "check_bundles": [{"name": "b", "checks": [{**check, "lower_threshold": 0} for check in checks]}],
+        },
+    )
+    executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
+
+    explanation = explain(config, executor)
+
+    (copy,) = explanation["fetch_queries"]
+    assert copy["table"] == 'src.paths (rows for the filters its source applies otherwise, as "koality_copy_0")'
+    assert copy["read_by"] == ["backslash"]
+    assert "a\\b" not in copy["query"]
+    assert "plan" in copy
+    backslash, plain = explanation["checks"]
+    assert '"koality_stage"."koality_copy_0"."paths"' in backslash["query"]
+    # Planned on the table, as explain doesn't stage the copy
+    assert "plan" in backslash
+    assert "plan_error" not in backslash
+    assert '"src"."paths"' in plain["query"]
+    assert "plan" in plain
+    text = to_text(explanation)
+    assert "which backslash read" in text
+    assert "Read by: backslash" in text
+
+
+def test_unconnected_explain_fetches_an_expressions_columns(registry: None) -> None:  # noqa: ARG001
+    """As a run of a table with those columns does: a row fetch's select list, also without the table's columns.
+
+    Rows are fetched, e.g., at a source that computes aggregates otherwise than DuckDB
+    (https://github.com/ottogroup/koality/issues/770).
+    """
+    from koality.explain import explain  # noqa: PLC0415
+    from koality.models import Config  # noqa: PLC0415
+
+    class RowsBackend(DuckDBBackend):
+        aggregates_like_duckdb = False
+
+    register_backend(RowsBackend)
+    config = Config.model_validate(
+        {
+            "name": "expressions",
+            "database_setup": "",
+            "database_accessor": "",
+            "check_bundles": [
+                {
+                    "name": "b",
+                    "checks": [
+                        {
+                            "check_type": "ReconciliationCheck",
+                            "name": "difference",
+                            "left_table": "orders",
+                            "right_table": "sales",
+                            "right_accessor": "mart",
+                            "aggregate": "SUM(amount)",
+                            "columns_right": ["amount"],
+                            "filters_right": {"x": {"column": "x * 10", "value": 20, "operator": ">"}},
+                            "lower_threshold": 0,
+                        },
+                    ],
+                },
+            ],
+        },
+    )
+
+    (remote,) = explain(config)["fetch_queries"]
+
+    assert remote["table"] == "sales (rows read for difference at mart)"
+    assert remote["query"].startswith("SELECT amount, x FROM")

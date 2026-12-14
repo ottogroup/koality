@@ -103,13 +103,123 @@ def test_a_date_not_matching_its_format_in_a_fetch_errors_only_its_tables_checks
     ]
 
 
-def test_an_sql_error_of_a_fetch_still_stops_the_run() -> None:
-    """The table's checks share the fetch, so it can't tell whose filter it is.
+def test_an_sql_error_of_a_fetch_errors_only_its_check() -> None:
+    """Also of a table's only check, as without a database_accessor (https://github.com/ottogroup/koality/issues/766)."""
+    results = _run_with_accessor({"column": "nope", "value": "2024-01-10", "type": "date"})
+
+    assert [(result["TABLE"], result["RESULT"]) for result in results] == [
+        ("orders", "ERROR"),
+        ("customers", "SUCCESS"),
+    ]
+
+
+def _shared_fetch(accessor: str, *, parses_like_duckdb: bool = True) -> tuple[list[dict[str, Any]], CheckExecutor]:
+    conn = duckdb.connect()
+    conn.execute("ATTACH ':memory:' AS src; CREATE TABLE src.orders AS SELECT 1 AS id, 'x' AS status, NULL AS note")
+    if not accessor:
+        conn.execute("CREATE TABLE orders AS FROM src.orders")
+    config = Config.model_validate(
+        {
+            "name": "tables",
+            "database_setup": "",
+            "database_accessor": accessor,
+            "defaults": {"table": "orders"},
+            "check_bundles": [
+                {
+                    "name": "b",
+                    "checks": [
+                        {"check_type": "CountCheck", "check_column": "*", "lower_threshold": 1},
+                        {"check_type": "NullRatioCheck", "check_column": "nope", "upper_threshold": 0},
+                        {
+                            "check_type": "NullRatioCheck",
+                            "check_column": "note",
+                            "upper_threshold": 1,
+                            "filters": {"s": {"column": "statu", "value": "x"}},
+                        },
+                    ],
+                },
+            ],
+        },
+    )
+    executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
+    if not parses_like_duckdb:
+        executor.backend.parses_like_duckdb = False  # ty: ignore[invalid-assignment]
+    return executor.run(), executor
+
+
+@pytest.mark.parametrize("accessor", ["src", ""])
+def test_a_checks_sql_error_in_a_shared_fetch_errors_only_it(accessor: str) -> None:
+    """The other checks of its table get their rows, with a database_accessor as without.
 
     https://github.com/ottogroup/koality/issues/766
     """
+    results, executor = _shared_fetch(accessor)
+
+    assert [result["RESULT"] for result in results] == ["SUCCESS", "ERROR", "ERROR"]
+    assert results[0]["VALUE"] == 1
+    assert '"nope"' in str(executor.checks[1].message)
+    assert '"statu"' in str(executor.checks[2].message)
+
+
+def test_an_sql_error_of_every_check_at_a_source_in_its_own_sql_stops_the_run() -> None:
+    """Such a source (e.g. BigQuery) may raise a denied permission as a binder error: not a check's own.
+
+    https://github.com/ottogroup/koality/issues/766
+    """
+    conn = duckdb.connect()
+    conn.execute("ATTACH ':memory:' AS src; CREATE TABLE src.orders AS SELECT 1 AS id")
+    config = Config.model_validate(
+        {
+            "name": "tables",
+            "database_setup": "",
+            "database_accessor": "src",
+            "defaults": {"table": "orders", "filters": {"s": {"column": "nope", "value": "x"}}, "lower_threshold": 0},
+            "check_bundles": [{"name": "b", "checks": [{"check_type": "CountCheck", "check_column": "*"}]}],
+        },
+    )
+    executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
+    executor.backend.parses_like_duckdb = False  # ty: ignore[invalid-assignment]
+
     with pytest.raises(DatabaseError, match="Failed to load data for table orders"):
-        _run_with_accessor({"column": "nope", "value": "2024-01-10", "type": "date"})
+        executor.run()
+    # One check's own, with another's rows fetched: its error
+    results, _ = _shared_fetch("src", parses_like_duckdb=False)
+    assert [result["RESULT"] for result in results] == ["SUCCESS", "ERROR", "ERROR"]
+
+
+def test_another_error_while_binding_a_checks_fetch_stops_the_run() -> None:
+    """E.g. a lost connection: not a check's own (https://github.com/ottogroup/koality/issues/766)."""
+    conn = duckdb.connect()
+    conn.execute("ATTACH ':memory:' AS src; CREATE TABLE src.orders AS SELECT 1 AS id")
+    config = Config.model_validate(
+        {
+            "name": "tables",
+            "database_setup": "",
+            "database_accessor": "src",
+            "defaults": {"table": "orders", "lower_threshold": 0},
+            "check_bundles": [
+                {
+                    "name": "b",
+                    "checks": [
+                        {"check_type": "CountCheck", "check_column": "*"},
+                        {"check_type": "NullRatioCheck", "check_column": "nope"},
+                    ],
+                },
+            ],
+        },
+    )
+    executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
+
+    def lost(sql: str) -> None:
+        msg = f"IO Error: Connection refused ({len(sql)})"
+        raise duckdb.IOException(msg)
+
+    executor.backend.bind = lost  # ty: ignore[invalid-assignment]
+
+    with pytest.raises(DatabaseError, match="Failed to load data for table orders") as raised:
+        executor.run()
+    # Its own error, not the fetch's of the SQL
+    assert isinstance(raised.value.__cause__, duckdb.IOException)
 
 
 def test_a_broken_source_file_stops_the_run(tmp_path: Path) -> None:
@@ -294,3 +404,58 @@ def test_a_mixed_case_tables_columns_can_be_qualified_by_its_name() -> None:
         },
     )
     assert [(result["RESULT"], result["VALUE"]) for result in results] == [("SUCCESS", 2.0)]
+
+
+@pytest.mark.parametrize("bindable", [True, False], ids=["bound", "not bindable"])
+def test_a_sources_plain_error_in_a_shared_fetch_stops_the_run(bindable: bool) -> None:  # noqa: FBT001
+    """At a source in its own SQL, whose extension raises e.g. Snowflake's SQL error as a plain duckdb.Error.
+
+    Its type doesn't tell one check's SQL error from e.g. an outage, which binding each check's fetch would blame on
+    those it hits; nor is a check blamed where the source can't bind a query without running it
+    (https://github.com/ottogroup/koality/issues/766).
+    """
+    conn = duckdb.connect()
+    conn.execute("ATTACH ':memory:' AS src; CREATE TABLE src.orders AS SELECT 1 AS id, NULL AS note")
+    config = Config.model_validate(
+        {
+            "name": "tables",
+            "database_setup": "",
+            "database_accessor": "src",
+            "defaults": {"table": "orders", "upper_threshold": 1},
+            "check_bundles": [
+                {
+                    "name": "b",
+                    "checks": [
+                        {"check_type": "NullRatioCheck", "check_column": "note"},
+                        {"check_type": "NullRatioCheck", "check_column": "nope" if bindable else "note"},
+                    ],
+                },
+            ],
+        },
+    )
+    executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
+    backend = executor.backend
+    backend.parses_like_duckdb = False  # ty: ignore[invalid-assignment]
+    query = backend.query
+
+    def compiled(sql: str) -> duckdb.DuckDBPyRelation:
+        if "nope" in sql:
+            msg = "SQL compilation error: invalid identifier 'NOPE'"
+            raise duckdb.Error(msg)
+        return query(sql)
+
+    backend.query = compiled  # ty: ignore[invalid-assignment]
+    if not bindable:
+        # A binder error of the fetch, then none to bind each check's
+        def failing(sql: str) -> duckdb.DuckDBPyRelation:
+            msg = f"Binder Error: Referenced column nope not found ({len(sql)})"
+            raise duckdb.BinderException(msg)
+
+        def unbindable(sql: str) -> None:
+            raise NotImplementedError(sql)
+
+        backend.query = failing  # ty: ignore[invalid-assignment]
+        backend.bind = unbindable  # ty: ignore[invalid-assignment]
+
+    with pytest.raises(DatabaseError, match="Failed to load data for table orders"):
+        executor.run()

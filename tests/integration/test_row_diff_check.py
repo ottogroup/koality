@@ -263,13 +263,18 @@ def test_a_missing_table_in_the_other_database_stops_the_run() -> None:
 
 @pytest.mark.parametrize(
     ("cause", "stops"),
-    [(None, False), (duckdb.CatalogException("Catalog Error: Table with name sales does not exist!"), True)],
-    ids=["another error", "a missing table"],
+    [
+        (duckdb.BinderException("Binder Error: Referenced column nope not found"), False),
+        (duckdb.CatalogException("Catalog Error: Table with name sales does not exist!"), True),
+        (duckdb.IOException("IO Error: Connection refused"), True),
+        (None, True),
+    ],
+    ids=["an error of the SQL", "a missing table", "a lost connection", "another error"],
 )
 def test_a_backend_s_database_error_from_the_other_database(cause: duckdb.Error | None, stops: bool) -> None:  # noqa: FBT001
-    """It's the check's error, unless its cause is a missing table, which stops the run as a duckdb.Error's does.
+    """By its cause, as a duckdb.Error: the check's error if of its SQL; a missing table and others stop the run.
 
-    https://github.com/ottogroup/koality/issues/533
+    https://github.com/ottogroup/koality/issues/533, https://github.com/ottogroup/koality/issues/767
     """
     error = DatabaseError("Could not read the rows")
     error.__cause__ = cause

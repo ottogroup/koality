@@ -13,6 +13,7 @@ from typing import Any
 import duckdb
 import pytest
 
+from koality import executor as executor_module
 from koality.backends import AthenaBackend, DuckDBBackend
 from koality.checks import CountCheck, NullRatioCheck, ValueSetCheck
 from koality.exceptions import DatabaseError, KoalityError
@@ -1075,6 +1076,37 @@ def test_a_copy_that_can_t_be_staged_is_its_readers_error(monkeypatch: pytest.Mo
 
     assert [check.status for check in executor.checks] == ["ERROR", "ERROR"]
     assert "couldn't be staged for its filters" in executor.checks[0].message
+
+
+@pytest.mark.unit
+def test_a_lost_connection_while_staging_a_copy_stops_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Not its readers' error, as with a database_accessor (https://github.com/ottogroup/koality/issues/767)."""
+    conn = duckdb.connect()
+    conn.execute("ATTACH ':memory:' AS src")
+    conn.execute("CREATE TABLE src.paths AS SELECT DATE '2024-01-10' AS d, 'a\\b' AS s")
+    monkeypatch.setattr(DuckDBBackend, "_database_of", lambda _self, table: (None, "mysql" if "src" in table else None))
+    filters = {"day": {"column": "d", "value": "2024-01-10", "type": "date"}, "s": {"column": "s", "value": "a\\b"}}
+    config = Config.model_validate(
+        {
+            "name": "copy-failed",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {"table": "src.paths", "filters": filters},
+            "check_bundles": [
+                {"name": "b", "checks": [{"check_type": "CountCheck", "check_column": "*", "lower_threshold": 0}]},
+            ],
+        },
+    )
+    executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
+
+    def lost(_table: str, _readers: object, _backend: object, **_: object) -> str:
+        msg = "IO Error: Connection refused"
+        raise duckdb.IOException(msg)
+
+    monkeypatch.setattr(executor_module, "_copied_columns", lost)
+
+    with pytest.raises(DatabaseError, match=r"Failed to stage the rows of src\.paths"):
+        executor.run()
 
 
 @pytest.mark.unit

@@ -320,12 +320,17 @@ def _broken_view(executor: CheckExecutor) -> None:
 
 
 def test_a_broken_view_is_the_fetchs_error() -> None:
-    """A table that can't be looked up stops the run as when fetching its rows, not with the lookup's own error."""
+    """A table that can't be looked up fails as when fetching its rows, not with the lookup's own error.
+
+    Its binder error is its checks' error, as without a database_accessor (https://github.com/ottogroup/koality/issues/766).
+    """
     executor = _executor(_config(NULLS))
     _broken_view(executor)
 
-    with pytest.raises(DatabaseError, match="Failed to load data for table orders"):
-        executor.run()
+    (result,) = executor.run()
+
+    assert result["RESULT"] == "ERROR"
+    assert "the rows of orders couldn't be fetched: Binder Error" in str(executor.checks[0].message)
 
 
 def test_explain_connected_shows_a_broken_views_error() -> None:
