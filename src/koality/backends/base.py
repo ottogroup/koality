@@ -53,6 +53,7 @@ def result_key_conditions(
     columns: dict[str, str],
     literal: Callable[[str], str],
     max_values: int = 1_000,
+    sendable: Callable[[str], bool] | None = None,
 ) -> str:
     """Return the conditions, each after " AND ", that select the history rows of `result_keys` (see `read_results`).
 
@@ -60,7 +61,10 @@ def result_key_conditions(
     values of it, as `literal` writes them (a literal, or a bound parameter's placeholder), or NULL where a key's is
     None. METRIC_NAME is `read_results`' `metric_names`. Rows of other combinations of these values may match, which
     `koality.adaptive` leaves out. None (no keys given) selects all rows, and a part with more than `max_values`
-    values isn't filtered, which keeps the query short (e.g. BigQuery's and Snowflake's are limited to 1 MB).
+    values isn't filtered, which keeps the query short (e.g. BigQuery's and Snowflake's are limited to 1 MB); nor
+    is a part with a value that isn't `sendable` to the source as DuckDB reads it (e.g. a backslash, which MySQL reads
+    as an escape in the condition DuckDB's extension pushes into its scan,
+    https://github.com/ottogroup/koality/issues/737).
 
     Examples:
         >>> print(
@@ -82,7 +86,7 @@ def result_key_conditions(
     for position, name in enumerate(("TABLE", "COLUMN", "IDENTIFIER"), start=1):
         column = columns[name]
         values = sorted({str(key[position]) for key in keys if key[position] is not None})
-        if len(values) > max_values:
+        if len(values) > max_values or (sendable is not None and not all(sendable(value) for value in values)):
             continue
         parts = [f"{column} IN ({', '.join(literal(value) for value in values)})"] if values else []
         if any(key[position] is None for key in keys):

@@ -617,6 +617,9 @@ class DataQualityCheck(abc.ABC):
     #: Why its table's rows couldn't be fetched, for a value of the data (e.g. a date filter's text that isn't a date),
     #: set by the executor: the check's error, not the run's (https://github.com/ottogroup/koality/issues/683)
     fetch_error: str | None = None
+    #: Without a database_accessor, per table, its rows the executor staged without the filters its source applies
+    #: otherwise than DuckDB (see `direct_table_ref`)
+    staged_copies: Mapping[str, str] = MappingProxyType({})
     #: Set by the executor: per table, the part of its fetch the check's rows are staged in, where it's fetched in parts
     #: (see `koality.executor.fetch_parts`, https://github.com/ottogroup/koality/issues/669)
     staged_parts: Mapping[str, int] = MappingProxyType({})
@@ -860,7 +863,16 @@ class DataQualityCheck(abc.ABC):
         """
         if self.staging_catalog:
             return staged_table_ref(self.staging_catalog, table, self.staged_parts.get(table, 1))
-        return qualify_table_name("", table)
+        return self.direct_table_ref(table)
+
+    def direct_table_ref(self, table: str) -> str:
+        """Return the reference to `table` in a query DuckDB runs on it without a database_accessor.
+
+        The table as it is; or, where its source applies a filter of the check otherwise than DuckDB
+        (`SqlDialect.filter_at_source`), into which DuckDB would push it, its rows staged without that filter, which the
+        check's queries then apply (`staged_copies`, https://github.com/ottogroup/koality/issues/713).
+        """
+        return self.staged_copies.get(table) or qualify_table_name("", table)
 
     def _set_identifier(self, filters: dict[str, Any]) -> None:
         """Set `identifier` and `identifier_column` from the identifier filter of `filters`, formatted as configured."""
@@ -5183,7 +5195,7 @@ class FreshnessCheck(SourceQueryCheck):
         SELECT
             MAX({latest}) AS latest{values}
         FROM
-            {table_ref or qualify_table_name("", self.table)}
+            {table_ref or self.direct_table_ref(self.table)}
         {self.source_where(dialect)}
         """
 
@@ -5514,7 +5526,7 @@ class DateGapCheck(SourceQueryCheck):
             {day} AS koality_day,
             COUNT(*) AS koality_rows
         FROM
-            {table_ref or qualify_table_name("", self.table)}
+            {table_ref or self.direct_table_ref(self.table)}
         {self.source_where(dialect)}
         GROUP BY
             {day}
@@ -5598,10 +5610,11 @@ class DateGapCheck(SourceQueryCheck):
 class CustomSqlCheck(DataQualityCheck):
     """Check the single numeric value of your own SQL query, e.g. the share of orders with a negative revenue.
 
-    In `sql`, `{table}` stands for the table (its fetched data with a `database_accessor`), `{where}` for the
-    WHERE clause of the check's filters (empty without filters) and `{column:info.shop}` for a column (here a struct
-    field) as the data names it, which with a `database_accessor` is also fetched: a struct field is fetched under a
-    name of its own (`info_shop`, or `info_shop_1` next to a column `info_shop`,
+    In `sql`, `{table}` stands for the table (its fetched data with a `database_accessor`, and so without one where
+    the executor copies its rows, see `direct_table_ref`, https://github.com/ottogroup/koality/issues/713), `{where}`
+    for the WHERE clause of the check's filters (empty without filters) and `{column:info.shop}` for a column (here a
+    struct field) as the data names it, which with a `database_accessor` is also fetched: a struct field is fetched
+    under a name of its own (`info_shop`, or `info_shop_1` next to a column `info_shop`,
     https://github.com/ottogroup/koality/issues/357). The query must return one row with one numeric
     column (an empty result is NULL, which fails); the value is checked against the thresholds under the metric
     name `name`. As for other checks, a table without rows for the filters fails as missing data first.

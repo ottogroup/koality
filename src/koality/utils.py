@@ -13,7 +13,7 @@ from collections.abc import Callable, Collection, Generator, Iterable, Mapping
 from contextvars import ContextVar
 from logging import getLogger
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Self
 
 import duckdb
 
@@ -970,6 +970,14 @@ class SqlDialect:
     def format_filter_value(self, value: object, operator: str) -> str:
         """Format a filter value (or the parenthesized list for IN / NOT IN) as an SQL literal."""
         return format_filter_value(value, operator)
+
+    def for_table(self, table: str | None) -> Self:  # noqa: ARG002
+        """Return this dialect as it computes a check's value on `table`, e.g. `compares_text_exactly` of its database.
+
+        This one; a backend reading tables of databases of other types (e.g. DuckDB's attached ones) returns one with
+        that database's (https://github.com/ottogroup/koality/issues/715).
+        """
+        return self
 
     def filter_at_source(self, config: Mapping[str, Any], table: str | None = None) -> FilterAtSource:  # noqa: ARG002
         """Return how the source applies the filter `config` (of a check on `table`) to the rows it sends.

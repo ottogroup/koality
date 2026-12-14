@@ -87,7 +87,12 @@ other rows, fail, or change the statement. DuckDB applies it to the fetched rows
 the source with `aggregate_at_source` ([#701](https://github.com/ottogroup/koality/issues/701)). So is a filter on a
 `FLOAT` column, which the extension compares in double precision, where the stored `0.1` isn't `0.1`
 ([#702](https://github.com/ottogroup/koality/issues/702)); for that, koality reads the column types of each table with a
-filter other than a date filter once per run (a `SELECT * ... LIMIT 0`).
+filter other than a date filter once per run (a `SELECT * ... LIMIT 0`). These rules also hold without a
+`database_accessor` (a table qualified with its catalog, e.g. `src.paths`, whose rows a check with such a filter then
+reads staged without it) and for a DuckDB view over a MySQL table, into whose scan DuckDB pushes a filter on the view
+([#713](https://github.com/ottogroup/koality/issues/713)). The history of `adaptive_thresholds` in a MySQL
+`result_table` is read so too: a check's key with a backslash isn't sent
+([#737](https://github.com/ottogroup/koality/issues/737)).
 
 MySQL and MariaDB compare text by a collation, by default case-insensitively (e.g. MySQL's `utf8mb4_0900_ai_ci`). The
 extension compares a filter's value with a binary collation, as exactly as DuckDB, but would count distinct values by
