@@ -243,6 +243,12 @@ Types of changes:
   DuckDB reads, but from fetched rows for BigQuery and Snowflake, which convert some text otherwise; a
   `FreshnessCheck`'s latest value is read with it there
   ([#455](https://github.com/ottogroup/koality/issues/455))
+- `koality init` for several tables in one call: `--table` repeated, or `--tables` glob patterns of the database's
+  `schema.table` names (e.g. `sales.*`, all tables of a schema) with `--exclude`. One configuration with a bundle per
+  table, each with its own date filter or none; a table that can't be profiled is left out and named in the header.
+  A repeated `--table` kept only the last. `Backend.tables()` lists a database's tables (`DuckDBBackend`: DuckDB's
+  catalog; BigQuery, Snowflake and Redshift can't list theirs yet)
+  ([#632](https://github.com/ottogroup/koality/issues/632))
 
 ### Changed
 
@@ -990,6 +996,8 @@ Types of changes:
   before with another one (with `aggregate_at_source`, computed at the source as the entry of
   [#585](https://github.com/ottogroup/koality/issues/585) says)
   ([#484](https://github.com/ottogroup/koality/issues/484))
+- `koality init --table 'sales."my.orders"'` names its bundle `my_orders`, not `orders"`: the table's own name, with
+  other characters than letters, digits and `_` as `_` ([#768](https://github.com/ottogroup/koality/issues/768))
 
 ### Security
 

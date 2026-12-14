@@ -163,7 +163,7 @@ Setup, credentials and secrets: [Databases](https://ottogroup.github.io/koality/
 | Command | What it does |
 |---|---|
 | `koality run` | Runs the checks, writes a report (`--format markdown\|json\|junit`) and sends the configured alerts |
-| `koality init` | Writes a starter config, or with `--table` proposes checks and thresholds from a table's data |
+| `koality init` | Writes a starter config, or with `--table` (or `--tables`) proposes checks and thresholds from tables' data |
 | `koality validate` | Validates a config; with `--connect`, also that its tables and columns exist |
 | `koality explain` | Shows each check's filters, thresholds and SQL; with `--connect`, the plans (and BigQuery's cost) |
 | `koality setup`, `koality extensions install` | Installs DuckDB extensions ahead of a run, e.g. in a container image |
