@@ -18,6 +18,10 @@ Types of changes:
 
 ### Added
 
+- `adaptive_thresholds` take a `period` (as `RelChangeCheck`'s), e.g. 7: only the same weekday before the check's
+  date makes up its history, so data with a weekly pattern doesn't fail every weekend; `window_days` then defaults to
+  28 such days (28 × `period`), `min_history` counts them (by default 7, or `window_days // period` if fewer), and
+  `koality explain` shows it ([#629](https://github.com/ottogroup/koality/issues/629))
 - `CheckExecutor.close()` and `with CheckExecutor(config) as executor:` close the connection the executor created,
   with what its `database_setup` attached, so another executor of the configuration can attach the same files; a
   connection passed in stays open. `koality validate --connect`, `explain --connect` and the Python examples use it
@@ -325,6 +329,16 @@ Types of changes:
   filter value that can't be cast) still shows in the run only ([#650](https://github.com/ottogroup/koality/issues/650))
 - `koality explain --connect` plans Snowflake's and Redshift's queries with their `EXPLAIN` (`Backend.plan`)
   ([#650](https://github.com/ottogroup/koality/issues/650))
+- A table's fetch reads a column only of the days that read it: where checks of other days (e.g. a rolling window's,
+  `rolling_days`, `interval_days`, `reference_days`) read other columns than the day's checks, each set of days is a
+  part of the fetch (`executor.fetch_parts`), a query and a staged table of its own, which its checks read. One
+  `RelCountChangeCheck` with `rolling_days: 30` next to 30 `NullRatioCheck`s of one day fetched the 30 columns for 31
+  days (2.2 GB of memory for 10 million rows); now one query fetches them of the day and another the date column of
+  the 31 days (0.17 GB). Days are fetched apart only where that reads fewer days times columns; a table whose checks
+  read the same days, all columns (`*`), days that aren't a range (e.g. `>=`) or with a `CustomSqlCheck` keeps its one
+  query. A source that can't skip rows by their date (e.g. a CSV file) is scanned once per part:
+  `fetch_in_parts: false` (in the `defaults`, a bundle's defaults or on a check of the table) keeps a table's one fetch.
+  `koality explain` shows each part ([#669](https://github.com/ottogroup/koality/issues/669))
 
 ### Deprecated
 

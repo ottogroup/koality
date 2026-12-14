@@ -4,7 +4,8 @@ Files have no catalog of tables, so koality reads them through views: `database_
 DuckDB's reader for the files (`read_parquet`, `read_csv`, `read_json`, `delta_scan`, ...), and
 `database_accessor: memory` (the name of DuckDB's in-memory database, where the views live) makes koality read each
 view like an attached table: once per run, with only the columns and rows the checks need, rather than once per
-check. The same recipe serves every place DuckDB reads files from: a local directory, S3, Azure Blob Storage, Google
+check. (Where checks of other days read other columns, e.g. a rolling window's next to the day's, each such part of
+the fetch reads the view again: a file DuckDB can't skip rows of by their date, e.g. a CSV, is read once per part.) The same recipe serves every place DuckDB reads files from: a local directory, S3, Azure Blob Storage, Google
 Cloud Storage or an HTTP server; only the secret and the URL differ.
 
 | Files | URL | Extension | Tested |

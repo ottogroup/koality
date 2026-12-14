@@ -76,7 +76,8 @@ session (`TimeZone`) changes neither. A date filter on a `TIMESTAMP` column then
 
 ## What MySQL runs
 
-Koality reads each table once per run, with one query for all checks on it (see `koality explain`); the extension
+Koality reads each table once per run, with one query for all checks on it (or a query per part of the fetch
+where checks of other days read other columns, see `koality explain`); the extension
 pushes its filters down to MySQL, so only the rows they select leave the database. To see the statements sent to
 MySQL, add `SET mysql_debug_show_queries = true;` to `database_setup`.
 
