@@ -101,7 +101,10 @@ one on an ENUM column, whose `=`, `!=` or one-value `IN` the extension can't pus
 ([#705](https://github.com/ottogroup/koality/issues/705)). For that, koality reads the column types of each table with
 a filter other than a date filter once per run: DuckDB's (a `SELECT * ... LIMIT 0`) and Postgres's own (a query of
 `pg_attribute` through `postgres_query`, see below); if DuckDB's can't be read, every filter on the table is applied
-in DuckDB only, and if Postgres's can't, every text filter.
+in DuckDB only, and if Postgres's can't, every text filter. These rules also hold without a `database_accessor` (a
+table qualified with its catalog, whose rows a check with such a filter then reads staged without it) and for a DuckDB
+view over a Postgres table, whose text filters are then all applied in DuckDB only, as its columns' Postgres types
+aren't looked up ([#713](https://github.com/ottogroup/koality/issues/713)).
 
 A column with a nondeterministic collation (e.g. a case-insensitive ICU one, `deterministic = false`) compares and
 counts text by it in Postgres, e.g. `'ok'` and `'OK'` as one value, also in a query the extension pushes to

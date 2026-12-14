@@ -19,6 +19,7 @@ from pydantic import ValidationError
 from koality.exceptions import CheckError, DatabaseError, KoalityError
 from koality.models import (
     CAST_TYPE_PATTERN,
+    SCHEMA_CHANGES,
     WINDOW_NEEDS_A_DAY,
     AdaptiveThresholdsConfig,
     DatabaseProvider,
@@ -37,6 +38,7 @@ from koality.utils import (
     date_format_problem,
     day_of,
     day_start,
+    escaped_error,
     execute_query,
     fetch_rows,
     flat_column,
@@ -617,6 +619,9 @@ class DataQualityCheck(abc.ABC):
     #: Why its table's rows couldn't be fetched, for a value of the data (e.g. a date filter's text that isn't a date),
     #: set by the executor: the check's error, not the run's (https://github.com/ottogroup/koality/issues/683)
     fetch_error: str | None = None
+    #: Without a database_accessor, per table, its rows the executor staged without the filters its source applies
+    #: otherwise than DuckDB (see `direct_table_ref`)
+    staged_copies: Mapping[str, str] = MappingProxyType({})
     #: Set by the executor: per table, the part of its fetch the check's rows are staged in, where it's fetched in parts
     #: (see `koality.executor.fetch_parts`, https://github.com/ottogroup/koality/issues/669)
     staged_parts: Mapping[str, int] = MappingProxyType({})
@@ -860,7 +865,16 @@ class DataQualityCheck(abc.ABC):
         """
         if self.staging_catalog:
             return staged_table_ref(self.staging_catalog, table, self.staged_parts.get(table, 1))
-        return qualify_table_name("", table)
+        return self.direct_table_ref(table)
+
+    def direct_table_ref(self, table: str) -> str:
+        """Return the reference to `table` in a query DuckDB runs on it without a database_accessor.
+
+        The table as it is; or, where its source applies a filter of the check otherwise than DuckDB
+        (`SqlDialect.filter_at_source`), into which DuckDB would push it, its rows staged without that filter, which the
+        check's queries then apply (`staged_copies`, https://github.com/ottogroup/koality/issues/713).
+        """
+        return self.staged_copies.get(table) or qualify_table_name("", table)
 
     def _set_identifier(self, filters: dict[str, Any]) -> None:
         """Set `identifier` and `identifier_column` from the identifier filter of `filters`, formatted as configured."""
@@ -997,7 +1011,7 @@ class DataQualityCheck(abc.ABC):
         keys, query_error = DataQualityCheck._check(self, duckdb_client, keys_query)
         found = found or {"description": "Failing rows"}
         if query_error is not None:
-            return {**found, "keys_error": str(query_error)}
+            return {**found, "keys_error": escaped_error(query_error)}
         if self.keys_limit:
             self.failing_keys = keys[: self.keys_limit]
         keys = keys[:sample_size]
@@ -1012,7 +1026,7 @@ class DataQualityCheck(abc.ABC):
         # The base class's: a subclass's _check may read its own query's result (e.g. IqrOutlierCheck's thresholds)
         rows, query_error = DataQualityCheck._check(self, duckdb_client, query)
         if query_error is not None:
-            return {"description": description, "error": str(query_error)}
+            return {"description": description, "error": escaped_error(query_error)}
         # Nothing found (e.g. a MaxCheck that failed its lower threshold): nothing to report
         return {"description": description, "rows": rows} if rows else None
 
@@ -1268,8 +1282,10 @@ class DataQualityCheck(abc.ABC):
                 return result_dict
             result = "ERROR"
             how = "query errored with" if query_failed else "errored:"
-            self.message = f"{self.identifier}: Metric {self.name} {how} {error}"
-            self.diagnostics = self.diagnose(duckdb_client, str(error), query_failed=query_failed)
+            # The error may quote the data, also its control characters
+            error_text = escaped_error(error)
+            self.message = f"{self.identifier}: Metric {self.name} {how} {error_text}"
+            self.diagnostics = self.diagnose(duckdb_client, error_text, query_failed=query_failed)
         elif self.monitor_only:
             result = "MONITOR_ONLY"
         else:
@@ -5188,7 +5204,7 @@ class FreshnessCheck(SourceQueryCheck):
         SELECT
             MAX({latest}) AS latest{values}
         FROM
-            {table_ref or qualify_table_name("", self.table)}
+            {table_ref or self.direct_table_ref(self.table)}
         {self.source_where(dialect)}
         """
 
@@ -5519,7 +5535,7 @@ class DateGapCheck(SourceQueryCheck):
             {day} AS koality_day,
             COUNT(*) AS koality_rows
         FROM
-            {table_ref or qualify_table_name("", self.table)}
+            {table_ref or self.direct_table_ref(self.table)}
         {self.source_where(dialect)}
         GROUP BY
             {day}
@@ -5603,10 +5619,11 @@ class DateGapCheck(SourceQueryCheck):
 class CustomSqlCheck(DataQualityCheck):
     """Check the single numeric value of your own SQL query, e.g. the share of orders with a negative revenue.
 
-    In `sql`, `{table}` stands for the table (its fetched data with a `database_accessor`), `{where}` for the
-    WHERE clause of the check's filters (empty without filters) and `{column:info.shop}` for a column (here a struct
-    field) as the data names it, which with a `database_accessor` is also fetched: a struct field is fetched under a
-    name of its own (`info_shop`, or `info_shop_1` next to a column `info_shop`,
+    In `sql`, `{table}` stands for the table (its fetched data with a `database_accessor`, and so without one where
+    the executor copies its rows, see `direct_table_ref`, https://github.com/ottogroup/koality/issues/713), `{where}`
+    for the WHERE clause of the check's filters (empty without filters) and `{column:info.shop}` for a column (here a
+    struct field) as the data names it, which with a `database_accessor` is also fetched: a struct field is fetched
+    under a name of its own (`info_shop`, or `info_shop_1` next to a column `info_shop`,
     https://github.com/ottogroup/koality/issues/357). The query must return one row with one numeric
     column (an empty result is NULL, which fails); the value is checked against the thresholds under the metric
     name `name`. As for other checks, a table without rows for the filters fails as missing data first.
@@ -6193,9 +6210,16 @@ class SchemaCheck(DataQualityCheck):
     BigQuery (e.g. `STRING`, `INT64`; see `Backend.column_types`). The check reads no rows, so the filters only name
     the result (its date and identifier), and a day without rows isn't missing data.
 
+    With `expected="previous"` (https://github.com/ottogroup/koality/issues/631), the expected columns are the table's
+    at the last run, which the executor reads from `schema_table` into `previous` before the check runs and appends
+    the current ones (`current_columns`) to after it: the value counts the changes since, those in `on` (a column
+    `added`, `removed` or `retyped`; `allow_extra_columns=False` counts added ones too), and the forbidden columns.
+    Without a last run, only those.
+
     Args:
         table: The table to check (e.g. "orders", or "dataset.orders" in BigQuery).
-        expected: Each expected column with its type, e.g. `{"order_id": "BIGINT", "shop": "VARCHAR"}`.
+        expected: Each expected column with its type, e.g. `{"order_id": "BIGINT", "shop": "VARCHAR"}`, or
+            `"previous"`: the table's columns at the last run.
         allow_extra_columns: Whether the table may have columns not in `expected` (default); if False, each counts.
         forbidden: Names of columns the table must not have, each counted, e.g. `["email", "*_ssn"]`; `*` stands for
             any characters and `?` for one, ignoring case. An expected column can't be forbidden by its name, and a
@@ -6203,6 +6227,7 @@ class SchemaCheck(DataQualityCheck):
         lower_threshold: The check fails if its result is below this.
         upper_threshold: The check fails if its result is above this, e.g. 0 for no missing or mistyped column.
         check_column: The column the results show (optional; the check doesn't use it).
+        on: With `expected="previous"`, the changes that count: `added`, `removed` and `retyped` (all by default).
 
     `database_accessor` and `database_provider` are as in [`DataQualityCheck`][koality.checks.DataQualityCheck].
     Further keyword options: see [`CheckOptions`][koality.checks.CheckOptions]. With a `database_accessor`, the
@@ -6228,17 +6253,31 @@ class SchemaCheck(DataQualityCheck):
         database_accessor: str,
         database_provider: DatabaseProvider | None,
         table: str,
-        expected: dict[str, str],
+        expected: dict[str, str] | Literal["previous"],
         lower_threshold: float = -math.inf,
         upper_threshold: float = math.inf,
         *,
         allow_extra_columns: bool = True,
         forbidden: Iterable[str] | None = None,
         check_column: str | None = None,
+        on: Iterable[str] | None = None,
         **options: Unpack[CheckOptions],
     ) -> None:
         """Initialize the schema check."""
-        if not expected:
+        #: Whether `expected` are the table's columns at the last run (see `previous`)
+        self.compares_previous = expected == "previous"
+        #: The changes that count with `compares_previous`: `added`, `removed`, `retyped`
+        self.on: tuple[str, ...] = ()
+        #: Set by the executor to the table's columns and types at the last run, None without one
+        self.previous: dict[str, str] | None = None
+        #: The table's columns and types as the check found them, with `compares_previous` (None if it errored)
+        self.current_columns: dict[str, str] | None = None
+        if isinstance(expected, str):
+            expected = self._previous_options(expected, on)
+        elif on is not None:
+            msg = "on (the changes that count) is for expected: previous"
+            raise KoalityError(msg)
+        elif not expected:
             msg = "expected needs at least one column with its type"
             raise KoalityError(msg)
         if any(not column.strip() or not type_.strip() for column, type_ in expected.items()):
@@ -6272,9 +6311,41 @@ class SchemaCheck(DataQualityCheck):
             **options,
         )
 
+    def _previous_options(self, expected: str, on: Iterable[str] | None) -> dict[str, str]:
+        """Set `on` for `expected="previous"`, rejecting another text."""
+        if expected != "previous":
+            msg = f"expected is the columns with their types, or 'previous', not {expected!r}"
+            raise KoalityError(msg)
+        if isinstance(on, str):
+            msg = f"on is a list of changes, e.g. ['added'], not {on!r}"
+            raise KoalityError(msg)
+        self.on = tuple(SCHEMA_CHANGES if on is None else dict.fromkeys(on))
+        if not self.on or any(change not in SCHEMA_CHANGES for change in self.on):
+            msg = f"on is one or more of {', '.join(SCHEMA_CHANGES)}, not {list(self.on)}"
+            raise KoalityError(msg)
+        return {}
+
     def assemble_name(self) -> str:
         """Return the check name, `schema_mismatches`."""
         return "schema_mismatches"
+
+    def check(self, duckdb_client: duckdb.DuckDBPyConnection) -> dict:
+        """Check the table's columns; with `compares_previous`, against `previous`, keeping them (`current_columns`)."""
+        if self.compares_previous:
+            self.current_columns = None
+        result = super().check(duckdb_client)
+        # Not of a table that's missing (table_exists) or a query that errored: the next run compares with the last
+        if self.compares_previous and self.status != "ERROR" and result.get("METRIC_NAME") == self.name:
+            # Read where its query read them: staged, or DESCRIBE's
+            try:
+                rows = duckdb_client.sql(f"SELECT column_name, column_type FROM {self._columns()}").fetchall()
+            except duckdb.InterruptException:
+                raise
+            except duckdb.Error:
+                # Its query read them; none kept, so the next run compares with the last ones
+                rows = None
+            self.current_columns = None if rows is None else {str(column): str(type_) for column, type_ in rows}
+        return result
 
     def cast_columns(self) -> list[str]:
         """Return no columns: the check reads the table's column types, not its values."""
@@ -6316,8 +6387,11 @@ class SchemaCheck(DataQualityCheck):
     def _mismatches(self) -> str:
         """Return the CTEs whose `mismatches` are the expected columns missing (without a type) or of another type.
 
-        And the other columns that count (`allow_extra_columns`, `forbidden`), without an expected type.
+        And the other columns that count (`allow_extra_columns`, `forbidden`), without an expected type. With
+        `compares_previous`, the changes since the last run (`_changes`).
         """
+        if self.compares_previous:
+            return self._changes()
         expected = ",\n                ".join(
             f"({ordinal}, {sql_literal(column)}, {sql_literal(type_)})"
             for ordinal, (column, type_) in enumerate(self.expected.items())
@@ -6342,6 +6416,76 @@ class SchemaCheck(DataQualityCheck):
                     OR UPPER(REPLACE(actual.column_type, ' ', '')) <> UPPER(REPLACE(expected.column_type, ' ', '')){self._other_columns()}
             )
         """  # noqa: E501
+
+    def _changes(self) -> str:
+        """Return the CTEs whose `mismatches` are the changes in `on` since the last run's columns (`previous`).
+
+        By exact name, as both are the table's own (which may have names that differ only in case): `removed` and
+        `retyped` the last run's columns, `added` the table's others (also with `allow_extra_columns: false`), and
+        the forbidden ones, every run. Without a last run, only the forbidden ones; still reading the table's
+        columns, so that a missing table is `table_exists`.
+        """
+        previous = self.previous or {}
+        if previous:
+            rows = ",\n                    ".join(
+                f"({ordinal}, {sql_literal(column)}, {sql_literal(type_)})"
+                for ordinal, (column, type_) in enumerate(previous.items())
+            )
+            values = f"(VALUES\n                    {rows}\n                )"
+            expected = f"SELECT * FROM {values} AS v(ordinal, column_name, column_type)"
+        else:
+            expected = "SELECT 0 AS ordinal, NULL::VARCHAR AS column_name, NULL::VARCHAR AS column_type WHERE FALSE"
+        retyped = (
+            "(actual.column_type IS NOT NULL AND UPPER(REPLACE(actual.column_type, ' ', '')) <> "
+            "UPPER(REPLACE(expected.column_type, ' ', '')))"
+        )
+        changed = [
+            *(["actual.column_type IS NULL"] if "removed" in self.on else []),
+            *([retyped] if "retyped" in self.on else []),
+        ]
+        others = []
+        if self.previous is not None and ("added" in self.on or not self.allow_extra_columns):
+            others.append("NOT EXISTS (SELECT 1 FROM expected WHERE expected.column_name = actual.column_name)")
+        others += [
+            f"LOWER(actual.column_name) LIKE LOWER({sql_literal(_like_pattern(pattern))}) ESCAPE '\\'"
+            for pattern in self.forbidden
+        ]
+        condition = "(" + " OR ".join(others) + ")" if others else "FALSE"
+        if self.pseudo_columns:
+            pseudo = ", ".join(sql_literal(column) for column in sorted(self.pseudo_columns))
+            condition += f" AND UPPER(actual.column_name) NOT IN ({pseudo})"
+        return f"""
+        WITH
+            expected AS (
+                {expected}
+            ),
+            changes AS (
+                SELECT
+                    expected.ordinal,
+                    expected.column_name,
+                    expected.column_type AS expected_type,
+                    actual.column_type AS actual_type
+                FROM
+                    expected
+                    LEFT JOIN {self._columns()} AS actual ON actual.column_name = expected.column_name
+                WHERE
+                    {" OR ".join(changed) or "FALSE"}
+                UNION ALL
+                SELECT
+                    {len(previous)} AS ordinal,
+                    actual.column_name,
+                    NULL AS expected_type,
+                    actual.column_type AS actual_type
+                FROM
+                    {self._columns()} AS actual
+                WHERE
+                    {condition}
+            ),
+            -- A column once, e.g. one retyped that's forbidden too
+            mismatches AS (
+                SELECT * FROM changes QUALIFY ROW_NUMBER() OVER (PARTITION BY column_name ORDER BY ordinal) = 1
+            )
+        """
 
     def assemble_query(self) -> str:
         """Assemble the query that counts the expected columns missing or of another type."""
@@ -6368,6 +6512,8 @@ class SchemaCheck(DataQualityCheck):
             LOWER(column_name)
         LIMIT {self.diagnostics_sample_size}
         """
+        if self.compares_previous:
+            return "Columns changed since the last run (type then, type now)", query
         if self.allow_extra_columns and not self.forbidden:
             return "Columns missing or of another type (expected type, actual type)", query
         others = "unexpected" if not self.allow_extra_columns else "forbidden"

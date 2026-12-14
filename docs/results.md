@@ -110,6 +110,14 @@ BigQuery (in INSERTs of at most 1,000 rows and 1 MB); a run without failing keys
 check has `key_columns`. Writing it fails the run as writing `result_table` does: the log file is written, then the
 checks' alert and the error's go out.
 
+### The schema table
+
+`defaults.schema_table` keeps the columns of the tables of [`SchemaCheck`s with
+`expected: previous`](checks/schema.md#changes-since-the-last-run), which the next run compares with: a row per
+check and run, with `keys_table`'s columns (`DATE`, `METRIC_NAME`, `TABLE`, the identifier column, `COLUMN`, `KEYS`
+and `INSERT_TIMESTAMP`), `KEYS` the table's columns and their types as a JSON object. It's created and written like
+`result_table`, after it ([#631](https://github.com/ottogroup/koality/issues/631)).
+
 ### Writing the results and keys together
 
 A run's results and keys are written in one transaction where `result_table` and `keys_table` are in the same

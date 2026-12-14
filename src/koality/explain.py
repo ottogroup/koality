@@ -302,6 +302,9 @@ def _explain(
             "data_exists_query": _sql(check.assemble_data_exists_query()),
             "query": _sql(check.query),
         }
+        if isinstance(check, SchemaCheck) and check.compares_previous:
+            # Its expected columns are read from schema_table when it runs (https://github.com/ottogroup/koality/issues/631)
+            entry["schema_changes"] = list(check.on)
         if connected and not fetched and not remote:
             # Without a database_accessor, the check's query reads the source tables itself (not the staged aggregate
             # of a table in another database, planned among the fetch queries)
@@ -491,6 +494,11 @@ def _threshold_line(check: dict[str, Any]) -> str:
 def _result_lines(check: dict[str, Any]) -> list[str]:
     """Return how the check's result counts, if not as a failure of the run: monitor only, a warning, missing data."""
     lines = []
+    if check.get("schema_changes"):
+        lines.append(
+            f"  Expected: the table's columns at the last run, from schema_table (the query shows none); counts "
+            f"those {', '.join(check['schema_changes'])}",
+        )
     if check["monitor_only"]:
         lines.append("  Monitor only: the result isn't compared to the thresholds")
     elif check["severity"] == "warning":

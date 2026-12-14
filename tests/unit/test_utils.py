@@ -2,6 +2,7 @@
 """Unit tests for utility functions."""
 
 import datetime as dt
+import logging
 import re
 from collections.abc import Mapping
 from typing import ClassVar
@@ -12,10 +13,15 @@ import pytest
 from koality.backends import BigQueryBackend, bigquery_literal
 from koality.models import DatabaseProvider
 from koality.utils import (
+    EscapingFormatter,
+    escape_control,
+    escaped_error,
+    escaped_traceback,
     execute_query,
     flat_column,
     format_filter_value,
     identify_database_provider,
+    mask_values,
     parse_date,
     qualify_table_name,
     quote_identifier,
@@ -609,3 +615,68 @@ def test_text_is_varchar_or_an_alias_of_it(type_name: str, text: bool) -> None: 
     [(matches,)] = duckdb.sql(f"SELECT regexp_matches({sql_literal(type_name)}, '{TEXT_TYPE_NAME}')").fetchall()
 
     assert matches is text
+
+
+def test_a_value_with_a_line_break_is_masked_in_escaped_text() -> None:
+    """E.g. a key of several lines a DuckDB error repeats (https://github.com/ottogroup/koality/issues/739)."""
+    secret = "-----BEGIN KEY-----\nAbc123secret"  # noqa: S105 - a test's
+
+    assert mask_values(escape_control(f"Could not read '{secret}'"), [secret]) == "Could not read '***'"
+    assert escape_control(mask_values(f"Could not read '{secret}'", [secret])) == "Could not read '***'"
+
+
+def test_escape_control_escapes_bidirectional_controls() -> None:
+    """Which would show the rest of a logged line reordered."""
+    assert escape_control("a\u202eb\u2066c") == "a\\u202eb\\u2066c"
+
+
+@pytest.mark.parametrize(
+    ("text", "escaped"),
+    [
+        pytest.param(
+            'Parser Error: near "SELEC"\n\nLINE 1: SELEC \x1b 1\n        ^^^^^',
+            'Parser Error: near "SELEC"\n\nLINE 1: SELEC \\x1b 1\n        ^^^^^',
+            id="query context on its lines",
+        ),
+        pytest.param(
+            "Could not convert 'x\n\nLINE 1: a\n::error::b'",
+            "Could not convert 'x\\n\\nLINE 1: a\\n::error::b'",
+            id="not a context of the data's",
+        ),
+    ],
+)
+def test_escaped_error_keeps_duckdb_s_query_context(text: str, escaped: str) -> None:
+    """Its LINE and marker of the error's position (https://github.com/ottogroup/koality/issues/739)."""
+    assert escaped_error(duckdb.Error(text)) == escaped
+
+
+def test_escaped_traceback_escapes_the_messages_only() -> None:
+    """Its frames on their lines, also in an exception group, whose lines Python indents."""
+    message = "bad\x1b[2J\n::error::x"
+    try:
+        try:
+            raise ValueError(message)  # noqa: TRY301 - the error the group has
+        except ValueError as e:
+            group = "group"
+            raise ExceptionGroup(group, [e]) from None
+    except ExceptionGroup as e:
+        text = escaped_traceback(e)
+
+    assert "\x1b" not in text
+    assert not any(line.startswith("::") for line in text.splitlines())
+    assert "ValueError: bad\\x1b[2J\\n    | ::error::x" in text
+    assert '  |   File "' in text
+
+
+def test_the_escaping_formatter_escapes_a_records_message_and_exception() -> None:
+    """The message's control characters but its line breaks, and the exception's messages (exc_info stays the error)."""
+    error = ValueError("bad\x1b[2J\n::error::x")
+    record = logging.LogRecord("koality", logging.ERROR, __file__, 1, "Failed:\n%s", ("a\x1b[0m",), None)
+    record.exc_info = (ValueError, error, None)
+
+    text = EscapingFormatter("%(message)s").format(record)
+
+    assert record.exc_info[1] is error
+    assert text.startswith("Failed:\na\\x1b[0m\n"), text
+    assert text.endswith("ValueError: bad\\x1b[2J\\n::error::x"), text
+    assert "\x1b" not in text
