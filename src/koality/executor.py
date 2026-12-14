@@ -16,7 +16,7 @@ import time
 import traceback
 import uuid
 from collections import defaultdict
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Generator, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal, NamedTuple, Self, cast, overload
 
@@ -67,7 +67,9 @@ from koality.utils import (
     _PLAIN_NAME,
     DUCKDB_DIALECT,
     attached_databases,
+    day_of,
     fixed_run_day,
+    fixed_time_zone,
     flat_column,
     format_sql,
     has_unterminated_name,
@@ -78,6 +80,7 @@ from koality.utils import (
     quote_identifier,
     run_day,
     split_table_name,
+    sql_literal,
     warning_of_created_databases,
 )
 
@@ -322,7 +325,8 @@ def day_configs(
         KoalityError: If a selected check has no date filter with a value, or the date filters are on several days.
 
     """
-    today = run_day()
+    with fixed_time_zone(config.time_zone):
+        today = run_day()
     with fixed_run_day(today):
         anchor = _date_filter_day(config, selection)
         moved = []
@@ -410,7 +414,8 @@ def create_checks(
             identifier and DATE, so their results couldn't be told apart.
 
     """
-    with fixed_run_day(day or run_day()):
+    # Today in the config's time zone (https://github.com/ottogroup/koality/issues/687)
+    with fixed_time_zone(config.time_zone), fixed_run_day(day or run_day()):
         return _create_checks(config, database_provider)
 
 
@@ -889,7 +894,9 @@ def _date_window(check: DataQualityCheck) -> dict[str, Any] | None:
         # All days up to the date, also of a window reaching before year 1
         start_iso = None
     # A tuple of ISO dates, which is hashable
-    return {"column": date_col, "operator": "BETWEEN", "value": (start_iso, end_iso), "type": "date"}
+    window = {"column": date_col, "operator": "BETWEEN", "value": (start_iso, end_iso), "type": "date"}
+    # How its column holds its day (https://github.com/ottogroup/koality/issues/686)
+    return {**window, "format": date_filter["format"]} if date_filter.get("format") is not None else window
 
 
 def data_requirements(checks: Iterable[DataQualityCheck]) -> defaultdict[str, defaultdict[str, set]]:
@@ -1230,7 +1237,7 @@ def _group_condition(
         if name != "__date_range__":
             filters[name] = cfg
             continue
-        column = backend.date_column(backend.column(str(cfg["column"])))
+        column = day_of(backend, backend.column(str(cfg["column"])), cfg.get("format"))
         start, end = cfg["value"]
         if start:
             ranges.append(f"{column} BETWEEN {backend.date_literal(start)} AND {backend.date_literal(end)}")
@@ -1675,6 +1682,7 @@ class CheckExecutor:
             )
             # A backend logs some errors itself (https://github.com/ottogroup/koality/issues/465)
             backend.masked_values = self.masked_values
+            self._check_time_zone(backend, self.config.database_accessor)
             self._backend = backend
             self._backend_key = key
         return backend
@@ -1682,13 +1690,15 @@ class CheckExecutor:
     @backend.setter
     def backend(self, backend: Backend) -> None:
         backend.masked_values = self.masked_values
+        self._check_time_zone(backend, self.config.database_accessor)
         self._backend = backend
         self._backend_assigned = True
 
-    def backend_of(self, accessor: str) -> Backend:
+    def backend_of(self, accessor: str, *, reads_days: bool = True) -> Backend:
         """Return the backend of the attached database `accessor`: `backend` for the config's `database_accessor`.
 
-        For a two-table check's table in another database (https://github.com/ottogroup/koality/issues/370).
+        For a two-table check's table in another database (https://github.com/ottogroup/koality/issues/370). One that
+        `reads_days` of a source (not only writes results) must take the config's `time_zone` (`_check_time_zone`).
 
         Raises:
             DatabaseError: If no database of that name is attached.
@@ -1707,7 +1717,21 @@ class CheckExecutor:
                 owns_connection=self._owns_connection,
             )
             backend.masked_values = self.masked_values
+        if reads_days:
+            self._check_time_zone(backend, accessor)
         return backend
+
+    def _check_time_zone(self, backend: Backend, accessor: str) -> None:
+        """Raise a KoalityError if the config has a `time_zone`, whose days `backend`'s SQL doesn't take.
+
+        https://github.com/ottogroup/koality/issues/687
+        """
+        if self.config.time_zone not in (None, "UTC", "Etc/UTC") and not backend.applies_time_zone:
+            msg = (
+                f"time_zone isn't supported with {type(backend).__name__} ({accessor}): its source computes a "
+                "timestamp's day in its own time zone, not the config's"
+            )
+            raise KoalityError(msg)
 
     @property
     def result_backend(self) -> Backend:
@@ -1721,7 +1745,8 @@ class CheckExecutor:
 
         """
         accessor = self.config.defaults.result_accessor
-        return self.backend if accessor is None else self.backend_of(accessor)
+        # Writing results computes no day of the source's
+        return self.backend if accessor is None else self.backend_of(accessor, reads_days=False)
 
     def _stage_remote_sides(self) -> None:  # noqa: C901
         """Read what a two-table check reads of a table in another database at that source, and stage it.
@@ -1917,6 +1942,7 @@ class CheckExecutor:
                     str(filter_config.get("value")),
                     filter_config.get("operator"),
                     filter_config.get("type"),
+                    filter_config.get("format"),
                 )
                 filters_items.append(filter_tuple)
 
@@ -1930,6 +1956,7 @@ class CheckExecutor:
                     str(filter_config.get("value")),
                     filter_config.get("operator"),
                     filter_config.get("type"),
+                    filter_config.get("format"),
                 )
                 filters_items.append(filter_tuple)
 
@@ -1941,6 +1968,7 @@ class CheckExecutor:
                     str(filter_config.get("value")),
                     filter_config.get("operator"),
                     filter_config.get("type"),
+                    filter_config.get("format"),
                 )
                 filters_items.append(filter_tuple)
 
@@ -2871,7 +2899,36 @@ class CheckExecutor:
         this run's only (https://github.com/ottogroup/koality/issues/212). Until its checks have run, `check_errored`
         and `check_failed` are True, so a run that raises doesn't read as a clean one
         (https://github.com/ottogroup/koality/issues/322).
+
+        With the config's `time_zone`, the DuckDB session is in it while the checks are instantiated and run, then back
+        in its zone before (see `_session_time_zone`).
         """
+        with self._session_time_zone():
+            self._execute_checks()
+
+    @contextlib.contextmanager
+    def _session_time_zone(self) -> Generator[None]:
+        """Set the DuckDB session's TimeZone to the config's `time_zone` within, then back to its own, also on an error.
+
+        Set as each run starts, also on a connection passed in, whose other executors (or database_setup) may have set
+        another, and set back so that it doesn't stay for a later executor or the caller's own queries
+        (https://github.com/ottogroup/koality/issues/687). Without a `time_zone`, the session is left as it is.
+        """
+        if not self.config.time_zone:
+            yield
+            return
+        previous = self.duckdb_client.execute("SELECT current_setting('TimeZone')").fetchall()[0][0]
+        self.duckdb_client.execute(f"SET TimeZone = {sql_literal(self.config.time_zone)}")
+        try:
+            yield
+        finally:
+            try:
+                self.duckdb_client.execute(f"SET TimeZone = {sql_literal(previous)}")
+            except duckdb.Error as e:
+                log.warning("Could not set the DuckDB session's time zone back to %s: %s", previous, e)
+
+    def _execute_checks(self) -> None:
+        """Instantiate and execute all checks, for `execute_checks`."""
         self.started_at, started = dt.datetime.now(tz=dt.UTC), time.perf_counter()
         self.duration_seconds, self.check_durations, self.written_insert_timestamp = None, [], None
         self.check_insert_timestamps, self.run_error = [], None

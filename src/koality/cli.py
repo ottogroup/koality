@@ -88,6 +88,7 @@ from koality.models import (
 )
 from koality.report import REPORT_FORMATS, ReportFormat, render
 from koality.utils import (
+    fixed_time_zone,
     mask_values,
     parse_date,
     sorted_values,
@@ -477,6 +478,8 @@ def run(
     try:
         variables = _get_variables_with_env(database_setup_variable)
         config = _read_config(config_path, overwrites, variables)
+        # Relative days (e.g. today-30) of the config's time zone (https://github.com/ottogroup/koality/issues/687)
+        days = _days(first_day, last_day, config.time_zone)
         selection = Selection(bundles, check_types, tags, exclude_tags)
         _check_run(config, selection, days)
         check_executor = CheckExecutor(
@@ -544,15 +547,16 @@ def _check_selection(config: Config, selection: Selection) -> None:
         raise KoalityError(msg)
 
 
-def _days(first_day: str | None, last_day: str | None) -> list[dt.date]:
-    """Return the days from `first_day` to `last_day` (--from, --to), none without them."""
+def _days(first_day: str | None, last_day: str | None, time_zone: str | None = None) -> list[dt.date]:
+    """Return the days from `first_day` to `last_day` (--from, --to; relative ones in `time_zone`), none without."""
     if first_day is None and last_day is None:
         return []
     if first_day is None or last_day is None:
         msg = "--from and --to go together: the first and the last day of the range"
         raise click.UsageError(msg)
     try:
-        first, last = (dt.date.fromisoformat(parse_date(day)) for day in (first_day, last_day))
+        with fixed_time_zone(time_zone):
+            first, last = (dt.date.fromisoformat(parse_date(day)) for day in (first_day, last_day))
     except ValueError as e:
         msg = f"--from and --to take a date, e.g. 2024-01-31 or yesterday-7: {e}"
         raise click.UsageError(msg) from None
