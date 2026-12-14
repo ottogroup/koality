@@ -52,6 +52,24 @@ def test_close_closes_the_executors_own_connection() -> None:
         executor.run()
 
 
+def test_a_closed_executor_s_entry_points_refuse_it() -> None:
+    """Not a closed connection as a check's problem or a table's error (https://github.com/ottogroup/koality/issues/764)."""
+    with CheckExecutor(_config(), send_alerts=False) as executor:
+        executor.run()
+
+    for call in (
+        executor.execute_checks,
+        executor.find_missing_columns,
+        lambda: executor.fetch_data_into_memory(executor.get_data_requirements()),
+        executor.load_to_database,
+        executor.write_failing_keys,
+    ):
+        with pytest.raises(KoalityError, match="The executor is closed"):
+            call()
+    # Not the earlier run's clean state
+    assert (executor.check_failed, executor.check_errored) == (True, True)
+
+
 def test_close_leaves_an_assigned_connection_open() -> None:
     """It closes the connection the executor created, not one assigned to `duckdb_client` afterwards."""
     connection = duckdb.connect()
@@ -130,6 +148,23 @@ def test_a_failing_database_setup_is_a_database_error() -> None:
     unpickled = pickle.loads(pickle.dumps(excinfo.value))  # noqa: S301 - its own
     assert type(unpickled) is type(excinfo.value)
     assert str(unpickled) == str(excinfo.value)
+
+
+@pytest.mark.parametrize("last", ["SELECT error('boom')", "SELECT CAST('x' AS INTEGER) FROM range(3)"])
+def test_a_database_setup_ending_in_a_failing_select_fails(last: str) -> None:
+    """Its last statement runs too, also a SELECT (https://github.com/ottogroup/koality/issues/728)."""
+    with pytest.raises(DatabaseSetupError):
+        CheckExecutor(_config(database_setup=f"CREATE TABLE orders AS SELECT 1 AS amount; {last}"), send_alerts=False)
+
+
+def test_a_database_setup_ending_in_a_select_runs() -> None:
+    """Its result isn't left unfinished on the connection, which the checks then use."""
+    executor = CheckExecutor(
+        _config(database_setup="CREATE TABLE orders AS SELECT 1 AS amount; SELECT * FROM range(10000)"),
+        send_alerts=False,
+    )
+
+    assert [result["RESULT"] for result in executor()] == ["SUCCESS"]
 
 
 def test_an_include_matching_no_file_is_a_config_error() -> None:

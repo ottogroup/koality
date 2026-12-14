@@ -54,7 +54,14 @@ from koality.checks import (
     staged_table_ref,
     validate_table_name,
 )
-from koality.exceptions import CheckError, DatabaseError, DatabaseSetupError, KoalityError, wrapped_error
+from koality.exceptions import (
+    CheckError,
+    ConfigError,
+    DatabaseError,
+    DatabaseSetupError,
+    KoalityError,
+    wrapped_error,
+)
 from koality.extensions import connect, load_extensions
 from koality.models import (
     _CHECK_FIELDS_BY_TYPE,
@@ -259,10 +266,13 @@ class Selection(_SelectionFields):
         """Create the selection of the fields `iterable`, as `__new__` does (also for `_replace`)."""
         return cls(*iterable)
 
-    def check(self, config: Config) -> None:
-        """Raise KoalityError for a bundle, check type or tag that `config` doesn't have.
+    def check(self, config: Config, *, allow_empty: bool = False) -> None:
+        """Raise KoalityError for a bundle, check type or tag that `config` doesn't have, or if it selects no check.
 
-        A typo would select no check, or, excluded, every check; so would a check type the config doesn't use.
+        A typo would select no check, or, excluded, every check; so would a check type the config doesn't use. Names
+        that all exist may still select no check together (e.g. a tag moved to another bundle), whose run would check
+        nothing and read green, from Python as from `koality run` (https://github.com/ottogroup/koality/issues/738);
+        with `allow_empty` (e.g. `koality explain`, which says so), that's no error.
         """
         if unknown := set(self.bundles) - {bundle.name for bundle in config.check_bundles}:
             names = ", ".join(repr(bundle.name) for bundle in config.check_bundles)
@@ -282,6 +292,9 @@ class Selection(_SelectionFields):
         if unknown := (set(self.tags) | set(self.exclude_tags)) - known:
             names = ", ".join(map(repr, sorted(known))) if known else "none"
             msg = f"No check has the tag {', '.join(map(repr, sorted(unknown)))}; the checks' tags are {names}"
+            raise KoalityError(msg)
+        if not allow_empty and any(self) and not self.positions(config):
+            msg = f"No check matches the selection ({self.options()})"
             raise KoalityError(msg)
 
     def selects(self, bundle: str, check: CHECK) -> bool:
@@ -462,6 +475,15 @@ def _create_checks(config: Config, database_provider: DatabaseProvider | None) -
                     raise
                 msg = f"Bundle {check_bundle.name!r}, check {index} ({check_config.check_type}): {e}"
                 raise type(e)(msg) from e
+            except OverflowError as e:
+                # A day it reads beyond the range of dates, e.g. of a window before 0001-01-03
+                # (https://github.com/ottogroup/koality/issues/699)
+                day = next((spec.value for _, _, spec in _all_filters(check_config) if spec.type == "date"), None)
+                msg = (
+                    f"Bundle {check_bundle.name!r}, check {index} ({check_config.check_type}): the days it reads "
+                    f"around its date filter's day ({day}) are beyond the range of dates, 0001-01-01 to 9999-12-31"
+                )
+                raise ConfigError(msg) from e
             # With the DATE its results are written with: results of another day can be told apart (e.g. a
             # MatchRateCheck's of filters_left), but a check without a date filter's value writes the run's day, as
             # one of `today` does, and so does a fixed date on that day (https://github.com/ottogroup/koality/issues/463)
@@ -1377,6 +1399,23 @@ def fetched_names(columns: Iterable[str], table_columns: Iterable[str] = ()) -> 
     return names
 
 
+def _with_expression_columns(requirements: Mapping[str, set]) -> Mapping[str, set]:
+    """Return a table's `requirements` with the columns of each expression (a call or a cast) instead of it.
+
+    As `_fetched_select` fetches them: for the diagnostics of a check computed at the source, which read its filter
+    columns as written, e.g. `upper(shop_id)`, so the diagnostics' queries compute them on the fetched rows as the
+    source did (https://github.com/ottogroup/koality/issues/758).
+    """
+    columns: set[str] = set()
+    for column in requirements["columns"]:
+        if referenced := _expression_columns(column):
+            # As a plain name is fetched (DuckDB's parse doesn't say whether it was quoted)
+            columns.update(name if _PLAIN_NAME.fullmatch(name) else quote_identifier(name) for name in referenced)
+        else:
+            columns.add(column)
+    return {**requirements, "columns": columns}
+
+
 def fetched_columns(requirements: Mapping[str, set]) -> set[str]:
     """Return the columns a table's `data_requirements` fetch: the checks' and their diagnostics' key columns."""
     return set(requirements["columns"]) | set(requirements.get("key_columns", ()))
@@ -1847,7 +1886,10 @@ class CheckExecutor:
         (https://github.com/ottogroup/koality/issues/693).
         """
         try:
-            self.duckdb_client.query(self.config.database_setup)
+            # All its statements run to their end: query() wouldn't run a last SELECT, nor raise its error
+            # (https://github.com/ottogroup/koality/issues/728)
+            self.duckdb_client.execute(self.config.database_setup)
+            self.duckdb_client.complete()
         except duckdb.InterruptException:
             raise
         except duckdb.Error as e:
@@ -1944,6 +1986,16 @@ class CheckExecutor:
         except KoalityError as e:
             self._write_run_error(e)
             raise
+
+    def _check_open(self) -> None:
+        """Raise a KoalityError if the executor is closed (`close()`), for each entry point that uses its connection.
+
+        https://github.com/ottogroup/koality/issues/764
+        """
+        # Not if a connection of the caller's was assigned since, which close() left open
+        if self._closed and self.duckdb_client is self._created_connection:
+            msg = "The executor is closed (close(), or the end of its with block): create another one to run again"
+            raise KoalityError(msg)
 
     def _write_run_error(self, error: BaseException) -> None:
         """Write to `log_path`, if any, that the run stopped with `error` before its checks had results."""
@@ -2301,6 +2353,7 @@ class CheckExecutor:
         Data is written to this executor's own in-memory staging catalog, never to
         the session's default catalog, so source tables are not modified.
         """
+        self._check_open()
         self._attach_staging_catalog()
         backend = self.backend
         names_by_table: dict[str, dict[str, str]] = {}
@@ -2395,7 +2448,7 @@ class CheckExecutor:
             check.aggregate_table, check.aggregate_column = None, ""
         try:
             names = {
-                table: self._fetch_rows(table, requirements, self.backend)
+                table: self._fetch_rows(table, _with_expression_columns(requirements), self.backend)
                 for table, requirements in data_requirements(checks).items()
             }
         except (duckdb.Error, DatabaseError) as e:
@@ -2765,13 +2818,15 @@ class CheckExecutor:
                     raise
                 # A backend may raise a DatabaseError too (see `Backend`), a missing table's then its cause
                 # (https://github.com/ottogroup/koality/issues/396)
-                # e.g. "the latest value" (a check's "its latest value")
-                msg = f"Failed to load the {check.staged_description.removeprefix('its ')} for {staged}"
+                # e.g. "the latest value" (a check's "its latest value"); of the check's table, not of the staged one,
+                # which differs per value of an identifier filter's `each` (https://github.com/ottogroup/koality/issues/759)
+                msg = f"Failed to load the {check.staged_description.removeprefix('its ')} of {check.table}"
                 if _is_missing_table(e) or _is_missing_table(e.__cause__):
                     readers = [other for other in self.checks if getattr(other, "staged_table", None) == staged]
                     self._stop(msg, e, readers)
                     continue
-                log.warning("%s: %s", msg, self._error_text(e))
+                # With the value of an identifier filter's `each` its query has
+                log.warning("%s (%s): %s", msg, check.identifier, self._error_text(e))
                 for other in self.checks:
                     if isinstance(other, SourceQueryCheck) and other.staged_table == staged:
                         other.source_error = e
@@ -2903,7 +2958,14 @@ class CheckExecutor:
         diagnostics read is looked up by name too (the key columns, which a run fetches only if the table has them, and
         without a database_accessor a CustomSqlCheck's `columns`); and so is a filter column whose query binds, but
         reads it otherwise than written (e.g. a line comment hiding the rest of the run's line).
+
+        Raises:
+            KoalityError: If the executor is closed (`close()`).
+
         """
+        self._check_open()
+        # As a run does (https://github.com/ottogroup/koality/issues/738)
+        self._check_selection()
         tables: dict[tuple[str, str], set[str] | str] = {}
         fetched = bool(self.config.database_accessor)
         checks = self._instantiate_checks()
@@ -3229,7 +3291,14 @@ class CheckExecutor:
 
         With the config's `time_zone`, the DuckDB session is in it while the checks are instantiated and run, then back
         in its zone before (see `_session_time_zone`).
+
+        Raises:
+            KoalityError: If the executor is closed (`close()`), or as `run()`.
+
         """
+        # Not a clean run's state while it raises (see `_execute_checks`)
+        self.check_failed = self.check_errored = True
+        self._check_open()
         with self._session_time_zone():
             self._execute_checks()
 
@@ -3563,6 +3632,7 @@ class CheckExecutor:
         like a check's `table`; for BigQuery, it is written through BigQuery itself. A run with `keys_table` doesn't
         call this, but writes the results with its keys (`_persist`).
         """
+        self._check_open()
         results = self._results_to_write()
         if results is None:
             return
@@ -3595,6 +3665,7 @@ class CheckExecutor:
         (https://github.com/ottogroup/koality/issues/368). A run doesn't call this, but writes them with its results
         (`_persist`).
         """
+        self._check_open()
         if self.keys_table is None:
             return
         rows = self._keys_to_write()
@@ -3657,15 +3728,12 @@ class CheckExecutor:
                 `create_checks`).
 
         """
-        # Not if a connection of the caller's was assigned since, which close() left open
-        if self._closed and self.duckdb_client is self._created_connection:
-            msg = "The executor is closed (close(), or the end of its with block): create another one to run again"
-            raise KoalityError(msg)
-        self._warn_deprecations()
         # Not a clean run's state while it raises before its checks ran, as in `execute_checks`
         self.checks, self.result_dicts = [], []
         self.check_failed = self.check_errored = True
         self.check_warned = False
+        self._check_open()
+        self._warn_deprecations()
         # Also one set after creating the executor
         self._check_selection()
         if not any(bundle.checks for bundle in self.config.check_bundles):

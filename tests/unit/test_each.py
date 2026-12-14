@@ -8,6 +8,7 @@ import pytest
 from pydantic import ValidationError
 
 from koality.checks import MatchRateCheck
+from koality.exceptions import KoalityError
 from koality.executor import CheckExecutor, Selection, create_checks, day_configs
 from koality.explain import explain
 from koality.models import Config
@@ -209,9 +210,16 @@ def test_each_false_gives_one_result_over_the_listed_values() -> None:
     assert checks[2].filters["shop"]["operator"] == "IN"
 
 
-def test_a_run_without_selected_checks_reports_none() -> None:
-    """The report of a run is its checks', none if its selection has none (Python doesn't reject one, the CLI does)."""
-    executor = CheckExecutor(_config(), selection=Selection(bundles=["b"]))
+def test_a_run_without_checks_reports_none() -> None:
+    """The report of a run is its checks', none if its configuration has none.
+
+    A selection of none is refused, as by the CLI (https://github.com/ottogroup/koality/issues/738).
+    """
+    config = _config()
+    config.check_bundles = config.check_bundles[1:]
+    executor = CheckExecutor(config)
 
     assert executor.run() == []
     assert check_records(executor) == []
+    with pytest.raises(KoalityError, match="No check matches the selection"):
+        CheckExecutor(_config(), selection=Selection(bundles=["b"]))
