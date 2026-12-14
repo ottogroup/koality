@@ -619,6 +619,8 @@ class DataQualityCheck(abc.ABC):
     #: Set by the executor: per table, the part of its fetch the check's rows are staged in, where it's fetched in parts
     #: (see `koality.executor.fetch_parts`, https://github.com/ottogroup/koality/issues/669)
     staged_parts: Mapping[str, int] = MappingProxyType({})
+    #: Whether its tables' fetches may be split into parts (`fetch_in_parts`, set by `koality.executor.create_checks`)
+    fetch_in_parts: bool = True
 
     def __init__(
         self,

@@ -393,3 +393,24 @@ def test_the_parts_are_the_same_whatever_the_hash_seed() -> None:
     }
 
     assert len(outputs) == 1
+
+
+@pytest.mark.parametrize("where", ["defaults", "check"])
+def test_fetch_in_parts_false_keeps_the_table_s_one_fetch(where: str) -> None:
+    """In the defaults (also a bundle's) or on any check of the table, e.g. of a source read whole by each query."""
+    checks = [
+        {"check_type": "NullRatioCheck", "check_column": "amount"},
+        {"check_type": "RelCountChangeCheck", "check_column": ROWS, "rolling_days": 30},
+    ]
+    assert len(_parts(*checks)) == 2
+    if where == "check":
+        checks[1] = {**checks[1], "fetch_in_parts": False}
+    defaults = {"filters": DAY, **({"fetch_in_parts": False} if where == "defaults" else {})}
+
+    (query,) = _parts(*checks, defaults=defaults)
+
+    assert query == (
+        "SELECT amount, d FROM \"t\" WHERE (((CAST(d AS DATE) = DATE '2024-01-10')) OR ((CAST(d AS DATE) BETWEEN DATE "
+        "'2023-12-11' AND DATE '2024-01-10'))) AND (((CAST(d AS DATE) = DATE '2024-01-10')) OR ((CAST(d AS DATE) "
+        "BETWEEN DATE '2023-12-11' AND DATE '2024-01-10')))"
+    )

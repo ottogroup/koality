@@ -470,3 +470,25 @@ def test_a_fetch_in_parts_shows_each_part(tmp_path: Path) -> None:
         "SELECT amount, d",
         "SELECT d",
     ]
+
+
+def test_fetch_in_parts_false_shows_the_one_fetch(tmp_path: Path) -> None:
+    """With the opt-out, a table's one fetch query, which its checks read (https://github.com/ottogroup/koality/issues/669)."""
+    config_path = tmp_path / "checks.yaml"
+    checks = [
+        {"check_type": "NullRatioCheck", "check_column": "amount", "upper_threshold": 0.1},
+        {"check_type": "RelCountChangeCheck", "check_column": "*", "rolling_days": 30, "upper_threshold": 0.5},
+    ]
+    config = {
+        "name": "explain",
+        "database_setup": "",
+        "database_accessor": "src",
+        "defaults": {"table": "orders", "filters": DATE_FILTER, "fetch_in_parts": False},
+        "check_bundles": [{"name": "b", "checks": checks}],
+    }
+    config_path.write_text(yaml.safe_dump(config))
+
+    explanation = _json(config_path)
+
+    assert [fetch["table"] for fetch in explanation["fetch_queries"]] == ["orders"]
+    assert all('"koality_stage".main."orders"' in check["query"] for check in explanation["checks"])

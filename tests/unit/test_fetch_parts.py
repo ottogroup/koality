@@ -102,3 +102,27 @@ def test_days_far_apart_count_as_their_days() -> None:
     october = _group(day={"column": "d", "type": "date", "value": "2023-10-01"})
 
     assert _days([DAY, october]) == 2
+
+
+def test_fetch_in_parts_comes_from_the_defaults_a_bundle_s_or_the_check() -> None:
+    """True by default; the check's own over its bundle's defaults over the global ones."""
+    from koality.executor import create_checks  # noqa: PLC0415
+    from koality.models import Config  # noqa: PLC0415
+
+    check = {"check_type": "CountCheck", "table": "t", "check_column": "*", "lower_threshold": 1}
+    config = Config.model_validate(
+        {
+            "name": "parts",
+            "defaults": {"fetch_in_parts": False},
+            "check_bundles": [
+                {"name": "global", "checks": [check]},
+                {"name": "bundle", "defaults": {"fetch_in_parts": True}, "checks": [check]},
+                {"name": "own", "defaults": {"fetch_in_parts": True}, "checks": [{**check, "fetch_in_parts": False}]},
+            ],
+        },
+    )
+
+    assert [created.fetch_in_parts for created in create_checks(config)] == [False, True, False]
+    assert Config.model_validate(
+        {"name": "parts", "check_bundles": [{"name": "b", "checks": [check]}]},
+    ).defaults.fetch_in_parts

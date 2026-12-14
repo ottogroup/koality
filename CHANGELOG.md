@@ -332,7 +332,9 @@ Types of changes:
   days (2.2 GB of memory for 10 million rows); now one query fetches them of the day and another the date column of
   the 31 days (0.17 GB). Days are fetched apart only where that reads fewer days times columns; a table whose checks
   read the same days, all columns (`*`), days that aren't a range (e.g. `>=`) or with a `CustomSqlCheck` keeps its one
-  query. `koality explain` shows each part ([#669](https://github.com/ottogroup/koality/issues/669))
+  query. A source that can't skip rows by their date (e.g. a CSV file) is scanned once per part:
+  `fetch_in_parts: false` (in the `defaults`, a bundle's defaults or on a check of the table) keeps a table's one fetch.
+  `koality explain` shows each part ([#669](https://github.com/ottogroup/koality/issues/669))
 
 ### Deprecated
 

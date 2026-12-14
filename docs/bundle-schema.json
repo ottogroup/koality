@@ -471,6 +471,18 @@
           "default": null,
           "title": "Drop Filters"
         },
+        "fetch_in_parts": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fetch In Parts"
+        },
         "metric_name": {
           "anyOf": [
             {
@@ -891,6 +903,18 @@
           "default": null,
           "title": "Drop Filters"
         },
+        "fetch_in_parts": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fetch In Parts"
+        },
         "metric_name": {
           "anyOf": [
             {
@@ -1165,6 +1189,18 @@
           "default": null,
           "title": "Drop Filters"
         },
+        "fetch_in_parts": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fetch In Parts"
+        },
         "metric_name": {
           "anyOf": [
             {
@@ -1417,6 +1453,18 @@
           ],
           "default": null,
           "title": "Drop Filters"
+        },
+        "fetch_in_parts": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fetch In Parts"
         },
         "metric_name": {
           "anyOf": [
@@ -1683,6 +1731,18 @@
           "default": null,
           "title": "Drop Filters"
         },
+        "fetch_in_parts": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fetch In Parts"
+        },
         "metric_name": {
           "anyOf": [
             {
@@ -1942,6 +2002,18 @@
           ],
           "default": null,
           "title": "Drop Filters"
+        },
+        "fetch_in_parts": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fetch In Parts"
         },
         "metric_name": {
           "anyOf": [
@@ -2204,6 +2276,18 @@
           ],
           "default": null,
           "title": "Drop Filters"
+        },
+        "fetch_in_parts": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fetch In Parts"
         },
         "metric_name": {
           "anyOf": [
@@ -2479,6 +2563,18 @@
           ],
           "default": null,
           "title": "Drop Filters"
+        },
+        "fetch_in_parts": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fetch In Parts"
         },
         "metric_name": {
           "anyOf": [
@@ -2758,6 +2854,18 @@
           "default": null,
           "title": "Drop Filters"
         },
+        "fetch_in_parts": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fetch In Parts"
+        },
         "metric_name": {
           "anyOf": [
             {
@@ -3015,6 +3123,18 @@
           ],
           "default": null,
           "title": "Drop Filters"
+        },
+        "fetch_in_parts": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fetch In Parts"
         },
         "metric_name": {
           "anyOf": [
@@ -3280,6 +3400,18 @@
           "default": null,
           "title": "Drop Filters"
         },
+        "fetch_in_parts": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fetch In Parts"
+        },
         "metric_name": {
           "anyOf": [
             {
@@ -3500,6 +3632,18 @@
           ],
           "default": null,
           "title": "Drop Filters"
+        },
+        "fetch_in_parts": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fetch In Parts"
         },
         "check_type": {
           "anyOf": [
@@ -4258,6 +4402,18 @@
           "default": null,
           "title": "Drop Filters"
         },
+        "fetch_in_parts": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fetch In Parts"
+        },
         "metric_name": {
           "anyOf": [
             {
@@ -4563,6 +4719,18 @@
           "default": null,
           "title": "Drop Filters"
         },
+        "fetch_in_parts": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fetch In Parts"
+        },
         "metric_name": {
           "anyOf": [
             {
@@ -4824,6 +4992,18 @@
           ],
           "default": null,
           "title": "Drop Filters"
+        },
+        "fetch_in_parts": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fetch In Parts"
         },
         "metric_name": {
           "anyOf": [
@@ -5087,6 +5267,18 @@
           "default": null,
           "title": "Drop Filters"
         },
+        "fetch_in_parts": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fetch In Parts"
+        },
         "metric_name": {
           "anyOf": [
             {
@@ -5348,6 +5540,18 @@
           ],
           "default": null,
           "title": "Drop Filters"
+        },
+        "fetch_in_parts": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fetch In Parts"
         },
         "metric_name": {
           "anyOf": [
@@ -5619,6 +5823,18 @@
           "default": null,
           "title": "Drop Filters"
         },
+        "fetch_in_parts": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fetch In Parts"
+        },
         "metric_name": {
           "anyOf": [
             {
@@ -5886,6 +6102,18 @@
           ],
           "default": null,
           "title": "Drop Filters"
+        },
+        "fetch_in_parts": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fetch In Parts"
         },
         "metric_name": {
           "anyOf": [
@@ -6200,6 +6428,18 @@
           ],
           "default": null,
           "title": "Drop Filters"
+        },
+        "fetch_in_parts": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fetch In Parts"
         },
         "metric_name": {
           "anyOf": [
@@ -6549,6 +6789,18 @@
           "default": null,
           "title": "Drop Filters"
         },
+        "fetch_in_parts": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fetch In Parts"
+        },
         "metric_name": {
           "anyOf": [
             {
@@ -6844,6 +7096,18 @@
           "default": null,
           "title": "Drop Filters"
         },
+        "fetch_in_parts": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fetch In Parts"
+        },
         "metric_name": {
           "anyOf": [
             {
@@ -7115,6 +7379,18 @@
           "default": null,
           "title": "Drop Filters"
         },
+        "fetch_in_parts": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fetch In Parts"
+        },
         "metric_name": {
           "anyOf": [
             {
@@ -7372,6 +7648,18 @@
           ],
           "default": null,
           "title": "Drop Filters"
+        },
+        "fetch_in_parts": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fetch In Parts"
         },
         "metric_name": {
           "anyOf": [
@@ -7654,6 +7942,18 @@
           ],
           "default": null,
           "title": "Drop Filters"
+        },
+        "fetch_in_parts": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fetch In Parts"
         },
         "metric_name": {
           "anyOf": [
@@ -7962,6 +8262,18 @@
           "default": null,
           "title": "Drop Filters"
         },
+        "fetch_in_parts": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fetch In Parts"
+        },
         "metric_name": {
           "anyOf": [
             {
@@ -8215,6 +8527,18 @@
           ],
           "default": null,
           "title": "Drop Filters"
+        },
+        "fetch_in_parts": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fetch In Parts"
         },
         "metric_name": {
           "anyOf": [
@@ -8477,6 +8801,18 @@
           ],
           "default": null,
           "title": "Drop Filters"
+        },
+        "fetch_in_parts": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fetch In Parts"
         },
         "metric_name": {
           "anyOf": [
@@ -8749,6 +9085,18 @@
           "default": null,
           "title": "Drop Filters"
         },
+        "fetch_in_parts": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fetch In Parts"
+        },
         "metric_name": {
           "anyOf": [
             {
@@ -9010,6 +9358,18 @@
           ],
           "default": null,
           "title": "Drop Filters"
+        },
+        "fetch_in_parts": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fetch In Parts"
         },
         "metric_name": {
           "anyOf": [
@@ -9330,6 +9690,18 @@
           ],
           "default": null,
           "title": "Drop Filters"
+        },
+        "fetch_in_parts": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fetch In Parts"
         },
         "metric_name": {
           "anyOf": [

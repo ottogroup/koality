@@ -434,7 +434,10 @@ def _create_checks(config: Config, database_provider: DatabaseProvider | None) -
             for segment in _segments(configured)
         ):
             check_factory = CHECK_MAP[check_config.check_type]
-            check_kwargs = check_config.model_dump(exclude={"check_type", "tags", "drop_filters"}, exclude_none=True)
+            check_kwargs = check_config.model_dump(
+                exclude={"check_type", "tags", "drop_filters", "fetch_in_parts"},
+                exclude_none=True,
+            )
             # A MatchRateCheck merges its table filters into the shared ones again: with a `value: null` dropped, a
             # filter would take the shared one's value (https://github.com/ottogroup/koality/issues/350)
             for side in ("filters_left", "filters_right"):
@@ -476,6 +479,7 @@ def _create_checks(config: Config, database_provider: DatabaseProvider | None) -
                 )
                 raise KoalityError(msg)
             check.origin = CheckOrigin(check_bundle.name, bundle_position, index)
+            check.fetch_in_parts = check_config.fetch_in_parts is not False
             checks.append(check)
     return checks
 
@@ -517,6 +521,7 @@ _REPORTING_OPTIONS = frozenset(
         "severity",
         "missing_data",
         "tags",
+        "fetch_in_parts",
         # A CustomSqlCheck's or ConditionCheck's: what's fetched (one fetch per table for all its checks) and what the
         # diagnostics show (https://github.com/ottogroup/koality/issues/363)
         "columns",
@@ -908,7 +913,7 @@ def data_requirements(checks: Iterable[DataQualityCheck]) -> defaultdict[str, de
         A mapping of each table to its required "columns", its unique "filters" groups (see `fetch_query`), the
         "key_columns" the checks' diagnostics list, which are fetched only if the table has them, and the
         "column_groups": each filter group with the columns its checks read, and "one_part" if a check's SQL reads the
-        table once (see `fetch_parts`).
+        table once or a check has `fetch_in_parts: false` (see `fetch_parts`).
 
     """
     data_requirements = defaultdict(lambda: defaultdict(set))
@@ -923,11 +928,8 @@ def data_requirements(checks: Iterable[DataQualityCheck]) -> defaultdict[str, de
         required = _required_columns(check, keys=False)
         for table, columns in required.items():
             data_requirements[table]["columns"].update(columns)
-            # Its SQL may read other rows of the table than its filters select, or its two sides' rows of one table
-            if isinstance(check, CustomSqlCheck) or (
-                isinstance(check, TwoTableCheck) and check.left_table == check.right_table
-            ):
-                data_requirements[table]["one_part"].add(type(check).__name__)
+            if reason := _one_part(check):
+                data_requirements[table]["one_part"].add(reason)
         if key_columns := _key_columns(check):
             data_requirements[check.table]["key_columns"].update(key_columns)
         # Not the label `table` of a two-table check: its left and right tables, each with its own filters
@@ -952,6 +954,18 @@ def data_requirements(checks: Iterable[DataQualityCheck]) -> defaultdict[str, de
 def _fetched_tables(check: DataQualityCheck) -> set[str]:
     """Return the tables whose fetched rows `check` reads (see `data_requirements`)."""
     return set(data_requirements([check]))
+
+
+def _one_part(check: DataQualityCheck) -> str | None:
+    """Return why the check's tables are fetched by one query each, not in parts (see `fetch_parts`), or None."""
+    if not check.fetch_in_parts:
+        return "fetch_in_parts"
+    # Its SQL may read other rows of the table than its filters select, or its two sides' rows of one table
+    if isinstance(check, CustomSqlCheck) or (
+        isinstance(check, TwoTableCheck) and check.left_table == check.right_table
+    ):
+        return type(check).__name__
+    return None
 
 
 def _row_group(check: DataQualityCheck) -> frozenset:
@@ -1419,7 +1433,7 @@ def fetch_parts(requirements: Mapping[str, set]) -> list[FetchPart]:
     rows as a fetch of its table for that part's checks alone would. Groups of the same days are one part, so a table
     read on one day (the common case) has one part, as do one whose checks read all columns (`*`), one whose days
     aren't a range (e.g. a filter with `>=`, or none), and one with a CustomSqlCheck or a two-table check of the
-    table on both sides (`one_part`), whose SQL reads the table once.
+    table on both sides, whose SQL reads the table once, or a check with `fetch_in_parts: false` (`one_part`).
     """
     filters = tuple(sorted(requirements["filters"], key=_canonical))
     every = fetched_columns(requirements)
