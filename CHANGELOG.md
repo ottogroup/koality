@@ -18,6 +18,12 @@ Types of changes:
 
 ### Added
 
+- `koality init` for several tables in one call: `--table` repeated, or `--tables` glob patterns of the database's
+  `schema.table` names (e.g. `sales.*`, all tables of a schema) with `--exclude`. One configuration with a bundle per
+  table, each with its own date filter or none; a table that can't be profiled is left out and named in the header.
+  A repeated `--table` kept only the last. `Backend.tables()` lists a database's tables (`DuckDBBackend`: DuckDB's
+  catalog; BigQuery, Snowflake and Redshift can't list theirs yet)
+  ([#632](https://github.com/ottogroup/koality/issues/632))
 - `SchemaCheck` takes `expected: previous`: the table's columns at the last run, which each run appends to the new
   `defaults.schema_table` (`keys_table`'s columns, the columns as JSON in `KEYS`), so a column `added`, `removed` or
   `retyped` since counts (`on`), without listing the columns ([#631](https://github.com/ottogroup/koality/issues/631))
@@ -365,6 +371,8 @@ Types of changes:
 
 ### Fixed
 
+- `koality init --table 'sales."my.orders"'` names its bundle `my_orders`, not `orders"`: the table's own name, with
+  other characters than letters, digits and `_` as `_` ([#768](https://github.com/ottogroup/koality/issues/768))
 - MySQL, MariaDB and Postgres: the rules for filters the extensions push wrongly into their scans (a backslash, negative
   infinity, a `FLOAT`, ENUM, `citext` or `character(n)` column) also hold without a `database_accessor`, for a table
   qualified with its catalog (e.g. `src.paths`), and for a DuckDB view over such a table, into whose scan DuckDB pushes
