@@ -491,7 +491,8 @@ failing rows' keys, set [`keys_table`](#the-keys-table).
 
 In Python, a failed (or errored) check's result has them under `DIAGNOSTICS`, e.g.
 `{"description": "Values not in the set", "rows": [{"value": "lost", "count": 8}, {"value": None, "count": 6}]}`
-(`{"description": ..., "query": ..., "error": ...}` for an error), with `"keys": [{"order_id": 17}, ...]` for
+(`{"description": ..., "query": ..., "error": ...}` for an error; without `query` if what the check reads couldn't
+be read at its source, e.g. a side in another database), with `"keys": [{"order_id": 17}, ...]` for
 [`key_columns`](#the-failing-rows-keys). They aren't written to `result_table`, whose
 columns stay the same. A failed check's `crossed` attribute says which threshold its value crossed (`"lower"` or
 `"upper"`; None for a NULL value).

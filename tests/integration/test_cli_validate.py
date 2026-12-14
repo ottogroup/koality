@@ -295,7 +295,8 @@ def test_a_filter_column_that_isn_t_valid_sql_is_reported_with_connect(tmp_path:
     Its query is bound, and fails; one with more than one expression binds, but the run reads it otherwise
     (https://github.com/ottogroup/koality/issues/616, https://github.com/ottogroup/koality/issues/650).
     """
-    columns = ["info.channel = 'A", '"amount" x', "amount LIMIT 1", "d;", "my col"]
+    # A semicolon is the configuration's error (https://github.com/ottogroup/koality/issues/760)
+    columns = ["info.channel = 'A", '"amount" x', "amount LIMIT 1", "my col"]
     checks = [
         {"check_type": "CountCheck", "check_column": "*", "metric_name": f"c{index}"}
         | {"filters": {"x": {"column": column, "value": 1}}}
@@ -310,7 +311,6 @@ def test_a_filter_column_that_isn_t_valid_sql_is_reported_with_connect(tmp_path:
         "query errored with Parser Error: unterminated string literal",
         'query errored with Parser Error: syntax error at or near "x"',
         "column 'amount LIMIT 1' of table 'orders' isn't valid SQL here: more than one expression",
-        'query errored with Parser Error: syntax error at or near ";"',
         'query errored with Parser Error: syntax error at or near "col"',
     ]
 
@@ -348,7 +348,7 @@ def test_another_column_that_the_run_can_t_read_is_reported_with_connect(tmp_pat
         f"bundle 'orders', check 0 (NullRatioCheck): {parser_error} syntax error at or near \"(\"",
         f"bundle 'orders', check 2 (CustomSqlCheck): {parser_error} unterminated quoted identifier",
         f"bundle 'orders', check 3 (ConditionCheck): {parser_error} unterminated quoted identifier",
-        f"bundle 'orders', check 4 (ReconciliationCheck): {parser_error} syntax error at or near \"orders\"",
+        f"bundle 'orders', check 4 (ReconciliationCheck): {parser_error} syntax error at or near \"amount\"",
     ]
 
 
@@ -761,3 +761,28 @@ def test_connect_reports_a_log_path_that_can_t_be_written(tmp_path: Path, source
 
     assert exit_code == EXIT_ERROR
     assert f"- log_path '{log_path}' can't be written: its directory '{log_path.parent}' doesn't exist" in output
+
+
+@pytest.mark.parametrize("command", [["run"], ["validate"], ["validate", "--connect"], ["explain"]])
+def test_a_filter_column_of_two_statements_is_a_config_error_of_each_command(
+    tmp_path: Path,
+    source: Path,
+    command: list[str],
+) -> None:
+    """Not a run reading the second statement's result (https://github.com/ottogroup/koality/issues/760)."""
+    config_path = _write_config(
+        tmp_path,
+        [
+            {
+                "check_type": "CountCheck",
+                "check_column": "*",
+                "filters": {"f": {"column": "amount; SELECT 1", "value": 1}},
+            },
+        ],
+        _attach(source),
+    )
+
+    result = CliRunner().invoke(cli, [command[0], "--config_path", str(config_path), *command[1:]])
+
+    assert result.exit_code == EXIT_ERROR, result.output
+    assert "The column of filter 'f' ('amount; SELECT 1') has a semicolon" in result.output

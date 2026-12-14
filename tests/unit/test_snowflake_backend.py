@@ -6,11 +6,13 @@ https://github.com/ottogroup/koality/issues/448 (not tested against Snowflake ye
 
 import datetime as dt
 import math
+import re
 
 import duckdb
 import pytest
 
 from koality.backends import DuckDBBackend, SnowflakeBackend, backend_for, snowflake_literal
+from koality.checks import ReconciliationCheck
 from koality.exceptions import DatabaseError
 from koality.executor import aggregate_staging, create_checks, data_requirements, fetch_query
 from koality.models import Config, DatabaseProvider
@@ -229,6 +231,20 @@ def test_aggregates_computed_at_the_source_are_in_snowflake_sql() -> None:
     # A composite key's duplicates are counted on fetched rows (https://github.com/ottogroup/koality/issues/753)
     assert "DISTINCT" not in query
     assert query.endswith("FROM orders")
+
+
+@pytest.mark.parametrize("aggregate", ["SUM(amount)", "AVG(amount)", "COUNT(*)"])
+def test_a_reconciliation_side_s_query_has_no_float_literal(aggregate: str) -> None:
+    """Its aggregate, rows and the scale of its rounding error, without 1e0 or 0e0, NUMBERs in Snowflake.
+
+    https://github.com/ottogroup/koality/issues/752, https://github.com/ottogroup/koality/issues/676
+    """
+    check = ReconciliationCheck("", None, "l", "orders", "n", aggregate, right_accessor="sf")
+
+    query = check.remote_query("right", SnowflakeBackend(duckdb.connect(), "sf", None), "orders")
+
+    assert not re.search(r"\b[01]e0\b", query)
+    assert ("ABS(TRY_CAST(TO_VARCHAR((amount)) AS FLOAT))" in query) == (aggregate != "COUNT(*)")
 
 
 @pytest.mark.parametrize(

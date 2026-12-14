@@ -36,6 +36,7 @@ import logging
 import math
 import os
 import re
+import shlex
 import signal
 import sys
 import threading
@@ -67,7 +68,7 @@ from koality.executor import (
 from koality.explain import explain as explain_config
 from koality.explain import failed_plans, to_json, to_text
 from koality.extensions import SETUP_INSTALL_HINT, ExtensionError, connect, interrupt_connections, load_extensions
-from koality.init import TEMPLATE, propose_config
+from koality.init import TEMPLATE, combine_configs, default_schema, matching_tables, propose_config, same_tables_once
 from koality.models import (
     _BOOL,
     _CHECK_FIELDS,
@@ -86,6 +87,7 @@ from koality.models import (
     include_bundles,
     included_bundles_note,
     load_yaml,
+    set_variables,
     yaml_list_of_scalars,
 )
 from koality.report import REPORT_FORMATS, ReportFormat, render
@@ -288,6 +290,19 @@ def _stop_on_signals(ctx: click.Context) -> None:
         ctx.call_on_close(lambda signum=signum, previous=previous: signal.signal(signum, previous))
 
 
+def _variable_option(function: Callable[..., Any]) -> Callable[..., Any]:
+    """Add --var, which sets a variable of the configuration's `variables` (https://github.com/ottogroup/koality/issues/628)."""
+    return click.option(
+        "--var",
+        "config_variables",
+        multiple=True,
+        help="Set a variable of the configuration's `variables`, replacing its default. Format: NAME=value. Its "
+        "${NAME} placeholders in tables, accessors, result_table, keys_table, log_path, a check's SQL, filter values "
+        "and database_setup take the value, which isn't secret (printed and written as substituted). Can be used "
+        "multiple times. Example: --var SCHEMA=analytics",
+    )(function)
+
+
 def _selection_options(verb: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """Return the options that select checks (`executor.Selection`): --bundle, --check-type, --tag, --exclude-tag."""
     options = [
@@ -397,10 +412,12 @@ def _selection_options(verb: str) -> Callable[[Callable[..., Any]], Callable[...
     "2024-01-01 or today-30 (see the description).",
 )
 @click.option("--to", "last_day", help="The last day of --from's range, e.g. 2024-01-31 or yesterday.")
+@_variable_option
 def run(
     config_path: Path,
     overwrites: tuple[str, ...],
     database_setup_variable: tuple[str, ...],
+    config_variables: tuple[str, ...],
     verbose: bool | None,  # noqa: FBT001
     exit_zero: bool,  # noqa: FBT001
     report_format: ReportFormat | None,
@@ -426,9 +443,15 @@ def run(
     can also be set via the DATABASE_SETUP_VARIABLES environment variable using
     comma-separated VAR=value pairs.
 
+    --var NAME=value sets one of the configuration's `variables`, whose ${NAME} placeholders in tables, accessors,
+    result_table, keys_table, log_path, a check's SQL and filter values (and database_setup) take its value, e.g. the
+    schema of an environment. Unlike -dsv's, these values aren't secret: they're shown and written as substituted.
+
     Usage examples:
 
         koality run --config_path checks.yaml
+
+        koality run --config_path checks.yaml --var SCHEMA=analytics
 
         koality run --config_path checks.yaml -o partition_date=2023-01-01
 
@@ -493,7 +516,7 @@ def run(
     variables: dict[str, str] = {}
     try:
         variables = _get_variables_with_env(database_setup_variable)
-        config = _read_config(config_path, overwrites, variables)
+        config = _read_config(config_path, overwrites, variables, config_variables, database_setup_variable)
         # Relative days (e.g. today-30) of the config's time zone (https://github.com/ottogroup/koality/issues/687)
         days = _days(first_day, last_day, config.time_zone)
         selection = Selection(bundles, check_types, tags, exclude_tags)
@@ -1380,14 +1403,26 @@ def _convert_value(field_name: str, value: str, *, of_model: bool = True) -> str
     return value
 
 
-def _read_config(config_path: Path, overwrites: tuple[str, ...], variables: dict[str, str]) -> Config:
+def _read_config(
+    config_path: Path,
+    overwrites: tuple[str, ...],
+    variables: dict[str, str],
+    config_variables: tuple[str, ...] = (),
+    database_setup_variables: tuple[str, ...] = (),
+) -> Config:
     """Return the config as `_load_config_with_overwrites` does, reporting what the other commands do as a RunError.
 
     That is a file it can't read or decode, or a value such as a YAML date that doesn't exist (2023-02-30)
     (https://github.com/ottogroup/koality/issues/435).
     """
     try:
-        return _load_config_with_overwrites(config_path, overwrites, variables)
+        return _load_config_with_overwrites(
+            config_path,
+            overwrites,
+            variables,
+            config_variables=config_variables,
+            database_setup_variables=database_setup_variables,
+        )
     except (OSError, UnicodeDecodeError) as e:
         msg = f"Configuration '{config_path}' could not be read: {e}"
         raise RunError(msg) from e
@@ -1406,6 +1441,8 @@ def _load_config_with_overwrites(
     variables: dict[str, str] | None = None,
     *,
     substitute: bool = True,
+    config_variables: tuple[str, ...] = (),
+    database_setup_variables: tuple[str, ...] = (),
 ) -> Config:
     """Load and parse config file, applying overwrites before validation and variables after it.
 
@@ -1416,6 +1453,10 @@ def _load_config_with_overwrites(
             in database_setup.
         substitute: Whether to return database_setup with variables substituted. If False, undefined
             variables are still reported, but database_setup keeps its ${VAR} placeholders.
+        config_variables: Tuple of "NAME=value" strings (--var) setting the configuration's `variables`, which the
+            validation substitutes (https://github.com/ottogroup/koality/issues/628).
+        database_setup_variables: The -dsv strings `variables` came from (with the environment's): a declared
+            variable's name is an error there, and is removed from `variables` (see `_set_config_variables`).
 
     Returns:
         Parsed and validated Config object with overwrites and variables applied.
@@ -1435,9 +1476,18 @@ def _load_config_with_overwrites(
 
     if overwrites:
         overwrite_dict = _parse_overwrites(overwrites)
+        declared = config_dict.get("variables")
+        declared = declared if isinstance(declared, dict) else {}
+        if any(key.startswith("variables.") and key.partition(".")[2] in declared for key, _ in overwrite_dict):
+            msg = "-o can't set a variable of `variables`: set it with --var NAME=value"
+            raise click.ClickException(msg)
         _apply_overwrites_to_dict(config_dict, overwrite_dict)
+    if variables is None:
+        variables = {}
+    _set_config_variables(config_dict, _parse_variables(config_variables), variables, database_setup_variables)
 
-    # Substituted after validation, so validation errors never contain variable values
+    # database_setup's secret variables are substituted after validation, so validation errors never contain their
+    # values (the configuration's `variables` aren't secret: the validation substitutes them)
     try:
         config = Config.model_validate(config_dict)
     except ValidationError as e:
@@ -1450,6 +1500,47 @@ def _load_config_with_overwrites(
     except ValueError as e:
         raise click.ClickException(str(e)) from None
     return config.model_copy(update={"database_setup": database_setup}) if substitute else config
+
+
+def _set_config_variables(
+    config_dict: dict[str, Any],
+    values: dict[str, str],
+    secrets: dict[str, str],
+    given_secrets: tuple[str, ...],
+) -> None:
+    """Set the configuration's `variables` to `values` (--var), which it must declare, before validation.
+
+    `secrets` are database_setup's variables (-dsv, `given_secrets`, and DATABASE_SETUP_VARIABLES): one of a declared
+    name is left out of them (removed), which the environment variable may set for other configurations, but not
+    masked: the declared variable's value is used, which isn't secret.
+
+    Raises:
+        click.ClickException: If the configuration doesn't declare a variable of `values`, or -dsv sets a declared one,
+            whose value would be printed and written.
+
+    """
+    try:
+        set_variables(config_dict, values)
+    except ValueError as e:
+        msg = f"--var: {e}"
+        raise click.ClickException(msg) from e
+    declared = config_dict.get("variables")
+    if not isinstance(declared, dict):
+        return
+    if both := [name for name in _parse_variables(given_secrets) if name in declared]:
+        msg = (
+            f"{both[0]} is one of the configuration's `variables`, which aren't secret (they're printed and written as "
+            f"substituted): set it with --var {both[0]}=<value>, not -dsv"
+        )
+        raise click.ClickException(msg)
+    if ignored := [name for name in declared if name in secrets]:
+        click.echo(
+            f"Warning: {DATABASE_SETUP_VARIABLES_ENV} sets {', '.join(ignored)}, which the configuration declares "
+            "under `variables`: its value there isn't used; set it with --var NAME=value",
+            err=True,
+        )
+    for name in ignored:
+        del secrets[name]
 
 
 @cli.command()
@@ -1481,17 +1572,19 @@ def _load_config_with_overwrites(
     default=False,
     help="Also run database_setup and bind the queries a run sends, at the source and in DuckDB, without reading data.",
 )
+@_variable_option
 def validate(  # noqa: C901, PLR0912, PLR0915
     config_path: Path,
     overwrites: tuple[str, ...],
     database_setup_variable: tuple[str, ...],
+    config_variables: tuple[str, ...],
     connect_database: bool,  # noqa: FBT001
 ) -> None:
     """Validate a koality configuration file without executing checks.
 
-    The configuration is loaded as `koality run` loads it: overwrites (-o) are applied before validation, and
-    every ${VAR_NAME} in database_setup must be defined through -dsv or the DATABASE_SETUP_VARIABLES
-    environment variable.
+    The configuration is loaded as `koality run` loads it: overwrites (-o) and --var values of its `variables` are
+    applied before validation, and every ${VAR_NAME} in database_setup must be defined through its `variables`, -dsv
+    or the DATABASE_SETUP_VARIABLES environment variable.
 
     With --connect, database_setup runs (as for `koality run`, including `extensions`), and the queries a run
     sends are bound without reading data: at the source each fetch, aggregate, source and remote side's query
@@ -1521,7 +1614,13 @@ def validate(  # noqa: C901, PLR0912, PLR0915
     variables: dict[str, str] = {}
     try:
         variables = _get_variables_with_env(database_setup_variable)
-        config = _load_config_with_overwrites(config_path, overwrites, variables)
+        config = _load_config_with_overwrites(
+            config_path,
+            overwrites,
+            variables,
+            config_variables=config_variables,
+            database_setup_variables=database_setup_variable,
+        )
         # Settings that don't work together (or values such as an unparsable date) are only found when the
         # checks are created, and result_table and keys_table when the executor is
         create_checks(config)
@@ -1655,10 +1754,12 @@ def _find_missing_columns(config: Config, variables: dict[str, str]) -> list[str
     default=False,
     help="With --connect, also estimate the bytes (and cost) with defaults.aggregate_at_source the other way.",
 )
-def explain(  # noqa: C901, PLR0912
+@_variable_option
+def explain(  # noqa: C901, PLR0912, PLR0915
     config_path: Path,
     overwrites: tuple[str, ...],
     database_setup_variable: tuple[str, ...],
+    config_variables: tuple[str, ...],
     bundles: tuple[str, ...],
     check_types: tuple[str, ...],
     tags: tuple[str, ...],
@@ -1717,7 +1818,13 @@ def explain(  # noqa: C901, PLR0912
     variables: dict[str, str] = {}
     try:
         variables = _get_variables_with_env(database_setup_variable)
-        config = _load_config_with_overwrites(config_path, overwrites, variables)
+        config = _load_config_with_overwrites(
+            config_path,
+            overwrites,
+            variables,
+            config_variables=config_variables,
+            database_setup_variables=database_setup_variable,
+        )
         # Before database_setup runs, so a mistyped --bundle doesn't wait for (or change) the database
         Selection(bundles, check_types, tags, exclude_tags).check(config, allow_empty=True)
         # Masking the variables' values in what it logs (https://github.com/ottogroup/koality/issues/469)
@@ -1820,7 +1927,26 @@ def schema(indent: int, *, included: bool) -> None:
 
 @cli.command()
 @click.option("--template", is_flag=True, default=False, help="Write a commented example configuration.")
-@click.option("--table", help="Propose checks from this table's data (see the description).")
+@click.option(
+    "--table",
+    "table_names",
+    multiple=True,
+    help="Propose checks from this table's data (see the description). Can be used multiple times: a bundle each.",
+)
+@click.option(
+    "--tables",
+    "table_patterns",
+    multiple=True,
+    help="Propose checks for each table of the database matching this glob pattern of `schema.table`, unquoted and "
+    "in any case, e.g. 'sales.*' (all tables of the schema sales; not views). Can be used multiple times, and with "
+    "--table.",
+)
+@click.option(
+    "--exclude",
+    "excluded",
+    multiple=True,
+    help="Leave out the tables of --tables matching this glob pattern, e.g. 'sales.tmp_*'. Can be used multiple times.",
+)
 @click.option(
     "--database_setup",
     default="",
@@ -1858,7 +1984,9 @@ def schema(indent: int, *, included: bool) -> None:
 )
 def init(  # noqa: C901, PLR0912, PLR0915
     template: bool,  # noqa: FBT001
-    table: str | None,
+    table_names: tuple[str, ...],
+    table_patterns: tuple[str, ...],
+    excluded: tuple[str, ...],
     database_setup: str,
     database_accessor: str,
     extension_specs: tuple[str, ...],
@@ -1880,15 +2008,22 @@ def init(  # noqa: C901, PLR0912, PLR0915
     is named quoted, e.g. '"my col"'. Review the checks and thresholds, and set the date filter's value to e.g.
     `yesterday` for daily runs.
 
+    With several tables (--table more than once, or --tables), the configuration has a bundle per table, named as
+    the table (with its schema if two tables share a name, e.g. sales_orders), each with its own date filter in the
+    bundle's defaults (or none). --tables takes the tables of the database (database_accessor's, DuckDB's without)
+    from DuckDB's catalog; BigQuery, Snowflake and Redshift can't list theirs yet. A table that can't be profiled is
+    left out, named in the configuration's header and on stderr, and doesn't stop the others.
+
     With --template, a commented example configuration is written, without connecting to a database.
 
     Exit codes:
 
         0: The configuration was written.
 
-        2: Neither or both of --template and --table were given (or --template with --table's options, or both
-        --date_column and --no_date_column), an --extension is invalid, --output exists, or (with --table)
-        database_setup fails or the table can't be read or has no rows (or no date in --date_column).
+        2: Neither or both of --template and --table (or --tables) were given (or --template with --table's options,
+        or both --date_column and --no_date_column, or --exclude without --tables), an --extension is invalid,
+        --output exists, or (with --table) database_setup fails, no table matches --tables, or no table can be read
+        and has rows (and a date in --date_column).
 
     Usage examples:
 
@@ -1900,9 +2035,16 @@ def init(  # noqa: C901, PLR0912, PLR0915
 
         koality init --table users --database_setup "ATTACH 'postgres:${DSN}' AS pg" --database_accessor pg -dsv DSN=...
 
+        koality init --table orders --table customers --database_setup "$SETUP" --database_accessor shop
+
+        koality init --tables "sales.*" --exclude "sales.tmp_*" --database_setup "$SETUP" --database_accessor shop
+
     """
-    if template == (table is not None):
-        msg = "Give either --template or --table"
+    if template == bool(table_names or table_patterns):
+        msg = "Give either --template or --table (or --tables)"
+        raise click.UsageError(msg)
+    if excluded and not table_patterns:
+        msg = "--exclude leaves out tables of --tables: give --tables"
         raise click.UsageError(msg)
     if template and (
         database_setup
@@ -1920,7 +2062,7 @@ def init(  # noqa: C901, PLR0912, PLR0915
     if output is not None and output.exists():
         msg = f"'{output}' exists; koality init doesn't overwrite files"
         raise RunError(msg)
-    if table is None:
+    if template:
         text = TEMPLATE
     else:
         try:
@@ -1933,6 +2075,7 @@ def init(  # noqa: C901, PLR0912, PLR0915
             raise click.BadParameter(msg, param_hint="--extension") from e
         variables: dict[str, str] = {}
         duckdb_client = None
+        tables: list[str] | None = None
         try:
             variables = _get_variables_with_env(database_setup_variable)
             duckdb_client = connect(None)
@@ -1942,18 +2085,30 @@ def init(  # noqa: C901, PLR0912, PLR0915
                 duckdb_client.execute(setup)
                 # A last SELECT to its end, also its error (https://github.com/ottogroup/koality/issues/728)
                 duckdb_client.complete()
+            names = list(table_names)
+            if table_patterns:
+                names += _matching_tables(duckdb_client, database_accessor, table_patterns, excluded)
+            # Each once, in the order given (https://github.com/ottogroup/koality/issues/632)
+            tables = same_tables_once(names, database_accessor, default_schema(duckdb_client, database_accessor))
             notes: list[str] = []
-            config, day = propose_config(
-                duckdb_client,
-                table=table,
-                database_setup=database_setup,
-                database_accessor=database_accessor,
-                date_column=date_column,
-                no_date_column=no_date_column,
-                extensions=extensions,
-                masked_values=variables.values(),
-                notes=notes,
-            )
+
+            def propose(table: str, notes: list[str]) -> tuple[dict[str, Any], str | None]:
+                return propose_config(
+                    duckdb_client,
+                    table=table,
+                    database_setup=database_setup,
+                    database_accessor=database_accessor,
+                    date_column=date_column,
+                    no_date_column=no_date_column,
+                    extensions=extensions,
+                    masked_values=variables.values(),
+                    notes=notes,
+                )
+
+            if len(tables) == 1:
+                config, day = propose(tables[0], notes)
+            else:
+                config, days, failures = _propose_several(tables, propose, notes, variables)
         except click.UsageError:
             raise
         except click.ClickException as e:
@@ -1963,7 +2118,9 @@ def init(  # noqa: C901, PLR0912, PLR0915
             if _is_interruption(e):
                 _exit_interrupted()
             cause = f": {e.__cause__}" if isinstance(e, DatabaseError) and e.__cause__ else ""
-            msg = f"Could not generate a configuration from {table!r}: {_error_text(e)}{escaped_error(cause)}"
+            one = tables if tables is not None else list(table_names) if not table_patterns else []
+            source = repr(one[0]) if len(one) == 1 else "the tables"
+            msg = f"Could not generate a configuration from {source}: {_error_text(e)}{escaped_error(cause)}"
             raise RunError(_mask_variables(msg, variables)) from e
         except RuntimeError as e:
             # DuckDB turns SIGINT during a query into RuntimeError("Query interrupted") instead of KeyboardInterrupt
@@ -1975,17 +2132,43 @@ def init(  # noqa: C901, PLR0912, PLR0915
         finally:
             if duckdb_client is not None:
                 duckdb_client.close()
-        rows = f"the rows of {day}" if day else "all rows"
-        command = f"koality init --table {table}" + (" --no_date_column" if no_date_column else "")
+        command = "koality init " + " ".join(
+            [f"--table {shlex.quote(name)}" for name in table_names]
+            + [f"--tables {shlex.quote(pattern)}" for pattern in table_patterns]
+            + [f"--exclude {shlex.quote(pattern)}" for pattern in excluded]
+            + ([f"--date_column {shlex.quote(date_column)}"] if date_column is not None else [])
+            + (["--no_date_column"] if no_date_column else []),
+        )
+        if len(tables) == 1:
+            rows = f"the rows of {day}" if day else "all rows"
+            header = (
+                f"# Generated by `{_printable(command)}` from {rows}, with thresholds around their results.\n"
+                "# Review the checks and thresholds"
+                + (", and set the date filter's value to e.g. `yesterday` for daily runs." if day else ".")
+                + "\n"
+            )
+        else:
+            header = (
+                f"# Generated by `{_printable(command)}`,\n"
+                "# with thresholds around their results on the rows of each table's latest date, or all its rows:\n"
+                + "".join(
+                    f"# - {_printable(name)}: {f'the rows of {day}' if day else 'all rows'}\n"
+                    for name, day in days.items()
+                )
+                + "".join(f"# Not profiled: {_printable(f'{name}: {error}')}\n" for name, error in failures.items())
+                + "# Review the checks and thresholds"
+                + (
+                    ", and set the date filters' values to e.g. `yesterday` for daily runs."
+                    if any(days.values())
+                    else "."
+                )
+                + "\n"
+            )
         text = (
             f"# yaml-language-server: $schema={SCHEMA_URL}\n"
-            f"# Generated by `{command}` from {rows}, with thresholds around their results.\n"
-            "# Review the checks and thresholds"
-            + (", and set the date filter's value to e.g. `yesterday` for daily runs." if day else ".")
-            + "\n"
+            + header
             # The checks left out, as their thresholds couldn't fail (https://github.com/ottogroup/koality/issues/657)
-            # A column's name as YAML can read it in a comment: without a line break or control character
-            + "".join(f"# {''.join(c if c.isprintable() else repr(c)[1:-1] for c in note)}\n" for note in notes)
+            + "".join(f"# {_printable(note)}\n" for note in notes)
             + _dump_yaml(config, allow_unicode=output is not None or _stdout_takes_unicode())
         )
     if output is None:
@@ -2002,6 +2185,79 @@ def init(  # noqa: C901, PLR0912, PLR0915
         _echo_escaped(f"Wrote '{output}'.")
 
 
+def _printable(text: str) -> str:
+    """Return `text` (e.g. a column's or table's name) as YAML can read it in a comment: without a line break."""
+    return "".join(c if c.isprintable() else repr(c)[1:-1] for c in text)
+
+
+def _matching_tables(
+    duckdb_client: duckdb.DuckDBPyConnection,
+    database_accessor: str,
+    patterns: tuple[str, ...],
+    excluded: tuple[str, ...],
+) -> list[str]:
+    """Return the tables of `koality init --tables` (`init.matching_tables`), raising a KoalityError for none."""
+    try:
+        tables = matching_tables(duckdb_client, database_accessor, patterns, excluded)
+    except NotImplementedError as e:
+        msg = f"--tables can't list the database's tables: {e}"
+        raise KoalityError(msg) from e
+    if not tables:
+        database = f"database {database_accessor!r}" if database_accessor else "DuckDB's database"
+        msg = f"No table of {database} matches --tables {' '.join(patterns)}" + (
+            f" without --exclude {' '.join(excluded)}" if excluded else ""
+        )
+        raise KoalityError(msg)
+    return tables
+
+
+def _propose_several(
+    tables: list[str],
+    propose: Callable[[str, list[str]], tuple[dict[str, Any], str | None]],
+    notes: list[str],
+    variables: dict[str, str],
+) -> tuple[dict[str, Any], dict[str, str | None], dict[str, str]]:
+    """Return the configuration of a bundle per table of `tables`, each table's day, and the errors of those left out.
+
+    A table that can't be profiled is left out, and logged, rather than stopping the others; its notes are prefixed
+    with its name (https://github.com/ottogroup/koality/issues/632).
+
+    Raises:
+        KoalityError: If no table could be profiled, with the first table's error.
+
+    """
+    configs = []
+    days: dict[str, str | None] = {}
+    failures: dict[str, str] = {}
+    first_error: Exception | None = None
+    for table in tables:
+        own_notes: list[str] = []
+        # Its warnings (e.g. of an incomplete day) name the day or a column, not the table
+        logging.getLogger(__name__).info("Profiling table %r", table)
+        try:
+            config, days[table] = propose(table, own_notes)
+        except (KoalityError, ValueError, duckdb.Error) as e:
+            if _is_interruption(e):
+                raise
+            first_error = first_error or e
+            cause = f": {e.__cause__}" if isinstance(e, DatabaseError) and e.__cause__ else ""
+            # On one line, which the configuration's header has
+            failures[table] = " ".join(_mask_variables(f"{_error_text(e)}{escaped_error(cause)}", variables).split())
+            logging.getLogger(__name__).warning(
+                "Table %r was left out, it couldn't be profiled: %s",
+                table,
+                failures[table],
+            )
+            continue
+        configs.append(config)
+        notes.extend(f"{table}: {note}" for note in own_notes)
+    if not configs:
+        msg = f"none of the tables could be profiled, e.g. {tables[0]!r}: {failures[tables[0]]}"
+        raise KoalityError(msg) from first_error
+    accessor = configs[0]["database_accessor"]
+    return combine_configs(configs, f"{accessor or 'koality'}-checks"), days, failures
+
+
 @cli.command()
 @click.option(
     "--config_path",
@@ -2015,7 +2271,8 @@ def init(  # noqa: C901, PLR0912, PLR0915
     default=False,
     help="Reinstall extensions that are already installed, e.g. one installed for another DuckDB version.",
 )
-def setup(config_path: Path, force: bool) -> None:  # noqa: FBT001
+@_variable_option
+def setup(config_path: Path, force: bool, config_variables: tuple[str, ...]) -> None:  # noqa: FBT001
     """Install the DuckDB extensions a configuration declares, without running checks.
 
     Installs each extension in `extensions` that isn't installed yet into `extension_directory` (DuckDB's
@@ -2036,7 +2293,12 @@ def setup(config_path: Path, force: bool) -> None:  # noqa: FBT001
 
     """
     try:
-        config = Config.from_yaml(Path(config_path).read_text(encoding="utf-8"), config_path)
+        text = Path(config_path).read_text(encoding="utf-8")
+        values = _parse_variables(config_variables)
+        if any(name not in values for name in _unset_variables(text)):
+            config = _extensions_only(text, config_path, values)
+        else:
+            config = Config.from_yaml(text, config_path, values)
     except (ValidationError, yaml.YAMLError) as e:
         msg = f"Configuration '{config_path}' is invalid:\n{e}"
         raise RunError(msg) from e
@@ -2051,6 +2313,27 @@ def setup(config_path: Path, force: bool) -> None:  # noqa: FBT001
         _echo_escaped(f"Configuration '{config_path}' declares no extensions.")
         return
     _install_extensions(config.extensions, config.extension_directory, force=force)
+
+
+def _unset_variables(text: str) -> list[str]:
+    """Return the variables the configuration `text` declares without a value (null), none if it can't be read."""
+    with contextlib.suppress(yaml.YAMLError, ValueError):
+        data = load_yaml(text)
+        if isinstance(data, dict) and isinstance(variables := data.get("variables"), dict):
+            return [name for name, value in variables.items() if value is None]
+    return []
+
+
+def _extensions_only(text: str, config_path: Path, values: dict[str, str]) -> Config:
+    """Return the configuration `text` with only its extensions, for `koality setup` without the variables' values.
+
+    The checks need them, the extensions don't: e.g. while building an image, when the environment's values aren't
+    known yet (https://github.com/ottogroup/koality/issues/628). `values` (--var) must be declared still.
+    """
+    data = load_yaml(text, config_path)
+    set_variables(data, values)
+    keys = ("name", "extensions", "extension_directory")
+    return Config.model_validate({**{key: data[key] for key in keys if key in data}, "check_bundles": []})
 
 
 def _install_extensions(
@@ -2249,12 +2532,14 @@ def extensions_list(extension_directory: str | None) -> None:
     help="Print database_setup with variables substituted. By default it is printed as written, "
     "with ${VAR_NAME} placeholders, so values passed as variables (e.g. tokens) don't end up in logs.",
 )
+@_variable_option
 def print_config(
     config_path: Path,
     output_format: str,
     indent: int,
     overwrites: tuple[str, ...],
     database_setup_variable: tuple[str, ...],
+    config_variables: tuple[str, ...],
     show_secrets: bool,  # noqa: FBT001
 ) -> None:
     """Print the resolved koality configuration.
@@ -2268,7 +2553,8 @@ def print_config(
     Database setup variables can be provided using --database_setup_variable (-dsv)
     or the DATABASE_SETUP_VARIABLES environment variable (comma-separated VAR=value
     pairs). They must all be defined, but database_setup is printed as written, with
-    its ${VAR_NAME} placeholders, unless --show-secrets is given.
+    its ${VAR_NAME} placeholders, unless --show-secrets is given. The configuration's
+    `variables` (--var NAME=value) aren't secret: they're printed substituted.
 
     Output formats:
 
@@ -2294,6 +2580,8 @@ def print_config(
 
         koality print --config_path checks.yaml -o partition_date=2023-01-01
 
+        koality print --config_path checks.yaml --var SCHEMA=analytics
+
         koality print --config_path checks.yaml -dsv PROJECT_ID=my-gcp-project --show-secrets
 
         DATABASE_SETUP_VARIABLES="PROJECT_ID=my-project" koality print --config_path checks.yaml
@@ -2303,7 +2591,14 @@ def print_config(
     # Reported as the other commands report them: a message, no traceback, and exit code 2
     try:
         variables = _get_variables_with_env(database_setup_variable)
-        config = _load_config_with_overwrites(config_path, overwrites, variables, substitute=show_secrets)
+        config = _load_config_with_overwrites(
+            config_path,
+            overwrites,
+            variables,
+            substitute=show_secrets,
+            config_variables=config_variables,
+            database_setup_variables=database_setup_variable,
+        )
     except click.UsageError:
         raise
     except click.ClickException as e:

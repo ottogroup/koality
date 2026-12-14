@@ -47,7 +47,15 @@ one is negative also from a negative left one (e.g. a `SUM` of refunds); it's 0 
 the left one is, which fails; a NULL aggregate (e.g. the `SUM` of no values) also gives NULL. If an aggregate is a
 `DOUBLE` or `FLOAT` (e.g. a `SUM` of DOUBLEs), a relative difference up to 1e-12 of the larger aggregate is 0, as
 floating-point error; that of exact aggregates (e.g. a `COUNT` or a `SUM` of DECIMALs) is as it is
-([#644](https://github.com/ottogroup/koality/issues/644)). The check passes if
+([#644](https://github.com/ottogroup/koality/issues/644)). For an aggregate that is one `SUM(x)` or `AVG(x)`, a
+difference within the rounding error the two sums can carry is 0 too: the sum of each side's (n - 1) · 2^-53 of its
+`SUM(ABS(x))` (`AVG(ABS(x))`) of its n summed values (not NULL or 0), computed with it (at its source too), at most
+1e-12 of it; of a side whose aggregate is DOUBLE or FLOAT, and in DuckDB only of DOUBLE or FLOAT values `x`, as a SUM or
+AVG of exact numbers (e.g. DECIMALs or BIGINTs) carries none (in BigQuery and Snowflake, every number counts, e.g. of an
+AVG of INT64s). A side computed at Oracle, ClickHouse, SQL Server or Athena, where DuckDB may not evaluate `typeof`, or
+at a third-party backend's source, has none; one computed in DuckDB on rows fetched from its source (e.g. Redshift's)
+has one. So DOUBLEs that net to about 0 (e.g. payments and their refunds) differ by 0 as well, while a difference of
+more than a sum can carry still shows ([#676](https://github.com/ottogroup/koality/issues/676)). The check passes if
 `lower_threshold <= value <= upper_threshold`. In the results, `TABLE` is `<left_table>_VS_<right_table>`, the
 checked day is the left table's (else the right table's), and the identifier that of the table whose identifier filter
 selects rows, as in a `MatchRateCheck`. A table without rows for its filters fails as missing data (`data_exists`).
@@ -64,45 +72,72 @@ WITH
     lefty AS (
         SELECT
             CAST(koality_value AS DOUBLE) AS koality_value,
-            typeof(koality_value) IN ('DOUBLE', 'FLOAT') AS koality_inexact
+            typeof(koality_value) IN ('DOUBLE', 'FLOAT') AS koality_inexact,
+            IF(typeof(koality_value) IN ('DOUBLE', 'FLOAT') AND isfinite(TRY_CAST(koality_scale AS DOUBLE)),
+                LEAST(GREATEST(TRY_CAST(koality_summed AS BIGINT) - 1, 0) * 1.1102230246251565e-16, 1e-12)
+                * TRY_CAST(koality_scale AS DOUBLE), NULL) AS koality_error
         FROM (
-            SELECT (
+            SELECT koality_side.* FROM (SELECT (
                 SELECT
-                    (
-                        SUM(amount)
+                    struct_pack(
+                        koality_summed := (
+                            COUNT(NULLIF(ABS(TRY_CAST(IF(typeof((amount)) IN ('DOUBLE', 'FLOAT'), (amount), NULL) AS DOUBLE)),
+                                0))
+                        ),
+                        koality_value := (
+                            SUM(amount)
+                        ),
+                        koality_scale := (
+                            SUM(ABS(TRY_CAST(IF(typeof((amount)) IN ('DOUBLE', 'FLOAT'), (amount), NULL) AS DOUBLE)))
+                        )
                     )
                 FROM
                     "staging_orders"
                 WHERE
                     CAST(order_date AS DATE) = DATE '2024-01-31'
-            ) AS koality_value
+            ) AS koality_side)
         )
     ),
     righty AS (
         SELECT
             CAST(koality_value AS DOUBLE) AS koality_value,
-            typeof(koality_value) IN ('DOUBLE', 'FLOAT') AS koality_inexact
+            typeof(koality_value) IN ('DOUBLE', 'FLOAT') AS koality_inexact,
+            IF(typeof(koality_value) IN ('DOUBLE', 'FLOAT') AND isfinite(TRY_CAST(koality_scale AS DOUBLE)),
+                LEAST(GREATEST(TRY_CAST(koality_summed AS BIGINT) - 1, 0) * 1.1102230246251565e-16, 1e-12)
+                * TRY_CAST(koality_scale AS DOUBLE), NULL) AS koality_error
         FROM (
-            SELECT (
+            SELECT koality_side.* FROM (SELECT (
                 SELECT
-                    (
-                        SUM(amount)
+                    struct_pack(
+                        koality_summed := (
+                            COUNT(NULLIF(ABS(TRY_CAST(IF(typeof((amount)) IN ('DOUBLE', 'FLOAT'), (amount), NULL) AS DOUBLE)),
+                                0))
+                        ),
+                        koality_value := (
+                            SUM(amount)
+                        ),
+                        koality_scale := (
+                            SUM(ABS(TRY_CAST(IF(typeof((amount)) IN ('DOUBLE', 'FLOAT'), (amount), NULL) AS DOUBLE)))
+                        )
                     )
                 FROM
                     "orders"
                 WHERE
                     CAST(order_date AS DATE) = DATE '2024-01-31'
-            ) AS koality_value
+            ) AS koality_side)
         )
     )
 SELECT
     CASE
-        WHEN lefty.koality_value = 0 THEN IF(righty.koality_value = 0, 0.0, NULL)
         WHEN (lefty.koality_inexact OR righty.koality_inexact)
             AND isfinite(lefty.koality_value) AND isfinite(righty.koality_value)
             AND ABS(righty.koality_value - lefty.koality_value)
-            <= 1e-12 * GREATEST(ABS(lefty.koality_value), ABS(righty.koality_value))
+            <= GREATEST(
+                1e-12 * GREATEST(ABS(lefty.koality_value), ABS(righty.koality_value)),
+                COALESCE(lefty.koality_error, 0) + COALESCE(righty.koality_error, 0)
+            )
             THEN 0.0
+        WHEN lefty.koality_value = 0 THEN IF(righty.koality_value = 0, 0.0, NULL)
         ELSE (righty.koality_value - lefty.koality_value) / ABS(lefty.koality_value)
     END AS orders_amount_difference
 FROM
@@ -164,8 +199,10 @@ Its aggregate then runs in DuckDB, so write it in SQL DuckDB runs too (e.g. `SUM
   can give aggregates that differ in their last digits (e.g. 0.6000000000000001 and 0.6). The relative difference
   of DOUBLEs leaves that out (up to 1e-12); the absolute one doesn't, so give it a tolerance (e.g.
   `lower_threshold: -0.000001`, `upper_threshold: 0.000001`) rather than thresholds of 0, or sum a `DECIMAL` column
-  ([#644](https://github.com/ottogroup/koality/issues/644)). The 1e-12 is of the aggregates, not of the summed
-  values: sums of many signed amounts that (nearly) cancel can differ by more
+  ([#644](https://github.com/ottogroup/koality/issues/644)). The rounding error of the summed values (`SUM(ABS(x))`)
+  is known only of an aggregate that is one `SUM(x)` or `AVG(x)`; that of another (e.g. `SUM(a) - SUM(b)`,
+  `SUM(x) FILTER (...)` or `SUM(DISTINCT x)`) isn't, so sums of many signed amounts that (nearly) cancel can differ by
+  more: write it as one `SUM`, e.g. `SUM(a - b)` or `SUM(IF(status = 'ok', x, 0))`
   ([#676](https://github.com/ottogroup/koality/issues/676)).
 - **All columns are fetched without `columns_left`/`columns_right`:** with a `database_accessor`, a table is fetched
   once for all its checks, so name the columns the aggregates read.

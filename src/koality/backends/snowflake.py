@@ -369,6 +369,13 @@ class SnowflakeBackend(Backend):
         }
         return f"TRY_CAST({value} AS {snowflake_types.get(duckdb_type, type_)})"
 
+    def magnitude(self, value: str) -> str:
+        """Return the absolute value of the number `value` as a FLOAT, also of an exact one; NULL if it isn't one.
+
+        Through its text: Snowflake's TRY_CAST takes only text.
+        """
+        return f"ABS(TRY_CAST(TO_VARCHAR({value}) AS FLOAT))"
+
     def row_value(self, columns: list[str]) -> None:  # noqa: ARG002
         """Return None: a composite key's duplicates are counted on fetched rows, by DuckDB's typed values.
 

@@ -119,7 +119,7 @@ Bundle 'orders', check 6: NullRatioCheck (customer_id_null_ratio)
     SELECT
         CASE
             WHEN COUNT(*) = 0 THEN 0.0
-            ELSE COUNTIF(customer_id IS NULL) / COUNT(*)
+            ELSE COUNTIF(customer_id IS NULL) * 1e0 / COUNT(*)
         END AS customer_id_null_ratio
     FROM
         "orders"

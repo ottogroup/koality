@@ -1691,3 +1691,144 @@ def test_a_shared_identifier_filter_with_not_equal_takes_its_column_from_both_ta
             "{shop: {value: null, operator: '!=', type: identifier}}",
             check.replace(", filters_right: {shop: {column: s2}}", ""),
         )
+
+
+def _semicolon_config(check: dict) -> dict:
+    """Return a configuration of `check` (a CountCheck of orders, patched; None drops a key), with a threshold."""
+    patched = {"check_type": "CountCheck", "table": "orders", "check_column": "*", "lower_threshold": 1} | check
+    checks = [{key: value for key, value in patched.items() if value is not None}]
+    return {"name": "t", "check_bundles": [{"name": "b", "checks": checks}]}
+
+
+@pytest.mark.parametrize(
+    ("check", "field"),
+    [
+        pytest.param({"filters": {"f": {"column": "amount; SELECT 1", "value": True}}}, "filter 'f'", id="filter"),
+        pytest.param(
+            {"check_type": "NullRatioCheck", "check_column": "amount;", "lower_threshold": 0},
+            "check_column",
+            id="column",
+        ),
+        pytest.param(
+            {"check_type": "DuplicateCheck", "check_column": None, "check_columns": ["a", "b; SELECT 1"]},
+            "check_columns",
+            id="columns",
+        ),
+        pytest.param(
+            {"check_type": "ConditionCheck", "check_column": None, "name": "c", "condition": "a > 0; SELECT 1"},
+            "condition",
+            id="condition",
+        ),
+        pytest.param(
+            {
+                "check_type": "CustomSqlCheck",
+                "check_column": None,
+                "name": "c",
+                "sql": "SELECT 1 FROM {table}; SELECT 0",
+            },
+            "sql",
+            id="sql",
+        ),
+        pytest.param({"diagnostics": {"key_columns": ["id; SELECT 1"]}}, "diagnostics.key_columns", id="key columns"),
+        pytest.param(
+            {"filters": {"f": {"column": "x = 'a\\'; SELECT 1 --'", "value": True}}},
+            "filter 'f'",
+            id="a backslash escape DuckDB doesn't read",
+        ),
+        pytest.param(
+            {"filters": {"f": {"column": "amount -- x\r; SELECT 1", "value": True}}},
+            "filter 'f'",
+            id="after a line comment DuckDB ends at a carriage return",
+        ),
+        pytest.param(
+            {"filters": {"f": {"column": "amount /* /* */ ; SELECT 1 -- */", "value": True}}},
+            "filter 'f'",
+            id="a comment only DuckDB nests",
+        ),
+        pytest.param(
+            {"check_type": "CustomSqlCheck", "name": "c", "sql": "SELECT COUNT(*) FROM {table}; # note"},
+            "sql",
+            id="a semicolon only BigQuery reads as trailing, in sql, which only DuckDB reads",
+        ),
+        pytest.param(
+            {"check_type": "ConditionCheck", "name": "c", "condition": "{column:x}$$; SELECT 1 AS y$$"},
+            "condition",
+            id="after a placeholder's column as the check writes it",
+        ),
+        pytest.param(
+            {
+                "check_type": "ReconciliationCheck",
+                "check_column": None,
+                "table": None,
+                "name": "r",
+                "left_table": "a",
+                "right_table": "b",
+                "aggregate": "SUM(x)) AS v FROM t; /* /* */ SELECT (1 /* */",
+            },
+            "aggregate",
+            id="trailing only as DuckDB reads it, not as BigQuery does",
+        ),
+        pytest.param(
+            {"check_type": "ConditionCheck", "check_column": None, "name": "c", "condition": "{column:a; SELECT 1}"},
+            "condition",
+            id="unquoted in a placeholder",
+        ),
+    ],
+)
+def test_a_semicolon_ending_a_checks_query_is_rejected(check: dict, field: str) -> None:
+    """The check would read the next statement's result instead (https://github.com/ottogroup/koality/issues/760)."""
+    with pytest.raises(ValueError, match=f"{field}.*has a semicolon, which would end the check's query"):
+        Config.model_validate(_semicolon_config(check))
+
+
+@pytest.mark.parametrize(
+    "check",
+    [
+        pytest.param({"filters": {"f": {"column": '"a;b"', "value": True}}}, id="quoted name"),
+        pytest.param(
+            {"filters": {"f": {"column": "replace(s, ';', '') /* ; */", "value": "x"}}},
+            id="literal, comment",
+        ),
+        pytest.param(
+            {"check_type": "ConditionCheck", "check_column": None, "name": "c", "condition": "a > 0; -- end"},
+            id="trailing in a condition",
+        ),
+        pytest.param(
+            {"check_type": "CustomSqlCheck", "check_column": None, "name": "c", "sql": "SELECT 1 FROM {table};"},
+            id="trailing in sql",
+        ),
+        pytest.param(
+            {
+                "check_type": "ConditionCheck",
+                "name": "c",
+                "condition": "s <> $$a;b$$ OR s <> $é$a;b$é$ OR p <> 'C:\\' OR s = ';'",
+            },
+            id="DuckDB's literals in a condition, which only DuckDB reads",
+        ),
+        pytest.param(
+            {
+                "check_type": "ReconciliationCheck",
+                "check_column": None,
+                "table": None,
+                "name": "r",
+                "left_table": "a",
+                "right_table": "b",
+                "aggregate": "SUM({column:amount}); # total",
+                "aggregate_right": "SUM(`a;b`)",
+            },
+            id="as BigQuery reads it, a name in backticks (also DuckDB's)",
+        ),
+        pytest.param(
+            {
+                "check_type": "CustomSqlCheck",
+                "check_column": "net; gross",
+                "name": "c",
+                "sql": 'SELECT SUM({column:"a;b"}) FROM {table}',
+            },
+            id="quoted in a placeholder, a check_column the check doesn't read",
+        ),
+    ],
+)
+def test_a_semicolon_that_doesnt_end_a_checks_query_is_kept(check: dict) -> None:
+    """In a quote or a comment, or trailing where the check drops it (https://github.com/ottogroup/koality/issues/760)."""
+    Config.model_validate(_semicolon_config(check))

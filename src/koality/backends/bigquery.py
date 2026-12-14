@@ -515,6 +515,13 @@ class BigQueryBackend(Backend):
     # with a `cast` isn't computed at the source; only a FreshnessCheck's latest value is (https://github.com/ottogroup/koality/issues/455)
     casts_like_duckdb = False
 
+    def magnitude(self, value: str) -> str:
+        """Return the absolute value of the number `value` as a FLOAT64, also of an exact one (no `typeof`).
+
+        Through its text, NULL of an INTERVAL, which BigQuery sums but doesn't cast to a FLOAT64.
+        """
+        return f"ABS(SAFE_CAST(CAST({value} AS STRING) AS FLOAT64))"
+
     def try_cast(self, value: str, type_: str) -> str:
         """Return BigQuery's SAFE_CAST of `value` to the BigQuery type of the DuckDB type `type_`.
 

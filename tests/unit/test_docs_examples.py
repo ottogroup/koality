@@ -91,7 +91,17 @@ _COMMAND_PAGES = {"getting-started.md": "my_dqm_checks", "configuration.md": "ec
 _COMMAND = re.compile(r"^koality (run|validate|explain|print) --config_path checks\.yaml(.*)$", re.MULTILINE)
 # The options of `koality explain` taking a value: of a `run`, it shows what that run would do, without reading data
 _EXPLAIN_OPTIONS = frozenset(
-    ("-o", "--overwrites", "-dsv", "--database_setup_variable", "--bundle", "--check-type", "--tag", "--exclude-tag"),
+    (
+        "-o",
+        "--overwrites",
+        "-dsv",
+        "--database_setup_variable",
+        "--var",
+        "--bundle",
+        "--check-type",
+        "--tag",
+        "--exclude-tag",
+    ),
 )
 # The other commands' options it leaves out (of the output, of reading data, of a run's days), with a value or not
 _OTHER_OPTIONS = frozenset(("--format", "--output", "--from", "--to", "--indent", "--price-per-tib"))
