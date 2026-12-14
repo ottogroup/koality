@@ -189,6 +189,17 @@ Types of changes:
   (after its `Retry-After`, up to 5 seconds, or after 1, then 3 seconds), within the alert's 30 seconds; another
   `4xx`, a TLS error or a webhook that was sent the alert but didn't answer isn't
   ([#674](https://github.com/ottogroup/koality/issues/674))
+- The date filter's `format`, for a day column that isn't a date, timestamp or ISO text: a strptime format of its
+  text or integer (`"%Y%m%d"` for `20240105`, `"%d.%m.%Y"`), or `epoch_s` / `epoch_ms`. Every check reads the day so,
+  also in the fetch from a `database_accessor`, with `aggregate_at_source` and in a source's own SQL (BigQuery's
+  `PARSE_DATETIME`, Snowflake's and Redshift's format elements). A date filter without one is as before
+  ([#686](https://github.com/ottogroup/koality/issues/686))
+- `time_zone`: the time zone of the run's days (an IANA name, e.g. `Europe/Berlin`), for `today`/`yesterday` (also of
+  `--from/--to`), the results' `DATE` without a date filter, the DuckDB session's `TimeZone` while the checks run
+  (set back after, also on a connection passed in), a FreshnessCheck's day and the timestamps without a time zone a
+  FreshnessCheck or LagCheck reads. Without it, all of it is UTC, as before.
+  BigQuery, Snowflake and Redshift, which compute days in their own SQL, refuse it for now
+  ([#687](https://github.com/ottogroup/koality/issues/687))
 
 ### Changed
 
@@ -289,6 +300,31 @@ Types of changes:
 - **BREAKING:** `CheckExecutor` takes only its documented arguments: an unknown keyword raises a `TypeError` instead
   of being accepted and ignored since 0.x (e.g. a misspelled `send_alert=False`, which sent the alerts), and its
   unused `kwargs` attribute is gone ([#695](https://github.com/ottogroup/koality/issues/695))
+- `adaptive_thresholds` reads the history of its checks only: `Backend.read_results` takes their (metric, table,
+  column, identifier) as `result_keys` and the built-in backends filter `TABLE`, `COLUMN` and the identifier column by
+  them in SQL, so a run no longer reads the rows of every table and identifier with the same metric (e.g. all shops'
+  `row_count` for one shop's run: 30 rows instead of 600,000 with 20,000 shops in the history). A third party's
+  `read_results` without `result_keys` is called as before ([#671](https://github.com/ottogroup/koality/issues/671))
+- `keys_table`: a run's keys are made as the backend writes them (`write_keys` gets a `Sequence`, no longer a list of
+  them all), and DuckDB binds at most `DuckDBBackend.INSERT_BATCH_SIZE` (10,000) rows per statement; more are bound
+  batch by batch into a TEMP table and appended from it in one INSERT, so a failing row still persists nothing. 1
+  million keys took 1.5 GB of memory to write, now 0.24 GB ([#694](https://github.com/ottogroup/koality/issues/694))
+- `koality validate --connect` binds the queries a run sends instead of looking names up, so that it fails where the run
+  would: at the source each table's fetch query, each query of aggregates computed at the source, each source query and
+  each query of a side in another database (`Backend.bind`: DuckDB binds a `LIMIT 0` of it, which reads no rows;
+  BigQuery's dry run; Snowflake's and Redshift's `EXPLAIN`), then each check's own queries in DuckDB on empty tables of
+  the columns and types those return (`DataQualityCheck.query_error`). So a type error or a function DuckDB lacks is
+  reported too, and no column the run binds is reported missing: an expression filter column computed at the source with
+  `aggregate_at_source` ([#650](https://github.com/ottogroup/koality/issues/650)), a schema-qualified column on a side
+  in another database or a schema's macro ([#668](https://github.com/ottogroup/koality/issues/668)). Each problem is the
+  run's error for the check (`Failed to load data for table orders: Binder Error: ...`), masked as the run's; the
+  message starts `Configuration '...' would fail when run:`, and a valid one ends `its queries bind on its database.`
+  Names are still looked up where a source's backend can't bind a query (`Backend.bind` raises `NotImplementedError`),
+  and for what only the diagnostics read. Where a source can't tell a query's columns without running it (BigQuery,
+  Snowflake, Redshift), the checks' own queries on its data aren't bound. An error a query raises only on rows (e.g. a
+  filter value that can't be cast) still shows in the run only ([#650](https://github.com/ottogroup/koality/issues/650))
+- `koality explain --connect` plans Snowflake's and Redshift's queries with their `EXPLAIN` (`Backend.plan`)
+  ([#650](https://github.com/ottogroup/koality/issues/650))
 
 ### Deprecated
 
@@ -715,6 +751,11 @@ Types of changes:
   configuration doesn't have (e.g. a misspelled bundle, or an `exclude_tags` tag no check has), as
   `koality run --bundle` does, instead of running no check and reading green
   ([#698](https://github.com/ottogroup/koality/issues/698))
+- A two-table check's side computed at its source whose query names a table that doesn't exist (e.g. in a subquery of
+  its aggregate) is the check's error, not the side's table missing, which stopped the run
+  ([#667](https://github.com/ottogroup/koality/issues/667))
+- `ValueSetCheck` with `reference_days` names its subquery `known_rows` again, not `knno_own_rows`
+  ([#688](https://github.com/ottogroup/koality/issues/688))
 
 ### Security
 

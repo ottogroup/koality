@@ -290,9 +290,9 @@ def test_a_missing_column_is_named_once() -> None:
     """`koality validate --connect` lists a check's problem once, not once per value."""
     executor = _executor(_config({**NULLS, "check_column": "missing"}))
 
-    assert executor.find_missing_columns() == [
-        "bundle 'b', check 0 (NullRatioCheck): column 'missing' not found in table 'orders'",
-    ]
+    (problem,) = executor.find_missing_columns()
+    assert problem.startswith("bundle 'b', check 0 (NullRatioCheck): query errored with Binder Error: ")
+    assert 'Referenced column "missing" not found' in problem
 
 
 def _write(tmp_path: Path, checks: list[dict[str, Any]]) -> Path:

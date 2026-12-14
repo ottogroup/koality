@@ -22,10 +22,10 @@ passthrough, `snowflake_query(sql, secret)`, that runs SQL in Snowflake as writt
 
 So koality has a Snowflake backend, picked for a database the extension attached: it sends every query to Snowflake
 through `snowflake_query`, in Snowflake's SQL. Only the columns and rows the checks need are fetched,
-`aggregate_at_source` computes the values in Snowflake, a `result_table` and `keys_table` are written (and read back
-for adaptive thresholds) in Snowflake, and `koality validate --connect` and a `SchemaCheck` read the columns from the
-database's `INFORMATION_SCHEMA`. `snowflake_query` takes a secret's name, so koality needs the database attached with
-a secret (`SECRET`), not a connection string.
+`aggregate_at_source` computes the values in Snowflake, a `result_table` and `keys_table` are written (and read back for
+adaptive thresholds) in Snowflake, `koality validate --connect` binds its queries with Snowflake's `EXPLAIN`, and a
+`SchemaCheck` reads the columns from the database's `INFORMATION_SCHEMA`. `snowflake_query` takes a secret's name, so
+koality needs the database attached with a secret (`SECRET`), not a connection string.
 
 ## Setup
 

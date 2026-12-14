@@ -6,15 +6,23 @@ import datetime as dt
 import logging
 import re
 import time
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from types import MappingProxyType
 from typing import ClassVar
 
 import duckdb
 
-from koality.backends.base import HISTORY_COLUMNS, Backend, keys_columns, result_columns
-from koality.exceptions import DatabaseError
+from koality.backends.base import (
+    HISTORY_COLUMNS,
+    Backend,
+    ResultKey,
+    keys_columns,
+    result_columns,
+    result_key_conditions,
+)
+from koality.exceptions import DatabaseError, KoalityError
 from koality.utils import (
+    EPOCH_FORMATS,
     format_bytes,
     format_filter_value,
     literal_with,
@@ -24,6 +32,10 @@ from koality.utils import (
 )
 
 log = logging.getLogger(__name__)
+
+# The strptime directives of a date filter's `format` BigQuery's PARSE_DATETIME reads as DuckDB's strptime does
+# (https://github.com/ottogroup/koality/issues/686)
+_SHARED_DIRECTIVES = ("Y", "y", "m", "d", "H", "M", "S", "b", "%")
 
 _WRITE_STATEMENTS = ("INSERT", "CREATE", "UPDATE", "DELETE", "MERGE", "TRUNCATE", "DROP", "ALTER")
 # GoogleSQL's reserved keywords, which a column can be named like only in backticks
@@ -348,6 +360,26 @@ class BigQueryBackend(Backend):
     # MIN returns NaN if any value is NaN, and a comparison with NaN is false
     nan_is_largest = False
 
+    def date_column(self, column: str, date_format: str | None = None) -> str:
+        """Return `column` converted to a date, as BigQuery's SQL writes `SqlDialect.date_column`.
+
+        A strptime format is read with PARSE_DATETIME, whose format elements are strptime's (e.g. %Y, %m, %d); an
+        epoch's day in UTC, as in koality's DuckDB session.
+        """
+        if date_format is None:
+            return super().date_column(column)
+        if (divisor := EPOCH_FORMATS.get(date_format)) is not None:
+            # Floored, as DuckDB reads a fraction: a cast to INT64 would round to the next day
+            unit = "MILLIS" if divisor > 1 else "SECONDS"
+            return f"DATE(TIMESTAMP_{unit}(CAST(FLOOR({column}) AS INT64)))"
+        if unknown := sorted(set(re.findall(r"%(.)", date_format)) - set(_SHARED_DIRECTIVES)):
+            msg = (
+                f"The date filter's format {date_format!r} has %{unknown[0]}, which BigQuery's PARSE_DATETIME reads "
+                f"otherwise than DuckDB's strptime, or not at all: use {', '.join(f'%{d}' for d in _SHARED_DIRECTIVES)}"
+            )
+            raise KoalityError(msg)
+        return f"DATE(PARSE_DATETIME({self.format_filter_value(date_format, '=')}, CAST({column} AS STRING)))"
+
     def regex_match(self, value: str, pattern: str) -> str:
         """Return BigQuery's `REGEXP_CONTAINS`, which matches anywhere in `value` as DuckDB's `regexp_matches`."""
         return f"REGEXP_CONTAINS({value}, {pattern})"
@@ -431,6 +463,8 @@ class BigQueryBackend(Backend):
         identifier_column: str,
         metric_names: list[str],
         dates: tuple[dt.date, dt.date],
+        *,
+        result_keys: Iterable[ResultKey] | None = None,
     ) -> list[dict]:
         """Read `result_table` through BigQuery, as `write_results` writes it; see `Backend.read_results`."""
         selected = ", ".join(
@@ -438,11 +472,16 @@ class BigQueryBackend(Backend):
             for name in HISTORY_COLUMNS
         )
         metrics = ", ".join(bigquery_literal(name) for name in metric_names)
+        keys = result_key_conditions(
+            result_keys,
+            {"TABLE": "`TABLE`", "COLUMN": "`COLUMN`", "IDENTIFIER": f"`{_column_name(identifier_column)}`"},
+            bigquery_literal,
+        )
         sql = (
             f"SELECT {selected} FROM {self.table_ref(result_table)} "  # noqa: S608
             f"WHERE `DATE` >= DATE {bigquery_literal(dates[0].isoformat())} "
             f"AND `DATE` < DATE {bigquery_literal(dates[1].isoformat())} "
-            f"AND `METRIC_NAME` IN ({metrics}) AND `RESULT` <> 'ERROR' AND `VALUE` IS NOT NULL"
+            f"AND `METRIC_NAME` IN ({metrics}){keys} AND `RESULT` <> 'ERROR' AND `VALUE` IS NOT NULL"
         )
         try:
             rows = self.query(sql).fetchall()
@@ -469,7 +508,7 @@ class BigQueryBackend(Backend):
     #: Rows per INSERT into keys_table: keys_limit rows per check would exceed BigQuery's limit of a query's length
     KEYS_BATCH_SIZE: ClassVar[int] = 1_000
 
-    def write_keys(self, keys_table: str, rows: list[dict], identifier_column: str, now: dt.datetime) -> str:
+    def write_keys(self, keys_table: str, rows: Sequence[dict], identifier_column: str, now: dt.datetime) -> str:
         """Append failing rows' keys to `keys_table` through BigQuery, as `write_results` does, in batches."""
         columns = keys_columns(identifier_column, self.TYPE_NAMES)
         target = f"{self.database_accessor}.{keys_table}"
@@ -477,7 +516,7 @@ class BigQueryBackend(Backend):
             target = self._append(keys_table, rows[start : start + self.KEYS_BATCH_SIZE], columns, now)
         return target
 
-    def _append(self, result_table: str, rows: list[dict], columns: dict[str, str], now: dt.datetime) -> str:
+    def _append(self, result_table: str, rows: Sequence[dict], columns: dict[str, str], now: dt.datetime) -> str:
         """Append `rows` (their values of `columns`, `now` as INSERT_TIMESTAMP) to a table, creating it if needed."""
         column_definitions = ", ".join(f"`{_column_name(name)}` {type_}" for name, type_ in columns.items())
         column_list = ", ".join(f"`{_column_name(name)}`" for name in columns)

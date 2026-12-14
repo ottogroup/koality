@@ -16,6 +16,7 @@ from koality.exceptions import DatabaseError
 from koality.executor import CheckExecutor
 from koality.models import Config
 from koality.report import render
+from koality.utils import today
 
 pytestmark = pytest.mark.integration
 
@@ -488,3 +489,13 @@ def test_a_window_before_year_one_reads_all_days_up_to_the_date(tmp_path: Path) 
     exit_code, report = _run(config_path, "--from", "0001-01-03", "--to", "0001-01-03")
     assert exit_code == EXIT_CHECKS_FAILED, report
     assert [(check["date"], check["metric"]) for check in report["checks"]] == [("0001-01-03", "data_exists")]
+
+
+@pytest.mark.parametrize("time_zone", ["Pacific/Kiritimati", "Pacific/Pago_Pago"])
+def test_relative_days_are_of_the_config_s_time_zone(tmp_path: Path, time_zone: str) -> None:
+    """--from and --to too (https://github.com/ottogroup/koality/issues/687)."""
+    config_path = _config(tmp_path, [{**COUNT, "lower_threshold": 0, "missing_data": "pass"}])
+    config_path.write_text(f"time_zone: {time_zone}\n{config_path.read_text()}")
+    exit_code, report = _run(config_path, "--from", "yesterday", "--to", "yesterday")
+    assert exit_code == EXIT_OK, report
+    assert [check["date"] for check in report["checks"]] == [(today(time_zone) - dt.timedelta(days=1)).isoformat()]

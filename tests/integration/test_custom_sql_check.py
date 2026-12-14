@@ -164,15 +164,23 @@ def _backend() -> Any:  # noqa: ANN401
 
 
 def test_validate_finds_a_missing_column_of_columns() -> None:
-    """`koality validate --connect` looks up the `columns`, not the results' check_column."""
+    """`koality validate --connect` binds the fetch of the `columns`, not of the results' check_column.
+
+    Without a database_accessor, they aren't fetched, but the diagnostics read them: looked up by name
+    (https://github.com/ottogroup/koality/issues/650).
+    """
+    custom = _custom(columns=["revenue", "nope"], check_column="shown_only")
     conn = duckdb.connect()
     conn.execute(ORDERS.format(p=""))
-    config = _config("", _custom(columns=["revenue", "nope"], check_column="shown_only"))
+    conn.execute("ATTACH ':memory:' AS src")
+    conn.execute(ORDERS.format(p="src."))
 
-    problems = CheckExecutor(config, duckdb_client=conn, send_alerts=False).find_missing_columns()
+    fetched = CheckExecutor(_config("src", custom), duckdb_client=conn, send_alerts=False).find_missing_columns()
+    direct = CheckExecutor(_config("", custom), duckdb_client=conn, send_alerts=False).find_missing_columns()
 
-    assert len(problems) == 1
-    assert "column 'nope' not found" in problems[0]
+    assert len(fetched) == 1
+    assert 'Referenced column "nope" not found' in fetched[0]
+    assert direct == ["bundle 'b', check 0 (CustomSqlCheck): column 'nope' not found in table 'orders'"]
 
 
 def test_check_column_is_only_shown() -> None:
@@ -241,7 +249,7 @@ def test_column_placeholder_reads_a_struct_field_next_to_a_column_of_its_flatten
 
 
 def test_validate_finds_a_missing_column_of_a_placeholder() -> None:
-    """`koality validate --connect` looks up a `{column:...}` of the query as well."""
+    """`koality validate --connect` binds the query, with its `{column:...}`."""
     conn = duckdb.connect()
     conn.execute(ORDERS.format(p=""))
     config = _config("", _custom("SELECT MAX({column:nope}) FROM {table} {where}"))
@@ -249,4 +257,4 @@ def test_validate_finds_a_missing_column_of_a_placeholder() -> None:
     problems = CheckExecutor(config, duckdb_client=conn, send_alerts=False).find_missing_columns()
 
     assert len(problems) == 1
-    assert "column 'nope' not found" in problems[0]
+    assert 'Referenced column "nope" not found' in problems[0]

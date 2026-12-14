@@ -508,7 +508,8 @@ def test_an_existing_result_table_without_the_identifier_column_fails_before_the
     ):
         executor.run()
 
-    assert duckdb_client.execute("SELECT COUNT(*) FROM dqm_results").fetchone() == (2,)
+    # Fetched to the end, so that the connection takes other queries
+    assert duckdb_client.execute("SELECT COUNT(*) FROM dqm_results").fetchall() == [(2,)]
     (problem,) = executor.find_missing_columns()
     assert "SHOP is the identifier's column under identifier_format: column_name" in problem
     # Its columns compare case-insensitively, as the database compares them

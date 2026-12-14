@@ -1540,11 +1540,15 @@ def test_check_gives_the_same_result_on_every_backend(
     database_setup: str,
     make_executor: Callable[[Config], CheckExecutor],
 ) -> None:
-    """The check's value and result match the expectation computed by hand from the fixture data."""
+    """The check's value and result match the expectation computed by hand from the fixture data.
+
+    And `koality validate --connect`, binding its queries, finds no problem (https://github.com/ottogroup/koality/issues/650).
+    """
     if case.needs_structs and not backend.has_structs:
         pytest.skip(f"{backend.name} has no STRUCT type")
     executor = make_executor(_config(backend, database_setup, case.check))
 
+    assert executor.find_missing_columns() == []
     results = executor.run()
 
     assert not executor.check_errored, executor.result_dicts
@@ -1587,6 +1591,8 @@ def test_check_computed_at_the_source_gives_the_same_result(
         pytest.skip("Without a database_accessor, the checks read the source directly")
     executor = make_executor(_config(backend, database_setup, case.check, aggregate_at_source=True))
 
+    # Binding its source's aggregate (https://github.com/ottogroup/koality/issues/650)
+    assert executor.find_missing_columns() == []
     results = executor.run()
 
     assert not executor.check_errored, executor.result_dicts
@@ -2295,12 +2301,15 @@ def test_results_and_keys_persist_to_a_local_catalog(
     local: Backend,
     tmp_path: Path,
     make_executor: Callable[[Config], CheckExecutor],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """result_table and keys_table in an attached catalog: created, appended, and read back as adaptive history.
 
     DuckLake (https://github.com/ottogroup/koality/issues/446), and SQLite, which stores DATE and TIMESTAMP as text
-    (https://github.com/ottogroup/koality/issues/545).
+    (https://github.com/ottogroup/koality/issues/545). A run's two results are more than a batch, so they're appended
+    from a TEMP table (https://github.com/ottogroup/koality/issues/694).
     """
+    monkeypatch.setattr(DuckDBBackend, "INSERT_BATCH_SIZE", 1)
     if local.name in ("sqlite", "ducklake") and (reason := _extension_unavailable(local.name)):
         pytest.skip(f"DuckDB's {local.name} extension is not available: {reason}")
     assert local.database_setup is not None
@@ -2364,6 +2373,25 @@ def test_results_and_keys_persist_to_a_local_catalog(
     ]
     # The null amount's row, written once
     assert len(keys) == 1
+    # Only the given checks' rows, filtered in the catalog (https://github.com/ottogroup/koality/issues/671)
+    dates = (dt.date(2024, 1, 1), dt.date(2024, 1, 11))
+    metrics = ["row_count", "amount_null_ratio"]
+    own = executor.backend.read_results(
+        "results",
+        "IDENTIFIER",
+        metrics,
+        dates,
+        result_keys=[("row_count", "ShopOrders", "*", "ALL")],
+    )
+    others = executor.backend.read_results(
+        "results",
+        "IDENTIFIER",
+        metrics,
+        dates,
+        result_keys=[("row_count", "ShopOrders", None, "shop=A")],
+    )
+    assert sorted((row["METRIC_NAME"], row["COLUMN"]) for row in own) == [("row_count", "*")] * 4
+    assert others == []
 
 
 def test_an_attached_delta_table_is_named_like_its_catalog_and_results_go_to_tables_of_their_own(

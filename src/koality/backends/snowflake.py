@@ -9,14 +9,22 @@ import datetime as dt
 import logging
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from typing import ClassVar
 
 import duckdb
 
-from koality.backends.base import HISTORY_COLUMNS, Backend, keys_columns, result_columns
-from koality.exceptions import DatabaseError
+from koality.backends.base import (
+    HISTORY_COLUMNS,
+    Backend,
+    ResultKey,
+    keys_columns,
+    result_columns,
+    result_key_conditions,
+)
+from koality.exceptions import DatabaseError, KoalityError
 from koality.utils import (
+    EPOCH_FORMATS,
     format_filter_value,
     literal_with,
     quote_identifier,
@@ -191,6 +199,57 @@ def _is_table_not_found(error: duckdb.Error) -> bool:
     return _TABLE_NOT_FOUND.search(str(error)) is not None
 
 
+# The strptime directives a date filter's `format` may have at Snowflake and Redshift, as their format elements
+# (https://github.com/ottogroup/koality/issues/686)
+# Not %y: Snowflake and Redshift read 69 as 2069, DuckDB as 1969
+_DATE_ELEMENTS = {"Y": "YYYY", "m": "MM", "b": "MON", "d": "DD", "H": "HH24", "M": "MI", "S": "SS"}
+_FORMAT_ELEMENTS = {"snowflake": {**_DATE_ELEMENTS, "f": "FF"}, "redshift": {**_DATE_ELEMENTS, "f": "US"}}
+
+
+def datetime_format(date_format: str, database: str) -> str:
+    """Return the strptime format `date_format` (a date filter's) in the format elements of `database`.
+
+    `database` is "snowflake" or "redshift"; a letter outside a directive is double-quoted, as both read it so.
+
+    Raises:
+        KoalityError: If `date_format` has a directive without an element there (e.g. %j), or a double quote.
+
+    Examples:
+        >>> datetime_format("%Y%m%d", "snowflake")
+        'YYYYMMDD'
+        >>> datetime_format("%d.%m.%YT%H", "redshift")
+        'DD.MM.YYYY"T"HH24'
+
+    """
+    elements = _FORMAT_ELEMENTS[database]
+    parts, index = [], 0
+    while index < len(date_format):
+        char = date_format[index]
+        if char == "%" and index + 1 < len(date_format):
+            directive = date_format[index + 1]
+            if directive == "%":
+                parts.append("%")
+            elif directive in elements:
+                parts.append(elements[directive])
+            else:
+                msg = (
+                    f"The date filter's format {date_format!r} has %{directive}, which koality can't write for "
+                    f"{database.capitalize()}: use {', '.join(f'%{key}' for key in elements)} and other characters"
+                )
+                raise KoalityError(msg)
+            index += 2
+            continue
+        if char == '"':
+            msg = (
+                f"The date filter's format {date_format!r} has a double quote, which koality can't write for "
+                f"{database.capitalize()}"
+            )
+            raise KoalityError(msg)
+        parts.append(f'"{char}"' if char.isalpha() else char)
+        index += 1
+    return "".join(parts)
+
+
 class SnowflakeBackend(Backend):
     """Runs SQL in Snowflake itself, through the extension's `snowflake_query` passthrough.
 
@@ -247,6 +306,19 @@ class SnowflakeBackend(Backend):
         """Format a filter value as a Snowflake literal; LIKE has no default escape character, as in DuckDB."""
         return format_filter_value(value, operator, literal=snowflake_literal)
 
+    def date_column(self, column: str, date_format: str | None = None) -> str:
+        """Return `column` converted to a date, as Snowflake's SQL writes `SqlDialect.date_column`.
+
+        An epoch's day in UTC, as in koality's DuckDB session.
+        """
+        if date_format is None:
+            return super().date_column(column)
+        if (scale := EPOCH_FORMATS.get(date_format)) is not None:
+            # Floored, as DuckDB reads a fraction: a cast to a NUMBER would round to the next day
+            return f"CAST(TO_TIMESTAMP_NTZ(CAST(FLOOR({column}) AS NUMBER(38, 0)), {3 if scale > 1 else 0}) AS DATE)"
+        elements = self.format_filter_value(datetime_format(date_format, "snowflake"), "=")
+        return f"CAST(TO_TIMESTAMP_NTZ(TO_VARCHAR({column}), {elements}) AS DATE)"
+
     def regex_match(self, value: str, pattern: str) -> str:
         """Return a match anywhere in `value`, as DuckDB's `regexp_matches` (Snowflake's REGEXP_LIKE matches whole)."""
         return f"REGEXP_INSTR({value}, {pattern}) > 0"
@@ -294,6 +366,15 @@ class SnowflakeBackend(Backend):
         self.duckdb_client.execute(f"CREATE OR REPLACE TEMP TABLE {self.RESULT_TABLE} AS {statement}")
         return self.duckdb_client.query(f'SELECT * FROM "temp".main.{self.RESULT_TABLE}')  # noqa: S608
 
+    def plan(self, sql: str) -> str:
+        """Return Snowflake's plan of `sql` (`EXPLAIN USING TEXT`), which compiles it without running it.
+
+        Through `snowflake_query`, as `query` sends `sql`; an invalid one (e.g. a missing column) raises an error, so
+        that `koality validate --connect` and `koality explain --connect` bind the queries a run sends
+        (https://github.com/ottogroup/koality/issues/650).
+        """
+        return "\n".join(str(row[0]) for row in self.query(f"EXPLAIN USING TEXT {sql}").fetchall())
+
     def columns(self, table: str) -> list[str]:
         """Return the column names of `table` from INFORMATION_SCHEMA, as `column_types` finds them."""
         return list(self.column_types(table))
@@ -331,6 +412,8 @@ class SnowflakeBackend(Backend):
         identifier_column: str,
         metric_names: list[str],
         dates: tuple[dt.date, dt.date],
+        *,
+        result_keys: Iterable[ResultKey] | None = None,
     ) -> list[dict]:
         """Read `result_table` through Snowflake, as `write_results` writes it; see `Backend.read_results`."""
         selected = ", ".join(
@@ -338,11 +421,16 @@ class SnowflakeBackend(Backend):
             for name in HISTORY_COLUMNS
         )
         metrics = ", ".join(snowflake_literal(name) for name in metric_names)
+        keys = result_key_conditions(
+            result_keys,
+            {"TABLE": '"TABLE"', "COLUMN": '"COLUMN"', "IDENTIFIER": quote_identifier(identifier_column)},
+            snowflake_literal,
+        )
         sql = (
             f"SELECT {selected} FROM {self.table_ref(result_table)} "  # noqa: S608
             f'WHERE "DATE" >= {self.date_literal(dates[0].isoformat())} '
             f'AND "DATE" < {self.date_literal(dates[1].isoformat())} '
-            f"""AND "METRIC_NAME" IN ({metrics}) AND "RESULT" <> 'ERROR' AND "VALUE" IS NOT NULL"""
+            f"""AND "METRIC_NAME" IN ({metrics}){keys} AND "RESULT" <> 'ERROR' AND "VALUE" IS NOT NULL"""
         )
         try:
             rows = self.query(sql).fetchall()
@@ -371,11 +459,11 @@ class SnowflakeBackend(Backend):
         """Append `rows` to `result_table` through Snowflake, with values as escaped Snowflake literals."""
         return self._append(result_table, rows, result_columns(identifier_column, self.TYPE_NAMES), now)
 
-    def write_keys(self, keys_table: str, rows: list[dict], identifier_column: str, now: dt.datetime) -> str:
+    def write_keys(self, keys_table: str, rows: Sequence[dict], identifier_column: str, now: dt.datetime) -> str:
         """Append failing rows' keys to `keys_table` through Snowflake, as `write_results` does."""
         return self._append(keys_table, rows, keys_columns(identifier_column, self.TYPE_NAMES), now)
 
-    def _append(self, table: str, rows: list[dict], columns: dict[str, str], now: dt.datetime) -> str:
+    def _append(self, table: str, rows: Sequence[dict], columns: dict[str, str], now: dt.datetime) -> str:
         """Append `rows` (their values of `columns`, `now` as INSERT_TIMESTAMP) to `table`, creating it if needed.
 
         In batches of `INSERT_BATCH_SIZE` rows. Each is inserted first, and the table created only if Snowflake

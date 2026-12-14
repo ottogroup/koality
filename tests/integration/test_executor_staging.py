@@ -170,7 +170,15 @@ def test_directly_constructed_check_reads_unstaged_table(duckdb_client: duckdb.D
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("run", [lambda check, conn: check(conn), lambda check, conn: check.check(conn)])
+@pytest.mark.parametrize(
+    "run",
+    [
+        lambda check, conn: check(conn),
+        lambda check, conn: check.check(conn),
+        # Binding it, as validate --connect does on the staged data (https://github.com/ottogroup/koality/issues/650)
+        lambda check, conn: check.query_error(conn),
+    ],
+)
 def test_directly_constructed_check_with_accessor_refuses_to_run(
     duckdb_client: duckdb.DuckDBPyConnection,
     run: Callable[[CountCheck, duckdb.DuckDBPyConnection], dict],

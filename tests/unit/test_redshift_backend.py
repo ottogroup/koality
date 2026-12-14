@@ -86,6 +86,20 @@ def test_query_sends_the_sql_through_redshift_query_with_the_attached_name() -> 
     assert backend.query("SELECT 'it''s'").fetchall() == [("rs", "SELECT 'it''s'")]
 
 
+def test_plan_sends_redshift_s_explain_through_redshift_query() -> None:
+    """EXPLAIN plans the query without running it; its rows are the plan's text.
+
+    For `koality validate --connect` and `koality explain --connect` (https://github.com/ottogroup/koality/issues/650).
+    """
+    client = duckdb.connect()
+    client.execute("CREATE MACRO redshift_query(handle, sql) AS TABLE SELECT sql, handle")
+    backend = RedshiftBackend(client, "rs", _provider("rs"))
+
+    assert backend.plan("SELECT 1") == "EXPLAIN SELECT 1"
+    # Bound, but its columns unknown without running it
+    assert backend.bind("SELECT 1") is None
+
+
 def test_a_question_mark_in_the_sql_is_refused() -> None:
     """The extension's driver would take it for a parameter marker, also in a quoted name."""
     backend = RedshiftBackend(duckdb.connect(), "rs", _provider())
@@ -363,3 +377,22 @@ def test_a_cast_names_the_type_as_redshift_does(type_: str, redshift_type: str) 
     assert backend.try_cast("loaded_at", type_) == (
         f"TRY_CAST(NULLIF(TRIM(CAST(loaded_at AS VARCHAR(65535))), '') AS {redshift_type})"
     )
+
+
+def test_the_history_is_read_for_the_checks_keys() -> None:
+    """Only the rows of the checks' tables, columns and identifiers (https://github.com/ottogroup/koality/issues/671)."""
+    backend = _Recording()
+    keys = [("row_count", "orders", "*", "shop=A"), ("row_count", "it's", None, "shop=A")]
+
+    backend.read_results(
+        "dq.results",
+        "SHOP",
+        ["row_count"],
+        (dt.date(2024, 1, 1), dt.date(2024, 1, 10)),
+        result_keys=keys,
+    )
+
+    assert (
+        """AND "METRIC_NAME" IN ('row_count') AND "TABLE" IN ('it''s', 'orders') """
+        """AND ("COLUMN" IN ('*') OR "COLUMN" IS NULL) AND "SHOP" IN ('shop=A') AND "RESULT" <> 'ERROR'"""
+    ) in backend.sent[0]
