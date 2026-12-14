@@ -88,6 +88,11 @@ class Backend(SqlDialect, abc.ABC):
     #: computes no check's value: with `aggregate_at_source` the check's rows are fetched, and a two-table check's side
     #: there is computed in DuckDB on the rows it selects (https://github.com/ottogroup/koality/issues/567)
     aggregates_like_duckdb: ClassVar[bool] = True
+
+    #: Whether the source's SQL takes a timestamp's day in the DuckDB session's time zone, which the config's
+    #: `time_zone` sets: DuckDB's own (`DuckDBBackend`), not a source running its SQL itself (e.g. BigQuery), which
+    #: refuses a `time_zone` (https://github.com/ottogroup/koality/issues/687)
+    applies_time_zone: ClassVar[bool] = False
     #: Whether the SQL it runs is DuckDB's, which reads a configured column as written, also an expression (e.g. a
     #: filter's `CAST(d AS DATE)`): `koality validate --connect` then looks up the columns an expression references
     #: on a two-table check's side there, as DuckDB parses it (https://github.com/ottogroup/koality/issues/624)
@@ -97,8 +102,11 @@ class Backend(SqlDialect, abc.ABC):
         """Return `text` (e.g. an error) as text, with `masked_values` masked (`koality.utils.mask_values`), to log."""
         return mask_values(str(text), self.masked_values)
 
-    def through_day(self, column: str, day: str) -> str:
-        """Return whether `column` is on or before `day` by its date, in SQL a source takes (not DuckDB's text rule)."""
+    def through_day(self, column: str, day: str, time_zone: str | None = None) -> str:  # noqa: ARG002
+        """Return whether `column` is on or before `day` by its date, in SQL a source takes (not DuckDB's text rule).
+
+        Its date in the source's time zone: a backend that doesn't apply `time_zone` refuses it (`applies_time_zone`).
+        """
         return f"{self.date_column(column)} <= {self.date_literal(day)}"
 
     def is_text(self, column: str) -> str | None:  # noqa: ARG002

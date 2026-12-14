@@ -67,6 +67,7 @@ class DuckDBBackend(Backend):
     type: ClassVar[str] = "duckdb"
 
     reads_text_offsets = True
+    applies_time_zone = True
     #: A subclass sending its SQL to another engine (e.g. through a `*_query` function) sets it to False
     parses_like_duckdb: ClassVar[bool] = True
 
@@ -86,9 +87,9 @@ class DuckDBBackend(Backend):
         self._tells_text = self.compares_text_exactly and catalog_type not in _NO_TYPEOF_AGGREGATES
         self._catalog_types: dict[str | None, str] = {}
 
-    def through_day(self, column: str, day: str) -> str:
+    def through_day(self, column: str, day: str, time_zone: str | None = None) -> str:
         """Return whether `column` is on or before `day`, also text with a time zone (see `SqlDialect.through_day`)."""
-        return SqlDialect.through_day(self, column, day)
+        return SqlDialect.through_day(self, column, day, time_zone)
 
     def is_text(self, column: str) -> str | None:
         """Return whether `column` is text by DuckDB's `typeof`, which DuckDB evaluates on the catalog's rows.

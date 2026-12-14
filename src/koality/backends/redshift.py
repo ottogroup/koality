@@ -14,9 +14,10 @@ from typing import ClassVar
 import duckdb
 
 from koality.backends.base import HISTORY_COLUMNS, Backend, keys_columns, result_columns
-from koality.backends.snowflake import _double_quoted
+from koality.backends.snowflake import _double_quoted, datetime_format
 from koality.exceptions import DatabaseError
 from koality.utils import (
+    EPOCH_FORMATS,
     format_filter_value,
     literal_with,
     quote_identifier,
@@ -282,6 +283,21 @@ class RedshiftBackend(Backend):
             # Redshift's LIKE escapes with a backslash by default, DuckDB's (where checks run) has no escape character
             value = value.replace("\\", "\\\\")
         return format_filter_value(value, operator, literal=redshift_literal)
+
+    def date_column(self, column: str, date_format: str | None = None) -> str:
+        """Return `column` converted to a date, as Redshift's SQL writes `SqlDialect.date_column`.
+
+        An epoch's day in UTC, as in koality's DuckDB session (the extension's session is in UTC).
+        """
+        if date_format is None:
+            return super().date_column(column)
+        if (divisor := EPOCH_FORMATS.get(date_format)) is not None:
+            # Floored, as DuckDB reads a fraction or a negative number: a cast to BIGINT would round, and an integer
+            # division truncate toward zero
+            seconds = f"CAST(FLOOR({column}{f' / {divisor}.0' if divisor > 1 else ''}) AS BIGINT)"
+            return f"CAST(TIMESTAMP 'epoch' + {seconds} * INTERVAL '1 second' AS DATE)"
+        elements = self.format_filter_value(datetime_format(date_format, "redshift"), "=")
+        return f"CAST(TO_TIMESTAMP(CAST({column} AS VARCHAR), {elements}) AS DATE)"
 
     def query(self, sql: str) -> duckdb.DuckDBPyRelation:
         """Run `sql` in Redshift through `redshift_query`, once, and return its result.
