@@ -107,6 +107,31 @@ BigQuery (in INSERTs of at most 1,000 rows); a run without failing keys writes n
 check has `key_columns`. Writing it fails the run as writing `result_table` does: the log file is written, then the
 checks' alert and the error's go out.
 
+### Writing the results and keys together
+
+A run's results and keys are written in one transaction where `result_table` and `keys_table` are in the same
+database that DuckDB attaches as a catalog and that takes part in DuckDB's transactions: a DuckDB file, DuckLake,
+PostgreSQL, MySQL or MariaDB (tables of a transactional engine, e.g. InnoDB, their default) or SQLite. Either both are
+written or neither, so a run that failed writing them can be run again without its results appended twice. Elsewhere
+(BigQuery, Snowflake, Redshift, SQL Server, or the two tables in different databases), the keys are written first,
+then the results: if the results can't be written, the keys are left behind, which no result's `INSERT_TIMESTAMP`
+joins, and the error says that they were written
+([#679](https://github.com/ottogroup/koality/issues/679)).
+
+### Runs that overlap
+
+Runs that overlap (two schedules, parallel tasks of a DAG, a CI matrix) can share `result_table` and `keys_table` in a
+database server (PostgreSQL, MySQL, BigQuery, ...): when the first runs create them at the same time, a run whose
+`CREATE TABLE` loses the race uses the table the other run created
+([#678](https://github.com/ottogroup/koality/issues/678)). In files:
+
+- **SQLite** takes one writer at a time: a run whose write finds the database locked (`database is locked`) waits and
+  tries again, for about half a minute in all, before it fails.
+- **A DuckDB file** takes one process at a time, readers too: a second run fails at its `ATTACH` in `database_setup`
+  (`Could not set lock on file`, exit code `2`) as long as the first one runs. Give each run that may overlap a file of
+  its own, or keep the results in a database server or in SQLite
+  ([#680](https://github.com/ottogroup/koality/issues/680)).
+
 ## Reports
 
 `koality run --format` writes a report of the run, to standard output or, with `--output`, to a file (replacing it):

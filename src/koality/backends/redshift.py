@@ -9,14 +9,23 @@ import datetime as dt
 import logging
 import math
 import re
+from collections.abc import Iterable, Sequence
 from typing import ClassVar
 
 import duckdb
 
-from koality.backends.base import HISTORY_COLUMNS, Backend, keys_columns, result_columns
-from koality.backends.snowflake import _double_quoted
+from koality.backends.base import (
+    HISTORY_COLUMNS,
+    Backend,
+    ResultKey,
+    keys_columns,
+    result_columns,
+    result_key_conditions,
+)
+from koality.backends.snowflake import _double_quoted, datetime_format
 from koality.exceptions import DatabaseError
 from koality.utils import (
+    EPOCH_FORMATS,
     format_filter_value,
     literal_with,
     quote_identifier,
@@ -283,6 +292,21 @@ class RedshiftBackend(Backend):
             value = value.replace("\\", "\\\\")
         return format_filter_value(value, operator, literal=redshift_literal)
 
+    def date_column(self, column: str, date_format: str | None = None) -> str:
+        """Return `column` converted to a date, as Redshift's SQL writes `SqlDialect.date_column`.
+
+        An epoch's day in UTC, as in koality's DuckDB session (the extension's session is in UTC).
+        """
+        if date_format is None:
+            return super().date_column(column)
+        if (divisor := EPOCH_FORMATS.get(date_format)) is not None:
+            # Floored, as DuckDB reads a fraction or a negative number: a cast to BIGINT would round, and an integer
+            # division truncate toward zero
+            seconds = f"CAST(FLOOR({column}{f' / {divisor}.0' if divisor > 1 else ''}) AS BIGINT)"
+            return f"CAST(TIMESTAMP 'epoch' + {seconds} * INTERVAL '1 second' AS DATE)"
+        elements = self.format_filter_value(datetime_format(date_format, "redshift"), "=")
+        return f"CAST(TO_TIMESTAMP(CAST({column} AS VARCHAR), {elements}) AS DATE)"
+
     def query(self, sql: str) -> duckdb.DuckDBPyRelation:
         """Run `sql` in Redshift through `redshift_query`, once, and return its result.
 
@@ -305,6 +329,15 @@ class RedshiftBackend(Backend):
         statement = f"SELECT * FROM redshift_query({sql_literal(self.handle)}, {sql_literal(sql)})"  # noqa: S608
         self.duckdb_client.execute(f"CREATE OR REPLACE TEMP TABLE {self.RESULT_TABLE} AS {statement}")
         return self.duckdb_client.query(f'SELECT * FROM "temp".main.{self.RESULT_TABLE}')  # noqa: S608
+
+    def plan(self, sql: str) -> str:
+        """Return Redshift's plan of `sql` (`EXPLAIN`), which plans it without running it.
+
+        Through `redshift_query`, as `query` sends `sql`; an invalid one (e.g. a missing column) raises an error, so
+        that `koality validate --connect` and `koality explain --connect` bind the queries a run sends
+        (https://github.com/ottogroup/koality/issues/650).
+        """
+        return "\n".join(str(row[0]) for row in self.query(f"EXPLAIN {sql}").fetchall())
 
     # Redshift's TRY_CAST parses text otherwise than DuckDB's, so a check with a `cast` isn't computed at the source;
     # only a FreshnessCheck's latest value is (https://github.com/ottogroup/koality/issues/455)
@@ -385,6 +418,8 @@ class RedshiftBackend(Backend):
         identifier_column: str,
         metric_names: list[str],
         dates: tuple[dt.date, dt.date],
+        *,
+        result_keys: Iterable[ResultKey] | None = None,
     ) -> list[dict]:
         """Read `result_table` through Redshift, as `write_results` writes it; see `Backend.read_results`."""
         selected = ", ".join(
@@ -392,11 +427,16 @@ class RedshiftBackend(Backend):
             for name in HISTORY_COLUMNS
         )
         metrics = ", ".join(redshift_literal(name) for name in metric_names)
+        keys = result_key_conditions(
+            result_keys,
+            {"TABLE": '"TABLE"', "COLUMN": '"COLUMN"', "IDENTIFIER": quote_identifier(identifier_column)},
+            redshift_literal,
+        )
         sql = (
             f"SELECT {selected} FROM {self.table_ref(result_table)} "  # noqa: S608
             f'WHERE "DATE" >= {self.date_literal(dates[0].isoformat())} '
             f'AND "DATE" < {self.date_literal(dates[1].isoformat())} '
-            f"""AND "METRIC_NAME" IN ({metrics}) AND "RESULT" <> 'ERROR' AND "VALUE" IS NOT NULL"""
+            f"""AND "METRIC_NAME" IN ({metrics}){keys} AND "RESULT" <> 'ERROR' AND "VALUE" IS NOT NULL"""
         )
         try:
             rows = self.query(sql).fetchall()
@@ -424,11 +464,11 @@ class RedshiftBackend(Backend):
         """Append `rows` to `result_table` through Redshift, with values as Redshift literals."""
         return self._append(result_table, rows, result_columns(identifier_column, self.TYPE_NAMES), now)
 
-    def write_keys(self, keys_table: str, rows: list[dict], identifier_column: str, now: dt.datetime) -> str:
+    def write_keys(self, keys_table: str, rows: Sequence[dict], identifier_column: str, now: dt.datetime) -> str:
         """Append failing rows' keys to `keys_table` through Redshift, as `write_results` does."""
         return self._append(keys_table, rows, keys_columns(identifier_column, self.TYPE_NAMES), now)
 
-    def _append(self, table: str, rows: list[dict], columns: dict[str, str], now: dt.datetime) -> str:
+    def _append(self, table: str, rows: Sequence[dict], columns: dict[str, str], now: dt.datetime) -> str:
         """Append `rows` (their values of `columns`, `now` as INSERT_TIMESTAMP) to `table`, creating it if needed.
 
         In INSERTs of at most `INSERT_BATCH_SIZE` rows and `MAX_STATEMENT_BYTES`, each its own statement (the extension

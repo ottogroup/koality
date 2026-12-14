@@ -91,6 +91,20 @@ def test_query_sends_the_sql_through_snowflake_query_with_the_secret() -> None:
     assert relation.fetchall() == [("SELECT 'O''Brien' AS name", "my_secret")]
 
 
+def test_plan_sends_snowflake_s_explain_through_snowflake_query() -> None:
+    """EXPLAIN USING TEXT compiles the query without running it; its rows are the plan's text.
+
+    For `koality validate --connect` and `koality explain --connect` (https://github.com/ottogroup/koality/issues/650).
+    """
+    client = duckdb.connect()
+    client.execute("CREATE MACRO snowflake_query(sql, profile) AS TABLE SELECT sql, profile")
+    backend = SnowflakeBackend(client, "sf", _provider())
+
+    assert backend.plan("SELECT 1") == "EXPLAIN USING TEXT SELECT 1"
+    # Bound, but its columns unknown without running it
+    assert backend.bind("SELECT 1") is None
+
+
 @pytest.mark.parametrize(
     ("value", "literal"),
     [
@@ -394,3 +408,22 @@ def test_an_error_repeating_a_value_is_no_missing_table() -> None:
     with pytest.raises(DatabaseError, match="Could not insert rows"):
         backend.write_results("dq.results", [ROW], "IDENTIFIER", NOW)
     assert len(backend.sent) == 1
+
+
+def test_the_history_is_read_for_the_checks_keys() -> None:
+    """Only the rows of the checks' tables, columns and identifiers (https://github.com/ottogroup/koality/issues/671)."""
+    backend = _Recording()
+    keys = [("row_count", "orders", "*", "shop=A"), ("row_count", "it's", None, "shop=A")]
+
+    backend.read_results(
+        "dq.results",
+        "SHOP",
+        ["row_count"],
+        (dt.date(2024, 1, 1), dt.date(2024, 1, 10)),
+        result_keys=keys,
+    )
+
+    assert (
+        """AND "METRIC_NAME" IN ('row_count') AND "TABLE" IN ('it''s', 'orders') """
+        """AND ("COLUMN" IN ('*') OR "COLUMN" IS NULL) AND "SHOP" IN ('shop=A') AND "RESULT" <> 'ERROR'"""
+    ) in backend.sent[0]

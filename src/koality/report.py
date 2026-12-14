@@ -22,8 +22,8 @@ config = Config.model_validate(
         ],
     },
 )
-executor = CheckExecutor(config)
-executor.run()
+with CheckExecutor(config) as executor:
+    executor.run()
 markdown = render(executor, "markdown")
 ```
 """

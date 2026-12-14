@@ -18,6 +18,16 @@ Types of changes:
 
 ### Added
 
+- `CheckExecutor.close()` and `with CheckExecutor(config) as executor:` close the connection the executor created,
+  with what its `database_setup` attached, so another executor of the configuration can attach the same files; a
+  connection passed in stays open. `koality validate --connect`, `explain --connect` and the Python examples use it
+  ([#691](https://github.com/ottogroup/koality/issues/691))
+- `CheckExecutor(progress=...)` and `koality run --progress/--no-progress` show or hide the progress bar of the
+  checks ([#692](https://github.com/ottogroup/koality/issues/692))
+- `koality.exceptions` has `ConfigError` (also a `ValueError`), `ConfigSyntaxError` (also of PyYAML's error's type),
+  `ConfigValidationError` (also pydantic's `ValidationError`) and `DatabaseSetupError` (a `DatabaseError`, also of
+  DuckDB's error's type), each with the message of the error it replaces, which is its `__cause__`; the
+  getting-started guide lists what each call raises ([#693](https://github.com/ottogroup/koality/issues/693))
 - An identifier filter's `each: true` gives a check a result per value of its list (e.g. per shop), as if the check were
   written once per value: each value is compared to the thresholds alone, has its own row in `result_table` and
   `keys_table`, its own `adaptive_thresholds` history and alert line, and a value without rows has missing data. One
@@ -179,9 +189,27 @@ Types of changes:
   (after its `Retry-After`, up to 5 seconds, or after 1, then 3 seconds), within the alert's 30 seconds; another
   `4xx`, a TLS error or a webhook that was sent the alert but didn't answer isn't
   ([#674](https://github.com/ottogroup/koality/issues/674))
+- The date filter's `format`, for a day column that isn't a date, timestamp or ISO text: a strptime format of its
+  text or integer (`"%Y%m%d"` for `20240105`, `"%d.%m.%Y"`), or `epoch_s` / `epoch_ms`. Every check reads the day so,
+  also in the fetch from a `database_accessor`, with `aggregate_at_source` and in a source's own SQL (BigQuery's
+  `PARSE_DATETIME`, Snowflake's and Redshift's format elements). A date filter without one is as before
+  ([#686](https://github.com/ottogroup/koality/issues/686))
+- `time_zone`: the time zone of the run's days (an IANA name, e.g. `Europe/Berlin`), for `today`/`yesterday` (also of
+  `--from/--to`), the results' `DATE` without a date filter, the DuckDB session's `TimeZone` while the checks run
+  (set back after, also on a connection passed in), a FreshnessCheck's day and the timestamps without a time zone a
+  FreshnessCheck or LagCheck reads. Without it, all of it is UTC, as before.
+  BigQuery, Snowflake and Redshift, which compute days in their own SQL, refuse it for now
+  ([#687](https://github.com/ottogroup/koality/issues/687))
 
 ### Changed
 
+- The progress bar of the checks is shown only if stderr is a terminal, not in CI or scheduler logs or a captured
+  stderr; `--progress` or `progress=True` shows it anyway ([#692](https://github.com/ottogroup/koality/issues/692))
+- `Config.from_yaml` raises koality's exceptions, each also the type it raised before: `ConfigSyntaxError` for text that
+  isn't YAML, `ConfigValidationError` for a configuration that doesn't validate and `ConfigError` for a value that can't
+  be read or an `include` that fails (also from `include_bundles`), each also a `ValueError`; `CheckExecutor` raises a
+  `DatabaseSetupError` for a `database_setup` that fails, so `except KoalityError` catches each
+  ([#693](https://github.com/ottogroup/koality/issues/693))
 - koality's own DuckDB connection runs in UTC (`SET TimeZone = 'UTC'`): a date filter on a TIMESTAMPTZ column selects
   its rows of the UTC day, not of the machine's time zone's day, as koality's dates (e.g. `today`) are UTC, and so
   do your own SQL's time functions (`current_date`, `date_trunc('day', …)` of a TIMESTAMPTZ) in a `CustomSqlCheck` or
@@ -269,6 +297,34 @@ Types of changes:
   the directory ([#656](https://github.com/ottogroup/koality/issues/656))
 - README: 29 check types, and `koality extensions list` among the commands; a unit test compares both with the code
   ([#660](https://github.com/ottogroup/koality/issues/660))
+- **BREAKING:** `CheckExecutor` takes only its documented arguments: an unknown keyword raises a `TypeError` instead
+  of being accepted and ignored since 0.x (e.g. a misspelled `send_alert=False`, which sent the alerts), and its
+  unused `kwargs` attribute is gone ([#695](https://github.com/ottogroup/koality/issues/695))
+- `adaptive_thresholds` reads the history of its checks only: `Backend.read_results` takes their (metric, table,
+  column, identifier) as `result_keys` and the built-in backends filter `TABLE`, `COLUMN` and the identifier column by
+  them in SQL, so a run no longer reads the rows of every table and identifier with the same metric (e.g. all shops'
+  `row_count` for one shop's run: 30 rows instead of 600,000 with 20,000 shops in the history). A third party's
+  `read_results` without `result_keys` is called as before ([#671](https://github.com/ottogroup/koality/issues/671))
+- `keys_table`: a run's keys are made as the backend writes them (`write_keys` gets a `Sequence`, no longer a list of
+  them all), and DuckDB binds at most `DuckDBBackend.INSERT_BATCH_SIZE` (10,000) rows per statement; more are bound
+  batch by batch into a TEMP table and appended from it in one INSERT, so a failing row still persists nothing. 1
+  million keys took 1.5 GB of memory to write, now 0.24 GB ([#694](https://github.com/ottogroup/koality/issues/694))
+- `koality validate --connect` binds the queries a run sends instead of looking names up, so that it fails where the run
+  would: at the source each table's fetch query, each query of aggregates computed at the source, each source query and
+  each query of a side in another database (`Backend.bind`: DuckDB binds a `LIMIT 0` of it, which reads no rows;
+  BigQuery's dry run; Snowflake's and Redshift's `EXPLAIN`), then each check's own queries in DuckDB on empty tables of
+  the columns and types those return (`DataQualityCheck.query_error`). So a type error or a function DuckDB lacks is
+  reported too, and no column the run binds is reported missing: an expression filter column computed at the source with
+  `aggregate_at_source` ([#650](https://github.com/ottogroup/koality/issues/650)), a schema-qualified column on a side
+  in another database or a schema's macro ([#668](https://github.com/ottogroup/koality/issues/668)). Each problem is the
+  run's error for the check (`Failed to load data for table orders: Binder Error: ...`), masked as the run's; the
+  message starts `Configuration '...' would fail when run:`, and a valid one ends `its queries bind on its database.`
+  Names are still looked up where a source's backend can't bind a query (`Backend.bind` raises `NotImplementedError`),
+  and for what only the diagnostics read. Where a source can't tell a query's columns without running it (BigQuery,
+  Snowflake, Redshift), the checks' own queries on its data aren't bound. An error a query raises only on rows (e.g. a
+  filter value that can't be cast) still shows in the run only ([#650](https://github.com/ottogroup/koality/issues/650))
+- `koality explain --connect` plans Snowflake's and Redshift's queries with their `EXPLAIN` (`Backend.plan`)
+  ([#650](https://github.com/ottogroup/koality/issues/650))
 
 ### Deprecated
 
@@ -295,8 +351,8 @@ Types of changes:
 - Postgres `citext` and `character(n)` columns: a text filter selects DuckDB's rows, also with `aggregate_at_source`.
   Postgres compares them case-insensitively or without trailing blanks, so `!= 'ok'` dropped `'OK'` and the value at
   the source differed. They're handled as SQL Server's collations: `=`, `IN` and (on `citext`) `LIKE` are sent and
-  filtered again in DuckDB, the others applied in DuckDB only, and a check with such a filter isn't computed at the source; the columns
-  are looked up in Postgres's catalog ([#706](https://github.com/ottogroup/koality/issues/706))
+  filtered again in DuckDB, the others applied in DuckDB only, and a check with such a filter isn't computed at the
+  source; the columns are looked up in Postgres's catalog ([#706](https://github.com/ottogroup/koality/issues/706))
 - Postgres: a filter with negative infinity (`x > -inf`, `value: "-inf"`, also in an `IN` list) selects DuckDB's rows:
   the `postgres` extension sent it as `'inf'` in the filter it pushes into its scan, so `x > -inf` selected no rows
   and `x = -inf` the `+Infinity` ones. Such a filter is applied in DuckDB only, and a check with it isn't computed at
@@ -695,6 +751,38 @@ Types of changes:
   Markdown (a value `[text](url)` was a link, `**x**` bold) and breaks a `{{DATE(...)}}` function's `{{`, and a Slack
   message sets their `*`, `_` (other than within a word), `~` and backticks apart with a zero-width space, as Slack
   has no escape for them ([#672](https://github.com/ottogroup/koality/issues/672))
+- **BREAKING:** A check with a `database_accessor` (or a two-table check's `left_accessor`/`right_accessor`) run on its
+  own (`check.check(con)`, e.g. one of `create_checks`) raises a `KoalityError` instead of reading the same-named table
+  of the connection's current database, also for an accessor naming that database (e.g. `memory`): only `CheckExecutor`
+  fetches the accessor's data, which the check reads ([#689](https://github.com/ottogroup/koality/issues/689))
+- `Config.model_dump_json()` reads back with `Config.model_validate_json()`: an open threshold is written as
+  `"-Infinity"` or `"Infinity"`, not as `null`, also by `model_dump(mode="json")`
+  ([#690](https://github.com/ottogroup/koality/issues/690))
+- **BREAKING:** `Selection(bundles="orders_eu")` selects the bundle `orders_eu`, not every bundle whose name is part of
+  the text (a single name of any field is that one); and `CheckExecutor` refuses a selection naming what the
+  configuration doesn't have (e.g. a misspelled bundle, or an `exclude_tags` tag no check has), as
+  `koality run --bundle` does, instead of running no check and reading green
+  ([#698](https://github.com/ottogroup/koality/issues/698))
+- A two-table check's side computed at its source whose query names a table that doesn't exist (e.g. in a subquery of
+  its aggregate) is the check's error, not the side's table missing, which stopped the run
+  ([#667](https://github.com/ottogroup/koality/issues/667))
+- `ValueSetCheck` with `reference_days` names its subquery `known_rows` again, not `knno_own_rows`
+  ([#688](https://github.com/ottogroup/koality/issues/688))
+- A run writes its results and failing rows' keys together: in one transaction where both tables are in one database
+  DuckDB attaches as a catalog (a DuckDB file, DuckLake, PostgreSQL, MySQL, MariaDB, SQLite), so a run whose keys
+  can't be written leaves no results behind, which running it again appended a second time; elsewhere (BigQuery,
+  Snowflake, Redshift, SQL Server, two databases) the keys first, and an error after them says they were written. A
+  backend's `write_run` writes both; its default calls `write_keys`, then `write_results`
+  ([#679](https://github.com/ottogroup/koality/issues/679))
+- Runs that create `result_table` or `keys_table` at the same time (e.g. the first runs of configurations sharing
+  them) all persist their rows: a `CREATE TABLE` that loses the race, as PostgreSQL's `IF NOT EXISTS` does, uses the
+  table the other run created, and MySQL and MariaDB get a plain `CREATE TABLE`, as DuckDB's extension sends `IF NOT
+  EXISTS` as a `DROP TABLE IF EXISTS` first, which dropped another run's table with its rows
+  ([#678](https://github.com/ottogroup/koality/issues/678))
+- A write of the results or keys that finds a SQLite database locked by another run (`database is locked`) is tried
+  again for about half a minute instead of losing the run's results; the docs say which result databases runs that
+  overlap can share (a DuckDB file takes one process at a time)
+  ([#680](https://github.com/ottogroup/koality/issues/680))
 
 ### Security
 
@@ -815,12 +903,12 @@ koality needs DuckDB 2 (`duckdb>=2.0.1,<3`).
   same with `defaults.aggregate_at_source` the other way; in JSON, `cost` and each query's `bytes_processed` and
   `bytes_billed`. A backend says a query's bytes with `Backend.plan_estimate` and its minimum with
   `min_billed_bytes` ([#405](https://github.com/ottogroup/koality/issues/405))
-- `AthenaBackend` for an Amazon Athena catalog attached by AWS's `athena` extension: it reads as the default backend
-  and refuses a `result_table` or `keys_table` in Athena's catalog, which is read-only, before any check queries it
-  (`Backend.write_problem`, also reported by `validate --connect`, [#400](https://github.com/ottogroup/koality/issues/400)); a
-  backend registered for `duckdb` doesn't apply to Athena, one registered for `athena` does
-  ([#401](https://github.com/ottogroup/koality/issues/401)); opt-in
-  live tests (`poe test_athena_live`) exist but haven't been run, as there's no Athena emulator or AWS account
+- `AthenaBackend` for an Amazon Athena catalog attached by AWS's `athena` extension: it reads as the default backend and
+  refuses a `result_table` or `keys_table` in Athena's catalog, which is read-only, before any check queries it
+  (`Backend.write_problem`, also reported by `validate --connect`,
+  [#400](https://github.com/ottogroup/koality/issues/400)); a backend registered for `duckdb` doesn't apply to Athena,
+  one registered for `athena` does ([#401](https://github.com/ottogroup/koality/issues/401)); opt-in live tests
+  (`poe test_athena_live`) exist but haven't been run, as there's no Athena emulator or AWS account
   ([#189](https://github.com/ottogroup/koality/issues/189))
 - An extension's `repository` can be a repository host DuckDB knows, e.g. `aws.amazon.com` for AWS's `athena`
   extension, which reads tables through Amazon Athena (documented, not tested yet:
@@ -830,13 +918,13 @@ koality needs DuckDB 2 (`duckdb>=2.0.1,<3`).
   installed ones ([#384](https://github.com/ottogroup/koality/issues/384))
 - `defaults.aggregate_at_source`: with a `database_accessor`, the values of aggregate checks (`CountCheck`,
   `NullRatioCheck`, `AverageCheck`, `MinCheck`, `MaxCheck`, `SumCheck`, `StddevCheck`, `StringLengthCheck`,
-  `ValuesInSetCheck`, `RollingValuesInSetCheck`, `RangeRatioCheck`, `RegexMatchCheck`, `DuplicateCheck`) are
-  computed at the source, one query per table and filters (a rolling check's over its window's days) in its SQL,
-  instead of fetching their rows (in BigQuery, not `MinCheck` and a `RangeRatioCheck` without `max_value`, whose NaN values
-  BigQuery orders otherwise, [#385](https://github.com/ottogroup/koality/issues/385)); one that fails or warns has its
-  rows fetched afterwards for its diagnostics and failing rows' keys, so a passing run fetches none
-  ([#238](https://github.com/ottogroup/koality/issues/238)). It's off by default: on a source that bills per query
-  (e.g. BigQuery), it can cost more, e.g. for a table also scanned for checks it doesn't cover, or with several sets of
+  `ValuesInSetCheck`, `RollingValuesInSetCheck`, `RangeRatioCheck`, `RegexMatchCheck`, `DuplicateCheck`) are computed at
+  the source, one query per table and filters (a rolling check's over its window's days) in its SQL, instead of fetching
+  their rows (in BigQuery, not `MinCheck` and a `RangeRatioCheck` without `max_value`, whose NaN values BigQuery orders
+  otherwise, [#385](https://github.com/ottogroup/koality/issues/385)); one that fails or warns has its rows fetched
+  afterwards for its diagnostics and failing rows' keys, so a passing run fetches none
+  ([#238](https://github.com/ottogroup/koality/issues/238)). It's off by default: on a source that bills per query (e.g.
+  BigQuery), it can cost more, e.g. for a table also scanned for checks it doesn't cover, or with several sets of
   filters; the docs say when, and `koality explain --connect` shows each query's bytes to compare
 - Docs: a timeout for BigQuery queries, `SET bq_query_timeout_ms` in `database_setup`, so a query job that never
   completes fails the run instead of hanging it; a live test checks that it fails the read and isn't retried
@@ -898,7 +986,8 @@ koality needs DuckDB 2 (`duckdb>=2.0.1,<3`).
   ([#122](https://github.com/ottogroup/koality/issues/122))
 - `FreshnessCheck`: the time (in the required `unit`: `minutes`, `hours` or `days`) since the latest value of a
   timestamp or date column, to the end of the date filter's day or `reference: now`; it works when the checked day has
-  no rows, and with a `database_accessor` fetches only the latest value ([#121](https://github.com/ottogroup/koality/issues/121))
+  no rows, and with a `database_accessor` fetches only the latest value
+  ([#121](https://github.com/ottogroup/koality/issues/121))
 - Adaptive thresholds: a check's `adaptive_thresholds` (`method: iqr | zscore | pct_change`, `window_days`,
   `factor`, `how`, `min_history`) set its thresholds from its own earlier values in `result_table`, within its
   configured thresholds; until `min_history` values exist, only those apply. The applied thresholds are persisted
@@ -927,9 +1016,9 @@ koality needs DuckDB 2 (`duckdb>=2.0.1,<3`).
   and Airflow. A test validates every configuration with checks in the docs, with koality and the JSON Schema
   ([#116](https://github.com/ottogroup/koality/issues/116))
 - A JSON Schema of the configuration, published at https://ottogroup.github.io/koality/schema.json and printed by
-  `koality schema`, for completion and inline validation in editors (with a
-  `# yaml-language-server: $schema=…` line, which `koality init` writes). A check requires only its `check_type`
-  in the schema, as its other fields may come from the defaults ([#115](https://github.com/ottogroup/koality/issues/115))
+  `koality schema`, for completion and inline validation in editors (with a `# yaml-language-server: $schema=…` line,
+  which `koality init` writes). A check requires only its `check_type` in the schema, as its other fields may come from
+  the defaults ([#115](https://github.com/ottogroup/koality/issues/115))
 - `koality init` writes a starter configuration: `--template` a commented example, `--table` checks proposed
   from a table's data (a `CountCheck`, a `RelCountChangeCheck` on its date column, a `NullRatioCheck` per column,
   a `ValuesInSetCheck` per text column with few values, a `DuplicateCheck` per unique key-like column), profiled
@@ -951,12 +1040,11 @@ koality needs DuckDB 2 (`duckdb>=2.0.1,<3`).
   ([#176](https://github.com/ottogroup/koality/issues/176))
 - `koality explain` shows what `koality run` would do without reading data: per check its bundle, type, tables,
   thresholds, filters after defaults and overwrites, and its SQL, plus the query that fetches each source table.
-  `--bundle` and `--check-type` select checks, `--format json` writes JSON, and `--connect` runs
-  `database_setup` to write the SQL for the attached database and add DuckDB's plan of each fetch query (or, without
-  a `database_accessor`, each check's query) (`Backend.plan`, None by default, so e.g. BigQuery's queries aren't sent anywhere); a query that can't be
-  planned is reported with the rest of the explanation. The executor's fetch query is built by `executor.fetch_query`
-  from `executor.data_requirements`
-  ([#111](https://github.com/ottogroup/koality/issues/111))
+  `--bundle` and `--check-type` select checks, `--format json` writes JSON, and `--connect` runs `database_setup` to
+  write the SQL for the attached database and add DuckDB's plan of each fetch query (or, without a `database_accessor`,
+  each check's query) (`Backend.plan`, None by default, so e.g. BigQuery's queries aren't sent anywhere); a query that
+  can't be planned is reported with the rest of the explanation. The executor's fetch query is built by
+  `executor.fetch_query` from `executor.data_requirements` ([#111](https://github.com/ottogroup/koality/issues/111))
 - A unit test runs the ```` ```python ```` examples in the docstrings and checks them with ruff and ty, so an
   example with a renamed, removed or wrongly typed argument fails. The examples import what they use, so they can be
   copied as they are ([#154](https://github.com/ottogroup/koality/issues/154))
@@ -1061,14 +1149,13 @@ koality needs DuckDB 2 (`duckdb>=2.0.1,<3`).
   ([#98](https://github.com/ottogroup/koality/issues/98))
 - **BREAKING**: Unknown configuration keys are now rejected instead of silently ignored, with the location and check
   type in the error (e.g. `check_bundles.0.checks.0.CountCheck.uper_threshold`). This applies to checks, filters,
-  bundles and the root. A typo in `defaults` or a bundle's `defaults` is reported once where it is written, with a "did you
-  mean" hint. A default applies to the checks whose type has that argument (e.g. `table` is not applied to
-  `MatchRateCheck`), and must apply to at least one of them (`join_columns` in a bundle of `CountCheck`s is an
-  error). Run-level settings (`result_table`, `log_path`, `verbose`, ...) are only allowed in the
-  top-level `defaults` and are no longer merged into checks, so `koality print` YAML output validates again. A filter
-  value set directly on a check (`- shop_id: SHOP01`) was always ignored and is now an error; use
-  `filters: {shop_id: SHOP01}`. `extra_info` and `date_info` can now be set in YAML
-  ([#100](https://github.com/ottogroup/koality/issues/100))
+  bundles and the root. A typo in `defaults` or a bundle's `defaults` is reported once where it is written, with a "did
+  you mean" hint. A default applies to the checks whose type has that argument (e.g. `table` is not applied to
+  `MatchRateCheck`), and must apply to at least one of them (`join_columns` in a bundle of `CountCheck`s is an error).
+  Run-level settings (`result_table`, `log_path`, `verbose`, ...) are only allowed in the top-level `defaults` and are
+  no longer merged into checks, so `koality print` YAML output validates again. A filter value set directly on a check
+  (`- shop_id: SHOP01`) was always ignored and is now an error; use `filters: {shop_id: SHOP01}`. `extra_info` and
+  `date_info` can now be set in YAML ([#100](https://github.com/ottogroup/koality/issues/100))
 - Adding a check now takes two steps: the check class in `koality.checks` and its config model in
   `koality.models.CHECK`; `executor.CHECK_MAP` is derived from the config models' check types. Simple column checks
   only set `transformation_name` and implement `transformation_statement`; the shared keyword options (`filters`,
@@ -1284,9 +1371,10 @@ koality needs DuckDB 2 (`duckdb>=2.0.1,<3`).
   by table like missing data ([#211](https://github.com/ottogroup/koality/issues/211))
 - A check's query error is a missing table (`table_exists`) only by its type: DuckDB's catalog error for a table (also
   of a missing schema or attached database), or the bigquery extension's "Not found: Table/Dataset". An error that
-  merely contains "not found" or "does not exist", e.g. a failed cast of the text 'not found', or a missing function,
-  is the check's `ERROR`. `DataQualityCheck._check` returns DuckDB's exception instead of its text, so an override
-  calling `super()._check()` gets the exception (it may still return text, which is never a missing table) ([#226](https://github.com/ottogroup/koality/issues/226))
+  merely contains "not found" or "does not exist", e.g. a failed cast of the text 'not found', or a missing function, is
+  the check's `ERROR`. `DataQualityCheck._check` returns DuckDB's exception instead of its text, so an override calling
+  `super()._check()` gets the exception (it may still return text, which is never a missing table)
+  ([#226](https://github.com/ottogroup/koality/issues/226))
 - An unknown `check_type` in the global `defaults` (e.g. `CountChek`) is a config error, as in a bundle's
   `defaults`; it was accepted while every check set its own. `koality print` shows the global `check_type` too
   (`null` when unset), and the JSON Schema allows `null` there ([#193](https://github.com/ottogroup/koality/issues/193))
@@ -1336,8 +1424,8 @@ koality needs DuckDB 2 (`duckdb>=2.0.1,<3`).
 - A check whose query fails only while its rows are read (e.g. a failed cast, or a scalar subquery with more than
   one row) is that check's `ERROR`; the run stopped with the exception
   ([#122](https://github.com/ottogroup/koality/issues/122))
-- The generated SQL of a `value_set` (and of a filter's set of values) lists the values sorted, so the query is the
-  same in every run; their order changed with Python's hash seed ([#196](https://github.com/ottogroup/koality/issues/196))
+- The generated SQL of a `value_set` (and of a filter's set of values) lists the values sorted, so the query is the same
+  in every run; their order changed with Python's hash seed ([#196](https://github.com/ottogroup/koality/issues/196))
 - `--help` has no lines of only spaces (Click padded the empty line before an option's example), and Click's
   extras for an option, such as `[default: …]` or a number range, are shown before its example instead of on
   the example's line ([#171](https://github.com/ottogroup/koality/issues/171))
@@ -1455,8 +1543,10 @@ koality needs DuckDB 2 (`duckdb>=2.0.1,<3`).
 
 ### Changed
 
-- Small patching 2026/11: raise the `uv_build` upper bound to `<0.14.0`, refresh `uv.lock` within current majors and bump `astral-sh/setup-uv` to `v10.3.3`.
-- Declare the license as an SPDX expression (`license = "MIT"` and `license-files`) per PEP 639 and drop the deprecated license classifier, which silences the build warning.
+- Small patching 2026/11: raise the `uv_build` upper bound to `<0.14.0`, refresh `uv.lock` within current majors and
+  bump `astral-sh/setup-uv` to `v10.3.3`.
+- Declare the license as an SPDX expression (`license = "MIT"` and `license-files`) per PEP 639 and drop the deprecated
+  license classifier, which silences the build warning.
 - CI: run the macOS and Windows test legs, and the type, lint, checks, coverage and release workflows, on Python 3.15.
 
 ### Fixed
@@ -1489,7 +1579,8 @@ koality needs DuckDB 2 (`duckdb>=2.0.1,<3`).
 
 ### Fixed
 
-- Add optional `options` field to `DatabaseProvider` to handle the extra column returned by `duckdb_databases()` in DuckDB >= 1.5.0, preventing an unexpected keyword argument error in `identify_database_provider`.
+- Add optional `options` field to `DatabaseProvider` to handle the extra column returned by `duckdb_databases()` in
+  DuckDB >= 1.5.0, preventing an unexpected keyword argument error in `identify_database_provider`.
 
 ## [0.12.0] - 2026-02-03
 
@@ -1512,15 +1603,20 @@ koality needs DuckDB 2 (`duckdb>=2.0.1,<3`).
 
 ### Fixed
 
-- Ensure all check classes accept and forward `identifier_placeholder` so naming-only identifier filters use the configured placeholder for result naming and logging. Add unit tests covering the behavior.
+- Ensure all check classes accept and forward `identifier_placeholder` so naming-only identifier filters use the
+  configured placeholder for result naming and logging. Add unit tests covering the behavior.
 
 
 ## [0.11.0] - 2026-01-22
 
 ### Fixed
 
-- Ensure data loaded into DuckDB memory respects all configured filters and rolling windows (e.g., `RelCountChangeCheck` now applies date-range and identifier filters when fetching data into memory). Added `__date_range__` handling in the executor and a new integration test covering the rolling-window fetch behavior.
-- Support filters referencing nested JSON fields (e.g., `value.shopId`) when data is flattened in-memory by using the last dot-separated segment for WHERE and SELECT operations while preserving the original nested `COLUMN` value in results and persisted rows.
+- Ensure data loaded into DuckDB memory respects all configured filters and rolling windows (e.g., `RelCountChangeCheck`
+  now applies date-range and identifier filters when fetching data into memory). Added `__date_range__` handling in the
+  executor and a new integration test covering the rolling-window fetch behavior.
+- Support filters referencing nested JSON fields (e.g., `value.shopId`) when data is flattened in-memory by using the
+  last dot-separated segment for WHERE and SELECT operations while preserving the original nested `COLUMN` value in
+  results and persisted rows.
 
 ## [0.10.0] - 2026-01-20
 
@@ -1528,14 +1624,19 @@ koality needs DuckDB 2 (`duckdb>=2.0.1,<3`).
 
 - Allow setting `monitor_only` on check bundles and on individual checks
 - Map provider/table-not-found errors to a unified `table_exists` metric
-- Support identifier-type filters without explicit column/value for naming; add `identifier_format` option (`identifier`, `filter_name`, `column_name`) to control the result identifier column
-- Treat identifier filters with missing/null `value` as a configurable placeholder for logging and naming (defaults to `ALL`)
-- Add `identifier_placeholder` option to configure the placeholder value used when identifier filters lack a value; defaults to `ALL` and is applied to the result IDENTIFIER column and logging for clearer partition naming.
+- Support identifier-type filters without explicit column/value for naming; add `identifier_format` option
+  (`identifier`, `filter_name`, `column_name`) to control the result identifier column
+- Treat identifier filters with missing/null `value` as a configurable placeholder for logging and naming (defaults to
+  `ALL`)
+- Add `identifier_placeholder` option to configure the placeholder value used when identifier filters lack a value;
+  defaults to `ALL` and is applied to the result IDENTIFIER column and logging for clearer partition naming.
 
 ### Fixed
 
-- Quote table identifiers in bulk SELECTs when loading data into DuckDB memory to avoid BigQuery binder errors for identifiers that look like project IDs (e.g., `EC0601`). Added an integration test covering the quoting behavior.
-- Ensure MatchRateCheck only requires the check column from the left table; the right table now only contributes join and filter columns to avoid unnecessary column selection and errors.
+- Quote table identifiers in bulk SELECTs when loading data into DuckDB memory to avoid BigQuery binder errors for
+  identifiers that look like project IDs (e.g., `EC0601`). Added an integration test covering the quoting behavior.
+- Ensure MatchRateCheck only requires the check column from the left table; the right table now only contributes join
+  and filter columns to avoid unnecessary column selection and errors.
 
 ## [0.9.0] - 2026-01-16
 
@@ -1580,7 +1681,10 @@ koality needs DuckDB 2 (`duckdb>=2.0.1,<3`).
 ### Added
 
 - Add progress bar for check execution
-- **Data existence check caching**: Implement caching mechanism in `CheckExecutor` to eliminate redundant data existence queries when multiple checks operate on the same dataset (same table, date, and filters). The cache is automatically managed per executor instance and can significantly improve performance - e.g., 10 checks on the same dataset now execute only 1 data existence query instead of 10 (90% reduction)
+- **Data existence check caching**: Implement caching mechanism in `CheckExecutor` to eliminate redundant data existence
+  queries when multiple checks operate on the same dataset (same table, date, and filters). The cache is automatically
+  managed per executor instance and can significantly improve performance - e.g., 10 checks on the same dataset now
+  execute only 1 data existence query instead of 10 (90% reduction)
 
 ### Changed
 
@@ -1591,19 +1695,26 @@ koality needs DuckDB 2 (`duckdb>=2.0.1,<3`).
 
 ### Fixed
 
-- **RegexMatchCheck model**: Fixed `check_type` literal in `_RegexMatchCheck` model from incorrect `"NullRatioCheck"` to `"RegexMatchCheck"`. This bug prevented YAML configurations using `check_type: RegexMatchCheck` from being parsed correctly.
+- **RegexMatchCheck model**: Fixed `check_type` literal in `_RegexMatchCheck` model from incorrect `"NullRatioCheck"` to
+  `"RegexMatchCheck"`. This bug prevented YAML configurations using `check_type: RegexMatchCheck` from being parsed
+  correctly.
 
 ## [0.4.0] - 2025-12-23
 
 ### Added
 
-- **Database setup variables**: New `--database_setup_variable` (`-dsv`) option for `run` and `print` commands to substitute `${VAR_NAME}` placeholders in `database_setup` SQL. This enables dynamic configuration of database connections (e.g., different GCP projects per environment). Variables can also be provided via the `DATABASE_SETUP_VARIABLES` environment variable using comma-separated `VAR=value` pairs. CLI options override environment variables.
+- **Database setup variables**: New `--database_setup_variable` (`-dsv`) option for `run` and `print` commands to
+  substitute `${VAR_NAME}` placeholders in `database_setup` SQL. This enables dynamic configuration of database
+  connections (e.g., different GCP projects per environment). Variables can also be provided via the
+  `DATABASE_SETUP_VARIABLES` environment variable using comma-separated `VAR=value` pairs. CLI options override
+  environment variables.
 
 ## [0.3.0] - 2025-12-23
 
 ### Added
 
-- **CLI overwrites**: New `--overwrites` (`-o`) option for `run` and `print` commands to override configuration values at runtime. Supports flexible path-based syntax:
+- **CLI overwrites**: New `--overwrites` (`-o`) option for `run` and `print` commands to override configuration values
+  at runtime. Supports flexible path-based syntax:
   - Filter values: `-o partition_date=2023-01-01` or `-o filters.partition_date=2023-01-01`
   - Filter fields: `-o filters.partition_date.column=OTHER_COL` or `-o filters.amount.operator=>=`
   - Other defaults: `-o identifier_format=column_name` or `-o monitor_only=false`
@@ -1612,7 +1723,9 @@ koality needs DuckDB 2 (`duckdb>=2.0.1,<3`).
 
 ### Changed
 
-- **BREAKING**: Removed `offset` property from filter configuration. Date offsets are now specified inline in the value string (e.g., `yesterday-2`, `today+1`, `tomorrow-3`). This simplifies configuration and makes the offset more visible at the point of use.
+- **BREAKING**: Removed `offset` property from filter configuration. Date offsets are now specified inline in the value
+  string (e.g., `yesterday-2`, `today+1`, `tomorrow-3`). This simplifies configuration and makes the offset more visible
+  at the point of use.
 
 ## [0.2.0] - 2025-12-23
 
@@ -1626,23 +1739,29 @@ koality needs DuckDB 2 (`duckdb>=2.0.1,<3`).
   - `run`: Execute checks (previously the default behavior)
   - `validate`: Validate configuration without execution
   - `print`: Print resolved configuration in model/yaml/json formats with configurable indentation
-- **Filters in global defaults**: Filters can now be configured in global `defaults` and are merged with bundle-level and check-level filters
-- **Identifier filter type**: New filter type `identifier` to mark filters that identify data partitions (e.g., shop, tenant)
+- **Filters in global defaults**: Filters can now be configured in global `defaults` and are merged with bundle-level
+  and check-level filters
+- **Identifier filter type**: New filter type `identifier` to mark filters that identify data partitions (e.g., shop,
+  tenant)
 - **Identifier format configuration**: New `identifier_format` global setting with three options:
   - `identifier` (default): Result column `IDENTIFIER` with value `column=value`
   - `filter_name`: Result column uses filter name (e.g., `SHOP_ID`), value only
   - `column_name`: Result column uses database column name (e.g., `SHOP_CODE`), value only
 - **NULL value filtering**: Filters now support `null` values for `IS NULL` / `IS NOT NULL` filtering
-- **Validation for identifier consistency**: When using `filter_name` or `column_name` format, all identifier filters must have the same filter name or column name respectively
+- **Validation for identifier consistency**: When using `filter_name` or `column_name` format, all identifier filters
+  must have the same filter name or column name respectively
 
 ### Changed
 
 - Replace `creosote` with `deptry` for unused dependency checking
 - Replace `pip-audit` with `uv-secure` for vulnerability checking
 - Add missing type hints and migrate Optional/Union to modern union syntax
-- **BREAKING**: CLI now uses subcommands. Previous `koality --config_path <file>` is now `koality run --config_path <file>`
-- **BREAKING**: Check class constructors now use explicit parameters instead of `**kwargs` for `filters`, `identifier_format`, `date_info`, `extra_info`, and `monitor_only`
-- **BREAKING**: Reordered keyword-only parameters in check classes: `filters`, `identifier_format`, `date_info`, `extra_info`, `monitor_only` (monitor_only is now last)
+- **BREAKING**: CLI now uses subcommands. Previous `koality --config_path <file>` is now
+  `koality run --config_path <file>`
+- **BREAKING**: Check class constructors now use explicit parameters instead of `**kwargs` for `filters`,
+  `identifier_format`, `date_info`, `extra_info`, and `monitor_only`
+- **BREAKING**: Reordered keyword-only parameters in check classes: `filters`, `identifier_format`, `date_info`,
+  `extra_info`, `monitor_only` (monitor_only is now last)
 
 ### Removed
 

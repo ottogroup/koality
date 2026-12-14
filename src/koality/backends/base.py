@@ -3,6 +3,7 @@
 
 import abc
 import datetime as dt
+from collections.abc import Callable, Iterable, Sequence
 from typing import ClassVar
 
 import duckdb
@@ -13,6 +14,51 @@ from koality.utils import SqlDialect, mask_values
 
 # The result_table columns adaptive thresholds read (see `Backend.read_results`), the identifier's as IDENTIFIER
 HISTORY_COLUMNS = ("DATE", "METRIC_NAME", "TABLE", "COLUMN", "IDENTIFIER", "VALUE", "RESULT", "INSERT_TIMESTAMP")
+# A check's key in result_table (see `Backend.read_results`): its METRIC_NAME, TABLE, COLUMN and identifier
+ResultKey = tuple[str, str | None, str | None, str | None]
+
+
+def result_key_conditions(
+    result_keys: Iterable[ResultKey] | None,
+    columns: dict[str, str],
+    literal: Callable[[str], str],
+    max_values: int = 1_000,
+) -> str:
+    """Return the conditions, each after " AND ", that select the history rows of `result_keys` (see `read_results`).
+
+    A condition per key part: TABLE, COLUMN and IDENTIFIER (`columns` maps each to its SQL) are each in the keys'
+    values of it, as `literal` writes them (a literal, or a bound parameter's placeholder), or NULL where a key's is
+    None. METRIC_NAME is `read_results`' `metric_names`. Rows of other combinations of these values may match, which
+    `koality.adaptive` leaves out. None (no keys given) selects all rows, and a part with more than `max_values`
+    values isn't filtered, which keeps the query short (e.g. BigQuery's and Snowflake's are limited to 1 MB).
+
+    Examples:
+        >>> print(
+        ...     result_key_conditions(
+        ...         [("row_count", "orders", "*", "shop=A"), ("row_count", "orders", None, "shop=B")],
+        ...         {"TABLE": "tbl", "COLUMN": "col", "IDENTIFIER": "shop"},
+        ...         lambda value: f"'{value}'",
+        ...     )
+        ... )
+         AND tbl IN ('orders') AND (col IN ('*') OR col IS NULL) AND shop IN ('shop=A', 'shop=B')
+
+    """
+    if result_keys is None:
+        return ""
+    keys = list(result_keys)
+    if not keys:
+        return " AND 1 = 0"
+    conditions = []
+    for position, name in enumerate(("TABLE", "COLUMN", "IDENTIFIER"), start=1):
+        column = columns[name]
+        values = sorted({str(key[position]) for key in keys if key[position] is not None})
+        if len(values) > max_values:
+            continue
+        parts = [f"{column} IN ({', '.join(literal(value) for value in values)})"] if values else []
+        if any(key[position] is None for key in keys):
+            parts.append(f"{column} IS NULL")
+        conditions.append(parts[0] if len(parts) == 1 else f"({' OR '.join(parts)})")
+    return "".join(f" AND {condition}" for condition in conditions)
 
 
 def result_columns(identifier_column: str, type_names: dict[str, str]) -> dict[str, str]:
@@ -88,6 +134,11 @@ class Backend(SqlDialect, abc.ABC):
     #: computes no check's value: with `aggregate_at_source` the check's rows are fetched, and a two-table check's side
     #: there is computed in DuckDB on the rows it selects (https://github.com/ottogroup/koality/issues/567)
     aggregates_like_duckdb: ClassVar[bool] = True
+
+    #: Whether the source's SQL takes a timestamp's day in the DuckDB session's time zone, which the config's
+    #: `time_zone` sets: DuckDB's own (`DuckDBBackend`), not a source running its SQL itself (e.g. BigQuery), which
+    #: refuses a `time_zone` (https://github.com/ottogroup/koality/issues/687)
+    applies_time_zone: ClassVar[bool] = False
     #: Whether the SQL it runs is DuckDB's, which reads a configured column as written, also an expression (e.g. a
     #: filter's `CAST(d AS DATE)`): `koality validate --connect` then looks up the columns an expression references
     #: on a two-table check's side there, as DuckDB parses it (https://github.com/ottogroup/koality/issues/624)
@@ -97,8 +148,11 @@ class Backend(SqlDialect, abc.ABC):
         """Return `text` (e.g. an error) as text, with `masked_values` masked (`koality.utils.mask_values`), to log."""
         return mask_values(str(text), self.masked_values)
 
-    def through_day(self, column: str, day: str) -> str:
-        """Return whether `column` is on or before `day` by its date, in SQL a source takes (not DuckDB's text rule)."""
+    def through_day(self, column: str, day: str, time_zone: str | None = None) -> str:  # noqa: ARG002
+        """Return whether `column` is on or before `day` by its date, in SQL a source takes (not DuckDB's text rule).
+
+        Its date in the source's time zone: a backend that doesn't apply `time_zone` refuses it (`applies_time_zone`).
+        """
         return f"{self.date_column(column)} <= {self.date_literal(day)}"
 
     def is_text(self, column: str) -> str | None:  # noqa: ARG002
@@ -156,6 +210,25 @@ class Backend(SqlDialect, abc.ABC):
         """
         return self.plan(sql), None
 
+    def bind(self, sql: str) -> duckdb.DuckDBPyRelation | None:
+        """Bind `sql` at the source without reading data, and return its result's columns, for `validate --connect`.
+
+        An empty relation on `duckdb_client` with the columns and types `query(sql)` returns, on which validate binds
+        the checks' own queries in DuckDB (https://github.com/ottogroup/koality/issues/650); None if the source binds
+        `sql` but can't tell them without running it. The default binds it with `plan_estimate` (e.g. BigQuery's dry
+        run) and returns None.
+
+        Raises:
+            NotImplementedError: If the backend can't bind `sql` without running it (`plan_estimate` gives no plan):
+                validate then looks the configured tables and columns up by name (`columns`).
+            duckdb.Error | koality.exceptions.DatabaseError: If `sql` doesn't bind (e.g. a missing column).
+
+        """
+        if self.plan_estimate(sql)[0] is None:
+            msg = f"{type(self).__name__} can't bind a query without running it"
+            raise NotImplementedError(msg)
+        return None
+
     def columns(self, table: str) -> list[str]:
         """Return the column names of the source `table`, e.g. to check a config's columns against the database.
 
@@ -188,6 +261,8 @@ class Backend(SqlDialect, abc.ABC):
         identifier_column: str,  # noqa: ARG002
         metric_names: list[str],  # noqa: ARG002
         dates: tuple[dt.date, dt.date],  # noqa: ARG002
+        *,
+        result_keys: Iterable[ResultKey] | None = None,  # noqa: ARG002
     ) -> list[dict]:
         """Return the rows of `result_table` that adaptive thresholds learn from (see `koality.adaptive`).
 
@@ -196,6 +271,12 @@ class Backend(SqlDialect, abc.ABC):
         METRIC_NAME, TABLE, COLUMN, IDENTIFIER (the value of `identifier_column`), VALUE, RESULT and
         INSERT_TIMESTAMP (`HISTORY_COLUMNS`). No rows if `result_table` doesn't exist yet. A backend that doesn't
         override this can't use adaptive thresholds.
+
+        `result_keys`, the (METRIC_NAME, TABLE, COLUMN, identifier) of the checks whose history is read, may leave
+        out the rows of other checks, e.g. with `result_key_conditions`: without, a run reads the rows of every
+        table and identifier that has one of the metrics (https://github.com/ottogroup/koality/issues/671). Rows
+        of other keys may still be returned; `koality.adaptive` matches each check's own. A backend whose
+        `read_results` doesn't take `result_keys` gets all rows of the metrics.
         """
         msg = f"{type(self).__name__} can't read result_table, which adaptive_thresholds need"
         raise DatabaseError(msg)
@@ -223,7 +304,7 @@ class Backend(SqlDialect, abc.ABC):
     def write_keys(
         self,
         keys_table: str,  # noqa: ARG002
-        rows: list[dict],  # noqa: ARG002
+        rows: Sequence[dict],  # noqa: ARG002
         identifier_column: str,  # noqa: ARG002
         now: dt.datetime,  # noqa: ARG002
     ) -> str:
@@ -234,6 +315,49 @@ class Backend(SqlDialect, abc.ABC):
         """
         msg = f"{type(self).__name__} can't write keys_table"
         raise DatabaseError(msg)
+
+    def write_run(
+        self,
+        results: tuple[str, list[dict]] | None,
+        keys: tuple[str, Sequence[dict]] | None,
+        identifier_column: str,
+        now: dt.datetime,
+    ) -> tuple[str | None, str | None]:
+        """Append a run's results and its failing rows' keys, each `(table, rows)` or None; return where they went.
+
+        The default writes the keys (`write_keys`), then the results (`write_results`): if the results can't be
+        written, what's left behind are keys, which no result's INSERT_TIMESTAMP joins, not results without their keys,
+        which a run again would append a second time (https://github.com/ottogroup/koality/issues/679). The error then
+        says that the keys were written. A backend that can write both in one transaction overrides this. One that can't
+        write keys (doesn't override `write_keys`) writes the results first, as it did.
+        """
+        if keys is not None and results is not None and type(self).write_keys is Backend.write_keys:
+            results_target = self.write_results(*results, identifier_column, now)
+            return results_target, self.write_keys(*keys, identifier_column, now)
+        try:
+            keys_target = None if keys is None else self.write_keys(*keys, identifier_column, now)
+        except DatabaseError as e:
+            if results is None:
+                raise
+            # Written in batches (e.g. BigQuery's), some may have been
+            msg = (
+                f"{e}, so the run's results weren't persisted; keys written in batches may have been in part, with "
+                f"the INSERT_TIMESTAMP {(now.astimezone(dt.UTC) if now.tzinfo else now).replace(tzinfo=None)}"
+            )
+            raise DatabaseError(msg) from e.__cause__ or e
+        if results is None:
+            return None, keys_target
+        try:
+            results_target = self.write_results(*results, identifier_column, now)
+        except DatabaseError as e:
+            if keys is None:
+                raise
+            msg = (
+                f"{e}, after the run's {len(keys[1])} failing rows' keys were persisted to {keys_target} with the "
+                f"INSERT_TIMESTAMP {(now.astimezone(dt.UTC) if now.tzinfo else now).replace(tzinfo=None)}"
+            )
+            raise DatabaseError(msg) from e.__cause__ or e
+        return results_target, keys_target
 
     @abc.abstractmethod
     def write_results(self, result_table: str, rows: list[dict], identifier_column: str, now: dt.datetime) -> str:

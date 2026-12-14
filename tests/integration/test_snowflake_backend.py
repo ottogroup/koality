@@ -39,7 +39,12 @@ def client() -> duckdb.DuckDBPyConnection:
         "(DATE '2024-01-10', 'A1', NULL, 'x'), (DATE '2024-01-10', 'B2', 3, 'y'), (DATE '2024-01-10', 'B2', 3, 'y'), "
         "(DATE '2024-01-10', 'b-3', NULL, 'x'), (DATE '2024-01-09', 'C', 1, 'z')) t(d, sku, amount, shop)",
     )
-    client.execute("CREATE MACRO snowflake_query(sql, profile) AS TABLE SELECT * FROM query(sql)")
+    # DuckDB's `query` runs only a SELECT: an EXPLAIN (the backend's `plan`) binds its query and gives no rows
+    client.execute(
+        "CREATE MACRO snowflake_query(sql, profile) AS TABLE SELECT * FROM query("
+        "CASE WHEN starts_with(sql, 'EXPLAIN USING TEXT ') "
+        "THEN 'SELECT 1 AS plan FROM (' || sql[20:] || chr(10) || ') LIMIT 0' ELSE sql END)",
+    )
     client.execute("CREATE MACRO TO_VARCHAR(x) AS CAST(x AS VARCHAR)")
     client.execute("CREATE MACRO REGEXP_INSTR(v, p) AS CASE WHEN regexp_matches(v, p) THEN 1 ELSE 0 END")
     return client

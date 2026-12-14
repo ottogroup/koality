@@ -135,9 +135,10 @@ from koality.models import Config
 # Load configuration (as `koality run` reads it, e.g. an unquoted NO stays text)
 config = Config.from_yaml(Path("checks.yaml").read_text())
 
-# Create executor and run checks
-executor = CheckExecutor(config)
-results = executor.run()
+# Create executor and run checks; the with block closes the connection the executor opened (with what its
+# database_setup attached), executor.close() does too
+with CheckExecutor(config) as executor:
+    results = executor.run()
 
 # Handle results
 if executor.check_failed:
@@ -148,6 +149,52 @@ elif executor.check_warned:
     print(executor.get_failed_checks_msg())
 else:
     print("All checks passed!")
+```
+
+A run shows a progress bar of its checks on stderr only if stderr is a terminal, not in a CI or scheduler log (nor
+in a notebook); `CheckExecutor(config, progress=False)` (`koality run --no-progress`) turns it off there too,
+`progress=True` (`--progress`) shows it anyway.
+
+#### Errors
+
+A check that fails or errors is a result (its `RESULT` is `FAIL` or `ERROR`, see `executor.check_failed` and
+`executor.check_errored`), not an exception. What stops a run is a
+[`KoalityError`](machinery/exceptions.md), so `except KoalityError` catches each of these. `ConfigSyntaxError`,
+`ConfigValidationError` and `DatabaseSetupError`, which replace another library's error, are also of that error's own type (e.g. `duckdb.IOException`, or PyYAML's
+`ScannerError` with its `problem_mark`), with its message, and has it as its `__cause__`:
+
+| Raised by | Exception | Also a |
+|---|---|---|
+| `Config.from_yaml`: text that isn't YAML | `ConfigSyntaxError` | PyYAML's error, `ValueError` |
+| `Config.from_yaml`: a configuration that doesn't validate | `ConfigValidationError` | `pydantic.ValidationError`, `ValueError` |
+| `Config.from_yaml`, `include_bundles`: an `include` matching no file, an included file that isn't YAML | `ConfigError` | `ValueError` |
+| `CheckExecutor(config)`: a `database_setup` that fails | `DatabaseSetupError` | `DatabaseError`, DuckDB's error |
+| `CheckExecutor(config)`: a `database_accessor` that isn't attached | `DatabaseError` | |
+| `CheckExecutor(config)`: an extension that can't be installed or loaded | `ExtensionError` | |
+| `CheckExecutor(config)`: a `log_path` that can't be written | `KoalityError` | |
+| `executor.run()`: a missing table, data that can't be loaded, results that can't be written | `DatabaseError` | |
+
+`Config.model_validate` (pydantic's) raises pydantic's `ValidationError`, and an included file that can't be read an
+`OSError`.
+
+```python
+from pathlib import Path
+
+from koality import CheckExecutor
+from koality.exceptions import ConfigError, DatabaseError, KoalityError
+from koality.models import Config
+
+try:
+    config = Config.from_yaml(Path("checks.yaml").read_text(), path="checks.yaml")
+    with CheckExecutor(config) as executor:
+        executor.run()
+except ConfigError as e:
+    print(f"The configuration is invalid: {e}")
+except DatabaseError as e:
+    # The database's own error is its __cause__
+    print(f"The database failed: {e}")
+except KoalityError as e:
+    print(f"The run stopped: {e}")
 ```
 
 ### 3. Run Checks via CLI
@@ -261,22 +308,40 @@ koality validate --config_path checks.yaml
 The configuration is loaded as `koality run` loads it, so pass the same `-o` overwrites and `-dsv` variables (or set
 `DATABASE_SETUP_VARIABLES`); an undefined `${VAR_NAME}` in `database_setup` is reported as an error.
 
-With `--connect`, koality also runs `database_setup` and looks up every table the checks read, with each check,
-filter, join and date column, without reading any data. All missing tables and columns are reported at once:
+With `--connect`, koality also runs `database_setup` and binds the queries a run would send, without reading any data,
+so that it fails where the run would ([#650](https://github.com/ottogroup/koality/issues/650)):
+
+- **At the source:** each table's fetch query, each query of the aggregates
+  [computed at the source](configuration.md#computing-aggregates-at-the-source), each `FreshnessCheck`'s and
+  `DateGapCheck`'s source query, and each query of a two-table check's side in another database. A DuckDB catalog
+  (a DuckDB file, Postgres, MySQL, SQLite, ...) binds a `LIMIT 0` of it, which DuckDB plans without reading rows;
+  BigQuery gets a dry run, Snowflake and Redshift an `EXPLAIN`.
+- **In DuckDB:** each check's own queries (its data check and its value), on empty tables with the columns and types
+  the source's queries return, or without a `database_accessor` on the tables themselves. So a type error (e.g. a
+  regex of a number) or a function DuckDB lacks is found too, not only a missing table or column.
+
+The problems of all checks are reported at once, each with the check and the error as the run reports it (its first
+error: a query with two missing columns names one), variables' values masked:
 
 ```bash
 koality validate --config_path checks.yaml --connect -dsv PROJECT_ID=my-gcp-project
 ```
 
 ```text
-Error: Configuration 'checks.yaml' reads tables or columns that don't exist or can't be read:
-- bundle 'orders', check 0 (NullRatioCheck): column 'amout' not found in table 'orders'
-- bundle 'orders', check 2 (CountCheck): table 'returns' can't be read: Catalog Error: Table with name returns does not exist!
+Error: Configuration 'checks.yaml' would fail when run:
+- bundle 'orders', check 0 (NullRatioCheck): Failed to load data for table orders: Binder Error: Referenced column "amout" not found in FROM clause! Candidate bindings: "amount"
+- bundle 'orders', check 2 (CountCheck): Failed to load data for table returns: Catalog Error: Table with name returns does not exist! Did you mean "orders"?
+- bundle 'orders', check 3 (RegexMatchCheck): errored: amount is DECIMAL(18,2), not text, which a regex matches: set `cast: VARCHAR` on the check to match its text as DuckDB writes it (e.g. a DATE as 2024-01-31)
 ```
 
 `koality validate` exits with `0` if the configuration is valid and `2` otherwise, like `koality run` for an invalid
-configuration. For BigQuery, columns are looked up in the dataset's `INFORMATION_SCHEMA.COLUMNS`, so no table is
-scanned.
+configuration. A table's fetch that fails is reported for the checks whose own rows fail it. BigQuery's dry run, and
+Snowflake's and Redshift's `EXPLAIN`, don't say the columns a query returns, so the checks' own queries on its data
+aren't bound in DuckDB there: an error only DuckDB raises (e.g. a type error) shows in the run. A source whose backend
+can't bind a query without running it has its tables and columns looked up by name instead. What only the diagnostics
+read is looked up by name (the key columns, as a run fetches only those the table has, and without a
+`database_accessor` a `CustomSqlCheck`'s `columns`). An error a query raises only on rows (e.g. a filter value that
+can't be cast to its column's type, or a text that isn't a date) shows in the run only.
 
 ### 5. Print Resolved Configuration
 
@@ -345,9 +410,9 @@ or all of their rows from a source that compares text by a collation (e.g. SQL S
 BigQuery) or computes none (Redshift) ([#607](https://github.com/ottogroup/koality/issues/607)).
 With `--connect`, `database_setup` runs as for `koality run`, the SQL is written for the attached database (e.g.
 BigQuery's own SQL and literals) with the checks the source computes, and each fetch query (or, without a
-`database_accessor`, each check's query) gets DuckDB's plan (`EXPLAIN`, which doesn't run the query). For BigQuery,
-each fetch query gets a dry run instead, which BigQuery validates without running it, for free: its plan shows the
-bytes the query would process, which is what a run is billed for.
+`database_accessor`, each check's query) gets DuckDB's plan (`EXPLAIN`, which doesn't run the query); for Snowflake and
+Redshift, their own `EXPLAIN`. For BigQuery, each fetch query gets a dry run instead, which BigQuery validates without
+running it, for free: its plan shows the bytes the query would process, which is what a run is billed for.
 
 For BigQuery, the queries' plans are followed by the run's estimate: the bytes processed and billed (at least 10 MiB
 per query, as BigQuery's on-demand pricing bills). With `--price-per-tib` (e.g. `6.25`, your region's on-demand price

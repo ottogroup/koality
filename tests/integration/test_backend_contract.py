@@ -22,6 +22,7 @@ import math
 import os
 import platform
 import statistics
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -1540,11 +1541,15 @@ def test_check_gives_the_same_result_on_every_backend(
     database_setup: str,
     make_executor: Callable[[Config], CheckExecutor],
 ) -> None:
-    """The check's value and result match the expectation computed by hand from the fixture data."""
+    """The check's value and result match the expectation computed by hand from the fixture data.
+
+    And `koality validate --connect`, binding its queries, finds no problem (https://github.com/ottogroup/koality/issues/650).
+    """
     if case.needs_structs and not backend.has_structs:
         pytest.skip(f"{backend.name} has no STRUCT type")
     executor = make_executor(_config(backend, database_setup, case.check))
 
+    assert executor.find_missing_columns() == []
     results = executor.run()
 
     assert not executor.check_errored, executor.result_dicts
@@ -1587,6 +1592,8 @@ def test_check_computed_at_the_source_gives_the_same_result(
         pytest.skip("Without a database_accessor, the checks read the source directly")
     executor = make_executor(_config(backend, database_setup, case.check, aggregate_at_source=True))
 
+    # Binding its source's aggregate (https://github.com/ottogroup/koality/issues/650)
+    assert executor.find_missing_columns() == []
     results = executor.run()
 
     assert not executor.check_errored, executor.result_dicts
@@ -2295,12 +2302,15 @@ def test_results_and_keys_persist_to_a_local_catalog(
     local: Backend,
     tmp_path: Path,
     make_executor: Callable[[Config], CheckExecutor],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """result_table and keys_table in an attached catalog: created, appended, and read back as adaptive history.
 
     DuckLake (https://github.com/ottogroup/koality/issues/446), and SQLite, which stores DATE and TIMESTAMP as text
-    (https://github.com/ottogroup/koality/issues/545).
+    (https://github.com/ottogroup/koality/issues/545). A run's two results are more than a batch, so they're appended
+    from a TEMP table (https://github.com/ottogroup/koality/issues/694).
     """
+    monkeypatch.setattr(DuckDBBackend, "INSERT_BATCH_SIZE", 1)
     if local.name in ("sqlite", "ducklake") and (reason := _extension_unavailable(local.name)):
         pytest.skip(f"DuckDB's {local.name} extension is not available: {reason}")
     assert local.database_setup is not None
@@ -2364,6 +2374,25 @@ def test_results_and_keys_persist_to_a_local_catalog(
     ]
     # The null amount's row, written once
     assert len(keys) == 1
+    # Only the given checks' rows, filtered in the catalog (https://github.com/ottogroup/koality/issues/671)
+    dates = (dt.date(2024, 1, 1), dt.date(2024, 1, 11))
+    metrics = ["row_count", "amount_null_ratio"]
+    own = executor.backend.read_results(
+        "results",
+        "IDENTIFIER",
+        metrics,
+        dates,
+        result_keys=[("row_count", "ShopOrders", "*", "ALL")],
+    )
+    others = executor.backend.read_results(
+        "results",
+        "IDENTIFIER",
+        metrics,
+        dates,
+        result_keys=[("row_count", "ShopOrders", None, "shop=A")],
+    )
+    assert sorted((row["METRIC_NAME"], row["COLUMN"]) for row in own) == [("row_count", "*")] * 4
+    assert others == []
 
 
 def test_an_attached_delta_table_is_named_like_its_catalog_and_results_go_to_tables_of_their_own(
@@ -2515,6 +2544,83 @@ def test_results_persist_to_mysql(
     ]
     assert types["DATE"] == "date"
     assert types["VALUE"] == "double"
+
+
+RACE_RUNS = 8
+
+
+@pytest.mark.services
+@pytest.mark.parametrize(
+    ("service", "drop"),
+    [
+        ("postgres_service", "CALL postgres_execute('src', 'DROP TABLE IF EXISTS {table}')"),
+        ("mysql_service", "CALL mysql_execute('src', 'DROP TABLE IF EXISTS {table}')"),
+        ("mariadb_service", "CALL mysql_execute('src', 'DROP TABLE IF EXISTS {table}')"),
+    ],
+)
+def test_runs_creating_result_and_keys_tables_together_all_persist(
+    service: str,
+    drop: str,
+    request: pytest.FixtureRequest,
+) -> None:
+    """Runs writing a result_table and keys_table that don't exist yet, at once, all persist their rows.
+
+    Postgres fails a CREATE TABLE IF NOT EXISTS racing another's (https://github.com/ottogroup/koality/issues/678), and
+    MySQL's extension sends it as a DROP TABLE IF EXISTS and a CREATE, which dropped another run's table with its rows.
+    """
+    setup = request.getfixturevalue(service).database_setup
+    day = dt.date(2024, 1, 10)
+    result = {
+        "DATE": day,
+        "METRIC_NAME": "row_count",
+        "TABLE": "t",
+        "IDENTIFIER": "ALL",
+        "VALUE": 1.0,
+        "RESULT": "FAIL",
+    }
+    key = {"DATE": day, "METRIC_NAME": "row_count", "TABLE": "t", "IDENTIFIER": "ALL", "KEYS": "{}"}
+    # A few rounds, as a race needn't happen in each
+    for _ in range(3):
+        conn = _connect(setup)
+        try:
+            for table in ("race_results", "race_keys"):
+                conn.execute(drop.format(table=table))
+        finally:
+            conn.close()
+        connections = [_connect(setup) for _ in range(RACE_RUNS)]
+        ready = threading.Barrier(RACE_RUNS)
+        errors: list[BaseException] = []
+
+        def write(
+            run: int,
+            conn: duckdb.DuckDBPyConnection,
+            ready: threading.Barrier = ready,
+            errors: list[BaseException] = errors,
+        ) -> None:
+            backend = DuckDBBackend(conn, "src", None)
+            ready.wait()
+            try:
+                now = dt.datetime(2024, 1, 10, 0, 0, run, tzinfo=dt.UTC)
+                backend.write_run(("race_results", [result]), ("race_keys", [key]), "IDENTIFIER", now)
+            except DatabaseError as e:
+                errors.append(e)
+
+        threads = [threading.Thread(target=write, args=item) for item in enumerate(connections)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        for conn in connections:
+            conn.close()
+
+        assert not errors, [f"{error}: {error.__cause__}" for error in errors]
+        conn = _connect(setup)
+        try:
+            for table in ("race_results", "race_keys"):
+                written = conn.execute(f'SELECT DISTINCT "INSERT_TIMESTAMP" FROM src.{table}').fetchall()  # noqa: S608
+                assert len(written) == RACE_RUNS, table
+        finally:
+            conn.close()
 
 
 def test_open_threshold_is_null_in_a_catalog_without_infinity_without_accessor(

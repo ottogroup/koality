@@ -161,7 +161,7 @@ def test_missing_columns_of_the_selected_checks(tmp_path: Path) -> None:
     executor = CheckExecutor(config, selection=Selection(bundles=["products"]))
     try:
         (problem,) = executor.find_missing_columns()
-        assert problem.startswith("bundle 'products', check 0 (CountCheck): table 'products' can't be read")
+        assert problem.startswith("bundle 'products', check 0 (CountCheck): Failed to load data for table products")
         executor.selection = Selection(tags=["nightly"])
         assert executor.find_missing_columns() == []
     finally:

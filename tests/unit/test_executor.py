@@ -1279,6 +1279,44 @@ def test_selection() -> None:
         Selection(check_types=["Count"]).check(config)
 
 
+def test_a_selection_of_a_single_name_selects_that_one() -> None:
+    """A name given as text is one name, not each name that is part of it (https://github.com/ottogroup/koality/issues/698)."""
+    config = _tagged_config()
+    config.check_bundles.append(config.check_bundles[1].model_copy(update={"name": "orders_eu"}))
+
+    selection = Selection(bundles="orders_eu", tags="daily")
+
+    assert selection == Selection(bundles=["orders_eu"], tags=["daily"])
+    assert selection.positions(config) == [("orders_eu", 0)]
+    assert selection._replace(bundles="orders").bundles == ("orders",)
+    assert Selection(bundles=None, tags="") == Selection()  # ty: ignore[invalid-argument-type]
+    selection.check(config)
+
+
+def test_executor_refuses_a_selection_of_what_the_config_lacks(tmp_path: Path) -> None:
+    """A misspelled bundle doesn't run no check and read green; the log file says it, as `koality run --bundle`'s.
+
+    https://github.com/ottogroup/koality/issues/698
+    """
+    config = _tagged_config()
+    config.defaults.log_path = str(tmp_path / "run.log")
+
+    with pytest.raises(KoalityError, match="No bundle named 'nope'; the bundles are 'orders', 'products'"):
+        CheckExecutor(config, selection=Selection(bundles=["nope"]), send_alerts=False)
+
+    assert "KoalityError" in (tmp_path / "run.log").read_text(encoding="utf-8")
+    # Also one set afterwards, for a run of days too; written to the log file, not alerted
+    executor = CheckExecutor(config)
+    executor._send_run_error_alerts = lambda *_, **__: pytest.fail("alerted")  # noqa: SLF001
+    executor.selection = Selection(bundles=["nope"])
+    (tmp_path / "run.log").unlink()
+    with pytest.raises(KoalityError, match="No bundle named 'nope'"):
+        executor.run([dt.date(2024, 1, 1)])
+    assert "KoalityError" in (tmp_path / "run.log").read_text(encoding="utf-8")
+    # Not read as a clean run
+    assert (executor.check_failed, executor.check_errored, executor.result_dicts) == (True, True, [])
+
+
 def test_executor_creates_the_selected_checks() -> None:
     """With their positions in the configuration, which the report names them by."""
     executor = CheckExecutor(_tagged_config(), selection=Selection(tags=["nightly", "daily"]))
@@ -1437,3 +1475,14 @@ def test_athena_computes_no_set_with_numbers_at_the_source() -> None:
 
     assert check.source_aggregate(AthenaBackend(duckdb.connect(), "src", _provider("athena"))) is None
     assert check.source_aggregate(DuckDBBackend(duckdb.connect(), "src", _provider("duckdb"))) is not None
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("keyword", ["duckdb_connection", "send_alert", "verbos"])
+def test_executor_rejects_an_unknown_keyword(minimal_config: Config, keyword: str) -> None:
+    """A misspelled option isn't ignored, e.g. send_alert=False sending the alerts.
+
+    https://github.com/ottogroup/koality/issues/695
+    """
+    with pytest.raises(TypeError, match=f"unexpected keyword argument '{keyword}'"):
+        CheckExecutor(minimal_config, duckdb.connect(), **{keyword: False})
