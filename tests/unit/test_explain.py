@@ -140,7 +140,7 @@ def test_adaptive_thresholds_are_explained() -> None:
                             "check_type": "NullRatioCheck",
                             "check_column": "y",
                             "upper_threshold": 0.5,
-                            "adaptive_thresholds": {"exclude_failed": True},
+                            "adaptive_thresholds": {"exclude_failed": True, "period": 7},
                         },
                     ],
                 },
@@ -153,7 +153,10 @@ def test_adaptive_thresholds_are_explained() -> None:
     check, excluding = explanation["checks"]
     assert check["adaptive_thresholds"]["method"] == "zscore"
     assert excluding["adaptive_thresholds"]["exclude_failed"] is True
-    assert "(iqr, failed and warned days left out), within the above" in to_text(explanation)
+    assert (
+        "results of the 196 days before, one every 7 days, in result_table (iqr, failed and warned days left out), "
+        "within the above; with fewer than 7 results"
+    ) in to_text(explanation)
     assert (
         "  Passes if the result is <= 0.5\n"
         "  Adaptive: the upper threshold from its results of the 28 days before in result_table (zscore, factor 2.0), "

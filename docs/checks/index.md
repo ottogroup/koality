@@ -219,6 +219,12 @@ check_bundles:
           method: iqr             # iqr | zscore | pct_change
           window_days: 28         # the history: the 28 days before the check's date
           min_history: 7          # warm-up: until 7 of them have a value, only the fixed thresholds apply
+      - check_type: CountCheck
+        check_column: shop_id
+        adaptive_thresholds:
+          period: 7               # only the same weekday: for data with a weekly pattern
+          window_days: 56         # the 8 same weekdays before (by default 28 of them: 196 days)
+          min_history: 4
       - check_type: NullRatioCheck
         check_column: customer_id
         adaptive_thresholds:
@@ -236,24 +242,32 @@ From them, `method` sets the thresholds:
 | `zscore` | the mean ± `factor` × the standard deviation | 3 |
 | `pct_change` | the mean ± `factor` × the mean (e.g. 0.5: ±50%); for values that barely vary | 0.5 |
 
+- **Weekly patterns:** with `period`, only every `period`th day before the check's date counts (as
+  [`RelChangeCheck`'s](rel_change.md)), e.g. `period: 7`: the same weekday, so that fewer rows on weekends neither
+  fail every weekend nor widen the weekdays' thresholds. `window_days` then holds `window_days // period` such days
+  (by default 28 of them: `window_days` is 28 × `period`, at most 3660), which `min_history` counts: by default 7, or
+  those days if they're fewer (`window_days: 28` with `period: 7`: 4, so that a single day without a value means
+  only the configured thresholds apply).
 - **Hard limits:** the thresholds from history lie within the configured `lower_threshold` and `upper_threshold`,
   which always apply. `how: upper` or `how: lower` takes only one threshold from history; the other stays as
   configured.
 - **Warm-up:** with fewer than `min_history` values (e.g. the first runs, or after a new identifier), only the
   configured thresholds apply.
 - **Earlier anomalies:** by default, a value that failed (or warned) stays in the history, so one anomaly widens the
-  `zscore` thresholds (and, less so, `pct_change`'s) of the next `window_days` days, until later anomalies pass;
+  `zscore` thresholds (and, less so, `pct_change`'s) of the next `window_days` days (with `period`, of the same
+  days of the period only), until later anomalies pass;
   `iqr` barely moves, so it's the method to prefer for data with anomalies. `exclude_failed: true` leaves out the
   days whose last result with a value was `FAIL` or `WARN` (not `MONITOR_ONLY`, which isn't compared, nor a later
   `ERROR`); they count as days without
-  a value towards `min_history`, so leave room: with `min_history` equal to `window_days` (the default below 7 days),
-  a single failed day means only the configured thresholds apply for the next `window_days` days, with a warning.
+  a value towards `min_history`, so leave room: with `min_history` equal to the window's days (`window_days //
+  period`, the default below 7 of them), a single failed day means only the configured thresholds apply until it
+  leaves the window, with a warning.
   Its trade-offs:
     - The history loses the normal days that failed too: with `zscore` and a small `factor` (e.g. 2, which fails
       about one normal day in 20), the thresholds narrow run by run. Keep `zscore`'s default `factor` of 3.
-    - A lasting change of level, or a recurring one (e.g. fewer rows on weekends), keeps failing until fewer than
-      `min_history` values remain in the window; then the configured thresholds apply, and the new level's values
-      make up the history from there on. A history of identical values (see below) thus stays locked at that value.
+    - A lasting change of level, or a recurring one (e.g. fewer rows on weekends, which `period` avoids), keeps
+      failing until fewer than `min_history` values remain in the window; then the configured thresholds apply, and
+      the new level's values make up the history from there on. A history of identical values (see below) thus stays locked at that value.
 - **Results:** the applied thresholds are the result's `LOWER_THRESHOLD` and `UPPER_THRESHOLD`, in the failure
   message, the [reports](../results.md#reports) and `result_table`. Rounded outwards to six significant digits,
   without counting a bound's floating-point error (e.g. 0.105, not 0.105001).
