@@ -293,10 +293,13 @@ def _choose_date(
     for candidate in dates:
         # Quoted if named like a keyword (https://github.com/ottogroup/koality/issues/306)
         date_expression = backend.date_column(backend.column(_check_column(candidate)))
+        # Not DuckDB's (or Postgres') infinite dates, which Python reads as 0001-01-01 and 9999-12-31, a date no
+        # row has then (https://github.com/ottogroup/koality/issues/717)
+        dated = f"{date_expression} BETWEEN {backend.date_literal('0001-01-01')} AND"
         try:
             [(latest, latest_not_ahead)] = backend.query(
-                f"SELECT MAX({date_expression}), "  # noqa: S608
-                f"MAX(CASE WHEN {date_expression} <= {backend.date_literal(ahead)} THEN {date_expression} END) "
+                f"SELECT MAX(CASE WHEN {dated} {backend.date_literal('9999-12-31')} THEN {date_expression} END), "  # noqa: S608
+                f"MAX(CASE WHEN {dated} {backend.date_literal(ahead)} THEN {date_expression} END) "
                 f"FROM {backend.table_ref(table)}",
             ).fetchall()
         except duckdb.Error as e:

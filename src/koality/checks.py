@@ -38,6 +38,7 @@ from koality.utils import (
     day_of,
     day_start,
     execute_query,
+    fetch_rows,
     flat_column,
     format_filter_value,
     format_sql,
@@ -1164,7 +1165,7 @@ class DataQualityCheck(abc.ABC):
                 None,
             )
             # Some errors (e.g. a failed cast) are raised only while the rows are fetched
-            data = [dict(zip(result.columns, row, strict=False)) for row in result.fetchall()]
+            data = [dict(zip(result.columns, row, strict=False)) for row in fetch_rows(result)]
         except duckdb.InterruptException:
             # Not the check's error: the run stops (https://github.com/ottogroup/koality/issues/395)
             raise

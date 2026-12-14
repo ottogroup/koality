@@ -4,6 +4,7 @@
 https://github.com/ottogroup/koality/issues/409
 """
 
+import math
 from pathlib import Path
 from typing import Any
 
@@ -111,3 +112,89 @@ def test_open_thresholds_round_trip_through_json() -> None:
     assert '"upper_threshold":"Infinity"' in text
     assert '"lower_threshold":"-Infinity"' in text
     assert Config.model_validate_json(text) == config
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        pytest.param({"defaults": {"upper_threshold": math.inf, "lower_threshold": 1}}, id="global default"),
+        pytest.param({"defaults": {"lower_threshold": -math.inf, "upper_threshold": 5}}, id="global default -inf"),
+        pytest.param(
+            {"checks": [COUNT | {"lower_threshold": 1, "filters": {"f": {"column": "x", "value": math.inf}}}]},
+            id="filter value",
+        ),
+        pytest.param(
+            {
+                "checks": [
+                    COUNT
+                    | {
+                        "lower_threshold": 1,
+                        "filters": {"f": {"column": "x", "value": [-math.inf, "a"], "operator": "IN"}},
+                    },
+                ],
+            },
+            id="filter values",
+        ),
+        pytest.param(
+            {
+                "checks": [
+                    {"check_type": "RangeRatioCheck", "check_column": "x", "lower_threshold": 1}
+                    | {"min_value": -math.inf, "max_value": math.inf},
+                ],
+            },
+            id="range bounds",
+        ),
+        pytest.param(
+            {
+                "checks": [
+                    {"check_type": "ValueSetCheck", "direction": "values_in_set", "check_column": "x"}
+                    | {"value_set": [math.inf, 1.5, "a"], "lower_threshold": 1},
+                ],
+            },
+            id="value set",
+        ),
+        pytest.param(
+            {"checks": [COUNT | {"lower_threshold": 1, "adaptive_thresholds": {"factor": math.inf}}]},
+            id="adaptive factor",
+        ),
+    ],
+)
+def test_infinite_values_round_trip_through_json(fields: dict[str, Any]) -> None:
+    """Not only thresholds: also the floats a value of text or a number can be (https://github.com/ottogroup/koality/issues/722)."""
+    checks = fields.get("checks", [COUNT])
+    config = Config.model_validate(
+        {
+            "name": "shop",
+            "defaults": {"table": "orders", "result_table": "r", **fields.get("defaults", {})},
+            "check_bundles": [{"name": "orders", "checks": checks}],
+        },
+    )
+
+    assert Config.model_validate_json(config.model_dump_json()) == config
+
+
+def test_text_like_infinity_and_nan_read_back_as_they_are() -> None:
+    """Text that names them stays text, a NaN value a float: JSON's Infinity and NaN, not "Infinity" or null."""
+    nan_filter = {"f": {"column": "x", "value": math.nan}, "g": {"column": "y", "value": "Infinity"}}
+    config = Config.model_validate(
+        {
+            "name": "shop",
+            "check_bundles": [
+                {
+                    "name": "orders",
+                    "checks": [
+                        COUNT | {"table": "orders", "lower_threshold": 1, "filters": nan_filter},
+                        {"check_type": "ValueSetCheck", "direction": "values_in_set", "table": "orders"}
+                        | {"check_column": "x", "value_set": ["Infinity", "-Infinity", math.inf], "lower_threshold": 1},
+                    ],
+                },
+            ],
+        },
+    )
+
+    again = Config.model_validate_json(config.model_dump_json())
+
+    count, value_set = again.check_bundles[0].checks
+    assert math.isnan(count.filters["f"].value)
+    assert count.filters["g"].value == "Infinity"
+    assert value_set.value_set == {"Infinity", "-Infinity", math.inf}

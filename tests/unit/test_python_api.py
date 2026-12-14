@@ -150,6 +150,23 @@ def test_a_failing_database_setup_is_a_database_error() -> None:
     assert str(unpickled) == str(excinfo.value)
 
 
+@pytest.mark.parametrize("last", ["SELECT error('boom')", "SELECT CAST('x' AS INTEGER) FROM range(3)"])
+def test_a_database_setup_ending_in_a_failing_select_fails(last: str) -> None:
+    """Its last statement runs too, also a SELECT (https://github.com/ottogroup/koality/issues/728)."""
+    with pytest.raises(DatabaseSetupError):
+        CheckExecutor(_config(database_setup=f"CREATE TABLE orders AS SELECT 1 AS amount; {last}"), send_alerts=False)
+
+
+def test_a_database_setup_ending_in_a_select_runs() -> None:
+    """Its result isn't left unfinished on the connection, which the checks then use."""
+    executor = CheckExecutor(
+        _config(database_setup="CREATE TABLE orders AS SELECT 1 AS amount; SELECT * FROM range(10000)"),
+        send_alerts=False,
+    )
+
+    assert [result["RESULT"] for result in executor()] == ["SUCCESS"]
+
+
 def test_an_include_matching_no_file_is_a_config_error() -> None:
     """A ValueError too, as it was."""
     with pytest.raises(ConfigError, match=r"include 'nope/\*\.yaml' matches no file") as excinfo:

@@ -55,7 +55,14 @@ from koality.checks import (
     staged_table_ref,
     validate_table_name,
 )
-from koality.exceptions import CheckError, DatabaseError, DatabaseSetupError, KoalityError, wrapped_error
+from koality.exceptions import (
+    CheckError,
+    ConfigError,
+    DatabaseError,
+    DatabaseSetupError,
+    KoalityError,
+    wrapped_error,
+)
 from koality.extensions import connect, load_extensions
 from koality.models import (
     _CHECK_FIELDS_BY_TYPE,
@@ -466,6 +473,15 @@ def _create_checks(config: Config, database_provider: DatabaseProvider | None) -
                     raise
                 msg = f"Bundle {check_bundle.name!r}, check {index} ({check_config.check_type}): {e}"
                 raise type(e)(msg) from e
+            except OverflowError as e:
+                # A day it reads beyond the range of dates, e.g. of a window before 0001-01-03
+                # (https://github.com/ottogroup/koality/issues/699)
+                day = next((spec.value for _, _, spec in _all_filters(check_config) if spec.type == "date"), None)
+                msg = (
+                    f"Bundle {check_bundle.name!r}, check {index} ({check_config.check_type}): the days it reads "
+                    f"around its date filter's day ({day}) are beyond the range of dates, 0001-01-01 to 9999-12-31"
+                )
+                raise ConfigError(msg) from e
             # With the DATE its results are written with: results of another day can be told apart (e.g. a
             # MatchRateCheck's of filters_left), but a check without a date filter's value writes the run's day, as
             # one of `today` does, and so does a fixed date on that day (https://github.com/ottogroup/koality/issues/463)
@@ -1868,7 +1884,10 @@ class CheckExecutor:
         (https://github.com/ottogroup/koality/issues/693).
         """
         try:
-            self.duckdb_client.query(self.config.database_setup)
+            # All its statements run to their end: query() wouldn't run a last SELECT, nor raise its error
+            # (https://github.com/ottogroup/koality/issues/728)
+            self.duckdb_client.execute(self.config.database_setup)
+            self.duckdb_client.complete()
         except duckdb.InterruptException:
             raise
         except duckdb.Error as e:

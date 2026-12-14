@@ -29,6 +29,7 @@ from koality.backends.snowflake import _double_quoted, datetime_format
 from koality.exceptions import DatabaseError
 from koality.utils import (
     EPOCH_FORMATS,
+    fetch_rows,
     format_filter_value,
     literal_with,
     quote_identifier,
@@ -442,7 +443,8 @@ class RedshiftBackend(Backend):
             f"""AND "METRIC_NAME" IN ({metrics}){keys} AND "RESULT" <> 'ERROR' AND "VALUE" IS NOT NULL"""
         )
         try:
-            rows = self.query(sql).fetchall()
+            # INSERT_TIMESTAMP without Python's time zones (https://github.com/ottogroup/koality/issues/724)
+            rows = fetch_rows(self.query(sql))
         except duckdb.Error as e:
             if _is_table_not_found(e):
                 log.warning(
