@@ -6,9 +6,11 @@ import datetime as dt
 import itertools
 import logging
 import math
+import random
+import time
 import uuid
-from collections.abc import Iterable, Mapping, Sequence
-from typing import Any, ClassVar
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from typing import Any, ClassVar, NamedTuple
 
 import duckdb
 
@@ -60,6 +62,72 @@ def _negative_infinity(value: object) -> bool:
         except ValueError:
             return False
     return isinstance(value, float) and value == -math.inf
+
+
+# Types of attached databases whose writes to two tables DuckDB commits in one transaction of theirs
+# (https://github.com/ottogroup/koality/issues/679); the tables are created before it, as MySQL commits a CREATE at once
+_TRANSACTIONAL = frozenset({"duckdb", "ducklake", "mysql", "postgres", "sqlite"})
+# Types of attached databases whose extension drops a table it creates IF NOT EXISTS before creating it
+_DROPS_ON_CREATE = frozenset({"mysql"})
+# SQLite's errors when another connection holds the lock a statement needs (SQLITE_BUSY, SQLITE_LOCKED)
+_LOCKED = ("database is locked", "database table is locked")
+_NEITHER = "so neither the run's results nor its keys were persisted"
+#: Seconds to wait, about half a minute in all, before each try again of a write that found its database locked
+LOCK_RETRY_DELAYS: tuple[float, ...] = (0.1, 0.2, 0.5, 1.0, 2.0, 4.0, 8.0, 15.0)
+
+
+class _Insert(NamedTuple):
+    """An INSERT of a run's `what` ("results" or "keys") into `target`, its table created by `create` if needed."""
+
+    what: str
+    target: str
+    create: str
+    rows: Sequence[dict]
+    # The table's columns and their types, INSERT_TIMESTAMP's `timestamp` (SQL of a parameter) of `insert_timestamp`
+    columns: dict[str, str]
+    insert_timestamp: dt.datetime
+    timestamp: str
+    # The path and type of the attached database `target` is in (see `DuckDBBackend._database_of`)
+    database: tuple[str | None, str | None]
+
+
+def _is_locked(error: duckdb.Error) -> bool:
+    """Return whether `error` is SQLite's that another connection holds the lock its statement needs."""
+    return any(message in str(error) for message in _LOCKED)
+
+
+def _retrying_locks[T](attempt: Callable[[], T]) -> T:
+    """Return `attempt()`, called again after `LOCK_RETRY_DELAYS` while it fails on a locked database (`_is_locked`).
+
+    So that runs that overlap don't lose their results to one another's writes, which are short; SQLite's busy timeout
+    doesn't wait for a lock that a connection's transaction would upgrade to (https://github.com/ottogroup/koality/issues/680).
+    """
+    for delay in (*LOCK_RETRY_DELAYS, None):
+        try:
+            return attempt()
+        except duckdb.Error as e:
+            if delay is None or not _is_locked(e):
+                raise
+            # Jittered, so that runs waiting together don't try together again
+            wait = delay * random.uniform(0.75, 1.25)  # noqa: S311 - not for security
+            log.warning("The database is locked, maybe by another run writing it: trying again in %.1f s", wait)
+            time.sleep(wait)
+    msg = "unreachable"
+    raise AssertionError(msg)
+
+
+def _together_failure(step: _Insert | str, inserts: list[_Insert]) -> str:
+    """Return the error of `inserts` in one transaction that failed at `step`: an insert, "begin" or "commit"."""
+    if isinstance(step, _Insert):
+        return f"Could not persist {step.what} to {step.target}, {_NEITHER}"
+    tables = " and ".join(f"the {insert.what} to {insert.target}" for insert in inserts)
+    if step == "commit":
+        # E.g. a connection lost after the database committed
+        return (
+            f"Could not commit the transaction of {tables}; they may have been persisted: look for INSERT_TIMESTAMP "
+            f"{inserts[0].insert_timestamp}"
+        )
+    return f"Could not {step} the transaction of {tables}, {_NEITHER}"
 
 
 def _finite(value: object) -> object:
@@ -257,91 +325,246 @@ class DuckDBBackend(Backend):
         """Append failing rows' keys to `keys_table` in one INSERT, of a bound list per column or a TEMP table."""
         return self._append(keys_table, rows, keys_columns(identifier_column, self.TYPE_NAMES), now, "keys")
 
+    def write_run(
+        self,
+        results: tuple[str, list[dict]] | None,
+        keys: tuple[str, Sequence[dict]] | None,
+        identifier_column: str,
+        now: dt.datetime,
+    ) -> tuple[str | None, str | None]:
+        """Append a run's results and keys in one transaction, if both tables are in one database that takes part in it.
+
+        So that a run whose keys can't be written leaves no results behind, which a run again would append a second
+        time (https://github.com/ottogroup/koality/issues/679). The tables are created before, each committed on its
+        own, so that a CREATE that another run's raced doesn't fail the transaction
+        (https://github.com/ottogroup/koality/issues/678). Otherwise one after another (see `Backend.write_run`).
+        """
+        # A subclass that writes them its own way writes them so
+        own_writes = any(
+            getattr(type(self), name) is not getattr(DuckDBBackend, name)
+            for name in ("write_results", "write_keys", "_append")
+        )
+        if results is None or keys is None or own_writes:
+            return super().write_run(results, keys, identifier_column, now)
+        (result_table, result_rows), (keys_table, key_rows) = results, keys
+        try:
+            name, _, type_, _ = self._attached_database(result_table)
+            together = name is not None and type_ in _TRANSACTIONAL and self._attached_database(keys_table)[0] == name
+        except duckdb.Error:
+            # One after another, whose errors say which table failed
+            together = False
+        if not together:
+            return super().write_run(results, keys, identifier_column, now)
+        inserts = [
+            self._insert(keys_table, key_rows, keys_columns(identifier_column, self.TYPE_NAMES), now, "keys"),
+            self._insert(result_table, result_rows, result_columns(identifier_column, self.TYPE_NAMES), now, "results"),
+        ]
+        for insert in inserts:
+            try:
+                self._create_if_missing(insert)
+            except duckdb.Error as e:
+                msg = f"Could not persist {insert.what} to {insert.target}, {_NEITHER}"
+                raise DatabaseError(msg) from e
+        self._insert_together(inserts)
+        return inserts[1].target, inserts[0].target
+
+    def _insert_together(self, inserts: list["_Insert"]) -> None:
+        """Run `inserts` in one transaction, again while their database is locked (`_retrying_locks`).
+
+        Not COMMIT again, whose failure may have left the database's side of it, nor in the caller's transaction, which
+        only the caller can roll back.
+        """
+        # What's being done: "begin", an insert, or "commit"
+        current: list[_Insert | str] = ["begin"]
+
+        def insert_all() -> None:
+            current[0] = "begin"
+            self.duckdb_client.execute("BEGIN TRANSACTION")
+            try:
+                for current[0] in inserts:
+                    self._execute(current[0])
+            except BaseException:
+                with contextlib.suppress(duckdb.Error):
+                    self.duckdb_client.execute("ROLLBACK")
+                raise
+
+        try:
+            if self._in_transaction():
+                self._insert_in_callers_transaction(inserts)
+                return
+            _retrying_locks(insert_all)
+            current[0] = "commit"
+            try:
+                self.duckdb_client.execute("COMMIT")
+            except BaseException:
+                # Not after a COMMIT that failed and ended the transaction
+                with contextlib.suppress(duckdb.Error):
+                    self.duckdb_client.execute("ROLLBACK")
+                raise
+        except duckdb.Error as e:
+            raise DatabaseError(_together_failure(current[0], inserts)) from e
+        for insert in inserts:
+            self._warn_in_memory(insert)
+
+    def _insert_in_callers_transaction(self, inserts: list["_Insert"]) -> None:
+        """Run `inserts` in the caller's transaction, which holds them; once, as only the caller can roll it back."""
+        for insert in inserts:
+            try:
+                self._execute(insert)
+            except duckdb.Error as e:
+                msg = f"Could not persist {insert.what} to {insert.target}"
+                raise DatabaseError(msg) from e
+            self._warn_in_memory(insert)
+
+    def _in_transaction(self) -> bool:
+        """Return whether the connection is in a transaction, the caller's: else each statement is one of its own.
+
+        Not found out by a BEGIN that fails, which would abort the caller's transaction.
+        """
+        query = "SELECT current_transaction_id()"
+        return self.duckdb_client.execute(query).fetchall() == self.duckdb_client.execute(query).fetchall()
+
     def _append(self, table: str, rows: Sequence[dict], columns: dict[str, str], now: dt.datetime, what: str) -> str:
         """Append `rows` (their values of `columns`, `now` as INSERT_TIMESTAMP) to `table`, creating it if needed."""
-        target = qualify_table_name(self.database_accessor, table)
-        column_definitions = ", ".join(f"{quote_identifier(name)} {type_}" for name, type_ in columns.items())
-        column_list = ", ".join(quote_identifier(name) for name in columns)
+        insert = self._insert(table, rows, columns, now, what)
         try:
-            # One INSERT, so a failing row persists nothing and attached databases get a single statement
-            # A database without infinity (MySQL's DOUBLE, SQL Server's FLOAT) stores an open threshold as NULL
-            # (https://github.com/ottogroup/koality/issues/447, https://github.com/ottogroup/koality/issues/450)
+            self._create_if_missing(insert)
+            # One INSERT, so a failing row persists nothing and attached databases get a single statement; not tried
+            # again in the caller's transaction, which its failure aborted
+            if self._in_transaction():
+                self._execute(insert)
+            else:
+                _retrying_locks(lambda: self._execute(insert))
+        except duckdb.Error as e:
+            msg = f"Could not persist {what} to {insert.target}"
+            raise DatabaseError(msg) from e
+        self._warn_in_memory(insert)
+        return insert.target
+
+    def _insert(
+        self,
+        table: str,
+        rows: Sequence[dict],
+        columns: dict[str, str],
+        now: dt.datetime,
+        what: str,
+    ) -> "_Insert":
+        """Return the INSERT of `rows` (their values of `columns`, `now` as INSERT_TIMESTAMP) into `table`."""
+        target = self._target(table, what)
+        column_definitions = ", ".join(f"{quote_identifier(name)} {type_}" for name, type_ in columns.items())
+        try:
             database = self._database_of(table)
-            _, catalog_type = database
-            finite_only = catalog_type in _WITHOUT_INFINITY
-            # Only if it doesn't exist: Postgres checks CREATE on the schema even for CREATE TABLE IF NOT EXISTS, which
-            # a user who may only INSERT into the table lacks (https://github.com/ottogroup/koality/issues/187)
+            # A table made otherwise may have a TIMESTAMP WITH TIME ZONE, which DuckDB would read a naive value into in
+            # the session's time zone (https://github.com/ottogroup/koality/issues/684)
+            with_time_zone = False
             if self._table_exists(target):
-                with_time_zone = self._has_time_zone(target)
-            else:
-                self.duckdb_client.sql(f"CREATE TABLE IF NOT EXISTS {target} ({column_definitions})")
-                with_time_zone = False
-            # Naive UTC, or into a TIMESTAMP WITH TIME ZONE its instant, which DuckDB would read a naive value into in
-            # the session's time zone (https://github.com/ottogroup/koality/issues/684). Bound naive and converted in
-            # SQL: an aware value would need Python's zoneinfo, which Windows has no database of
-            insert_timestamp = (now.astimezone(dt.UTC) if now.tzinfo else now).replace(tzinfo=None)
-            timestamp = "timezone('UTC', ?::TIMESTAMP)" if with_time_zone else "?::TIMESTAMP"
-            row_columns = {name: type_ for name, type_ in columns.items() if name != "INSERT_TIMESTAMP"}
-
-            def bound(batch: Iterable[dict]) -> list:
-                # Read once: a row of `_KeysRows` is made when read
-                batch = list(batch)
-                return [
-                    [_finite(row.get(name)) if finite_only else row.get(name) for row in batch] for name in row_columns
-                ]
-
-            # A list parameter per column, unnested into the rows: a statement of one parameter per value takes DuckDB
-            # about 20 KB of memory per row to prepare, gigabytes for a keys_table's many rows
-            # (https://github.com/ottogroup/koality/issues/553)
-            unnested = ", ".join(
-                f"UNNEST(?::{type_}[]) AS {quote_identifier(name)}" for name, type_ in row_columns.items()
-            )
-            if len(rows) <= self.INSERT_BATCH_SIZE:
-                selected = ", ".join(
-                    timestamp if name == "INSERT_TIMESTAMP" else quote_identifier(name) for name in columns
-                )
-                self.duckdb_client.execute(
-                    f"INSERT INTO {target} ({column_list}) SELECT {selected} FROM (SELECT {unnested})",  # noqa: S608
-                    # In the order of the statement's parameters: the timestamp's comes first
-                    [insert_timestamp, *bound(rows)],
-                ).fetchall()
-            else:
-                # Bound all at once, a keys_table's rows took about 1.5 KB of memory each, besides the rows
-                # themselves; a TEMP table holds them in DuckDB's format (https://github.com/ottogroup/koality/issues/694)
-                # Not a name of the caller's connection's TEMP tables
-                name = f"koality_append_rows_{uuid.uuid4().hex}"
-                staging = f'"temp".main.{name}'
-                staged_columns = ", ".join(
-                    f"{quote_identifier(column)} {type_}" for column, type_ in row_columns.items()
-                )
-                self.duckdb_client.execute(f"CREATE TEMP TABLE {name} ({staged_columns})")
-                try:
-                    for batch in itertools.batched(rows, self.INSERT_BATCH_SIZE):
-                        self.duckdb_client.execute(f"INSERT INTO {staging} SELECT {unnested}", bound(batch)).fetchall()
-                    selected = ", ".join(
-                        timestamp if column == "INSERT_TIMESTAMP" else quote_identifier(column) for column in columns
-                    )
-                    self.duckdb_client.execute(
-                        f"INSERT INTO {target} ({column_list}) SELECT {selected} FROM {staging}",  # noqa: S608
-                        [insert_timestamp],
-                    ).fetchall()
-                finally:
-                    # E.g. in a transaction that the failed INSERT aborted, which drops it anyway
-                    with contextlib.suppress(duckdb.Error):
-                        self.duckdb_client.execute(f"DROP TABLE IF EXISTS {staging}")
+                # A table without it fails at the INSERT, which says why
+                with contextlib.suppress(duckdb.BinderException):
+                    with_time_zone = self._has_time_zone(target)
         except duckdb.Error as e:
             msg = f"Could not persist {what} to {target}"
             raise DatabaseError(msg) from e
+        # MySQL's extension sends a CREATE TABLE IF NOT EXISTS of a table it doesn't know as a DROP TABLE IF EXISTS,
+        # then the CREATE: of another run's table too, with its rows (https://github.com/ottogroup/koality/issues/678)
+        if_not_exists = "" if database[1] in _DROPS_ON_CREATE else "IF NOT EXISTS "
+        return _Insert(
+            what,
+            target,
+            f"CREATE TABLE {if_not_exists}{target} ({column_definitions})",
+            rows,
+            columns,
+            # Naive UTC, or into a TIMESTAMP WITH TIME ZONE its instant. Bound naive and converted in SQL: an aware
+            # value would need Python's zoneinfo, which Windows has no database of
+            (now.astimezone(dt.UTC) if now.tzinfo else now).replace(tzinfo=None),
+            "timezone('UTC', ?::TIMESTAMP)" if with_time_zone else "?::TIMESTAMP",
+            database,
+        )
 
+    def _target(self, table: str, what: str) -> str:  # noqa: ARG002
+        """Return the reference `table`, which `what` ("results" or "keys") is written to, is written at."""
+        return qualify_table_name(self.database_accessor, table)
+
+    def _create_if_missing(self, insert: "_Insert") -> None:
+        """Create the table of `insert`, unless it exists, or another run created it meanwhile.
+
+        Only if it doesn't exist: Postgres checks CREATE on the schema even for CREATE TABLE IF NOT EXISTS, which a user
+        who may only INSERT into the table lacks (https://github.com/ottogroup/koality/issues/187). Postgres also fails
+        a CREATE TABLE IF NOT EXISTS while another session creates the same table (a unique violation in its catalog),
+        e.g. the first runs of configurations sharing `result_table` (https://github.com/ottogroup/koality/issues/678).
+        """
+        if self._table_exists(insert.target):
+            return
+        if self._in_transaction():
+            # The caller's, which a failure aborts
+            self.duckdb_client.execute(insert.create)
+            return
+        try:
+            _retrying_locks(lambda: self.duckdb_client.execute(insert.create))
+        except duckdb.Error:
+            if not self._table_exists(insert.target):
+                raise
+            log.info("%s was created by another session meanwhile", insert.target)
+
+    def _execute(self, insert: "_Insert") -> None:
+        """Run the INSERT of `insert`: of a bound list per column, or of a TEMP table its rows are bound into.
+
+        In one statement, so a failing row persists nothing and attached databases get a single statement.
+        """
+        target, columns = insert.target, insert.columns
+        column_list = ", ".join(quote_identifier(name) for name in columns)
+        # A database without infinity (MySQL's DOUBLE, SQL Server's FLOAT) stores an open threshold as NULL
+        # (https://github.com/ottogroup/koality/issues/447, https://github.com/ottogroup/koality/issues/450)
+        finite_only = insert.database[1] in _WITHOUT_INFINITY
+        row_columns = {name: type_ for name, type_ in columns.items() if name != "INSERT_TIMESTAMP"}
+
+        def bound(batch: Iterable[dict]) -> list:
+            # Read once: a row of `_KeysRows` is made when read
+            batch = list(batch)
+            return [[_finite(row.get(name)) if finite_only else row.get(name) for row in batch] for name in row_columns]
+
+        # A list parameter per column, unnested into the rows: a statement of one parameter per value takes DuckDB
+        # about 20 KB of memory per row to prepare, gigabytes for a keys_table's many rows
+        # (https://github.com/ottogroup/koality/issues/553)
+        unnested = ", ".join(f"UNNEST(?::{type_}[]) AS {quote_identifier(name)}" for name, type_ in row_columns.items())
+        selected = ", ".join(
+            insert.timestamp if name == "INSERT_TIMESTAMP" else quote_identifier(name) for name in columns
+        )
+        if len(insert.rows) <= self.INSERT_BATCH_SIZE:
+            self.duckdb_client.execute(
+                f"INSERT INTO {target} ({column_list}) SELECT {selected} FROM (SELECT {unnested})",  # noqa: S608
+                # In the order of the statement's parameters: the timestamp's comes first
+                [insert.insert_timestamp, *bound(insert.rows)],
+            ).fetchall()
+            return
+        # Bound all at once, a keys_table's rows took about 1.5 KB of memory each, besides the rows themselves; a TEMP
+        # table holds them in DuckDB's format (https://github.com/ottogroup/koality/issues/694), also in the transaction
+        # of a run's results and keys. Not a name of the caller's connection's TEMP tables
+        name = f"koality_append_rows_{uuid.uuid4().hex}"
+        staging = f'"temp".main.{name}'
+        staged_columns = ", ".join(f"{quote_identifier(column)} {type_}" for column, type_ in row_columns.items())
+        self.duckdb_client.execute(f"CREATE TEMP TABLE {name} ({staged_columns})")
+        try:
+            for batch in itertools.batched(insert.rows, self.INSERT_BATCH_SIZE):
+                self.duckdb_client.execute(f"INSERT INTO {staging} SELECT {unnested}", bound(batch)).fetchall()
+            self.duckdb_client.execute(
+                f"INSERT INTO {target} ({column_list}) SELECT {selected} FROM {staging}",  # noqa: S608
+                [insert.insert_timestamp],
+            ).fetchall()
+        finally:
+            # E.g. in a transaction that the failed INSERT aborted, which drops it anyway
+            with contextlib.suppress(duckdb.Error):
+                self.duckdb_client.execute(f"DROP TABLE IF EXISTS {staging}")
+
+    def _warn_in_memory(self, insert: "_Insert") -> None:
+        """Warn that `insert`'s rows are lost when koality exits, if they're in an in-memory database koality opened."""
         # A path-less DuckDB database is in memory
-        if self.owns_connection and database == (None, "duckdb"):
+        if self.owns_connection and insert.database == (None, "duckdb"):
             log.warning(
                 "The %s were persisted to %s in an in-memory database and are lost when koality exits. "
                 "Attach a database file in database_setup and point the table at it.",
-                what,
-                target,
+                insert.what,
+                insert.target,
             )
-        return target
 
     def _has_time_zone(self, target: str) -> bool:
         """Return whether the INSERT_TIMESTAMP column of the table `target` is a TIMESTAMP WITH TIME ZONE."""
