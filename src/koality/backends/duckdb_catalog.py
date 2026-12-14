@@ -1,15 +1,25 @@
 # Copyright (c) 2026 koality maintainers
 """The default backend: any database DuckDB attaches as a catalog (DuckDB files, Postgres, MySQL, SQLite, ...)."""
 
+import contextlib
 import datetime as dt
+import itertools
 import logging
 import math
-from collections.abc import Mapping
+import uuid
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, ClassVar
 
 import duckdb
 
-from koality.backends.base import HISTORY_COLUMNS, Backend, keys_columns, result_columns
+from koality.backends.base import (
+    HISTORY_COLUMNS,
+    Backend,
+    ResultKey,
+    keys_columns,
+    result_columns,
+    result_key_conditions,
+)
 from koality.exceptions import DatabaseError
 from koality.models import DatabaseProvider
 from koality.utils import (
@@ -172,6 +182,8 @@ class DuckDBBackend(Backend):
         identifier_column: str,
         metric_names: list[str],
         dates: tuple[dt.date, dt.date],
+        *,
+        result_keys: Iterable[ResultKey] | None = None,
     ) -> list[dict]:
         """Read `result_table` (as `write_results` writes it) with bound parameters; see `Backend.read_results`."""
         target = qualify_table_name(self.database_accessor, result_table)
@@ -195,14 +207,25 @@ class DuckDBBackend(Backend):
             for name in HISTORY_COLUMNS
         )
         metric_placeholders = ", ".join("?" for _ in metric_names)
+        key_values: list[str] = []
+
+        def parameter(value: str) -> str:
+            key_values.append(value)
+            return "?"
+
+        keys = result_key_conditions(
+            result_keys,
+            {"TABLE": '"TABLE"', "COLUMN": '"COLUMN"', "IDENTIFIER": quote_identifier(identifier_column)},
+            parameter,
+        )
         sql = (
             f"SELECT {selected} FROM {target} "  # noqa: S608
             'WHERE TRY_CAST("DATE" AS DATE) >= ? AND TRY_CAST("DATE" AS DATE) < ? '
-            f'AND "METRIC_NAME" IN ({metric_placeholders}) '
+            f'AND "METRIC_NAME" IN ({metric_placeholders}){keys} '
             """AND "RESULT" <> 'ERROR' AND "VALUE" IS NOT NULL"""
         )
         try:
-            rows = self.duckdb_client.execute(sql, [*dates, *metric_names]).fetchall()
+            rows = self.duckdb_client.execute(sql, [*dates, *metric_names, *key_values]).fetchall()
         except duckdb.CatalogException as e:
             if not self._table_exists(target):
                 # No run has written results yet
@@ -222,15 +245,19 @@ class DuckDBBackend(Backend):
         "timestamp": "TIMESTAMP",
     }
 
+    #: Rows bound in one statement; more are bound batch by batch into a TEMP table, appended to the table from there
+    #: in one INSERT (https://github.com/ottogroup/koality/issues/694)
+    INSERT_BATCH_SIZE: ClassVar[int] = 10_000
+
     def write_results(self, result_table: str, rows: list[dict], identifier_column: str, now: dt.datetime) -> str:
-        """Append `rows` to `result_table` in one INSERT with a bound list per column."""
+        """Append `rows` to `result_table` in one INSERT, of a bound list per column or a TEMP table (see `_append`)."""
         return self._append(result_table, rows, result_columns(identifier_column, self.TYPE_NAMES), now, "results")
 
-    def write_keys(self, keys_table: str, rows: list[dict], identifier_column: str, now: dt.datetime) -> str:
-        """Append failing rows' keys to `keys_table` in one INSERT with a bound list per column."""
+    def write_keys(self, keys_table: str, rows: Sequence[dict], identifier_column: str, now: dt.datetime) -> str:
+        """Append failing rows' keys to `keys_table` in one INSERT, of a bound list per column or a TEMP table."""
         return self._append(keys_table, rows, keys_columns(identifier_column, self.TYPE_NAMES), now, "keys")
 
-    def _append(self, table: str, rows: list[dict], columns: dict[str, str], now: dt.datetime, what: str) -> str:
+    def _append(self, table: str, rows: Sequence[dict], columns: dict[str, str], now: dt.datetime, what: str) -> str:
         """Append `rows` (their values of `columns`, `now` as INSERT_TIMESTAMP) to `table`, creating it if needed."""
         target = qualify_table_name(self.database_accessor, table)
         column_definitions = ", ".join(f"{quote_identifier(name)} {type_}" for name, type_ in columns.items())
@@ -253,25 +280,55 @@ class DuckDBBackend(Backend):
             # the session's time zone (https://github.com/ottogroup/koality/issues/684). Bound naive and converted in
             # SQL: an aware value would need Python's zoneinfo, which Windows has no database of
             insert_timestamp = (now.astimezone(dt.UTC) if now.tzinfo else now).replace(tzinfo=None)
+            timestamp = "timezone('UTC', ?::TIMESTAMP)" if with_time_zone else "?::TIMESTAMP"
+            row_columns = {name: type_ for name, type_ in columns.items() if name != "INSERT_TIMESTAMP"}
+
+            def bound(batch: Iterable[dict]) -> list:
+                # Read once: a row of `_KeysRows` is made when read
+                batch = list(batch)
+                return [
+                    [_finite(row.get(name)) if finite_only else row.get(name) for row in batch] for name in row_columns
+                ]
+
             # A list parameter per column, unnested into the rows: a statement of one parameter per value takes DuckDB
             # about 20 KB of memory per row to prepare, gigabytes for a keys_table's many rows
             # (https://github.com/ottogroup/koality/issues/553)
-            selected = ", ".join(
-                ("timezone('UTC', ?::TIMESTAMP)" if with_time_zone else "?::TIMESTAMP")
-                if name == "INSERT_TIMESTAMP"
-                else f"UNNEST(?::{type_}[])"
-                for name, type_ in columns.items()
+            unnested = ", ".join(
+                f"UNNEST(?::{type_}[]) AS {quote_identifier(name)}" for name, type_ in row_columns.items()
             )
-            values = [
-                insert_timestamp
-                if name == "INSERT_TIMESTAMP"
-                else [_finite(row.get(name)) if finite_only else row.get(name) for row in rows]
-                for name in columns
-            ]
-            self.duckdb_client.execute(
-                f"INSERT INTO {target} ({column_list}) SELECT {selected}",
-                values,
-            ).fetchall()
+            if len(rows) <= self.INSERT_BATCH_SIZE:
+                selected = ", ".join(
+                    timestamp if name == "INSERT_TIMESTAMP" else quote_identifier(name) for name in columns
+                )
+                self.duckdb_client.execute(
+                    f"INSERT INTO {target} ({column_list}) SELECT {selected} FROM (SELECT {unnested})",  # noqa: S608
+                    # In the order of the statement's parameters: the timestamp's comes first
+                    [insert_timestamp, *bound(rows)],
+                ).fetchall()
+            else:
+                # Bound all at once, a keys_table's rows took about 1.5 KB of memory each, besides the rows
+                # themselves; a TEMP table holds them in DuckDB's format (https://github.com/ottogroup/koality/issues/694)
+                # Not a name of the caller's connection's TEMP tables
+                name = f"koality_append_rows_{uuid.uuid4().hex}"
+                staging = f'"temp".main.{name}'
+                staged_columns = ", ".join(
+                    f"{quote_identifier(column)} {type_}" for column, type_ in row_columns.items()
+                )
+                self.duckdb_client.execute(f"CREATE TEMP TABLE {name} ({staged_columns})")
+                try:
+                    for batch in itertools.batched(rows, self.INSERT_BATCH_SIZE):
+                        self.duckdb_client.execute(f"INSERT INTO {staging} SELECT {unnested}", bound(batch)).fetchall()
+                    selected = ", ".join(
+                        timestamp if column == "INSERT_TIMESTAMP" else quote_identifier(column) for column in columns
+                    )
+                    self.duckdb_client.execute(
+                        f"INSERT INTO {target} ({column_list}) SELECT {selected} FROM {staging}",  # noqa: S608
+                        [insert_timestamp],
+                    ).fetchall()
+                finally:
+                    # E.g. in a transaction that the failed INSERT aborted, which drops it anyway
+                    with contextlib.suppress(duckdb.Error):
+                        self.duckdb_client.execute(f"DROP TABLE IF EXISTS {staging}")
         except duckdb.Error as e:
             msg = f"Could not persist {what} to {target}"
             raise DatabaseError(msg) from e

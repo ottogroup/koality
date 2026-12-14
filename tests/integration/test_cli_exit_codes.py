@@ -232,7 +232,16 @@ class TestRunExitCodes:
         config_path = _run_config(tmp_path, slow)
         _set_log_path(config_path, log_path)
         process = subprocess.Popen(  # noqa: S603 - the test's own interpreter
-            [sys.executable, "-c", "from koality.cli import cli; cli()", "run", "--config_path", str(config_path)],
+            [
+                sys.executable,
+                "-c",
+                "from koality.cli import cli; cli()",
+                "run",
+                "--config_path",
+                str(config_path),
+                # Not a terminal, where it's drawn by default
+                "--progress",
+            ],
             stderr=subprocess.PIPE,
             text=True,
         )

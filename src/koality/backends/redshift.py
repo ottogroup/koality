@@ -9,11 +9,19 @@ import datetime as dt
 import logging
 import math
 import re
+from collections.abc import Iterable, Sequence
 from typing import ClassVar
 
 import duckdb
 
-from koality.backends.base import HISTORY_COLUMNS, Backend, keys_columns, result_columns
+from koality.backends.base import (
+    HISTORY_COLUMNS,
+    Backend,
+    ResultKey,
+    keys_columns,
+    result_columns,
+    result_key_conditions,
+)
 from koality.backends.snowflake import _double_quoted, datetime_format
 from koality.exceptions import DatabaseError
 from koality.utils import (
@@ -410,6 +418,8 @@ class RedshiftBackend(Backend):
         identifier_column: str,
         metric_names: list[str],
         dates: tuple[dt.date, dt.date],
+        *,
+        result_keys: Iterable[ResultKey] | None = None,
     ) -> list[dict]:
         """Read `result_table` through Redshift, as `write_results` writes it; see `Backend.read_results`."""
         selected = ", ".join(
@@ -417,11 +427,16 @@ class RedshiftBackend(Backend):
             for name in HISTORY_COLUMNS
         )
         metrics = ", ".join(redshift_literal(name) for name in metric_names)
+        keys = result_key_conditions(
+            result_keys,
+            {"TABLE": '"TABLE"', "COLUMN": '"COLUMN"', "IDENTIFIER": quote_identifier(identifier_column)},
+            redshift_literal,
+        )
         sql = (
             f"SELECT {selected} FROM {self.table_ref(result_table)} "  # noqa: S608
             f'WHERE "DATE" >= {self.date_literal(dates[0].isoformat())} '
             f'AND "DATE" < {self.date_literal(dates[1].isoformat())} '
-            f"""AND "METRIC_NAME" IN ({metrics}) AND "RESULT" <> 'ERROR' AND "VALUE" IS NOT NULL"""
+            f"""AND "METRIC_NAME" IN ({metrics}){keys} AND "RESULT" <> 'ERROR' AND "VALUE" IS NOT NULL"""
         )
         try:
             rows = self.query(sql).fetchall()
@@ -449,11 +464,11 @@ class RedshiftBackend(Backend):
         """Append `rows` to `result_table` through Redshift, with values as Redshift literals."""
         return self._append(result_table, rows, result_columns(identifier_column, self.TYPE_NAMES), now)
 
-    def write_keys(self, keys_table: str, rows: list[dict], identifier_column: str, now: dt.datetime) -> str:
+    def write_keys(self, keys_table: str, rows: Sequence[dict], identifier_column: str, now: dt.datetime) -> str:
         """Append failing rows' keys to `keys_table` through Redshift, as `write_results` does."""
         return self._append(keys_table, rows, keys_columns(identifier_column, self.TYPE_NAMES), now)
 
-    def _append(self, table: str, rows: list[dict], columns: dict[str, str], now: dt.datetime) -> str:
+    def _append(self, table: str, rows: Sequence[dict], columns: dict[str, str], now: dt.datetime) -> str:
         """Append `rows` (their values of `columns`, `now` as INSERT_TIMESTAMP) to `table`, creating it if needed.
 
         In INSERTs of at most `INSERT_BATCH_SIZE` rows and `MAX_STATEMENT_BYTES`, each its own statement (the extension

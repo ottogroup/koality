@@ -344,6 +344,7 @@ def test_bigquery_reads_the_history_through_bigquery(monkeypatch: pytest.MonkeyP
     assert "FROM `dqm.results` " in sql
     assert "`DATE` >= DATE '2024-01-13' AND `DATE` < DATE '2024-01-20'" in sql
     assert r"`METRIC_NAME` IN ('row_count', 'it\'s')" in sql
+    assert "`TABLE`" not in sql.split("WHERE")[1]
     assert rows == [
         {
             "DATE": DAY,
@@ -356,3 +357,83 @@ def test_bigquery_reads_the_history_through_bigquery(monkeypatch: pytest.MonkeyP
             "INSERT_TIMESTAMP": EARLIER,
         },
     ]
+
+
+def test_bigquery_reads_the_history_of_the_checks_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    """BigQuery's history query has the checks' tables, columns and identifiers as literals.
+
+    https://github.com/ottogroup/koality/issues/671
+    """
+    queries: list[str] = []
+
+    class _Rows:
+        def fetchall(self) -> list[tuple]:
+            return []
+
+    def query(_backend: BigQueryBackend, sql: str) -> _Rows:
+        queries.append(sql)
+        return _Rows()
+
+    monkeypatch.setattr(BigQueryBackend, "query", query)
+    backend = BigQueryBackend(duckdb.connect(":memory:"), "bq", None)
+    keys = [("row_count", "orders", "*", "shop=it's"), ("row_count", "orders", None, "shop=B")]
+
+    backend.read_results("dqm.results", "META.SHOP", ["row_count"], (DAY, DAY), result_keys=keys)
+
+    (sql,) = queries
+    assert (
+        "`METRIC_NAME` IN ('row_count') AND `TABLE` IN ('orders') AND (`COLUMN` IN ('*') OR `COLUMN` IS NULL) "
+        r"AND `META_SHOP` IN ('shop=B', 'shop=it\'s') AND `RESULT` <> 'ERROR'"
+    ) in sql
+
+
+def test_the_history_of_other_tables_columns_and_identifiers_isnt_read(conn: duckdb.DuckDBPyConnection) -> None:
+    """Only the rows of the run's adaptive checks are read, in SQL, not every identifier's of the metric.
+
+    https://github.com/ottogroup/koality/issues/671
+    """
+    _history(conn, 10)
+    # The same metric of other shops, another table and a column without a value (written as NULL)
+    conn.execute(
+        """
+        INSERT INTO dqm_results ("DATE", METRIC_NAME, "TABLE", IDENTIFIER, "COLUMN", VALUE, RESULT, INSERT_TIMESTAMP)
+        SELECT "DATE", METRIC_NAME, t, i, c, 1, RESULT, INSERT_TIMESTAMP
+        FROM dqm_results,
+            (VALUES ('orders', 'shop=S2', '*'), ('returns', 'ALL', '*'), ('orders', 'ALL', NULL)) k(t, i, c)
+        """,
+    )
+    backend = DuckDBBackend(conn, "", None)
+    dates = (DAY - dt.timedelta(days=10), DAY)
+
+    everything = backend.read_results("dqm_results", "IDENTIFIER", ["row_count"], dates)
+    own = backend.read_results(
+        "dqm_results",
+        "IDENTIFIER",
+        ["row_count"],
+        dates,
+        result_keys=[("row_count", "orders", "*", "ALL")],
+    )
+    without_column = backend.read_results(
+        "dqm_results",
+        "IDENTIFIER",
+        ["row_count"],
+        dates,
+        result_keys=[("row_count", "orders", None, "ALL")],
+    )
+
+    assert len(everything) == 40
+    assert {(row["TABLE"], row["COLUMN"], row["IDENTIFIER"]) for row in own} == {("orders", "*", "ALL")}
+    assert len(own) == 10
+    assert {(row["TABLE"], row["COLUMN"], row["IDENTIFIER"]) for row in without_column} == {("orders", None, "ALL")}
+    read: list[int] = []
+    original = DuckDBBackend.read_results
+
+    def counted(self: DuckDBBackend, *args: Any, result_keys: list | None = None) -> list[dict]:  # noqa: ANN401
+        rows = original(self, *args, result_keys=result_keys)
+        read.append(len(rows))
+        return rows
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(DuckDBBackend, "read_results", counted)
+        assert _run(conn, DAY, {"method": "iqr", "window_days": 14})["RESULT"] == "FAIL"
+    assert read == [10]

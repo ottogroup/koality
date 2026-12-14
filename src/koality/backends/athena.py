@@ -6,6 +6,7 @@ Not tested against a real Athena workgroup yet: there's no Athena emulator, and 
 """
 
 import datetime as dt
+from collections.abc import Sequence
 from typing import ClassVar
 
 from koality.backends.duckdb_catalog import DuckDBBackend
@@ -41,7 +42,7 @@ class AthenaBackend(DuckDBBackend):
             )
         return super().write_problem(table)
 
-    def _append(self, table: str, rows: list[dict], columns: dict[str, str], now: dt.datetime, what: str) -> str:
+    def _append(self, table: str, rows: Sequence[dict], columns: dict[str, str], now: dt.datetime, what: str) -> str:
         """Append `rows` to `table`, unless it's in Athena's catalog, which is read-only."""
         if problem := self.write_problem(table):
             msg = f"Could not persist {what} to {table}: {problem}"
