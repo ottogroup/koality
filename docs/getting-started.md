@@ -322,8 +322,10 @@ Validate your configuration file without executing checks:
 koality validate --config_path checks.yaml
 ```
 
-The configuration is loaded as `koality run` loads it, so pass the same `-o` overwrites and `-dsv` variables (or set
-`DATABASE_SETUP_VARIABLES`); an undefined `${VAR_NAME}` in `database_setup` is reported as an error.
+The configuration is loaded as `koality run` loads it, so pass the same `-o` overwrites, `--var` values of its
+[`variables`](configuration.md#variables) and `-dsv` variables (or set `DATABASE_SETUP_VARIABLES`); an undefined
+`${VAR_NAME}` in `database_setup`, or where `variables` apply in a configuration that declares them, is reported as
+an error.
 
 With `--connect`, koality also runs `database_setup` and binds the queries a run would send, without reading any data,
 so that it fails where the run would ([#650](https://github.com/ottogroup/koality/issues/650)):

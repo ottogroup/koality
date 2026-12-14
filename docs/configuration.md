@@ -9,6 +9,8 @@ Which databases koality reads from, and how it reaches them, is described under 
 ```yaml
 # An overview of the keys and their types, not a working configuration
 name: string                    # Name of the configuration
+variables:                      # ${NAME} placeholders' values: tables, results, filter values (optional)
+  NAME: string                  # Its default (koality run --var NAME=value sets it), or null: --var must
 extensions:                     # DuckDB extensions to install (if missing) and load (optional)
   - string                      # An extension's name, e.g. httpfs
   - name: string                # ... or its name and
@@ -419,7 +421,9 @@ DuckDB connections, e.g. another executor's.
 
 ### Database Setup Variables
 
-The `database_setup` field supports dynamic variable substitution using `${VAR_NAME}` syntax. This is useful for:
+The `database_setup` field supports dynamic variable substitution using `${VAR_NAME}` syntax, of secret values that
+are masked in koality's output (for the names of schemas or datasets in the checks, see [Variables](#variables)).
+This is useful for:
 
 - Using different GCP projects per environment (dev/staging/prod)
 - Keeping sensitive configuration out of YAML files
@@ -484,6 +488,66 @@ Prefer authentication that doesn't put credentials into `database_setup`, such a
 BigQuery, or [DuckDB secrets](https://duckdb.org/docs/stable/configuration/secrets_manager) created outside koality
 (e.g. persistent secrets). If you do pass a token as a variable, set it through the `DATABASE_SETUP_VARIABLES`
 environment variable rather than `-dsv`, which is visible in the process list and shell history.
+
+## Variables
+
+One configuration for several environments (dev and prod schemas or datasets, a schema per tenant): `variables`
+declares the names of `${NAME}` placeholders with their values, which `--var NAME=value` replaces in `koality run`,
+`validate`, `explain`, `print` and `setup` (and `Config.from_yaml(text, path, variables={...})` in Python; `setup`
+only reads the extensions when a variable has no value):
+
+```yaml
+name: shop
+variables:
+  SCHEMA: analytics_dev     # the default; koality run --var SCHEMA=analytics reads (and writes) prod
+  DAY: yesterday
+defaults:
+  result_table: ${SCHEMA}.dqm_results
+  filters:
+    partition_date: {column: order_date, value: "${DAY}", type: date}
+check_bundles:
+  - name: orders
+    defaults:
+      table: ${SCHEMA}.orders
+    checks:
+      - check_type: CountCheck
+        check_column: "*"
+        lower_threshold: 100
+      - check_type: MatchRateCheck
+        left_table: ${SCHEMA}.orders
+        right_table: ${SCHEMA}.customers
+        join_columns: [customer_id]
+        check_column: customer_id
+        lower_threshold: 0.99
+```
+
+```bash
+koality run --config_path checks.yaml --var SCHEMA=analytics
+```
+
+They're substituted, after the YAML is read (so a value can't add keys) and before the configuration is validated,
+in these keys of the defaults, a bundle's defaults and the checks (also of the files `include` reads): `table`,
+`left_table`, `right_table`, `left_accessor`, `right_accessor`, `result_table`, `keys_table`, `result_accessor`,
+`log_path`, a check's own SQL (`sql`, `condition`, `aggregate`, `aggregate_right`), and the value of a filter of
+`filters`, `filters_left` and `filters_right` (text, or each text of a list); in `database_accessor`; and in
+`database_setup`, whose other placeholders are its [secret variables](#database-setup-variables). Other keys are left
+as they are. A configuration without `variables` (or with none) is read as before: a `${NAME}` outside
+`database_setup` is text.
+
+A filter's value is text with the variables' values in it, as a quoted value in YAML (e.g. a code `0123` compared
+with a text column), and a date filter reads it as a date (e.g. `yesterday`). DuckDB casts the text for a numeric
+column (`total_revenue >= '1000'`), but a source that runs the filter itself and doesn't cast it (BigQuery) refuses
+it: write such a number in the filter itself.
+
+- A variable written as `NAME:` (null) has no default: `--var NAME=...` must give it.
+- A `${NAME}` that `variables` doesn't declare, a `--var` of a name it doesn't declare (e.g. a typo), and a value with
+  a `${...}` placeholder are configuration errors (exit code 2).
+- A variable's value isn't secret: `koality print`, `explain` and `validate` show the substituted values (and `print`
+  no `variables`, as their values are in place, so that a `--var` for its output is refused rather than changing
+  nothing), and `result_table` and the reports have the substituted table names. A secret,
+  e.g. a token in `database_setup`, is a [database setup variable](#database-setup-variables): `-dsv` can't set
+  one of `variables`, and an entry of the `DATABASE_SETUP_VARIABLES` environment variable with the name of one is
+  ignored with a warning (and not masked), as the environment may hold it for another configuration.
 
 ## Global Defaults
 
