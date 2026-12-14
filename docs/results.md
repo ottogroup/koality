@@ -224,12 +224,42 @@ of `❌`.
 - **The URL is a secret:** write `${VAR}`, which koality replaces with the environment variable `VAR` when it sends
   the alert, e.g. from a CI secret, and keep the URL out of the configuration. koality never logs it.
 - **Per bundle:** a bundle's `defaults.alerts` replaces `defaults.alerts` for its checks, e.g. to alert the team
-  that owns its table; `alerts: []` sends none. Bundles with the same alert (type, URL and `on`) share its message.
+  that owns its table; `alerts: []` sends none. Bundles with the same alert (type, URL, `on` and `changes`) share
+  its message.
 - **Run errors:** a run that fails before its checks have results, e.g. because `database_setup` fails or their data
   can't be loaded, sends the error's type to the alerts with `error` in their `on`; its message, which may repeat
   secrets of `database_setup`, is only in the run's log. So does a run whose checks ran but whose `result_table` or
   `log_path` can't be written, after the checks' alert. A configuration that can't be loaded has no alerts to send.
   `koality validate --connect` and `explain --connect` send none.
+- **Changes and recoveries:** with `changes: true`, an alert lists only the checks whose result isn't their last one
+  in [`result_table`](#the-result-table) (new failures, not known ones), then how many others have the same result as
+  in their last run; a run without such a check sends nothing. `recovered` in `on` lists the checks that pass after a
+  last result the alert is on (`fail`, `error`, `warn`; with `recovered` alone, a failure or error), titled `✅` if no
+  check fails (or warns, with `warn` in `on`). A check's last result is its latest row there before the run (by
+  `INSERT_TIMESTAMP`, of any date, so a rerun of a day counts too), or its table's missing data with its identifier,
+  if that's later; in a run of several days (`--from`/`--to`), the day before's. So after a backfill of earlier days,
+  the next run compares with the backfill's last day. Missing data is one row per table and date for all the table's
+  checks of an identifier, so it's the last result of each, also of a check that another check's run found no rows
+  for. The checks of a webhook's alert (not of a run error's) then have their `previous_result` and `previous_metric`
+  (`null` without one); a check whose metric changed (e.g. missing data after failing its thresholds) has changed too.
+  Both need `result_table`, which the run reads (one query, of all its rows of the checks' metrics and tables: on
+  BigQuery, billed by the bytes of those columns); if it can't be read, that's logged and the alert takes each result
+  as changed
+  ([#630](https://github.com/ottogroup/koality/issues/630)):
+
+  ```yaml
+  defaults:
+    result_table: dqm_results
+    alerts:
+      - type: slack
+        url: ${SLACK_WEBHOOK_URL}
+        on: [fail, error, recovered]
+        changes: true             # a failure once, not every run until it's fixed
+      - type: webhook
+        url: ${PAGER_URL}
+        on: [error]               # every run, as without changes
+  ```
+
 - **Failures to send:** a webhook that answers `429` (rate limited) or a `5xx`, or can't be reached, is tried again,
   three times in all: after its `Retry-After` (up to 5 seconds) or after 1, then 3 seconds; not one that was sent the
   alert but didn't answer (it may have taken it), nor a TLS error such as an untrusted certificate. An alert is given

@@ -89,13 +89,19 @@
             "enum": [
               "fail",
               "error",
-              "warn"
+              "warn",
+              "recovered"
             ],
             "type": "string"
           },
           "minItems": 1,
           "title": "On",
           "type": "array"
+        },
+        "changes": {
+          "default": false,
+          "title": "Changes",
+          "type": "boolean"
         }
       },
       "required": [
