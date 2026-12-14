@@ -272,6 +272,22 @@ Types of changes:
 - **BREAKING:** `CheckExecutor` takes only its documented arguments: an unknown keyword raises a `TypeError` instead
   of being accepted and ignored since 0.x (e.g. a misspelled `send_alert=False`, which sent the alerts), and its
   unused `kwargs` attribute is gone ([#695](https://github.com/ottogroup/koality/issues/695))
+- `koality validate --connect` binds the queries a run sends instead of looking names up, so that it fails where the run
+  would: at the source each table's fetch query, each query of aggregates computed at the source, each source query and
+  each query of a side in another database (`Backend.bind`: DuckDB binds a `LIMIT 0` of it, which reads no rows;
+  BigQuery's dry run; Snowflake's and Redshift's `EXPLAIN`), then each check's own queries in DuckDB on empty tables of
+  the columns and types those return (`DataQualityCheck.query_error`). So a type error or a function DuckDB lacks is
+  reported too, and no column the run binds is reported missing: an expression filter column computed at the source with
+  `aggregate_at_source` ([#650](https://github.com/ottogroup/koality/issues/650)), a schema-qualified column on a side
+  in another database or a schema's macro ([#668](https://github.com/ottogroup/koality/issues/668)). Each problem is the
+  run's error for the check (`Failed to load data for table orders: Binder Error: ...`), masked as the run's; the
+  message starts `Configuration '...' would fail when run:`, and a valid one ends `its queries bind on its database.`
+  Names are still looked up where a source's backend can't bind a query (`Backend.bind` raises `NotImplementedError`),
+  and for what only the diagnostics read. Where a source can't tell a query's columns without running it (BigQuery,
+  Snowflake, Redshift), the checks' own queries on its data aren't bound. An error a query raises only on rows (e.g. a
+  filter value that can't be cast) still shows in the run only ([#650](https://github.com/ottogroup/koality/issues/650))
+- `koality explain --connect` plans Snowflake's and Redshift's queries with their `EXPLAIN` (`Backend.plan`)
+  ([#650](https://github.com/ottogroup/koality/issues/650))
 
 ### Deprecated
 
@@ -696,6 +712,11 @@ Types of changes:
   of the text (a single name of any field is that one); and `CheckExecutor` refuses a selection naming what the
   configuration doesn't have (e.g. a misspelled bundle, or an `exclude_tags` tag no check has), as `koality run
   --bundle` does, instead of running no check and reading green ([#698](https://github.com/ottogroup/koality/issues/698))
+- A two-table check's side computed at its source whose query names a table that doesn't exist (e.g. in a subquery of
+  its aggregate) is the check's error, not the side's table missing, which stopped the run
+  ([#667](https://github.com/ottogroup/koality/issues/667))
+- `ValueSetCheck` with `reference_days` names its subquery `known_rows` again, not `knno_own_rows`
+  ([#688](https://github.com/ottogroup/koality/issues/688))
 
 ### Security
 

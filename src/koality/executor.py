@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 import traceback
 import uuid
@@ -50,7 +51,7 @@ from koality.checks import (
     staged_table_ref,
     validate_table_name,
 )
-from koality.exceptions import DatabaseError, KoalityError
+from koality.exceptions import CheckError, DatabaseError, KoalityError
 from koality.extensions import connect, load_extensions
 from koality.models import (
     _CHECK_FIELDS_BY_TYPE,
@@ -666,6 +667,11 @@ def _is_plain_name(column: str) -> bool:
     return all(_PLAIN_NAME.fullmatch(part) for part in column.split("."))
 
 
+#: Problems of a filter column (see `_parsed_condition`) whose query may still bind, reading it otherwise than meant
+_MORE_THAN_ONE_EXPRESSION = "more than one expression"
+_HIDDEN_BY_COMMENT = "a line comment hides the rest of the run's line"
+
+
 @functools.lru_cache(maxsize=1024)
 def _parsed_condition(column: str) -> dict[str, Any] | str | None:
     """Return a filter's condition on `column` as DuckDB parses it (JSON); why the run can't read it; or None.
@@ -703,7 +709,7 @@ def _parsed_condition(column: str) -> dict[str, Any] | str | None:
                 ).fetchall()
             }
             problems = {
-                "more than one expression": len(parsed["statements"]) != 1 or node != bare,
+                _MORE_THAN_ONE_EXPRESSION: len(parsed["statements"]) != 1 or node != bare,
                 "a parameter, which the run doesn't set": any(
                     expression.get("class") == "PARAMETER" for expression in _json_objects(condition)
                 ),
@@ -718,7 +724,7 @@ def _parsed_condition(column: str) -> dict[str, Any] | str | None:
                     for expression in _json_objects(condition)
                 ),
                 # Not one ending at a line break in the column, e.g. of a YAML block
-                "a line comment hides the rest of the run's line": any(
+                _HIDDEN_BY_COMMENT: any(
                     token.startswith("--") and not any(end in token for end in "\r\n") for token in tokens
                 ),
             }
@@ -1363,6 +1369,18 @@ def fetch_query(
             """  # noqa: S608
 
 
+class _OtherThreads(logging.Filter):
+    """A logging filter that drops the records of the thread that created it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.thread = threading.get_ident()
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        # Without threads logged (`logging.logThreads`), all of them
+        return record.thread is not None and record.thread != self.thread
+
+
 def _check_settings(config: Config) -> None:
     """Validate the tables the run writes, before connecting."""
     for name in ("result_table", "keys_table"):
@@ -1496,6 +1514,12 @@ class CheckExecutor:
         self._data_check_errors: dict[tuple, duckdb.Error | None] = {}
         # Unique per executor, so it never collides with user catalogs or concurrent executors
         self.staging_catalog = f"koality_stage_{uuid.uuid4().hex}"
+        # While `find_missing_columns` binds what a run sends (None otherwise): each check's problems, the accessors
+        # whose source can't tell its queries' columns without running them, and those that can't bind a query at all
+        self._binding: list[tuple[DataQualityCheck, str]] | None = None
+        self._untyped: set[str] = set()
+        self._unbindable: set[str] = set()
+        self._unbound_checks: set[int] = set()
 
     def _check_log_path(self) -> None:
         """Raise a KoalityError if `log_path` can't be written (`_log_path_problem`), without writing that to it."""
@@ -1647,7 +1671,7 @@ class CheckExecutor:
         accessor = self.config.defaults.result_accessor
         return self.backend if accessor is None else self.backend_of(accessor)
 
-    def _stage_remote_sides(self) -> None:
+    def _stage_remote_sides(self) -> None:  # noqa: C901
         """Read what a two-table check reads of a table in another database at that source, and stage it.
 
         A ReconciliationCheck's aggregate, one row per side, or a RowDiffCheck's rows (`TwoTableCheck.remote_query`, at
@@ -1666,8 +1690,14 @@ class CheckExecutor:
             check.remote_catalog = self.staging_catalog
             accessor = check.accessors[side]
             table = check.left_table if side == "left" else check.right_table
-            # A database that isn't attached stops the run, as a config error
-            backend = self.backend_of(accessor)
+            try:
+                # A database that isn't attached stops the run, as a config error
+                backend = self.backend_of(accessor)
+            except DatabaseError as e:
+                if self._binding is None:
+                    raise
+                self._binding.append((check, self._problem_text(e)))
+                continue
             try:
                 query, of_rows = remote_fetch(check, side, backend)
                 if self.verbose:
@@ -1680,7 +1710,9 @@ class CheckExecutor:
                         how,
                         format_sql(query),
                     )
-                relation = backend.query(query)
+                relation = self._read_source(backend, query)
+                if relation is None:
+                    continue
                 if of_rows:
                     if not self._stage_on_rows(check, side, accessor, name, relation):
                         continue
@@ -1694,10 +1726,10 @@ class CheckExecutor:
                     raise
                 # A backend may raise a DatabaseError too, a missing table's then its cause
                 # (https://github.com/ottogroup/koality/issues/533)
-                if _is_missing_table(e) or _is_missing_table(e.__cause__):
-                    msg = f"Failed to {check.remote_action} {table} at {accessor or 'DuckDB'}"
-                    self._log_fatal(msg, e)
-                    raise DatabaseError(msg) from e
+                # Not a table only the check's query names (https://github.com/ottogroup/koality/issues/667)
+                if (_is_missing_table(e) or _is_missing_table(e.__cause__)) and not self._has_table(backend, table):
+                    self._stop(f"Failed to {check.remote_action} {table} at {accessor or 'DuckDB'}", e, [check])
+                    continue
                 self._remote_side_failed(check, table, accessor, e)
 
     def _stage_on_rows(
@@ -1732,6 +1764,48 @@ class CheckExecutor:
             self.duckdb_client.sql(f"DROP TABLE IF EXISTS {rows}")
         return True
 
+    @staticmethod
+    def _has_table(backend: Backend, table: str) -> bool:
+        """Return whether `backend` finds `table` (`Backend.columns`)."""
+        try:
+            backend.columns(table)
+        except (duckdb.Error, DatabaseError) as e:
+            if _is_interruption(e):
+                raise
+            return False
+        return True
+
+    def _read_source(self, backend: Backend, sql: str) -> duckdb.DuckDBPyRelation | None:
+        """Return `backend.query(sql)`; while binding, its result without rows (`Backend.bind`), None if unknown.
+
+        Then the source binds `sql` without reading data; None if it can't tell the result's columns without running
+        it, or can't bind `sql` at all, which `find_missing_columns` then looks up by name.
+        """
+        if self._binding is None:
+            return backend.query(sql)
+        try:
+            relation = backend.bind(sql)
+        except NotImplementedError:
+            self._unbindable.add(backend.database_accessor.lower())
+            relation = None
+        if relation is None:
+            self._untyped.add(backend.database_accessor.lower())
+        return relation
+
+    def _stop(self, msg: str, error: BaseException, checks: Iterable[DataQualityCheck]) -> None:
+        """Stop the run with `msg` about `error`; while binding, record it as each of `checks`' problem instead."""
+        if self._binding is not None:
+            self._binding.extend((check, f"{msg}: {self._problem_text(error)}") for check in checks)
+            return
+        self._log_fatal(msg, error)
+        raise DatabaseError(msg) from error
+
+    def _problem_text(self, error: object) -> str:
+        """Return `error` (with a DatabaseError's cause) on one line, masked, without DuckDB's quote of the query."""
+        cause = f": {error.__cause__}" if isinstance(error, DatabaseError) and error.__cause__ else ""
+        text = f"{error}{cause}".split("\nLINE ", 1)[0]
+        return mask_values(" ".join(line.strip() for line in text.splitlines() if line.strip()), self.masked_values)
+
     def _remote_side_failed(self, check: TwoTableCheck, table: str, accessor: str, error: Exception) -> None:
         """Log that a two-table check's side couldn't be computed at `accessor`, the check's own error."""
         log.warning(
@@ -1742,6 +1816,9 @@ class CheckExecutor:
             self._error_text(error),
         )
         check.remote_error = error
+        if self._binding is not None:
+            # As its check's own error says (`TwoTableCheck._check`)
+            self._binding.append((check, f"errored: {check.remote_failure}: {self._problem_text(error)}"))
 
     @staticmethod
     def aggregate_values(value_list: list[str]) -> str:
@@ -1859,6 +1936,12 @@ class CheckExecutor:
                 # interruption stops the run as it is, which wrapped once more wouldn't read as one
                 if isinstance(e, DatabaseError) and _is_interruption(e):
                     raise
+                if self._binding is not None:
+                    # An interruption DuckDB raises as it is stops the validation, as a wrapped one does the run
+                    if _is_interruption(e):
+                        raise
+                    names_by_table[table] = self._fetch_failed(table, e, backend)
+                    continue
                 msg = f"Failed to load data for table {table}"
                 # A value of the data (e.g. a date filter's text that isn't a date) is the error of the checks reading
                 # the table, as without a database_accessor (https://github.com/ottogroup/koality/issues/683)
@@ -1984,11 +2067,12 @@ class CheckExecutor:
                     raise
                 # A backend may raise a DatabaseError too (see `Backend`); a missing table is then its fetch's error
                 if _is_missing_table(e) or _is_missing_table(e.__cause__):
-                    msg = f"Failed to compute aggregates at the source for {members[0].table}"
-                    self._log_fatal(msg, e)
-                    raise DatabaseError(msg) from e
+                    self._stop(f"Failed to compute aggregates at the source for {members[0].table}", e, members)
+                    continue
                 self._stage_aggregate_parts(backend, staged, make_query, members, e)
-            self._stage_grouped_values(backend, make_query, staged, members)
+            # While binding, the staged aggregates have no rows (or none were staged)
+            if self._binding is None:
+                self._stage_grouped_values(backend, make_query, staged, members)
 
     def _stage_grouped_values(
         self,
@@ -2085,7 +2169,9 @@ class CheckExecutor:
         """Run `query` (of aggregates, see `aggregate_staging`) at the source and stage its row as `staged`."""
         if self.verbose:
             log.debug("Computing aggregates at the source for %s\nQuery:\n%s", staged, format_sql(query))
-        relation = backend.query(query)  # noqa: F841
+        relation = self._read_source(backend, query)
+        if relation is None:
+            return
         staged_table = self._staged_table(staged)
         self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {staged_table} AS SELECT * FROM relation")  # noqa: S608
 
@@ -2204,11 +2290,12 @@ class CheckExecutor:
         if self.verbose:
             log.debug("Fetching data for table %s\nQuery:\n%s", table, format_sql(select_query))
         # Execute the query to get the data as a DuckDB relation (read by name in the SQL below)
-        relation = backend.query(select_query)  # noqa: F841
-        # Create a table in the staging catalog from the relation
-        staged_table = self._staged_table(table)
-        self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {staged_table} AS SELECT * FROM relation")  # noqa: S608
-        log.info("Successfully loaded data for table %s into memory.", table)
+        relation = self._read_source(backend, select_query)
+        if relation is not None:
+            # Create a table in the staging catalog from the relation
+            staged_table = self._staged_table(table)
+            self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {staged_table} AS SELECT * FROM relation")  # noqa: S608
+            log.info("Successfully loaded data for table %s into memory.", table)
         return fetched_names(fetched_columns(requirements), table_columns)
 
     @staticmethod
@@ -2276,12 +2363,17 @@ class CheckExecutor:
                 # e.g. "the latest value" (a check's "its latest value")
                 msg = f"Failed to load the {check.staged_description.removeprefix('its ')} for {staged}"
                 if _is_missing_table(e) or _is_missing_table(e.__cause__):
-                    self._log_fatal(msg, e)
-                    raise DatabaseError(msg) from e
+                    readers = [other for other in self.checks if getattr(other, "staged_table", None) == staged]
+                    self._stop(msg, e, readers)
+                    continue
                 log.warning("%s: %s", msg, self._error_text(e))
                 for other in self.checks:
                     if isinstance(other, SourceQueryCheck) and other.staged_table == staged:
                         other.source_error = e
+                        if self._binding is not None:
+                            # As its check's own error says (`SourceQueryCheck._check`)
+                            problem = f"{other.staged_description} couldn't be fetched: {self._problem_text(e)}"
+                            self._binding.append((other, f"errored: {problem}"))
 
     def _stage_fetched_source_query(self, check: SourceQueryCheck, staged: str, backend: Backend) -> None:
         """Stage `check`'s source query computed at the source, or on the rows fetched from it (see `source_fetch`)."""
@@ -2289,7 +2381,9 @@ class CheckExecutor:
         if self.verbose:
             what = f"the rows of {check.source_label}" if of_rows else check.source_label
             log.debug("Fetching %s for %s\nQuery:\n%s", what, staged, format_sql(query))
-        relation = backend.query(query)  # noqa: F841
+        relation = self._read_source(backend, query)
+        if relation is None:
+            return
         if not of_rows:
             self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {self._staged_table(staged)} AS SELECT * FROM relation")  # noqa: S608
             return
@@ -2318,11 +2412,10 @@ class CheckExecutor:
                 # read as one (https://github.com/ottogroup/koality/issues/618)
                 if _is_interruption(e):
                     raise
-                msg = f"Failed to load the column types of {check.table}"
-                self._log_fatal(msg, e)
-                raise DatabaseError(msg) from e
+                readers = [other for other in self.checks if getattr(other, "staged_table", None) == staged]
+                self._stop(f"Failed to load the column types of {check.table}", e, readers)
 
-    def _stage_source_queries(self) -> None:
+    def _stage_source_queries(self) -> None:  # noqa: C901
         """Without a database_accessor, compute each check's source query (e.g. a latest value) once, into staging.
 
         Its data-exists query, a FreshnessCheck's type lookup and its own query read it, instead of each scanning the
@@ -2341,6 +2434,9 @@ class CheckExecutor:
         for name, check in staging.items():
             try:
                 select_query = check.source_query()
+                if self._binding is not None:
+                    # Its result's columns without reading rows, see `find_missing_columns`
+                    select_query = f"SELECT * FROM ({select_query}\n) LIMIT 0"  # noqa: S608
                 if self.verbose:
                     log.debug("Computing %s for %s\nQuery:\n%s", check.source_label, name, format_sql(select_query))
                 self.duckdb_client.sql(
@@ -2385,46 +2481,172 @@ class CheckExecutor:
         ]
 
     def find_missing_columns(self) -> list[str]:
-        """Return a problem for each source table or column the checks read that the database doesn't have.
+        """Return the problems a run of the checks would have with the database, found without reading data.
 
-        Every check's check, filter, join and date columns are looked up in its tables through the backend
-        (`Backend.columns`), and each problem names the bundle, the check (its index in the bundle) and the
-        table or column, so all of them can be reported at once. Names are compared case-insensitively; for a
-        struct field such as `info.shop`, only the column (`info`) is looked up; without a database_accessor, of an
-        expression such as `CAST(d AS DATE)`, the columns it references (`_referenced_columns`).
+        `koality validate --connect`'s (https://github.com/ottogroup/koality/issues/650): what a run sends to a source
+        is bound there (`Backend.bind`, e.g. DuckDB's binder or BigQuery's dry run): each table's fetch query, each
+        query of aggregates computed at the source, each source query and each query of a side in another database.
+        Each check's own queries are then bound in DuckDB on empty tables staged with the columns and types those
+        queries return (`DataQualityCheck.query_error`). Each problem names the bundle, the check (its index in the
+        bundle) and the error, with `masked_values` masked, so all of them can be reported at once.
+
+        Where a source can't bind a query without running it, the tables and columns the checks read there are looked
+        up by name (`Backend.columns`); where it can't tell a query's columns (e.g. BigQuery's dry run), the checks
+        reading it aren't bound in DuckDB, and their tables at other sources are looked up by name. What only the
+        diagnostics read is looked up by name too (the key columns, which a run fetches only if the table has them, and
+        without a database_accessor a CustomSqlCheck's `columns`); and so is a filter column whose query binds, but
+        reads it otherwise than written (e.g. a line comment hiding the rest of the run's line).
         """
         tables: dict[tuple[str, str], set[str] | str] = {}
-        problems = []
         fetched = bool(self.config.database_accessor)
         checks = self._instantiate_checks()
+        bound = self._bind(checks)
+        problems = []
         for check in checks:
             origin = cast("CheckOrigin", check.origin)
             label = f"bundle '{origin.bundle}', check {origin.index} ({type(check).__name__})"
+            problems.extend(f"{label}: {problem}" for problem in bound.get(id(check), []))
             for (accessor, table), columns in self._read_columns(check, fetched=fetched).items():
-                if (accessor, table) not in tables:
-                    try:
-                        found = self.backend_of(accessor).columns(table)
-                        tables[accessor, table] = {column.lower() for column in found}
-                    except (duckdb.Error, DatabaseError) as e:
-                        # An interruption, also one a backend wraps, stops the validation
-                        if _is_interruption(e):
-                            raise
-                        cause = f": {e.__cause__}" if isinstance(e, DatabaseError) and e.__cause__ else ""
-                        tables[accessor, table] = (f"{e}{cause}".splitlines() or [type(e).__name__])[0]
-                available = tables[accessor, table]
-                # A table in another database than database_accessor's (https://github.com/ottogroup/koality/issues/370)
-                where = (
-                    ""
-                    if accessor.lower() == self.config.database_accessor.lower()
-                    else f" (in '{accessor or 'DuckDB'}')"
-                )
-                if isinstance(available, str):
-                    problems.append(f"{label}: table '{table}'{where} can't be read: {available}")
-                    continue
-                as_written = self._as_written(check, accessor, fetched=fetched)
-                problems.extend(self._column_problems(label, table, where, columns, available, as_written=as_written))
+                problems.extend(self._lookup_problems(label, check, accessor, table, columns, tables, fetched=fetched))
         # Once per check: those of an identifier filter's `each` find the same (https://github.com/ottogroup/koality/issues/538)
         return list(dict.fromkeys([*problems, *self._write_problems(checks)]))
+
+    def _bind(self, checks: list[DataQualityCheck]) -> dict[int, list[str]]:
+        """Stage what `checks` read as a run does, binding the sources' queries, and bind each check's own queries.
+
+        Return the problems found per check (by its `id`). See `find_missing_columns`.
+        """
+        saved = self.checks
+        self.checks = checks
+        self._binding, self._untyped, self._unbindable = [], set(), set()
+        # What it logs is a run's (e.g. "Successfully loaded data"); its problems are reported instead. Only this
+        # thread's records, so that another executor's run (e.g. in another thread) still logs
+        quiet = _OtherThreads()
+        log.addFilter(quiet)
+        try:
+            self._stage()
+            failed = {id(check) for check, _ in self._binding}
+            self._unbound_checks = set()
+            for check in checks:
+                # Not a check whose data wasn't staged, which can't bind: one whose source can't tell its query's
+                # columns has its tables of other sources looked up by name instead (`_lookup_problems`)
+                if id(check) in failed:
+                    continue
+                if self._accessors(check) & self._untyped:
+                    self._unbound_checks.add(id(check))
+                    continue
+                if (error := check.query_error(self.duckdb_client)) is not None:
+                    how = "errored:" if isinstance(error, CheckError) else "query errored with"
+                    self._binding.append((check, f"{how} {self._problem_text(error)}"))
+        finally:
+            log.removeFilter(quiet)
+            self._detach_staging_catalog()
+            found, self._binding = self._binding, None
+            self.checks = saved
+        by_check: dict[int, list[str]] = {}
+        for check, problem in found:
+            by_check.setdefault(id(check), []).append(problem)
+        return by_check
+
+    def _accessors(self, check: DataQualityCheck) -> set[str]:
+        """Return the lower-cased accessors of the databases `check` reads."""
+        if isinstance(check, TwoTableCheck):
+            return {accessor.lower() for accessor in check.accessors.values()}
+        return {self.config.database_accessor.lower()}
+
+    def _fetch_failed(self, table: str, error: BaseException, backend: Backend) -> dict[str, str]:
+        """While binding, report `table`'s failed fetch (`error`) for the checks whose own rows of it fail to fetch.
+
+        For each check reading its rows if none fails on its own; the others' rows are then fetched (bound) together.
+        Return the names their struct fields are fetched under (see `fetch_data_into_memory`).
+        """
+        msg = f"Failed to load data for table {table}"
+        readers = [check for check in self.checks if table in data_requirements([check])]
+        failing: dict[int, tuple[DataQualityCheck, BaseException]] = {}
+        for check in readers:
+            # Without the key columns, which didn't fail it (see `_fetch_rows`), nor are looked up again for each
+            requirements = {**data_requirements([check])[table], "key_columns": set()}
+            try:
+                self._fetch_table(table, requirements, backend)
+            except (duckdb.Error, DatabaseError) as e:
+                if _is_interruption(e):
+                    raise
+                failing[id(check)] = (check, e)
+        for check, check_error in failing.values() or [(check, error) for check in readers]:
+            self._stop(msg, check_error, [check])
+        others = [check for check in readers if id(check) not in failing]
+        if not failing or not others:
+            return {}
+        try:
+            return self._fetch_rows(table, data_requirements(others)[table], backend)
+        except (duckdb.Error, DatabaseError) as e:
+            if _is_interruption(e):
+                raise
+            self._stop(msg, e, others)
+            return {}
+
+    def _lookup_problems(
+        self,
+        label: str,
+        check: DataQualityCheck,
+        accessor: str,
+        table: str,
+        columns: set[str],
+        tables: dict[tuple[str, str], set[str] | str],
+        *,
+        fetched: bool,
+    ) -> list[str]:
+        """Return the problems of `columns` of `table` at `accessor` that `check` reads, looked up by name.
+
+        All of them where the source can't bind a query (see `find_missing_columns`); otherwise only the diagnostics'
+        key columns, and a filter column read as written whose query binds, but reads it otherwise (more than one
+        expression, or a line comment). `tables` caches each table's lower-cased columns, or why it can't be read.
+        """
+        where = "" if accessor.lower() == self.config.database_accessor.lower() else f" (in '{accessor or 'DuckDB'}')"
+        try:
+            as_written = self._as_written(check, accessor, fetched=fetched)
+        except DatabaseError:
+            # A database that isn't attached, which its table's lookup (or binding) reports
+            as_written = set()
+        problems = []
+        # Not where the source can't bind, nor a check not bound in DuckDB as a source of it can't tell its query's
+        # columns (e.g. BigQuery's dry run), at its other sources
+        bound = accessor.lower() not in self._unbindable and (
+            id(check) not in self._unbound_checks or accessor.lower() in self._untyped
+        )
+        if bound:
+            problems = [
+                f"{label}: column '{column}' of table '{table}'{where} isn't valid SQL here: {problem}"
+                for column in sorted(as_written & columns)
+                if (problem := _parsed_condition(column)) in (_MORE_THAN_ONE_EXPRESSION, _HIDDEN_BY_COMMENT)
+            ]
+            # Read by its diagnostics (key columns, a CustomSqlCheck's `columns` its query needn't read), which a run
+            # lists in them without failing; fetched with a database_accessor
+            columns = (
+                _key_columns(check)
+                | (set(check.columns or ()) if isinstance(check, CustomSqlCheck) and not fetched else set())
+                if not where and table == check.table
+                else set()
+            )
+            as_written = set()
+            if not columns:
+                return problems
+        if (accessor, table) not in tables:
+            try:
+                found = self.backend_of(accessor).columns(table)
+                tables[accessor, table] = {column.lower() for column in found}
+            except (duckdb.Error, DatabaseError) as e:
+                # An interruption, also one a backend wraps, stops the validation
+                if _is_interruption(e):
+                    raise
+                cause = f": {e.__cause__}" if isinstance(e, DatabaseError) and e.__cause__ else ""
+                tables[accessor, table] = (f"{e}{cause}".splitlines() or [type(e).__name__])[0]
+        available = tables[accessor, table]
+        if isinstance(available, str):
+            # Bound, its binding reported it
+            return problems if bound else [f"{label}: table '{table}'{where} can't be read: {available}"]
+        problems.extend(self._column_problems(label, table, where, columns, available, as_written=as_written))
+        return problems
 
     @staticmethod
     def _column_problems(
@@ -2624,15 +2846,7 @@ class CheckExecutor:
         # this is required so that we can run all checks against the in-memory data and rely solely on
         # DuckDB functionality like regexp_matches and others
         try:
-            self._stage_remote_sides()
-            if self.config.database_accessor:
-                if self.config.defaults.aggregate_at_source:
-                    self._stage_aggregates(self.backend)
-                data_requirements = self.get_data_requirements()
-                self.fetch_data_into_memory(data_requirements)
-            else:
-                self._stage_source_queries()
-
+            self._stage()
             # Then, execute the checks against the in-memory data
             results = self._run_checks()
             if self.config.database_accessor and self.config.defaults.aggregate_at_source:
@@ -2648,6 +2862,20 @@ class CheckExecutor:
 
         self.result_dicts = results
         self.duration_seconds = time.perf_counter() - started
+
+    def _stage(self) -> None:
+        """Stage what the checks read, as a run does before running them.
+
+        Each two-table check's side in another database; with a database_accessor, the aggregates computed at the
+        source, and the rows, source queries' results and column types fetched; without, the source queries' results.
+        """
+        self._stage_remote_sides()
+        if self.config.database_accessor:
+            if self.config.defaults.aggregate_at_source:
+                self._stage_aggregates(self.backend)
+            self.fetch_data_into_memory(self.get_data_requirements())
+        else:
+            self._stage_source_queries()
 
     def _mask_checks(self, results: list[dict]) -> None:
         """Mask `masked_values` in the errored checks' messages and diagnostics and in `results`' DIAGNOSTICS.

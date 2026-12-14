@@ -1121,6 +1121,40 @@ class DataQualityCheck(abc.ABC):
             error = e
         return data, error
 
+    def read_types(self, duckdb_client: duckdb.DuckDBPyConnection) -> None:  # noqa: B027 - a hook
+        """Set what the check's query depends on of its data's types, bound without reading rows; before `query` runs.
+
+        Nothing, but for a check whose SQL depends on them (a FreshnessCheck's latest value read as text).
+        """
+
+    def query_error(self, duckdb_client: duckdb.DuckDBPyConnection) -> QueryError | CheckError:
+        """Return the error a run of the check would get from its queries, None if they bind; no rows are read.
+
+        For `koality validate --connect` (https://github.com/ottogroup/koality/issues/650): its data-exists query, then
+        its own, each run as a `LIMIT 0` of it, which DuckDB plans as an empty result, and its error as the run's check
+        reports it, e.g. a CheckError naming `cast: VARCHAR` for a RegexMatchCheck of a number, or a side that couldn't
+        be read at its source. Refused, as a run is, for a check whose data the executor didn't stage
+        (https://github.com/ottogroup/koality/issues/689).
+        """
+        # Before reading the connection's same-named table
+        self._require_staged_data()
+        self.read_types(duckdb_client)
+        try:
+            # The data-exists query as a run sends it (`find_empty_table`), its own through the check's `_check`; not
+            # the former if a side or source query couldn't be read, which a run reports as the check's error
+            unread = (isinstance(self, TwoTableCheck) and self.remote_error is not None) or (
+                isinstance(self, SourceQueryCheck) and self.source_error is not None
+            )
+            queries = [] if unread else [(self.assemble_data_exists_query(), DataQualityCheck._check)]
+            for query, check in [*queries, (self.query, None)]:
+                bound = f"SELECT * FROM ({query}\n) LIMIT 0"
+                _, error = check(self, duckdb_client, bound) if check else self._check(duckdb_client, bound)
+                if error is not None:
+                    return error
+        except (CheckError, KoalityError) as e:
+            return e if isinstance(e, CheckError) else CheckError(str(e))
+        return None
+
     def check(self, duckdb_client: duckdb.DuckDBPyConnection) -> dict:
         """Perform the data quality check and return results.
 
@@ -2220,7 +2254,7 @@ class ValueSetCheck(ColumnTransformationCheck):
         in_set = self._matches(column, sorted_values(self.value_set), "IN", dialect)
         return f"AVG(CASE WHEN {in_set} THEN 1e0 ELSE 0e0 END)"
 
-    def _knno_own_rows(self) -> str:
+    def _known_rows(self) -> str:
         """Return the window's rows' value and day, and the first day of their value in the window."""
         day, _ = self._day()
         return f"""(
@@ -2231,7 +2265,7 @@ class ValueSetCheck(ColumnTransformationCheck):
             FROM
                 {self.table_ref(self.table)}
             {self.diagnostics_where()}
-        ) AS knno_own_rows"""
+        ) AS known_rows"""
 
     def _known_failing(self) -> str:
         """Return a row of the day whose value didn't occur before (NULL included), or did if too many did."""
@@ -2251,7 +2285,7 @@ class ValueSetCheck(ColumnTransformationCheck):
         SELECT
             AVG(IF(koality_value IS NOT NULL AND koality_first_day < {date}, 1, 0)) AS {self.name}
         FROM
-            {self._knno_own_rows()}
+            {self._known_rows()}
         WHERE
             koality_day = {date}
         """
@@ -2275,7 +2309,7 @@ class ValueSetCheck(ColumnTransformationCheck):
             koality_value AS value,
             COUNT(*) AS count
         FROM
-            {self._knno_own_rows()}
+            {self._known_rows()}
         WHERE
             koality_day = {date}
             AND ({self._known_failing()})
@@ -5159,9 +5193,15 @@ class FreshnessCheck(SourceQueryCheck):
         """
 
     def check(self, duckdb_client: duckdb.DuckDBPyConnection) -> dict:
-        """Look up the latest value's type (a source without date types, e.g. SQLite, gives text), then check it."""
+        """Look up the latest value's type (`read_types`), then check it."""
         # Before reading the connection's same-named table
         self._require_staged_data()
+        self.read_types(duckdb_client)
+        self.reference_time = self._reference_time()
+        return super().check(duckdb_client)
+
+    def read_types(self, duckdb_client: duckdb.DuckDBPyConnection) -> None:
+        """Look up whether the latest value is text (a source without date types, e.g. SQLite, gives text)."""
         types = []
         if self.source_error is None:
             try:
@@ -5174,8 +5214,6 @@ class FreshnessCheck(SourceQueryCheck):
         # By the type's id, as an alias of VARCHAR is text too, e.g. the mssql extension's MSSQL_VARCHAR(30)
         # (https://github.com/ottogroup/koality/issues/477)
         self._latest_is_text = bool(types) and types[0].id == "varchar" and str(types[0]) != "JSON"
-        self.reference_time = self._reference_time()
-        return super().check(duckdb_client)
 
     def assemble_data_exists_query(self) -> str:
         """Assemble the query that finds a table without any value of the column (up to the date filter's day).

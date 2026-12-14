@@ -290,7 +290,7 @@ def test_a_backend_s_database_error_from_the_other_database(cause: duckdb.Error 
 
 
 def test_explain_and_validate_read_the_other_database() -> None:
-    """`explain` lists its rows' query; `validate --connect` looks its columns up there."""
+    """`explain` lists its rows' query; `validate --connect` binds it there, and the other table's fetch."""
     executor = _across()
 
     explanation = explain(executor.config, executor)
@@ -300,7 +300,7 @@ def test_explain_and_validate_read_the_other_database() -> None:
     assert [entry["table"] for entry in explanation["fetch_queries"] if "at mart" not in entry["table"]] == ["orders"]
     problems = _across(compare_columns=["nope"]).find_missing_columns()
     assert len(problems) == 2
-    assert all("column 'nope' not found in table" in problem for problem in problems)
+    assert all('Referenced column "nope" not found' in problem for problem in problems)
 
 
 def test_a_side_at_a_source_comparing_text_by_a_collation_is_filtered_in_duckdb(

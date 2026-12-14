@@ -156,6 +156,25 @@ class Backend(SqlDialect, abc.ABC):
         """
         return self.plan(sql), None
 
+    def bind(self, sql: str) -> duckdb.DuckDBPyRelation | None:
+        """Bind `sql` at the source without reading data, and return its result's columns, for `validate --connect`.
+
+        An empty relation on `duckdb_client` with the columns and types `query(sql)` returns, on which validate binds
+        the checks' own queries in DuckDB (https://github.com/ottogroup/koality/issues/650); None if the source binds
+        `sql` but can't tell them without running it. The default binds it with `plan_estimate` (e.g. BigQuery's dry
+        run) and returns None.
+
+        Raises:
+            NotImplementedError: If the backend can't bind `sql` without running it (`plan_estimate` gives no plan):
+                validate then looks the configured tables and columns up by name (`columns`).
+            duckdb.Error | koality.exceptions.DatabaseError: If `sql` doesn't bind (e.g. a missing column).
+
+        """
+        if self.plan_estimate(sql)[0] is None:
+            msg = f"{type(self).__name__} can't bind a query without running it"
+            raise NotImplementedError(msg)
+        return None
+
     def columns(self, table: str) -> list[str]:
         """Return the column names of the source `table`, e.g. to check a config's columns against the database.
 

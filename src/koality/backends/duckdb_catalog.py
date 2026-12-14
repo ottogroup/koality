@@ -156,6 +156,15 @@ class DuckDBBackend(Backend):
         # An EXPLAIN statement, since `query` would run a statement that isn't a SELECT
         return "\n".join(plan for _, plan in self.duckdb_client.sql(f"EXPLAIN {sql}").fetchall())
 
+    def bind(self, sql: str) -> duckdb.DuckDBPyRelation | None:
+        """Return `sql`'s result without rows, bound by DuckDB: a `LIMIT 0` of it, which DuckDB plans as empty.
+
+        In a subquery, so that a statement after a semicolon in `sql` isn't run. See `Backend.bind`.
+        """
+        if type(self).query is not DuckDBBackend.query:
+            return super().bind(sql)
+        return self.duckdb_client.sql(f"SELECT * FROM ({sql}\n) LIMIT 0")  # noqa: S608
+
     def read_results(
         self,
         result_table: str,
