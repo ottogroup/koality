@@ -19,6 +19,7 @@ Purpose: Guide Copilot to produce accurate, minimal, and maintainable changes fo
 - src/koality/executor.py
   - CheckExecutor loads YAML config, instantiates checks from CHECK_MAP, runs them, aggregates results, can persist results
   - `create_checks` makes a check per value of an identifier filter with `each: true` (`_segments`); each check's `origin` (bundle, position, index) is how reports, explain and selection find its config check, never pairing by position
+  - With `each: true` and `value: "*"`, `create_checks` makes one check (`each_distinct`); after staging, `_expand_each_distinct` replaces it with a check per distinct value of its day (from the staged rows, `identifier_values_query`, or with `aggregate_at_source` its `GROUP BY` aggregates), NULL as `is_null` (`shop=NULL`, IS NULL); more than `max_identifiers` values is the check's ERROR; adaptive thresholds are applied after staging
 - src/koality/models.py
   - Pydantic models validate YAML; defaults propagate from `defaults` → `check_bundles.defaults` → individual checks
 - src/koality/cli.py

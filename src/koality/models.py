@@ -359,6 +359,22 @@ RESULT_FIELDS = frozenset(
 )
 
 
+def _not_a_bool(value: Any) -> Any:  # noqa: ANN401
+    """Reject a boolean where a number is expected, which pydantic takes as 1 or 0 (e.g. `upper_threshold: true`)."""
+    if isinstance(value, bool):
+        msg = f"expected a number, not {value!r}"
+        raise ValueError(msg)  # noqa: TRY004 (pydantic reports a ValueError as a validation error)
+    return value
+
+
+# Appended to a number's Annotated metadata (after its Field), so that `true` or `false` is an error, not 1 or 0
+NotABool = BeforeValidator(_not_a_bool)
+
+
+#: The most distinct values an identifier filter's `each` with `value: "*"` takes by default (`max_identifiers`)
+DEFAULT_MAX_IDENTIFIERS = 100
+
+
 # As a field reads a boolean
 _BOOL = TypeAdapter(bool)
 
@@ -449,7 +465,10 @@ class FilterConfig(BaseModel):
             Useful for filters that need date parsing but aren't the primary date filter.
         each: For an identifier filter, one result per value of `value` (a list, operator "=" or "IN"): the check
             runs once per value, as if written once per value, each with that value alone as its identifier
-            (https://github.com/ottogroup/koality/issues/538).
+            (https://github.com/ottogroup/koality/issues/538). With `value: "*"`, one result per distinct value of
+            the column in the checked day's rows, NULL as a value of its own (`shop=NULL`).
+        max_identifiers: The most distinct values `each` with `value: "*"` takes (default 100): with more, the check
+            gives one `ERROR` result naming how many there are.
         format: For the date filter, how its column holds its day, if not as a date, timestamp or ISO text: a
             strptime format of its text or integer (e.g. "%Y%m%d" for 20240105), or "epoch_s" / "epoch_ms" for
             seconds / milliseconds since 1970 (https://github.com/ottogroup/koality/issues/686).
@@ -464,6 +483,7 @@ class FilterConfig(BaseModel):
     type: FilterType = "other"
     parse_as_date: bool = False
     each: bool = False
+    max_identifiers: Annotated[int, Field(ge=1), NotABool] = DEFAULT_MAX_IDENTIFIERS
     format: str | None = None
 
     @model_validator(mode="before")
@@ -509,18 +529,6 @@ class FilterConfig(BaseModel):
             msg = f"IN/NOT IN operators require a list value, got: {type(self.value).__name__}"
             raise ValueError(msg)
         return self
-
-
-def _not_a_bool(value: Any) -> Any:  # noqa: ANN401
-    """Reject a boolean where a number is expected, which pydantic takes as 1 or 0 (e.g. `upper_threshold: true`)."""
-    if isinstance(value, bool):
-        msg = f"expected a number, not {value!r}"
-        raise ValueError(msg)  # noqa: TRY004 (pydantic reports a ValueError as a validation error)
-    return value
-
-
-# Appended to a number's Annotated metadata (after its Field), so that `true` or `false` is an error, not 1 or 0
-NotABool = BeforeValidator(_not_a_bool)
 
 
 def _not_nan(value: float) -> float:
@@ -1108,6 +1116,9 @@ class _Check(_CheckDefaults):
     uses_thresholds: ClassVar[bool] = True
     # Whether an identifier filter's `each` gives a result per value (not a SchemaCheck, which reads no rows)
     takes_each: ClassVar[bool] = True
+    # Whether `each` with `value: "*"` gives a result per distinct value of the rows (not a check reading only a
+    # source query's result, e.g. a FreshnessCheck's latest value, which has no values to find)
+    takes_each_distinct: ClassVar[bool] = True
 
     @field_validator("check_column")
     @classmethod
@@ -1199,15 +1210,43 @@ class _Check(_CheckDefaults):
             if config.type != "identifier":
                 msg = f"{label} has each: true, which only an identifier filter (type: identifier) takes"
                 raise ValueError(msg)
-            if config.value is None or config.value in ("*", []):
+            if config.value is None or config.value == []:
                 msg = (
-                    f"{label} has each: true but no values to give a result each: list them in its value "
-                    "(a result per distinct value of the column is planned in "
-                    "https://github.com/ottogroup/koality/issues/538)"
+                    f"{label} has each: true but no values to give a result each: list them in its value, or set "
+                    'value: "*" for a result per distinct value of its column'
                 )
                 raise ValueError(msg)
+            if config.value == "*":
+                self._validate_each_distinct(label, name)
+                continue
             _validate_each_names(label, name, config)
         return self
+
+    def _validate_each_distinct(self, label: str, name: str) -> None:
+        """Validate the filter `name` (`label`) whose `each` has `value: "*"`: a result per distinct value.
+
+        Of a check whose rows are fetched, with the filter's column on each table it reads
+        (https://github.com/ottogroup/koality/issues/538).
+        """
+        check_type = get_args(type(self).model_fields["check_type"].annotation)[0]
+        every = f'{label} has each: true with value: "*" (a result per distinct value)'
+        if not self.takes_each_distinct:
+            msg = (
+                f"{every}, which a {check_type} doesn't take: it reads its source query's result, not rows whose "
+                "values could be found; list the values, or set each: false on it"
+            )
+            raise ValueError(msg)
+        if getattr(self, "left_accessor", None) is not None or getattr(self, "right_accessor", None) is not None:
+            msg = (
+                f"{every}, which a {check_type} with a table in another database (left_accessor, right_accessor) "
+                "doesn't take; list the values, or set each: false on it"
+            )
+            raise ValueError(msg)
+        for field, other, config in _all_filters(self):
+            if other == name and not config.column and not (field == "filters" and _sides_give_column(self, name)):
+                where = "" if field == "filters" else f" of {field}"
+                msg = f'Filter {name!r}{where} has each: true with value: "*", which needs the column of its values'
+                raise ValueError(msg)
 
     @model_validator(mode="after")
     def validate_filters_have_columns(self) -> Self:
@@ -1616,6 +1655,7 @@ class _FreshnessCheck(_SingleTableCheck):
     """Config model for FreshnessCheck."""
 
     check_type: Literal["FreshnessCheck"]
+    takes_each_distinct: ClassVar[bool] = False
     # Required: the thresholds are in this unit
     unit: Literal["minutes", "hours", "days"]
     reference: Literal["date", "now"] = "date"
@@ -1683,6 +1723,7 @@ class _DateGapCheck(_SingleTableCheck):
     """Config model for DateGapCheck."""
 
     check_type: Literal["DateGapCheck"]
+    takes_each_distinct: ClassVar[bool] = False
     # The days of the window, the date filter's day included
     window_days: Annotated[int, Field(ge=1, le=3660), NotABool]
     # The rows a day needs not to be a gap

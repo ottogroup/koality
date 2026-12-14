@@ -59,6 +59,13 @@ Types of changes:
   share one query at the source, with a row per value (`GROUP BY`), also when written one by one. Each created check has
   its place in the config, `DataQualityCheck.origin` (bundle, its position, index), which replaces
   `CheckExecutor.check_positions` (new in this release) ([#538](https://github.com/ottogroup/koality/issues/538))
+- `each: true` with `value: "*"` on an identifier filter gives a check a result per distinct value of its column in the
+  checked day's rows, found as it runs, NULL as a value of its own (`shop=NULL`, selecting `IS NULL`): a new shop is
+  checked from its first day, each value with its own `result_table` row, `keys_table` rows, `adaptive_thresholds`
+  history and alert line. More values than `max_identifiers` (default 100) give the check one `ERROR` naming how many.
+  The values come from the fetched rows, or with `aggregate_at_source` from one `GROUP BY` query of the aggregates;
+  `--from/--to` find each day's, `koality explain` shows their query and `validate --connect` binds it. Adaptive
+  thresholds are now set once the checks' data is staged ([#538](https://github.com/ottogroup/koality/issues/538))
 - `koality run --from/--to` runs the checks once per day of a range, oldest first, in one call (backfills, the
   history of `adaptive_thresholds`): each day moves the date filters to it and relative dates by as many days, and its
   results are written before the next day runs, so its adaptive thresholds read them. One `database_setup`, report,
