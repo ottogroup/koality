@@ -17,6 +17,7 @@ from koality.report import check_records
 pytestmark = pytest.mark.unit
 
 SHOPS = {"shop": {"column": "shop", "value": ["A", "B"], "type": "identifier", "each": True}}
+EVERY = {"shop": {"column": "shop", "value": "*", "type": "identifier", "each": True}}
 COUNT = {"check_type": "CountCheck", "table": "orders", "check_column": "*", "lower_threshold": 1}
 
 
@@ -81,9 +82,37 @@ def test_a_two_table_check_s_tables_take_each_value() -> None:
     ("check", "filters", "error"),
     [
         (COUNT, {"shop": {"column": "shop", "value": ["A"], "each": True}}, "only an identifier filter"),
-        (COUNT, {"shop": {"column": "shop", "type": "identifier", "each": True}}, "no values to give a result each"),
-        (COUNT, {"shop": {"column": "shop", "value": "*", "type": "identifier", "each": True}}, "no values"),
+        (
+            COUNT,
+            {"shop": {"column": "shop", "type": "identifier", "each": True}},
+            'no values to give a result each: list them in its value, or set value: "\\*"',
+        ),
         (COUNT, {"shop": {"column": "shop", "value": [], "type": "identifier", "each": True}}, "no values"),
+        (
+            {"check_type": "FreshnessCheck", "table": "orders", "check_column": "d", "unit": "days"},
+            EVERY,
+            "which a FreshnessCheck doesn't take: it reads its source query's result",
+        ),
+        (
+            {"check_type": "DateGapCheck", "table": "orders", "window_days": 3},
+            {**EVERY, "day": {"column": "d", "value": "2024-01-10", "type": "date"}},
+            "which a DateGapCheck doesn't take",
+        ),
+        (
+            {
+                "check_type": "RowDiffCheck",
+                "left_table": "orders",
+                "right_table": "shops",
+                "join_columns": ["id"],
+                "compare_columns": ["shop"],
+                "right_accessor": "other",
+            },
+            EVERY,
+            "with a table in another database",
+        ),
+        (COUNT, {"shop": {"value": "*", "type": "identifier", "each": True}}, "which needs the column of its values"),
+        (COUNT, {"shop": {**EVERY["shop"], "max_identifiers": 0}}, "greater than or equal to 1"),
+        (COUNT, {"shop": {**EVERY["shop"], "max_identifiers": True}}, "expected a number, not True"),
         (
             COUNT,
             {"shop": {"column": "shop", "value": ["A"], "operator": "NOT IN", "type": "identifier", "each": True}},
@@ -223,3 +252,62 @@ def test_a_run_without_checks_reports_none() -> None:
     assert check_records(executor) == []
     with pytest.raises(KoalityError, match="No check matches the selection"):
         CheckExecutor(_config(), selection=Selection(bundles=["b"]))
+
+
+def test_every_value_is_one_check_until_it_runs() -> None:
+    """`value: "*"` makes one check, named for every value, whose values the executor finds as it runs."""
+    every = {"shop": {**EVERY["shop"], "max_identifiers": 5}}
+    checks = create_checks(_config(COUNT, filters=every))
+
+    assert [(check.identifier, check.each_distinct, check.origin) for check in checks] == [
+        ("shop=*", ("shop", 5), ("first", 0, 0)),
+        ("shop=*", ("shop", 5), ("b", 1, 0)),
+    ]
+    assert "shop" not in checks[0].query.split("FROM")[1]
+    # Not a result's key: a check over every row, of the same metric, isn't one it measures otherwise
+    create_checks(_config(COUNT, {**COUNT, "filters": {"shop": {"each": False}}}, filters=EVERY))
+
+
+def test_max_identifiers_doesn_t_change_what_a_value_measures() -> None:
+    """A listed value's check and a found one's are the same check, whatever their max_identifiers."""
+    listed = {**COUNT, "filters": {"shop": {"value": ["A"], "max_identifiers": 3}}}
+
+    assert [check.identifier for check in create_checks(_config(listed, filters=EVERY))] == ["shop=*", "shop=A"]
+
+
+def test_checks_of_every_value_measuring_otherwise_under_one_key_are_an_error() -> None:
+    """Every value's check of the second would be an error: the config is, as with listed values."""
+    ranges = [
+        {
+            "check_type": "RangeRatioCheck",
+            "table": "orders",
+            "check_column": "x",
+            "min_value": lower,
+            "max_value": 9,
+            "lower_threshold": 0.5,
+        }
+        for lower in (0, 1)
+    ]
+
+    with pytest.raises(KoalityError, match="measures another value than bundle 'b', check 0"):
+        create_checks(_config(*ranges, filters=EVERY))
+
+
+def test_a_check_of_every_value_measuring_otherwise_than_one_of_every_row_is_an_error() -> None:
+    """Its own result (e.g. of missing data) is named `=*` too, as a check of `value: "*"` without each."""
+    ranges = [
+        {
+            "check_type": "RangeRatioCheck",
+            "table": "orders",
+            "check_column": "x",
+            "min_value": 0,
+            "max_value": upper,
+            "lower_threshold": 0.5,
+            "filters": {"shop": {"each": each}},
+        }
+        for upper, each in ((9, True), (99, False))
+    ]
+    create_checks(_config(*[{**check, "max_value": 9} for check in ranges], filters=EVERY))
+
+    with pytest.raises(KoalityError, match="measures another value than bundle 'b', check 0"):
+        create_checks(_config(*ranges, filters=EVERY))

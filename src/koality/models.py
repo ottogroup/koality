@@ -15,6 +15,7 @@ from pathlib import Path
 from types import UnionType
 from typing import Annotated, Any, ClassVar, Literal, NoReturn, Self, TypeAliasType, Union, get_args, get_origin
 
+import duckdb
 import yaml
 from pydantic import (
     AfterValidator,
@@ -459,6 +460,22 @@ RESULT_FIELDS = frozenset(
 )
 
 
+def _not_a_bool(value: Any) -> Any:  # noqa: ANN401
+    """Reject a boolean where a number is expected, which pydantic takes as 1 or 0 (e.g. `upper_threshold: true`)."""
+    if isinstance(value, bool):
+        msg = f"expected a number, not {value!r}"
+        raise ValueError(msg)  # noqa: TRY004 (pydantic reports a ValueError as a validation error)
+    return value
+
+
+# Appended to a number's Annotated metadata (after its Field), so that `true` or `false` is an error, not 1 or 0
+NotABool = BeforeValidator(_not_a_bool)
+
+
+#: The most distinct values an identifier filter's `each` with `value: "*"` takes by default (`max_identifiers`)
+DEFAULT_MAX_IDENTIFIERS = 100
+
+
 # As a field reads a boolean
 _BOOL = TypeAdapter(bool)
 
@@ -549,7 +566,10 @@ class FilterConfig(BaseModel):
             Useful for filters that need date parsing but aren't the primary date filter.
         each: For an identifier filter, one result per value of `value` (a list, operator "=" or "IN"): the check
             runs once per value, as if written once per value, each with that value alone as its identifier
-            (https://github.com/ottogroup/koality/issues/538).
+            (https://github.com/ottogroup/koality/issues/538). With `value: "*"`, one result per distinct value of
+            the column in the checked day's rows, NULL as a value of its own (`shop=NULL`).
+        max_identifiers: The most distinct values `each` with `value: "*"` takes (default 100): with more, the check
+            gives one `ERROR` result naming how many there are.
         format: For the date filter, how its column holds its day, if not as a date, timestamp or ISO text: a
             strptime format of its text or integer (e.g. "%Y%m%d" for 20240105), or "epoch_s" / "epoch_ms" for
             seconds / milliseconds since 1970 (https://github.com/ottogroup/koality/issues/686).
@@ -564,6 +584,7 @@ class FilterConfig(BaseModel):
     type: FilterType = "other"
     parse_as_date: bool = False
     each: bool = False
+    max_identifiers: Annotated[int, Field(ge=1), NotABool] = DEFAULT_MAX_IDENTIFIERS
     format: str | None = None
 
     @model_validator(mode="before")
@@ -609,18 +630,6 @@ class FilterConfig(BaseModel):
             msg = f"IN/NOT IN operators require a list value, got: {type(self.value).__name__}"
             raise ValueError(msg)
         return self
-
-
-def _not_a_bool(value: Any) -> Any:  # noqa: ANN401
-    """Reject a boolean where a number is expected, which pydantic takes as 1 or 0 (e.g. `upper_threshold: true`)."""
-    if isinstance(value, bool):
-        msg = f"expected a number, not {value!r}"
-        raise ValueError(msg)  # noqa: TRY004 (pydantic reports a ValueError as a validation error)
-    return value
-
-
-# Appended to a number's Annotated metadata (after its Field), so that `true` or `false` is an error, not 1 or 0
-NotABool = BeforeValidator(_not_a_bool)
 
 
 def _not_nan(value: float) -> float:
@@ -1182,6 +1191,27 @@ class _GlobalDefaults(_Defaults):
         return data
 
 
+#: A check's fields of SQL, a column or an expression (or a list of them, or `cast`'s columns) each, which mustn't end
+#: its query (see `_Check.validate_one_statement`); of them, those whose trailing semicolons the check drops
+_SQL_EXPRESSIONS = ("sql", "condition", "aggregate", "aggregate_right")
+_SQL_FIELDS = (
+    # Before check_column, which a DuplicateCheck joins them into
+    "check_columns",
+    "check_column",
+    "join_columns",
+    "join_columns_left",
+    "join_columns_right",
+    "compare_columns",
+    "start_column",
+    "end_column",
+    "columns",
+    "columns_left",
+    "columns_right",
+    "cast",
+    *_SQL_EXPRESSIONS,
+)
+
+
 # Run-level settings (result_table, verbose, ...) are not check fields and are not merged into checks
 class _Check(_CheckDefaults):
     """Base model for all check configurations.
@@ -1208,6 +1238,9 @@ class _Check(_CheckDefaults):
     uses_thresholds: ClassVar[bool] = True
     # Whether an identifier filter's `each` gives a result per value (not a SchemaCheck, which reads no rows)
     takes_each: ClassVar[bool] = True
+    # Whether `each` with `value: "*"` gives a result per distinct value of the rows (not a check reading only a
+    # source query's result, e.g. a FreshnessCheck's latest value, which has no values to find)
+    takes_each_distinct: ClassVar[bool] = True
 
     @field_validator("check_column")
     @classmethod
@@ -1299,15 +1332,43 @@ class _Check(_CheckDefaults):
             if config.type != "identifier":
                 msg = f"{label} has each: true, which only an identifier filter (type: identifier) takes"
                 raise ValueError(msg)
-            if config.value is None or config.value in ("*", []):
+            if config.value is None or config.value == []:
                 msg = (
-                    f"{label} has each: true but no values to give a result each: list them in its value "
-                    "(a result per distinct value of the column is planned in "
-                    "https://github.com/ottogroup/koality/issues/538)"
+                    f"{label} has each: true but no values to give a result each: list them in its value, or set "
+                    'value: "*" for a result per distinct value of its column'
                 )
                 raise ValueError(msg)
+            if config.value == "*":
+                self._validate_each_distinct(label, name)
+                continue
             _validate_each_names(label, name, config)
         return self
+
+    def _validate_each_distinct(self, label: str, name: str) -> None:
+        """Validate the filter `name` (`label`) whose `each` has `value: "*"`: a result per distinct value.
+
+        Of a check whose rows are fetched, with the filter's column on each table it reads
+        (https://github.com/ottogroup/koality/issues/538).
+        """
+        check_type = get_args(type(self).model_fields["check_type"].annotation)[0]
+        every = f'{label} has each: true with value: "*" (a result per distinct value)'
+        if not self.takes_each_distinct:
+            msg = (
+                f"{every}, which a {check_type} doesn't take: it reads its source query's result, not rows whose "
+                "values could be found; list the values, or set each: false on it"
+            )
+            raise ValueError(msg)
+        if getattr(self, "left_accessor", None) is not None or getattr(self, "right_accessor", None) is not None:
+            msg = (
+                f"{every}, which a {check_type} with a table in another database (left_accessor, right_accessor) "
+                "doesn't take; list the values, or set each: false on it"
+            )
+            raise ValueError(msg)
+        for field, other, config in _all_filters(self):
+            if other == name and not config.column and not (field == "filters" and _sides_give_column(self, name)):
+                where = "" if field == "filters" else f" of {field}"
+                msg = f'Filter {name!r}{where} has each: true with value: "*", which needs the column of its values'
+                raise ValueError(msg)
 
     @model_validator(mode="after")
     def validate_filters_have_columns(self) -> Self:
@@ -1338,6 +1399,87 @@ class _Check(_CheckDefaults):
                 raise ValueError(msg)
 
         return self
+
+    @model_validator(mode="after")
+    def validate_one_statement(self) -> Self:
+        """Reject a semicolon in a column's or an expression's SQL, but in a quote or a comment, or trailing in `sql`.
+
+        It would end the check's query, whose last statement's result the check would read instead of failing, e.g. a
+        filter's `amount; SELECT 1` (https://github.com/ottogroup/koality/issues/760). A CustomSqlCheck's `sql`, a
+        ConditionCheck's `condition` and a ReconciliationCheck's aggregates may end in one, which the check drops.
+        Read as DuckDB reads it; a ReconciliationCheck's aggregate also as BigQuery does (e.g. `SUM(x); # total`),
+        where a side's own source may compute it (https://github.com/ottogroup/koality/issues/472).
+        """
+        # A check_column the check doesn't read is only its results' label
+        fields = [field for field in _SQL_FIELDS if field != "check_column" or self.reads_check_column]
+        texts: list[tuple[str, str | None]] = []
+        for field in fields:
+            value = getattr(self, field, None)
+            # A list of columns, or `cast`'s mapping of them
+            texts += [(field, text) for text in (value if isinstance(value, list | dict) else [value])]
+        if isinstance(self.diagnostics, DiagnosticsConfig):
+            texts += [("diagnostics.key_columns", column) for column in self.diagnostics.key_columns or ()]
+        texts += [
+            (f"The column of filter {name!r}" + ("" if field == "filters" else f" of {field}"), config.column)
+            for field, name, config in _all_filters(self)
+        ]
+        for field, text in texts:
+            expression = field in _SQL_EXPRESSIONS
+            # A CustomSqlCheck's sql and a ConditionCheck's condition run in DuckDB only
+            readings = (False,) if field in ("sql", "condition") else (False, True)
+            if text is not None and _ends_statement(text, readings, expression=expression):
+                hint = (
+                    'write one statement, a column\'s name with one in quotes, e.g. {column:"a;b"}'
+                    if expression
+                    else 'a column\'s name with one goes in quotes, e.g. "a;b"'
+                )
+                msg = f"{field} ({text!r}) has a semicolon, which would end the check's query: {hint}"
+                raise ValueError(msg)
+        return self
+
+
+def _ends_statement(text: str, readings: tuple[bool, ...], *, expression: bool) -> bool:
+    """Return whether `text`, a check's column or (`expression`) SQL, has a semicolon ending the check's query.
+
+    Not in a literal, a quoted name or a comment, as each of `readings` reads it (`backslash_escapes`: False as DuckDB
+    reads SQL, with its own tokenizer; True as BigQuery does, with `#` comments): where the source the SQL runs at
+    isn't known here, a semicolon either reading finds counts. But not one at the end of an expression, which the
+    check drops as its source reads it: as BigQuery does, e.g. `SUM(x); # total` (DuckDB, which has no `#` comments,
+    fails on it, https://github.com/ottogroup/koality/issues/472). In an expression, a `{column:...}` placeholder's
+    column as the check writes it, e.g. `{column:"a;b"}` as `"a;b"`. So a semicolon in what only one reading takes for
+    a comment or a literal, e.g. a BigQuery `# a; b` comment or a DuckDB string ending in a backslash before `';'`, is
+    rejected too, which another spelling avoids (a `--` comment, `chr(92)`).
+    """
+    from koality.checks import (  # noqa: PLC0415 - checks imports this module
+        CustomSqlCheck,
+        in_sql_code,
+        sql_code,
+        strip_trailing_semicolons,
+    )
+
+    def has_semicolon(text: str, *, backslash_escapes: bool) -> bool:
+        if expression:
+            text = in_sql_code(
+                text,
+                lambda code: CustomSqlCheck.COLUMN_PLACEHOLDER.sub(lambda match: match[1], code),
+                backslash_escapes=backslash_escapes,
+            )
+        if not backslash_escapes:
+            try:
+                # At byte offsets
+                return any(text.encode()[start : start + 1] == b";" for start, _ in duckdb.tokenize(text))
+            except (duckdb.Error, TypeError, ValueError):
+                # Text DuckDB can't take, e.g. a lone surrogate
+                pass
+        return ";" in sql_code(text, backslash_escapes=backslash_escapes)
+
+    endings = {
+        escapes: strip_trailing_semicolons(text, backslash_escapes=escapes) if expression else text
+        for escapes in readings
+    }
+    return (True in endings and has_semicolon(endings[True], backslash_escapes=True)) or all(
+        has_semicolon(ending, backslash_escapes=False) for ending in endings.values()
+    )
 
 
 class _SingleTableCheck(_Check):
@@ -1716,6 +1858,7 @@ class _FreshnessCheck(_SingleTableCheck):
     """Config model for FreshnessCheck."""
 
     check_type: Literal["FreshnessCheck"]
+    takes_each_distinct: ClassVar[bool] = False
     # Required: the thresholds are in this unit
     unit: Literal["minutes", "hours", "days"]
     reference: Literal["date", "now"] = "date"
@@ -1783,6 +1926,7 @@ class _DateGapCheck(_SingleTableCheck):
     """Config model for DateGapCheck."""
 
     check_type: Literal["DateGapCheck"]
+    takes_each_distinct: ClassVar[bool] = False
     # The days of the window, the date filter's day included
     window_days: Annotated[int, Field(ge=1, le=3660), NotABool]
     # The rows a day needs not to be a gap
@@ -2298,6 +2442,200 @@ def _valid_default_filters(filters: object) -> dict:
     }
 
 
+#: A `${NAME}` placeholder, as in database_setup (see `koality.utils.substitute_variables`)
+VARIABLE_PATTERN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+_VariableName = Annotated[str, Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")]
+#: The keys of the defaults and checks whose text takes the configuration's `variables`, and filters' values
+#: (https://github.com/ottogroup/koality/issues/628)
+VARIABLE_KEYS = frozenset(
+    {
+        "table",
+        "left_table",
+        "right_table",
+        "left_accessor",
+        "right_accessor",
+        "result_table",
+        "keys_table",
+        "result_accessor",
+        "log_path",
+        # SQL of a check's own, e.g. a join with a table of the environment's schema
+        "sql",
+        "condition",
+        "aggregate",
+        "aggregate_right",
+    },
+)
+#: The filters of a check or defaults, whose values take the variables
+_FILTER_KEYS = ("filters", "filters_left", "filters_right")
+
+
+def set_variables(data: dict, values: Mapping[str, str]) -> None:
+    """Set the variables the configuration `data` declares (its `variables`) to `values`, before validating it.
+
+    As `koality run --var NAME=value` does (https://github.com/ottogroup/koality/issues/628).
+
+    Raises:
+        ValueError: If `data` doesn't declare a variable of `values`.
+
+    """
+    declared = data.get("variables")
+    if declared is not None and not isinstance(declared, dict):
+        # The validation reports it
+        return
+    declared = declared or {}
+    if unknown := [name for name in values if name not in declared]:
+        names = ", ".join(str(name) for name in declared) or "none"
+        msg = f"the configuration declares no variable {unknown[0]} under `variables` (declared: {names})"
+        raise ValueError(msg)
+    if values:
+        data["variables"] = {**declared, **values}
+
+
+def _with_variables(data: dict) -> dict:
+    """Return the configuration `data` with its `variables` substituted where they apply (see `VARIABLE_KEYS`).
+
+    An undeclared `${NAME}` there is an error; in database_setup it's left for its own (secret) variables.
+    """
+    variables = data["variables"]
+    if not isinstance(variables, dict) or not all(isinstance(name, str) for name in variables):
+        # The validation of `variables` reports it
+        return data
+    if other := [name for name, value in variables.items() if not isinstance(value, str | None)]:
+        msg = f'variables {", ".join(other)}: a variable\'s value is text: quote it, e.g. {other[0]}: "2024-01-31"'
+        raise ValueError(msg)
+    if missing := [name for name, value in variables.items() if value is None]:
+        msg = f"variables {', '.join(missing)} have no value: set them, e.g. `koality run --var {missing[0]}=<value>`"
+        raise ValueError(msg)
+    if nested := [
+        name for name, value in variables.items() if isinstance(value, str) and VARIABLE_PATTERN.search(value)
+    ]:
+        msg = f"variables {', '.join(nested)}: a variable's value can't hold a ${{NAME}} placeholder"
+        raise ValueError(msg)
+    data = {**data}
+    if isinstance(data.get("database_accessor"), str):
+        data["database_accessor"] = _substituted(data["database_accessor"], variables, "database_accessor")
+    if isinstance(data.get("database_setup"), str):
+        # Only the declared variables: the others are database_setup's secret ones, which the CLI substitutes
+        data["database_setup"] = VARIABLE_PATTERN.sub(
+            lambda match: variables[match[1]] if match[1] in variables else match[0],
+            data["database_setup"],
+        )
+    if "defaults" in data:
+        data["defaults"] = _level_with(data["defaults"], variables, "defaults")
+    if isinstance(bundles := data.get("check_bundles"), list | tuple):
+        data["check_bundles"] = [_bundle_with(bundle, index, variables) for index, bundle in enumerate(bundles)]
+    return data
+
+
+def _substituted(text: str, variables: dict[str, Any], where: str) -> str:
+    """Return `text` with its `${NAME}` placeholders substituted; one of a name `variables` lacks is an error."""
+
+    def value(match: re.Match) -> str:
+        name = match[1]
+        # Their values are text: `_with_variables` checked them
+        if name not in variables:
+            declared = ", ".join(variables) or "none"
+            msg = (
+                f"{where}: ${{{name}}} isn't one of the configuration's variables (declared: {declared}); "
+                "add it to `variables` (database_setup's secret variables, -dsv, are only substituted there)"
+            )
+            raise ValueError(msg)
+        return variables[name]
+
+    return VARIABLE_PATTERN.sub(value, text)
+
+
+def _level_with(level: object, variables: dict[str, Any], where: str, *, defaults: bool = True) -> object:
+    """Return defaults or a check (`level`) with `variables` substituted in `VARIABLE_KEYS` and its filters' values.
+
+    A model instance of a configuration built in code: defaults as the fields they were given, as
+    `propagate_defaults_to_checks` reads them; a check, validated already, as it is (see `_refuse_placeholders`).
+    """
+    if isinstance(level, BaseModel):
+        if not defaults:
+            _refuse_placeholders(level, where)
+            return level
+        level = level.model_dump(exclude_unset=True)
+    if not isinstance(level, dict):
+        return level
+    result = {
+        key: _substituted(value, variables, f"{where}.{key}")
+        if key in VARIABLE_KEYS and isinstance(value, str)
+        else value
+        for key, value in level.items()
+    }
+    for key in _FILTER_KEYS:
+        if isinstance(filters := result.get(key), dict):
+            result[key] = {
+                name: _filter_with(config, variables, f"{where}.{key}.{name}") for name, config in filters.items()
+            }
+    return result
+
+
+def _filter_with(config: object, variables: dict[str, Any], where: str) -> object:
+    """Return a filter's `config` (or its short form, the value) with `variables` substituted in its value."""
+    if not isinstance(config, dict):
+        return _filter_value_with(config, variables, where)
+    if "value" not in config:
+        return config
+    return {**config, "value": _filter_value_with(config["value"], variables, f"{where}.value")}
+
+
+def _filter_value_with(value: object, variables: dict[str, Any], where: str) -> object:
+    """Return a filter's `value` with `variables` substituted in its text, or each text of a list.
+
+    The result is text, as a quoted value in YAML: e.g. a code of digits (`"0123"`, `"123"`) compared with a text
+    column, which a number would make DuckDB cast to a number (and fail on another code).
+    """
+    if isinstance(value, list | tuple):
+        return [_filter_value_with(item, variables, f"{where}[{index}]") for index, item in enumerate(value)]
+    return _substituted(value, variables, where) if isinstance(value, str) else value
+
+
+def _bundle_with(bundle: object, index: int, variables: dict[str, Any]) -> object:
+    """Return `bundle` with `variables` substituted in its defaults and checks (see `_with_variables`).
+
+    A model instance, validated already with its checks, as it is (see `_refuse_placeholders`).
+    """
+    if isinstance(bundle, BaseModel):
+        _refuse_placeholders(bundle.model_dump().get("defaults") or {}, f"check_bundles[{index}].defaults")
+        for i, check in enumerate(getattr(bundle, "checks", None) or []):
+            _refuse_placeholders(check, f"check_bundles[{index}].checks[{i}]")
+        return bundle
+    if not isinstance(bundle, dict):
+        return bundle
+    where = f"check_bundles[{bundle['name']!r}]" if isinstance(bundle.get("name"), str) else f"check_bundles[{index}]"
+    bundle = {**bundle}
+    if "defaults" in bundle:
+        bundle["defaults"] = _level_with(bundle["defaults"], variables, f"{where}.defaults")
+    if isinstance(checks := bundle.get("checks"), list | tuple):
+        bundle["checks"] = [
+            _level_with(check, variables, f"{where}.checks[{i}]", defaults=False) for i, check in enumerate(checks)
+        ]
+    return bundle
+
+
+def _refuse_placeholders(level: object, where: str) -> None:
+    """Raise a ValueError if validated defaults or a check (`level`) hold a placeholder where variables apply.
+
+    Its values can't be substituted any more: given as a mapping, they are.
+    """
+    values = level.model_dump() if isinstance(level, BaseModel) else level
+    if not isinstance(values, dict):
+        return
+    texts = [value for key, value in values.items() if key in VARIABLE_KEYS]
+    for key in _FILTER_KEYS:
+        for config in (values.get(key) or {}).values():
+            value = config.get("value") if isinstance(config, dict) else config
+            texts += value if isinstance(value, list) else [value]
+    if any(isinstance(text, str) and VARIABLE_PATTERN.search(text) for text in texts):
+        msg = (
+            f"{where} is a model instance with a ${{NAME}} placeholder: give it as a mapping, whose placeholders the "
+            "configuration's variables are substituted in"
+        )
+        raise ValueError(msg)
+
+
 class _CheckBundle(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -2340,12 +2678,20 @@ class Config(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True, ser_json_inf_nan="constants")
 
     @classmethod
-    def from_yaml(cls, text: str, path: Path | str | None = None, *, include_outside: bool = False) -> Self:
+    def from_yaml(
+        cls,
+        text: str,
+        path: Path | str | None = None,
+        variables: Mapping[str, str] | None = None,
+        *,
+        include_outside: bool = False,
+    ) -> Self:
         """Validate a configuration from YAML text, read as `koality run` reads it (see `load_yaml`).
 
         With the bundles of the files its `include` names, relative to the directory of `path`, the file the text was
         read from (the current directory without one), and in it or below unless `include_outside`; see
-        `include_bundles`.
+        `include_bundles`. `variables` set the values of the variables its `variables` declares, as
+        `koality run --var NAME=value` does (see `set_variables`).
 
         Examples:
             >>> Config.from_yaml(Path("checks.yaml").read_text(), path="checks.yaml")  # doctest: +SKIP
@@ -2354,8 +2700,8 @@ class Config(BaseModel):
             ConfigSyntaxError: If the text isn't YAML (a `yaml.YAMLError` too, with PyYAML's as its cause).
             ConfigValidationError: If the configuration doesn't validate (pydantic's `ValidationError`, with its
                 errors).
-            ConfigError: If a value can't be read (e.g. the date 2023-02-30), or an `include` can't (see
-                `include_bundles`); a `ValueError` too.
+            ConfigError: If a value can't be read (e.g. the date 2023-02-30), an `include` can't (see
+                `include_bundles`), or the configuration doesn't declare a variable of `variables`; a `ValueError` too.
             OSError: If an included file can't be read.
 
         Each is a `KoalityError` (https://github.com/ottogroup/koality/issues/693).
@@ -2370,11 +2716,21 @@ class Config(BaseModel):
             raise wrapped_error(ConfigError, e) from e
         include_bundles(data, path, include_outside=include_outside)
         try:
+            if isinstance(data, dict):
+                set_variables(data, variables or {})
+        except ValueError as e:
+            raise wrapped_error(ConfigError, e) from e
+        try:
             return cls.model_validate(data)
         except ValidationError as e:
             raise wrapped_error(ConfigValidationError, e) from e
 
     name: str
+    # Values (defaults; `koality run --var NAME=value` sets them) of the ${NAME} placeholders in tables, accessors, SQL,
+    # result_table, keys_table, log_path, filter values and database_setup; not secret: printed and written as
+    # substituted (https://github.com/ottogroup/koality/issues/628). Not dumped: a dump (e.g. `koality print`'s) has
+    # their values in place of the placeholders, so a --var for it would change nothing; it's refused instead
+    variables: dict[_VariableName, str | None] = Field(default_factory=dict, exclude=True, repr=False)
     # Installed if missing and loaded before database_setup runs, for connections koality creates
     extensions: list[ExtensionConfig] = Field(default_factory=list)
     # Where DuckDB installs and looks for extensions (DuckDB's default: ~/.duckdb/extensions)
@@ -2400,6 +2756,12 @@ class Config(BaseModel):
             msg = f"time_zone {value!r} isn't a time zone: give an IANA name, e.g. Europe/Berlin or America/New_York"
             raise ValueError(msg)
         return value
+
+    @field_validator("variables", mode="before", json_schema_input_type=dict[_VariableName, str | None] | None)
+    @classmethod
+    def no_variables_for_null(cls, value: object) -> object:
+        """Read an empty `variables:` (null) as none."""
+        return {} if value is None else value
 
     @field_validator("database_setup", "database_accessor", mode="before", json_schema_input_type=str | None)
     @classmethod
@@ -2642,6 +3004,21 @@ class Config(BaseModel):
                     # Shorthand: just a value
                     result[name]["value"] = config
         return result
+
+    @model_validator(mode="before")
+    @classmethod
+    def substitute_variables(cls, data: object) -> object:
+        """Substitute the configuration's `variables` (see `_with_variables`); without any, nothing is.
+
+        Also not for an empty `variables`, which a dumped configuration has (e.g. `koality print`'s), so that it
+        validates again as the configuration it was dumped from.
+
+        Defined last of the before validators, so that it runs first (pydantic runs them in reverse order): the others
+        read the substituted values, e.g. a date filter's.
+        """
+        if isinstance(data, dict) and data.get("variables"):
+            return _with_variables(data)
+        return data
 
     @model_validator(mode="after")
     def validate_identifier_consistency(self) -> Self:

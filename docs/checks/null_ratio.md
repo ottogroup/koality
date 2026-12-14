@@ -38,7 +38,7 @@ The query koality runs for the example above, on the rows it fetched for the che
 SELECT
     CASE
         WHEN COUNT(*) = 0 THEN 0.0
-        ELSE COUNTIF(customer_id IS NULL) / COUNT(*)
+        ELSE COUNTIF(customer_id IS NULL) * 1e0 / COUNT(*)
     END AS customer_id_null_ratio
 FROM
     "orders"

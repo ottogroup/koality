@@ -1655,6 +1655,36 @@ def test_check_computed_at_the_source_gives_the_same_result(
     assert (executor.checks[0].aggregate_table is not None) == computed
 
 
+INTEGER_DIVISION_CASES = [
+    *(pytest.param(case, False, id=f"fetched-{case.id}") for case in CASES),
+    *(pytest.param(case, True, id=f"at_source-{case.id}") for case in AGGREGATE_CASES),
+]
+
+
+@pytest.mark.parametrize(("case", "at_source"), INTEGER_DIVISION_CASES)
+def test_integer_division_doesn_t_change_a_value(
+    case: Case,
+    at_source: bool,  # noqa: FBT001
+    tmp_path: Path,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """Under `SET integer_division = true` (e.g. in database_setup), koality's SQL still divides as DOUBLEs.
+
+    Of fetched rows and at the source, which a DuckDB file is in DuckDB's SQL
+    (https://github.com/ottogroup/koality/issues/675).
+    """
+    backend = next(backend for backend in BACKENDS if backend.name == "duckdb_file")
+    assert backend.database_setup is not None
+    setup = "SET integer_division = true;\n" + backend.database_setup(tmp_path)
+    executor = make_executor(_config(backend, setup, case.check, aggregate_at_source=at_source))
+
+    (result,) = executor.run()
+
+    assert not executor.check_errored, executor.result_dicts
+    assert result["VALUE"] == pytest.approx(case.value), result
+    assert result["RESULT"] == case.result, result
+
+
 @pytest.mark.parametrize("at_source", [False, True], ids=["fetched", "at_source"])
 def test_each_identifier_value_gives_its_result(
     backend: Backend,
@@ -1708,6 +1738,59 @@ def test_each_identifier_value_gives_its_result(
         assert [(check.aggregate_table, check.aggregate_segment) for check in executor.checks] == [
             ("koality_aggregates_0", segment) for segment in range(4)
         ] * 2
+
+
+@pytest.mark.parametrize("at_source", [False, True], ids=["fetched", "at_source"])
+def test_each_distinct_value_gives_its_result(
+    backend: Backend,
+    database_setup: str,
+    make_executor: Callable[[Config], CheckExecutor],
+    at_source: bool,  # noqa: FBT001
+) -> None:
+    """An identifier filter's `each` with `value: "*"` gives a result per value of the day, NULL as `status=NULL`.
+
+    Computed at the source with one `GROUP BY` where the source groups the column as DuckDB does
+    (https://github.com/ottogroup/koality/issues/538).
+    """
+    status = {"status": {"column": "status", "value": "*", "type": "identifier", "each": True}}
+    config = Config.model_validate(
+        {
+            "name": "contract",
+            "database_setup": database_setup,
+            "database_accessor": backend.accessor,
+            "defaults": {
+                "table": f"{backend.table_prefix}ShopOrders",
+                "filters": {**DATE_FILTER, **status},
+                "aggregate_at_source": at_source,
+            },
+            "check_bundles": [
+                {
+                    "name": "bundle",
+                    "checks": [
+                        {"check_type": "NullRatioCheck", "check_column": "amount", "upper_threshold": 0.6},
+                        {"check_type": "CountCheck", "check_column": "*", "lower_threshold": 1},
+                    ],
+                },
+            ],
+        },
+    )
+    executor = make_executor(config)
+
+    assert executor.find_missing_columns() == []
+    results = executor.run()
+
+    assert not executor.check_errored, executor.result_dicts
+    assert [(result["IDENTIFIER"], result["METRIC_NAME"], result.get("VALUE")) for result in results] == [
+        ("status=cancelled", "amount_null_ratio", pytest.approx(0)),
+        ("status=ok", "amount_null_ratio", pytest.approx(0.5)),
+        ("status=NULL", "amount_null_ratio", pytest.approx(0)),
+        ("status=cancelled", "row_count", 1),
+        ("status=ok", "row_count", 2),
+        ("status=NULL", "row_count", 1),
+    ]
+    if at_source and backend.accessor and executor.checks[0].aggregate_table is not None:
+        # One query, a row per value
+        assert {check.aggregate_table for check in executor.checks} == {"koality_aggregates_0"}
 
 
 def test_empty_table_reports_missing_data(

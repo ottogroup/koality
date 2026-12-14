@@ -196,6 +196,10 @@ class Backend(SqlDialect, abc.ABC):
         """Return None: a source's SQL doesn't tell text columns by DuckDB's `typeof` (see `SqlDialect.is_text`)."""
         return None
 
+    def magnitude(self, value: str) -> str | None:  # noqa: ARG002
+        """Return None: a source's SQL doesn't tell floating-point numbers by `typeof` (see `SqlDialect.magnitude`)."""
+        return None
+
     def __init__(
         self,
         duckdb_client: duckdb.DuckDBPyConnection,
@@ -277,6 +281,30 @@ class Backend(SqlDialect, abc.ABC):
 
         """
         return self.query(f"SELECT * FROM {self.table_ref(table)} LIMIT 0").columns  # noqa: S608
+
+    def default_schema(self) -> str | None:
+        """Return the schema a table name without one is in, or None if it isn't known (the default).
+
+        For `koality init` to tell two names of one table apart (https://github.com/ottogroup/koality/issues/632).
+        """
+        return None
+
+    def tables(self) -> list[str]:
+        """Return the source's tables as a check's `table` names them, for `koality init --tables`.
+
+        Raises NotImplementedError by default: `DuckDBBackend` lists DuckDB's catalog; BigQuery, Snowflake and Redshift
+        can't list theirs yet (https://github.com/ottogroup/koality/issues/761).
+
+        Raises:
+            NotImplementedError: If the backend can't list its tables.
+            duckdb.Error | koality.exceptions.DatabaseError: If they can't be listed.
+
+        """
+        msg = (
+            f"{type(self).__name__} can't list its tables yet (https://github.com/ottogroup/koality/issues/761): name "
+            "them with --table"
+        )
+        raise NotImplementedError(msg)
 
     def column_types(self, table: str) -> dict[str, str]:
         """Return the columns of the source `table` with their types as the source names them (for a SchemaCheck).

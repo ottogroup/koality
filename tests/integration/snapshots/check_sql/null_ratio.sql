@@ -3,7 +3,7 @@ SELECT
 
             CASE
                 WHEN COUNT(*) = 0 THEN 0.0
-                ELSE COUNTIF(amount IS NULL) / COUNT(*)
+                ELSE COUNTIF(amount IS NULL) * 1e0 / COUNT(*)
             END AS amount_null_ratio
 
         FROM

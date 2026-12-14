@@ -444,3 +444,37 @@ def test_a_path_through_a_directory_outside_back_into_the_configurations_is_refu
     # Its parent's, on the way back in, is fine
     config_path.write_text(MAIN.replace("INCLUDE", "../dqm/bundles/a.yaml"))
     assert _names(Config.from_yaml(config_path.read_text(), path=config_path)) == ["own", "a"]
+
+
+@pytest.mark.parametrize("include_outside", [False, True], ids=["contained", "--include-outside"])
+def test_the_configurations_variables_reach_an_included_bundle(tmp_path: Path, include_outside: bool) -> None:  # noqa: FBT001
+    """Its `variables`, set with --var, in a file of its tree, and one outside it only with --include-outside.
+
+    https://github.com/ottogroup/koality/issues/777, https://github.com/ottogroup/koality/issues/628
+    """
+    bundle = (
+        "name: NAME\ndefaults: {table: '${SCHEMA}.orders'}\nchecks:\n  - {check_type: CountCheck, check_column: '*'}\n"
+    )
+    config_path = _write(
+        tmp_path,
+        {"dqm/bundles/a.yaml": bundle.replace("NAME", "a"), "shared/b.yaml": bundle.replace("NAME", "b")},
+        "[bundles/a.yaml, ../shared/b.yaml]",
+    )
+    config_path.write_text("variables:\n  SCHEMA: dev\n" + config_path.read_text())
+    args = ["print", "--config_path", str(config_path), "--format", "json", "--var", "SCHEMA=prod"]
+
+    result = CliRunner().invoke(cli, args + (["--include-outside"] if include_outside else []))
+
+    if include_outside:
+        assert result.exit_code == 0, result.output
+        tables = {bundle["name"]: bundle["checks"][0]["table"] for bundle in json.loads(result.output)["check_bundles"]}
+        assert (tables["a"], tables["b"]) == ("prod.orders", "prod.orders")
+        return
+    assert result.exit_code == EXIT_ERROR
+    assert OUTSIDE in result.output
+    # Its own tree's file alone
+    config_path.write_text(config_path.read_text().replace(", ../shared/b.yaml", ""))
+    result = CliRunner().invoke(cli, args)
+    assert result.exit_code == 0, result.output
+    tables = [bundle["checks"][0]["table"] for bundle in json.loads(result.output)["check_bundles"]]
+    assert tables[1:] == ["prod.orders"]

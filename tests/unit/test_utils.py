@@ -4,6 +4,7 @@
 import datetime as dt
 import logging
 import re
+import traceback
 from collections.abc import Mapping
 from typing import ClassVar
 
@@ -30,6 +31,7 @@ from koality.utils import (
     sql_literal,
     substitute_variables,
     to_set,
+    without_query_context,
 )
 
 pytestmark = pytest.mark.unit
@@ -623,6 +625,45 @@ def test_a_value_with_a_line_break_is_masked_in_escaped_text() -> None:
 
     assert mask_values(escape_control(f"Could not read '{secret}'"), [secret]) == "Could not read '***'"
     assert escape_control(mask_values(f"Could not read '{secret}'", [secret])) == "Could not read '***'"
+
+
+@pytest.mark.parametrize("escaped", [False, True], ids=["raw", "escaped"])
+@pytest.mark.parametrize("line_break", ["\n", "\r\n", "\r", "\u2028"], ids=["LF", "CRLF", "CR", "LS"])
+def test_a_value_of_several_lines_is_masked_in_an_exception_groups_traceback(escaped: bool, line_break: str) -> None:  # noqa: FBT001
+    """Where Python starts each of its lines with the group's margin (https://github.com/ottogroup/koality/issues/772).
+
+    At each of `str.splitlines`'s line boundaries.
+    """
+    secret = f"-----BEGIN KEY-----{line_break}Abc123secret{line_break}end"
+    try:
+        message = f"could not read {secret}"
+        inner = ExceptionGroup("inner", [ValueError(message)])
+        group = "group"
+        raise ExceptionGroup(group, [inner, KeyError(secret)])  # noqa: TRY301 - the error tested
+    except ExceptionGroup as e:
+        text = escaped_traceback(e) if escaped else "".join(traceback.format_exception(e))
+
+    masked = mask_values(text, [secret])
+
+    assert "Abc123secret" not in masked, masked
+    assert "BEGIN KEY" not in masked, masked
+    assert "ValueError: could not read ***\n" in masked
+    assert "KeyError: '***'" in masked
+
+
+def test_a_value_ending_in_a_line_break_keeps_the_next_lines_margin() -> None:
+    """Which isn't the value's (https://github.com/ottogroup/koality/issues/772)."""
+    text = "    | ValueError: abcd\n    | efgh\n    | next line\n"
+
+    assert mask_values(text, ["\nabcd\nefgh\n"]) == "    | ValueError: ***\n    | next line\n"
+
+
+def test_without_query_context_drops_only_duckdb_s_quote_of_the_query_at_the_end() -> None:
+    """Not a line of a value the error quotes (https://github.com/ottogroup/koality/issues/773)."""
+    text = "Conversion Error: Could not convert string 'x\nLINE 9: ok' to INT32"
+
+    assert without_query_context(duckdb.ConversionException(text)) == text
+    assert without_query_context(f"{text}\n\nLINE 1: SELECT CAST(s AS INT)\n               ^^^^") == text
 
 
 def test_escape_control_escapes_bidirectional_controls() -> None:

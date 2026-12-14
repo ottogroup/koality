@@ -308,6 +308,8 @@ def _explain(
             "date_window_days": _date_window_days(check) if check.date_filter else 0,
             "data_exists_query": _sql(check.assemble_data_exists_query()),
             "query": _sql(check.query),
+            # A result per value it finds as it runs (https://github.com/ottogroup/koality/issues/538)
+            "each": _each_entry(check),
         }
         if isinstance(check, SchemaCheck) and check.compares_previous:
             # Its expected columns are read from schema_table when it runs (https://github.com/ottogroup/koality/issues/631)
@@ -370,6 +372,26 @@ def _explain(
         "cost": None,
         "checks": explained,
         "fetch_queries": fetch_queries,
+    }
+
+
+def _each_entry(check: DataQualityCheck) -> dict[str, Any] | None:
+    """Return how a check of an `each` with `value: "*"` finds its values, a result each; None for another check.
+
+    Its filter and column, the most values it takes, and the query of its values: that of its aggregates if they're
+    computed at the source (among the fetch queries), else its own, read in DuckDB.
+    """
+    if check.each_distinct is None:
+        return None
+    name, most = check.each_distinct
+    # Of the table whose values it finds, e.g. a two-table check's left one (`identifier_sides`)
+    (_, filters), *_ = check.identifier_sides()
+    return {
+        "filter": name,
+        "column": filters[name].get("column"),
+        "max_identifiers": most,
+        "values_query": None if check.aggregate_table is not None else _sql(check.identifier_values_query(most + 1)),
+        "aggregates": check.aggregate_table,
     }
 
 
@@ -471,10 +493,13 @@ def _value_text(value: Any) -> str:  # noqa: ANN401
     return repr(value) if isinstance(value, str | int | float) else repr(str(value))
 
 
-def _filter_lines(filters: dict[str, Any], prefix: str = "") -> list[str]:
+def _filter_lines(filters: dict[str, Any], prefix: str = "", each: str | None = None) -> list[str]:
     lines = []
     for name, spec in filters.items():
         value, operator = spec.get("value"), spec.get("operator", "=")
+        if name == each:
+            lines.append(f"    {prefix}{name}: {spec.get('column')} = each value (identifier, a result per value)")
+            continue
         # As in `assemble_where_statement`, an identifier without a column or a concrete value only names results
         if spec.get("type") == "identifier" and (
             "column" not in spec or value == "*" or (value is None and operator != "!=")
@@ -491,6 +516,20 @@ def _filter_lines(filters: dict[str, Any], prefix: str = "") -> list[str]:
         details = f" (type {spec['type']})" if spec.get("type") not in (None, "other") else ""
         lines.append(f"    {prefix}{name}: {condition}{details}")
     return lines
+
+
+def _each_lines(each: dict[str, Any] | None) -> list[str]:
+    """Return how a check of an `each` with `value: "*"` finds its values, a check per value, if it's one."""
+    if each is None:
+        return []
+    line = (
+        f"  Each: a result per distinct value of {each['column']} on the checked day (a two-table check's in its left "
+        f"table), NULL included, at most {each['max_identifiers']} (more: one ERROR); each value's check is the one "
+        f"below with {each['filter']} = the value (IS NULL for NULL)"
+    )
+    if each["values_query"] is None:
+        return [f"{line}. The values come with the aggregates computed at the source ({each['aggregates']})"]
+    return [f"{line}. The values query:", format_sql(each["values_query"], margin="    ")]
 
 
 def _threshold_line(check: dict[str, Any]) -> str:
@@ -598,13 +637,19 @@ def to_text(explanation: dict[str, Any]) -> str:
         lines.append(_threshold_line(check))
         lines += _result_lines(check)
         filters = check["filters"]
+        each = (check.get("each") or {}).get("filter")
         if check["check_type"] in ("MatchRateCheck", "ReconciliationCheck", "RowDiffCheck"):
-            filter_lines = _filter_lines(filters["left"], "left ") + _filter_lines(filters["right"], "right ")
+            filter_lines = _filter_lines(filters["left"], "left ", each) + _filter_lines(
+                filters["right"],
+                "right ",
+                each,
+            )
         else:
-            filter_lines = _filter_lines(filters)
+            filter_lines = _filter_lines(filters, each=each)
         lines += ["  Filters:", *filter_lines] if filter_lines else ["  Filters: none"]
         if check["date_window_days"]:
             lines.append(f"  Date window: the date filter's day and the {check['date_window_days']} days before it")
+        lines += _each_lines(check.get("each"))
         lines += ["  Data check query:", format_sql(check["data_exists_query"], margin="    ")]
         lines += ["  Query:", format_sql(check["query"], margin="    ")]
         lines += _plan_lines(check, backend, connected=explanation["connected"])
