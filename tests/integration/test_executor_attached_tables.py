@@ -135,8 +135,11 @@ def test_a_missing_tables_error_is_logged_without_traceback(caplog: pytest.LogCa
     with caplog.at_level("DEBUG", logger="koality.executor"), pytest.raises(DatabaseError):
         _run(_config("missing"))
 
-    records = [record for record in caplog.records if record.getMessage() == "Failed to load data for table missing"]
-    assert [(record.levelname, record.exc_info is not None) for record in records] == [("DEBUG", True)]
+    records = [record for record in caplog.records if record.getMessage().startswith("Failed to load data for table")]
+    # With its messages escaped (https://github.com/ottogroup/koality/issues/739)
+    assert [(record.levelname, record.getMessage().split("\n", 2)[:2]) for record in records] == [
+        ("DEBUG", ["Failed to load data for table missing", "Traceback (most recent call last):"]),
+    ]
 
 
 def test_a_misspelled_database_accessor_names_the_attached_databases() -> None:

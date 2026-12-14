@@ -4,6 +4,7 @@
 import datetime as dt
 import importlib.metadata
 import json
+import logging
 import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -286,3 +287,122 @@ def test_without_format_run_prints_no_report(tmp_path: Path) -> None:
 
     assert exit_code == EXIT_OK
     assert out == ""
+
+
+@pytest.mark.parametrize("accessor", ["", "memory"])
+def test_an_errors_control_characters_from_the_data_are_escaped(
+    tmp_path: Path,
+    accessor: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """In the log, log_path and the Markdown report: no escape sequence nor line of the data's.
+
+    E.g. a cast's error quoting the value (https://github.com/ottogroup/koality/issues/739).
+    """
+    value = "'x' || chr(27) || '[2J' || chr(10) || '::error file=a.py::forged' || chr(13) || chr(133) || chr(8232)"
+    config_path = tmp_path / "esc.yaml"
+    config_path.write_text(
+        yaml.safe_dump(
+            {
+                "name": "esc",
+                "database_setup": (
+                    f"CREATE TABLE raw AS SELECT 1 AS id, {value} AS amount; "  # noqa: S608 - the test's own
+                    "CREATE VIEW orders AS SELECT id, CAST(amount AS INTEGER) AS amount FROM raw"
+                ),
+                "database_accessor": accessor,
+                "defaults": {"log_path": str(tmp_path / "esc.log")},
+                "check_bundles": [
+                    {
+                        "name": "orders",
+                        "checks": [
+                            {
+                                "check_type": "SumCheck",
+                                "table": "orders",
+                                "check_column": "amount",
+                                "lower_threshold": 1,
+                            },
+                        ],
+                    },
+                ],
+            },
+        ),
+    )
+
+    result = CliRunner().invoke(cli, ["run", "--config_path", str(config_path), "--format", "markdown"])
+
+    # An errored check
+    assert result.exit_code == EXIT_ERROR, result.output
+    outputs = {"log": caplog.text, "report": result.stdout, "log_path": (tmp_path / "esc.log").read_text()}
+    for name, text in outputs.items():
+        # In Markdown with its backslashes and brackets escaped
+        assert "Could not convert string 'x\\x1b[2J" in text.replace("\\\\", "\\").replace("\\[", "["), name
+        assert not re.search("[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029]", text), name
+        assert not any(line.startswith("::") for line in text.splitlines()), name
+
+
+def test_a_run_errors_control_characters_are_escaped(tmp_path: Path) -> None:
+    """DuckDB's error that stops the run (https://github.com/ottogroup/koality/issues/739)."""
+    config_path = tmp_path / "esc.yaml"
+    count = {"check_type": "CountCheck", "table": "t", "check_column": "*", "lower_threshold": 1}
+    config_path.write_text(
+        yaml.safe_dump(
+            {
+                "name": "esc",
+                "database_setup": (
+                    "CREATE TABLE t AS SELECT error('boom' || chr(27) || '[2J' || chr(10) || '::error::forged')"
+                ),
+                "check_bundles": [{"name": "b", "checks": [count]}],
+            },
+        ),
+    )
+
+    result = CliRunner().invoke(cli, ["run", "--config_path", str(config_path)])
+
+    assert result.exit_code == EXIT_ERROR
+    assert "boom\\x1b[2J\\n::error::forged" in result.output
+    assert "\x1b" not in result.output
+
+
+def test_a_failed_fetchs_traceback_and_error_escape_the_data(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """The traceback `koality run -v` logs and the run's error (https://github.com/ottogroup/koality/issues/739)."""
+    value = "'boom' || chr(27) || '[2J' || chr(10) || '::error::forged'"
+    config_path = tmp_path / "esc.yaml"
+    count = {"check_type": "CountCheck", "table": "orders", "check_column": "*", "lower_threshold": 1}
+    config_path.write_text(
+        yaml.safe_dump(
+            {
+                "name": "esc",
+                "database_setup": (
+                    f"CREATE TABLE raw AS SELECT {value} AS amount; "  # noqa: S608 - the test's own
+                    "CREATE VIEW orders AS SELECT error(amount) AS amount FROM raw"
+                ),
+                "database_accessor": "memory",
+                "check_bundles": [{"name": "b", "checks": [count]}],
+            },
+        ),
+    )
+
+    with caplog.at_level(logging.DEBUG, logger="koality"):
+        result = CliRunner().invoke(cli, ["run", "--config_path", str(config_path)])
+
+    assert result.exit_code == EXIT_ERROR
+    for text in (result.output, caplog.text):
+        assert "boom\\x1b[2J\\n::error::forged" in text
+        assert "\x1b" not in text
+        assert not any(line.startswith("::") for line in text.splitlines())
+    # The traceback's frames on their own lines
+    assert "Traceback (most recent call last):\n  File " in caplog.text
+
+
+def test_a_run_error_keeps_duckdb_s_query_context_on_its_lines(tmp_path: Path) -> None:
+    """Its LINE and the marker under the error's position, escaped as the rest is not."""
+    config_path = tmp_path / "syntax.yaml"
+    count = {"check_type": "CountCheck", "table": "t", "check_column": "*", "lower_threshold": 1}
+    config_path.write_text(
+        yaml.safe_dump({"name": "s", "database_setup": "SELEC 1", "check_bundles": [{"name": "b", "checks": [count]}]}),
+    )
+
+    result = CliRunner().invoke(cli, ["run", "--config_path", str(config_path)])
+
+    assert result.exit_code == EXIT_ERROR
+    assert '"SELEC"\n\nLINE 1: SELEC 1\n        ^^^^^' in result.output

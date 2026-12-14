@@ -1016,6 +1016,28 @@ def test_an_errors_reason_phrase_is_cut(monkeypatch: pytest.MonkeyPatch, caplog:
     assert caplog.records[0].getMessage().endswith(f"HTTP 400 {'r' * 200}: {'b' * 200}")
 
 
+def test_an_errors_body_and_reason_are_logged_on_one_line(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Their control characters escaped: no line of the server's in the log (https://github.com/ottogroup/koality/issues/712)."""
+    forged = "2026-12-13 10:00:00,000 INFO koality.alerts: Sent the slack alert to hooks.slack.com"
+
+    def open_(_: object, request: urllib.request.Request, **__: object) -> None:
+        body = f"oops\n{forged}\r\x1b[2J\u2028::error::x".encode()
+        raise urllib.error.HTTPError(request.full_url, 500, "Bad\x85Gateway", Message(), io.BytesIO(body))
+
+    monkeypatch.setattr(alerts.urllib.request.OpenerDirector, "open", open_)
+    monkeypatch.setattr(alerts, "_RETRY_WAITS", (0, 0, 0, 0))
+
+    with caplog.at_level(logging.ERROR, logger="koality.alerts"):
+        alerts._send(AlertConfig(type="slack", url="https://hooks.example/x"), {"text": ""})  # noqa: SLF001
+
+    [message] = [record.getMessage() for record in caplog.records]
+    assert message.endswith(f"HTTP 500 Bad\\x85Gateway: oops\\n{forged}\\r\\x1b[2J\\u2028::error::x")
+    assert len(message.splitlines()) == 1
+
+
 def test_a_last_try_cut_short_by_the_deadline_logs_the_failure_before_it(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,

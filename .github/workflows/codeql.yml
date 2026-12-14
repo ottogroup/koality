@@ -8,9 +8,8 @@ on:
   schedule:
     - cron: '26 4 * * 5'
 
-permissions:
-  contents: read
-  security-events: write
+# Each job grants its own permissions; a job without them gets none
+permissions: {}
 
 jobs:
   analyze:

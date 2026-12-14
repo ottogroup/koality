@@ -8,6 +8,7 @@ import math
 import os
 import re
 import threading
+import traceback
 from ast import literal_eval
 from collections.abc import Callable, Collection, Generator, Iterable, Mapping
 from contextvars import ContextVar
@@ -666,6 +667,68 @@ def to_set(value: object) -> set[Any]:
     return set(value)
 
 
+# C0 and C1 control characters (with DEL; C1 has NEL), Unicode's line and paragraph separators, and its
+# bidirectional controls, which would show the rest of a line reordered
+_CONTROL_CHARACTERS = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+
+
+def escape_control(text: str) -> str:
+    r"""Return `text` with its control characters escaped as `repr()` escapes them, e.g. ESC as `\x1b`.
+
+    For text from the data or a server, e.g. a query's error quoting a value, or a webhook's answer: logged or reported
+    as it is, it could clear a terminal or add lines of its choosing to the log, e.g. a forged log line or a GitHub
+    Actions workflow command (https://github.com/ottogroup/koality/issues/739,
+    https://github.com/ottogroup/koality/issues/712). As a failed check's diagnostics show the data's values, but
+    without doubling backslashes, e.g. of a Windows path: a value's own text `\n` reads as an escaped line break.
+
+    Examples:
+        >>> print(escape_control("Could not convert string 'x\x1b[2J\n::error::' to INT32"))
+        Could not convert string 'x\x1b[2J\n::error::' to INT32
+
+    """
+    return _CONTROL_CHARACTERS.sub(lambda match: repr(match[0])[1:-1], text)
+
+
+# DuckDB's quote of the query an error is about, at its end: its line and a marker under the error's position
+_QUERY_CONTEXT = re.compile(r"\n\n(LINE \d+: [^\n]*)\n( *\^+ *)\Z")
+
+
+def escaped_error(error: object) -> str:
+    r"""Return the text of `error` (e.g. DuckDB's) escaped as `escape_control` escapes it, but for its query's quote.
+
+    DuckDB's quote of the query (`LINE 1: ...` and the `^` under the error's position) stays on its own lines, which
+    the data can't add more than a line of `^` to.
+
+    Examples:
+        >>> print(escaped_error('Parser Error: at or near "SELEC"\n\nLINE 1: SELEC 1\n        ^^^^^'))
+        Parser Error: at or near "SELEC"
+        <BLANKLINE>
+        LINE 1: SELEC 1
+                ^^^^^
+
+    """
+    text = str(error)
+    if context := _QUERY_CONTEXT.search(text):
+        return "\n".join([escape_control(text[: context.start()]), "", escape_control(context[1]), context[2]])
+    return escape_control(text)
+
+
+def escaped_traceback(error: BaseException) -> str:
+    """Return `error`'s traceback, as `traceback.format_exception` does, with its errors' messages escaped.
+
+    With their control characters escaped (`escaped_error`), as a query's error may quote the data; the frames and
+    the lines between chained errors as they are.
+    """
+    # Also of an exception group's errors, indented by "|"
+    kept = ("File ", "Traceback (most recent call last):", "Exception Group Traceback", "+-", "\n")
+    return "".join(
+        chunk
+        if chunk.lstrip(" |").startswith(kept)
+        else escaped_error(chunk.removesuffix("\n")) + "\n" * chunk.endswith("\n")
+        for chunk in traceback.format_exception(error)
+    )
+
+
 # Shorter database_setup variable values are not masked: they rarely are secrets, and masking them would garble
 # messages
 MIN_MASKED_LENGTH = 4
@@ -688,11 +751,13 @@ def mask_values(text: str, values: Iterable[str]) -> str:
     """
     # In the order of `values` (a dict, not a set), so that of two overlapping values the same one is masked each run
     renderings = dict.fromkeys(
-        rendering
+        escaped
         for value in values
         if len(value) >= MIN_MASKED_LENGTH
         for quote in ("'", '"')
         for rendering in (value, value.replace(quote * 2, quote), value.replace(quote, quote * 2))
+        # Also as an error's text escaped (`escape_control`) repeats it, e.g. a key of several lines
+        for escaped in (rendering, escape_control(rendering))
     )
     for value in sorted(renderings, key=len, reverse=True):
         if len(value) < MIN_MASKED_LENGTH:
