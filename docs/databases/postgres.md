@@ -77,7 +77,8 @@ table (`SELECT`). To check without writing, leave `result_table` out and attach 
 
 ## What Postgres runs
 
-Koality reads each table once per run, with one query for all checks on it (see `koality explain`), and DuckDB
+Koality reads each table once per run, with one query for all checks on it (or a query per part of the fetch
+where checks of other days read other columns, see `koality explain`), and DuckDB
 pushes that query's columns and filters down to Postgres: only the columns the checks use, and only the rows their
 filters select, leave the database. For the configuration above, run on 2024-01-06 (so `yesterday` is 2024-01-05),
 Postgres reads the rows with a statement like this (its exact form depends on the DuckDB version and the column types):

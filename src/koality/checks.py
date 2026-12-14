@@ -7,9 +7,10 @@ import datetime as dt
 import hashlib
 import math
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from decimal import Decimal
 from numbers import Integral, Real
+from types import MappingProxyType
 from typing import Any, ClassVar, Literal, NamedTuple, TypedDict, Unpack
 
 import duckdb
@@ -192,19 +193,23 @@ def sql_code(sql: str, *, backslash_escapes: bool | None = None) -> str:
     return " ".join(text for kind, text in _sql_parts(sql, backslash_escapes=backslash_escapes) if kind == "code")
 
 
-def staged_schema(table: str) -> str:
+def staged_schema(table: str, part: int = 1) -> str:
     """Return the staging catalog's schema `table` is staged in: `main`, or one of its own if it isn't lower-case.
 
     DuckDB folds names differing only in case (orders, Orders) into one table, so their fetches would replace each
     other (https://github.com/ottogroup/koality/issues/427); in schemas of their own, they keep their names, which the
-    user's SQL may qualify columns with (Orders.amount).
+    user's SQL may qualify columns with (Orders.amount). A later `part` of a fetch in parts has a schema of its own too
+    (https://github.com/ottogroup/koality/issues/669).
     """
-    return "main" if table == table.lower() else f"koality_{hashlib.sha256(table.encode()).hexdigest()[:8]}"
+    schema = "main" if table == table.lower() else f"koality_{hashlib.sha256(table.encode()).hexdigest()[:8]}"
+    if part == 1:
+        return schema
+    return f"koality_part{part}" if schema == "main" else f"{schema}_part{part}"
 
 
-def staged_table_ref(staging_catalog: str, table: str) -> str:
-    """Return the fully qualified reference of `table` in a staging catalog (in its `staged_schema`)."""
-    schema = staged_schema(table)
+def staged_table_ref(staging_catalog: str, table: str, part: int = 1) -> str:
+    """Return the fully qualified reference of `table` (its `part`) in a staging catalog (in its `staged_schema`)."""
+    schema = staged_schema(table, part)
     schema = schema if schema == "main" else quote_identifier(schema)
     return f"{quote_identifier(staging_catalog)}.{schema}.{quote_identifier(table)}"
 
@@ -611,6 +616,11 @@ class DataQualityCheck(abc.ABC):
     #: Why its table's rows couldn't be fetched, for a value of the data (e.g. a date filter's text that isn't a date),
     #: set by the executor: the check's error, not the run's (https://github.com/ottogroup/koality/issues/683)
     fetch_error: str | None = None
+    #: Set by the executor: per table, the part of its fetch the check's rows are staged in, where it's fetched in parts
+    #: (see `koality.executor.fetch_parts`, https://github.com/ottogroup/koality/issues/669)
+    staged_parts: Mapping[str, int] = MappingProxyType({})
+    #: Whether its tables' fetches may be split into parts (`fetch_in_parts`, set by `koality.executor.create_checks`)
+    fetch_in_parts: bool = True
 
     def __init__(
         self,
@@ -848,7 +858,7 @@ class DataQualityCheck(abc.ABC):
         `CheckExecutor.fetch_data_into_memory`); otherwise the table is queried as-is.
         """
         if self.staging_catalog:
-            return staged_table_ref(self.staging_catalog, table)
+            return staged_table_ref(self.staging_catalog, table, self.staged_parts.get(table, 1))
         return qualify_table_name("", table)
 
     def _set_identifier(self, filters: dict[str, Any]) -> None:

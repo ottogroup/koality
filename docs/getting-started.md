@@ -371,7 +371,11 @@ Using `print` with overwrites is useful for verifying your overrides are applied
 See what `koality run` would do, without reading any data: for each check its bundle, type, tables, thresholds,
 filters (after defaults and `-o` overwrites), the query that checks its data exists, and the query that computes
 its result. With a `database_accessor`, a run first fetches each source table's rows into an in-memory staging
-catalog, once for all checks; those fetch queries follow the checks.
+catalog, once for all checks; those fetch queries follow the checks. Where checks of other days (e.g. a rolling
+window's) read other columns, and fetching them apart reads fewer days times columns, each such set of days is a part
+of the fetch: a query of its own, of its days and its checks' columns, staged as a table of its own that its checks
+read. So a column isn't fetched for days no check reads it on. A source that can't filter rows itself (e.g. a CSV file)
+is then read once per part.
 
 ```bash
 koality explain --config_path checks.yaml
@@ -395,7 +399,7 @@ Bundle 'orders', check 0: NullRatioCheck (amount_null_ratio)
     partition_date: d = '2024-01-01' (type date)
   ...
 
-Fetch queries (one per source table, for all checks of the run):
+Fetch queries (one per source table, for all checks of the run, or a part per days that read other columns):
 
   orders:
     SELECT amount, d

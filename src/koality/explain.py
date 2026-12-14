@@ -19,9 +19,11 @@ from koality.executor import (
     _date_window_days,
     _required_columns,
     aggregate_staging,
+    check_groups,
     configured_check,
     create_checks,
     data_requirements,
+    fetch_parts,
     fetch_query,
     fetched_columns,
     fetched_names,
@@ -32,6 +34,7 @@ from koality.executor import (
     schema_staging,
     source_fetch,
     source_query_staging,
+    staged_parts,
 )
 from koality.models import Config
 from koality.utils import format_bytes, format_sql
@@ -240,6 +243,8 @@ def _explain(
         table: fetched_names(fetched_columns(table_requirements), table_columns[table])
         for table, table_requirements in requirements.items()
     }
+    # The part of its table's fetch each filter group's rows are staged in (https://github.com/ottogroup/koality/issues/669)
+    parts_of = {table: staged_parts(table_requirements) for table, table_requirements in requirements.items()}
     # A FreshnessCheck fetches only its latest value, a DateGapCheck its rows per day, into a staged table of its own
     source_queries = source_query_staging(checks) if fetched else {}
     # A SchemaCheck fetches its table's column types (`Backend.column_types`), which no fetch query lists
@@ -260,6 +265,12 @@ def _explain(
         if fetched:
             check.staging_catalog = STAGING_CATALOG
             check.fetched_names = {table: names.get(table, {}) for table in check.source_tables()}
+            # The part of its table's fetch it reads (https://github.com/ottogroup/koality/issues/669)
+            check.staged_parts = {
+                table: parts_of[table][group]
+                for table, group in check_groups(check).items()
+                if group in parts_of.get(table, {})
+            }
         check_tables = list(_required_columns(check, fetched=fetched))
         if isinstance(check, SourceQueryCheck):
             staged.add(check.staged_table)
@@ -299,9 +310,15 @@ def _explain(
     # The rows of each table, and the source query's result of each FreshnessCheck and DateGapCheck
     sources: list[tuple[str, Callable[[], str]]] = (
         [
-            (table, functools.partial(fetch_query, table, requirements[table], backend, table_columns.get(table, [])))
+            (
+                table if parts == 1 else f"{table} (part {part + 1} of {parts})",
+                functools.partial(fetch_query, table, requirements[table], backend, table_columns.get(table, []), part),
+            )
             for table in tables
             if fetched
+            # Rows of other days that read other columns, a query each (https://github.com/ottogroup/koality/issues/669)
+            for parts in [len(fetch_parts(requirements[table]))]
+            for part in range(parts)
         ]
         + [
             (
@@ -556,8 +573,9 @@ def to_text(explanation: dict[str, Any]) -> str:
         lines += [
             "",
             (
-                "Fetch queries (one per source table, for all checks of the run; a FreshnessCheck's latest value; a "
-                "DateGapCheck's rows per day; the aggregate of a table in another database):"
+                "Fetch queries (one per source table, for all checks of the run, or a part per days that read other "
+                "columns; a FreshnessCheck's latest value; a DateGapCheck's rows per day; the aggregate of a table in "
+                "another database):"
             ),
         ]
         for fetch in explanation["fetch_queries"]:

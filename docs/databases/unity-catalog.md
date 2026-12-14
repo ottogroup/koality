@@ -99,7 +99,7 @@ be put in another database attached in `database_setup`, as `catalog.schema.tabl
 ## What runs where
 
 There's no query engine at the source: DuckDB reads the Delta files itself, pushing the columns and filters of
-koality's one query per table into the Delta scan, so only the files and row groups a day's filters select are read
+koality's query per table (or per part of its fetch) into the Delta scan, so only the files and row groups a day's filters select are read
 (`koality explain --connect` shows the scan). [`aggregate_at_source`](../configuration.md#computing-aggregates-at-the-source)
 therefore computes the aggregates in DuckDB too: it saves staging the rows, not reading them.
 
@@ -156,7 +156,7 @@ check_bundles:
 - **Names:** a table is `schema.table` in the attached catalog. `ATTACH ... (SCHEMA 'sales')` exposes only that schema
   and makes it the default, so a table is then named `orders`. `information_schema` is hidden; `koality validate
   --connect` and a `SchemaCheck` get a table's columns from the extension's catalog metadata, which it caches.
-- **What reaches the warehouse:** the extension sends the columns of koality's one query per table and its filters,
+- **What reaches the warehouse:** the extension sends the columns of koality's query per table (or part) and its filters,
   which the warehouse applies, so only the selected rows are transferred. It keeps in DuckDB the filters on `FLOAT`,
   `DOUBLE` and `JSON` columns and on columns with a collation (e.g. `UTF8_LCASE`, so text is compared exactly, as in
   DuckDB). A date filter on a `DATE` or `TIMESTAMP_NTZ` column reaches the warehouse (DuckDB turns a `TIMESTAMP_NTZ`'s
