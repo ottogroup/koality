@@ -881,6 +881,19 @@ Types of changes:
   that doesn't match its `format` (where DuckDB reads it, not BigQuery, Snowflake or Redshift) stopped it with and
   without one. Each is now the `ERROR` of the checks reading those rows, and the other checks run
   ([#749](https://github.com/ottogroup/koality/issues/749))
+- `koality explain` shows the time zone of a run's DuckDB session (the configuration's `time_zone`, or else UTC, with
+  `--connect` the zone `database_setup` left the session in), on which the days of the queries shown depend: a
+  `Time zone:` line with the `SET TimeZone` to run before a copied query, and `time_zone` and `time_zone_configured`
+  in the JSON ([#762](https://github.com/ottogroup/koality/issues/762))
+- `-o` gives a filter that takes a list of values (an identifier filter's `each`, `IN`, `NOT IN`, as a check's filter
+  is merged from the defaults; also a check's `each: false`, for one result over all of them) a YAML list
+  (`-o 'shop=[A, C]'`) instead of the one text value `[A, C]`, and an `IN` or `NOT IN` filter one value as the list of
+  it; a comma outside of a list (`-o shop=A,C`), which may separate values or be part of one, is an error for `each`
+  and `IN` instead of one value ([#763](https://github.com/ottogroup/koality/issues/763))
+- With a `database_accessor`, a filter column (or a check's column) that's a call or a cast, e.g. `upper(shop_id)` or
+  `CAST(ts AS DATE)`, works: a table's fetch selects the columns it reads, on which the checks compute it, instead of
+  the expression, on whose rows every check of the table failed with a Binder Error
+  ([#765](https://github.com/ottogroup/koality/issues/765))
 
 ### Security
 

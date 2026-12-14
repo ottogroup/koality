@@ -1074,6 +1074,13 @@ value is an empty list, which e.g. `tags` takes): `tags`, `drop_filters`, `check
 name with a comma in it is quoted in the YAML list (`'...check_columns=["total, net", id]'`); a `value_set`, of values
 rather than names, can't be set with `-o`.
 
+A filter's value that a check's filter, as merged from the defaults, takes as a list (an identifier filter with
+`each: true`, or the operator `IN` or `NOT IN`) is a YAML list: `-o 'shop_id=[A, C]'`, a value with a comma quoted in
+it (`'shop_id=["A,C", B]'`); one value alone is the list of it for `IN` and `NOT IN`, and a list one result over all
+values for a check's `each: false`. A comma outside of a list is an error there
+rather than read either way, as it may separate values or be part of one
+([#763](https://github.com/ottogroup/koality/issues/763)); another filter's value stays its text.
+
 ### Overwrite Levels
 
 Overwrites can target different levels of the configuration hierarchy:
