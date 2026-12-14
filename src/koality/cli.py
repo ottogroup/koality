@@ -1755,7 +1755,7 @@ def _find_missing_columns(config: Config, variables: dict[str, str]) -> list[str
     help="With --connect, also estimate the bytes (and cost) with defaults.aggregate_at_source the other way.",
 )
 @_variable_option
-def explain(  # noqa: C901, PLR0912, PLR0915
+def explain(  # noqa: C901, PLR0912
     config_path: Path,
     overwrites: tuple[str, ...],
     database_setup_variable: tuple[str, ...],
