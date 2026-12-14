@@ -47,6 +47,7 @@ from koality.checks import (
     SchemaCheck,
     SourceQueryCheck,
     TwoTableCheck,
+    _is_check_error,
     _is_missing_table,
     cast_type_name,
     source_filters,
@@ -2534,14 +2535,16 @@ class CheckExecutor:
                     names_by_table[table] = self._fetch_failed(table, e, backend)
                     continue
                 msg = f"Failed to load data for table {table}"
-                # A value of the data (e.g. a date filter's text that isn't a date) is the error of the checks reading
-                # the table, as without a database_accessor (https://github.com/ottogroup/koality/issues/683)
-                if conversion := next(
-                    (error for error in (e, e.__cause__) if isinstance(error, duckdb.ConversionException)),
+                # An error of the data (e.g. a date filter's text that isn't a date) is the error of the checks
+                # reading the table, as without a database_accessor; one of the SQL, which the checks share, stops the
+                # run (`_is_check_error`, https://github.com/ottogroup/koality/issues/683,
+                # https://github.com/ottogroup/koality/issues/749)
+                if check_error := next(
+                    (error for error in (e, e.__cause__) if _is_check_error(error, sql_errors=False)),
                     None,
                 ):
                     # Without the context of the query staging them
-                    error_text = escape_control(mask_values(str(conversion), self.masked_values).split("\n", 1)[0])
+                    error_text = self._error_text(check_error).split("\n", 1)[0]
                     log.warning("%s: %s", msg, error_text)
                     failed[table] = f"the rows of {table} couldn't be fetched: {error_text}"
                     continue

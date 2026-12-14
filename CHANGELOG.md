@@ -871,6 +871,16 @@ Types of changes:
 - `koality init` passes over DuckDB's (and Postgres') infinite dates, read as 9999-12-31 or 0001-01-01, when it chooses
   the day to profile: it profiled that day, which no row has
   ([#717](https://github.com/ottogroup/koality/issues/717))
+- One rule for which errors of a check's data-exists query and, with a `database_accessor`, of its table's fetch are
+  the check's `ERROR` (`_is_check_error`): those of the data (a value that can't be cast or doesn't match a date
+  filter's `format`) and, but in the fetch its table's checks share, those of its SQL (binder, parser, a missing
+  function or type); a missing table, an interruption and other errors (e.g. IO, a broken file) stop the run.
+  Without a `database_accessor`, a filter column that's a syntax error (`amount > 0` compared with `= TRUE`) or
+  calls a missing function stopped the whole run (exit code 2, no report), while `koality validate --connect`
+  reported it as that check's error ([#747](https://github.com/ottogroup/koality/issues/747)); a date filter's value
+  that doesn't match its `format` (where DuckDB reads it, not BigQuery, Snowflake or Redshift) stopped it with and
+  without one. Each is now the `ERROR` of the checks reading those rows, and the other checks run
+  ([#749](https://github.com/ottogroup/koality/issues/749))
 
 ### Security
 
