@@ -924,9 +924,9 @@ class DataQualityCheck(abc.ABC):
         With `aggregate_at_source`, the executor computes it at the source, next to the other checks' of the same
         table and filters, instead of fetching their rows (https://github.com/ottogroup/koality/issues/238). Written in
         SQL every source understands, e.g. `CASE` rather than `IF` or `COUNTIF`, which Snowflake lacks, and shares of
-        floats (`1e0`), as Snowflake divides and averages integers to a scale of 6 digits (an average or a standard
-        deviation too)
-        (https://github.com/ottogroup/koality/issues/448); what differs goes through `dialect`.
+        floats (`dialect.float_one`), as Snowflake divides and averages integers to a scale of 6 digits (an average or a
+        standard deviation too) (https://github.com/ottogroup/koality/issues/448,
+        https://github.com/ottogroup/koality/issues/752); what differs goes through `dialect`.
         """
         return None
 
@@ -1857,7 +1857,8 @@ class NullRatioCheck(ColumnTransformationCheck):
         """Return the share of NULLs, as `transformation_statement`, in `dialect`'s SQL."""
         if (column := self.source_column(dialect)) is None:
             return None
-        return f"CASE WHEN COUNT(*) = 0 THEN 0.0 ELSE (COUNT(*) - COUNT({column})) * 1e0 / COUNT(*) END"
+        one = dialect.float_one
+        return f"CASE WHEN COUNT(*) = 0 THEN 0.0 ELSE (COUNT(*) - COUNT({column})) * {one} / COUNT(*) END"
 
     def diagnostics_query(self) -> tuple[str, str] | None:
         """Return the NULL rows per identifier, if an identifier filter names a column but no value (all of them).
@@ -2006,7 +2007,8 @@ class RegexMatchCheck(ColumnTransformationCheck):
         if (column := self.source_column(dialect)) is None:
             return None
         regex = dialect.format_filter_value(self.regex_to_match, "=")
-        return f"AVG(CASE WHEN {dialect.regex_match(column, regex)} THEN 1e0 ELSE 0e0 END)"
+        match = dialect.regex_match(column, regex)
+        return f"AVG(CASE WHEN {match} THEN {dialect.float_one} ELSE {dialect.float_zero} END)"
 
     def diagnostics_query(self) -> tuple[str, str]:
         """Return the most frequent values that don't match the pattern (NULL included); if too many match, those."""
@@ -2283,10 +2285,10 @@ class ValueSetCheck(ColumnTransformationCheck):
 
     def _set_share(self, column: str, dialect: SqlDialect) -> str:
         """Return the share of the set's values that `column` has, in `dialect`'s SQL."""
-        return f"({' + '.join(self._occurrences(column, dialect))}) * 1e0 / {len(self.value_set)}"
+        return f"({' + '.join(self._occurrences(column, dialect))}) * {dialect.float_one} / {len(self.value_set)}"
 
     @staticmethod
-    def _history_share(column: str, day: str, date: str) -> str:
+    def _history_share(column: str, day: str, date: str, dialect: SqlDialect = DUCKDB_DIALECT) -> str:
         """Return the share of the distinct values of the days before `date` that occur on it, 1 without any.
 
         `day` is a row's day, `date` the date filter's day (both as dates). On the window's rows, the values of both
@@ -2296,7 +2298,8 @@ class ValueSetCheck(ColumnTransformationCheck):
         before = f"COUNT(DISTINCT CASE WHEN {day} < {date} THEN {column} END)"
         on_day = f"COUNT(DISTINCT CASE WHEN {day} = {date} THEN {column} END)"
         both = f"({before} + {on_day} - COUNT(DISTINCT {column}))"
-        return f"CASE WHEN {before} = 0 THEN 1e0 ELSE {both} * 1e0 / {before} END"
+        one = dialect.float_one
+        return f"CASE WHEN {before} = 0 THEN {one} ELSE {both} * {one} / {before} END"
 
     def source_aggregate(self, dialect: SqlDialect) -> str | None:
         """Return the check's value in `dialect`'s SQL; None for the known values, which aren't one aggregate.
@@ -2313,7 +2316,7 @@ class ValueSetCheck(ColumnTransformationCheck):
                 return None
             date_column = str((self.date_filter or {}).get("column"))
             day = day_of(dialect, dialect.column(date_column), self.date_format)
-            return self._history_share(column, day, dialect.date_literal(self.date_filter_value))
+            return self._history_share(column, day, dialect.date_literal(self.date_filter_value), dialect)
         # A set with a number or boolean is compared as text with a text column (see `_matches`)
         if (self.compared_as_text and dialect.is_text(column) is None) or (
             not dialect.compares_text_exactly and any(isinstance(value, str) for value in self.value_set)
@@ -2322,7 +2325,7 @@ class ValueSetCheck(ColumnTransformationCheck):
         if self.direction == "set_in_values":
             return self._set_share(column, dialect)
         in_set = self._matches(column, sorted_values(self.value_set), "IN", dialect)
-        return f"AVG(CASE WHEN {in_set} THEN 1e0 ELSE 0e0 END)"
+        return f"AVG(CASE WHEN {in_set} THEN {dialect.float_one} ELSE {dialect.float_zero} END)"
 
     def _known_rows(self) -> str:
         """Return the window's rows' value and day, and the first day of their value in the window."""
@@ -2691,7 +2694,8 @@ class DuplicateCheck(ColumnTransformationCheck):
     def source_aggregate(self, dialect: SqlDialect) -> str | None:
         """Return the number of duplicates in `dialect`'s SQL (a composite key as its `row_value`).
 
-        None where distinct values are counted otherwise than in DuckDB (`counts_distinct_exactly`).
+        None where distinct values are counted otherwise than in DuckDB (`counts_distinct_exactly`), and for a composite
+        key where `dialect` has no `row_value`.
         """
         if not dialect.counts_distinct_exactly:
             return None
@@ -2700,7 +2704,8 @@ class DuplicateCheck(ColumnTransformationCheck):
             return None
         if self.check_columns is None:
             return f"COUNT(*) - COUNT(DISTINCT {columns[0]})"
-        return f"COUNT(*) - COUNT(DISTINCT {dialect.row_value([str(column) for column in columns])})"
+        row = dialect.row_value([str(column) for column in columns])
+        return None if row is None else f"COUNT(*) - COUNT(DISTINCT {row})"
 
     def cast_columns(self) -> list[str]:
         """Return the key's columns, which a `cast` converts."""
@@ -2777,12 +2782,12 @@ class DistinctRatioCheck(ColumnTransformationCheck):
     def source_aggregate(self, dialect: SqlDialect) -> str | None:
         """Return the distinct values divided by the values in `dialect`'s SQL; None as in `DuplicateCheck`'s."""
         column = self.source_column(dialect)
-        return None if column is None or not dialect.counts_distinct_exactly else self._ratio(column)
+        return None if column is None or not dialect.counts_distinct_exactly else self._ratio(column, dialect)
 
     @staticmethod
-    def _ratio(column: str) -> str:
+    def _ratio(column: str, dialect: SqlDialect = DUCKDB_DIALECT) -> str:
         """Return the distinct values of `column` divided by its values, NULL without values."""
-        return f"COUNT(DISTINCT {column}) * 1e0 / NULLIF(COUNT({column}), 0)"
+        return f"COUNT(DISTINCT {column}) * {dialect.float_one} / NULLIF(COUNT({column}), 0)"
 
     def diagnostics_query(self) -> tuple[str, str] | None:
         """Return the most repeated values; None if there are too many distinct values, which no rows explain."""
@@ -2898,16 +2903,16 @@ class AverageCheck(ColumnTransformationCheck):
     def source_aggregate(self, dialect: SqlDialect) -> str | None:
         """Return the average in `dialect`'s SQL."""
         column = self.source_column(dialect)
-        return None if column is None else self.average(column)
+        return None if column is None else self.average(column, dialect)
 
     @staticmethod
-    def average(column: str) -> str:
+    def average(column: str, dialect: SqlDialect = DUCKDB_DIALECT) -> str:
         """Return the average of `column` as DOUBLEs, in DuckDB as at the source.
 
         So that `aggregate_at_source` doesn't change it (https://github.com/ottogroup/koality/issues/666); of DOUBLEs,
         as a source's SUM of integers may overflow (e.g. BigQuery's INT64) and its AVG keep their type (SQL Server).
         """
-        return f"AVG({column} * 1e0)"
+        return f"AVG({column} * {dialect.float_one})"
 
 
 class MaxCheck(ColumnTransformationCheck):
@@ -2999,7 +3004,7 @@ class StddevCheck(ColumnTransformationCheck):
     def source_aggregate(self, dialect: SqlDialect) -> str | None:
         """Return the sample standard deviation in `dialect`'s SQL."""
         column = self.source_column(dialect)
-        return None if column is None else f"STDDEV_SAMP({column} * 1e0)"
+        return None if column is None else f"STDDEV_SAMP({column} * {dialect.float_one})"
 
 
 class QuantileCheck(ColumnTransformationCheck):
@@ -3127,7 +3132,7 @@ class StringLengthCheck(ColumnTransformationCheck):
         if (column := self.source_column(dialect)) is None:
             return None
         length = f"LENGTH({column})"
-        return f"{self.aggregate.upper()}({length}{' * 1e0' if self.aggregate == 'avg' else ''})"
+        return f"{self.aggregate.upper()}({length}{f' * {dialect.float_one}' if self.aggregate == 'avg' else ''})"
 
     def diagnostics_query(self) -> tuple[str, str] | None:
         """Return the longest values above the upper threshold (max) or the shortest below the lower one (min)."""
@@ -3249,7 +3254,7 @@ class RangeRatioCheck(ColumnTransformationCheck):
             for operator, bound in ((">=", self.min_value), ("<=", self.max_value))
             if bound is not None
         ]
-        return f"AVG(CASE WHEN {' AND '.join(bounds)} THEN 1e0 ELSE 0e0 END)"
+        return f"AVG(CASE WHEN {' AND '.join(bounds)} THEN {dialect.float_one} ELSE {dialect.float_zero} END)"
 
     def diagnostics_query(self) -> tuple[str, str]:
         """Return the most frequent values outside the range (NULL included); those in it if too many are."""
