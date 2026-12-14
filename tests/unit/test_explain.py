@@ -45,6 +45,29 @@ def test_rolling_checks_show_their_date_filter() -> None:
     assert "Date window: the date filter's day and the 3 days before it" in to_text(explanation)
 
 
+def test_the_run_s_time_zone_is_shown_with_its_set_statement() -> None:
+    """The queries' days of a TIMESTAMPTZ follow it (https://github.com/ottogroup/koality/issues/762)."""
+    check = {"check_type": "CountCheck", "check_column": "*", "lower_threshold": 1}
+    config = _config(check)
+    config.time_zone = "Asia/Tokyo"
+
+    explanation = explain(config)
+
+    assert json.loads(to_json(explanation))["time_zone"] == "Asia/Tokyo"
+    assert "Time zone: Asia/Tokyo (a run's DuckDB session; to reproduce its queries, first: " in to_text(explanation)
+    assert "SET TimeZone = 'Asia/Tokyo';)" in to_text(explanation)
+    # Without, koality's connection's, which database_setup may change
+    unset = explain(_config(check))
+    assert (unset["time_zone"], unset["time_zone_configured"]) == ("UTC", False)
+    assert "Time zone: UTC (a run's DuckDB session, unless database_setup sets another; " in to_text(unset)
+    # Connected, as database_setup left it
+    config = _config(check)
+    config.database_setup = "SET TimeZone = 'Europe/Berlin'; CREATE TABLE orders AS SELECT 1 AS x"
+    with CheckExecutor(config, writes_log=False) as executor:
+        connected = explain(config, executor)
+    assert "Time zone: Europe/Berlin (a run's DuckDB session, as database_setup left it; " in to_text(connected)
+
+
 def test_a_boolean_filter_value_is_shown_as_in_sql() -> None:
     """A boolean filter value is shown TRUE, as the query writes it, not as Python's True."""
     explanation = explain(

@@ -97,6 +97,7 @@ check_bundles:
         check_column: "*"
         lower_threshold: 1000
         upper_threshold: 1000000
+        tags: [nightly]
 ```
 
 #### Understanding database_setup and database_accessor
@@ -172,6 +173,7 @@ A check that fails or errors is a result (its `RESULT` is `FAIL` or `ERROR`, see
 | `CheckExecutor(config)`: a `database_accessor` that isn't attached | `DatabaseError` | |
 | `CheckExecutor(config)`: an extension that can't be installed or loaded | `ExtensionError` | |
 | `CheckExecutor(config)`: a `log_path` that can't be written | `KoalityError` | |
+| `executor.run()`, `create_checks(config)`: a check its type rejects (e.g. `distinct: true` with `check_column: "*"`, a `DateGapCheck` or rolling check without a date filter), which `koality validate` reports as an invalid configuration | `KoalityError` | |
 | `executor.run()`: a missing table, data that can't be loaded, results that can't be written | `DatabaseError` | |
 
 `Config.model_validate` (pydantic's) raises pydantic's `ValidationError`, and an included file that can't be read an
@@ -232,10 +234,10 @@ Use the `--overwrites` (`-o`) option to override configuration values without mo
 koality run --config_path checks.yaml -o defaults.filters.partition_date=2023-06-15
 
 # Override multiple values
-koality run --config_path checks.yaml -o defaults.filters.partition_date=2023-06-15 -o defaults.filters.shop_id=SHOP02
+koality run --config_path checks.yaml -o defaults.filters.partition_date=2023-06-15 -o check_bundles.orders_checks.0.upper_threshold=0.01
 
 # Override other defaults
-koality run --config_path checks.yaml -o defaults.identifier_format=column_name -o defaults.monitor_only=true
+koality run --config_path checks.yaml -o defaults.monitor_only=true
 
 # Override filter fields (column, operator, etc.)
 koality run --config_path checks.yaml -o defaults.filters.partition_date.column=OTHER_DATE_COL
@@ -255,8 +257,8 @@ Overwrites applied to global defaults propagate to all checks automatically.
 checks hourly and the expensive ones nightly from one configuration; `--exclude-tag` leaves checks out:
 
 ```bash
-koality run --config_path checks.yaml --bundle orders --bundle products
-koality run --config_path checks.yaml --check-type FreshnessCheck
+koality run --config_path checks.yaml --bundle orders_checks
+koality run --config_path checks.yaml --check-type CountCheck
 koality run --config_path checks.yaml --tag nightly
 koality run --config_path checks.yaml --exclude-tag nightly
 ```
@@ -398,7 +400,7 @@ is then read once per part.
 koality explain --config_path checks.yaml
 
 # Only some checks, as JSON (e.g. for tooling)
-koality explain --config_path checks.yaml --bundle orders --check-type NullRatioCheck --format json
+koality explain --config_path checks.yaml --bundle orders_checks --check-type NullRatioCheck --format json
 
 # With the overwrites and variables of a run
 koality explain --config_path checks.yaml -o partition_date=2024-01-01 -dsv PROJECT_ID=my-gcp-project
@@ -406,23 +408,30 @@ koality explain --config_path checks.yaml -o partition_date=2024-01-01 -dsv PROJ
 
 ```text
 Backend: duckdb (not connected; --connect uses the attached database's)
-Data: fetched from 'src' into the staging catalog koality_stage (a run adds a unique suffix), where the checks read it
+Data: fetched from 'my_db' into the staging catalog koality_stage (a run adds a unique suffix), where the checks read it
+Time zone: UTC (a run's DuckDB session, unless database_setup sets another; to reproduce its queries, first: SET TimeZone = 'UTC';)
 
-Bundle 'orders', check 0: NullRatioCheck (amount_null_ratio)
+Bundle 'orders_checks', check 0: NullRatioCheck (order_id_null_ratio)
   Tables: orders
-  Column: amount
-  Passes if the result is <= 0.1
+  Column: order_id
+  Passes if the result is >= 0.0 and <= 0.0
   Filters:
-    partition_date: d = '2024-01-01' (type date)
+    partition_date: date = '2024-01-01' (type date)
   ...
 
-Fetch queries (one per source table, for all checks of the run, or a part per days that read other columns):
+Fetch queries (one per source table, for all checks of the run, or a part per days that read other columns; a FreshnessCheck's latest value; a DateGapCheck's rows per day; the aggregate of a table in another database):
 
   orders:
-    SELECT amount, d
-    FROM "src"."orders"
-    WHERE (CAST(d AS DATE) = DATE '2024-01-01')
+    SELECT date, order_id
+    FROM "my_db"."orders"
+    WHERE (CAST(date AS DATE) = DATE '2024-01-01')
 ```
+
+A line after `Data:` names the time zone a run's DuckDB session is in, its [`time_zone`](configuration.md#time_zone)
+or else UTC (with `--connect`, the zone `database_setup` left the session in), with the statement to run first when
+you copy a query into DuckDB, as a `TIMESTAMPTZ` date filter column's day depends on it: `Time zone: Europe/Berlin (a
+run's DuckDB session; to reproduce its queries, first: SET TimeZone = 'Europe/Berlin';)`. In JSON, `time_zone`, and
+`time_zone_configured` false without a `time_zone` ([#762](https://github.com/ottogroup/koality/issues/762)).
 
 Without `--connect`, no database is contacted and the SQL is written for DuckDB; with
 [`aggregate_at_source`](configuration.md#computing-aggregates-at-the-source), the checks computed at the source are

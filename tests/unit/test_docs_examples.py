@@ -2,10 +2,13 @@
 """The docs' configurations are valid, check pages show their SQL, the Actions recipe pins as the workflows do."""
 
 import re
+import shlex
 from pathlib import Path
 
 import pytest
+from click.testing import CliRunner
 
+from koality.cli import cli
 from koality.executor import create_checks
 from koality.models import Config, config_json_schema, load_yaml
 from koality.utils import format_sql
@@ -21,8 +24,31 @@ _FRAGMENT_DEFAULTS = {"name": "docs-example", "database_setup": "", "database_ac
 _OVERVIEW = "not a working configuration"
 
 
+# The check of a fragment without check bundles (e.g. only `defaults`), whose rules apply per check
+_STAND_IN_CHECK = {"check_type": "CountCheck", "table": "orders", "check_column": "*", "lower_threshold": 1}
+
+
+def _as_config(data: object) -> dict | None:
+    """Return the configuration a YAML block shows, with what a fragment leaves out filled in; None if it isn't one.
+
+    A block is a whole configuration, its top-level keys without check bundles (e.g. only `defaults`, see
+    https://github.com/ottogroup/koality/issues/750), a bundle (`checks`), or a check's `filters`.
+    """
+    if not isinstance(data, dict):
+        return None
+    if "check_bundles" in data:
+        return {**_FRAGMENT_DEFAULTS, **data}
+    if set(data) == {"filters"}:
+        return {**_FRAGMENT_DEFAULTS, "check_bundles": [{"name": "b", "checks": [{**_STAND_IN_CHECK, **data}]}]}
+    if "checks" in data and set(data) <= {"name", "defaults", "checks"}:
+        return {**_FRAGMENT_DEFAULTS, "check_bundles": [{"name": "b", **data}]}
+    if set(data) <= set(Config.model_fields):
+        return {**_FRAGMENT_DEFAULTS, **data, "check_bundles": [{"name": "b", "checks": [_STAND_IN_CHECK]}]}
+    return None
+
+
 def _configs() -> list[tuple[str, dict]]:
-    """Return each YAML block in the docs that has check bundles, with the keys a fragment leaves out filled in."""
+    """Return each YAML block in the docs that shows a configuration or a part of one (see `_as_config`)."""
     configs = []
     for page in sorted(DOCS.rglob("*.md")):
         text = page.read_text()
@@ -30,10 +56,10 @@ def _configs() -> list[tuple[str, dict]]:
             block = match.group(1)
             if _OVERVIEW in block.partition("\n")[0]:
                 continue
-            data = load_yaml(block)
-            if isinstance(data, dict) and "check_bundles" in data:
+            config = _as_config(load_yaml(block))
+            if config is not None:
                 line = text[: match.start()].count("\n") + 1
-                configs.append((f"{page.relative_to(DOCS)}:{line}", {**_FRAGMENT_DEFAULTS, **data}))
+                configs.append((f"{page.relative_to(DOCS)}:{line}", config))
     return configs
 
 
@@ -57,6 +83,75 @@ def test_a_configuration_in_the_docs_passes_the_schema(config: dict) -> None:
     jsonschema = pytest.importorskip("jsonschema")
     errors = [error.message for error in jsonschema.Draft202012Validator(config_json_schema()).iter_errors(config)]
     assert not errors
+
+
+# The pages whose `koality ... --config_path checks.yaml` commands are of the page's configuration of this name (the
+# one with check bundles)
+_COMMAND_PAGES = {"getting-started.md": "my_dqm_checks", "configuration.md": "ecommerce_dqm"}
+_COMMAND = re.compile(r"^koality (run|validate|explain|print) --config_path checks\.yaml(.*)$", re.MULTILINE)
+# The options of `koality explain` taking a value: of a `run`, it shows what that run would do, without reading data
+_EXPLAIN_OPTIONS = frozenset(
+    ("-o", "--overwrites", "-dsv", "--database_setup_variable", "--bundle", "--check-type", "--tag", "--exclude-tag"),
+)
+# The other commands' options it leaves out (of the output, of reading data, of a run's days), with a value or not
+_OTHER_OPTIONS = frozenset(("--format", "--output", "--from", "--to", "--indent", "--price-per-tib"))
+_OTHER_FLAGS = frozenset(("--no-alerts", "-v", "--verbose", "--exit-zero", "--progress", "--no-progress"))
+_OTHER_FLAGS |= {"--show-secrets", "--compare-aggregate-at-source"}
+
+
+def _commands() -> list[tuple[str, str, list[str]]]:
+    """Return each page's commands of its configuration as `koality explain` arguments, but those reading data."""
+    commands = []
+    for name, config_name in _COMMAND_PAGES.items():
+        text = (DOCS / name).read_text()
+        (config,) = (
+            block for match in _YAML.finditer(text) if _name(load_yaml(block := match.group(1))) == config_name
+        )
+        for match in _COMMAND.finditer(text):
+            # `--bundle=orders` as `--bundle orders`
+            args = [part for arg in shlex.split(match.group(2)) for part in _split_option(arg)]
+            if "--connect" in args:
+                continue
+            kept = []
+            options = iter(args)
+            for option in options:
+                if option in _OTHER_FLAGS:
+                    continue
+                assert option in _EXPLAIN_OPTIONS | _OTHER_OPTIONS, (
+                    f"{name}: an option this test doesn't know: {option}"
+                )
+                value = next(options)
+                if option in _EXPLAIN_OPTIONS:
+                    kept += [option, value]
+            if match.group(1) == "explain" and "--format" in args:
+                kept += ["--format", args[args.index("--format") + 1]]
+            line = text[: match.start()].count("\n") + 1
+            commands.append((f"{name}:{line}", config, kept))
+    return commands
+
+
+def _split_option(arg: str) -> list[str]:
+    """Return a long option with its value after `=` as the two, anything else as it is."""
+    return arg.split("=", 1) if arg.startswith("--") and "=" in arg else [arg]
+
+
+def _name(data: object) -> object:
+    """Return the `name` of a configuration with check bundles, None of anything else."""
+    return data.get("name") if isinstance(data, dict) and "check_bundles" in data else None
+
+
+COMMANDS = _commands()
+
+
+@pytest.mark.parametrize(("config", "args"), [command[1:] for command in COMMANDS], ids=[c[0] for c in COMMANDS])
+def test_a_command_in_the_docs_works_on_the_pages_configuration(config: str, args: list[str], tmp_path: Path) -> None:
+    """Its options and overwrites fit the configuration next to it (https://github.com/ottogroup/koality/issues/742)."""
+    path = tmp_path / "checks.yaml"
+    path.write_text(config)
+
+    result = CliRunner().invoke(cli, ["explain", "--config_path", str(path), *args])
+
+    assert result.exit_code == 0, result.output
 
 
 CHECK_PAGES = sorted((DOCS / "checks").glob("*.md"))

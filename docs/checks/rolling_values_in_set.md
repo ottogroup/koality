@@ -54,7 +54,8 @@ WHERE
 
 ## Pitfalls
 
-- Without a date filter, the check is a configuration error.
+- Without a date filter, the check is a configuration error (`koality validate` reports it; in Python, `create_checks`
+  and `executor.run()` raise a `KoalityError`, while `Config` accepts it).
 - A set with numbers or booleans (e.g. `[1, 2]` or `[x, 5]`) is compared as text with a text column (`IN ('1', '2')`, so
   `'01'` isn't `1`), as written with another column (on a number column, its text must be numbers). With
   `aggregate_at_source`, it's computed at a source DuckDB reads (e.g. a DuckDB file, Postgres or MySQL), but on fetched

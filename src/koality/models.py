@@ -22,6 +22,7 @@ from pydantic import (
     ConfigDict,
     Field,
     PlainSerializer,
+    TypeAdapter,
     ValidationError,
     ValidationInfo,
     computed_field,
@@ -148,6 +149,25 @@ _YamlLoader.add_implicit_resolver(
 _YamlLoader.add_constructor("tag:yaml.org,2002:int", _construct_int)
 _YamlLoader.add_constructor("tag:yaml.org,2002:bool", _construct_bool)
 _YamlLoader.add_constructor("tag:yaml.org,2002:timestamp", _construct_timestamp)
+
+
+def yaml_list_of_scalars(text: str) -> list[str] | None:
+    """Return the text of each item of `text` if it's YAML's list of scalars (e.g. `[a, "b, c"]`), None otherwise.
+
+    Examples:
+        >>> yaml_list_of_scalars('[a, "b, c", 1]')
+        ['a', 'b, c', '1']
+        >>> yaml_list_of_scalars("[a, [b]]") is None
+        True
+
+    """
+    try:
+        node = yaml.compose(text, Loader=_YamlLoader)
+    except yaml.YAMLError:
+        return None
+    if isinstance(node, yaml.SequenceNode) and all(isinstance(item, yaml.ScalarNode) for item in node.value):
+        return [item.value for item in node.value]
+    return None
 
 
 def load_yaml(text: str, path: Path | str | None = None) -> Any:  # noqa: ANN401
@@ -339,6 +359,56 @@ RESULT_FIELDS = frozenset(
 )
 
 
+# As a field reads a boolean
+_BOOL = TypeAdapter(bool)
+
+
+class OverwrittenFilterValue(str):
+    """A filter's value as an overwrite (`-o`) gives it: text, which a filter that takes a list reads as one.
+
+    A filter with `each` or the operator IN/NOT IN, as a check's filter is merged from the defaults, reads a YAML list
+    (`[A, C]`) as its values (each item as its text, as `-o` gives a value); a comma outside of one is an error there,
+    as it may separate values or be part of one. Any other filter reads the text as written
+    (https://github.com/ottogroup/koality/issues/763).
+    """
+
+    __slots__ = ()
+
+    def read(self, settings: Mapping[str, object], *, strict: bool = True) -> str | list[str]:
+        """Return the value as the filter of `settings` (its other fields) takes it.
+
+        Not `strict`, of the defaults' filter, whose each or operator a check may change (e.g. `each: false`, or
+        `drop_filters`): a value it can't read is the text or the list of it, and its checks' filters refuse it.
+        """
+        operator = settings.get("operator")
+        try:
+            # As the field reads it, also as an overwrite gives it (e.g. "true")
+            each = _BOOL.validate_python(settings.get("each", False))
+        except ValidationError:
+            each = False
+        in_list = isinstance(operator, str) and operator.strip().upper() in ("IN", "NOT IN")
+        takes_list = each or in_list
+        value = str(self)
+        # A check's `each: false` reads a list as one result over all values (as IN), and a single value as it is
+        listing = takes_list or ("each" in settings and operator in (None, "="))
+        if (text := value.strip()).startswith("[") and text.endswith("]") and listing:
+            if (listed := yaml_list_of_scalars(text)) is not None:
+                return listed
+            if strict and takes_list:
+                msg = f"the value {value!r} from -o isn't a YAML list of values, e.g. [A, B]"
+                raise ValueError(msg)
+        elif "," in value and strict and takes_list:
+            listed_text = ", ".join(json.dumps(part.strip()) for part in value.split(","))
+            msg = (
+                f"the value {value!r} from -o is ambiguous: the filter takes a list of values (each or IN), and a "
+                f"comma may separate them or be part of one; write them as a YAML list, [{listed_text}], or one value "
+                f"with a comma quoted in one, [{json.dumps(value)}]"
+            )
+            raise ValueError(msg)
+        # One value: of IN or NOT IN, the list of it (not of none, which they refuse); of each, one result
+        return [value] if in_list and value else value
+
+
 class FilterConfig(BaseModel):
     """Configuration for a single filter.
 
@@ -395,6 +465,14 @@ class FilterConfig(BaseModel):
     parse_as_date: bool = False
     each: bool = False
     format: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def read_overwritten_value(cls, data: object) -> object:
+        """Read a value an overwrite gave as this filter takes it (`OverwrittenFilterValue`), its fields known."""
+        if isinstance(data, Mapping) and isinstance(value := data.get("value"), OverwrittenFilterValue):
+            return {**data, "value": value.read(data)}
+        return data
 
     @model_validator(mode="after")
     def validate_operator_value_combination(self) -> Self:
@@ -545,8 +623,36 @@ type CHECK = (
 )
 
 
+def _read_leniently(spec: object) -> object:
+    """Return a defaults' filter `spec` with a value an overwrite gave read as its own fields take it, not strictly."""
+    if isinstance(spec, OverwrittenFilterValue):
+        return str(spec)
+    if isinstance(spec, Mapping) and isinstance(value := spec.get("value"), OverwrittenFilterValue):
+        return {**spec, "value": value.read(spec, strict=False)}
+    return spec
+
+
 class _Defaults(BaseModel):
     filters: dict[str, FilterConfig] = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def read_overwritten_values(cls, data: object) -> object:
+        """Read the values an overwrite gave the defaults' filters leniently (`OverwrittenFilterValue.read`).
+
+        Also those of `filters_left` and `filters_right`, which the defaults keep as they are for the checks. A check's
+        own filters, merged from the defaults, read them strictly (`FilterConfig`).
+        """
+        if issubclass(cls, _Check) or not isinstance(data, Mapping):
+            return data
+        return {
+            **data,
+            **{
+                key: {name: _read_leniently(spec) for name, spec in data[key].items()}
+                for key in ("filters", "filters_left", "filters_right")
+                if isinstance(data.get(key), Mapping)
+            },
+        }
 
     @model_validator(mode="after")
     def validate_single_type_filters(self) -> Self:
@@ -834,6 +940,12 @@ def _reject_unknown_keys(data: object, allowed: frozenset[str]) -> None:
     if unknown:
         hints = []
         for key in unknown:
+            if owners := _OWN_CHECK_FIELDS.get(key):
+                # e.g. a ValueSetCheck's direction (https://github.com/ottogroup/koality/issues/744)
+                hints.append(
+                    f"{key!r} (an argument of {owners} that isn't taken from the defaults: set it on the check)",
+                )
+                continue
             close = _closest(str(key), allowed)
             hints.append(f"{key!r}" + (f" (did you mean {close!r}?)" if close else ""))
         msg = f"Unknown key(s): {', '.join(hints)}"
@@ -1824,6 +1936,21 @@ _CHECK_FIELDS_BY_TYPE = {
     for model in get_args(CHECK.__value__)
 }
 _CHECK_FIELDS = frozenset().union(*_CHECK_FIELDS_BY_TYPE.values())
+# The keys only a check sets, never the defaults (e.g. a ValueSetCheck's direction): the check types they're an
+# argument of, for an unknown key's hint
+_OWN_CHECK_FIELDS = {
+    key: "every check" if len(types) == len(_CHECK_FIELDS_BY_TYPE) else ", ".join(sorted(types))
+    for key in frozenset().union(*(model.model_fields for model in get_args(CHECK.__value__)))
+    - _CHECK_FIELDS
+    - {"check_type"}
+    if (
+        types := [
+            get_args(model.model_fields["check_type"].annotation)[0]
+            for model in get_args(CHECK.__value__)
+            if key in model.model_fields
+        ]
+    )
+}
 _CHECK_MODELS_BY_TYPE = {
     get_args(model.model_fields["check_type"].annotation)[0]: model for model in get_args(CHECK.__value__)
 }
