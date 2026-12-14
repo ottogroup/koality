@@ -377,6 +377,22 @@ Types of changes:
 - An errored two-table check whose side in another database couldn't be read (or a source query check whose result
   couldn't be fetched) has no `query` in its diagnostics, which showed the connection's own table in place of the
   side's ([#723](https://github.com/ottogroup/koality/issues/723))
+- MySQL, MariaDB and Postgres: the rules for filters the extensions push wrongly into their scans (a backslash, negative
+  infinity, a `FLOAT`, ENUM, `citext` or `character(n)` column) also hold without a `database_accessor`, for a table
+  qualified with its catalog (e.g. `src.paths`), and for a DuckDB view over such a table, into whose scan DuckDB pushes
+  a filter on the view. Without an accessor, a check with such a filter reads its table's rows staged without it
+  ([#713](https://github.com/ottogroup/koality/issues/713))
+- SQL Server: a table qualified into an attached SQL Server while the `database_accessor` is another database (e.g. a
+  DuckDB file) is filtered and computed by SQL Server's collation rules, not the accessor's: a `!=` text filter no
+  longer drops `'OK'` for `'ok'` with `aggregate_at_source` ([#715](https://github.com/ottogroup/koality/issues/715))
+- The rows fetched for a source query or a two-table check's side read the columns of a filter on an operator
+  expression (e.g. `x * 10`) or on a column qualified with its table (`orders.x`), not the expression as a column, which
+  failed the fetch; a column whose name looks like an expression (e.g. `my-col`) is still fetched as it is, by the
+  table's columns ([#731](https://github.com/ottogroup/koality/issues/731))
+- `adaptive_thresholds` with `result_table` in MySQL, MariaDB or Postgres: a check whose identifier, table or column
+  has a backslash finds its history; the conditions of the history read with such a value aren't sent, where the
+  extension wrote them unescaped, so the history was empty or the run stopped
+  ([#737](https://github.com/ottogroup/koality/issues/737))
 - Python API: `CheckExecutor` refuses a selection whose bundles, check types and tags all exist but together select no
   check, as `koality run` does (`KoalityError`: "No check matches the selection"), instead of a green run of none;
   `Selection.check` has the rule, `allow_empty=True` leaves it out (`koality explain` says so instead)
@@ -856,6 +872,16 @@ Types of changes:
 
 ### Security
 
+- A query's error quoting a value of the data (e.g. a cast's `Could not convert string '...'`), and a webhook's answer
+  to a failed alert, are logged and reported with their control characters escaped as a failed check's diagnostics
+  show values (e.g. `\x1b`, `\n`): in the log, the `log_path` file, the Markdown report and the error of
+  `koality run`, an escape sequence of the data could clear the terminal, and a line break add lines of its choosing,
+  e.g. a forged log line or a GitHub Actions workflow command (`::error ...`). The CLI's log escapes a traceback's
+  messages too (`koality.utils.EscapingFormatter`); a record's `exc_info` stays the error, for an application's
+  handlers
+  ([#739](https://github.com/ottogroup/koality/issues/739), [#712](https://github.com/ottogroup/koality/issues/712))
+- CI: the CodeQL workflow grants no permissions at the workflow level, where a job added without its own would have
+  had `security-events: write` ([#651](https://github.com/ottogroup/koality/issues/651))
 - MySQL and MariaDB: a filter's text value with a backslash (e.g. a Windows path) on a table of the
   `database_accessor` (or a two-table check's side there) can't change the statement sent to the server any more, and
   selects DuckDB's rows. The `mysql` extension wrote it unescaped into the filter it pushes

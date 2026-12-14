@@ -10,7 +10,7 @@ import duckdb
 
 from koality.exceptions import DatabaseError
 from koality.models import DatabaseProvider
-from koality.utils import SqlDialect, mask_values
+from koality.utils import SqlDialect, escaped_error, mask_values
 
 # The result_table columns adaptive thresholds read (see `Backend.read_results`), the identifier's as IDENTIFIER
 HISTORY_COLUMNS = ("DATE", "METRIC_NAME", "TABLE", "COLUMN", "IDENTIFIER", "VALUE", "RESULT", "INSERT_TIMESTAMP")
@@ -53,6 +53,7 @@ def result_key_conditions(
     columns: dict[str, str],
     literal: Callable[[str], str],
     max_values: int = 1_000,
+    sendable: Callable[[str], bool] | None = None,
 ) -> str:
     """Return the conditions, each after " AND ", that select the history rows of `result_keys` (see `read_results`).
 
@@ -60,7 +61,10 @@ def result_key_conditions(
     values of it, as `literal` writes them (a literal, or a bound parameter's placeholder), or NULL where a key's is
     None. METRIC_NAME is `read_results`' `metric_names`. Rows of other combinations of these values may match, which
     `koality.adaptive` leaves out. None (no keys given) selects all rows, and a part with more than `max_values`
-    values isn't filtered, which keeps the query short (e.g. BigQuery's and Snowflake's are limited to 1 MB).
+    values isn't filtered, which keeps the query short (e.g. BigQuery's and Snowflake's are limited to 1 MB); nor
+    is a part with a value that isn't `sendable` to the source as DuckDB reads it (e.g. a backslash, which MySQL reads
+    as an escape in the condition DuckDB's extension pushes into its scan,
+    https://github.com/ottogroup/koality/issues/737).
 
     Examples:
         >>> print(
@@ -82,7 +86,7 @@ def result_key_conditions(
     for position, name in enumerate(("TABLE", "COLUMN", "IDENTIFIER"), start=1):
         column = columns[name]
         values = sorted({str(key[position]) for key in keys if key[position] is not None})
-        if len(values) > max_values:
+        if len(values) > max_values or (sendable is not None and not all(sendable(value) for value in values)):
             continue
         parts = [f"{column} IN ({', '.join(literal(value) for value in values)})"] if values else []
         if any(key[position] is None for key in keys):
@@ -175,8 +179,11 @@ class Backend(SqlDialect, abc.ABC):
     parses_like_duckdb: ClassVar[bool] = False
 
     def masked(self, text: object) -> str:
-        """Return `text` (e.g. an error) as text, with `masked_values` masked (`koality.utils.mask_values`), to log."""
-        return mask_values(str(text), self.masked_values)
+        """Return `text` (e.g. an error) as text, with `masked_values` masked (`koality.utils.mask_values`), to log.
+
+        Its control characters escaped (`koality.utils.escaped_error`): an error may quote the data.
+        """
+        return escaped_error(mask_values(str(text), self.masked_values))
 
     def through_day(self, column: str, day: str, time_zone: str | None = None) -> str:  # noqa: ARG002
         """Return whether `column` is on or before `day` by its date, in SQL a source takes (not DuckDB's text rule).
