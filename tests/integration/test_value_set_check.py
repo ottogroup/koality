@@ -420,10 +420,16 @@ def test_reference_days_replace_a_value_set_of_the_defaults() -> None:
 
 
 def test_the_direction_is_not_taken_from_the_defaults() -> None:
-    """A direction in the defaults would be a default direction: it's an unknown key there."""
+    """A direction in the defaults would be a default direction: it's an unknown key there, said to be the check's.
+
+    https://github.com/ottogroup/koality/issues/744
+    """
     without = {key: value for key, value in SET.items() if key != "direction"}
 
-    with pytest.raises(ValidationError, match="Unknown key"):
+    with pytest.raises(
+        ValidationError,
+        match=r"Unknown key.*'direction' \(an argument of ValueSetCheck that isn't taken from",
+    ):
         _config("", without, direction="values_in_set")
 
 

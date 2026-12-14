@@ -19,6 +19,13 @@ Each check returns a result dictionary with the following fields:
 | `UPPER_THRESHOLD` | Upper threshold for passing                                      |
 | `RESULT`          | `SUCCESS`, `FAIL`, `WARN`, `MONITOR_ONLY`, or `ERROR`            |
 
+A check whose filters select no rows ([missing data](checks/index.md#missing-data)) returns four of them instead:
+`DATE`, `METRIC_NAME` (`data_exists`), the identifier and `TABLE`, and `RESULT` only as `WARN` with
+`missing_data: warn` (a failure has none). A check whose query finds its table missing (e.g. a `SchemaCheck`'s)
+returns all of them, with `METRIC_NAME` `table_exists`, `COLUMN`, `VALUE` and both thresholds `None`, and `RESULT`
+`FAIL`. `executor.run()` returns them so; the [report](#reports) has a record per check for them too, with the
+check's column, thresholds and `result` ([#743](https://github.com/ottogroup/koality/issues/743)).
+
 ## The result table
 
 Set `defaults.result_table` to append each run's results, plus an `INSERT_TIMESTAMP`, to a table. The table is
@@ -45,6 +52,13 @@ so a dash or a quoted part works there too, and the
 attached database must not be `READ_ONLY`. The table uses the corresponding BigQuery types (`FLOAT64`, `DATE`,
 `TIMESTAMP`, `STRING`). koality inserts into it and creates it only if BigQuery doesn't find it (e.g. on the first run),
 so an account that may insert into an existing table needn't be allowed to create tables.
+
+Missing data is written apart from the checks' rows: the checks of a table and date without data share one row per
+`METRIC_NAME` (`data_exists` or `table_exists`) and `RESULT` (`FAIL`, or `WARN` with `missing_data: warn`), whose
+identifier column joins their identifiers with `, ` (e.g. `shop=S2, shop=S4`, also of an identifier filter's values
+with [`each`](identifier_filters.md#a-result-per-value-each)), and whose `COLUMN`, `VALUE` and both thresholds are
+`NULL`. So a dashboard looking for one identifier's missing data finds it in that list, not by
+`IDENTIFIER = 'shop=S2'`.
 
 `koality run` uses an in-memory DuckDB session. If `result_table` resolves to an in-memory database (e.g. no
 `database_accessor` and no attached file), the results are lost when koality exits, and koality logs a warning.
@@ -158,7 +172,8 @@ another database and a source query (e.g. a `FreshnessCheck`'s), and the fetch o
 MySQL's `DATETIME`, whole seconds) has it rounded. A run of several days (`--from/--to`) writes each day's rows with
 an `INSERT_TIMESTAMP` of its own: the run's `insert_timestamp` is the latest day's, and each check's
 `insert_timestamp` that of its own rows, which joins every check to them
-([#649](https://github.com/ottogroup/koality/issues/649)). A webhook alert's JSON report has these fields too, apart
+([#649](https://github.com/ottogroup/koality/issues/649)); a check without data to its table's shared `data_exists`
+row (see [The result table](#the-result-table)), whose identifier lists the check's with the others'. A webhook alert's JSON report has these fields too, apart
 from `stopped_on`, and `error` only in the alert about an error (which says the day in its `text`); the checks' alert
 goes out after the results are written, so that an alert cut short (e.g. by a SIGTERM while a webhook answers slowly)
 doesn't lose them ([#647](https://github.com/ottogroup/koality/issues/647)).
@@ -332,7 +347,7 @@ whose checks ran but whose `result_table` can't be written exits with 2, but its
 | all checks passed | `0` | `PASS (<n> checks)` |
 | a check with `severity: warning` crossed its thresholds (or one with `missing_data: warn` had no data), none failed or errored | `0` | `WARN (<n> checks, <warned> warned)` |
 | a check failed (also missing data) | `1` | `FAIL (<n> checks, <failed> failed, <errored> errored)`, and `, <warned> warned` if one did |
-| a check errored | `2` | `ERROR (<n> checks, <failed> failed, <errored> errored)` |
+| a check errored | `2` | `ERROR (<n> checks, <failed> failed, <errored> errored)`, and `, <warned> warned` if one did |
 | the run stopped before its checks had results, e.g. `database_setup` failed or a table couldn't be fetched | `2` | `ERROR: the run failed with <error type> before its checks had results (see the run's log)`, without messages |
 | a run of several days (`--from/--to`) failed on a day, after checks had results | `2` | `ERROR: the run failed with <error type> on <day>, after <n> checks had results (see the run's log)`, with their messages |
 | a run of several days was interrupted on a day, after checks had results | `130` (`143` by SIGTERM) | `INTERRUPTED: the run was interrupted on <day>, after <n> checks had results`, with their messages |

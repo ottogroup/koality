@@ -829,6 +829,12 @@ def _reject_unknown_keys(data: object, allowed: frozenset[str]) -> None:
     if unknown:
         hints = []
         for key in unknown:
+            if owners := _OWN_CHECK_FIELDS.get(key):
+                # e.g. a ValueSetCheck's direction (https://github.com/ottogroup/koality/issues/744)
+                hints.append(
+                    f"{key!r} (an argument of {owners} that isn't taken from the defaults: set it on the check)",
+                )
+                continue
             close = _closest(str(key), allowed)
             hints.append(f"{key!r}" + (f" (did you mean {close!r}?)" if close else ""))
         msg = f"Unknown key(s): {', '.join(hints)}"
@@ -1797,6 +1803,21 @@ _CHECK_FIELDS_BY_TYPE = {
     for model in get_args(CHECK.__value__)
 }
 _CHECK_FIELDS = frozenset().union(*_CHECK_FIELDS_BY_TYPE.values())
+# The keys only a check sets, never the defaults (e.g. a ValueSetCheck's direction): the check types they're an
+# argument of, for an unknown key's hint
+_OWN_CHECK_FIELDS = {
+    key: "every check" if len(types) == len(_CHECK_FIELDS_BY_TYPE) else ", ".join(sorted(types))
+    for key in frozenset().union(*(model.model_fields for model in get_args(CHECK.__value__)))
+    - _CHECK_FIELDS
+    - {"check_type"}
+    if (
+        types := [
+            get_args(model.model_fields["check_type"].annotation)[0]
+            for model in get_args(CHECK.__value__)
+            if key in model.model_fields
+        ]
+    )
+}
 _CHECK_MODELS_BY_TYPE = {
     get_args(model.model_fields["check_type"].annotation)[0]: model for model in get_args(CHECK.__value__)
 }
