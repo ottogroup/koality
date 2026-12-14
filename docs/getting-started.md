@@ -62,6 +62,26 @@ koality init --table orders --database_setup "ATTACH 'shop.duckdb' AS shop (READ
     --database_accessor shop --output checks.yaml
 ```
 
+Several tables go into one configuration, a bundle each (named as the table, or with its schema, e.g. `sales_orders`, if
+two tables share a name), each with its own date filter in its defaults, on its own latest date (set them to one day,
+e.g. `yesterday`, for `koality run --from/--to`; `-o check_bundles.<bundle>.filters.partition_date=...` sets one), or
+none. Repeat `--table`, or give `--tables` a glob pattern of the database's `schema.table` names (unquoted, in any case;
+tables, not views), e.g. all tables of a schema, and `--exclude` the ones to leave out. A table named twice is profiled
+once, also written with or without the `--database_accessor` or the database's default schema (`main`, Postgres'
+`public`, SQL Server's `dbo`; without `--database_accessor` DuckDB's current one), the schema in any case. A table that
+can't be profiled (e.g. one without rows) is left out and named in the file's header, and doesn't stop the others.
+`--tables` lists the tables of the database (the `--database_accessor`'s, DuckDB's own without) in DuckDB's catalog;
+BigQuery, Snowflake and Redshift can't list theirs yet ([#761](https://github.com/ottogroup/koality/issues/761)), name
+their tables with `--table`.
+
+```bash
+koality init --table orders --table customers --database_setup "ATTACH 'shop.duckdb' AS shop (READ_ONLY)" \
+    --database_accessor shop --output checks.yaml
+
+koality init --tables "sales.*" --exclude "sales.tmp_*" --database_setup "ATTACH 'shop.duckdb' AS shop (READ_ONLY)" \
+    --database_accessor shop --output checks.yaml
+```
+
 For a source behind an extension, pass it with `--extension` (e.g. `--extension bigquery:community`); it's installed
 and loaded first, and the generated configuration declares it.
 
