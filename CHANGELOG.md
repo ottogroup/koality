@@ -362,6 +362,22 @@ Types of changes:
 
 ### Fixed
 
+- MySQL, MariaDB and Postgres: the rules for filters the extensions push wrongly into their scans (a backslash, negative
+  infinity, a `FLOAT`, ENUM, `citext` or `character(n)` column) also hold without a `database_accessor`, for a table
+  qualified with its catalog (e.g. `src.paths`), and for a DuckDB view over such a table, into whose scan DuckDB pushes
+  a filter on the view. Without an accessor, a check with such a filter reads its table's rows staged without it
+  ([#713](https://github.com/ottogroup/koality/issues/713))
+- SQL Server: a table qualified into an attached SQL Server while the `database_accessor` is another database (e.g. a
+  DuckDB file) is filtered and computed by SQL Server's collation rules, not the accessor's: a `!=` text filter no
+  longer drops `'OK'` for `'ok'` with `aggregate_at_source` ([#715](https://github.com/ottogroup/koality/issues/715))
+- The rows fetched for a source query or a two-table check's side read the columns of a filter on an operator
+  expression (e.g. `x * 10`) or on a column qualified with its table (`orders.x`), not the expression as a column, which
+  failed the fetch; a column whose name looks like an expression (e.g. `my-col`) is still fetched as it is, by the
+  table's columns ([#731](https://github.com/ottogroup/koality/issues/731))
+- `adaptive_thresholds` with `result_table` in MySQL, MariaDB or Postgres: a check whose identifier, table or column
+  has a backslash finds its history; the conditions of the history read with such a value aren't sent, where the
+  extension wrote them unescaped, so the history was empty or the run stopped
+  ([#737](https://github.com/ottogroup/koality/issues/737))
 - Python API: `CheckExecutor` refuses a selection whose bundles, check types and tags all exist but together select no
   check, as `koality run` does (`KoalityError`: "No check matches the selection"), instead of a green run of none;
   `Selection.check` has the rule, `allow_empty=True` leaves it out (`koality explain` says so instead)
