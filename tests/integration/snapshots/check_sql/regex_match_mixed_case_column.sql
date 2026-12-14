@@ -23,4 +23,4 @@ AVG(CASE WHEN regexp_matches(skuCode, '^[A-Z]-[0-9]$') THEN 1e0 ELSE 0e0 END)
 AVG(CASE WHEN REGEXP_CONTAINS(skuCode, '^[A-Z]-[0-9]$') THEN 1e0 ELSE 0e0 END)
 
 -- source aggregate (snowflake)
-AVG(CASE WHEN REGEXP_INSTR(skuCode, '^[A-Z]-[0-9]$') > 0 THEN 1e0 ELSE 0e0 END)
+AVG(CASE WHEN REGEXP_INSTR(skuCode, '^[A-Z]-[0-9]$') > 0 THEN CAST(1 AS DOUBLE) ELSE CAST(0 AS DOUBLE) END)

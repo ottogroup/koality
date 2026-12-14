@@ -376,6 +376,20 @@ Types of changes:
 - A FreshnessCheck's or DateGapCheck's source query that fails names the check's table ("Failed to load the latest
   value of orders"), not its internal staged table, so `koality validate --connect` lists it once per check, not once
   per value of an identifier filter's `each` ([#759](https://github.com/ottogroup/koality/issues/759))
+- Snowflake (unverified): shares and averages computed with `aggregate_at_source` are of `CAST(1 AS DOUBLE)`, not
+  `1e0`, a fixed-point NUMBER there, which divided to 6 decimals, so a tiny share of failing rows was 0
+  ([#752](https://github.com/ottogroup/koality/issues/752))
+- Snowflake: a composite-key `DuplicateCheck` with `aggregate_at_source` counts on fetched rows, not on Snowflake's
+  `TO_VARCHAR` texts, which drop a timestamp's microseconds and a FLOAT's digits
+  ([#753](https://github.com/ottogroup/koality/issues/753))
+- BigQuery (unverified): a filter with `>` or `>=` a number on a `FLOAT64` column, or with a NaN value, is applied in
+  DuckDB only, as BigQuery dropped the NaN rows DuckDB selects (NaN is its largest number)
+  ([#754](https://github.com/ottogroup/koality/issues/754))
+- BigQuery (unverified): a run's results longer than BigQuery's 1 MB query limit (about 4,500) are inserted in several
+  statements; keys' INSERTs are kept below it too ([#755](https://github.com/ottogroup/koality/issues/755))
+- BigQuery and Snowflake (unverified): a text filter with `!=`, `NOT IN`, `NOT LIKE`, `<`, `<=`, `>` or `>=` is applied
+  in DuckDB only on a column a case-insensitive collation may compare (BigQuery: one with a collation; Snowflake: any
+  text column), as it would drop rows such as `'OK'` there ([#756](https://github.com/ottogroup/koality/issues/756))
 - Postgres `real` and MySQL/MariaDB `FLOAT` columns: a filter selects DuckDB's rows (`x = 0.1` those of 0.1). The
   extensions compared the value they push into their scan in double precision, where the stored `0.1` isn't `0.1`, so
   `x = 0.1` reported missing data. A filter on such a column is applied in DuckDB only, and a check with it isn't

@@ -7,7 +7,6 @@ import itertools
 import logging
 import math
 import random
-import re
 import time
 import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -31,6 +30,7 @@ from koality.models import DatabaseProvider
 from koality.utils import (
     FilterAtSource,
     SqlDialect,
+    column_names,
     filter_values,
     identifier_selects,
     qualify_table_name,
@@ -64,22 +64,6 @@ _FLOAT_IN_DOUBLE = frozenset({"mysql", "postgres"})
 # Postgres's text types (by `pg_type.typname`) that compare otherwise than DuckDB, which reads them as VARCHAR: citext
 # case-insensitively, character(n) (bpchar) without trailing blanks (https://github.com/ottogroup/koality/issues/706)
 _POSTGRES_LOOSE_TEXT = ("citext", "bpchar")
-# A quoted name or a word of a filter's column, which may be an expression: more names than DuckDB's parser finds
-# (`executor._referenced_columns`, which a backend can't import), never fewer
-_COLUMN_NAME = re.compile(r'"((?:[^"]|"")*)"|([^\W\d][\w$]*)')
-
-
-def _column_names(column: str) -> set[str]:
-    """Return the lower-cased names `column` (a name, a struct field's path or an expression) may reference.
-
-    Every quoted name and word of it, so also e.g. a function's name: more than it references, never fewer.
-
-    Examples:
-        >>> sorted(_column_names('CAST("Status" AS VARCHAR)')), sorted(_column_names("Größe"))
-        (['as', 'cast', 'status', 'varchar'], ['größe'])
-
-    """
-    return {(quoted.replace('""', '"') or word).lower() for quoted, word in _COLUMN_NAME.findall(column)}
 
 
 def _negative_infinity(value: object) -> bool:
@@ -240,9 +224,7 @@ class DuckDBBackend(Backend):
             return at_source
         kinds = self._column_kinds_of(table, catalog_type)
         # Not sent if the types aren't known
-        referenced = (
-            {"unknown"} if kinds is None else set().union(*(kinds.get(n, set()) for n in _column_names(column)))
-        )
+        referenced = {"unknown"} if kinds is None else set().union(*(kinds.get(n, set()) for n in column_names(column)))
         if referenced and referenced <= {"citext", "bpchar"}:
             # Postgres matches a pattern on character(n) with its trailing blanks, which DuckDB doesn't read
             wider = ("=", "IN") if "bpchar" in referenced else ("=", "IN", "LIKE")
