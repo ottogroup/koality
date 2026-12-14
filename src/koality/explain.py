@@ -115,7 +115,7 @@ def check_bundle_names(config: Config, bundles: Collection[str]) -> None:
 
     `Selection.check` checks a whole selection.
     """
-    Selection(bundles=bundles).check(config)
+    Selection(bundles=bundles).check(config, allow_empty=True)
 
 
 def explain(
@@ -159,7 +159,8 @@ def explain(
         msg = "executor must be built from config, or its SQL and plans would describe another configuration"
         raise ValueError(msg)
     selection = Selection(bundles, check_types, tags, exclude_tags)
-    selection.check(config)
+    # One that selects no check is said so (`to_text`)
+    selection.check(config, allow_empty=True)
     if executor is not None:
         explanation = _explain_connected(config, executor, selection, price_per_tib)
         if compare_aggregate_at_source and explanation["cost"] is not None:
