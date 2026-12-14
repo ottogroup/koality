@@ -10,6 +10,15 @@ Set the global `identifier_format` in the `defaults` section of your YAML config
 - `filter_name`: result rows use the filter name as the column header (e.g., `SHOP_ID`) and the cell contains the identifier value only.
 - `column_name`: result rows use the database column name as the column header (e.g., `SHOP_CODE`) and the cell contains the identifier value only.
 
+With `filter_name` or `column_name`, every check needs a filter with `type: identifier`, as its results are named in
+that column; a check without one is a configuration error:
+
+```text
+Check 'DuplicateCheck' in bundle 'products' is missing an identifier filter. When identifier_format is 'column_name', every check must have a filter with type='identifier'.
+```
+
+A [naming-only identifier filter](#naming-only-identifier-filters) in the global `defaults` gives one to every check.
+
 ## Identifiers of other operators
 
 An identifier filter with another `operator` than `=` selects other rows than `column = value`, so its results are named
@@ -41,7 +50,7 @@ both, the left one's first: `shop_l=DE vs shop_r=AT` (`DE vs AT` with `filter_na
 
 ## Naming-only identifier filters
 
-You may define an identifier-type filter in global `defaults` without specifying a concrete `column` or `value` when you only want to control the result column name. Example:
+With `identifier_format: filter_name` or `column_name`, you may define an identifier-type filter in global `defaults` without specifying a concrete `column` or `value` when you only want to control the result column name. With the default `identifier_format: identifier`, an identifier filter without a value is a configuration error (`Filter 'shop_id' in check 'CountCheck' (bundle 'orders') is missing a value`). Example:
 
 ```yaml
 defaults:
@@ -51,7 +60,7 @@ defaults:
       type: identifier
 ```
 
-In this example, `shop_id` acts as a hint: Koality will use `SHOP_ID` as the result column name but will not add a WHERE clause for it. Checks can still provide concrete `column`/`value` pairs at the bundle or check level when filtering by an identifier is required.
+In this example, `shop_id` acts as a hint: Koality will use `SHOP_ID` as the result column name but will not add a WHERE clause for it. The results of a check without a value of it are named with the [identifier placeholder](identifier_placeholder.md) (`ALL` by default). Checks can still provide concrete `column`/`value` pairs at the bundle or check level when filtering by an identifier is required. With `column_name`, the filter's `column` names the result column; without one, the results are in an `IDENTIFIER` column.
 
 ## A result per value: `each`
 
@@ -82,7 +91,9 @@ The bundle's check gives three results, `shop=EC0601`, `shop=EC0602` and `shop=E
 on its shop's rows alone. Each is an ordinary result: its own row in `result_table` (and `keys_table`), its own
 [`adaptive_thresholds`](checks/index.md#adaptive-thresholds) history, its own line in failure messages and alerts. A
 listed value without rows has missing data (`data_exists`, or as its [`missing_data`](checks/index.md#missing-data)
-says). The checks read one fetch of their table, as checks differing in their identifier filter's value do; with
+says), which, as all missing data of a table and date, shares one `data_exists` row in `result_table` with the other
+identifiers without data (e.g. `shop=EC0602, shop=EC0603`, see
+[The result table](results.md#the-result-table)); the report has a record per value. The checks read one fetch of their table, as checks differing in their identifier filter's value do; with
 `aggregate_at_source`, their aggregates are one query with a row per value. A `FreshnessCheck` or `DateGapCheck`, and a
 two-table check's table in another database, still query the source once per value.
 
@@ -155,5 +166,5 @@ defaults:
 
 ## Notes
 
-- When `identifier_format` is `filter_name` or `column_name`, Koality validates that identifier filters across checks are consistent (same filter name or same column name respectively).
-- Identifier-type filters without a `column` or `value` are ignored when assembling WHERE clauses; they only affect naming. With `value: null` and `operator: "!="`, an identifier filter selects `IS NOT NULL`, as other filters do; its results are named so (e.g. `shop_code!=NULL`, or `!=NULL` with `identifier_format: filter_name` or `column_name`), not with the placeholder of a check over every row. Since `!=` asks for a condition, such a filter needs a `column`, also without a value.
+- When `identifier_format` is `filter_name` or `column_name`, Koality validates that every check has an identifier filter and that identifier filters across checks are consistent (same filter name or same column name respectively).
+- Identifier-type filters without a `column` or `value` are ignored when assembling WHERE clauses; they only affect naming, and are allowed only with `identifier_format: filter_name` or `column_name`. With `value: null` and `operator: "!="`, an identifier filter selects `IS NOT NULL`, as other filters do; its results are named so (e.g. `shop_code!=NULL`, or `!=NULL` with `identifier_format: filter_name` or `column_name`), not with the placeholder of a check over every row. Since `!=` asks for a condition, such a filter needs a `column`, also without a value.

@@ -282,7 +282,8 @@ From them, `method` sets the thresholds:
   always 0) gives that value as both thresholds, so any change fails; use `pct_change` (for a value other than 0,
   whose `pct_change` thresholds are 0 too) or a fixed threshold.
 - **Checks with the same history:** two checks of a run with the same metric, table, column and identifier (e.g.
-  two `RegexMatchCheck`s of a column with different patterns) can't be told apart in `result_table`, so they keep
+  a `RegexMatchCheck` once with `monitor_only` and once failing the run; checks with different patterns are rejected,
+  see [Options of every check](#options-of-every-check)) can't be told apart in `result_table`, so they keep
   their configured thresholds, with a warning. Within one run only: give each configuration its own `result_table`,
   or keep a check's metric, table, column and identifier when its definition (e.g. a pattern) changes in mind, as
   its history then still holds the old definition's values.

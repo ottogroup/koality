@@ -32,6 +32,9 @@ defaults:                       # Global default settings (optional)
   log_path: string              # File path to write failed checks log (optional)
   log_mode: overwrite | append  # How runs write log_path (default: overwrite)
   identifier_format: string     # How to format identifier in results (optional)
+  identifier_placeholder: string  # The identifier of a naming-only identifier filter's results (default: ALL)
+  verbose: bool                 # Log each query koality sends at DEBUG level (default: false)
+  alerts: [...]                 # Slack, Teams or webhook messages when checks fail or error (optional)
   filters:                      # Default filters applied to all checks
     <filter_name>:
       column: string            # Column to filter on
@@ -39,6 +42,7 @@ defaults:                       # Global default settings (optional)
       type: date | identifier | other  # Filter type
       operator: string          # Comparison operator (default: "=")
       parse_as_date: bool       # Parse value as date (default: false)
+      format: string            # The date filter's column's format: a strptime format, epoch_s or epoch_ms (optional)
       each: bool                # An identifier filter's result per listed value (default: false)
 
 include: [string]               # Files of more bundles: paths or glob patterns relative to this file (optional)
@@ -58,17 +62,26 @@ check_bundles:                  # List of check bundles (optional with include)
         extra_info: string      # Appended to the failure message (optional)
         date_info: string       # Shown after the date in the failure message (optional)
         tags: [string]          # Names to select checks by: koality run --tag, --exclude-tag (optional)
+        metric_name: string     # The check's metric name instead of the generated one (optional; never in defaults)
+        monitor_only: bool      # As in the defaults, also severity, missing_data (optional)
+        adaptive_thresholds: {...}  # Thresholds from the check's history in result_table (optional)
         diagnostics:            # What a failed check reports about its data (optional; or false to turn off)
           enabled: bool         # Default: true
           sample_size: int      # How many values to list (default: 10)
           key_columns: [string] # Also list the failing rows' keys (optional)
-        # ... check-specific arguments
+        # ... the check type's own arguments, see its page
 ```
 
 Unknown keys are rejected, so a typo such as `uper_threshold` fails validation instead of being ignored, and so is a
 key written twice in a mapping (e.g. a second `checks:` of a bundle), which YAML 1.2 forbids. Keys in
-`defaults` and in a bundle's `defaults` must be arguments of some check type; each applies to the checks whose type
-has that argument (e.g. `table` is not applied to `MatchRateCheck`), and must apply to at least one of them.
+`defaults` and in a bundle's `defaults` must be arguments some check type takes from the defaults; each applies to the
+checks whose type has that argument (e.g. `table` is not applied to `MatchRateCheck`), and must apply to at least one
+of them. Some arguments are a check's own and never come from the defaults, as they'd make every check alike: e.g.
+`metric_name`, a `ValueSetCheck`'s `direction` and `reference_days`, a column check's `window_days` (not a
+`DateGapCheck`'s), a `RollingValuesInSetCheck`'s `rolling_days`, a `CustomSqlCheck`'s `name` and `sql` (each check
+type's page says which). In the defaults, one that no check type takes from there is an unknown key (`'direction' (an
+argument of ValueSetCheck that isn't taken from the defaults: set it on the check)`); one that another check type
+takes from there (e.g. `window_days` for a `DateGapCheck`) is rejected if none of the checks it applies to takes it.
 Run-level settings such as `result_table`, `keys_table`, `schema_table`, `log_path`, `log_mode` and `verbose` are only allowed in the top-level `defaults`.
 Each bundle needs its `checks`; `koality validate` and `koality run` warn about a configuration without any check.
 
@@ -247,7 +260,7 @@ setting changes nothing.
 
 #### Does it cost more?
 
-For a source that bills per query, such as BigQuery (on-demand: the bytes of the columns a query scans, at least 10 MB
+For a source that bills per query, such as BigQuery (on-demand: the bytes of the columns a query scans, at least 10 MiB
 per query), the number of queries a run sends matters, and the setting changes it:
 
 - **It saves** the transfer of the rows out of the source (in BigQuery, the Storage Read API's charge per byte read),
@@ -256,8 +269,10 @@ per query), the number of queries a run sends matters, and the setting changes i
 - **It costs more** when a table is scanned more often:
     - a table with checks that aren't computed at the source (e.g. a `QuantileCheck`, `IqrOutlierCheck` or
       `MatchRateCheck`) is scanned by the aggregate query and again by the fetch of those checks' rows;
-    - checks of a table with different filters (e.g. an identifier filter per shop) share one fetch query today, with
-      their conditions combined; at the source, each set of filters is a query of its own, each scanning the day again;
+    - checks of a table whose filters differ in more than their identifier filter's value (e.g. a status filter of
+      one check) share one fetch query today, with their conditions combined; at the source, each such set of filters
+      is a query of its own, each scanning the day again (checks differing only in the identifier filter's value
+      share one, [above](#computing-aggregates-at-the-source));
     - a failed check with diagnostics has its rows fetched afterwards, another scan of its table.
 
 To compare, run `koality explain --connect --compare-aggregate-at-source` (add `--price-per-tib` for the cost): for
@@ -515,6 +530,8 @@ Global defaults are applied to all checks unless overridden at the bundle or che
 | `log_path`          | string | File path to write failed checks log                          |
 | `log_mode`          | string | `overwrite` (default): the latest run's failures; `append`: a block per run ([the log file](results.md#the-log-file)) |
 | `identifier_format` | string | How to format identifier in output (see below)                |
+| `identifier_placeholder` | string | The identifier of the results of a naming-only identifier filter, with `identifier_format: filter_name` or `column_name` (default: `ALL`; [details](identifier_placeholder.md)) |
+| `verbose`           | bool   | Log each query koality sends, at DEBUG level (default: `false`; [details](#verbose-output)) |
 | `alerts`            | list   | Slack, Teams or webhook messages when checks fail or error ([details](results.md#alerts)); a bundle's `defaults.alerts` replaces them |
 | `filters`           | object | Default filters applied to all checks (see Filtering section) |
 
@@ -536,6 +553,14 @@ An identifier filter with another `operator` than `=` names its results with it:
 
 **Consistency requirement**: When using `filter_name` or `column_name` format, all identifier filters across all checks must use the same filter name or column name respectively. This ensures consistent column headers in results. The `identifier` format has no such restriction since it always uses `IDENTIFIER` as the column header.
 
+**Every check needs an identifier filter** with `filter_name` or `column_name`, as its results are named in that
+column: a check without one is a configuration error (`Check 'DuplicateCheck' in bundle 'products' is missing an
+identifier filter. When identifier_format is 'column_name', every check must have a filter with type='identifier'.`).
+A [naming-only identifier filter](identifier_filters.md#naming-only-identifier-filters) in the global `defaults`
+(`shop_id: {column: shop_code, type: identifier}`, without a value) gives every check one; a check without a value
+of it is named with the [identifier placeholder](identifier_placeholder.md) (`ALL` by default). So switching
+`identifier_format` (e.g. with `-o defaults.identifier_format=column_name`) needs such a filter on every check.
+
 With `column_name`, an identifier filter on a struct's field (`column: meta.shop`) names the field `META.SHOP`. BigQuery
 column names can't have a dot, so a BigQuery `result_table` or `keys_table` names the column `META_SHOP`; other
 databases keep `META.SHOP` ([#472](https://github.com/ottogroup/koality/issues/472)).
@@ -549,6 +574,15 @@ defaults:
       value: SHOP001
       type: identifier
 ```
+
+### Verbose output
+
+`defaults.verbose: true` (or `koality run --verbose`, `-v`) logs each query a run sends before it runs: every check's
+query, each table's fetch query, the aggregates computed at the source, a `FreshnessCheck`'s or `DateGapCheck`'s
+source query and a two-table check's side in another database, at DEBUG level on the `koality.executor` logger, which
+`koality run` then shows on stderr. In Python, `CheckExecutor(config, verbose=True)` logs them alike; configure that
+logger's level (e.g. `logging.getLogger("koality.executor").setLevel(logging.DEBUG)`) to see them. The queries have
+the filters' values in them.
 
 ## Check Bundles
 
@@ -722,6 +756,7 @@ Each filter has the following properties:
 | `operator`      | string | No       | SQL operator: `=`, `!=`, `>`, `>=`, `<`, `<=`, `IN`, `NOT IN`, `LIKE`, `NOT LIKE`. Default: `=`                                        |
 | `type`          | string | No       | Filter type: `date`, `identifier`, or `other`. Default: `other`                                                                        |
 | `parse_as_date` | bool   | No       | If `true`, parse the value as a date (supports relative dates). Default: `false`                                                       |
+| `format`        | string | No       | Of the date filter: how its column holds the day, a strptime format (e.g. `"%Y%m%d"`), `epoch_s` or `epoch_ms` ([details](#date-filters))  |
 | `each`          | bool   | No       | Of an identifier filter: a result per value of its list ([details](identifier_filters.md#a-result-per-value-each)). Default: `false`   |
 
 *`column` and `value` are optional in defaults (global or bundle level) but must be set after merging. This allows defining partial filters in defaults that are completed at the check level.
@@ -1054,14 +1089,14 @@ koality run --config_path checks.yaml -o defaults.filters.partition_date=2023-06
 
 # Override filter field (column, operator, type, etc.)
 koality run --config_path checks.yaml -o defaults.filters.partition_date.column=OTHER_DATE_COL
-koality run --config_path checks.yaml -o defaults.filters.amount.operator=">="
+koality run --config_path checks.yaml -o check_bundles.orders.filters.shop_id.operator="!="
 
 # Override other defaults
-koality run --config_path checks.yaml -o defaults.identifier_format=column_name
+koality run --config_path checks.yaml -o defaults.missing_data=warn
 koality run --config_path checks.yaml -o defaults.monitor_only=true
 
 # Multiple overwrites
-koality run --config_path checks.yaml -o defaults.filters.partition_date=2023-06-15 -o defaults.filters.shop_id=SHOP02
+koality run --config_path checks.yaml -o defaults.filters.partition_date=2023-06-15 -o check_bundles.orders.filters.shop_id=SHOP02
 
 # A list of names, separated by commas
 koality run --config_path checks.yaml -o check_bundles.orders.tags=nightly,slow --tag nightly
@@ -1091,7 +1126,7 @@ Overwrites can target different levels of the configuration hierarchy:
 
 # Global defaults (propagates to all checks)
 -o defaults.filters.partition_date=2023-06-15
--o defaults.identifier_format=column_name
+-o defaults.monitor_only=true
 
 # Bundle-level defaults (only affects that bundle's checks)
 -o check_bundles.orders.filters.partition_date=2023-06-15
