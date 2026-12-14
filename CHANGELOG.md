@@ -1005,6 +1005,13 @@ Types of changes:
   ([#484](https://github.com/ottogroup/koality/issues/484))
 - `koality init --table 'sales."my.orders"'` names its bundle `my_orders`, not `orders"`: the table's own name, with
   other characters than letters, digits and `_` as `_` ([#768](https://github.com/ottogroup/koality/issues/768))
+- A semicolon in a check's column or expression (e.g. a filter's `column: "amount; SELECT 1"`), outside quotes and
+  comments, is a configuration error of `run`, `validate` and `explain`: without a `database_accessor`, the check read
+  the second statement's result instead of failing. A trailing one in `sql`, `condition` or `aggregate` is still
+  dropped ([#760](https://github.com/ottogroup/koality/issues/760))
+- `koality validate --connect`: a problem quoting a value with a line that starts with `LINE ` (e.g. a cast's
+  `Could not convert string`) is no longer cut short there; only DuckDB's quote of the query at the end is dropped
+  ([#773](https://github.com/ottogroup/koality/issues/773))
 
 ### Security
 
@@ -1101,6 +1108,9 @@ Types of changes:
 - An alert's failure logged a proxy's error that repeats the request's `Proxy-Authorization` with the proxy's
   credentials (`HTTP_PROXY`'s or `HTTPS_PROXY`'s `user:password`, base64): they're masked as the alert URL's are
   ([#673](https://github.com/ottogroup/koality/issues/673))
+- A `database_setup` variable's value of several lines (e.g. a key passed with `-dsv`) is masked in the traceback of an
+  exception group, too, where Python starts each of its lines with the group's margin (`    | `)
+  ([#772](https://github.com/ottogroup/koality/issues/772))
 
 ## [1.1.0] - 2026-12-08
 
