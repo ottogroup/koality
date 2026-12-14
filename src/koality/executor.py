@@ -3378,18 +3378,22 @@ class CheckExecutor:
     def _log_traceback(self, level: int, msg: str, error: BaseException) -> None:
         """Log `msg` about `error` at `level`, with its traceback, masked_values masked.
 
-        Not with `exc_info`, which would repeat them (https://github.com/ottogroup/koality/issues/501), nor the
-        control characters its messages may quote from the data (https://github.com/ottogroup/koality/issues/739).
+        With `exc_info`, unless that would repeat them (https://github.com/ottogroup/koality/issues/501): then as text,
+        its messages' control characters escaped (https://github.com/ottogroup/koality/issues/739). A handler's
+        formatter escapes `exc_info`'s (the CLI's: `koality.utils.EscapingFormatter`).
         """
-        if log.isEnabledFor(level):
-            log.log(level, "%s\n%s", msg, mask_values(escaped_traceback(error), self.masked_values).rstrip("\n"))
+        if self.masked_values:
+            text = mask_values(escaped_traceback(error), self.masked_values).rstrip("\n")
+            log.log(level, "%s\n%s", msg, text)
+        else:
+            log.log(level, msg, exc_info=error)
 
     def _log_debug(self, msg: str, error: BaseException) -> None:
         """Log `msg` about `error` at debug level, with its traceback, unless that may repeat masked_values."""
         if self.masked_values:
             log.debug("%s: %s", msg, self._error_text(error))
         else:
-            self._log_traceback(logging.DEBUG, msg, error)
+            log.debug(msg, exc_info=error)
 
     def _error_text(self, error: BaseException) -> str:
         """Return `error`'s text with `masked_values` masked, for the log: a query's error may repeat them.

@@ -2,6 +2,7 @@
 """Unit tests for utility functions."""
 
 import datetime as dt
+import logging
 import re
 from collections.abc import Mapping
 from typing import ClassVar
@@ -12,6 +13,7 @@ import pytest
 from koality.backends import BigQueryBackend, bigquery_literal
 from koality.models import DatabaseProvider
 from koality.utils import (
+    EscapingFormatter,
     escape_control,
     escaped_error,
     escaped_traceback,
@@ -664,3 +666,17 @@ def test_escaped_traceback_escapes_the_messages_only() -> None:
     assert not any(line.startswith("::") for line in text.splitlines())
     assert "ValueError: bad\\x1b[2J\\n    | ::error::x" in text
     assert '  |   File "' in text
+
+
+def test_the_escaping_formatter_escapes_a_records_message_and_exception() -> None:
+    """The message's control characters but its line breaks, and the exception's messages (exc_info stays the error)."""
+    error = ValueError("bad\x1b[2J\n::error::x")
+    record = logging.LogRecord("koality", logging.ERROR, __file__, 1, "Failed:\n%s", ("a\x1b[0m",), None)
+    record.exc_info = (ValueError, error, None)
+
+    text = EscapingFormatter("%(message)s").format(record)
+
+    assert record.exc_info[1] is error
+    assert text.startswith("Failed:\na\\x1b[0m\n"), text
+    assert text.endswith("ValueError: bad\\x1b[2J\\n::error::x"), text
+    assert "\x1b" not in text

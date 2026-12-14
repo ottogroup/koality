@@ -4,6 +4,7 @@
 import contextlib
 import datetime as dt
 import functools
+import logging
 import math
 import os
 import re
@@ -727,6 +728,27 @@ def escaped_traceback(error: BaseException) -> str:
         else escaped_error(chunk.removesuffix("\n")) + "\n" * chunk.endswith("\n")
         for chunk in traceback.format_exception(error)
     )
+
+
+class EscapingFormatter(logging.Formatter):
+    """A log formatter that escapes control characters (`escape_control`), e.g. for a terminal or a CI log.
+
+    In a traceback (`exc_info`), its errors' messages, which may quote the data (`escaped_traceback`); in the message,
+    all but its line breaks, which are koality's own (e.g. of a query): text from the data or a server is escaped,
+    line breaks too, where koality logs it (https://github.com/ottogroup/koality/issues/739). `koality`'s CLI logs
+    with it; an application's own handlers format koality's records as they do.
+    """
+
+    def formatMessage(self, record: logging.LogRecord) -> str:  # noqa: N802 - logging's name
+        """Return the record's formatted message with its control characters but line breaks escaped."""
+        return "\n".join(escape_control(line) for line in super().formatMessage(record).split("\n"))
+
+    def formatException(self, ei: Any) -> str:  # noqa: ANN401, N802 - logging's name and type
+        """Return the traceback of `ei` (`sys.exc_info()`'s) with its errors' messages escaped."""
+        error = ei[1] if isinstance(ei, tuple) else None
+        if not isinstance(error, BaseException):
+            return super().formatException(ei)
+        return escaped_traceback(error).rstrip("\n")
 
 
 # Shorter database_setup variable values are not masked: they rarely are secrets, and masking them would garble

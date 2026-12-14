@@ -87,6 +87,7 @@ from koality.models import (
 )
 from koality.report import REPORT_FORMATS, ReportFormat, render
 from koality.utils import (
+    EscapingFormatter,
     escaped_error,
     escaped_traceback,
     fixed_time_zone,
@@ -248,7 +249,11 @@ def cli(ctx: click.Context) -> None:
     """
     # Here, not when koality is imported, which mustn't change an application's logging
     # (https://github.com/ottogroup/koality/issues/555)
-    logging.basicConfig(level=logging.INFO)
+    # Its handler escapes control characters, e.g. of a traceback quoting the data
+    # (https://github.com/ottogroup/koality/issues/739)
+    handler = logging.StreamHandler()
+    handler.setFormatter(EscapingFormatter(logging.BASIC_FORMAT))
+    logging.basicConfig(level=logging.INFO, handlers=[handler])
     _stop_on_signals(ctx)
 
 

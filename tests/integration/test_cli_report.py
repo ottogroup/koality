@@ -4,8 +4,9 @@
 import datetime as dt
 import importlib.metadata
 import json
-import logging
 import re
+import subprocess
+import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -363,8 +364,11 @@ def test_a_run_errors_control_characters_are_escaped(tmp_path: Path) -> None:
     assert "\x1b" not in result.output
 
 
-def test_a_failed_fetchs_traceback_and_error_escape_the_data(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
-    """The traceback `koality run -v` logs and the run's error (https://github.com/ottogroup/koality/issues/739)."""
+def test_a_failed_fetchs_traceback_and_error_escape_the_data(tmp_path: Path) -> None:
+    """In the CLI's log, its traceback `koality run -v` logs, and the run's error.
+
+    https://github.com/ottogroup/koality/issues/739
+    """
     value = "'boom' || chr(27) || '[2J' || chr(10) || '::error::forged'"
     config_path = tmp_path / "esc.yaml"
     count = {"check_type": "CountCheck", "table": "orders", "check_column": "*", "lower_threshold": 1}
@@ -382,16 +386,21 @@ def test_a_failed_fetchs_traceback_and_error_escape_the_data(tmp_path: Path, cap
         ),
     )
 
-    with caplog.at_level(logging.DEBUG, logger="koality"):
-        result = CliRunner().invoke(cli, ["run", "--config_path", str(config_path)])
+    # In a process of its own: the CLI's log handler, not pytest's
+    result = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", "from koality.cli import cli; cli()", "run", "--config_path", str(config_path), "-v"],
+        capture_output=True,
+        check=False,
+        text=True,
+        encoding="utf-8",
+    )
 
-    assert result.exit_code == EXIT_ERROR
-    for text in (result.output, caplog.text):
-        assert "boom\\x1b[2J\\n::error::forged" in text
-        assert "\x1b" not in text
-        assert not any(line.startswith("::") for line in text.splitlines())
-    # The traceback's frames on their own lines
-    assert "Traceback (most recent call last):\n  File " in caplog.text
+    assert result.returncode == EXIT_ERROR, result.stderr
+    assert "boom\\x1b[2J\\n::error::forged" in result.stderr
+    assert "\x1b" not in result.stderr
+    assert not any(line.startswith("::") for line in result.stderr.splitlines())
+    # The traceback (of exc_info) with its frames on their own lines
+    assert "Traceback (most recent call last):\n  File " in result.stderr
 
 
 def test_a_run_error_keeps_duckdb_s_query_context_on_its_lines(tmp_path: Path) -> None:
