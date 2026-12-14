@@ -168,7 +168,7 @@ A check that fails or errors is a result (its `RESULT` is `FAIL` or `ERROR`, see
 |---|---|---|
 | `Config.from_yaml`: text that isn't YAML | `ConfigSyntaxError` | PyYAML's error, `ValueError` |
 | `Config.from_yaml`: a configuration that doesn't validate | `ConfigValidationError` | `pydantic.ValidationError`, `ValueError` |
-| `Config.from_yaml`, `include_bundles`: an `include` matching no file, an included file that isn't YAML | `ConfigError` | `ValueError` |
+| `Config.from_yaml`, `include_bundles`: an `include` matching no file or one outside the configuration's directory, an included file that isn't YAML | `ConfigError` | `ValueError` |
 | `CheckExecutor(config)`: a `database_setup` that fails | `DatabaseSetupError` | `DatabaseError`, DuckDB's error |
 | `CheckExecutor(config)`: a `database_accessor` that isn't attached | `DatabaseError` | |
 | `CheckExecutor(config)`: an extension that can't be installed or loaded | `ExtensionError` | |

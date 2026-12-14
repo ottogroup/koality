@@ -588,7 +588,8 @@ def test_a_key_written_twice_in_an_included_file_is_an_error(tmp_path: Path) -> 
 
     assert result.exit_code == EXIT_ERROR
     assert "bundle.yaml' is invalid" in result.output
-    assert "found duplicate key 'checks'" in result.output
+    # Without the key, which may be a secret's of a file in the tree (https://github.com/ottogroup/koality/issues/777)
+    assert "found duplicate key (line 3, column 1)" in result.output
 
 
 def test_an_explicit_bool_that_is_no_boolean_is_a_yaml_error() -> None:
@@ -843,7 +844,12 @@ def test_an_unquoted_star_explains_yaml_s_alias(tmp_path: Path, included: bool) 
 
     assert result.exit_code == EXIT_ERROR, result.output
     assert "while scanning an alias" in result.output
-    assert f'in "{tmp_path / "bundle.yaml" if included else config_path}", line ' in result.output
+    if included:
+        # Without the quote of its line (https://github.com/ottogroup/koality/issues/777)
+        assert f"Included file '{tmp_path / 'bundle.yaml'}' is invalid: " in result.output
+        assert "(line 4, column " in result.output
+    else:
+        assert f'in "{config_path}", line ' in result.output
     assert 'Hint: YAML reads an unquoted * as an alias (*name); quote it, e.g. check_column: "*"' in result.output
 
 

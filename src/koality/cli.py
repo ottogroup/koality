@@ -288,6 +288,16 @@ def _stop_on_signals(ctx: click.Context) -> None:
         ctx.call_on_close(lambda signum=signum, previous=previous: signal.signal(signum, previous))
 
 
+#: Lets a configuration include files outside its directory (https://github.com/ottogroup/koality/issues/777)
+_include_outside_option = click.option(
+    "--include-outside",
+    is_flag=True,
+    default=False,
+    help="Read included files outside the configuration's directory too (an absolute path, .. or a symlink out of "
+    "it). Only for a configuration you trust: by default, include reads only the configuration's own tree.",
+)
+
+
 def _selection_options(verb: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """Return the options that select checks (`executor.Selection`): --bundle, --check-type, --tag, --exclude-tag."""
     options = [
@@ -397,6 +407,7 @@ def _selection_options(verb: str) -> Callable[[Callable[..., Any]], Callable[...
     "2024-01-01 or today-30 (see the description).",
 )
 @click.option("--to", "last_day", help="The last day of --from's range, e.g. 2024-01-31 or yesterday.")
+@_include_outside_option
 def run(
     config_path: Path,
     overwrites: tuple[str, ...],
@@ -413,6 +424,7 @@ def run(
     exclude_tags: tuple[str, ...],
     first_day: str | None,
     last_day: str | None,
+    include_outside: bool,  # noqa: FBT001
 ) -> None:
     """Run koality checks from a configuration file.
 
@@ -493,7 +505,7 @@ def run(
     variables: dict[str, str] = {}
     try:
         variables = _get_variables_with_env(database_setup_variable)
-        config = _read_config(config_path, overwrites, variables)
+        config = _read_config(config_path, overwrites, variables, include_outside=include_outside)
         # Relative days (e.g. today-30) of the config's time zone (https://github.com/ottogroup/koality/issues/687)
         days = _days(first_day, last_day, config.time_zone)
         selection = Selection(bundles, check_types, tags, exclude_tags)
@@ -1325,14 +1337,20 @@ def _convert_value(field_name: str, value: str, *, of_model: bool = True) -> str
     return value
 
 
-def _read_config(config_path: Path, overwrites: tuple[str, ...], variables: dict[str, str]) -> Config:
+def _read_config(
+    config_path: Path,
+    overwrites: tuple[str, ...],
+    variables: dict[str, str],
+    *,
+    include_outside: bool = False,
+) -> Config:
     """Return the config as `_load_config_with_overwrites` does, reporting what the other commands do as a RunError.
 
     That is a file it can't read or decode, or a value such as a YAML date that doesn't exist (2023-02-30)
     (https://github.com/ottogroup/koality/issues/435).
     """
     try:
-        return _load_config_with_overwrites(config_path, overwrites, variables)
+        return _load_config_with_overwrites(config_path, overwrites, variables, include_outside=include_outside)
     except (OSError, UnicodeDecodeError) as e:
         msg = f"Configuration '{config_path}' could not be read: {e}"
         raise RunError(msg) from e
@@ -1351,6 +1369,7 @@ def _load_config_with_overwrites(
     variables: dict[str, str] | None = None,
     *,
     substitute: bool = True,
+    include_outside: bool = False,
 ) -> Config:
     """Load and parse config file, applying overwrites before validation and variables after it.
 
@@ -1361,6 +1380,8 @@ def _load_config_with_overwrites(
             in database_setup.
         substitute: Whether to return database_setup with variables substituted. If False, undefined
             variables are still reported, but database_setup keeps its ${VAR} placeholders.
+        include_outside: Whether `include` may read files outside the configuration's directory (see
+            `include_bundles`).
 
     Returns:
         Parsed and validated Config object with overwrites and variables applied.
@@ -1373,7 +1394,7 @@ def _load_config_with_overwrites(
 
     # Before the overwrites, which reach the included bundles as the others (https://github.com/ottogroup/koality/issues/541)
     try:
-        sources = include_bundles(config_dict, config_path)
+        sources = include_bundles(config_dict, config_path, include_outside=include_outside)
     except ValueError as e:
         msg = f"Configuration '{config_path}' is invalid: {e}"
         raise click.ClickException(msg) from e
@@ -1426,11 +1447,13 @@ def _load_config_with_overwrites(
     default=False,
     help="Also run database_setup and bind the queries a run sends, at the source and in DuckDB, without reading data.",
 )
+@_include_outside_option
 def validate(  # noqa: C901, PLR0912, PLR0915
     config_path: Path,
     overwrites: tuple[str, ...],
     database_setup_variable: tuple[str, ...],
     connect_database: bool,  # noqa: FBT001
+    include_outside: bool,  # noqa: FBT001
 ) -> None:
     """Validate a koality configuration file without executing checks.
 
@@ -1466,7 +1489,7 @@ def validate(  # noqa: C901, PLR0912, PLR0915
     variables: dict[str, str] = {}
     try:
         variables = _get_variables_with_env(database_setup_variable)
-        config = _load_config_with_overwrites(config_path, overwrites, variables)
+        config = _load_config_with_overwrites(config_path, overwrites, variables, include_outside=include_outside)
         # Settings that don't work together (or values such as an unparsable date) are only found when the
         # checks are created, and result_table and keys_table when the executor is
         create_checks(config)
@@ -1602,6 +1625,7 @@ def _find_missing_columns(config: Config, variables: dict[str, str]) -> list[str
     default=False,
     help="With --connect, also estimate the bytes (and cost) with defaults.aggregate_at_source the other way.",
 )
+@_include_outside_option
 def explain(  # noqa: C901, PLR0912, PLR0915
     config_path: Path,
     overwrites: tuple[str, ...],
@@ -1614,6 +1638,7 @@ def explain(  # noqa: C901, PLR0912, PLR0915
     connect_database: bool,  # noqa: FBT001
     price_per_tib: float | None,
     compare_aggregate_at_source: bool,  # noqa: FBT001
+    include_outside: bool,  # noqa: FBT001
 ) -> None:
     """Show what `koality run` would do, without reading data.
 
@@ -1665,7 +1690,7 @@ def explain(  # noqa: C901, PLR0912, PLR0915
     executor = None
     try:
         variables = _get_variables_with_env(database_setup_variable)
-        config = _load_config_with_overwrites(config_path, overwrites, variables)
+        config = _load_config_with_overwrites(config_path, overwrites, variables, include_outside=include_outside)
         # Before database_setup runs, so a mistyped --bundle doesn't wait for (or change) the database
         Selection(bundles, check_types, tags, exclude_tags).check(config, allow_empty=True)
         if connect_database:
@@ -1961,7 +1986,8 @@ def init(  # noqa: C901, PLR0912, PLR0915
     default=False,
     help="Reinstall extensions that are already installed, e.g. one installed for another DuckDB version.",
 )
-def setup(config_path: Path, force: bool) -> None:  # noqa: FBT001
+@_include_outside_option
+def setup(config_path: Path, force: bool, include_outside: bool) -> None:  # noqa: FBT001
     """Install the DuckDB extensions a configuration declares, without running checks.
 
     Installs each extension in `extensions` that isn't installed yet into `extension_directory` (DuckDB's
@@ -1982,7 +2008,11 @@ def setup(config_path: Path, force: bool) -> None:  # noqa: FBT001
 
     """
     try:
-        config = Config.from_yaml(Path(config_path).read_text(encoding="utf-8"), config_path)
+        config = Config.from_yaml(
+            Path(config_path).read_text(encoding="utf-8"),
+            config_path,
+            include_outside=include_outside,
+        )
     except (ValidationError, yaml.YAMLError) as e:
         msg = f"Configuration '{config_path}' is invalid:\n{e}"
         raise RunError(msg) from e
@@ -2195,6 +2225,7 @@ def extensions_list(extension_directory: str | None) -> None:
     help="Print database_setup with variables substituted. By default it is printed as written, "
     "with ${VAR_NAME} placeholders, so values passed as variables (e.g. tokens) don't end up in logs.",
 )
+@_include_outside_option
 def print_config(
     config_path: Path,
     output_format: str,
@@ -2202,6 +2233,7 @@ def print_config(
     overwrites: tuple[str, ...],
     database_setup_variable: tuple[str, ...],
     show_secrets: bool,  # noqa: FBT001
+    include_outside: bool,  # noqa: FBT001
 ) -> None:
     """Print the resolved koality configuration.
 
@@ -2249,7 +2281,13 @@ def print_config(
     # Reported as the other commands report them: a message, no traceback, and exit code 2
     try:
         variables = _get_variables_with_env(database_setup_variable)
-        config = _load_config_with_overwrites(config_path, overwrites, variables, substitute=show_secrets)
+        config = _load_config_with_overwrites(
+            config_path,
+            overwrites,
+            variables,
+            substitute=show_secrets,
+            include_outside=include_outside,
+        )
     except click.UsageError:
         raise
     except click.ClickException as e:

@@ -635,9 +635,17 @@ checks:
 ```
 
 - `include` is a path or a glob pattern, or a list of them, relative to the directory of the file that includes them
-  (an absolute path is taken as it is); `**` matches any subdirectories (e.g. `teams/**/*.yaml`). A pattern that
-  matches no file (but the including one) is an error, as is an `include` that adds no bundle to a file without
+  (an absolute path in it is taken as it is); `**` matches any subdirectories (e.g. `teams/**/*.yaml`). A pattern
+  that matches no file (but the including one) is an error, as is an `include` that adds no bundle to a file without
   `check_bundles`.
+- An included file must be in that directory or below it, also once symlinks are resolved, so that
+  `koality validate` of a configuration someone else wrote reads only its own tree: a pattern naming a path elsewhere
+  (e.g. `../shared/*.yaml`, an absolute path outside, or a symlink out of the directory) is an error, and a file a
+  glob matches through a symlink out of it is left out, as if it didn't exist. For a configuration you trust,
+  `--include-outside` (of `run`, `validate`, `explain`, `print` and `setup`; `include_outside=True` of
+  `Config.from_yaml` and `include_bundles`) reads such files too. An included file's YAML error names its line and
+  column where YAML gives them, but quotes neither the line nor what the error would quote of it (e.g. a key written
+  twice).
 - The included bundles follow the file's own `check_bundles` (which are optional then), in the order of the
   patterns, each pattern's files sorted by path. A file matched twice is read once, and the including file itself,
   which a pattern such as `*.yaml` matches, isn't read as a bundle, however their paths spell them (e.g. in another
