@@ -415,6 +415,15 @@ Types of changes:
 
 ### Fixed
 
+- A check's filter with `IN` or `NOT IN` and an empty list is a configuration error (`koality validate` too), not
+  missing data at every run; a placeholder in the defaults that the checks fill in stays valid
+  ([#785](https://github.com/ottogroup/koality/issues/785))
+- `-o check_bundles.<bundle>.<filter>=…` (or `.filters.<filter>`) sets a filter that only the bundle's checks have,
+  not its defaults, on each of them, instead of failing with "Unknown key(s)"
+  ([#786](https://github.com/ottogroup/koality/issues/786))
+- `koality run` closes its executor, so a second run in the same process (e.g. Click's `CliRunner`) can attach the
+  same files again; a failure to close an executor at the end of its `with` block (also of `validate --connect` and
+  `explain --connect`) is logged, not raised ([#736](https://github.com/ottogroup/koality/issues/736))
 - MySQL, MariaDB and Postgres: the rules for filters the extensions push wrongly into their scans (a backslash, negative
   infinity, a `FLOAT`, ENUM, `citext` or `character(n)` column) also hold without a `database_accessor`, for a table
   qualified with its catalog (e.g. `src.paths`), and for a DuckDB view over such a table, into whose scan DuckDB pushes

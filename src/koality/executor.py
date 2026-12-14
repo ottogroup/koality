@@ -2080,8 +2080,15 @@ class CheckExecutor:
         exc: BaseException | None,
         traceback: TracebackType | None,
     ) -> None:
-        """Close the executor (`close()`)."""
-        self.close()
+        """Close the executor (`close()`); a failure to close it is logged, not raised.
+
+        It doesn't replace the error that ended the block, nor fail a block that did its work, e.g. a run whose
+        results are written (https://github.com/ottogroup/koality/issues/736); `close()` raises it.
+        """
+        try:
+            self.close()
+        except Exception as e:  # noqa: BLE001 - the block's work is done, or its own error is the one raised
+            log.warning("Could not close the executor's connection: %s", self._error_text(e))
 
     def _check_log_path(self) -> None:
         """Raise a KoalityError if `log_path` can't be written (`_log_path_problem`), without writing that to it."""
