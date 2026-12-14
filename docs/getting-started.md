@@ -135,9 +135,10 @@ from koality.models import Config
 # Load configuration (as `koality run` reads it, e.g. an unquoted NO stays text)
 config = Config.from_yaml(Path("checks.yaml").read_text())
 
-# Create executor and run checks
-executor = CheckExecutor(config)
-results = executor.run()
+# Create executor and run checks; the with block closes the connection the executor opened (with what its
+# database_setup attached), executor.close() does too
+with CheckExecutor(config) as executor:
+    results = executor.run()
 
 # Handle results
 if executor.check_failed:
@@ -148,6 +149,52 @@ elif executor.check_warned:
     print(executor.get_failed_checks_msg())
 else:
     print("All checks passed!")
+```
+
+A run shows a progress bar of its checks on stderr only if stderr is a terminal, not in a CI or scheduler log (nor
+in a notebook); `CheckExecutor(config, progress=False)` (`koality run --no-progress`) turns it off there too,
+`progress=True` (`--progress`) shows it anyway.
+
+#### Errors
+
+A check that fails or errors is a result (its `RESULT` is `FAIL` or `ERROR`, see `executor.check_failed` and
+`executor.check_errored`), not an exception. What stops a run is a
+[`KoalityError`](machinery/exceptions.md), so `except KoalityError` catches each of these. `ConfigSyntaxError`,
+`ConfigValidationError` and `DatabaseSetupError`, which replace another library's error, are also of that error's own type (e.g. `duckdb.IOException`, or PyYAML's
+`ScannerError` with its `problem_mark`), with its message, and has it as its `__cause__`:
+
+| Raised by | Exception | Also a |
+|---|---|---|
+| `Config.from_yaml`: text that isn't YAML | `ConfigSyntaxError` | PyYAML's error, `ValueError` |
+| `Config.from_yaml`: a configuration that doesn't validate | `ConfigValidationError` | `pydantic.ValidationError`, `ValueError` |
+| `Config.from_yaml`, `include_bundles`: an `include` matching no file, an included file that isn't YAML | `ConfigError` | `ValueError` |
+| `CheckExecutor(config)`: a `database_setup` that fails | `DatabaseSetupError` | `DatabaseError`, DuckDB's error |
+| `CheckExecutor(config)`: a `database_accessor` that isn't attached | `DatabaseError` | |
+| `CheckExecutor(config)`: an extension that can't be installed or loaded | `ExtensionError` | |
+| `CheckExecutor(config)`: a `log_path` that can't be written | `KoalityError` | |
+| `executor.run()`: a missing table, data that can't be loaded, results that can't be written | `DatabaseError` | |
+
+`Config.model_validate` (pydantic's) raises pydantic's `ValidationError`, and an included file that can't be read an
+`OSError`.
+
+```python
+from pathlib import Path
+
+from koality import CheckExecutor
+from koality.exceptions import ConfigError, DatabaseError, KoalityError
+from koality.models import Config
+
+try:
+    config = Config.from_yaml(Path("checks.yaml").read_text(), path="checks.yaml")
+    with CheckExecutor(config) as executor:
+        executor.run()
+except ConfigError as e:
+    print(f"The configuration is invalid: {e}")
+except DatabaseError as e:
+    # The database's own error is its __cause__
+    print(f"The database failed: {e}")
+except KoalityError as e:
+    print(f"The run stopped: {e}")
 ```
 
 ### 3. Run Checks via CLI

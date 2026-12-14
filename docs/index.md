@@ -22,9 +22,9 @@ from koality.models import Config
 # Load configuration from YAML (as `koality run` reads it, e.g. an unquoted NO stays text)
 config = Config.from_yaml(Path("checks.yaml").read_text())
 
-# Execute checks
-executor = CheckExecutor(config)
-results = executor.run()
+# Execute checks; the with block closes the connection the executor opened
+with CheckExecutor(config) as executor:
+    results = executor.run()
 
 # Check for failures
 if executor.check_failed:
