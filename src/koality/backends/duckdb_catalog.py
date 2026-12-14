@@ -17,9 +17,12 @@ import duckdb
 
 from koality.backends.base import (
     HISTORY_COLUMNS,
+    LATEST_KEY_COLUMNS,
+    MAX_FILTERED_TABLES,
     Backend,
     ResultKey,
     keys_columns,
+    latest_rows_sql,
     result_columns,
     result_key_conditions,
 )
@@ -436,6 +439,53 @@ class DuckDBBackend(Backend):
             msg = f"Could not read the history of adaptive thresholds from {target}"
             raise DatabaseError(msg) from e
         return [dict(zip(HISTORY_COLUMNS, row, strict=True)) for row in rows]
+
+    def read_latest(
+        self,
+        table: str,
+        identifier_column: str,
+        metric_names: list[str],
+        tables: list[str],
+        columns: Sequence[str] = ("DATE", "RESULT"),
+    ) -> list[dict]:
+        """Read the latest row per key of `table` with bound parameters; see `Backend.read_latest`."""
+        target = qualify_table_name(self.database_accessor, table)
+        try:
+            with_time_zone = self._has_time_zone(target)
+        except duckdb.Error:
+            with_time_zone = False
+        # As read_results reads them: a catalog without these types (e.g. SQLite) stores them as text
+        casts = {"DATE": "DATE", "INSERT_TIMESTAMP": "TIMESTAMP"}
+        inserted = (
+            "timezone('UTC', \"INSERT_TIMESTAMP\")" if with_time_zone else 'TRY_CAST("INSERT_TIMESTAMP" AS TIMESTAMP)'
+        )
+        selected = {
+            quote_identifier(name): quote_identifier(identifier_column)
+            if name == "IDENTIFIER"
+            else inserted
+            if name == "INSERT_TIMESTAMP"
+            else f"TRY_CAST({quote_identifier(name)} AS {casts[name]})"
+            if name in casts
+            else quote_identifier(name)
+            for name in (*LATEST_KEY_COLUMNS, *columns, "INSERT_TIMESTAMP")
+        }
+        parameters = list(metric_names)
+        conditions = f'"METRIC_NAME" IN ({", ".join("?" for _ in metric_names)})'
+        if len(set(tables)) <= MAX_FILTERED_TABLES:
+            conditions += f' AND "TABLE" IN ({", ".join("?" for _ in set(tables))})'
+            parameters += sorted(set(tables))
+        partition = ['"METRIC_NAME"', '"TABLE"', '"COLUMN"', quote_identifier(identifier_column)]
+        sql = latest_rows_sql(selected, target, conditions, inserted, partition)
+        names = [*LATEST_KEY_COLUMNS, *columns, "INSERT_TIMESTAMP"]
+        try:
+            rows = self.duckdb_client.execute(sql, parameters).fetchall() if metric_names and tables else []
+        except duckdb.Error as e:
+            if isinstance(e, duckdb.CatalogException) and not self._table_exists(target):
+                # No run has written to it yet
+                return []
+            msg = f"Could not read the latest results from {target}"
+            raise DatabaseError(msg) from e
+        return [dict(zip(names, row, strict=True)) for row in rows]
 
     #: DuckDB's names of the generic column types (see `result_columns`)
     TYPE_NAMES: ClassVar[dict[str, str]] = {

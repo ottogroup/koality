@@ -25,6 +25,10 @@ Types of changes:
   date makes up its history, so data with a weekly pattern doesn't fail every weekend; `window_days` then defaults to
   28 such days (28 × `period`), `min_history` counts them (by default 7, or `window_days // period` if fewer), and
   `koality explain` shows it ([#629](https://github.com/ottogroup/koality/issues/629))
+- Alerts with `changes: true` list only the checks whose result isn't their last one in `result_table`, so a known
+  failure isn't sent again every run, and `on: [recovered]` lists the checks that pass again; a webhook's checks
+  then have their `previous_result` and `previous_metric`. `Backend.read_latest` reads each check's latest row
+  ([#630](https://github.com/ottogroup/koality/issues/630))
 - `CheckExecutor.close()` and `with CheckExecutor(config) as executor:` close the connection the executor created,
   with what its `database_setup` attached, so another executor of the configuration can attach the same files; a
   connection passed in stays open. `koality validate --connect`, `explain --connect` and the Python examples use it

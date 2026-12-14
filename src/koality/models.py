@@ -591,7 +591,9 @@ class DiagnosticsConfig(BaseModel):
         return value
 
 
-AlertResult = Literal["fail", "error", "warn"]
+# `recovered`: a check that passes after its last result failed or errored
+# (https://github.com/ottogroup/koality/issues/630)
+AlertResult = Literal["fail", "error", "warn", "recovered"]
 
 
 def _all_alert_results() -> list[AlertResult]:
@@ -669,8 +671,17 @@ class AlertConfig(BaseModel):
     #: so the URL, a secret, stays out of the config
     url: str
     #: The check results that send the alert: `fail` (incl. missing data), `error` and `warn` (a check with
-    #: `severity: warning` that crossed its thresholds)
+    #: `severity: warning` that crossed its thresholds), and `recovered`: a check that passes after its last result in
+    #: `result_table` was one of the others in `on` (with `recovered` alone, FAIL or ERROR)
     on: list[AlertResult] = Field(default_factory=_all_alert_results, min_length=1)
+    #: Only the checks whose result isn't their last one in `result_table` (new failures, not known ones); a run
+    #: without such a check sends nothing (https://github.com/ottogroup/koality/issues/630)
+    changes: bool = False
+
+    @property
+    def reads_history(self) -> bool:
+        """Return whether the alert compares the checks' results with their last ones in `result_table`."""
+        return self.changes or "recovered" in self.on
 
     @field_validator("url")
     @classmethod
@@ -2463,6 +2474,23 @@ class Config(BaseModel):
             check.adaptive_thresholds is not None for bundle in self.check_bundles for check in bundle.checks
         ):
             msg = "adaptive_thresholds read the checks' earlier results from result_table: set defaults.result_table"
+            raise ValueError(msg)
+        return self
+
+    @model_validator(mode="after")
+    def validate_alerts_have_a_history(self) -> Self:
+        """Reject an alert on changes or recoveries without result_table, where it reads the checks' last results."""
+        # The global alerts only if a bundle sends them, without its own
+        alerts = [
+            alert
+            for bundle in self.check_bundles
+            for alert in (self.defaults.alerts if bundle.defaults.alerts is None else bundle.defaults.alerts)
+        ]
+        if self.defaults.result_table is None and any(alert.reads_history for alert in alerts):
+            msg = (
+                "An alert with changes or on: recovered compares the checks' results with their last ones in "
+                "result_table: set defaults.result_table"
+            )
             raise ValueError(msg)
         return self
 

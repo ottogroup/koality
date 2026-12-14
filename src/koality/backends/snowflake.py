@@ -16,9 +16,12 @@ import duckdb
 
 from koality.backends.base import (
     HISTORY_COLUMNS,
+    LATEST_KEY_COLUMNS,
+    MAX_FILTERED_TABLES,
     Backend,
     ResultKey,
     keys_columns,
+    latest_rows_sql,
     result_columns,
     result_key_conditions,
 )
@@ -448,6 +451,42 @@ class SnowflakeBackend(Backend):
             msg = f"Could not read the history of adaptive thresholds from {result_table}"
             raise DatabaseError(msg) from e
         return [dict(zip(HISTORY_COLUMNS, row, strict=True)) for row in rows]
+
+    def read_latest(
+        self,
+        table: str,
+        identifier_column: str,
+        metric_names: list[str],
+        tables: list[str],
+        columns: Sequence[str] = ("DATE", "RESULT"),
+    ) -> list[dict]:
+        """Read the latest row per key of `table` through Snowflake; see `Backend.read_latest`."""
+        identifier = quote_identifier(identifier_column)
+        names = [*LATEST_KEY_COLUMNS, *columns, "INSERT_TIMESTAMP"]
+        selected = {
+            quote_identifier(name): identifier if name == "IDENTIFIER" else quote_identifier(name) for name in names
+        }
+        conditions = f'"METRIC_NAME" IN ({", ".join(snowflake_literal(name) for name in metric_names)})'
+        if len(set(tables)) <= MAX_FILTERED_TABLES:
+            conditions += f' AND "TABLE" IN ({", ".join(snowflake_literal(name) for name in sorted(set(tables)))})'
+        partition = ['"METRIC_NAME"', '"TABLE"', '"COLUMN"', identifier]
+        sql = latest_rows_sql(selected, self.table_ref(table), conditions, '"INSERT_TIMESTAMP"', partition)
+        if not metric_names or not tables:
+            return []
+        try:
+            rows = self.query(sql).fetchall()
+        except duckdb.Error as e:
+            if _is_table_not_found(e):
+                # No run has written to it yet, or the role may not read it: Snowflake doesn't tell which
+                log.warning(
+                    "Snowflake didn't find %s, or the role may not read it: no latest results (%s)",
+                    table,
+                    self.masked(e),
+                )
+                return []
+            msg = f"Could not read the latest results from {table}"
+            raise DatabaseError(msg) from e
+        return [dict(zip(names, row, strict=True)) for row in rows]
 
     #: Snowflake's names of the generic column types (see `result_columns`)
     TYPE_NAMES: ClassVar[dict[str, str]] = {
