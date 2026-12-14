@@ -101,8 +101,55 @@ two-table check's table in another database, still query the source once per val
 - A two-table check (e.g. `MatchRateCheck`) takes `each` on its shared `filters`; a table's own filter of that name
   (e.g. its own `column`) gets each value too, so it can't set a value (or `each`) of its own. A `SchemaCheck`, which
   reads no rows, doesn't take `each`: under defaults with `each`, it sets `each: false`.
-- A result per distinct value of the column, without listing them, is planned
-  ([#538](https://github.com/ottogroup/koality/issues/538)); a list can't hold `null`.
+- A list can't hold `null`; `value: "*"` (below) gives NULL a result of its own.
+
+## A result per distinct value: `each` with `value: "*"`
+
+With `value: "*"` instead of a list, the check gives a result per distinct value of the column in the rows of the
+checked day, found as the check runs, so a new shop is checked from its first day:
+
+```yaml
+defaults:
+  filters:
+    shop_id:
+      column: shop
+      type: identifier
+      each: true
+      value: "*"
+      max_identifiers: 100  # the default
+```
+
+Each value's result is as if the value were listed (`shop=EC0601`, its own `result_table` row, `adaptive_thresholds`
+history and alert line). NULL is a value of its own, named `shop=NULL` and selecting `shop IS NULL`.
+
+- **The values** are those of the rows the check reads on its day, with its other filters: of a check of a window
+  (e.g. `window_days`, a `RelCountChangeCheck`), its date filter's day. A value without rows that day (a shop that
+  stopped) has no result; a `ValueSetCheck` with `set_in_values`, or a listed `each`, covers it. A day without any rows
+  gives the check's one result of missing data (named `shop=*`), as a check over every row would. With
+  `koality run --from/--to`, each day finds its own values.
+- **`max_identifiers`** (default 100) caps the values: with more, the check gives one `ERROR` result (`shop=*`) that
+  says how many there are (counted by one more query, at the source with `aggregate_at_source`), not a result each.
+  Raise it, or list the values. Other filters ignore it (e.g. a check's own list under defaults with it).
+- **Where the values come from:** with a `database_accessor`, from the fetched rows (`SELECT DISTINCT` in DuckDB,
+  no other query at the source); without one, from the table itself. With `aggregate_at_source`, the aggregates are
+  one query with a row per value (`GROUP BY` the column, at most `max_identifiers` and one more rows), whose rows give
+  the values. Where the source would group the column's values otherwise than DuckDB (a text column at a source with a
+  collation, e.g. SQL Server, MySQL or a Postgres `citext`; a Postgres `real`; or a source counting distinct values
+  otherwise), and for a check of a window of days,
+  the rows are fetched instead. `koality explain` shows the query of the values.
+- **A two-table check** takes the values of its left table, whose day it checks; a value of its right table alone
+  (e.g. a dimension table's every shop) has no result. A `FreshnessCheck` or `DateGapCheck` (which read their source
+  query's result, not rows) and a two-table check with a table in another database (`left_accessor`,
+  `right_accessor`) take only listed values.
+- **Names:** values are named by their text (a DECIMAL `1.50` as the number `shop=1.5` where a float keeps it). Two values named alike (a text
+  `"NULL"` and NULL) can't be told apart: the second is an `ERROR`; so is a value whose result would share its key with
+  another check measuring otherwise (see [#240](https://github.com/ottogroup/koality/issues/240)), and a value `"*"`,
+  which names every value. A column whose values' text doesn't select them (a BLOB, INTERVAL or nanosecond timestamp)
+  or depends on the time zone (a TIMESTAMPTZ) gives the check one `ERROR`: list its values.
+- The check runs in `CheckExecutor` (e.g. `koality run`), which makes a check per value; created on its own
+  (`create_checks`), it refuses to run.
+- **`koality validate --connect`** binds the query of the values (or of the aggregates at the source), so a misspelled
+  column is found without reading data.
 
 ## Examples
 

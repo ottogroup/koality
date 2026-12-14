@@ -39,7 +39,8 @@ defaults:                       # Global default settings (optional)
       type: date | identifier | other  # Filter type
       operator: string          # Comparison operator (default: "=")
       parse_as_date: bool       # Parse value as date (default: false)
-      each: bool                # An identifier filter's result per listed value (default: false)
+      each: bool                # An identifier filter's result per listed value, or with "*" per value (default: false)
+      max_identifiers: int      # The most values each with value "*" takes, more: an ERROR (default: 100)
 
 include: [string]               # Files of more bundles: paths or glob patterns relative to this file (optional)
 check_bundles:                  # List of check bundles (optional with include)
@@ -740,7 +741,9 @@ filters:
 The identifier value appears in check results and failure messages. How it's formatted depends on the `identifier_format` global setting.
 
 With `each: true`, a check gives a result per value of the filter's list, as if written once per value:
-see [A result per value](identifier_filters.md#a-result-per-value-each).
+see [A result per value](identifier_filters.md#a-result-per-value-each). With `value: "*"`, it gives a result per
+distinct value of the column on the checked day, NULL included:
+see [A result per distinct value](identifier_filters.md#a-result-per-distinct-value-each-with-value).
 
 For more details about naming-only identifier filters and the `identifier_placeholder` option, see the guides:
 [Naming-only identifier filters](identifier_filters.md#naming-only-identifier-filters) and

@@ -336,19 +336,22 @@ def identifier_selects(config: Mapping[str, Any]) -> bool:
     """Return whether an identifier filter selects rows, as `assemble_where_statement` writes it.
 
     It doesn't (it only names the results) without a column, or without a value (or with `"*"`), unless with `!=`
-    (IS NOT NULL).
+    (IS NOT NULL) or as the NULL value of an `each` with `value: "*"` (`is_null`, IS NULL,
+    https://github.com/ottogroup/koality/issues/538).
 
     Examples:
         >>> identifier_selects({"column": "shop", "value": "DE"}), identifier_selects({"column": "shop"})
         (True, False)
         >>> identifier_selects({"column": "shop", "operator": "!="})
         True
+        >>> identifier_selects({"column": "shop", "is_null": True})
+        True
 
     """
     value = config.get("value")
     if not config.get("column") or (isinstance(value, str) and value == "*"):
         return False
-    return value is not None or config.get("operator", "=") == "!="
+    return value is not None or config.get("operator", "=") == "!=" or bool(config.get("is_null"))
 
 
 def identifier_name(
@@ -363,8 +366,9 @@ def identifier_name(
     `filter_name` or `column_name` the column is the filter's name or its column, upper-cased, and the identifier the
     value. An operator other than `=` is part of the name (https://github.com/ottogroup/koality/issues/608), joined
     to the value (`!=`, `<`, `<=`, `>`, `>=`) or apart from it (`IN`, `NOT IN`, `LIKE`, `NOT LIKE`), with a list as
-    `(AT, DE)`, sorted and without duplicates. `value: null` with `!=` (IS NOT NULL) is `!=NULL`; a filter that only
-    names the results (no column, no value, or `"*"`) is named with `=`, without a value as `placeholder`.
+    `(AT, DE)`, sorted and without duplicates. `value: null` with `!=` (IS NOT NULL) is `!=NULL`, the NULL value of an
+    `each` (`is_null`, IS NULL) `=NULL`; a filter that only names the results (no column, no value, or `"*"`) is named
+    with `=`, without a value as `placeholder`.
 
     Examples:
         >>> identifier_name("shop", {"column": "shop", "value": "DE"})
@@ -379,12 +383,17 @@ def identifier_name(
         ('SHOP', '!=NULL')
         >>> identifier_name("shop_id", {"column": "shop"}, "column_name")
         ('SHOP', 'ALL')
+        >>> identifier_name("shop", {"column": "shop", "is_null": True})
+        ('IDENTIFIER', 'shop=NULL')
 
     """
     value = config.get("value")
     column = config.get("column") or ""
     operator = config.get("operator") or "="
-    if value is None and operator == "!=" and column:
+    if value is None and column and config.get("is_null"):
+        # The rows whose column is NULL, a value of its own (https://github.com/ottogroup/koality/issues/538)
+        operator, value = "=", "NULL"
+    elif value is None and operator == "!=" and column:
         # It selects the rows whose column isn't NULL, not every row: named so, its results aren't those of a check
         # over every row (https://github.com/ottogroup/koality/issues/593)
         value = "NULL"
