@@ -658,6 +658,31 @@ class TestFilterTypeValidation:
         assert len([f for f in defaults.filters.values() if f.type == "other"]) == 1
 
 
+def _config_with_filters(filters: dict, defaults: dict | None = None) -> Config:
+    return Config.model_validate(
+        {
+            "name": "c",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {"filters": defaults or {}},
+            "check_bundles": [
+                {
+                    "name": "b",
+                    "checks": [
+                        {
+                            "check_type": "CountCheck",
+                            "table": "t",
+                            "check_column": "*",
+                            "lower_threshold": 0,
+                            "filters": filters,
+                        },
+                    ],
+                },
+            ],
+        },
+    )
+
+
 class TestOperatorValueValidation:
     """Tests for operator and value type validation."""
 
@@ -690,6 +715,80 @@ class TestOperatorValueValidation:
         """Test that NOT IN operator requires a list value."""
         with pytest.raises(ValueError, match="IN/NOT IN operators require a list value"):
             FilterConfig(column="category", value="single", operator="NOT IN")
+
+    @pytest.mark.parametrize("operator", ["IN", "NOT IN"])
+    def test_an_empty_list_is_rejected(self, operator: str) -> None:
+        """IN selects no rows, so its check never measures anything (https://github.com/ottogroup/koality/issues/785)."""
+        with pytest.raises(ValueError, match=f"Filter 'kind': {operator} needs at least one value, not \\[\\]"):
+            _config_with_filters({"kind": {"column": "kind", "value": [], "operator": operator}})
+
+    def test_an_empty_list_of_each_false_is_rejected(self) -> None:
+        """A check's `each: false` takes the list as IN's."""
+        with pytest.raises(ValueError, match="IN needs at least one value"):
+            _config_with_filters({"shop": {"column": "shop", "value": [], "type": "identifier", "each": False}})
+
+    def test_an_empty_list_the_checks_fill_in_is_valid(self) -> None:
+        """A placeholder of the defaults, which each check completes."""
+        config = _config_with_filters(
+            {"kind": {"value": ["A"]}},
+            defaults={"kind": {"column": "kind", "value": [], "operator": "IN"}},
+        )
+        assert config.check_bundles[0].checks[0].filters["kind"].value == ["A"]
+
+    def test_an_empty_list_of_a_schema_check_is_valid(self) -> None:
+        """It reads no rows: its filters only name its result."""
+        config = Config.model_validate(
+            {
+                "name": "c",
+                "database_setup": "",
+                "database_accessor": "",
+                "defaults": {"filters": {"shop": {"column": "shop", "operator": "IN", "value": []}}},
+                "check_bundles": [
+                    {
+                        "name": "b",
+                        "checks": [
+                            {
+                                "check_type": "SchemaCheck",
+                                "table": "t",
+                                "expected": {"a": "INTEGER"},
+                                "upper_threshold": 0,
+                            },
+                        ],
+                    },
+                ],
+            },
+        )
+        assert config.check_bundles[0].checks[0].filters["shop"].value == []
+
+    def test_an_empty_shared_list_both_tables_fill_in_is_valid(self) -> None:
+        """A two-table check's shared placeholder, which its tables' own filters replace."""
+        config = Config.model_validate(
+            {
+                "name": "c",
+                "database_setup": "",
+                "database_accessor": "",
+                "defaults": {"filters": {"kind": {"column": "kind", "operator": "IN", "value": []}}},
+                "check_bundles": [
+                    {
+                        "name": "b",
+                        "checks": [
+                            {
+                                "check_type": "MatchRateCheck",
+                                "left_table": "l",
+                                "right_table": "r",
+                                "join_columns": ["id"],
+                                "check_column": "id",
+                                "lower_threshold": 0,
+                                "filters_left": {"kind": {"value": ["A"]}},
+                                "filters_right": {"kind": {"value": ["B"]}},
+                            },
+                        ],
+                    },
+                ],
+            },
+        )
+        check = config.check_bundles[0].checks[0]
+        assert (check.filters_left["kind"].value, check.filters_right["kind"].value) == (["A"], ["B"])
 
     def test_null_value_with_equality_operator_valid(self) -> None:
         """Test that null value is valid with = operator."""
@@ -1592,3 +1691,144 @@ def test_a_shared_identifier_filter_with_not_equal_takes_its_column_from_both_ta
             "{shop: {value: null, operator: '!=', type: identifier}}",
             check.replace(", filters_right: {shop: {column: s2}}", ""),
         )
+
+
+def _semicolon_config(check: dict) -> dict:
+    """Return a configuration of `check` (a CountCheck of orders, patched; None drops a key), with a threshold."""
+    patched = {"check_type": "CountCheck", "table": "orders", "check_column": "*", "lower_threshold": 1} | check
+    checks = [{key: value for key, value in patched.items() if value is not None}]
+    return {"name": "t", "check_bundles": [{"name": "b", "checks": checks}]}
+
+
+@pytest.mark.parametrize(
+    ("check", "field"),
+    [
+        pytest.param({"filters": {"f": {"column": "amount; SELECT 1", "value": True}}}, "filter 'f'", id="filter"),
+        pytest.param(
+            {"check_type": "NullRatioCheck", "check_column": "amount;", "lower_threshold": 0},
+            "check_column",
+            id="column",
+        ),
+        pytest.param(
+            {"check_type": "DuplicateCheck", "check_column": None, "check_columns": ["a", "b; SELECT 1"]},
+            "check_columns",
+            id="columns",
+        ),
+        pytest.param(
+            {"check_type": "ConditionCheck", "check_column": None, "name": "c", "condition": "a > 0; SELECT 1"},
+            "condition",
+            id="condition",
+        ),
+        pytest.param(
+            {
+                "check_type": "CustomSqlCheck",
+                "check_column": None,
+                "name": "c",
+                "sql": "SELECT 1 FROM {table}; SELECT 0",
+            },
+            "sql",
+            id="sql",
+        ),
+        pytest.param({"diagnostics": {"key_columns": ["id; SELECT 1"]}}, "diagnostics.key_columns", id="key columns"),
+        pytest.param(
+            {"filters": {"f": {"column": "x = 'a\\'; SELECT 1 --'", "value": True}}},
+            "filter 'f'",
+            id="a backslash escape DuckDB doesn't read",
+        ),
+        pytest.param(
+            {"filters": {"f": {"column": "amount -- x\r; SELECT 1", "value": True}}},
+            "filter 'f'",
+            id="after a line comment DuckDB ends at a carriage return",
+        ),
+        pytest.param(
+            {"filters": {"f": {"column": "amount /* /* */ ; SELECT 1 -- */", "value": True}}},
+            "filter 'f'",
+            id="a comment only DuckDB nests",
+        ),
+        pytest.param(
+            {"check_type": "CustomSqlCheck", "name": "c", "sql": "SELECT COUNT(*) FROM {table}; # note"},
+            "sql",
+            id="a semicolon only BigQuery reads as trailing, in sql, which only DuckDB reads",
+        ),
+        pytest.param(
+            {"check_type": "ConditionCheck", "name": "c", "condition": "{column:x}$$; SELECT 1 AS y$$"},
+            "condition",
+            id="after a placeholder's column as the check writes it",
+        ),
+        pytest.param(
+            {
+                "check_type": "ReconciliationCheck",
+                "check_column": None,
+                "table": None,
+                "name": "r",
+                "left_table": "a",
+                "right_table": "b",
+                "aggregate": "SUM(x)) AS v FROM t; /* /* */ SELECT (1 /* */",
+            },
+            "aggregate",
+            id="trailing only as DuckDB reads it, not as BigQuery does",
+        ),
+        pytest.param(
+            {"check_type": "ConditionCheck", "check_column": None, "name": "c", "condition": "{column:a; SELECT 1}"},
+            "condition",
+            id="unquoted in a placeholder",
+        ),
+    ],
+)
+def test_a_semicolon_ending_a_checks_query_is_rejected(check: dict, field: str) -> None:
+    """The check would read the next statement's result instead (https://github.com/ottogroup/koality/issues/760)."""
+    with pytest.raises(ValueError, match=f"{field}.*has a semicolon, which would end the check's query"):
+        Config.model_validate(_semicolon_config(check))
+
+
+@pytest.mark.parametrize(
+    "check",
+    [
+        pytest.param({"filters": {"f": {"column": '"a;b"', "value": True}}}, id="quoted name"),
+        pytest.param(
+            {"filters": {"f": {"column": "replace(s, ';', '') /* ; */", "value": "x"}}},
+            id="literal, comment",
+        ),
+        pytest.param(
+            {"check_type": "ConditionCheck", "check_column": None, "name": "c", "condition": "a > 0; -- end"},
+            id="trailing in a condition",
+        ),
+        pytest.param(
+            {"check_type": "CustomSqlCheck", "check_column": None, "name": "c", "sql": "SELECT 1 FROM {table};"},
+            id="trailing in sql",
+        ),
+        pytest.param(
+            {
+                "check_type": "ConditionCheck",
+                "name": "c",
+                "condition": "s <> $$a;b$$ OR s <> $é$a;b$é$ OR p <> 'C:\\' OR s = ';'",
+            },
+            id="DuckDB's literals in a condition, which only DuckDB reads",
+        ),
+        pytest.param(
+            {
+                "check_type": "ReconciliationCheck",
+                "check_column": None,
+                "table": None,
+                "name": "r",
+                "left_table": "a",
+                "right_table": "b",
+                "aggregate": "SUM({column:amount}); # total",
+                "aggregate_right": "SUM(`a;b`)",
+            },
+            id="as BigQuery reads it, a name in backticks (also DuckDB's)",
+        ),
+        pytest.param(
+            {
+                "check_type": "CustomSqlCheck",
+                "check_column": "net; gross",
+                "name": "c",
+                "sql": 'SELECT SUM({column:"a;b"}) FROM {table}',
+            },
+            id="quoted in a placeholder, a check_column the check doesn't read",
+        ),
+    ],
+)
+def test_a_semicolon_that_doesnt_end_a_checks_query_is_kept(check: dict) -> None:
+    """In a quote or a comment, or trailing where the check drops it (https://github.com/ottogroup/koality/issues/760)."""
+    Config.model_validate(_semicolon_config(check))

@@ -1744,3 +1744,18 @@ def test_executor_rejects_an_unknown_keyword(minimal_config: Config, keyword: st
     """
     with pytest.raises(TypeError, match=f"unexpected keyword argument '{keyword}'"):
         CheckExecutor(minimal_config, duckdb.connect(), **{keyword: False})
+
+
+@pytest.mark.unit
+def test_a_problem_keeps_a_quoted_value_with_a_line_starting_with_line(minimal_config: Config) -> None:
+    """Only DuckDB's quote of the query at the end is dropped (https://github.com/ottogroup/koality/issues/773)."""
+    executor = CheckExecutor(minimal_config, duckdb_client=duckdb.connect())
+    text = "Conversion Error: Could not convert string 'x\nLINE 9: ok' to INT32"
+    error = duckdb.ConversionException(f"{text}\n\nLINE 1: SELECT CAST(s AS INT)\n       ^^^^")
+    wrapped = DatabaseError("Could not stage orders")
+    wrapped.__cause__ = error
+
+    assert executor._problem_text(error) == "Conversion Error: Could not convert string 'x LINE 9: ok' to INT32"  # noqa: SLF001
+    assert executor._problem_text(wrapped) == (  # noqa: SLF001
+        "Could not stage orders: Conversion Error: Could not convert string 'x LINE 9: ok' to INT32"
+    )

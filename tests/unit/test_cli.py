@@ -2,6 +2,7 @@
 """Unit tests for CLI commands."""
 
 import contextlib
+import copy
 import importlib.metadata
 import io
 import json
@@ -12,7 +13,7 @@ import sys
 from pathlib import Path
 from textwrap import dedent
 from types import SimpleNamespace
-from typing import Annotated, Optional, get_args
+from typing import Annotated, Optional, Self, get_args
 
 import click
 import duckdb
@@ -580,6 +581,13 @@ class TestRunCommand:
             def run(self) -> list[object]:
                 return []
 
+            # `koality run` closes it (https://github.com/ottogroup/koality/issues/736)
+            def __enter__(self) -> Self:
+                return self
+
+            def __exit__(self, *_: object) -> None:
+                captured["closed"] = True
+
         monkeypatch.setattr("koality.cli.CheckExecutor", DummyExecutor)
 
         result = runner.invoke(cli, ["run", "--config_path", str(config_path)])
@@ -587,6 +595,7 @@ class TestRunCommand:
         assert result.exit_code == 0
         assert captured["config_verbose"] is True
         assert captured["verbose"] is None
+        assert captured["closed"] is True
 
 
 class TestOverwrites:
@@ -710,6 +719,80 @@ class TestOverwrites:
             "defaults": {},
             "check_bundles": [],
         }
+
+    @pytest.mark.parametrize(
+        ("path", "expected"),
+        [
+            ("check_bundles.b.shop", {"column": "shop", "value": "B"}),
+            ("check_bundles.b.filters.shop", {"column": "shop", "value": "B"}),
+            ("check_bundles.b.filters.shop.column", {"column": "B", "value": "A"}),
+        ],
+    )
+    def test_apply_overwrites_a_bundle_filter_only_its_checks_have(self, path: str, expected: dict) -> None:
+        """Sets the filter of each check that has it (https://github.com/ottogroup/koality/issues/786)."""
+        checks = [
+            {"check_type": "CountCheck", "filters": {"shop": {"column": "shop", "value": "A"}}},
+            {"check_type": "CountCheck"},
+            {"check_type": "CountCheck", "filters": {"shop": {"column": "shop", "value": "A"}}},
+        ]
+        config_dict = {"name": "c", "defaults": {}, "check_bundles": [{"name": "b", "checks": checks}]}
+
+        _apply_overwrites_to_dict(config_dict, [(path, "B")])
+
+        checks = config_dict["check_bundles"][0]["checks"]
+        assert [check.get("filters", {}).get("shop") for check in checks] == [expected, None, expected]
+        assert "defaults" not in config_dict["check_bundles"][0]
+
+    def test_apply_overwrites_a_bundle_filter_of_shared_yaml_keeps_the_other_bundles(self) -> None:
+        """A YAML alias shares a check's filters with another bundle's check, which keeps its value."""
+        config_dict = yaml.safe_load(
+            dedent("""
+            name: c
+            check_bundles:
+              - name: b
+                checks: [{check_type: CountCheck, filters: {shop: &shop {column: shop, value: A}}}]
+              - name: c
+                checks: [{check_type: CountCheck, filters: {shop: *shop}}]
+            """),
+        )
+
+        _apply_overwrites_to_dict(config_dict, [("check_bundles.b.shop", "B")])
+
+        values = [bundle["checks"][0]["filters"]["shop"]["value"] for bundle in config_dict["check_bundles"]]
+        assert values == ["B", "A"]
+
+    def test_apply_overwrites_a_bundle_filter_of_shared_checks_keeps_the_other_bundles(self) -> None:
+        """Also of checks a YAML alias shares with another bundle."""
+        config_dict = yaml.safe_load(
+            dedent("""
+            name: c
+            common: &common [{check_type: CountCheck, filters: {shop: {column: shop, value: A}}}]
+            check_bundles:
+              - {name: b, checks: *common}
+              - {name: c, checks: *common}
+            """),
+        )
+
+        _apply_overwrites_to_dict(config_dict, [("check_bundles.b.shop", "B")])
+
+        values = [bundle["checks"][0]["filters"]["shop"]["value"] for bundle in config_dict["check_bundles"]]
+        assert values == ["B", "A"]
+
+    @pytest.mark.parametrize("level", ["bundle", "global"])
+    def test_apply_overwrites_a_bundle_filter_of_the_defaults_stays_the_defaults(self, level: str) -> None:
+        """A filter of the bundle's (or the config's) defaults is set in the bundle's defaults, as before."""
+        filters = {"shop": {"column": "shop", "value": "A"}}
+        bundle: dict = {"name": "b", "checks": [{"check_type": "CountCheck", "filters": copy.deepcopy(filters)}]}
+        config_dict = {"name": "c", "defaults": {}, "check_bundles": [bundle]}
+        (bundle if level == "bundle" else config_dict)["defaults"] = {"filters": copy.deepcopy(filters)}
+
+        _apply_overwrites_to_dict(config_dict, [("check_bundles.b.shop", "B")])
+
+        # A global filter by its name alone as before, a key of the bundle's defaults (which the validation reports)
+        assert bundle["defaults"] == (
+            {"filters": {"shop": {"column": "shop", "value": "B"}}} if level == "bundle" else {"shop": "B"}
+        )
+        assert bundle["checks"][0]["filters"]["shop"]["value"] == "A"
 
     def test_apply_overwrites_a_default_filter_named_like_a_setting_is_the_filter(self) -> None:
         """As before -o set the configuration's settings."""

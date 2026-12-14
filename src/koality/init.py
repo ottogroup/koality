@@ -2,6 +2,7 @@
 """Generate a starter configuration: a commented template, or checks proposed from a table's data."""
 
 import datetime as dt
+import fnmatch
 import logging
 import math
 import re
@@ -418,7 +419,8 @@ def propose_config(
     defaults: dict[str, Any] = {}
     if date is not None:
         defaults["filters"] = {"partition_date": {"column": _check_column(date), "value": day, "type": "date"}}
-    bundle = table.rsplit(".", 1)[-1]
+    # The table's own name, also of a quoted one with a dot (https://github.com/ottogroup/koality/issues/768)
+    bundle = bundle_names([table])[0]
     config = {
         "name": name or f"{bundle}-checks",
         "extensions": [
@@ -460,3 +462,108 @@ def propose_config(
             checks.append({**check, **thresholds})
     config["check_bundles"][0]["checks"] = checks
     return config, day
+
+
+def matching_tables(
+    duckdb_client: duckdb.DuckDBPyConnection,
+    database_accessor: str,
+    patterns: Iterable[str],
+    excluded: Iterable[str] = (),
+) -> list[str]:
+    """Return the tables of the database (`database_accessor`'s, DuckDB's without) matching one of `patterns`.
+
+    The tables come from `Backend.tables` (e.g. `sales.orders`), and a pattern is a glob of their `schema.table`, in
+    any case (`sales.*`, `*.orders`); those matching one of `excluded` are left out
+    (https://github.com/ottogroup/koality/issues/632).
+
+    Raises:
+        NotImplementedError: If the database's backend can't list its tables.
+        duckdb.Error | KoalityError: If they can't be listed.
+
+    """
+    provider = identify_database_provider(duckdb_client, database_accessor) if database_accessor else None
+    backend = backend_for(duckdb_client, database_accessor, provider)
+    patterns, excluded = list(patterns), list(excluded)
+
+    def matches(table: str, globs: list[str]) -> bool:
+        # schema.table, also of a table named with its database (`Backend.tables`), in any case, as DuckDB's names
+        name = ".".join(split_table_name(table)[-2:]).lower()
+        return any(fnmatch.fnmatchcase(name, glob.lower()) for glob in globs)
+
+    return [table for table in backend.tables() if matches(table, patterns) and not matches(table, excluded)]
+
+
+def bundle_names(tables: list[str]) -> list[str]:
+    """Return a bundle name per table: its name without the schema, or if two tables share it, its whole name.
+
+    Each run of other characters than letters (also non-ASCII ones), digits and _ as _ (e.g. `sales_orders`), so that
+    `-o check_bundles.<name>` can name it, and numbered if that's still another table's (`orders_2`).
+
+    Examples:
+        >>> bundle_names(["sales.orders", "archive.orders", 'sales."my customers"', "main.sales_orders", "größe"])
+        ['sales_orders', 'archive_orders', 'my_customers', 'sales_orders_2', 'größe']
+
+    """
+
+    def plain(parts: list[str]) -> str:
+        return re.sub(r"\W+", "_", ".".join(parts))
+
+    short = [plain(split_table_name(table)[-1:]) for table in tables]
+    names: list[str] = []
+    for table, own in zip(tables, short, strict=True):
+        name = own if short.count(own) == 1 else plain(split_table_name(table))
+        unique, number = name, 2
+        while unique in names:
+            unique, number = f"{name}_{number}", number + 1
+        names.append(unique)
+    return names
+
+
+def default_schema(duckdb_client: duckdb.DuckDBPyConnection, database_accessor: str) -> str | None:
+    """Return the schema a table without one is in, of `database_accessor`'s database; see `Backend.default_schema`."""
+    provider = identify_database_provider(duckdb_client, database_accessor) if database_accessor else None
+    return backend_for(duckdb_client, database_accessor, provider).default_schema()
+
+
+def same_tables_once(tables: Iterable[str], database_accessor: str = "", schema: str | None = "main") -> list[str]:
+    """Return `tables` without the repeats of a table written otherwise, as DuckDB's catalog resolves them.
+
+    With or without the database's default `schema` (see `default_schema`) and the `database_accessor` (`shop.orders`
+    is `orders` of the database shop), in any case; the table's own name as written, as a source may hold `Orders`
+    and `orders` both.
+
+    Examples:
+        >>> same_tables_once(
+        ...     ["orders", "main.orders", "MAIN.orders", "Orders", "sales.orders", '"sales".orders', "shop.orders"],
+        ...     "shop",
+        ... )
+        ['orders', 'Orders', 'sales.orders']
+
+    """
+    seen: dict[tuple[str, ...], str] = {}
+    for table in tables:
+        try:
+            parts = split_table_name(table)
+        except ValueError:
+            # Not a table name: profiling it fails, and leaves it out
+            parts = [table]
+        if len(parts) > 1 and database_accessor and parts[0].lower() == database_accessor.lower():
+            parts = parts[1:]
+        if len(parts) == 2 and schema is not None and parts[0].lower() == schema.lower():  # noqa: PLR2004
+            parts = parts[1:]
+        seen.setdefault((*(part.lower() for part in parts[:-1]), parts[-1]), table)
+    return list(seen.values())
+
+
+def combine_configs(configs: list[dict[str, Any]], name: str) -> dict[str, Any]:
+    """Return one configuration of the bundles of `configs` (each of `propose_config`), named `name`.
+
+    Each bundle takes its configuration's date filter into its own defaults, and the names of `bundle_names`.
+    """
+    tables = [config["check_bundles"][0]["defaults"]["table"] for config in configs]
+    bundles = []
+    for config, bundle_name in zip(configs, bundle_names(tables), strict=True):
+        bundle = config["check_bundles"][0]
+        defaults = {**bundle["defaults"], **config["defaults"]}
+        bundles.append({**bundle, "name": bundle_name, "defaults": defaults})
+    return {**configs[0], "name": name, "defaults": {}, "check_bundles": bundles}

@@ -5,6 +5,7 @@ import bisect
 import contextlib
 import copy
 import datetime as dt
+import decimal
 import functools
 import itertools
 import json
@@ -70,6 +71,7 @@ from koality.models import (
     DEPRECATED_CHECK_TYPES,
     Config,
     DatabaseProvider,
+    FilterConfig,
     _all_filters,
 )
 from koality.utils import (
@@ -94,6 +96,7 @@ from koality.utils import (
     split_table_name,
     sql_literal,
     warning_of_created_databases,
+    without_query_context,
 )
 
 # Logging is the application's to configure (the CLI's, `koality.cli`), not the library's
@@ -438,7 +441,9 @@ def create_checks(
     All of them run for one day, `day` (by default today, UTC): the day of their relative date filters (e.g.
     `yesterday`) and, without a date filter's value, of their results' DATE, also in a run across midnight UTC
     (https://github.com/ottogroup/koality/issues/464). With the config's `database_accessor`, they read the data
-    `CheckExecutor` fetches, so only it runs them (https://github.com/ottogroup/koality/issues/689).
+    `CheckExecutor` fetches, so only it runs them (https://github.com/ottogroup/koality/issues/689). A check of an
+    identifier filter's `each` with `value: "*"` is created once (`each_distinct`): `CheckExecutor` replaces it
+    with a check per value it finds (https://github.com/ottogroup/koality/issues/538).
 
     Raises:
         KoalityError: If a check's settings don't work together (e.g. a distinct count of `*`), or two checks measure
@@ -446,104 +451,178 @@ def create_checks(
             identifier and DATE, so their results couldn't be told apart.
 
     """
+    return _checks_of(config, database_provider, day, {})
+
+
+#: The types of the values an identifier filter's `each` with `value: "*"` finds that select their rows as filter values
+_EACH_VALUE_TYPES = (str, bool, int, float, decimal.Decimal, dt.date, dt.time, uuid.UUID)
+#: The DuckDB types (`DuckDBPyType.id`) of such values that don't: Python's values of them are cut to microseconds, or
+#: of the session's time zone, which would name their results by the machine's
+_EACH_REFUSED_TYPES = frozenset({"timestamp_ns", "time_ns", "timestamp with time zone", "time with time zone"})
+#: The DuckDB types of such values that may be infinite (`infinity`, `-infinity`), which they don't select either
+_INFINITE_TYPES = frozenset({"date", "timestamp", "timestamp_s", "timestamp_ms"})
+
+#: Of each result's key (metric, table, column, identifier, DATE), the first check's bundle, index and what it measures
+_Seen = dict[tuple[str, str, str, str, str], tuple[str, int, dict[str, Any]]]
+
+
+def _checks_of(
+    config: Config,
+    database_provider: DatabaseProvider | None,
+    day: dt.date | None,
+    seen: _Seen,
+) -> list[DataQualityCheck]:
+    """Create the checks of `config` for `create_checks`, the keys of their results added to `seen`."""
     # Today in the config's time zone (https://github.com/ottogroup/koality/issues/687)
     with fixed_time_zone(config.time_zone), fixed_run_day(day or run_day()):
-        return _create_checks(config, database_provider)
+        return _create_checks(config, database_provider, seen)
 
 
-def _create_checks(config: Config, database_provider: DatabaseProvider | None) -> list[DataQualityCheck]:
+def _create_checks(config: Config, database_provider: DatabaseProvider | None, seen: _Seen) -> list[DataQualityCheck]:
     """Create the checks of `config` for `create_checks`, within its run's day."""
     checks = []
-    # The first check of each result's key (metric, table, column, identifier, DATE): its bundle, index and what it
-    # measures. Checks measuring the same value, e.g. once monitor_only and once failing the run, may share a key
-    seen: dict[tuple[str, str, str, str, str], tuple[str, int, dict[str, Any]]] = {}
     for bundle_position, check_bundle in enumerate(config.check_bundles):
-        for index, check_config in (
-            (index, segment)
-            for index, configured in enumerate(check_bundle.checks)
-            for segment in _segments(configured)
-        ):
-            check_factory = CHECK_MAP[check_config.check_type]
-            check_kwargs = check_config.model_dump(
-                exclude={"check_type", "tags", "drop_filters", "fetch_in_parts"},
-                exclude_none=True,
-            )
-            # A MatchRateCheck merges its table filters into the shared ones again: with a `value: null` dropped, a
-            # filter would take the shared one's value (https://github.com/ottogroup/koality/issues/350)
-            for side in ("filters_left", "filters_right"):
-                if getattr(check_config, side, None):
-                    check_kwargs[side] = check_config.model_dump(include={side})[side]
-
-            if check_config.check_type == "IqrOutlierCheck":
-                check_kwargs.pop("lower_threshold", None)
-                check_kwargs.pop("upper_threshold", None)
-
-            check_kwargs["database_accessor"] = config.database_accessor
-            check_kwargs["database_provider"] = database_provider
-            check_kwargs["identifier_format"] = config.defaults.identifier_format
-            check_kwargs["identifier_placeholder"] = config.defaults.identifier_placeholder
-            try:
-                check = check_factory(**check_kwargs)
-            except (KoalityError, ValueError) as e:
-                # Named as the config model's errors name a check (https://github.com/ottogroup/koality/issues/604)
-                if type(e) is not ValueError and not isinstance(e, KoalityError):
-                    raise
-                msg = f"Bundle {check_bundle.name!r}, check {index} ({check_config.check_type}): {e}"
-                raise type(e)(msg) from e
-            except OverflowError as e:
-                # A day it reads beyond the range of dates, e.g. of a window before 0001-01-03
-                # (https://github.com/ottogroup/koality/issues/699)
-                day = next((spec.value for _, _, spec in _all_filters(check_config) if spec.type == "date"), None)
-                msg = (
-                    f"Bundle {check_bundle.name!r}, check {index} ({check_config.check_type}): the days it reads "
-                    f"around its date filter's day ({day}) are beyond the range of dates, 0001-01-01 to 9999-12-31"
-                )
-                raise ConfigError(msg) from e
-            # With the DATE its results are written with: results of another day can be told apart (e.g. a
-            # MatchRateCheck's of filters_left), but a check without a date filter's value writes the run's day, as
-            # one of `today` does, and so does a fixed date on that day (https://github.com/ottogroup/koality/issues/463)
-            day = str(check.result_date)
-            key = (check.name, check.table, check.check_column, check.identifier, day)
-            measured = _measured(check_config, check)
-            first = seen.setdefault(key, (check_bundle.name, index, measured))
-            if first[2] != measured:
-                # A CustomSqlCheck's or ConditionCheck's metric name is its `name`, which rejects a metric_name
-                rename = "another name" if "name" in type(check_config).model_fields else "a metric_name"
-                msg = (
-                    f"Bundle {check_bundle.name!r}, check {index} ({check_config.check_type}) measures another value "
-                    f"than bundle {first[0]!r}, check {first[1]} as the same metric {check.name!r} of table "
-                    f"{check.table!r}, column {check.check_column!r} and identifier {check.identifier!r} on {day}: "
-                    "their results (e.g. in result_table, and adaptive_thresholds' history) couldn't be told apart; "
-                    f"give one {rename} (https://github.com/ottogroup/koality/issues/240)"
-                )
-                raise KoalityError(msg)
-            check.origin = CheckOrigin(check_bundle.name, bundle_position, index)
-            check.fetch_in_parts = check_config.fetch_in_parts is not False
-            checks.append(check)
+        for index, configured in enumerate(check_bundle.checks):
+            origin = CheckOrigin(check_bundle.name, bundle_position, index)
+            for check_config in _segments(configured):
+                check = _create_check(config, database_provider, origin, check_config)
+                # Also one whose checks per value are made as it runs (each then compared): its own result, e.g. of
+                # missing data, is named `=*`
+                if conflict := _key_conflict(seen, origin, check_config, check):
+                    raise KoalityError(conflict)
+                checks.append(check)
     return checks
+
+
+def _create_check(
+    config: Config,
+    database_provider: DatabaseProvider | None,
+    origin: CheckOrigin,
+    check_config: CHECK,
+    null_filter: str | None = None,
+) -> DataQualityCheck:
+    """Create the check of `check_config`, at `origin` in `config`.
+
+    `null_filter` names an identifier filter whose value is NULL, which it selects (IS NULL), as the NULL value of an
+    `each` with `value: "*"` (https://github.com/ottogroup/koality/issues/538).
+    """
+    check_factory = CHECK_MAP[check_config.check_type]
+    check_kwargs = check_config.model_dump(
+        exclude={"check_type", "tags", "drop_filters", "fetch_in_parts"},
+        exclude_none=True,
+    )
+    # A MatchRateCheck merges its table filters into the shared ones again: with a `value: null` dropped, a
+    # filter would take the shared one's value (https://github.com/ottogroup/koality/issues/350)
+    for side in ("filters_left", "filters_right"):
+        if getattr(check_config, side, None):
+            check_kwargs[side] = check_config.model_dump(include={side})[side]
+    if null_filter is not None:
+        _select_null(check_kwargs, null_filter)
+    if check_config.check_type == "IqrOutlierCheck":
+        check_kwargs.pop("lower_threshold", None)
+        check_kwargs.pop("upper_threshold", None)
+
+    check_kwargs["database_accessor"] = config.database_accessor
+    check_kwargs["database_provider"] = database_provider
+    check_kwargs["identifier_format"] = config.defaults.identifier_format
+    check_kwargs["identifier_placeholder"] = config.defaults.identifier_placeholder
+    try:
+        check = check_factory(**check_kwargs)
+    except (KoalityError, ValueError) as e:
+        # Named as the config model's errors name a check (https://github.com/ottogroup/koality/issues/604)
+        if type(e) is not ValueError and not isinstance(e, KoalityError):
+            raise
+        msg = f"Bundle {origin.bundle!r}, check {origin.index} ({check_config.check_type}): {e}"
+        raise type(e)(msg) from e
+    except OverflowError as e:
+        # A day it reads beyond the range of dates, e.g. of a window before 0001-01-03
+        # (https://github.com/ottogroup/koality/issues/699)
+        day = next((spec.value for _, _, spec in _all_filters(check_config) if spec.type == "date"), None)
+        msg = (
+            f"Bundle {origin.bundle!r}, check {origin.index} ({check_config.check_type}): the days it reads "
+            f"around its date filter's day ({day}) are beyond the range of dates, 0001-01-01 to 9999-12-31"
+        )
+        raise ConfigError(msg) from e
+    check.origin = origin
+    check.fetch_in_parts = check_config.fetch_in_parts is not False
+    if (distinct := _each_distinct(check_config)) is not None:
+        check.each_distinct = (distinct[0], distinct[1].max_identifiers)
+    return check
+
+
+def _select_null(check_kwargs: dict[str, Any], name: str) -> None:
+    """Have the identifier filter `name` of a check's `check_kwargs` (its tables' too) select NULL (`is_null`)."""
+    for side in ("filters", "filters_left", "filters_right"):
+        if name in (check_kwargs.get(side) or {}):
+            check_kwargs[side][name]["is_null"] = True
+
+
+def _key_conflict(seen: _Seen, origin: CheckOrigin, check_config: CHECK, check: DataQualityCheck) -> str | None:
+    """Return why `check` (of `check_config`) can't be told apart from a check of `seen`, None if it can.
+
+    Checks measuring the same value, e.g. once monitor_only and once failing the run, may share a key; `check`'s is
+    added to `seen`.
+    """
+    # With the DATE its results are written with: results of another day can be told apart (e.g. a MatchRateCheck's of
+    # filters_left), but a check without a date filter's value writes the run's day, as one of `today` does, and so
+    # does a fixed date on that day (https://github.com/ottogroup/koality/issues/463)
+    day = str(check.result_date)
+    key = (check.name, check.table, check.check_column, check.identifier, day)
+    measured = _measured(check_config, check)
+    first = seen.setdefault(key, (origin.bundle, origin.index, measured))
+    if first[2] == measured:
+        return None
+    # A CustomSqlCheck's or ConditionCheck's metric name is its `name`, which rejects a metric_name
+    rename = "another name" if "name" in type(check_config).model_fields else "a metric_name"
+    return (
+        f"Bundle {origin.bundle!r}, check {origin.index} ({check_config.check_type}) measures another value than "
+        f"bundle {first[0]!r}, check {first[1]} as the same metric {check.name!r} of table {check.table!r}, column "
+        f"{check.check_column!r} and identifier {check.identifier!r} on {day}: their results (e.g. in result_table, "
+        f"and adaptive_thresholds' history) couldn't be told apart; give one {rename} "
+        "(https://github.com/ottogroup/koality/issues/240)"
+    )
+
+
+def _each_distinct(check_config: CHECK) -> tuple[str, FilterConfig] | None:
+    """Return the identifier filter of `check_config` with `each` and `value: "*"` (by name), if it has one."""
+    return next(
+        (
+            (name, spec)
+            for name, spec in check_config.filters.items()
+            if spec.each and isinstance(spec.value, str) and spec.value == "*"
+        ),
+        None,
+    )
 
 
 def _segments(check_config: CHECK) -> list[CHECK]:
     """Return the check `check_config` once per value of its identifier filter with `each`, else as it is.
 
     Each copy's filter has one of the values with "=", and so has a two-table check's table filter of its name, as if
-    the check were written once per value (https://github.com/ottogroup/koality/issues/538).
+    the check were written once per value (https://github.com/ottogroup/koality/issues/538). A filter without listed
+    values (`_each_distinct`) gives its values as the checks run.
     """
     each = next(((name, spec) for name, spec in check_config.filters.items() if spec.each), None)
-    if each is None:
+    if each is None or _each_distinct(check_config) is not None:
         return [check_config]
     name, spec = each
     values = spec.value if isinstance(spec.value, list) else [spec.value]
-    segments = []
     # Each value once: a value listed twice would give the same result twice
-    for value in {repr(value): value for value in values}.values():
-        segment = check_config.model_copy(deep=True)
-        for side in ("filters", "filters_left", "filters_right"):
-            filters = getattr(segment, side, None) or {}
-            if name in filters and (side == "filters" or filters[name].value == spec.value):
-                filters[name] = filters[name].model_copy(update={"value": value, "operator": "=", "each": False})
-        segments.append(segment)
-    return segments
+    return [_with_value(check_config, name, value) for value in {repr(value): value for value in values}.values()]
+
+
+def _with_value(check_config: CHECK, name: str, value: Any) -> CHECK:  # noqa: ANN401
+    """Return a copy of `check_config` whose `each` filter `name` has one value, `value`, with "=".
+
+    Also a two-table check's table filter of its name, which has the shared filter's value.
+    """
+    shared = check_config.filters[name].value
+    segment = check_config.model_copy(deep=True)
+    for side in ("filters", "filters_left", "filters_right"):
+        filters = getattr(segment, side, None) or {}
+        if name in filters and (side == "filters" or filters[name].value == shared):
+            filters[name] = filters[name].model_copy(update={"value": value, "operator": "=", "each": False})
+    return segment
 
 
 # A check's options that don't change the value it measures (see `_measured`)
@@ -585,6 +664,11 @@ def _measured(check_config: CHECK, check: DataQualityCheck) -> dict[str, Any]:
     measured = _dates_as_text(check_config.model_dump(exclude={*_REPORTING_OPTIONS, "cast", "drop_filters"}))
     for side in ("filters", "filters_left", "filters_right"):
         for config in (measured.get(side) or {}).values():
+            # How many values `each` may find, not a value's result; with "*", `each` gives a check per value whose
+            # results are named apart, and the check's own result (e.g. missing data) is one over every value's rows
+            config.pop("max_identifiers", None)
+            if config.get("value") == "*":
+                config.pop("each", None)
             if config.get("value") is not None and (config.get("type") == "date" or config.get("parse_as_date")):
                 value = config["value"]
                 config["value"] = (
@@ -619,9 +703,8 @@ def _filter_columns(filters: dict[str, dict[str, Any]], *, fetched: bool) -> set
         and (
             fetched
             or _filter.get("type") != "identifier"
-            or _filter.get("value") not in (None, "*")
-            # IS NOT NULL (https://github.com/ottogroup/koality/issues/551)
-            or (_filter.get("value") is None and _filter.get("operator", "=") == "!=")
+            # Also IS NOT NULL (https://github.com/ottogroup/koality/issues/551) and IS NULL
+            or identifier_selects(_filter)
         )
     }
 
@@ -1175,11 +1258,19 @@ def aggregate_staging(
 
     Checks whose filters differ only in their identifier filter's value (operator "="), e.g. those of an identifier
     filter's `each`, share one query with a row per value, `koality_segment` (`GROUP BY`): each reads its row
-    (`aggregate_segment`, https://github.com/ottogroup/koality/issues/538).
+    (`aggregate_segment`, https://github.com/ottogroup/koality/issues/538). Those of an `each` with `value: "*"`
+    (`each_distinct`) share one with a row per value of the identifier column, `koality_identifier`, at most the most
+    values they take and one more (see `CheckExecutor._expand_each_distinct`); not where the source groups the column's
+    values otherwise than DuckDB (`_groups_at_source`).
     """
     groups: dict[tuple[str, frozenset], list[tuple[DataQualityCheck, str]]] = {}
+    distinct: dict[tuple[str, frozenset], list[tuple[DataQualityCheck, str]]] = {}
     for check in checks:
         if (aggregate := source_aggregate(check, backend)) is not None:
+            if check.each_distinct is not None:
+                if _groups_at_source(check, backend):
+                    distinct.setdefault((check.table, _row_group(check)), []).append((check, aggregate))
+                continue
             # Its own rows, e.g. a rolling window's days
             groups.setdefault((check.table, _row_group(check)), []).append((check, aggregate))
     segmented: dict[tuple[str, frozenset], list[frozenset]] = {}
@@ -1199,7 +1290,90 @@ def aggregate_staging(
         aggregates = {column: aggregate for aggregate, column in columns.items()}
         query = functools.partial(_aggregate_query, table, tuple(segments), backend, aggregates=aggregates)
         staging[name] = (query, members)
+    _stage_distinct(distinct, staging, backend)
     return staging
+
+
+def _stage_distinct(
+    distinct: Mapping[tuple[str, frozenset], list[tuple[DataQualityCheck, str]]],
+    staging: dict[str, tuple[Callable[..., str], list[DataQualityCheck]]],
+    backend: Backend,
+) -> None:
+    """Add to `staging` (see `aggregate_staging`) the query of the values of each table and filters of `distinct`.
+
+    Its checks are of an `each` with `value: "*"`, with their aggregates (check, aggregate).
+    """
+    for index, ((table, filters), found) in enumerate(distinct.items(), start=len(staging)):
+        name = f"koality_aggregates_{index}"
+        columns = {}
+        for check, aggregate in found:
+            check.aggregate_table = name
+            check.aggregate_column = columns.setdefault(aggregate, f"koality_value_{len(columns)}")
+            check.aggregate_segment = None
+        members = [check for check, _ in found]
+        column = _each_column(members[0])
+        limit = max(cast("tuple[str, int]", check.each_distinct)[1] for check in members) + 1
+        aggregates = {column: aggregate for aggregate, column in columns.items()}
+        query = functools.partial(_values_query, table, filters, column, backend, limit=limit, aggregates=aggregates)
+        staging[name] = (query, members)
+
+
+def _each_column(check: DataQualityCheck) -> str:
+    """Return the column of the identifier filter of `check`'s `each` with `value: "*"` (`each_distinct`)."""
+    name = cast("tuple[str, int]", check.each_distinct)[0]
+    return str(check.filters[name]["column"])
+
+
+def _groups_at_source(check: DataQualityCheck, backend: Backend) -> bool:
+    """Return whether `backend` groups the values of the identifier column of `check`'s `each_distinct` as DuckDB.
+
+    As it compares them with "=" exactly (not by a collation, e.g. SQL Server's, nor a Postgres `real` in double
+    precision, see `SqlDialect.filter_at_source`), and the check reads one day: a window's (e.g. `window_days`) values
+    aren't its day's.
+    """
+    # A GROUP BY of a source that counts distinct values otherwise (e.g. MySQL's by its collation) merges values
+    if _date_window(check) is not None or not backend.counts_distinct_exactly:
+        return False
+    probe = {"column": _each_column(check), "value": "", "operator": "=", "type": "identifier"}
+    return backend.filter_at_source(probe, check.table) == "exact"
+
+
+def _values_query(
+    table: str,
+    filter_group: frozenset,
+    column: str,
+    backend: Backend,
+    *,
+    limit: int | None = None,
+    aggregates: Mapping[str, str] | None = None,
+) -> str:
+    """Return the query of the values of `column` in `table`'s rows of `filter_group` (see `_row_group`), at `backend`.
+
+    With `aggregates` (column: aggregate, see `aggregate_staging`), a row per value (`koality_identifier`) with its rows
+    (`koality_rows`) and aggregates, at most `limit` rows; without, how many values there are (`koality_values`).
+    """
+    condition, _ = _group_condition(filter_group, backend, table)
+    identifier = backend.column(column)
+    where = f"WHERE {condition}" if condition else ""
+    if aggregates is None:
+        return f"""
+            SELECT COUNT(*) AS koality_values
+            FROM (SELECT {identifier} AS koality_identifier FROM {backend.table_ref(table)} {where} GROUP BY {identifier}) koality_found
+            """  # noqa: E501, S608
+    selected = [
+        f"{identifier} AS koality_identifier",
+        "COUNT(*) AS koality_rows",
+        *(f"{aggregate} AS {name}" for name, aggregate in aggregates.items()),
+    ]
+    columns = ",\n                ".join(selected)
+    return f"""
+            SELECT
+                {columns}
+            FROM {backend.table_ref(table)}
+            {where}
+            GROUP BY {identifier}
+            {f"LIMIT {limit}" if limit is not None else ""}
+            """  # noqa: S608
 
 
 def _identifier_value_filter(filter_group: frozenset) -> tuple[str, frozenset] | None:
@@ -2076,6 +2250,9 @@ class CheckExecutor:
         # The staged tables of each table's fetch (see `_fetch_table`), and the one of each filter group
         self._staged_parts: dict[str, int] = {}
         self._staged_groups: dict[str, dict[frozenset, int]] = {}
+        # Of each result's key, the first check's (see `_key_conflict`): of the checks created, then of those per value
+        # of an `each` with `value: "*"` (https://github.com/ottogroup/koality/issues/538)
+        self._seen: _Seen = {}
         # The backends of other attached databases a two-table check reads (see `backend_of`)
         self._accessor_backends: dict[str, Backend] = {}
         self._backend_key: tuple = ()
@@ -2147,8 +2324,15 @@ class CheckExecutor:
         exc: BaseException | None,
         traceback: TracebackType | None,
     ) -> None:
-        """Close the executor (`close()`)."""
-        self.close()
+        """Close the executor (`close()`); a failure to close it is logged, not raised.
+
+        It doesn't replace the error that ended the block, nor fail a block that did its work, e.g. a run whose
+        results are written (https://github.com/ottogroup/koality/issues/736); `close()` raises it.
+        """
+        try:
+            self.close()
+        except Exception as e:  # noqa: BLE001 - the block's work is done, or its own error is the one raised
+            log.warning("Could not close the executor's connection: %s", self._error_text(e))
 
     def _check_log_path(self) -> None:
         """Raise a KoalityError if `log_path` can't be written (`_log_path_problem`), without writing that to it."""
@@ -2473,9 +2657,14 @@ class CheckExecutor:
         raise self._stopped from error
 
     def _problem_text(self, error: object) -> str:
-        """Return `error` (with a DatabaseError's cause) on one line, masked, without DuckDB's quote of the query."""
-        cause = f": {error.__cause__}" if isinstance(error, DatabaseError) and error.__cause__ else ""
-        text = f"{error}{cause}".split("\nLINE ", 1)[0]
+        """Return `error` (with a DatabaseError's cause) on one line, masked, without DuckDB's quote of the query.
+
+        With its cause's text unless it repeats it, as a message ending in `: <cause>`.
+        """
+        text = without_query_context(error)
+        if isinstance(error, DatabaseError) and error.__cause__:
+            cause = without_query_context(error.__cause__)
+            text += "" if text == cause or text.endswith(f": {cause}") else f": {cause}"
         one_line = " ".join(line.strip() for line in text.splitlines() if line.strip())
         return escape_control(mask_values(one_line, self.masked_values))
 
@@ -3301,9 +3490,10 @@ class CheckExecutor:
         """Create the selected checks (`selection`), with their merged defaults and the executor's settings."""
         # All of them, also those the selection leaves out: their settings are checked together (e.g. that two checks'
         # metrics can be told apart), as in a run of all of them
+        self._seen = {}
         return [
             check
-            for check in create_checks(self.config, self.database_provider)
+            for check in _checks_of(self.config, self.database_provider, None, self._seen)
             if self.selection.selects(cast("CheckOrigin", check.origin).bundle, configured_check(self.config, check))
         ]
 
@@ -3710,9 +3900,6 @@ class CheckExecutor:
         if self.keys_table is not None:
             for check in self.checks:
                 check.keys_limit = self.config.defaults.keys_limit
-        if self.result_table is not None:
-            apply_adaptive_thresholds(self.checks, self.result_backend, self.result_table)
-            self._read_last_results()
         self._read_previous_schemas()
 
         # Now, fetch all data into memory if using a database accessor
@@ -3720,6 +3907,11 @@ class CheckExecutor:
         # DuckDB functionality like regexp_matches and others
         try:
             self._stage()
+            if self.result_table is not None:
+                # Once the checks are staged: of an `each` with `value: "*"`, a check per value it found, each with
+                # its own history (https://github.com/ottogroup/koality/issues/538)
+                apply_adaptive_thresholds(self.checks, self.result_backend, self.result_table)
+                self._read_last_results()
             # Then, execute the checks against the in-memory data
             results = self._run_checks()
             if self.config.database_accessor and self.config.defaults.aggregate_at_source:
@@ -3813,15 +4005,236 @@ class CheckExecutor:
 
         Each two-table check's side in another database; with a database_accessor, the aggregates computed at the
         source, and the rows, source queries' results and column types fetched; without, the source queries' results.
+        Then a check of an `each` with `value: "*"` is replaced with a check per value (`_expand_each_distinct`): one
+        computed at the source before the rows are fetched, so that one that finds no values fetches its rows.
         """
         self._stage_remote_sides()
         if self.config.database_accessor:
             if self.config.defaults.aggregate_at_source:
                 self._stage_aggregates(self.backend)
+                self._expand_each_distinct()
             self.fetch_data_into_memory(self.get_data_requirements())
         else:
             self._stage_direct_copies()
             self._stage_source_queries()
+        self._expand_each_distinct()
+        if not self.config.database_accessor and any(
+            table not in check.staged_copies
+            for table, (readers, _) in _inexact_readers(self.checks, self.backend).items()
+            for check in readers
+        ):
+            # A value's filter its source applies otherwise (e.g. a text with a backslash at MySQL): its rows too
+            self._stage_direct_copies()
+
+    def _expand_each_distinct(self) -> None:
+        """Replace each check of an `each` with `value: "*"` (`each_distinct`) with a check per value it finds.
+
+        Its values are those of its rows on its day (`_each_values`), NULL included, each as if listed; a check per
+        value reads the check's staged rows (or aggregates). A check finding no values (its day
+        has no rows, so it has missing data), or more than `max_identifiers` (then its `ERROR`), or whose values
+        couldn't be read, stays as it is. While binding, its query of the values is bound instead
+        (https://github.com/ottogroup/koality/issues/538).
+        """
+        expanded: list[DataQualityCheck] = []
+        for check in self.checks:
+            values = self._each_values(check) if check.each_distinct is not None else None
+            if values is None:
+                expanded.append(check)
+                continue
+            for position, value in enumerate(values):
+                segment = self._segment(check, value)
+                if check.aggregate_table is not None:
+                    segment.aggregate_table, segment.aggregate_column = check.aggregate_table, check.aggregate_column
+                    segment.aggregate_segment = position
+                expanded.append(segment)
+        self.checks = expanded
+
+    def _each_values(self, check: DataQualityCheck) -> list[Any] | None:
+        """Return the values `check`'s `each_distinct` finds in its staged rows or aggregates, None to keep `check`.
+
+        That is if it has none, more than `max_identifiers` or values of a type that can't each give a result (its
+        error, then, see `_each_problem`), or they couldn't be read: its own error, or a missing table, which its run
+        reports. Not of a check computed at the source if `check` reads fetched rows, nor before they're fetched.
+        """
+        aggregated = check.aggregate_table is not None
+        if not aggregated and check.staging_catalog is None and self.config.database_accessor:
+            # Its rows aren't fetched yet
+            return None
+        check.each_checked = True
+        if check.fetch_error is not None or check.each_error is not None:
+            return None
+        if self._binding is not None:
+            # Of aggregates computed at the source, that query (with the values) was bound there
+            if not aggregated:
+                self._bind_each_values(check)
+            return None
+        values = self._found_values(check)
+        if values is None or check.each_error is not None:
+            return None
+        check.each_empty = not values
+        if not values and aggregated:
+            # No rows on its day: computed without them instead (e.g. a count of 0 with `missing_data: pass`)
+            check.aggregate_table, check.aggregate_column = None, ""
+        return values or None
+
+    def _found_values(self, check: DataQualityCheck) -> list[Any] | None:
+        """Return the values of `check`'s `each_distinct` (see `_each_values`), setting its error if they can't be read.
+
+        None if they couldn't be: a missing table is reported as the check's run reports it (`table_exists`).
+        """
+        name = cast("tuple[str, int]", check.each_distinct)[0]
+        try:
+            values = self._read_each_values(check)
+        except CheckError as e:
+            check.each_error = (
+                f"its identifier filter {name!r} (each) {e}, which can't each give a result: list the values, or set "
+                "each: false"
+            )
+            return None
+        except (duckdb.Error, DatabaseError) as e:
+            if _is_interruption(e):
+                raise
+            if not (_is_missing_table(e) or _is_missing_table(e.__cause__)):
+                check.each_error = (
+                    f"its identifier filter {name!r} (each) couldn't read its values: {self._error_text(e)}"
+                )
+            return None
+        check.each_error = self._each_problem(check, values)
+        return values
+
+    def _bind_each_values(self, check: DataQualityCheck) -> None:
+        """While binding, bind the query of `check`'s values of its `each_distinct`, unless its rows' fetch failed."""
+        # Nor where the source can't tell its rows' columns (e.g. BigQuery's dry run), so none were staged to bind on
+        if self._accessors(check) & (self._untyped | self._unbindable) or any(
+            found is check for found, _ in cast("list[tuple[DataQualityCheck, str]]", self._binding)
+        ):
+            return
+        bound = f"SELECT * FROM ({check.identifier_values_query()}\n) LIMIT 0"  # noqa: S608
+        error = DataQualityCheck._check(check, self.duckdb_client, bound)[1]  # noqa: SLF001
+        # A missing table is the check's own query's problem, as a run reports it
+        if error is not None and not (isinstance(error, duckdb.Error) and _is_missing_table(error)):
+            name = cast("tuple[str, int]", check.each_distinct)[0]
+            problem = f"its identifier filter {name!r} (each) can't read its values: {self._problem_text(error)}"
+            cast("list[tuple[DataQualityCheck, str]]", self._binding).append((check, problem))
+
+    def _each_problem(self, check: DataQualityCheck, values: list[Any]) -> str | None:
+        """Return why the `values` of `check`'s `each_distinct` can't each give a result, None if they can.
+
+        More than `max_identifiers` (counted), or a value of a type whose text isn't a literal of it to select its rows
+        by (e.g. a BLOB's or INTERVAL's).
+        """
+        name, most = cast("tuple[str, int]", check.each_distinct)
+        if len(values) > most:
+            return (
+                f"its identifier filter {name!r} (each) has {self._value_count(check)} values on {check.result_date}, "
+                f"more than max_identifiers ({most}), each of which would be a result: raise max_identifiers, or list "
+                "the values"
+            )
+        if other := [value for value in values if value is not None and not isinstance(value, _EACH_VALUE_TYPES)]:
+            return (
+                f"its identifier filter {name!r} (each) has values of type {type(other[0]).__name__} (e.g. "
+                f"{other[0]!r}), which can't each give a result: list the values, or set each: false"
+            )
+        return None
+
+    def _read_each_values(self, check: DataQualityCheck) -> list[Any]:
+        """Return up to one more than the most values of `check`'s `each_distinct`, of its aggregates or staged rows.
+
+        Raises:
+            CheckError: If their type can't give a result each (`_EACH_REFUSED_TYPES`), read without the values.
+
+        """
+        if check.aggregate_table is not None:
+            query = self._staged_values(check.aggregate_table)
+        else:
+            query = check.identifier_values_query(cast("tuple[str, int]", check.each_distinct)[1] + 1)
+        relation = self.duckdb_client.sql(query)
+        if (type_ := relation.types[0]).id in _EACH_REFUSED_TYPES:
+            msg = f"has values of type {type_}"
+            raise CheckError(msg)
+        if type_.id in _INFINITE_TYPES:
+            # Python's value of `infinity` is the last day (or time), which selects other rows (or none)
+            infinite = f"SELECT COALESCE(BOOL_OR(isinf(koality_identifier)), FALSE) FROM ({query})"  # noqa: S608
+            if self.duckdb_client.execute(infinite).fetchall()[0][0]:
+                msg = "has an infinite value (e.g. 'infinity')"
+                raise CheckError(msg)
+        return [row[0] for row in relation.fetchall()]
+
+    def _staged_values(self, table: str) -> str:
+        """Return the query of the identifier values of the staged aggregates `table` of an `each` with `value: "*"`.
+
+        Numbered as they're ordered (`koality_segment`), NULL last, which each value's check reads its row by; the same
+        in the parts of a split query (see `_stage_aggregate_parts`), which have the same values.
+        """
+        staged = self._staged_table(table)
+        columns = self.duckdb_client.sql(f"SELECT * FROM {staged} LIMIT 0").columns  # noqa: S608
+        if "koality_segment" not in columns:
+            self.duckdb_client.execute(
+                f"CREATE OR REPLACE TABLE {staged} AS SELECT "  # noqa: S608
+                "CAST(ROW_NUMBER() OVER (ORDER BY koality_identifier NULLS LAST) - 1 AS INTEGER) AS koality_segment, * "
+                f"FROM {staged}",
+            )
+        return f"SELECT koality_identifier FROM {staged} ORDER BY koality_segment"  # noqa: S608
+
+    def _value_count(self, check: DataQualityCheck) -> int | str:
+        """Return how many values `check`'s `each_distinct` finds, or "more" if they can't be counted."""
+        try:
+            if check.aggregate_table is None:
+                query = f"SELECT COUNT(*) FROM ({check.identifier_values_query()})"  # noqa: S608
+                return self.duckdb_client.execute(query).fetchall()[0][0]
+            query = _values_query(check.table, _row_group(check), _each_column(check), self.backend)
+            relation = self._read_source(self.backend, query)
+            return relation.fetchall()[0][0] if relation is not None else "more"
+        except (duckdb.Error, DatabaseError) as e:
+            if _is_interruption(e):
+                raise
+            return "more"
+
+    def _segment(self, check: DataQualityCheck, value: Any) -> DataQualityCheck:  # noqa: ANN401
+        """Return the check of `check`'s `each_distinct` for one value, `value`, staged as `check` is.
+
+        Made of its config with that value, as a value it lists would be, on its day; NULL selects IS NULL, named
+        `=NULL`. One whose result can't be told apart from another check's (`_key_conflict`, e.g. a text "NULL" and
+        NULL) has that error.
+        """
+        name = cast("tuple[str, int]", check.each_distinct)[0]
+        origin = cast("CheckOrigin", check.origin)
+        # A value of a type a filter takes: a DECIMAL's as a number where that keeps it, which a source compares with
+        # its column (BigQuery doesn't a NUMERIC with text), else as its text (e.g. a UUID's), which DuckDB compares
+        if isinstance(value, decimal.Decimal) and value.is_finite():
+            if value == value.to_integral_value():
+                value = int(value)
+            elif decimal.Decimal(repr(float(value))) == value:
+                value = float(value)
+        if value is not None and not isinstance(value, str | bool | int | float | dt.date):
+            value = str(value)
+        segment_config = _with_value(configured_check(self.config, check), name, value)
+        with fixed_time_zone(self.config.time_zone), fixed_run_day(check.run_day):
+            segment = _create_check(
+                self.config,
+                self.database_provider,
+                origin,
+                segment_config,
+                null_filter=name if value is None else None,
+            )
+        segment.staging_catalog, segment.fetched_names = check.staging_catalog, check.fetched_names
+        segment.staged_parts, segment.keys_limit = check.staged_parts, check.keys_limit
+        segment.staged_copies = check.staged_copies
+        key = (segment.name, segment.table, segment.check_column, segment.identifier, str(segment.result_date))
+        if isinstance(value, str) and value == "*":
+            # A filter of "*" names every value and selects none: its check is this error, not one of every row
+            segment.each_error = (
+                f"its identifier filter {name!r} (each) found the value '*', which names every value, not one: "
+                "list the values, or set each: false"
+            )
+        elif (first := self._seen.get(key)) is not None and first[:2] == (origin.bundle, origin.index):
+            segment.each_error = (
+                f"two values of its identifier filter {name!r} (each), e.g. a text 'NULL' and NULL, would both be "
+                f"named {segment.identifier!r}: their results couldn't be told apart"
+            )
+        elif conflict := _key_conflict(self._seen, origin, segment_config, segment):
+            segment.each_error = conflict
+        return segment
 
     def _stage_direct_copies(self) -> None:  # noqa: C901
         """Without a database_accessor, stage the rows of a table whose source applies a check's filter otherwise.
@@ -3937,18 +4350,29 @@ class CheckExecutor:
             started = time.perf_counter()
             # From now on, we query the in-memory DB, so we don't need the accessor
             cache_key = self._get_dataset_cache_key(check_instance)
-            if cache_key not in self._data_existence_cache:
+            errored = check_instance.fetch_error is not None or check_instance.each_error is not None
+            if errored or check_instance.each_empty:
+                # Its own error (e.g. of its `each`), or its `each`'s day without values, which isn't its data's
+                # answer for another check of the same data (e.g. of a window, which has rows)
                 try:
-                    self._data_existence_cache[cache_key] = check_instance.find_empty_table(self.duckdb_client)
+                    missing = check_instance.find_empty_table(self.duckdb_client)
                 except DatabaseError as e:
                     self._note_missing_accessor(e, check_instance.table)
                     raise
-                self._data_check_errors[cache_key] = check_instance.data_check_error
             else:
-                # Its filters' or column's error too, which its own query may not read
-                check_instance.data_check_error = self._data_check_errors.get(cache_key)
+                if cache_key not in self._data_existence_cache:
+                    try:
+                        self._data_existence_cache[cache_key] = check_instance.find_empty_table(self.duckdb_client)
+                    except DatabaseError as e:
+                        self._note_missing_accessor(e, check_instance.table)
+                        raise
+                    self._data_check_errors[cache_key] = check_instance.data_check_error
+                else:
+                    # Its filters' or column's error too, which its own query may not read
+                    check_instance.data_check_error = self._data_check_errors.get(cache_key)
+                missing = self._data_existence_cache[cache_key]
             # Each check's own: its missing_data decides what no rows give
-            data_check_result = check_instance.missing_data_result(self._data_existence_cache[cache_key])
+            data_check_result = check_instance.missing_data_result(missing)
 
             if data_check_result:
                 results.append(data_check_result)

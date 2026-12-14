@@ -698,6 +698,10 @@ class DataQualityCheck(abc.ABC):
     #: Why its table's rows couldn't be fetched, for a value of the data (e.g. a date filter's text that isn't a date),
     #: set by the executor: the check's error, not the run's (https://github.com/ottogroup/koality/issues/683)
     fetch_error: str | None = None
+    #: Why its identifier filter's `each` with `value: "*"` gives no check per value (e.g. more than
+    #: `max_identifiers` values), or why this value's can't run, set by the executor: the check's error
+    #: (https://github.com/ottogroup/koality/issues/538)
+    each_error: str | None = None
     #: Without a database_accessor, per table, its rows the executor staged without the filters its source applies
     #: otherwise than DuckDB (see `direct_table_ref`)
     staged_copies: Mapping[str, str] = MappingProxyType({})
@@ -706,6 +710,14 @@ class DataQualityCheck(abc.ABC):
     staged_parts: Mapping[str, int] = MappingProxyType({})
     #: Whether its tables' fetches may be split into parts (`fetch_in_parts`, set by `koality.executor.create_checks`)
     fetch_in_parts: bool = True
+    #: Of an identifier filter's `each` with `value: "*"`, set by `koality.executor.create_checks`: the filter's
+    #: name and the most values it takes (`max_identifiers`). The executor replaces the check with one per distinct
+    #: value of its rows once they're staged (https://github.com/ottogroup/koality/issues/538)
+    each_distinct: tuple[str, int] | None = None
+    #: Whether the executor looked for the values of its `each_distinct` (then, found none, or the check's error)
+    each_checked: bool = False
+    #: Whether it found none: its day has no rows (`find_empty_table`), also where its window has some
+    each_empty: bool = False
 
     def __init__(
         self,
@@ -997,6 +1009,49 @@ class DataQualityCheck(abc.ABC):
         """Return the WHERE statement selecting the rows the check's value is computed from."""
         return self._where(self.filters)
 
+    def identifier_sides(self) -> list[tuple[str, dict[str, dict[str, Any]]]]:
+        """Return the tables whose values an `each` finds, with the filters of their rows on the check's day.
+
+        Also the date filter's day of a check reading a window of days, whose `filters` leave it out.
+        """
+        filters = self.filters
+        if (
+            self.date_filter
+            and self.date_filter.get("value") is not None
+            and not any(spec.get("type") == "date" for spec in filters.values())
+        ):
+            filters = {**filters, "koality_day": self.date_filter}
+        return [(self.table, filters)]
+
+    def identifier_values_query(self, limit: int | None = None) -> str:
+        """Return the query of the distinct values of the identifier column of `each_distinct`, NULL last.
+
+        Those of the rows the check's other filters select on its day (a window's last day), at most `limit`, read in
+        DuckDB (with a database_accessor, the staged rows), of a two-table check's left table (`identifier_sides`,
+        https://github.com/ottogroup/koality/issues/538).
+        """
+        if self.each_distinct is None:
+            msg = 'The check has no identifier filter with each and value: "*"'
+            raise KoalityError(msg)
+        name = self.each_distinct[0]
+        selects = []
+        for table, filters in self.identifier_sides():
+            column = self.in_memory_name(str(filters[name]["column"]), table)
+            others = {other: spec for other, spec in filters.items() if other != name}
+            selects.append(
+                f"SELECT DISTINCT {column} AS koality_identifier FROM {self.table_ref(table)} "
+                f"{self._where(others, table)}",
+            )
+        values = "\nUNION\n".join(selects)
+        return f"""
+        SELECT koality_identifier
+        FROM (
+            {values}
+        )
+        ORDER BY koality_identifier NULLS LAST
+        {f"LIMIT {limit}" if limit is not None else ""}
+        """
+
     def source_aggregate(self, dialect: SqlDialect) -> str | None:  # noqa: ARG002
         """Return the check's value as an aggregate of its rows in `dialect`'s SQL, or None if it isn't one.
 
@@ -1078,9 +1133,9 @@ class DataQualityCheck(abc.ABC):
             return None
         if error is not None:
             description = "The check's query failed" if query_failed else "The check errored"
-            # Not a query that didn't run, which would read the connection's own table in place of the source's
-            # (https://github.com/ottogroup/koality/issues/723)
-            query = {} if self._unread() else {"query": format_sql(self.query)}
+            # Of its `each`, not of its query, which didn't run; nor a query that didn't run, which would read the
+            # connection's own table in place of the source's (https://github.com/ottogroup/koality/issues/723)
+            query = {} if self.each_error is not None or self._unread() else {"query": format_sql(self.query)}
             return {"description": description, **query, "error": error}
         if self._aggregated():
             # Computed at the source: its rows weren't fetched (https://github.com/ottogroup/koality/issues/238)
@@ -1146,6 +1201,13 @@ class DataQualityCheck(abc.ABC):
         """
         if self.database_accessor and not self.staging_catalog:
             self._refuse_unstaged([self.database_accessor], "an empty database_accessor")
+        if self.each_distinct is not None and not self.each_checked:
+            # Not one result over every value's rows (https://github.com/ottogroup/koality/issues/538)
+            msg = (
+                f'The check of {self.table} has an identifier filter with each: true and value: "*", a check per '
+                "value of its data, which CheckExecutor makes: run it with CheckExecutor"
+            )
+            raise KoalityError(msg)
 
     def _refuse_unstaged(self, accessors: list[str], without: str) -> None:
         """Raise the KoalityError that the check reads `accessors`' data, which only `CheckExecutor` fetches."""
@@ -1182,8 +1244,8 @@ class DataQualityCheck(abc.ABC):
         self._require_staged_data()
         # Nothing of an earlier call's
         self.data_check_error = None
-        if self.fetch_error is not None:
-            # Its rows weren't fetched, which is its error (see `_query_result`)
+        if self.fetch_error is not None or self.each_error is not None:
+            # Its rows weren't fetched, or its values can't each give a result, which is its error (`_query_result`)
             return None
         try:
             rows = execute_query(
@@ -1204,7 +1266,11 @@ class DataQualityCheck(abc.ABC):
                 return None
             msg = f"Error while executing data check query on {self.table}"
             raise DatabaseError(msg) from e
-        return self._missing_rows(rows)
+        missing = self._missing_rows(rows)
+        if missing is None and self.each_empty:
+            # Its `each` found no values on its day, whose rows are missing, though its window has some
+            return MissingRows(self.table)
+        return missing
 
     def _missing_rows(self, rows: list[tuple]) -> MissingRows | None:
         """Return the rows the data-exists query's result `rows` says are missing (its first column's table)."""
@@ -1240,6 +1306,8 @@ class DataQualityCheck(abc.ABC):
         if self.fetch_error is not None:
             # As its filters' error would be without a database_accessor
             raise CheckError(self.fetch_error)
+        if self.each_error is not None:
+            raise CheckError(self.each_error)
         if self.data_check_error is not None:
             # The same filters' or column's error, which the check's own query may not read (e.g. a CustomSqlCheck
             # without {where})
@@ -1431,7 +1499,7 @@ class DataQualityCheck(abc.ABC):
         return self.check(duckdb_client)
 
     @staticmethod
-    def get_filters(filters_config: dict[str, Any]) -> dict[str, dict[str, Any]]:  # noqa: C901
+    def get_filters(filters_config: dict[str, Any]) -> dict[str, dict[str, Any]]:  # noqa: C901, PLR0912
         """Generate a filter dict from filter configurations.
 
         Args:
@@ -1525,6 +1593,9 @@ class DataQualityCheck(abc.ABC):
                 entry["column"] = column
             if config_dict.get("format") is not None:
                 entry["format"] = _date_format(filter_name, filter_type, config_dict["format"])
+            if filter_type == "identifier" and config_dict.get("is_null"):
+                # The NULL value of an `each` with `value: "*"`: IS NULL, named `=NULL` (see `identifier_name`)
+                entry["is_null"] = True
 
             filters[filter_name] = entry
 
@@ -1954,7 +2025,7 @@ class NullRatioCheck(ColumnTransformationCheck):
         if identifier is None:
             return None
         column = identifier[1].get("column")
-        if not column or identifier[1].get("value") not in (None, "*"):
+        if not column or identifier[1].get("value") not in (None, "*") or identifier[1].get("is_null"):
             return None
         # Named as configured in the description (e.g. `order`, `info.shop`), as in the data in the query (`"order"`,
         # `info_shop`, or another name a struct field was fetched under, https://github.com/ottogroup/koality/issues/358)
@@ -3556,6 +3627,13 @@ class TwoTableCheck(DataQualityCheck, abc.ABC):
     def source_tables(self) -> list[str]:
         """Return the left and right tables; `table` is only a label for both."""
         return [self.left_table, self.right_table]
+
+    def identifier_sides(self) -> list[tuple[str, dict[str, dict[str, Any]]]]:
+        """Return the left table, whose day the check is of, with its filters: whose values an `each` finds.
+
+        Not the right one's, e.g. a dimension table's every shop, which would each be a result of missing data.
+        """
+        return [(self.left_table, self.filters_left)]
 
     def cast_columns(self) -> list[str]:
         """Return no columns: a `cast` doesn't apply to the columns of two tables."""
