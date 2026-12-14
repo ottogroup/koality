@@ -25,7 +25,8 @@ defaults:                       # Global default settings (optional)
   result_table: string          # Table to store results (optional)
   keys_table: string            # Table to store failed checks' failing rows' keys (optional)
   keys_limit: int               # At most this many keys per check in keys_table (default: 10000)
-  result_accessor: string       # The attached database result_table and keys_table are in (default: database_accessor)
+  schema_table: string          # Table to keep the columns of SchemaChecks with expected: previous in (optional)
+  result_accessor: string       # The attached database result_table, keys_table and schema_table are in (default: database_accessor)
   aggregate_at_source: bool     # Compute aggregate checks at the source, not on fetched rows (default: false)
   fetch_in_parts: bool          # Fetch a table in parts by days that read other columns (default: true)
   log_path: string              # File path to write failed checks log (optional)
@@ -68,7 +69,7 @@ Unknown keys are rejected, so a typo such as `uper_threshold` fails validation i
 key written twice in a mapping (e.g. a second `checks:` of a bundle), which YAML 1.2 forbids. Keys in
 `defaults` and in a bundle's `defaults` must be arguments of some check type; each applies to the checks whose type
 has that argument (e.g. `table` is not applied to `MatchRateCheck`), and must apply to at least one of them.
-Run-level settings such as `result_table`, `keys_table`, `log_path`, `log_mode` and `verbose` are only allowed in the top-level `defaults`.
+Run-level settings such as `result_table`, `keys_table`, `schema_table`, `log_path`, `log_mode` and `verbose` are only allowed in the top-level `defaults`.
 Each bundle needs its `checks`; `koality validate` and `koality run` warn about a configuration without any check.
 
 ### Editor support
@@ -496,7 +497,8 @@ Global defaults are applied to all checks unless overridden at the bundle or che
 | `result_table`      | string | Table to append check results to, resolved like a check's `table` ([details](results.md#the-result-table)) |
 | `keys_table`        | string | Table to append failed checks' failing rows' keys to, a row each ([details](results.md#the-keys-table)) |
 | `keys_limit`        | int    | At most this many failing rows' keys per check in `keys_table` (default: 10000) |
-| `result_accessor`   | string | The attached database `result_table` and `keys_table` are in, if not `database_accessor`'s ([details](results.md#results-in-another-database)) |
+| `schema_table`      | string | Table that keeps the columns of the tables of `SchemaCheck`s with `expected: previous` ([details](results.md#the-schema-table)) |
+| `result_accessor`   | string | The attached database `result_table`, `keys_table` and `schema_table` are in, if not `database_accessor`'s ([details](results.md#results-in-another-database)) |
 | `aggregate_at_source` | bool | Compute aggregate checks' values at the source instead of fetching their rows ([details](#computing-aggregates-at-the-source)) |
 | `fetch_in_parts` | bool | Fetch a table in parts where checks of other days read other columns (default: `true`); also of a bundle's defaults or a check ([details](#fetching-a-table-in-parts)) |
 | `log_path`          | string | File path to write failed checks log                          |
