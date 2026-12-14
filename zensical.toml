@@ -13,6 +13,7 @@ nav = [
   { "Identifier filters" = "identifier_filters.md" },
   { "Identifier placeholder" = "identifier_placeholder.md" },
   { "Results" = "results.md" },
+  { "Security model" = "security.md" },
   { "Checks" = [
     { "Overview" = "checks/index.md" },
     { "AverageCheck" = "checks/average.md" },
