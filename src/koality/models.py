@@ -5,6 +5,7 @@ import difflib
 import glob
 import json
 import math
+import os
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -12,7 +13,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 from types import UnionType
-from typing import Annotated, Any, ClassVar, Literal, Self, TypeAliasType, Union, get_args, get_origin
+from typing import Annotated, Any, ClassVar, Literal, NoReturn, Self, TypeAliasType, Union, get_args, get_origin
 
 import duckdb
 import yaml
@@ -205,7 +206,7 @@ def load_yaml(text: str, path: Path | str | None = None) -> Any:  # noqa: ANN401
         loader.dispose()
 
 
-def include_bundles(data: object, path: Path | str | None = None) -> dict[int, Path]:
+def include_bundles(data: object, path: Path | str | None = None, *, include_outside: bool = False) -> dict[int, Path]:
     """Append the bundles of the files a configuration's `include` names to its `check_bundles`, and remove `include`.
 
     `data` is the configuration read from the file at `path` (see `load_yaml`). `include` is a path or glob pattern
@@ -216,19 +217,26 @@ def include_bundles(data: object, path: Path | str | None = None) -> dict[int, P
     bundles take the configuration's defaults as its own bundles do, and are validated with them: their names must
     differ from all others (https://github.com/ottogroup/koality/issues/541).
 
+    An included file must be in that directory or a subdirectory of it, also once symlinks are resolved, unless
+    `include_outside` (`--include-outside`): a path elsewhere is an error, a glob's match through a symlink out of it
+    left out, whether or not its file exists. So validating a configuration someone else wrote (e.g. a pull request's)
+    reads only its own tree, not a file such as a credential the runner can read; and an included file's YAML error
+    doesn't quote its text, which may be such a file's in that tree, e.g. `.git/config`
+    (https://github.com/ottogroup/koality/issues/777).
+
     Returns:
         The file of each included bundle, by its index in `check_bundles`.
 
     Raises:
-        ConfigError: If `include` isn't a path or a list of them, a pattern matches no file, or an included file isn't
-            YAML or holds no bundle; a `ValueError` too, as it was raised before
-            (https://github.com/ottogroup/koality/issues/693).
+        ConfigError: If `include` isn't a path or a list of them, a pattern matches no file or one outside the
+            directory (without `include_outside`), or an included file isn't YAML or holds no bundle; a `ValueError`
+            too, as it was raised before (https://github.com/ottogroup/koality/issues/693).
         OSError: If an included file can't be read.
 
     """
     if not isinstance(data, dict) or "include" not in data:
         return {}
-    files = _included_files(data.pop("include"), path)
+    files = _included_files(data.pop("include"), path, include_outside=include_outside)
     if not files and data.get("check_bundles") is None:
         # Reported as missing, rather than a configuration without checks
         return {}
@@ -242,8 +250,9 @@ def include_bundles(data: object, path: Path | str | None = None) -> dict[int, P
         try:
             content = load_yaml(file.read_text(encoding="utf-8"), file)
         except (yaml.YAMLError, ValueError) as e:
-            msg = f"Included file '{file}' is invalid: {e}"
-            raise ConfigError(msg) from e
+            msg = f"Included file '{file}' is invalid: {_yaml_problem(e)}"
+            # Not chained to PyYAML's error, which quotes the file's line (e.g. in a traceback)
+            raise ConfigError(msg) from None
         if not (isinstance(content, dict) and content) and not (isinstance(content, list) and content):
             msg = f"Included file '{file}' holds no bundle: expected a bundle (a mapping) or a list of bundles"
             raise ConfigError(msg)
@@ -254,25 +263,53 @@ def include_bundles(data: object, path: Path | str | None = None) -> dict[int, P
     return sources
 
 
-def _included_files(patterns: object, path: Path | str | None) -> list[Path]:
+def _included_files(patterns: object, path: Path | str | None, *, include_outside: bool) -> list[Path]:
     """Return the files `include` (`patterns`) names, relative to the directory of `path`; see `include_bundles`."""
     patterns = [patterns] if isinstance(patterns, str) else patterns or []
-    if not (isinstance(patterns, list) and all(isinstance(pattern, str) and pattern.strip() for pattern in patterns)):
+    if not (
+        isinstance(patterns, list)
+        and all(isinstance(pattern, str) and pattern.strip() and "\0" not in pattern for pattern in patterns)
+    ):
         msg = "include takes a file's path or a glob pattern, or a list of them, relative to the configuration's file"
         raise ConfigError(msg)
     directory = Path(path).parent if path is not None else Path()
     own = _file_identity(Path(path)) if path is not None else None
     seen: set[object] = set()
     files: list[Path] = []
+    # With its symlinks resolved (https://github.com/ottogroup/koality/issues/777)
+    root = Path(os.path.realpath(directory))
+    absolute = Path(os.path.normpath(directory.absolute()))
+
+    def inside(file: Path) -> bool:
+        # Its resolved path (also of a symlink loop, which `Path.resolve` raises on), whether or not it exists
+        return include_outside or Path(os.path.realpath(file)).is_relative_to(root)
+
+    def is_file(file: Path) -> bool:
+        # Not a file outside the directory a pattern matches through a symlink in it, as if it weren't there: an error
+        # (e.g. without permission) would tell whether it exists
+        return inside(file) and file.is_file()
+
     for pattern in patterns:
+        literal = directory / pattern
+        # A path (e.g. ../x.yaml, an absolute one, a symlink out of the directory) whether or not its file exists; a
+        # pattern's part before its first wildcard likewise, and its rest mustn't go up (e.g. */../x.yaml, which may
+        # list a directory outside), before the file system is read
+        parts = Path(pattern).parts
+        fixed = next((index for index, part in enumerate(parts) if glob.has_magic(part)), len(parts))
+        if not include_outside and (
+            not inside(directory.joinpath(*parts[:fixed]))
+            or ".." in parts[fixed:]
+            or _detours(directory, parts[:fixed], (absolute, root))
+        ):
+            _refuse_outside(pattern, directory)
         matched = [
             directory / name
             for name in sorted(glob.glob(pattern, root_dir=directory, recursive=True))  # noqa: PTH207 (root_dir)
-            if (directory / name).is_file()
+            if is_file(directory / name)
         ]
-        if not matched and (directory / pattern).is_file():
+        if not matched and is_file(literal):
             # A path with glob's special characters, e.g. bundles/[eu].yaml
-            matched = [directory / pattern]
+            matched = [literal]
         # Without the configuration's own file, which e.g. *.yaml matches
         matched = [file for file in matched if _file_identity(file) != own]
         if not matched:
@@ -283,6 +320,69 @@ def _included_files(patterns: object, path: Path | str | None) -> list[Path]:
                 seen.add(identity)
                 files.append(file)
     return files
+
+
+def _detours(directory: Path, parts: tuple[str, ...], bases: tuple[Path, ...]) -> bool:
+    """Return whether a path's `parts` go up (`..`) out of a directory outside `directory` and its parents.
+
+    E.g. ../outside/../dqm/x.yaml, whose file the OS finds only if ../outside exists
+    (https://github.com/ottogroup/koality/issues/777). `bases`: the directory as written and resolved.
+    """
+    for index, part in enumerate(parts):
+        if part == "..":
+            written = Path(os.path.normpath(directory.joinpath(*parts[:index]).absolute()))
+            if not any(written.is_relative_to(base) or base.is_relative_to(written) for base in bases):
+                return True
+    return False
+
+
+def _refuse_outside(pattern: str, directory: Path) -> NoReturn:
+    """Raise a ConfigError: `pattern` names a path outside `directory` (not the path, whose file may be outside)."""
+    msg = (
+        f"include {pattern!r} names a path outside {str(directory)!r} (or a symlink out of it, or .. after a "
+        "wildcard): an included file must be in the configuration's directory or below, unless allowed with "
+        "--include-outside (include_outside=True in Python)"
+    )
+    raise ConfigError(msg)
+
+
+def _yaml_problem(error: Exception) -> str:
+    """Return an included file's YAML error with its line and column, but without its text's quotes.
+
+    Neither PyYAML's quote of the line, nor what its message quotes of the file (e.g. a key written twice): it may be
+    a file such as `.git/config` (https://github.com/ottogroup/koality/issues/777).
+    """
+    if isinstance(error, UnicodeDecodeError):
+        return f"it isn't UTF-8 text (position {error.start})"
+    if isinstance(error, yaml.reader.ReaderError):
+        return f"it has a character YAML doesn't allow (position {error.position})"
+    if not isinstance(error, yaml.MarkedYAMLError):
+        return _QUOTED.sub(_redacted, str(error))
+    # A key written twice, which a non-text one is written without quotes of (e.g. 123)
+    problem = re.sub(r"^(found duplicate key) .*", r"\1", error.problem or "", flags=re.DOTALL)
+    text = "; ".join(part for part in (error.context, problem) if part)
+    mark = error.problem_mark or error.context_mark
+    where = f" (line {mark.line + 1}, column {mark.column + 1})" if mark else ""
+    # koality's own hint (see `load_yaml`)
+    note = f"\n{error.note}" if isinstance(getattr(error, "note", None), str) else ""
+    return _QUOTED.sub(_redacted, text) + where + note
+
+
+# A quoted part of a message, e.g. of a repr()
+_QUOTED = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"")
+
+
+# PyYAML's names of its tokens, which its errors quote, e.g. "but found '<scalar>'"
+_YAML_TOKEN = re.compile(
+    r"<(?:directive|document start|document end|stream start|stream end|block sequence start|block mapping start"
+    r"|block end|flow sequence start|flow mapping start|block entry|alias|anchor|tag|scalar)>",
+)
+
+
+def _redacted(quoted: re.Match[str]) -> str:
+    """Return a quoted part of a YAML error as `'...'`, but PyYAML's token (e.g. `'<stream end>'`) or a character."""
+    text = quoted[0][1:-1]
+    return quoted[0] if _YAML_TOKEN.fullmatch(text) or re.fullmatch(r"\\?.", text) else "'...'"
 
 
 def _file_identity(file: Path) -> object:
@@ -2605,12 +2705,15 @@ class Config(BaseModel):
         text: str,
         path: Path | str | None = None,
         variables: Mapping[str, str] | None = None,
+        *,
+        include_outside: bool = False,
     ) -> Self:
         """Validate a configuration from YAML text, read as `koality run` reads it (see `load_yaml`).
 
         With the bundles of the files its `include` names, relative to the directory of `path`, the file the text was
-        read from (the current directory without one); see `include_bundles`. `variables` set the values of the
-        variables its `variables` declares, as `koality run --var NAME=value` does (see `set_variables`).
+        read from (the current directory without one), and in it or below unless `include_outside`; see
+        `include_bundles`. `variables` set the values of the variables its `variables` declares, as
+        `koality run --var NAME=value` does (see `set_variables`).
 
         Examples:
             >>> Config.from_yaml(Path("checks.yaml").read_text(), path="checks.yaml")  # doctest: +SKIP
@@ -2633,7 +2736,7 @@ class Config(BaseModel):
         except ValueError as e:
             # e.g. a date that doesn't exist
             raise wrapped_error(ConfigError, e) from e
-        include_bundles(data, path)
+        include_bundles(data, path, include_outside=include_outside)
         try:
             if isinstance(data, dict):
                 set_variables(data, variables or {})
@@ -3418,7 +3521,7 @@ def config_json_schema() -> dict[str, Any]:
         "anyOf": [pattern, {"type": "array", "items": pattern}, {"type": "null"}],
         "description": (
             "Files of bundles to add to check_bundles: paths or glob patterns relative to this file, each file a "
-            "bundle or a list of bundles"
+            "bundle or a list of bundles, in this file's directory or below (unless run with --include-outside)"
         ),
         "title": "Include",
     }

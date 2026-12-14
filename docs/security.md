@@ -23,9 +23,14 @@ review.
 
 Only plain `koality validate --config_path <file>` (without `--connect`) may be run on a configuration you don't
 trust: it reads and validates it without running any of it. It does read the files the configuration
-[`include`](configuration.md#bundles-in-files-of-their-own)s, which may be any file the runner can read (an absolute
-path, `..`, a symlink), and an error may quote a line of one, so run it only where no secrets can be read, e.g. in a
-job without secrets on a fresh checkout ([#777](https://github.com/ottogroup/koality/issues/777)). The commands that
+[`include`](configuration.md#bundles-in-files-of-their-own)s, but only in the configuration's directory or below
+(symlinks resolved; an absolute path, `..` or a symlink out of it is an error or left out), unless
+`--include-outside` is given, which is only for configurations you trust; and an included file's YAML error doesn't
+quote its text ([#777](https://github.com/ottogroup/koality/issues/777)). Still, files in that tree can be read:
+a validation error may name an included file's keys and a bundle's `name` or `check_type`
+([#794](https://github.com/ottogroup/koality/issues/794)), and a recursive pattern (`**`) follows symlinks to
+directories ([#795](https://github.com/ottogroup/koality/issues/795)), so run it only where no secrets can be read,
+e.g. in a job without secrets on a fresh checkout. The commands that
 connect run its SQL and extensions (`koality run`, `validate --connect`, `explain --connect`), and `koality setup`
 installs and loads the extensions it names, from the repositories it names. In particular, a CI job that checks the
 configurations of pull requests from forks must not run those, nor run anything with the warehouse's credentials, on

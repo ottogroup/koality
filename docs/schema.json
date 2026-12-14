@@ -10741,7 +10741,7 @@
           "type": "null"
         }
       ],
-      "description": "Files of bundles to add to check_bundles: paths or glob patterns relative to this file, each file a bundle or a list of bundles",
+      "description": "Files of bundles to add to check_bundles: paths or glob patterns relative to this file, each file a bundle or a list of bundles, in this file's directory or below (unless run with --include-outside)",
       "title": "Include"
     }
   },

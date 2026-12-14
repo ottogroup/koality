@@ -1038,6 +1038,13 @@ Types of changes:
 
 ### Security
 
+- `include` reads only files in the including configuration's directory or below, symlinks resolved, so that
+  `koality validate` of a configuration someone else wrote (e.g. a pull request's) reads only its own tree: a path
+  elsewhere (`..`, an absolute path, a symlink out of it) is an error, and a glob's match through a symlink out of it
+  is left out, whether or not the file exists, unless `--include-outside` (of `run`, `validate`, `explain`, `print`,
+  `setup`; `include_outside=True` in Python) allows them. An included file's YAML error names its line and column
+  without quoting its text, which may be a secret's, e.g. of `.git/config`
+  ([#777](https://github.com/ottogroup/koality/issues/777))
 - A query's error quoting a value of the data (e.g. a cast's `Could not convert string '...'`), and a webhook's answer
   to a failed alert, are logged and reported with their control characters escaped as a failed check's diagnostics
   show values (e.g. `\x1b`, `\n`): in the log, the `log_path` file, the Markdown report and the error of

@@ -1,12 +1,14 @@
 # Copyright (c) 2026 koality maintainers
 """Bundles in files of their own, which a configuration's `include` adds (https://github.com/ottogroup/koality/issues/541)."""
 
+import json
 from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
 
 from koality.cli import EXIT_ERROR, cli
+from koality.exceptions import ConfigError
 from koality.models import Config, config_json_schema, include_bundles, load_yaml
 
 pytestmark = pytest.mark.unit
@@ -245,3 +247,234 @@ def test_a_bundle_without_checks_is_an_error(tmp_path: Path) -> None:
     result = CliRunner().invoke(cli, ["validate", "--config_path", str(config_path)])
     assert result.exit_code == EXIT_ERROR
     assert "check_bundles.1.checks\n  Field required" in result.output
+
+
+OUTSIDE = "names a path outside"
+
+
+@pytest.mark.parametrize(
+    "include",
+    ["../shared/x.yaml", "'../shared/*.yaml'", "'./../shared/x.yaml'", "'*/../../shared/x.yaml'", "ABSOLUTE"],
+)
+def test_a_file_outside_the_configurations_directory_is_read_only_if_allowed(tmp_path: Path, include: str) -> None:
+    """So validating someone else's configuration reads only its tree (https://github.com/ottogroup/koality/issues/777)."""
+    include = include.replace("ABSOLUTE", json.dumps(str(tmp_path / "shared" / "x.yaml")))
+    config_path = _write(tmp_path, {"shared/x.yaml": _bundle("x"), "dqm/sub/notes.txt": ""}, include)
+
+    with pytest.raises(ValueError, match=f"include .* {OUTSIDE} '.*dqm'.*--include-outside") as error:
+        Config.from_yaml(config_path.read_text(), path=config_path)
+    # Not naming the file (but in the pattern), which may be outside
+    assert str(error.value).count("x.yaml") == include.count("x.yaml")
+    assert _names(Config.from_yaml(config_path.read_text(), path=config_path, include_outside=True)) == ["own", "x"]
+
+    # Nor telling whether a file outside exists
+    (tmp_path / "shared" / "x.yaml").unlink()
+    with pytest.raises(ValueError, match=OUTSIDE):
+        Config.from_yaml(config_path.read_text(), path=config_path)
+
+
+def test_an_absolute_path_in_the_configurations_directory_is_read(tmp_path: Path) -> None:
+    """Https://github.com/ottogroup/koality/issues/777."""
+    absolute = json.dumps(str(tmp_path / "dqm" / "bundles" / "a.yaml"))
+    config_path = _write(tmp_path, {"dqm/bundles/a.yaml": _bundle("a")}, absolute)
+    assert _names(Config.from_yaml(config_path.read_text(), path=config_path)) == ["own", "a"]
+
+
+def test_a_symlink_out_of_the_configurations_directory_is_read_only_if_allowed(tmp_path: Path) -> None:
+    """A path through one is an error, a glob's match through one is left out, as if it didn't exist.
+
+    Whether or not its target exists, so that neither tells it (https://github.com/ottogroup/koality/issues/777).
+    """
+    config_path = _write(tmp_path, {"secret/x.yaml": _bundle("x"), "dqm/bundles/a.yaml": _bundle("a")})
+    link = config_path.parent / "bundles" / "x.yaml"
+    try:
+        link.symlink_to(tmp_path / "secret" / "x.yaml")
+        (config_path.parent / "linked").symlink_to(tmp_path / "secret", target_is_directory=True)
+    except OSError:
+        pytest.skip("no symlinks")
+
+    def read(include: str, *, include_outside: bool = False) -> list[str]:
+        config_path.write_text(MAIN.replace("INCLUDE", include))
+        return _names(Config.from_yaml(config_path.read_text(), path=config_path, include_outside=include_outside))
+
+    for target in ("x.yaml", "nope.yaml"):
+        link.unlink()
+        link.symlink_to(tmp_path / "secret" / target)
+        for include in ("[bundles/x.yaml]", "[linked/x.yaml]", f"[linked/{target}]"):
+            with pytest.raises(ValueError, match=OUTSIDE):
+                read(include)
+        assert read("[bundles/*.yaml]") == ["own", "a"]
+        with pytest.raises(ValueError, match=r"matches no file in "):
+            read("['*/x.yaml']")
+    link.unlink()
+    link.symlink_to(tmp_path / "secret" / "x.yaml")
+    assert read("[bundles/*.yaml]", include_outside=True) == ["own", "a", "x"]
+
+
+def test_a_configuration_that_is_a_symlink_out_of_its_directory_includes_its_neighbours(tmp_path: Path) -> None:
+    """Its own file isn't read (https://github.com/ottogroup/koality/issues/777)."""
+    config_path = _write(tmp_path, {"dqm/a.yaml": _bundle("a")}, "'*.yaml'")
+    (tmp_path / "repo").mkdir()
+    try:
+        (tmp_path / "repo" / "checks.yaml").symlink_to(config_path)
+        (tmp_path / "repo" / "a.yaml").symlink_to(config_path.parent / "a.yaml")
+    except OSError:
+        pytest.skip("no symlinks")
+    (tmp_path / "repo" / "b.yaml").write_text(_bundle("b"))
+    # a.yaml is a symlink out of repo, so not read
+    assert _names(Config.from_yaml(config_path.read_text(), path=tmp_path / "repo" / "checks.yaml")) == ["own", "b"]
+
+
+def test_a_symlink_loop_is_no_file(tmp_path: Path) -> None:
+    """Not an error of resolving it (https://github.com/ottogroup/koality/issues/777)."""
+    config_path = _write(tmp_path, {"dqm/bundles/a.yaml": _bundle("a")})
+    try:
+        (config_path.parent / "bundles" / "loop.yaml").symlink_to("loop.yaml")
+    except OSError:
+        pytest.skip("no symlinks")
+    assert _names(Config.from_yaml(config_path.read_text(), path=config_path)) == ["own", "a"]
+
+
+def test_a_configuration_path_with_dotdot_through_a_symlink(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its includes are in its directory (https://github.com/ottogroup/koality/issues/777)."""
+    config_path = _write(tmp_path, {"dqm/bundles/a.yaml": _bundle("a")}, "bundles/a.yaml")
+    (tmp_path / "cwd").mkdir()
+    try:
+        (tmp_path / "link").symlink_to(config_path.parent, target_is_directory=True)
+    except OSError:
+        pytest.skip("no symlinks")
+    monkeypatch.chdir(tmp_path / "cwd")
+    path = Path("..") / "link" / "checks.yaml"
+    assert _names(Config.from_yaml(config_path.read_text(), path=path)) == ["own", "a"]
+
+
+def test_an_included_files_hint_is_kept(tmp_path: Path) -> None:
+    """Koality's own, e.g. of an unquoted * (https://github.com/ottogroup/koality/issues/777)."""
+    config_path = _write(tmp_path, {"dqm/bundles/a.yaml": "name: a\nchecks:\n  - check_column: *\n"})
+    with pytest.raises(ValueError, match="Hint: YAML reads an unquoted"):
+        Config.from_yaml(config_path.read_text(), path=config_path)
+
+
+@pytest.mark.parametrize(
+    ("text", "error"),
+    [
+        ("line one\nTOKEN=abc123secret: x: y\n", "mapping values are not allowed here (line 2, column 19)"),
+        ("abc123secret: 1\nabc123secret: 2\n", "found duplicate key (line 2, column 1)"),
+        ("123456789: 1\n123456789: 2\n", "found duplicate key (line 2, column 1)"),
+        ("a:\n\tb: abc123secret\n", "found character '\\t' that cannot start any token (line 2, column 1)"),
+        ("[abc123secret, 2", "expected ',' or ']', but got '<stream end>' (line 1, column 17)"),
+        ("x: !!int <abc123secret>\n", "found '...' (line 1, column 4)"),
+        ("k: abc123secret\x07\n", "it has a character YAML doesn't allow (position 15)"),
+        ("x: !!int abc123secret\n", "found '...' (line 1, column 4)"),
+    ],
+)
+def test_an_included_files_error_doesnt_quote_its_text(tmp_path: Path, text: str, error: str) -> None:
+    """Which may be a file with a secret in the configuration's tree, e.g. `.git/config`.
+
+    https://github.com/ottogroup/koality/issues/777
+    """
+    config_path = _write(tmp_path, {"dqm/bundles/a.yaml": text})
+
+    with pytest.raises(ValueError, match="is invalid: ") as raised:
+        Config.from_yaml(config_path.read_text(), path=config_path)
+    result = CliRunner().invoke(cli, ["validate", "--config_path", str(config_path)])
+
+    # Nor in a traceback, with its cause
+    assert raised.value.__cause__ is None
+    assert raised.value.__suppress_context__
+    for output in (str(raised.value), result.output):
+        assert "abc123secret" not in output
+        assert "123456789" not in output
+    assert str(raised.value).endswith(error), str(raised.value)
+    assert result.exit_code == EXIT_ERROR
+
+
+@pytest.mark.parametrize("command", ["run", "validate", "explain", "print", "setup"])
+def test_each_command_reads_an_included_file_outside_only_with_include_outside(tmp_path: Path, command: str) -> None:
+    """Https://github.com/ottogroup/koality/issues/777."""
+    config_path = _write(tmp_path, {"shared/x.yaml": _bundle("x")}, "../shared/x.yaml")
+    args = [command, "--config_path", str(config_path)]
+
+    refused = CliRunner().invoke(cli, args)
+    allowed = CliRunner().invoke(cli, [*args, "--include-outside"])
+
+    assert refused.exit_code == EXIT_ERROR
+    assert OUTSIDE in refused.output
+    assert OUTSIDE not in allowed.output
+    if command != "run":
+        # The run fails on its tables, which don't exist
+        assert allowed.exit_code == 0, allowed.output
+
+
+def test_an_included_file_that_isnt_utf_8_is_reported_without_its_bytes(tmp_path: Path) -> None:
+    """Https://github.com/ottogroup/koality/issues/777."""
+    config_path = _write(tmp_path, {})
+    (config_path.parent / "bundles").mkdir()
+    (config_path.parent / "bundles" / "a.yaml").write_bytes(b"k: \x9f\n")
+    with pytest.raises(ValueError, match=r"is invalid: it isn't UTF-8 text \(position 3\)$"):
+        Config.from_yaml(config_path.read_text(), path=config_path)
+
+
+def test_an_absolute_path_through_a_symlink_into_the_directory_is_read(tmp_path: Path) -> None:
+    """In it once resolved (https://github.com/ottogroup/koality/issues/777)."""
+    config_path = _write(tmp_path, {"dqm/bundles/a.yaml": _bundle("a")})
+    try:
+        (tmp_path / "link").symlink_to(config_path.parent, target_is_directory=True)
+    except OSError:
+        pytest.skip("no symlinks")
+    for include in (tmp_path / "link" / "bundles" / "a.yaml", tmp_path / "link" / "bundles" / "*.yaml"):
+        config_path.write_text(MAIN.replace("INCLUDE", json.dumps(str(include))))
+        assert _names(Config.from_yaml(config_path.read_text(), path=config_path)) == ["own", "a"]
+
+
+def test_an_include_with_a_null_character_is_a_configuration_error(tmp_path: Path) -> None:
+    """Not a ValueError of the file system's (https://github.com/ottogroup/koality/issues/777)."""
+    config_path = _write(tmp_path, {}, '"a\\0b.yaml"')
+    with pytest.raises(ConfigError, match="include takes a file's path"):
+        Config.from_yaml(config_path.read_text(), path=config_path)
+
+
+def test_a_path_through_a_directory_outside_back_into_the_configurations_is_refused(tmp_path: Path) -> None:
+    """Whether or not that directory exists, which reading it would tell (https://github.com/ottogroup/koality/issues/777)."""
+    config_path = _write(tmp_path, {"dqm/bundles/a.yaml": _bundle("a"), "outside/x": ""})
+    for through in ("outside", "nope"):
+        config_path.write_text(MAIN.replace("INCLUDE", f"../{through}/../dqm/bundles/a.yaml"))
+        with pytest.raises(ValueError, match=OUTSIDE):
+            Config.from_yaml(config_path.read_text(), path=config_path)
+    # Its parent's, on the way back in, is fine
+    config_path.write_text(MAIN.replace("INCLUDE", "../dqm/bundles/a.yaml"))
+    assert _names(Config.from_yaml(config_path.read_text(), path=config_path)) == ["own", "a"]
+
+
+@pytest.mark.parametrize("include_outside", [False, True], ids=["contained", "--include-outside"])
+def test_the_configurations_variables_reach_an_included_bundle(tmp_path: Path, include_outside: bool) -> None:  # noqa: FBT001
+    """Its `variables`, set with --var, in a file of its tree, and one outside it only with --include-outside.
+
+    https://github.com/ottogroup/koality/issues/777, https://github.com/ottogroup/koality/issues/628
+    """
+    bundle = (
+        "name: NAME\ndefaults: {table: '${SCHEMA}.orders'}\nchecks:\n  - {check_type: CountCheck, check_column: '*'}\n"
+    )
+    config_path = _write(
+        tmp_path,
+        {"dqm/bundles/a.yaml": bundle.replace("NAME", "a"), "shared/b.yaml": bundle.replace("NAME", "b")},
+        "[bundles/a.yaml, ../shared/b.yaml]",
+    )
+    config_path.write_text("variables:\n  SCHEMA: dev\n" + config_path.read_text())
+    args = ["print", "--config_path", str(config_path), "--format", "json", "--var", "SCHEMA=prod"]
+
+    result = CliRunner().invoke(cli, args + (["--include-outside"] if include_outside else []))
+
+    if include_outside:
+        assert result.exit_code == 0, result.output
+        tables = {bundle["name"]: bundle["checks"][0]["table"] for bundle in json.loads(result.output)["check_bundles"]}
+        assert (tables["a"], tables["b"]) == ("prod.orders", "prod.orders")
+        return
+    assert result.exit_code == EXIT_ERROR
+    assert OUTSIDE in result.output
+    # Its own tree's file alone
+    config_path.write_text(config_path.read_text().replace(", ../shared/b.yaml", ""))
+    result = CliRunner().invoke(cli, args)
+    assert result.exit_code == 0, result.output
+    tables = [bundle["checks"][0]["table"] for bundle in json.loads(result.output)["check_bundles"]]
+    assert tables[1:] == ["prod.orders"]
