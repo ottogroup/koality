@@ -401,6 +401,9 @@ DuckDB stores persistent secrets unencrypted in `~/.duckdb/stored_secrets` and l
 `database_setup` doesn't need to repeat them. In a container, a persistent secret must be created in (or mounted
 into) the image, and prefer a provider such as `credential_chain` over a key written into the secret.
 
+A configuration is code: `database_setup` runs with these credentials whatever SQL it says. Run only configurations
+you trust; see the [Security model](security.md).
+
 ### Examples
 
 **DuckDB (in-memory with local file):**
