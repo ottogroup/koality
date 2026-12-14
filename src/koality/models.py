@@ -22,6 +22,7 @@ from pydantic import (
     ConfigDict,
     Field,
     PlainSerializer,
+    TypeAdapter,
     ValidationError,
     ValidationInfo,
     computed_field,
@@ -148,6 +149,25 @@ _YamlLoader.add_implicit_resolver(
 _YamlLoader.add_constructor("tag:yaml.org,2002:int", _construct_int)
 _YamlLoader.add_constructor("tag:yaml.org,2002:bool", _construct_bool)
 _YamlLoader.add_constructor("tag:yaml.org,2002:timestamp", _construct_timestamp)
+
+
+def yaml_list_of_scalars(text: str) -> list[str] | None:
+    """Return the text of each item of `text` if it's YAML's list of scalars (e.g. `[a, "b, c"]`), None otherwise.
+
+    Examples:
+        >>> yaml_list_of_scalars('[a, "b, c", 1]')
+        ['a', 'b, c', '1']
+        >>> yaml_list_of_scalars("[a, [b]]") is None
+        True
+
+    """
+    try:
+        node = yaml.compose(text, Loader=_YamlLoader)
+    except yaml.YAMLError:
+        return None
+    if isinstance(node, yaml.SequenceNode) and all(isinstance(item, yaml.ScalarNode) for item in node.value):
+        return [item.value for item in node.value]
+    return None
 
 
 def load_yaml(text: str, path: Path | str | None = None) -> Any:  # noqa: ANN401
@@ -339,6 +359,56 @@ RESULT_FIELDS = frozenset(
 )
 
 
+# As a field reads a boolean
+_BOOL = TypeAdapter(bool)
+
+
+class OverwrittenFilterValue(str):
+    """A filter's value as an overwrite (`-o`) gives it: text, which a filter that takes a list reads as one.
+
+    A filter with `each` or the operator IN/NOT IN, as a check's filter is merged from the defaults, reads a YAML list
+    (`[A, C]`) as its values (each item as its text, as `-o` gives a value); a comma outside of one is an error there,
+    as it may separate values or be part of one. Any other filter reads the text as written
+    (https://github.com/ottogroup/koality/issues/763).
+    """
+
+    __slots__ = ()
+
+    def read(self, settings: Mapping[str, object], *, strict: bool = True) -> str | list[str]:
+        """Return the value as the filter of `settings` (its other fields) takes it.
+
+        Not `strict`, of the defaults' filter, whose each or operator a check may change (e.g. `each: false`, or
+        `drop_filters`): a value it can't read is the text or the list of it, and its checks' filters refuse it.
+        """
+        operator = settings.get("operator")
+        try:
+            # As the field reads it, also as an overwrite gives it (e.g. "true")
+            each = _BOOL.validate_python(settings.get("each", False))
+        except ValidationError:
+            each = False
+        in_list = isinstance(operator, str) and operator.strip().upper() in ("IN", "NOT IN")
+        takes_list = each or in_list
+        value = str(self)
+        # A check's `each: false` reads a list as one result over all values (as IN), and a single value as it is
+        listing = takes_list or ("each" in settings and operator in (None, "="))
+        if (text := value.strip()).startswith("[") and text.endswith("]") and listing:
+            if (listed := yaml_list_of_scalars(text)) is not None:
+                return listed
+            if strict and takes_list:
+                msg = f"the value {value!r} from -o isn't a YAML list of values, e.g. [A, B]"
+                raise ValueError(msg)
+        elif "," in value and strict and takes_list:
+            listed_text = ", ".join(json.dumps(part.strip()) for part in value.split(","))
+            msg = (
+                f"the value {value!r} from -o is ambiguous: the filter takes a list of values (each or IN), and a "
+                f"comma may separate them or be part of one; write them as a YAML list, [{listed_text}], or one value "
+                f"with a comma quoted in one, [{json.dumps(value)}]"
+            )
+            raise ValueError(msg)
+        # One value: of IN or NOT IN, the list of it (not of none, which they refuse); of each, one result
+        return [value] if in_list and value else value
+
+
 class FilterConfig(BaseModel):
     """Configuration for a single filter.
 
@@ -395,6 +465,14 @@ class FilterConfig(BaseModel):
     parse_as_date: bool = False
     each: bool = False
     format: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def read_overwritten_value(cls, data: object) -> object:
+        """Read a value an overwrite gave as this filter takes it (`OverwrittenFilterValue`), its fields known."""
+        if isinstance(data, Mapping) and isinstance(value := data.get("value"), OverwrittenFilterValue):
+            return {**data, "value": value.read(data)}
+        return data
 
     @model_validator(mode="after")
     def validate_operator_value_combination(self) -> Self:
@@ -545,8 +623,36 @@ type CHECK = (
 )
 
 
+def _read_leniently(spec: object) -> object:
+    """Return a defaults' filter `spec` with a value an overwrite gave read as its own fields take it, not strictly."""
+    if isinstance(spec, OverwrittenFilterValue):
+        return str(spec)
+    if isinstance(spec, Mapping) and isinstance(value := spec.get("value"), OverwrittenFilterValue):
+        return {**spec, "value": value.read(spec, strict=False)}
+    return spec
+
+
 class _Defaults(BaseModel):
     filters: dict[str, FilterConfig] = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def read_overwritten_values(cls, data: object) -> object:
+        """Read the values an overwrite gave the defaults' filters leniently (`OverwrittenFilterValue.read`).
+
+        Also those of `filters_left` and `filters_right`, which the defaults keep as they are for the checks. A check's
+        own filters, merged from the defaults, read them strictly (`FilterConfig`).
+        """
+        if issubclass(cls, _Check) or not isinstance(data, Mapping):
+            return data
+        return {
+            **data,
+            **{
+                key: {name: _read_leniently(spec) for name, spec in data[key].items()}
+                for key in ("filters", "filters_left", "filters_right")
+                if isinstance(data.get(key), Mapping)
+            },
+        }
 
     @model_validator(mode="after")
     def validate_single_type_filters(self) -> Self:
@@ -696,6 +802,11 @@ class AlertConfig(BaseModel):
         return value
 
 
+# The changes since the last run a SchemaCheck with `expected: previous` counts
+# (https://github.com/ottogroup/koality/issues/631)
+SchemaChange = Literal["added", "removed", "retyped"]
+SCHEMA_CHANGES: tuple[SchemaChange, ...] = ("added", "removed", "retyped")
+
 AdaptiveMethod = Literal["iqr", "zscore", "pct_change"]
 # The longest history of adaptive thresholds, in days: ten years
 MAX_WINDOW_DAYS = 3660
@@ -829,6 +940,12 @@ def _reject_unknown_keys(data: object, allowed: frozenset[str]) -> None:
     if unknown:
         hints = []
         for key in unknown:
+            if owners := _OWN_CHECK_FIELDS.get(key):
+                # e.g. a ValueSetCheck's direction (https://github.com/ottogroup/koality/issues/744)
+                hints.append(
+                    f"{key!r} (an argument of {owners} that isn't taken from the defaults: set it on the check)",
+                )
+                continue
             close = _closest(str(key), allowed)
             hints.append(f"{key!r}" + (f" (did you mean {close!r}?)" if close else ""))
         msg = f"Unknown key(s): {', '.join(hints)}"
@@ -883,8 +1000,12 @@ class _GlobalDefaults(_Defaults):
     # most keys_limit per check (https://github.com/ottogroup/koality/issues/368)
     keys_table: str | None = None
     keys_limit: Annotated[int, Field(ge=1), NotABool] = 10_000
-    # The attached database result_table and keys_table are in, if not database_accessor's (e.g. a DuckDB file next to
-    # a read-only BigQuery source): its backend writes them and reads result_table's history for adaptive_thresholds
+    # A table that each run appends the columns of the tables of SchemaChecks with `expected: previous` to, which the
+    # next run compares with: keys_table's columns, KEYS the columns and their types as a JSON object
+    # (https://github.com/ottogroup/koality/issues/631)
+    schema_table: str | None = None
+    # The attached database result_table, keys_table and schema_table are in, if not database_accessor's (e.g. a DuckDB
+    # file next to a read-only BigQuery source): its backend writes them and reads their history
     # (https://github.com/ottogroup/koality/issues/561)
     # A plain `str | None`, which `-o result_accessor=2024` keeps as text (see `cli._STRING_FIELDS`)
     result_accessor: str | None = None
@@ -915,14 +1036,14 @@ class _GlobalDefaults(_Defaults):
 
     @model_validator(mode="after")
     def validate_result_accessor(self) -> Self:
-        """Reject an empty result_accessor, and one without result_table or keys_table, which would be ignored."""
+        """Reject an empty result_accessor, and one without result_table, keys_table or schema_table (it's ignored)."""
         if self.result_accessor is None:
             return self
         if not self.result_accessor.strip():
             msg = "result_accessor can't be empty: name an attached database, or remove it"
             raise ValueError(msg)
-        if self.result_table is None and self.keys_table is None:
-            msg = "result_accessor names the database of result_table and keys_table: set one of them"
+        if self.result_table is None and self.keys_table is None and self.schema_table is None:
+            msg = "result_accessor names the database of result_table, keys_table and schema_table: set one of them"
             raise ValueError(msg)
         return self
 
@@ -931,6 +1052,10 @@ class _GlobalDefaults(_Defaults):
         """Reject a keys_table that is the result_table, whose columns differ."""
         if self.keys_table is not None and self.keys_table.lower() == (self.result_table or "").lower():
             msg = "keys_table can't be result_table: the keys have their own columns"
+            raise ValueError(msg)
+        others = {(self.result_table or "").lower(), (self.keys_table or "").lower()}
+        if self.schema_table is not None and self.schema_table.lower() in others:
+            msg = "schema_table can't be result_table or keys_table: it's the next run's columns to compare with"
             raise ValueError(msg)
         return self
 
@@ -1731,22 +1856,27 @@ class _SchemaCheck(_Check):
     # It reads no column's values, so it takes no `cast`
     table: str
     # Each check's own: a default would repeat in every check, and the check doesn't read check_column
-    not_from_defaults: ClassVar[frozenset[str]] = frozenset({"expected", "check_column"})
-    # Each expected column with its type, as the source names it
-    expected: dict[str, str] = Field(min_length=1)
+    not_from_defaults: ClassVar[frozenset[str]] = frozenset({"expected", "check_column", "on"})
+    # Each expected column with its type, as the source names it; or `previous`: the table's columns at the last run,
+    # from schema_table (https://github.com/ottogroup/koality/issues/631)
+    expected: Annotated[dict[str, str], Field(min_length=1)] | Literal["previous"]
     # Whether the table may have columns not in `expected`; if not, each counts
     # (https://github.com/ottogroup/koality/issues/540)
     allow_extra_columns: bool = True
     # Columns the table must not have (`*` and `?` as wildcards, ignoring case), each counted
     forbidden: list[str] | None = None
+    # With `expected: previous`, the changes that count; all by default
+    on: Annotated[list[SchemaChange], Field(min_length=1)] | None = None
     # Only shown in the results
     reads_check_column: ClassVar[bool] = False
     takes_each: ClassVar[bool] = False
 
     @field_validator("expected")
     @classmethod
-    def validate_expected(cls, value: dict[str, str]) -> dict[str, str]:
+    def validate_expected(cls, value: dict[str, str] | str) -> dict[str, str] | str:
         """Reject blank columns or types, and a column named twice (names are compared ignoring case)."""
+        if isinstance(value, str):
+            return value
         if any(not column.strip() or not type_.strip() for column, type_ in value.items()):
             msg = "expected columns and types can't be blank"
             raise ValueError(msg)
@@ -1758,7 +1888,16 @@ class _SchemaCheck(_Check):
     @model_validator(mode="after")
     def validate_forbidden(self) -> Self:
         """Reject a blank forbidden column, and an expected column that is forbidden."""
-        forbidden_columns(self.forbidden, self.expected)
+        forbidden_columns(self.forbidden, self.expected if isinstance(self.expected, dict) else {})
+        return self
+
+    @model_validator(mode="after")
+    def validate_previous(self) -> Self:
+        """Reject `on` without `expected: previous`."""
+        if self.expected != "previous" and self.on is not None:
+            msg = "on (the changes that count) is for expected: previous"
+            raise ValueError(msg)
+
         return self
 
 
@@ -1797,6 +1936,21 @@ _CHECK_FIELDS_BY_TYPE = {
     for model in get_args(CHECK.__value__)
 }
 _CHECK_FIELDS = frozenset().union(*_CHECK_FIELDS_BY_TYPE.values())
+# The keys only a check sets, never the defaults (e.g. a ValueSetCheck's direction): the check types they're an
+# argument of, for an unknown key's hint
+_OWN_CHECK_FIELDS = {
+    key: "every check" if len(types) == len(_CHECK_FIELDS_BY_TYPE) else ", ".join(sorted(types))
+    for key in frozenset().union(*(model.model_fields for model in get_args(CHECK.__value__)))
+    - _CHECK_FIELDS
+    - {"check_type"}
+    if (
+        types := [
+            get_args(model.model_fields["check_type"].annotation)[0]
+            for model in get_args(CHECK.__value__)
+            if key in model.model_fields
+        ]
+    )
+}
 _CHECK_MODELS_BY_TYPE = {
     get_args(model.model_fields["check_type"].annotation)[0]: model for model in get_args(CHECK.__value__)
 }
@@ -2474,6 +2628,19 @@ class Config(BaseModel):
             check.adaptive_thresholds is not None for bundle in self.check_bundles for check in bundle.checks
         ):
             msg = "adaptive_thresholds read the checks' earlier results from result_table: set defaults.result_table"
+            raise ValueError(msg)
+        return self
+
+    @model_validator(mode="after")
+    def validate_previous_schemas_have_a_table(self) -> Self:
+        """Reject a SchemaCheck with `expected: previous` without schema_table, which has the last run's columns."""
+        if self.defaults.schema_table is None and any(
+            getattr(check, "expected", None) == "previous" for bundle in self.check_bundles for check in bundle.checks
+        ):
+            msg = (
+                "A SchemaCheck with expected: previous compares with the columns in schema_table: set "
+                "defaults.schema_table"
+            )
             raise ValueError(msg)
         return self
 

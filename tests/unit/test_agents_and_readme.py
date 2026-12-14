@@ -83,6 +83,17 @@ def test_the_readme_counts_the_check_types() -> None:
     assert f"**{count} check types:**" in (ROOT / "README.md").read_text()
 
 
+def test_the_docs_landing_page_counts_the_check_types_and_names_commands_as_they_are() -> None:
+    """As the README does, without a bare `koality` command (https://github.com/ottogroup/koality/issues/748)."""
+    text = (ROOT / "docs" / "index.md").read_text()
+    count = len([name for name in CHECK_MAP if name not in DEPRECATED_CHECK_TYPES])
+
+    assert f"**{count} check types:**" in text
+    assert f"{count} check types:" in text[text.index("## Available Checks") :]
+    assert "custom check types" not in text
+    assert [command for command in re.findall(r"`koality (\w+)", text) if command not in cli.commands] == []
+
+
 def test_the_readme_lists_every_command() -> None:
     """Each command and subcommand of `koality --help` (https://github.com/ottogroup/koality/issues/660)."""
     commands = _table_rows((ROOT / "README.md").read_text(), "| Command | What it does |")

@@ -2,12 +2,13 @@
 """The default backend: any database DuckDB attaches as a catalog (DuckDB files, Postgres, MySQL, SQLite, ...)."""
 
 import contextlib
+import copy
 import datetime as dt
 import itertools
+import json
 import logging
 import math
 import random
-import re
 import time
 import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -31,6 +32,7 @@ from koality.models import DatabaseProvider
 from koality.utils import (
     FilterAtSource,
     SqlDialect,
+    column_names,
     filter_values,
     identifier_selects,
     qualify_table_name,
@@ -64,22 +66,76 @@ _FLOAT_IN_DOUBLE = frozenset({"mysql", "postgres"})
 # Postgres's text types (by `pg_type.typname`) that compare otherwise than DuckDB, which reads them as VARCHAR: citext
 # case-insensitively, character(n) (bpchar) without trailing blanks (https://github.com/ottogroup/koality/issues/706)
 _POSTGRES_LOOSE_TEXT = ("citext", "bpchar")
-# A quoted name or a word of a filter's column, which may be an expression: more names than DuckDB's parser finds
-# (`executor._referenced_columns`, which a backend can't import), never fewer
-_COLUMN_NAME = re.compile(r'"((?:[^"]|"")*)"|([^\W\d][\w$]*)')
 
 
-def _column_names(column: str) -> set[str]:
-    """Return the lower-cased names `column` (a name, a struct field's path or an expression) may reference.
+# Table functions of the extensions whose scans take filters, by prefix, with their database's type
+_SCAN_FUNCTIONS = {"postgres_": "postgres", "mysql_": "mysql", "mssql_": "mssql"}
 
-    Every quoted name and word of it, so also e.g. a function's name: more than it references, never fewer.
+
+def _view_tables(sql: str) -> list[tuple[str, str, str, str | None]] | None:
+    """Return the tables the query of a view's `sql` (`CREATE VIEW ... AS <query>`) reads; None if it can't be parsed.
+
+    Each as its catalog, schema and name (empty if not given), or a table function as its name (lower-cased).
 
     Examples:
-        >>> sorted(_column_names('CAST("Status" AS VARCHAR)')), sorted(_column_names("Größe"))
-        (['as', 'cast', 'status', 'varchar'], ['größe'])
+        >>> _view_tables('CREATE VIEW "v AS w" (x) AS SELECT * FROM src.paths JOIN postgres_scan(1, 2, 3) ON true;')
+        [('', 'src', 'paths', None), ('', '', '', 'postgres_scan')]
 
     """
-    return {(quoted.replace('""', '"') or word).lower() for quoted, word in _COLUMN_NAME.findall(column)}
+    encoded = sql.encode()
+    # At byte offsets, each token up to the next
+    tokens = [*duckdb.tokenize(sql), (len(encoded), None)]
+    # The query after the first keyword AS, as the view's name and columns are names
+    start = next(
+        (
+            end
+            for (position, kind), (end, _) in itertools.pairwise(tokens)
+            if kind == duckdb.token_type.keyword and encoded[position:end].strip().upper() == b"AS"
+        ),
+        None,
+    )
+    if start is None:
+        return None
+    return _query_tables(encoded[start:].decode().strip().removesuffix(";"))
+
+
+def _query_tables(query: str) -> list[tuple[str, str, str, str | None]] | None:
+    """Return the tables `query` reads (see `_view_tables`); None if DuckDB can't parse it."""
+    with duckdb.connect() as connection:
+        (serialized,) = connection.execute("SELECT json_serialize_sql(?)", [query]).fetchone()  # ty:ignore[not-iterable]
+    parsed = json.loads(serialized)
+    if parsed.get("error"):
+        return None
+    tables: list[tuple[str, str, str, str | None]] = []
+    pending: list[object] = [parsed]
+    while pending:
+        node = pending.pop(0)
+        if isinstance(node, list):
+            pending[:0] = node
+            continue
+        if not isinstance(node, dict):
+            continue
+        if node.get("type") == "BASE_TABLE":
+            tables.append((node.get("catalog_name") or "", node.get("schema_name") or "", node["table_name"], None))
+        elif node.get("type") == "TABLE_FUNCTION":
+            function = node.get("function") or {}
+            tables.append(("", "", "", str(function.get("function_name", "")).lower()))
+        pending[:0] = list(node.values())
+    return tables
+
+
+def _table_candidates(catalog: str, schema: str, view: tuple[str, str, str]) -> list[tuple[str, str | None]]:
+    """Return the catalogs (with the schema, if known) a table a view names with `catalog` and `schema` may be in.
+
+    `view` is the view's catalog and schema, and the session's current database.
+    """
+    if catalog:
+        return [(catalog, schema or None)]
+    view_catalog, view_schema, current = view
+    if schema:
+        # `catalog.table`, or `schema.table` of the view's catalog
+        return [(schema, None), (view_catalog, schema)]
+    return [(view_catalog, view_schema), (current, None)]
 
 
 def _negative_infinity(value: object) -> bool:
@@ -191,7 +247,7 @@ class DuckDBBackend(Backend):
         self.compares_text_exactly = catalog_type not in _COLLATED_LITERALS
         self.counts_distinct_exactly = catalog_type not in _COLLATED_DISTINCT
         self._tells_text = self.compares_text_exactly and catalog_type not in _NO_TYPEOF_AGGREGATES
-        self._catalog_types: dict[str | None, str] = {}
+        self._catalog_types: dict[str | None, frozenset[str]] = {}
         self._column_kinds: dict[str, dict[str, set[str]] | None] = {}
 
     def through_day(self, column: str, day: str, time_zone: str | None = None) -> str:
@@ -207,8 +263,30 @@ class DuckDBBackend(Backend):
         """
         return SqlDialect.is_text(self, column) if self._tells_text else None
 
+    def for_table(self, table: str | None) -> "DuckDBBackend":
+        """Return this backend as it computes a check's value on `table`, by the type of the database it's in.
+
+        `compares_text_exactly`, `counts_distinct_exactly` and `is_text` are the accessor's and those of the type of the
+        database `table` is in, or of a DuckDB view's tables (`_catalog_types_of`), e.g. SQL Server's collation for a
+        table qualified into an attached SQL Server while the accessor is a DuckDB file
+        (https://github.com/ottogroup/koality/issues/715).
+        """
+        types = self._catalog_types_of(table)
+        exactly = self.compares_text_exactly and not types & _COLLATED_LITERALS
+        distinct = self.counts_distinct_exactly and not types & _COLLATED_DISTINCT
+        tells = self._tells_text and exactly and not types & _NO_TYPEOF_AGGREGATES
+        if (exactly, distinct, tells) == (self.compares_text_exactly, self.counts_distinct_exactly, self._tells_text):
+            return self
+        dialect = copy.copy(self)
+        dialect.compares_text_exactly, dialect.counts_distinct_exactly, dialect._tells_text = exactly, distinct, tells  # noqa: SLF001
+        return dialect
+
     def filter_at_source(self, config: Mapping[str, Any], table: str | None = None) -> FilterAtSource:
         """Return how the source applies the filter `config` (see `SqlDialect.filter_at_source`).
+
+        By the type of the database `table` is in (`for_table`), e.g. SQL Server's collation
+        (https://github.com/ottogroup/koality/issues/715), or of the tables a DuckDB view reads, into whose scans DuckDB
+        pushes a filter on the view (`_catalog_types_of`, https://github.com/ottogroup/koality/issues/713).
 
         Also "none" for a value the catalog's extension writes wrongly into the filter it pushes into its scan of the
         table, which koality's staged queries take: a text value with a backslash for MySQL and MariaDB, which read it
@@ -224,38 +302,37 @@ class DuckDBBackend(Backend):
         `=`, `IN` and (but on `character(n)`) `LIKE` "wider", the others "none"
         (https://github.com/ottogroup/koality/issues/706).
         """
-        at_source = super().filter_at_source(config, table)
+        at_source = SqlDialect.filter_at_source(self.for_table(table), config, table)
         values = filter_values(config)
         # IS NULL and IS NOT NULL are exact; an identifier filter only naming the results writes no condition
         names_only = config.get("type") == "identifier" and not identifier_selects(config)
         if at_source == "none" or config.get("type") == "date" or names_only or all(v is None for v in values):
             return at_source
-        catalog_type = self._catalog_type(table)
-        if catalog_type in _BACKSLASH_ESCAPES and any(isinstance(value, str) and "\\" in value for value in values):
+        types = self._catalog_types_of(table)
+        if types & _BACKSLASH_ESCAPES and any(isinstance(value, str) and "\\" in value for value in values):
             return "none"
-        if catalog_type == "postgres" and any(_negative_infinity(value) for value in values):
+        if "postgres" in types and any(_negative_infinity(value) for value in values):
             return "none"
         column = config.get("column")
-        if table is None or catalog_type not in _FLOAT_IN_DOUBLE or not isinstance(column, str):
+        if table is None or not types & _FLOAT_IN_DOUBLE or not isinstance(column, str):
             return at_source
-        kinds = self._column_kinds_of(table, catalog_type)
+        kinds = self._column_kinds_of(table, types)
         # Not sent if the types aren't known
-        referenced = (
-            {"unknown"} if kinds is None else set().union(*(kinds.get(n, set()) for n in _column_names(column)))
-        )
+        referenced = {"unknown"} if kinds is None else set().union(*(kinds.get(n, set()) for n in column_names(column)))
         if referenced and referenced <= {"citext", "bpchar"}:
             # Postgres matches a pattern on character(n) with its trailing blanks, which DuckDB doesn't read
             wider = ("=", "IN") if "bpchar" in referenced else ("=", "IN", "LIKE")
             return "wider" if config.get("operator", "=") in wider else "none"
         return "none" if referenced else at_source
 
-    def _column_kinds_of(self, table: str, catalog_type: str) -> dict[str, set[str]] | None:
+    def _column_kinds_of(self, table: str, catalog_types: frozenset[str]) -> dict[str, set[str]] | None:
         """Return the lower-cased columns of `table` whose filters its catalog's extension may push wrongly, by kinds.
 
         "float" for a `FLOAT` (by `column_types`), "enum" for an ENUM of Postgres, and "citext" or "bpchar" for a
         Postgres `citext` or `character(n)` column (also of a domain over one), which DuckDB reads as VARCHAR, so
         they're looked up in Postgres's catalog (`postgres_query`); a set, for columns whose names differ only in case.
-        If that lookup fails, "unknown" for each text column. None if the table's types can't be read (e.g. `table`
+        If that lookup fails, or `table` is a DuckDB view over a Postgres table (`catalog_types`, see
+        `_catalog_types_of`), "unknown" for each text column. None if the table's types can't be read (e.g. `table`
         can't be read, which its fetch reports).
         """
         if table not in self._column_kinds:
@@ -265,10 +342,16 @@ class DuckDBBackend(Backend):
                 for column, type_ in types.items():
                     if type_ == "FLOAT":
                         kinds.setdefault(column.lower(), set()).add("float")
-                    elif catalog_type == "postgres" and type_.startswith("ENUM("):
+                    elif "postgres" in catalog_types and type_.startswith("ENUM("):
                         kinds.setdefault(column.lower(), set()).add("enum")
-                if catalog_type == "postgres":
-                    kinds_of_text = self._postgres_text_kinds(table, [c for c, t in types.items() if t == "VARCHAR"])
+                if "postgres" in catalog_types:
+                    text_columns = [c for c, t in types.items() if t == "VARCHAR"]
+                    kinds_of_text = (
+                        self._postgres_text_kinds(table, text_columns)
+                        if catalog_types == {"postgres"}
+                        # Of a view, whose columns' Postgres types aren't looked up
+                        else [(column.lower(), "unknown") for column in text_columns]
+                    )
                     for column, kind in kinds_of_text:
                         kinds.setdefault(column, set()).add(kind)
             except duckdb.InterruptException:
@@ -333,20 +416,112 @@ class DuckDBBackend(Backend):
         ).fetchall()
         return [(str(name).lower(), str(type_name)) for name, type_name in rows]
 
-    def _catalog_type(self, table: str | None) -> str:
-        """Return the type of the attached database `table` is in (the accessor's without a table), lower-cased."""
+    def _catalog_types_of(self, table: str | None) -> frozenset[str]:
+        """Return the lower-cased types of the attached databases a query of `table` reads (the accessor's without one).
+
+        The type of the database `table` is in; of a DuckDB view, also those of the tables it reads, also through other
+        views (`_view_types`): DuckDB pushes a filter on the view into their scans
+        (https://github.com/ottogroup/koality/issues/713).
+        """
         if table not in self._catalog_types:
             type_ = self.database_provider.type if self.database_provider is not None else None
+            types: set[str] = set()
             if table is not None:
                 try:
-                    type_ = self._database_of(table)[1] or type_
+                    found = self._database_of(table)[1]
+                    type_ = found or type_
+                    if found == "duckdb" and (name := self._attached_database(table)[0]) is not None:
+                        _, parts = split_catalog(self.database_accessor, table)
+                        # Without an accessor, `catalog.table`
+                        if len(parts) == _CATALOG_TABLE_PARTS and parts[0].lower() == name.lower():
+                            parts = parts[1:]
+                        types = self._view_types(name, parts[-2] if len(parts) > 1 else None, parts[-1], set())
                 except duckdb.InterruptException:
                     raise
                 except (duckdb.Error, ValueError):
                     # E.g. a malformed name, the check's own query's error
                     pass
-            self._catalog_types[table] = str(type_ or "").lower()
+            self._catalog_types[table] = frozenset({str(type_ or "").lower(), *types})
         return self._catalog_types[table]
+
+    def _view_types(self, catalog: str, schema: str | None, name: str, seen: set[tuple[str, ...]]) -> set[str]:
+        """Return the lower-cased types of the databases the tables of the DuckDB view `name` read are in, if it's one.
+
+        Of the view in `catalog` (and `schema`, if given; a TEMP view too without), and of the views and table macros
+        it reads, which `seen` collects (`_types_read_by`).
+        """
+        key = ("view", catalog.lower(), (schema or "").lower(), name.lower())
+        if key in seen:
+            return set()
+        seen.add(key)
+        catalogs = [catalog] if schema is not None else [catalog, "temp"]
+        views = self.duckdb_client.execute(
+            "SELECT database_name, schema_name, sql FROM duckdb_views() WHERE NOT internal"  # noqa: S608 - parameters
+            f" AND lower(database_name) IN ({', '.join('lower(?)' for _ in catalogs)}) AND lower(view_name) = lower(?)"
+            + (" AND lower(schema_name) = lower(?)" if schema is not None else ""),
+            [*catalogs, name, *([schema] if schema is not None else [])],
+        ).fetchall()
+        types: set[str] = set()
+        for view_catalog, view_schema, sql in views:
+            types |= self._types_read_by(_view_tables(str(sql)), str(view_catalog), str(view_schema), seen)
+        return types
+
+    def _types_read_by(
+        self,
+        tables: list[tuple[str, str, str, str | None]] | None,
+        catalog: str,
+        schema: str,
+        seen: set[tuple[str, ...]],
+    ) -> set[str]:
+        """Return the lower-cased types of the databases `tables` (of a view or a macro in `catalog.schema`) are in.
+
+        A table named without a catalog counts as in each database it may be in; one in a DuckDB database may be a
+        view (`_view_types`). A table function by its extension's prefix (e.g. `postgres_scan`), or as the table macro
+        of that name; tables DuckDB can't parse (None) as every attached database's.
+        """
+        databases = self._attached_types()
+        if tables is None:
+            return set(databases.values())
+        current = str(self.duckdb_client.execute("SELECT current_database()").fetchall()[0][0])
+        types: set[str] = set()
+        for table_catalog, table_schema, table_name, function in tables:
+            if function is not None:
+                types.update(type_ for prefix, type_ in _SCAN_FUNCTIONS.items() if function.startswith(prefix))
+                types |= self._macro_types(function, seen)
+                continue
+            candidates = _table_candidates(table_catalog, table_schema, (catalog, schema, current))
+            for candidate, candidate_schema in candidates:
+                type_ = databases.get(candidate.lower())
+                if type_ is not None:
+                    types.add(type_)
+                if type_ == "duckdb":
+                    types |= self._view_types(candidate, candidate_schema, table_name, seen)
+        return types
+
+    def _macro_types(self, name: str, seen: set[tuple[str, ...]]) -> set[str]:
+        """Return the lower-cased types of the databases the table macro `name` reads tables of, if it's one."""
+        key = ("macro", name.lower())
+        if key in seen:
+            return set()
+        seen.add(key)
+        macros = self.duckdb_client.execute(
+            "SELECT database_name, schema_name, macro_definition FROM duckdb_functions() "
+            "WHERE function_type = 'table_macro' AND NOT internal AND lower(function_name) = lower(?)",
+            [name],
+        ).fetchall()
+        types: set[str] = set()
+        for macro_catalog, macro_schema, definition in macros:
+            types |= self._types_read_by(_query_tables(str(definition)), str(macro_catalog), str(macro_schema), seen)
+        return types
+
+    def _attached_types(self) -> dict[str, str]:
+        """Return the lower-cased type of each attached database, by its lower-cased name."""
+        return {
+            str(database).lower(): str(type_).lower()
+            for database, type_ in self.duckdb_client.execute(
+                "SELECT database_name, type FROM duckdb_databases()",
+            ).fetchall()
+        }
 
     def table_ref(self, table: str) -> str:
         """Return `table` qualified with the accessor catalog, or a TEMP table of that name if only that exists."""
@@ -409,26 +584,36 @@ class DuckDBBackend(Backend):
             else quote_identifier(name)
             for name in HISTORY_COLUMNS
         )
-        metric_placeholders = ", ".join("?" for _ in metric_names)
         key_values: list[str] = []
 
         def parameter(value: str) -> str:
             key_values.append(value)
             return "?"
 
+        # DuckDB pushes the conditions into the scan of a MySQL or Postgres table, whose extension writes a backslash
+        # in them unescaped (`_BACKSLASH_ESCAPES`): one with a value with a backslash isn't sent, `koality.adaptive`
+        # selects the checks' rows by key anyway (https://github.com/ottogroup/koality/issues/737)
+        escapes = bool(self._catalog_types_of(result_table) & _BACKSLASH_ESCAPES)
+
+        def sendable(value: str) -> bool:
+            return not escapes or "\\" not in value
+
+        metrics = ""
+        if all(sendable(name) for name in metric_names):
+            metrics = f' AND "METRIC_NAME" IN ({", ".join(parameter(name) for name in metric_names)})'
         keys = result_key_conditions(
             result_keys,
             {"TABLE": '"TABLE"', "COLUMN": '"COLUMN"', "IDENTIFIER": quote_identifier(identifier_column)},
             parameter,
+            sendable=sendable,
         )
         sql = (
             f"SELECT {selected} FROM {target} "  # noqa: S608
-            'WHERE TRY_CAST("DATE" AS DATE) >= ? AND TRY_CAST("DATE" AS DATE) < ? '
-            f'AND "METRIC_NAME" IN ({metric_placeholders}){keys} '
+            f'WHERE TRY_CAST("DATE" AS DATE) >= ? AND TRY_CAST("DATE" AS DATE) < ?{metrics}{keys} '
             """AND "RESULT" <> 'ERROR' AND "VALUE" IS NOT NULL"""
         )
         try:
-            rows = self.duckdb_client.execute(sql, [*dates, *metric_names, *key_values]).fetchall()
+            rows = self.duckdb_client.execute(sql, [*dates, *key_values]).fetchall()
         except duckdb.CatalogException as e:
             if not self._table_exists(target):
                 # No run has written results yet

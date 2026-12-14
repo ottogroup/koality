@@ -93,7 +93,9 @@ check's value: the rows a filter fetches are filtered again in DuckDB, where the
 would also count the rows with `'OK'` and `'ok '`, and a `DuplicateCheck` would count them as one value. So with
 `aggregate_at_source`, koality doesn't compute a check at SQL Server that has a filter on a text value (a date filter
 is fine), compares text with a `ValueSetCheck`'s values or a `RangeRatioCheck`'s bounds or counts distinct values;
-their rows are fetched, and the values are DuckDB's ([#476](https://github.com/ottogroup/koality/issues/476)). A
+their rows are fetched, and the values are DuckDB's ([#476](https://github.com/ottogroup/koality/issues/476)), also
+for a table qualified into an attached SQL Server from another `database_accessor`, or under a DuckDB view
+([#715](https://github.com/ottogroup/koality/issues/715)). A
 `ReconciliationCheck`'s or `RowDiffCheck`'s side in SQL Server (`left_accessor` or `right_accessor`) is read there:
 its aggregate, or its rows' compared columns. With a filter on a text value, its rows are fetched instead (the
 columns it reads, all of a `ReconciliationCheck`'s unless it names them in `columns_left` or `columns_right`), and

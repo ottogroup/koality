@@ -45,5 +45,7 @@ WHERE
 
 ## Pitfalls
 
-- The value is compared as a number, so the column must be numeric: a date or text column stops the run with an error
-  ([an issue](https://github.com/ottogroup/koality/issues/200)).
+- The value is compared as a number, so the column must be numeric: a date column, or a text column whose
+  value isn't a number, is the check's error (`ERROR`: `the value ... is not a number`), and the other checks run; a
+  text column of numbers is compared by its text, where `'9'` is above `'10'`
+  ([#200](https://github.com/ottogroup/koality/issues/200)).

@@ -334,6 +334,23 @@ def _write(tmp_path: Path, checks: list[dict[str, Any]]) -> Path:
     return path
 
 
+def test_an_overwrite_lists_the_values(tmp_path: Path) -> None:
+    """As a YAML list; a comma alone, which may be part of a value, is refused (https://github.com/ottogroup/koality/issues/763)."""
+    path = _write(tmp_path, [ROWS])
+    runner = CliRunner()
+
+    listed = runner.invoke(
+        cli,
+        ["run", "--config_path", str(path), "--bundle", "b", "--format", "json", "-o", "shop=[A, B]"],
+    )
+    ambiguous = runner.invoke(cli, ["run", "--config_path", str(path), "-o", "shop=A,B"])
+
+    assert listed.exit_code == 0, listed.output
+    assert [record["identifier"] for record in json.loads(listed.stdout)["checks"]] == ["shop=A", "shop=B"]
+    assert ambiguous.exit_code == 2
+    assert 'write them as a YAML list, ["A", "B"]' in ambiguous.output
+
+
 def test_selection_and_days_run_every_value(tmp_path: Path) -> None:
     """`--tag` selects the check with its values, and `--from/--to` runs them per day."""
     path = _write(tmp_path, [{**ROWS, "tags": ["shops"]}])

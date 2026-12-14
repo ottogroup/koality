@@ -33,11 +33,27 @@ def _run(conn: duckdb.DuckDBPyConnection, accessor: str, *checks: dict[str, Any]
         ({"x": {"column": "nope", "value": "A"}}, "status"),
         ({"x": {"column": "amount", "value": "abc"}}, "status"),
         ({"d": {"column": "day_text", "value": "2024-01-10", "type": "date"}}, "status"),
+        ({"x": {"column": "amount > 0", "value": True}}, "status"),
+        ({"x": {"column": "nope(amount)", "value": 1}}, "status"),
+        ({"x": {"column": "CAST(amount AS decimla)", "value": 1}}, "status"),
+        ({"d": {"column": "day_text", "value": "2024-01-10", "type": "date", "format": "%Y-%m-%d"}}, "status"),
     ],
-    ids=["misspelled filter column", "value that can't be cast", "malformed date in the data"],
+    ids=[
+        "misspelled filter column",
+        "value that can't be cast",
+        "malformed date in the data",
+        "filter column that's a syntax error",
+        "filter column calling a missing function",
+        "filter column of a missing type",
+        "date not matching the format",
+    ],
 )
 def test_a_filter_that_fails_errors_only_its_check(filters: dict[str, Any], column: str) -> None:
-    """The others run (https://github.com/ottogroup/koality/issues/428)."""
+    """The others run.
+
+    https://github.com/ottogroup/koality/issues/428, https://github.com/ottogroup/koality/issues/747,
+    https://github.com/ottogroup/koality/issues/749
+    """
     conn = duckdb.connect()
     conn.execute(
         "CREATE TABLE orders AS SELECT * FROM (VALUES ('A', 1.5, '2024-01-10', 'x'), ('B', 2.5, 'n/a', NULL)) "
@@ -50,6 +66,65 @@ def test_a_filter_that_fails_errors_only_its_check(filters: dict[str, Any], colu
         {"check_type": "NullRatioCheck", "table": "orders", "check_column": column, "filters": filters},
     )
     assert [result["RESULT"] for result in results] == ["SUCCESS", "ERROR"]
+
+
+def _run_with_accessor(day: dict[str, Any]) -> list[dict[str, Any]]:
+    conn = duckdb.connect()
+    conn.execute(
+        "ATTACH ':memory:' AS src; "
+        "CREATE TABLE src.orders AS SELECT * FROM (VALUES (20240110, 1), (0, 2)) AS t(day_number, id); "
+        "CREATE TABLE src.customers AS SELECT DATE '2024-01-10' AS day, 1 AS id",
+    )
+    return _run(
+        conn,
+        "src",
+        {"check_type": "CountCheck", "table": "orders", "check_column": "*", "filters": {"d": day}},
+        {
+            "check_type": "CountCheck",
+            "table": "customers",
+            "check_column": "*",
+            "filters": {"d": {"column": "day", "value": "2024-01-10", "type": "date"}},
+        },
+    )
+
+
+def test_a_date_not_matching_its_format_in_a_fetch_errors_only_its_tables_checks() -> None:
+    """With a database_accessor, the checks reading the table's rows; the other tables' run.
+
+    https://github.com/ottogroup/koality/issues/749
+    """
+    day = {"column": "day_number", "value": "2024-01-10", "type": "date", "format": "%Y%m%d"}
+
+    results = _run_with_accessor(day)
+
+    assert [(result["TABLE"], result["RESULT"]) for result in results] == [
+        ("orders", "ERROR"),
+        ("customers", "SUCCESS"),
+    ]
+
+
+def test_an_sql_error_of_a_fetch_still_stops_the_run() -> None:
+    """The table's checks share the fetch, so it can't tell whose filter it is.
+
+    https://github.com/ottogroup/koality/issues/766
+    """
+    with pytest.raises(DatabaseError, match="Failed to load data for table orders"):
+        _run_with_accessor({"column": "nope", "value": "2024-01-10", "type": "date"})
+
+
+def test_a_broken_source_file_stops_the_run(tmp_path: Path) -> None:
+    """Not the check's error: DuckDB raises it as invalid input, as a date not matching its format.
+
+    https://github.com/ottogroup/koality/issues/749
+    """
+    path = (tmp_path / "orders.parquet").as_posix()
+    conn = duckdb.connect()
+    conn.execute(f"COPY (SELECT 1 AS id) TO '{path}' (FORMAT parquet)")
+    conn.execute(f"CREATE VIEW orders AS SELECT * FROM read_parquet('{path}')")  # noqa: S608 - the test's own path
+    Path(path).write_bytes(b"not parquet")
+
+    with pytest.raises(DatabaseError, match="data check query on orders"):
+        _run(conn, "", {"check_type": "CountCheck", "table": "orders", "check_column": "*", "filters": {}})
 
 
 def test_a_misspelled_check_column_of_an_iqr_outlier_check_errors_only_it() -> None:

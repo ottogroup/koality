@@ -23,4 +23,4 @@ AVG(CASE WHEN amount >= 0 AND amount <= 30 THEN 1e0 ELSE 0e0 END)
 AVG(CASE WHEN amount >= 0 AND amount <= 30 THEN 1e0 ELSE 0e0 END)
 
 -- source aggregate (snowflake)
-AVG(CASE WHEN amount >= 0 AND amount <= 30 THEN 1e0 ELSE 0e0 END)
+AVG(CASE WHEN amount >= 0 AND amount <= 30 THEN CAST(1 AS DOUBLE) ELSE CAST(0 AS DOUBLE) END)

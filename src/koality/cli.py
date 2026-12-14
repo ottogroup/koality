@@ -39,7 +39,6 @@ import re
 import signal
 import sys
 import threading
-import traceback
 import uuid
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -49,7 +48,7 @@ from typing import Annotated, Any, Literal, NoReturn, Union, get_args, get_origi
 import click
 import duckdb
 import yaml
-from pydantic import TypeAdapter, ValidationError
+from pydantic import ValidationError
 from yaml.nodes import ScalarNode, SequenceNode
 
 from koality.alerts import url_warnings
@@ -70,12 +69,14 @@ from koality.explain import failed_plans, to_json, to_text
 from koality.extensions import SETUP_INSTALL_HINT, ExtensionError, connect, interrupt_connections, load_extensions
 from koality.init import TEMPLATE, propose_config
 from koality.models import (
+    _BOOL,
     _CHECK_FIELDS,
     CHECK,
     SCHEMA_URL,
     Config,
     DiagnosticsConfig,
     ExtensionConfig,
+    OverwrittenFilterValue,
     _did_you_mean,
     _GlobalDefaults,
     _names,
@@ -85,9 +86,13 @@ from koality.models import (
     include_bundles,
     included_bundles_note,
     load_yaml,
+    yaml_list_of_scalars,
 )
 from koality.report import REPORT_FORMATS, ReportFormat, render
 from koality.utils import (
+    EscapingFormatter,
+    escaped_error,
+    escaped_traceback,
     fixed_time_zone,
     mask_values,
     parse_date,
@@ -247,7 +252,11 @@ def cli(ctx: click.Context) -> None:
     """
     # Here, not when koality is imported, which mustn't change an application's logging
     # (https://github.com/ottogroup/koality/issues/555)
-    logging.basicConfig(level=logging.INFO)
+    # Its handler escapes control characters, e.g. of a traceback quoting the data
+    # (https://github.com/ottogroup/koality/issues/739)
+    handler = logging.StreamHandler()
+    handler.setFormatter(EscapingFormatter(logging.BASIC_FORMAT))
+    logging.basicConfig(level=logging.INFO, handlers=[handler])
     _stop_on_signals(ctx)
 
 
@@ -512,7 +521,7 @@ def run(
         if isinstance(e, RuntimeError) and str(e) == "Query interrupted":
             _exit_interrupted()
         # Keep the traceback, but don't exit with 1, which means "checks failed"
-        click.echo(_mask_variables(traceback.format_exc(), variables), err=True)
+        click.echo(_mask_variables(escaped_traceback(e), variables), err=True)
         raise SystemExit(EXIT_ERROR) from e
     except KeyboardInterrupt:
         _exit_interrupted()
@@ -627,7 +636,7 @@ def _with_causes(error: BaseException) -> str:
     E.g. a backend's DatabaseError, with DuckDB's error as its cause, that the run wraps as "Failed to load data for
     table ..." (https://github.com/ottogroup/koality/issues/595). An ExtensionError's message already repeats its cause.
     """
-    text = str(error)
+    text = _error_text(error)
     top = error
     seen = {id(error)}
     while isinstance(error, KoalityError) and error.__cause__ and not isinstance(error, ExtensionError):
@@ -637,10 +646,20 @@ def _with_causes(error: BaseException) -> str:
         seen.add(id(error))
         # Not a cause the message already ends with, e.g. that of the error naming a check's bundle, which ends with
         # the check's own error (https://github.com/ottogroup/koality/issues/639), or is, e.g. a DatabaseSetupError's
-        if text != str(error) and not text.endswith(f": {error}"):
-            text += f": {error}"
+        if text != _error_text(error) and not text.endswith(f": {_error_text(error)}"):
+            text += f": {_error_text(error)}"
     # E.g. the attached databases of a missing table's (https://github.com/ottogroup/koality/issues/659)
     return "\n".join([text, *getattr(top, "__notes__", [])])
+
+
+def _error_text(error: BaseException) -> str:
+    """Return `error`'s text with its control characters escaped, as it may quote the data's values.
+
+    A configuration's validation or YAML error as it is, whose lines are pydantic's or PyYAML's, and an extension's,
+    which escapes DuckDB's (https://github.com/ottogroup/koality/issues/739).
+    """
+    own = ValidationError | yaml.YAMLError | ExtensionError
+    return str(error) if isinstance(error, own) else escaped_error(error)
 
 
 def _write_report(check_executor: CheckExecutor, report_format: ReportFormat, output: Path | None) -> None:
@@ -993,10 +1012,6 @@ def _inherit_mapping(target: object, parts: list[str], *levels: dict[str, Any]) 
             return
 
 
-# As the config reads a boolean (e.g. diagnostics: false)
-_BOOL = TypeAdapter(bool)
-
-
 def _reads_as_false(value: object) -> bool:
     """Return whether the config reads `value` as false, also as an overwrite leaves it (e.g. "false", "off", 0).
 
@@ -1150,6 +1165,9 @@ def _set_filter_field(
         # Left for the config's validation to report
         return
 
+    if field_name == "value":
+        # Read as a list where the check's filter, merged from the defaults, takes one (`OverwrittenFilterValue`)
+        value = OverwrittenFilterValue(value)
     if filter_name not in filters:
         # Filter doesn't exist - create it with the specified field
         # This handles cases where the filter is inherited from defaults
@@ -1190,10 +1208,11 @@ def _set_single_field(
     filters = target.get("filters")
     if isinstance(filters, dict) and field_name in filters:
         filter_config = filters[field_name]
+        # Read as a list where the check's filter, merged from the defaults, takes one (`OverwrittenFilterValue`)
         if isinstance(filter_config, dict):
-            filter_config["value"] = value
+            filter_config["value"] = OverwrittenFilterValue(value)
         else:
-            filters[field_name] = value
+            filters[field_name] = OverwrittenFilterValue(value)
     elif (
         is_check_level
         and field_name not in _KNOWN_CHECK_FIELDS
@@ -1271,13 +1290,8 @@ def _list_of_names(value: str) -> list[str] | str:
     """
     if not ((text := value.strip()).startswith("[") and text.endswith("]")):
         return _names(value)  # ty:ignore[invalid-return-type] (a list, of text)
-    try:
-        node = yaml.compose(text, Loader=_YamlLoader)
-    except yaml.YAMLError:
-        return value
-    if isinstance(node, SequenceNode) and all(isinstance(item, ScalarNode) for item in node.value):
-        return [item.value for item in node.value]
-    return value
+    listed = yaml_list_of_scalars(text)
+    return value if listed is None else listed
 
 
 def _convert_value(field_name: str, value: str, *, of_model: bool = True) -> str | int | float | list[str]:
@@ -1456,7 +1470,7 @@ def validate(  # noqa: C901, PLR0912, PLR0915
         # Settings that don't work together (or values such as an unparsable date) are only found when the
         # checks are created, and result_table and keys_table when the executor is
         create_checks(config)
-        for name in ("result_table", "keys_table"):
+        for name in ("result_table", "keys_table", "schema_table"):
             if (table := getattr(config.defaults, name)) is not None:
                 validate_table_name(table, name)
     except click.UsageError:
@@ -1476,7 +1490,7 @@ def validate(  # noqa: C901, PLR0912, PLR0915
         _exit_interrupted()
     except Exception as e:
         # Keep the traceback, but exit with 2 like `koality run` instead of Click's 1
-        click.echo(_mask_variables(traceback.format_exc(), variables), err=True)
+        click.echo(_mask_variables(escaped_traceback(e), variables), err=True)
         raise SystemExit(EXIT_ERROR) from e
     # A valid configuration that uses e.g. a deprecated check type (https://github.com/ottogroup/koality/issues/452)
     for deprecation in config.deprecations():
@@ -1497,7 +1511,7 @@ def validate(  # noqa: C901, PLR0912, PLR0915
         if _is_interruption(e):
             _exit_interrupted()
         cause = f": {e.__cause__}" if isinstance(e, DatabaseError) and e.__cause__ and not _says_its_cause(e) else ""
-        msg = f"Could not check the queries of '{config_path}' on its database: {e}{cause}"
+        msg = f"Could not check the queries of '{config_path}' on its database: {_error_text(e)}{escaped_error(cause)}"
         raise RunError(_mask_variables(msg, variables)) from e
     except KeyboardInterrupt:
         _exit_interrupted()
@@ -1506,7 +1520,7 @@ def validate(  # noqa: C901, PLR0912, PLR0915
         if isinstance(e, RuntimeError) and str(e) == "Query interrupted":
             _exit_interrupted()
         # Keep the traceback, but exit with 2 like `koality run` instead of Click's 1
-        click.echo(_mask_variables(traceback.format_exc(), variables), err=True)
+        click.echo(_mask_variables(escaped_traceback(e), variables), err=True)
         raise SystemExit(EXIT_ERROR) from e
     if problems:
         listed = "\n".join(f"- {problem}" for problem in problems)
@@ -1681,7 +1695,7 @@ def explain(  # noqa: C901, PLR0912, PLR0915
         _exit_interrupted()
     except (KoalityError, ValueError, duckdb.Error) as e:
         cause = f": {e.__cause__}" if isinstance(e, DatabaseError) and e.__cause__ and not _says_its_cause(e) else ""
-        msg = f"Could not explain '{config_path}': {e}{cause}"
+        msg = f"Could not explain '{config_path}': {_error_text(e)}{escaped_error(cause)}"
         raise RunError(_mask_variables(msg, variables)) from e
     except KeyboardInterrupt:
         _exit_interrupted()
@@ -1690,7 +1704,7 @@ def explain(  # noqa: C901, PLR0912, PLR0915
         if isinstance(e, RuntimeError) and str(e) == "Query interrupted":
             _exit_interrupted()
         # Keep the traceback, but exit with 2 like `koality run` instead of Click's 1
-        click.echo(_mask_variables(traceback.format_exc(), variables), err=True)
+        click.echo(_mask_variables(escaped_traceback(e), variables), err=True)
         raise SystemExit(EXIT_ERROR) from e
     finally:
         if executor is not None:
@@ -1895,7 +1909,7 @@ def init(  # noqa: C901, PLR0912, PLR0915
             if _is_interruption(e):
                 _exit_interrupted()
             cause = f": {e.__cause__}" if isinstance(e, DatabaseError) and e.__cause__ else ""
-            msg = f"Could not generate a configuration from {table!r}: {e}{cause}"
+            msg = f"Could not generate a configuration from {table!r}: {_error_text(e)}{escaped_error(cause)}"
             raise RunError(_mask_variables(msg, variables)) from e
         except RuntimeError as e:
             # DuckDB turns SIGINT during a query into RuntimeError("Query interrupted") instead of KeyboardInterrupt
@@ -2252,7 +2266,7 @@ def print_config(
         raise RunError(msg) from e
     except Exception as e:
         # Keep the traceback, but exit with 2 like the other commands instead of Click's 1
-        click.echo(_mask_variables(traceback.format_exc(), variables), err=True)
+        click.echo(_mask_variables(escaped_traceback(e), variables), err=True)
         raise SystemExit(EXIT_ERROR) from e
 
     if output_format == "model":
