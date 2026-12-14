@@ -1090,13 +1090,15 @@ check_bundles:
 
 ```yaml
 name: ecommerce_dqm
+variables:
+  SCHEMA: main  # the tables' schema; koality run --var SCHEMA=analytics reads another (see Variables)
 database_setup: |
   ATTACH 'warehouse.duckdb' AS warehouse;
 database_accessor: warehouse
 
 defaults:
   monitor_only: false
-  result_table: dqm_results
+  result_table: ${SCHEMA}.dqm_results
   log_path: /var/log/dqm/failed_checks.log
   identifier_format: identifier  # Results show "shop_code=SHOP01"
   filters:
@@ -1108,7 +1110,7 @@ defaults:
 check_bundles:
   - name: orders
     defaults:
-      table: orders
+      table: ${SCHEMA}.orders
       filters:
         shop_id:
           column: shop_code
@@ -1125,7 +1127,7 @@ check_bundles:
 
   - name: products
     defaults:
-      table: products
+      table: ${SCHEMA}.products
     checks:
       - check_type: DuplicateCheck
         check_column: sku
