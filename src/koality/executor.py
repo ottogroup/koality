@@ -94,6 +94,7 @@ from koality.utils import (
     split_table_name,
     sql_literal,
     warning_of_created_databases,
+    without_query_context,
 )
 
 # Logging is the application's to configure (the CLI's, `koality.cli`), not the library's
@@ -2391,9 +2392,14 @@ class CheckExecutor:
         raise DatabaseError(msg) from error
 
     def _problem_text(self, error: object) -> str:
-        """Return `error` (with a DatabaseError's cause) on one line, masked, without DuckDB's quote of the query."""
-        cause = f": {error.__cause__}" if isinstance(error, DatabaseError) and error.__cause__ else ""
-        text = f"{error}{cause}".split("\nLINE ", 1)[0]
+        """Return `error` (with a DatabaseError's cause) on one line, masked, without DuckDB's quote of the query.
+
+        With its cause's text unless it repeats it, as a message ending in `: <cause>`.
+        """
+        text = without_query_context(error)
+        if isinstance(error, DatabaseError) and error.__cause__:
+            cause = without_query_context(error.__cause__)
+            text += "" if text == cause or text.endswith(f": {cause}") else f": {cause}"
         one_line = " ".join(line.strip() for line in text.splitlines() if line.strip())
         return escape_control(mask_values(one_line, self.masked_values))
 

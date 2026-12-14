@@ -731,6 +731,24 @@ def escape_control(text: str) -> str:
 _QUERY_CONTEXT = re.compile(r"\n\n(LINE \d+: [^\n]*)\n( *\^+ *)\Z")
 
 
+def without_query_context(error: object) -> str:
+    r"""Return the text of `error` (e.g. DuckDB's) without its quote of the query at its end (see `escaped_error`).
+
+    Only that at the end: a value of the data the error quotes may have a line starting with `LINE `
+    (https://github.com/ottogroup/koality/issues/773).
+
+    Examples:
+        >>> without_query_context("Conversion Error: Could not convert string 'x\nLINE 9: ok' to INT32")
+        "Conversion Error: Could not convert string 'x\nLINE 9: ok' to INT32"
+        >>> without_query_context('Parser Error: at or near "SELEC"\n\nLINE 1: SELEC 1\n        ^^^^^')
+        'Parser Error: at or near "SELEC"'
+
+    """
+    text = str(error)
+    context = _QUERY_CONTEXT.search(text)
+    return text[: context.start()] if context else text
+
+
 def escaped_error(error: object) -> str:
     r"""Return the text of `error` (e.g. DuckDB's) escaped as `escape_control` escapes it, but for its query's quote.
 
@@ -788,6 +806,19 @@ class EscapingFormatter(logging.Formatter):
         return escaped_traceback(error).rstrip("\n")
 
 
+# What starts each line of a nested error's message in an exception group's traceback after the first, e.g. "    | "
+# (also after an escaped line break, `escaped_traceback`), where a value of several lines is masked too
+# (https://github.com/ottogroup/koality/issues/772)
+_GROUP_MARGIN = r"(?: *\| )?"
+# Where Python's traceback starts a line of a message (`str.splitlines`'s line boundaries), raw and as
+# `escape_control` writes them
+_LINE_BOUNDARIES = "\r\n", *"\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"
+_LINE_BREAK = re.compile(
+    "({})".format(
+        "|".join(re.escape(rendering) for line in _LINE_BOUNDARIES for rendering in (line, escape_control(line))),
+    ),
+)
+
 # Shorter database_setup variable values are not masked: they rarely are secrets, and masking them would garble
 # messages
 MIN_MASKED_LENGTH = 4
@@ -822,6 +853,19 @@ def mask_values(text: str, values: Iterable[str]) -> str:
         if len(value) < MIN_MASKED_LENGTH:
             continue
         text = text.replace(value, "***")
+        # Its lines and line breaks, alternately; not a line break at its start or end, after which the margin is the
+        # next line's
+        pieces = _LINE_BREAK.split(value)
+        while len(pieces) > 1 and not pieces[0]:
+            del pieces[:2]
+        while len(pieces) > 1 and not pieces[-1]:
+            del pieces[-2:]
+        if len(pieces) > 1:
+            text = re.sub(
+                "".join(re.escape(piece) + _GROUP_MARGIN * (index % 2) for index, piece in enumerate(pieces)),
+                "***",
+                text,
+            )
         if "..." not in text:
             continue
         for length in range(len(value) - 1, MIN_MASKED_LENGTH - 1, -1):

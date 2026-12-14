@@ -409,6 +409,13 @@ Types of changes:
 
 ### Fixed
 
+- A semicolon in a check's column or expression (e.g. a filter's `column: "amount; SELECT 1"`), outside quotes and
+  comments, is a configuration error of `run`, `validate` and `explain`: without a `database_accessor`, the check read
+  the second statement's result instead of failing. A trailing one in `sql`, `condition` or `aggregate` is still
+  dropped ([#760](https://github.com/ottogroup/koality/issues/760))
+- `koality validate --connect`: a problem quoting a value with a line that starts with `LINE ` (e.g. a cast's
+  `Could not convert string`) is no longer cut short there; only DuckDB's quote of the query at the end is dropped
+  ([#773](https://github.com/ottogroup/koality/issues/773))
 - MySQL, MariaDB and Postgres: the rules for filters the extensions push wrongly into their scans (a backslash, negative
   infinity, a `FLOAT`, ENUM, `citext` or `character(n)` column) also hold without a `database_accessor`, for a table
   qualified with its catalog (e.g. `src.paths`), and for a DuckDB view over such a table, into whose scan DuckDB pushes
@@ -966,6 +973,9 @@ Types of changes:
 
 ### Security
 
+- A `database_setup` variable's value of several lines (e.g. a key passed with `-dsv`) is masked in the traceback of an
+  exception group, too, where Python starts each of its lines with the group's margin (`    | `)
+  ([#772](https://github.com/ottogroup/koality/issues/772))
 - A query's error quoting a value of the data (e.g. a cast's `Could not convert string '...'`), and a webhook's answer
   to a failed alert, are logged and reported with their control characters escaped as a failed check's diagnostics
   show values (e.g. `\x1b`, `\n`): in the log, the `log_path` file, the Markdown report and the error of

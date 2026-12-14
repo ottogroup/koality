@@ -14,6 +14,7 @@ from pathlib import Path
 from types import UnionType
 from typing import Annotated, Any, ClassVar, Literal, Self, TypeAliasType, Union, get_args, get_origin
 
+import duckdb
 import yaml
 from pydantic import (
     AfterValidator,
@@ -1082,6 +1083,27 @@ class _GlobalDefaults(_Defaults):
         return data
 
 
+#: A check's fields of SQL, a column or an expression (or a list of them, or `cast`'s columns) each, which mustn't end
+#: its query (see `_Check.validate_one_statement`); of them, those whose trailing semicolons the check drops
+_SQL_EXPRESSIONS = ("sql", "condition", "aggregate", "aggregate_right")
+_SQL_FIELDS = (
+    # Before check_column, which a DuplicateCheck joins them into
+    "check_columns",
+    "check_column",
+    "join_columns",
+    "join_columns_left",
+    "join_columns_right",
+    "compare_columns",
+    "start_column",
+    "end_column",
+    "columns",
+    "columns_left",
+    "columns_right",
+    "cast",
+    *_SQL_EXPRESSIONS,
+)
+
+
 # Run-level settings (result_table, verbose, ...) are not check fields and are not merged into checks
 class _Check(_CheckDefaults):
     """Base model for all check configurations.
@@ -1238,6 +1260,87 @@ class _Check(_CheckDefaults):
                 raise ValueError(msg)
 
         return self
+
+    @model_validator(mode="after")
+    def validate_one_statement(self) -> Self:
+        """Reject a semicolon in a column's or an expression's SQL, but in a quote or a comment, or trailing in `sql`.
+
+        It would end the check's query, whose last statement's result the check would read instead of failing, e.g. a
+        filter's `amount; SELECT 1` (https://github.com/ottogroup/koality/issues/760). A CustomSqlCheck's `sql`, a
+        ConditionCheck's `condition` and a ReconciliationCheck's aggregates may end in one, which the check drops.
+        Read as DuckDB reads it; a ReconciliationCheck's aggregate also as BigQuery does (e.g. `SUM(x); # total`),
+        where a side's own source may compute it (https://github.com/ottogroup/koality/issues/472).
+        """
+        # A check_column the check doesn't read is only its results' label
+        fields = [field for field in _SQL_FIELDS if field != "check_column" or self.reads_check_column]
+        texts: list[tuple[str, str | None]] = []
+        for field in fields:
+            value = getattr(self, field, None)
+            # A list of columns, or `cast`'s mapping of them
+            texts += [(field, text) for text in (value if isinstance(value, list | dict) else [value])]
+        if isinstance(self.diagnostics, DiagnosticsConfig):
+            texts += [("diagnostics.key_columns", column) for column in self.diagnostics.key_columns or ()]
+        texts += [
+            (f"The column of filter {name!r}" + ("" if field == "filters" else f" of {field}"), config.column)
+            for field, name, config in _all_filters(self)
+        ]
+        for field, text in texts:
+            expression = field in _SQL_EXPRESSIONS
+            # A CustomSqlCheck's sql and a ConditionCheck's condition run in DuckDB only
+            readings = (False,) if field in ("sql", "condition") else (False, True)
+            if text is not None and _ends_statement(text, readings, expression=expression):
+                hint = (
+                    'write one statement, a column\'s name with one in quotes, e.g. {column:"a;b"}'
+                    if expression
+                    else 'a column\'s name with one goes in quotes, e.g. "a;b"'
+                )
+                msg = f"{field} ({text!r}) has a semicolon, which would end the check's query: {hint}"
+                raise ValueError(msg)
+        return self
+
+
+def _ends_statement(text: str, readings: tuple[bool, ...], *, expression: bool) -> bool:
+    """Return whether `text`, a check's column or (`expression`) SQL, has a semicolon ending the check's query.
+
+    Not in a literal, a quoted name or a comment, as each of `readings` reads it (`backslash_escapes`: False as DuckDB
+    reads SQL, with its own tokenizer; True as BigQuery does, with `#` comments): where the source the SQL runs at
+    isn't known here, a semicolon either reading finds counts. But not one at the end of an expression, which the
+    check drops as its source reads it: as BigQuery does, e.g. `SUM(x); # total` (DuckDB, which has no `#` comments,
+    fails on it, https://github.com/ottogroup/koality/issues/472). In an expression, a `{column:...}` placeholder's
+    column as the check writes it, e.g. `{column:"a;b"}` as `"a;b"`. So a semicolon in what only one reading takes for
+    a comment or a literal, e.g. a BigQuery `# a; b` comment or a DuckDB string ending in a backslash before `';'`, is
+    rejected too, which another spelling avoids (a `--` comment, `chr(92)`).
+    """
+    from koality.checks import (  # noqa: PLC0415 - checks imports this module
+        CustomSqlCheck,
+        in_sql_code,
+        sql_code,
+        strip_trailing_semicolons,
+    )
+
+    def has_semicolon(text: str, *, backslash_escapes: bool) -> bool:
+        if expression:
+            text = in_sql_code(
+                text,
+                lambda code: CustomSqlCheck.COLUMN_PLACEHOLDER.sub(lambda match: match[1], code),
+                backslash_escapes=backslash_escapes,
+            )
+        if not backslash_escapes:
+            try:
+                # At byte offsets
+                return any(text.encode()[start : start + 1] == b";" for start, _ in duckdb.tokenize(text))
+            except (duckdb.Error, TypeError, ValueError):
+                # Text DuckDB can't take, e.g. a lone surrogate
+                pass
+        return ";" in sql_code(text, backslash_escapes=backslash_escapes)
+
+    endings = {
+        escapes: strip_trailing_semicolons(text, backslash_escapes=escapes) if expression else text
+        for escapes in readings
+    }
+    return (True in endings and has_semicolon(endings[True], backslash_escapes=True)) or all(
+        has_semicolon(ending, backslash_escapes=False) for ending in endings.values()
+    )
 
 
 class _SingleTableCheck(_Check):
