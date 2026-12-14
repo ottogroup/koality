@@ -371,6 +371,10 @@ Types of changes:
   (`-o 'shop=[A, C]'`) instead of the one text value `[A, C]`, and an `IN` or `NOT IN` filter one value as the list of
   it; a comma outside of a list (`-o shop=A,C`), which may separate values or be part of one, is an error for `each`
   and `IN` instead of one value ([#763](https://github.com/ottogroup/koality/issues/763))
+- With a `database_accessor`, a filter column (or a check's column) that's a call or a cast, e.g. `upper(shop_id)` or
+  `CAST(ts AS DATE)`, works: a table's fetch selects the columns it reads, on which the checks compute it, instead of
+  the expression, on whose rows every check of the table failed with a Binder Error
+  ([#765](https://github.com/ottogroup/koality/issues/765))
 - Python API: `CheckExecutor` refuses a selection whose bundles, check types and tags all exist but together select no
   check, as `koality run` does (`KoalityError`: "No check matches the selection"), instead of a green run of none;
   `Selection.check` has the rule, `allow_empty=True` leaves it out (`koality explain` says so instead)

@@ -966,7 +966,10 @@ def data_requirements(checks: Iterable[DataQualityCheck]) -> defaultdict[str, de
             # Fetches only its source query's result, e.g. its latest value (see `source_query_staging`), or its column
             # types (`schema_staging`), not the rows of its table
             continue
-        required = _required_columns(check, keys=False)
+        # The columns an expression reads, not the expression (https://github.com/ottogroup/koality/issues/765)
+        required = {
+            table: _with_expression_columns(columns) for table, columns in _required_columns(check, keys=False).items()
+        }
         for table, columns in required.items():
             data_requirements[table]["columns"].update(columns)
             if reason := _one_part(check):
@@ -1397,21 +1400,21 @@ def fetched_names(columns: Iterable[str], table_columns: Iterable[str] = ()) -> 
     return names
 
 
-def _with_expression_columns(requirements: Mapping[str, set]) -> Mapping[str, set]:
-    """Return a table's `requirements` with the columns of each expression (a call or a cast) instead of it.
+def _with_expression_columns(columns: Iterable[str]) -> set[str]:
+    """Return `columns` with the columns of each expression (a call or a cast) instead of it, as a fetch selects them.
 
-    As `_fetched_select` fetches them: for the diagnostics of a check computed at the source, which read its filter
-    columns as written, e.g. `upper(shop_id)`, so the diagnostics' queries compute them on the fetched rows as the
-    source did (https://github.com/ottogroup/koality/issues/758).
+    As `_fetched_select` fetches them: a check's query reads a filter (or its own) column as written, e.g.
+    `upper(shop_id)`, so it computes it on the fetched rows as DuckDB does on the source's
+    (https://github.com/ottogroup/koality/issues/758, https://github.com/ottogroup/koality/issues/765).
     """
-    columns: set[str] = set()
-    for column in requirements["columns"]:
+    fetched: set[str] = set()
+    for column in columns:
         if referenced := _expression_columns(column):
             # As a plain name is fetched (DuckDB's parse doesn't say whether it was quoted)
-            columns.update(name if _PLAIN_NAME.fullmatch(name) else quote_identifier(name) for name in referenced)
+            fetched.update(name if _PLAIN_NAME.fullmatch(name) else quote_identifier(name) for name in referenced)
         else:
-            columns.add(column)
-    return {**requirements, "columns": columns}
+            fetched.add(column)
+    return fetched
 
 
 def fetched_columns(requirements: Mapping[str, set]) -> set[str]:
@@ -2445,7 +2448,7 @@ class CheckExecutor:
             check.aggregate_table, check.aggregate_column = None, ""
         try:
             names = {
-                table: self._fetch_rows(table, _with_expression_columns(requirements), self.backend)
+                table: self._fetch_rows(table, requirements, self.backend)
                 for table, requirements in data_requirements(checks).items()
             }
         except (duckdb.Error, DatabaseError) as e:
