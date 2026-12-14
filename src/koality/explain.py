@@ -531,8 +531,9 @@ def _data_lines(explanation: dict[str, Any]) -> list[str]:
     if explanation["aggregates_assume_duckdb_source"]:
         lines.append(
             "Aggregates at the source: as for a source like DuckDB; where the source compares text by a collation "
-            "(e.g. SQL Server, MySQL), casts otherwise (e.g. BigQuery) or computes none (Redshift), a run fetches "
-            "some or all of these checks' rows instead (--connect shows the source's own)",
+            "(e.g. SQL Server, MySQL), casts otherwise (e.g. BigQuery) or computes none (Redshift), or its extension "
+            "pushes a filter wrongly (e.g. on a Postgres real or ENUM column), a run fetches some or all of these "
+            "checks' rows instead (--connect shows the source's own)",
         )
     return lines
 

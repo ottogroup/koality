@@ -84,7 +84,10 @@ MySQL, add `SET mysql_debug_show_queries = true;` to `database_setup`.
 A filter whose text value has a backslash (e.g. a Windows path, `C:\data`) isn't sent to MySQL: the extension writes it
 unescaped into the filter it pushes down, where MySQL and MariaDB read a backslash as an escape, so it would select
 other rows, fail, or change the statement. DuckDB applies it to the fetched rows, and a check with it isn't computed at
-the source with `aggregate_at_source` ([#701](https://github.com/ottogroup/koality/issues/701)).
+the source with `aggregate_at_source` ([#701](https://github.com/ottogroup/koality/issues/701)). So is a filter on a
+`FLOAT` column, which the extension compares in double precision, where the stored `0.1` isn't `0.1`
+([#702](https://github.com/ottogroup/koality/issues/702)); for that, koality reads the column types of each table with a
+filter other than a date filter once per run (a `SELECT * ... LIMIT 0`).
 
 MySQL and MariaDB compare text by a collation, by default case-insensitively (e.g. MySQL's `utf8mb4_0900_ai_ci`). The
 extension compares a filter's value with a binary collation, as exactly as DuckDB, but would count distinct values by

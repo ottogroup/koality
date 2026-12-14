@@ -792,6 +792,25 @@ def _referenced_columns(column: str) -> frozenset[tuple[str, ...]] | str:
     )
 
 
+def _expression_columns(column: str) -> list[str]:
+    """Return the top-level columns the expression `column` (a call or a cast) references, as written; [] if none.
+
+    As `_referenced_columns` finds them, with their spelling (e.g. `"MyCol"` of `CAST("MyCol" AS DOUBLE)`); none of a
+    name, or of an expression DuckDB can't read or with a subquery or a star.
+    """
+    if ("(" not in column and "::" not in column) or not isinstance(parsed := _parsed_condition(column), dict):
+        return []
+    if (parsed.get("left") or {}).get("class") == "COLUMN_REF" or any(
+        expression.get("class") in {"SUBQUERY", "STAR"} for expression in _json_objects(parsed)
+    ):
+        return []
+    return [
+        names[0]
+        for names in _column_references(parsed, frozenset())
+        if not (len(names) == 1 and _PLAIN_NAME.fullmatch(names[0]) and _binds_without_table(names[0]))
+    ]
+
+
 def _column_references(expression: object, parameters: frozenset[str]) -> Iterable[list[str]]:
     """Yield the names of each column `expression` (DuckDB's parsed JSON) references, not of a lambda's `parameters`.
 
@@ -984,11 +1003,9 @@ def source_aggregate(check: DataQualityCheck, backend: Backend) -> str | None:
     where the source compares text by a collation (https://github.com/ottogroup/koality/issues/476), nor where it
     computes aggregates otherwise (`Backend.aggregates_like_duckdb`).
     """
-    if not backend.aggregates_like_duckdb:
+    if not backend.aggregates_like_duckdb or (aggregate := check.source_aggregate(backend)) is None:
         return None
-    if _inexact_filter(_row_group(check), backend, check.table):
-        return None
-    return check.source_aggregate(backend)
+    return None if _inexact_filter(_row_group(check), backend, check.table) else aggregate
 
 
 def aggregate_staging(
@@ -1153,11 +1170,20 @@ def _fetched_select(columns: Iterable[str], backend: Backend) -> str:
     configured quoted, or that isn't a plain name (e.g. `my-col`), is quoted (e.g. `"load time"`,
     https://github.com/ottogroup/koality/issues/532); each is written as the backend writes a column. A malformed
     name (e.g. `"my col`, an unbalanced quote) is kept as written, so the fetch fails on it rather than the check's
-    query on the fetched rows (https://github.com/ottogroup/koality/issues/575).
+    query on the fetched rows (https://github.com/ottogroup/koality/issues/575). Of an expression (a call or a cast,
+    e.g. a filter's `CAST(x AS DOUBLE)`), the columns it references, on which DuckDB then computes it.
     """
     names: dict[str, str] = {}
     malformed: list[str] = []
     for column in sorted(columns):
+        if referenced := _expression_columns(column):
+            for name in referenced:
+                # As a plain name is fetched (DuckDB's parse doesn't say whether it was quoted)
+                names.setdefault(
+                    name.lower(),
+                    backend.column(name if _PLAIN_NAME.fullmatch(name) else quote_identifier(name)),
+                )
+            continue
         try:
             name = split_table_name(column)[0]
         except ValueError:

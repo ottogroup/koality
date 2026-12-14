@@ -351,6 +351,18 @@ Types of changes:
 
 ### Fixed
 
+- Postgres `real` and MySQL/MariaDB `FLOAT` columns: a filter selects DuckDB's rows (`x = 0.1` those of 0.1). The
+  extensions compared the value they push into their scan in double precision, where the stored `0.1` isn't `0.1`, so
+  `x = 0.1` reported missing data. A filter on such a column is applied in DuckDB only, and a check with it isn't
+  computed at the source; the column types are read per table ([#702](https://github.com/ottogroup/koality/issues/702))
+- Postgres: a filter with `=`, `!=` or a one-value `IN` on an ENUM column no longer stops the run with the extension's
+  "Unsupported filter pushdown"; a filter on an ENUM column is applied in DuckDB only
+  ([#705](https://github.com/ottogroup/koality/issues/705))
+- Postgres `citext` and `character(n)` columns: a text filter selects DuckDB's rows, also with `aggregate_at_source`.
+  Postgres compares them case-insensitively or without trailing blanks, so `!= 'ok'` dropped `'OK'` and the value at
+  the source differed. They're handled as SQL Server's collations: `=`, `IN` and (on `citext`) `LIKE` are sent and
+  filtered again in DuckDB, the others applied in DuckDB only, and a check with such a filter isn't computed at the
+  source; the columns are looked up in Postgres's catalog ([#706](https://github.com/ottogroup/koality/issues/706))
 - Postgres: a filter with negative infinity (`x > -inf`, `value: "-inf"`, also in an `IN` list) selects DuckDB's rows:
   the `postgres` extension sent it as `'inf'` in the filter it pushes into its scan, so `x > -inf` selected no rows
   and `x = -inf` the `+Infinity` ones. Such a filter is applied in DuckDB only, and a check with it isn't computed at
