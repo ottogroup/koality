@@ -48,12 +48,14 @@ S3 and Iceberg tables, among others. [Databases](databases/index.md) lists what'
 ### 1. Create a Configuration File
 
 `koality init` writes a starting point: `koality init --template` a commented example, and `koality init --table` a
-configuration proposed from a table's data. It profiles the table (with a date column, the rows of its latest date;
-`--date_column` names it, `--no_date_column` profiles all rows), proposes a `CountCheck`, a `RelCountChangeCheck`, a
-`NullRatioCheck` per column, a `ValueSetCheck` per text column with few values and a `DuplicateCheck` per unique
-key-like column, runs them on that data and sets each threshold around its result, so the configuration passes
-`koality validate --connect` and `koality run` on it. Review the checks and thresholds, and set the date filter's
-value to e.g. `yesterday` for daily runs:
+configuration proposed from a table's data. It profiles the table (with a date column, the rows of its latest date,
+not one far ahead such as `9999-12-31`; `--date_column` names it, `--no_date_column` profiles all rows), proposes a
+`CountCheck`, a `RelCountChangeCheck`, a `NullRatioCheck` per column, a `ValueSetCheck` per text column with few values
+and a `DuplicateCheck` per unique key-like column, runs them on that data and sets each threshold around its result,
+so the configuration passes `koality validate --connect` and `koality run` on it. A check whose thresholds couldn't
+fail isn't proposed, but named in the file's header (e.g. a `NullRatioCheck` of a column that's always NULL), and a
+latest day with far fewer rows than the days before gets a warning: it may be incomplete. Review the checks and
+thresholds, and set the date filter's value to e.g. `yesterday` for daily runs:
 
 ```bash
 koality init --table orders --database_setup "ATTACH 'shop.duckdb' AS shop (READ_ONLY)" \
@@ -259,22 +261,40 @@ koality validate --config_path checks.yaml
 The configuration is loaded as `koality run` loads it, so pass the same `-o` overwrites and `-dsv` variables (or set
 `DATABASE_SETUP_VARIABLES`); an undefined `${VAR_NAME}` in `database_setup` is reported as an error.
 
-With `--connect`, koality also runs `database_setup` and looks up every table the checks read, with each check,
-filter, join and date column, without reading any data. All missing tables and columns are reported at once:
+With `--connect`, koality also runs `database_setup` and binds the queries a run would send, without reading any data,
+so that it fails where the run would ([#650](https://github.com/ottogroup/koality/issues/650)):
+
+- **At the source:** each table's fetch query, each query of the aggregates
+  [computed at the source](configuration.md#computing-aggregates-at-the-source), each `FreshnessCheck`'s and
+  `DateGapCheck`'s source query, and each query of a two-table check's side in another database. A DuckDB catalog
+  (a DuckDB file, Postgres, MySQL, SQLite, ...) binds a `LIMIT 0` of it, which DuckDB plans without reading rows;
+  BigQuery gets a dry run, Snowflake and Redshift an `EXPLAIN`.
+- **In DuckDB:** each check's own queries (its data check and its value), on empty tables with the columns and types
+  the source's queries return, or without a `database_accessor` on the tables themselves. So a type error (e.g. a
+  regex of a number) or a function DuckDB lacks is found too, not only a missing table or column.
+
+The problems of all checks are reported at once, each with the check and the error as the run reports it (its first
+error: a query with two missing columns names one), variables' values masked:
 
 ```bash
 koality validate --config_path checks.yaml --connect -dsv PROJECT_ID=my-gcp-project
 ```
 
 ```text
-Error: Configuration 'checks.yaml' reads tables or columns that don't exist or can't be read:
-- bundle 'orders', check 0 (NullRatioCheck): column 'amout' not found in table 'orders'
-- bundle 'orders', check 2 (CountCheck): table 'returns' can't be read: Catalog Error: Table with name returns does not exist!
+Error: Configuration 'checks.yaml' would fail when run:
+- bundle 'orders', check 0 (NullRatioCheck): Failed to load data for table orders: Binder Error: Referenced column "amout" not found in FROM clause! Candidate bindings: "amount"
+- bundle 'orders', check 2 (CountCheck): Failed to load data for table returns: Catalog Error: Table with name returns does not exist! Did you mean "orders"?
+- bundle 'orders', check 3 (RegexMatchCheck): errored: amount is DECIMAL(18,2), not text, which a regex matches: set `cast: VARCHAR` on the check to match its text as DuckDB writes it (e.g. a DATE as 2024-01-31)
 ```
 
 `koality validate` exits with `0` if the configuration is valid and `2` otherwise, like `koality run` for an invalid
-configuration. For BigQuery, columns are looked up in the dataset's `INFORMATION_SCHEMA.COLUMNS`, so no table is
-scanned.
+configuration. A table's fetch that fails is reported for the checks whose own rows fail it. BigQuery's dry run, and
+Snowflake's and Redshift's `EXPLAIN`, don't say the columns a query returns, so the checks' own queries on its data
+aren't bound in DuckDB there: an error only DuckDB raises (e.g. a type error) shows in the run. A source whose backend
+can't bind a query without running it has its tables and columns looked up by name instead. What only the diagnostics
+read is looked up by name (the key columns, as a run fetches only those the table has, and without a
+`database_accessor` a `CustomSqlCheck`'s `columns`). An error a query raises only on rows (e.g. a filter value that
+can't be cast to its column's type, or a text that isn't a date) shows in the run only.
 
 ### 5. Print Resolved Configuration
 
@@ -343,9 +363,9 @@ or all of their rows from a source that compares text by a collation (e.g. SQL S
 BigQuery) or computes none (Redshift) ([#607](https://github.com/ottogroup/koality/issues/607)).
 With `--connect`, `database_setup` runs as for `koality run`, the SQL is written for the attached database (e.g.
 BigQuery's own SQL and literals) with the checks the source computes, and each fetch query (or, without a
-`database_accessor`, each check's query) gets DuckDB's plan (`EXPLAIN`, which doesn't run the query). For BigQuery,
-each fetch query gets a dry run instead, which BigQuery validates without running it, for free: its plan shows the
-bytes the query would process, which is what a run is billed for.
+`database_accessor`, each check's query) gets DuckDB's plan (`EXPLAIN`, which doesn't run the query); for Snowflake and
+Redshift, their own `EXPLAIN`. For BigQuery, each fetch query gets a dry run instead, which BigQuery validates without
+running it, for free: its plan shows the bytes the query would process, which is what a run is billed for.
 
 For BigQuery, the queries' plans are followed by the run's estimate: the bytes processed and billed (at least 10 MiB
 per query, as BigQuery's on-demand pricing bills). With `--price-per-tib` (e.g. `6.25`, your region's on-demand price

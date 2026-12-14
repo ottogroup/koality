@@ -314,6 +314,15 @@ class RedshiftBackend(Backend):
         self.duckdb_client.execute(f"CREATE OR REPLACE TEMP TABLE {self.RESULT_TABLE} AS {statement}")
         return self.duckdb_client.query(f'SELECT * FROM "temp".main.{self.RESULT_TABLE}')  # noqa: S608
 
+    def plan(self, sql: str) -> str:
+        """Return Redshift's plan of `sql` (`EXPLAIN`), which plans it without running it.
+
+        Through `redshift_query`, as `query` sends `sql`; an invalid one (e.g. a missing column) raises an error, so
+        that `koality validate --connect` and `koality explain --connect` bind the queries a run sends
+        (https://github.com/ottogroup/koality/issues/650).
+        """
+        return "\n".join(str(row[0]) for row in self.query(f"EXPLAIN {sql}").fetchall())
+
     # Redshift's TRY_CAST parses text otherwise than DuckDB's, so a check with a `cast` isn't computed at the source;
     # only a FreshnessCheck's latest value is (https://github.com/ottogroup/koality/issues/455)
     casts_like_duckdb = False

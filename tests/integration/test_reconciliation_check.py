@@ -6,6 +6,7 @@ from typing import Any
 import duckdb
 import pytest
 
+from koality.backends import DuckDBBackend
 from koality.checks import ReconciliationCheck
 from koality.exceptions import DatabaseError
 from koality.executor import CheckExecutor
@@ -440,7 +441,7 @@ def test_a_missing_table_or_database_stops_the_run(options: dict[str, Any], mess
 
 
 def test_explain_and_validate_read_the_other_database() -> None:
-    """`explain` lists its aggregate query (planned with --connect); `validate --connect` looks its columns up there."""
+    """`explain` lists its aggregate query (planned with --connect); `validate --connect` binds it there."""
     conn, config = _across()
     executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
 
@@ -453,8 +454,60 @@ def test_explain_and_validate_read_the_other_database() -> None:
 
     conn, config = _across(aggregate_right="SUM({column:nope})")
     problems = CheckExecutor(config, duckdb_client=conn, send_alerts=False).find_missing_columns()
-    assert len(problems) == 1
-    assert "column 'nope' not found in table 'sales'" in problems[0]
+    assert problems == [
+        (
+            "bundle 'b', check 0 (ReconciliationCheck): errored: an aggregate couldn't be computed at its source: "
+            'Binder Error: Referenced column "nope" not found in FROM clause! Candidate bindings: "revenue"'
+        ),
+    ]
+
+
+def test_a_missing_table_only_the_aggregate_names_is_the_check_s_error() -> None:
+    """Not the side's table missing, which would stop the run (https://github.com/ottogroup/koality/issues/667)."""
+    options = {"aggregate_right": "SUM({column:revenue}) + (SELECT COUNT(*) FROM nowhere)"}
+    conn, config = _across(**options)
+
+    (result,) = CheckExecutor(config, duckdb_client=conn, send_alerts=False).run()
+
+    assert result["RESULT"] == "ERROR"
+    assert "nowhere" in result["DIAGNOSTICS"]["error"]
+    conn, config = _across(**options)
+    (problem,) = CheckExecutor(config, duckdb_client=conn, send_alerts=False).find_missing_columns()
+    assert "errored: an aggregate couldn't be computed at its source: Catalog Error: Table with name nowhere" in problem
+
+
+def test_a_missing_table_of_the_other_database_s_side_stops_the_run() -> None:
+    """As for a fetched table; `validate --connect` reports it for the check."""
+    conn, config = _across(right_table="nope")
+
+    with pytest.raises(DatabaseError, match="Failed to compute the aggregate of nope at mart"):
+        CheckExecutor(config, duckdb_client=conn, send_alerts=False).run()
+    conn, config = _across(right_table="nope")
+    (problem,) = CheckExecutor(config, duckdb_client=conn, send_alerts=False).find_missing_columns()
+    assert problem.startswith(
+        "bundle 'b', check 0 (ReconciliationCheck): Failed to compute the aggregate of nope at mart",
+    )
+
+
+def test_the_local_side_of_a_check_not_bound_in_duckdb_is_looked_up_by_name() -> None:
+    """With the other side at a source that can't tell its query's columns (e.g. BigQuery's dry run).
+
+    Then the check's own query isn't bound in DuckDB, so its table without a database_accessor is looked up by name
+    (https://github.com/ottogroup/koality/issues/650).
+    """
+    filters = {"filters_left": {"day": {"column": "nope_d", "value": "2024-01-10", "type": "date"}}}
+    conn, config = _across(accessor="", left_table="src.orders", **filters)
+    executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
+    mart = executor.backend_of("mart")
+
+    def bind(sql: str) -> None:
+        DuckDBBackend.bind(mart, sql)
+
+    mart.bind = bind  # ty: ignore[invalid-assignment]
+
+    assert executor.find_missing_columns() == [
+        "bundle 'b', check 0 (ReconciliationCheck): column 'nope_d' not found in table 'src.orders'",
+    ]
 
 
 def test_an_interrupted_query_in_the_other_database_stops_the_run() -> None:
@@ -493,7 +546,10 @@ def test_a_missing_table_in_the_query_on_fetched_rows_is_the_check_s_error() -> 
 
 
 def test_validate_reads_an_expression_on_the_other_database_s_side() -> None:
-    """Its columns, as its query there reads it, also on its rows fetched (https://github.com/ottogroup/koality/issues/624)."""
+    """As its query there reads it, also on its rows fetched (https://github.com/ottogroup/koality/issues/624).
+
+    Bound there (https://github.com/ottogroup/koality/issues/650).
+    """
 
     def problems(column: str, *, fetched_rows: bool = False, **options: Any) -> list[str]:  # noqa: ANN401
         day = {"day": {"column": column, "value": "2024-01-10", "type": "date"}}
@@ -505,12 +561,14 @@ def test_validate_reads_an_expression_on_the_other_database_s_side() -> None:
 
     assert problems("CAST(day AS DATE)") == []
     assert problems('"day"::DATE') == []
+    # Qualified as DuckDB binds the table there (https://github.com/ottogroup/koality/issues/668)
+    assert problems("main.sales.day") == []
     (problem,) = problems("CAST(nope AS DATE)")
-    assert "column 'nope' (in 'CAST(nope AS DATE)') not found in table 'sales' (in 'mart')" in problem
+    assert 'Referenced column "nope" not found' in problem
     assert problems("CAST(day AS DATE)", fetched_rows=True) == []
     # Its rows fetched by name, which the expression isn't
     (problem,) = problems("CAST(day AS DATE)", fetched_rows=True, columns_right=["revenue"])
-    assert "column 'CAST(day AS DATE)' not found in table 'sales' (in 'mart')" in problem
+    assert 'Referenced column "CAST(day AS DATE)" not found' in problem
 
     # And the run computes it, there or on its rows: (42 - 40) / 40
     for fetched_rows in (False, True):

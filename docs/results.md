@@ -205,8 +205,18 @@ of `❌`.
   secrets of `database_setup`, is only in the run's log. So does a run whose checks ran but whose `result_table` or
   `log_path` can't be written, after the checks' alert. A configuration that can't be loaded has no alerts to send.
   `koality validate --connect` and `explain --connect` send none.
-- **Failures to send:** a webhook that fails or times out (10 seconds to connect, and for each read) is logged as an
-  error; the run's result, exit code and report stay as they are.
+- **Failures to send:** a webhook that answers `429` (rate limited) or a `5xx`, or can't be reached, is tried again,
+  three times in all: after its `Retry-After` (up to 5 seconds) or after 1, then 3 seconds; not one that was sent the
+  alert but didn't answer (it may have taken it), nor a TLS error such as an untrusted certificate. An alert is given
+  up after 30 seconds in all (10 to connect, and for each read), however slowly the webhook answers; only the start
+  of an error's body is read, for 2 seconds at most. A webhook that fails, after its last try, is logged as an
+  error, with its status and up to 200 characters of its reason and of its body, its URL and a proxy's credentials
+  (`HTTP_PROXY`'s or `HTTPS_PROXY`'s `user:password`) masked, or that it timed out or its answer isn't HTTP,
+  without the answer; the run's result, exit code and report stay as they are.
+- **Markup:** names and values from the data are shown as they are: a Teams card has their Markdown characters
+  escaped and a `{{` (a date or time function) broken with a zero-width space, a Slack message their `*`, `_` (other
+  than within a word), `~` and backticks set apart with a zero-width space, as Slack has no escape for them, besides
+  `&`, `<` and `>`.
 - **Trial runs:** `koality run --no-alerts` (`CheckExecutor(config, send_alerts=False)`) sends none.
 
 ## Exit codes

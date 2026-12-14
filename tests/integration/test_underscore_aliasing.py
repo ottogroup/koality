@@ -63,6 +63,8 @@ def test_underscore_aliasing_with_struct_columns() -> None:
         },
     )
 
+    # Where the executor stages the fetched rows: a check with an accessor reads only them
+    check.staging_catalog = "memory"
     result = check(conn)
     # 1 NULL out of 3 rows (EC1705 only) = 0.333
     assert abs(result["VALUE"] - 0.333) < 0.01
@@ -131,6 +133,8 @@ def test_underscore_aliasing_matchrate_with_mixed_columns() -> None:
         },
     )
 
+    # Where the executor stages the fetched rows: a check with an accessor reads only them
+    check.staging_catalog = "memory"
     result = check(conn)
     # 3 out of 4 products found (PROD-999 missing)
     assert result["VALUE"] == 0.75
@@ -196,6 +200,8 @@ def test_underscore_aliasing_matchrate_with_dotted_left_columns() -> None:
         },
     )
 
+    # Where the executor stages the fetched rows: a check with an accessor reads only them
+    check.staging_catalog = "memory"
     result = check(conn)
     # 3 out of 4 SKUs found (SKU-999 not in skufeed)
     assert result["VALUE"] == 0.75
@@ -237,6 +243,8 @@ def test_underscore_aliasing_with_multiple_nesting_levels() -> None:
         },
     )
 
+    # Where the executor stages the fetched rows: a check with an accessor reads only them
+    check.staging_catalog = "memory"
     result = check(conn)
     # 1 NULL out of 2 rows (EC1705 only)
     assert result["VALUE"] == 0.5

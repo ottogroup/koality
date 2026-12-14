@@ -531,15 +531,17 @@ def test_an_interruption_a_backend_wraps_stops_the_run() -> None:
     assert isinstance(raised.value.__cause__, duckdb.InterruptException)
 
 
-def test_an_interrupted_column_lookup_stops_the_validation() -> None:
-    """It isn't a table that can't be read (https://github.com/ottogroup/koality/issues/393)."""
+def test_an_interrupted_binding_stops_the_validation() -> None:
+    """It isn't a query that doesn't bind (https://github.com/ottogroup/koality/issues/393,
+    https://github.com/ottogroup/koality/issues/650).
+    """  # noqa: D205
     executor = _executor(_config(NULLS))
 
     def interrupting(table: str) -> list[str]:
         msg = f"INTERRUPT Error: Interrupted! ({table})"
         raise duckdb.InterruptException(msg)
 
-    executor.backend.columns = interrupting  # ty: ignore[invalid-assignment]
+    executor.backend.bind = interrupting  # ty: ignore[invalid-assignment]
 
     with pytest.raises(duckdb.InterruptException):
         executor.find_missing_columns()

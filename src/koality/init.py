@@ -81,6 +81,8 @@ _KEY_TYPES = ("VARCHAR", "BIGINT", "INTEGER", "HUGEINT", "SMALLINT", "UBIGINT", 
 _PROFILE_TABLE = "koality_init_profile"
 # A date column whose latest date is further ahead is a sentinel's (e.g. valid_to = 9999-12-31)
 _MAX_DAYS_AHEAD = 366
+# A day whose count fell by more than this against the days before isn't typical (e.g. an incomplete day)
+_MAX_COUNT_DROP = 0.5
 
 
 def _check_column(name: str) -> str:
@@ -185,25 +187,65 @@ def _candidates(duckdb_client: duckdb.DuckDBPyConnection, stats: list[dict[str, 
 
 
 def _round_up(value: float) -> float:
-    return math.ceil(value * 100) / 100
+    # Rounded first: 0.06 - 0.05 is 0.00999..., which would floor to 0.0 (so a threshold without a margin around the
+    # value it must pass on is rounded with math.ceil/floor alone)
+    return math.ceil(round(value * 100, 9)) / 100
 
 
 def _round_down(value: float) -> float:
-    return math.floor(value * 100) / 100
+    return math.floor(round(value * 100, 9)) / 100
 
 
-def _thresholds(check_type: str, value: float) -> dict[str, float]:
-    """Return thresholds around `value`, the check's result on the profiled rows, so the check passes on them."""
+def _percent(value: float) -> str:
+    """Return the share `value` as a whole percentage, but not 0% or 100% for a share that isn't, e.g. "nearly 100%"."""
+    text = f"{value:.0%}"
+    return f"nearly {text}" if text in ("0%", "100%") and value not in (0, 1) else text
+
+
+def _thresholds(check_type: str, value: float) -> dict[str, float] | None:
+    """Return thresholds around `value`, the check's result on the profiled rows, so the check passes on them.
+
+    None if those thresholds couldn't fail, so the check isn't proposed (https://github.com/ottogroup/koality/issues/657):
+    a NullRatioCheck's of a column that's NULL in (nearly) all rows (an upper threshold of 100%), a ValueSetCheck's of
+    one whose values are (nearly) never in the set (a lower threshold of 0%). A RelCountChangeCheck of a day whose
+    count fell by more than 99% (e.g. an incomplete day) gets only its upper threshold: its lower one would be -100%.
+    """
     if check_type == "NullRatioCheck":
-        return {"upper_threshold": min(1.0, _round_up(value + 0.05)) if value > 0 else 0.0}
+        # Below 100%, if the value is, so that a column that becomes always NULL fails
+        upper = min(_round_up(value + 0.05), max(math.ceil(value * 100) / 100, 0.99)) if value > 0 else 0.0
+        return {"upper_threshold": upper} if upper < 1 else None
     if check_type == "ValueSetCheck":
-        return {"lower_threshold": max(0.0, _round_down(value - 0.05)) if value < 1 else 1.0}
+        lower = max(0.0, _round_down(value - 0.05)) if value < 1 else 1.0
+        return {"lower_threshold": lower} if lower > 0 else None
     if check_type == "DuplicateCheck":
         return {"upper_threshold": value}
     if check_type == "CountCheck":
         return {"lower_threshold": max(1, math.floor(value / 2))}
     # RelCountChangeCheck: a change of up to ±50%, widened to include the profiled day's change
-    return {"lower_threshold": min(-0.5, _round_down(value - 0.1)), "upper_threshold": max(0.5, _round_up(value + 0.1))}
+    upper = max(0.5, _round_up(value + 0.1))
+    if value < -0.99:  # noqa: PLR2004 - its lower threshold would be -100%, which a count can't fall below
+        return {"upper_threshold": upper}
+    # At most a drop of 99%, which still fails (e.g. for -0.899, whose -0.999 would floor to -1.0)
+    return {"lower_threshold": max(-0.99, min(-0.5, _round_down(value - 0.1))), "upper_threshold": upper}
+
+
+def _not_proposed(check: dict[str, Any], value: float, day: str | None) -> str:
+    """Return the note that `check` isn't proposed, or a RelCountChangeCheck has no lower threshold (`_thresholds`).
+
+    `value` is its result on the profiled rows.
+    """
+    if check["check_type"] == "NullRatioCheck":
+        return f"{check['check_column']}: NULL in {_percent(value)} of the profiled rows, no NullRatioCheck proposed"
+    if check["check_type"] == "ValueSetCheck":
+        values = len(check["value_set"])
+        return (
+            f"{check['check_column']}: {'its value' if values == 1 else f'one of its {values} values'} in "
+            f"{_percent(value)} of the profiled rows (the others are NULL), no ValueSetCheck proposed"
+        )
+    return (
+        f"{day} has {_percent(-value)} fewer rows than the average of the 7 days before, the RelCountChangeCheck has "
+        "no lower_threshold"
+    )
 
 
 def _column_types(backend: Backend, table: str) -> dict[str, str]:
@@ -237,18 +279,25 @@ def _choose_date(
     """Return the date column of `dates` to profile, its latest date and the WHERE selecting it (or None, None, "").
 
     The first with a date that's not far ahead: one that's always NULL (e.g. deleted_at), whose dates can't be read,
-    or whose latest is a sentinel (valid_to = 9999-12-31) is passed over, unless it's the only one. If none has a
-    date, there's none, and the whole table is profiled (https://github.com/ottogroup/koality/issues/560), unless the
-    date column was `given` (--date_column) or one's dates couldn't be read (it may have had some): that's an error.
+    or whose latest is a sentinel (valid_to = 9999-12-31) is passed over; if all are, the latest date that isn't far
+    ahead of the first one that has such a date is profiled, else the first one's latest (see `_not_far_ahead`). If
+    none has a date, there's none, and the whole table is profiled (https://github.com/ottogroup/koality/issues/560),
+    unless the date column was `given` (--date_column) or one's dates couldn't be read (it may have had some): that's
+    an error.
     """
     found: list[tuple[str | None, str | None, str]] = []
+    # Of a date column whose latest date is far ahead, the latest that isn't
+    earlier: list[tuple[str | None, str | None, str]] = []
     unread = False
+    ahead = (dt.datetime.now(tz=dt.UTC).date() + dt.timedelta(days=_MAX_DAYS_AHEAD)).isoformat()
     for candidate in dates:
         # Quoted if named like a keyword (https://github.com/ottogroup/koality/issues/306)
         date_expression = backend.date_column(backend.column(_check_column(candidate)))
         try:
-            [(latest,)] = backend.query(
-                f"SELECT MAX({date_expression}) FROM {backend.table_ref(table)}",  # noqa: S608
+            [(latest, latest_not_ahead)] = backend.query(
+                f"SELECT MAX({date_expression}), "  # noqa: S608
+                f"MAX(CASE WHEN {date_expression} <= {backend.date_literal(ahead)} THEN {date_expression} END) "
+                f"FROM {backend.table_ref(table)}",
             ).fetchall()
         except duckdb.Error as e:
             if len(dates) == 1:
@@ -256,12 +305,12 @@ def _choose_date(
             log.warning("Could not read the dates of %s.%s, passing it over: %s", table, candidate, backend.masked(e))
             unread = True
             continue
-        if latest is not None:
-            day = latest.isoformat() if isinstance(latest, dt.date) else str(latest)
-            found.append((candidate, day, f"WHERE {date_expression} = {backend.date_literal(day)}"))
-    ahead = (dt.datetime.now(tz=dt.UTC).date() + dt.timedelta(days=_MAX_DAYS_AHEAD)).isoformat()
+        for latest_date, choices in ((latest, found), (latest_not_ahead, earlier)):
+            if latest_date is not None:
+                day = latest_date.isoformat() if isinstance(latest_date, dt.date) else str(latest_date)
+                choices.append((candidate, day, f"WHERE {date_expression} = {backend.date_literal(day)}"))
     if found:
-        return next((choice for choice in found if (choice[1] or "") <= ahead), found[0])
+        return _not_far_ahead(found, earlier, ahead, given=given)
     if dates:
         msg = f"Table {table!r} has no rows with a date in {', '.join(map(repr, dates))}"
         if unread:
@@ -275,6 +324,45 @@ def _choose_date(
     return None, None, ""
 
 
+def _not_far_ahead(
+    found: list[tuple[str | None, str | None, str]],
+    earlier: list[tuple[str | None, str | None, str]],
+    ahead: str,
+    *,
+    given: bool = False,
+) -> tuple[str | None, str | None, str]:
+    """Return the first of `found` (date columns with their latest date) whose date isn't after `ahead`.
+
+    If there's none, the first of `earlier` (their latest dates that aren't), rather than a sentinel's or a typo's
+    (e.g. 9999-12-31) (https://github.com/ottogroup/koality/issues/658); else the first of `found`. The warning of it
+    doesn't advise --date_column if the date column was `given` with it.
+    """
+    choice = next((choice for choice in found if (choice[1] or "") <= ahead), None)
+    if choice is not None:
+        return choice
+    # Not advising the option given
+    hint = "profile all rows with --no_date_column"
+    if not given:
+        hint = f"name the date column with --date_column, or {hint}"
+    if not earlier:
+        log.warning(
+            "The latest date in %r is %s, far ahead, and it has no other date: profiling its rows (or %s)",
+            found[0][0],
+            found[0][1],
+            hint,
+        )
+        return found[0]
+    column, day, where = earlier[0]
+    log.warning(
+        "The latest date in %r is %s, far ahead: profiling the rows of %s instead (or %s)",
+        column,
+        next(latest for candidate, latest, _ in found if candidate == column),
+        day,
+        hint,
+    )
+    return column, day, where
+
+
 def propose_config(
     duckdb_client: duckdb.DuckDBPyConnection,
     *,
@@ -286,6 +374,7 @@ def propose_config(
     name: str | None = None,
     extensions: list[ExtensionConfig] | None = None,
     masked_values: Iterable[str] = (),
+    notes: list[str] | None = None,
 ) -> tuple[dict[str, Any], str | None]:
     """Return a configuration with checks proposed from `table`'s data, and the date its rows were profiled on.
 
@@ -296,7 +385,9 @@ def propose_config(
     with `no_date_column`), the whole table. The proposed checks
     (a `CountCheck`, a `RelCountChangeCheck` with a date column, a `NullRatioCheck` per column, a `ValueSetCheck`
     per text column with few values, a `DuplicateCheck` per unique key-like column) are run with koality on those
-    rows, and each gets thresholds around its result, so the configuration passes on the data it was generated from.
+    rows, and each gets thresholds around its result, so the configuration passes on the data it was generated from;
+    one whose thresholds couldn't fail isn't proposed, but named in a note appended to `notes`, if given (e.g. a
+    NullRatioCheck of a column that's always NULL there, https://github.com/ottogroup/koality/issues/657).
     `masked_values` (database_setup's variable values) are masked in what's logged, as by `CheckExecutor`
     (https://github.com/ottogroup/koality/issues/469).
 
@@ -347,6 +438,22 @@ def propose_config(
     for check, result in zip(candidates, executor.result_dicts, strict=True):
         if result.get("RESULT") == "ERROR" or result.get("VALUE") is None:
             continue  # e.g. a column type the check can't handle: not proposed
-        checks.append({**check, **_thresholds(check["check_type"], float(result["VALUE"]))})
+        value = float(result["VALUE"])
+        if check["check_type"] == "RelCountChangeCheck" and value < -_MAX_COUNT_DROP:
+            log.warning(
+                "%s has %s fewer rows than the average of the 7 days before (it may be incomplete): the checks' "
+                "thresholds are set from it. Review them, or generate the configuration again once the day is loaded.",
+                day,
+                _percent(-value),
+            )
+        thresholds = _thresholds(check["check_type"], value)
+        if thresholds is None or (check["check_type"] == "RelCountChangeCheck" and "lower_threshold" not in thresholds):
+            note = _not_proposed(check, value, day)
+            if notes is not None:
+                notes.append(note)
+            else:
+                log.warning("%s", note)
+        if thresholds is not None:
+            checks.append({**check, **thresholds})
     config["check_bundles"][0]["checks"] = checks
     return config, day

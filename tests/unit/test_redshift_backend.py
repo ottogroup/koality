@@ -86,6 +86,20 @@ def test_query_sends_the_sql_through_redshift_query_with_the_attached_name() -> 
     assert backend.query("SELECT 'it''s'").fetchall() == [("rs", "SELECT 'it''s'")]
 
 
+def test_plan_sends_redshift_s_explain_through_redshift_query() -> None:
+    """EXPLAIN plans the query without running it; its rows are the plan's text.
+
+    For `koality validate --connect` and `koality explain --connect` (https://github.com/ottogroup/koality/issues/650).
+    """
+    client = duckdb.connect()
+    client.execute("CREATE MACRO redshift_query(handle, sql) AS TABLE SELECT sql, handle")
+    backend = RedshiftBackend(client, "rs", _provider("rs"))
+
+    assert backend.plan("SELECT 1") == "EXPLAIN SELECT 1"
+    # Bound, but its columns unknown without running it
+    assert backend.bind("SELECT 1") is None
+
+
 def test_a_question_mark_in_the_sql_is_refused() -> None:
     """The extension's driver would take it for a parameter marker, also in a quoted name."""
     backend = RedshiftBackend(duckdb.connect(), "rs", _provider())

@@ -301,6 +301,15 @@ class SnowflakeBackend(Backend):
         self.duckdb_client.execute(f"CREATE OR REPLACE TEMP TABLE {self.RESULT_TABLE} AS {statement}")
         return self.duckdb_client.query(f'SELECT * FROM "temp".main.{self.RESULT_TABLE}')  # noqa: S608
 
+    def plan(self, sql: str) -> str:
+        """Return Snowflake's plan of `sql` (`EXPLAIN USING TEXT`), which compiles it without running it.
+
+        Through `snowflake_query`, as `query` sends `sql`; an invalid one (e.g. a missing column) raises an error, so
+        that `koality validate --connect` and `koality explain --connect` bind the queries a run sends
+        (https://github.com/ottogroup/koality/issues/650).
+        """
+        return "\n".join(str(row[0]) for row in self.query(f"EXPLAIN USING TEXT {sql}").fetchall())
+
     def columns(self, table: str) -> list[str]:
         """Return the column names of `table` from INFORMATION_SCHEMA, as `column_types` finds them."""
         return list(self.column_types(table))
