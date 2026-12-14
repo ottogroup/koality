@@ -348,7 +348,7 @@ def test_another_column_that_the_run_can_t_read_is_reported_with_connect(tmp_pat
         f"bundle 'orders', check 0 (NullRatioCheck): {parser_error} syntax error at or near \"(\"",
         f"bundle 'orders', check 2 (CustomSqlCheck): {parser_error} unterminated quoted identifier",
         f"bundle 'orders', check 3 (ConditionCheck): {parser_error} unterminated quoted identifier",
-        f"bundle 'orders', check 4 (ReconciliationCheck): {parser_error} syntax error at or near \"orders\"",
+        f"bundle 'orders', check 4 (ReconciliationCheck): {parser_error} syntax error at or near \"amount\"",
     ]
 
 

@@ -122,7 +122,8 @@ the row's key columns as a JSON object (e.g. `{"order_id": 17}`, as checks may h
 `INSERT_TIMESTAMP`, the same as the run's results', so the keys can be joined to them. It's resolved, created and written like `result_table` (it can't be the same table), also through
 BigQuery (in INSERTs of at most 1,000 rows and 1 MB); a run without failing keys writes nothing, and koality warns if no
 check has `key_columns`. Writing it fails the run as writing `result_table` does: the log file is written, then the
-checks' alert and the error's go out.
+checks' alert and the error's go out. koality only appends to it, also keys that are personal data (e.g. customer
+ids): delete old rows as your retention rules say ([Personal data](#personal-data)).
 
 ### The schema table
 
@@ -200,6 +201,9 @@ its alerts are sent, after it wrote its results and `log_path`, writes its repor
 as its `log_path` block says. A run that stops before (exit code 2, e.g. an invalid configuration or a database that can't be attached)
 writes none, and removes an existing `--output` file, so that an earlier run's report doesn't pass for its own. In
 Python, `koality.report.render(executor, "json")` returns the report of an executor that has run.
+
+A report has the failed checks' messages and diagnostics, which may list values of the data
+([Personal data](#personal-data)): mind where it's posted, e.g. a pull request comment in a public repository.
 
 ## Alerts
 
@@ -299,6 +303,46 @@ of `❌`.
   than within a word), `~` and backticks set apart with a zero-width space, as Slack has no escape for them, besides
   `&`, `<` and `>`.
 - **Trial runs:** `koality run --no-alerts` (`CheckExecutor(config, send_alerts=False)`) sends none.
+- **Values of the data:** a message has the check's diagnostics, e.g. the values that didn't match, which may be
+  personal data; see [Personal data](#personal-data).
+
+## Personal data
+
+koality reads your data where it is, but a failed check reports some of it: with [diagnostics](#diagnostics), which
+are on by default (`sample_size: 10`), its message lists up to 10 of the values that made it fail, e.g. the e-mail
+addresses a `RegexMatchCheck` didn't match, the customer ids a `ValueSetCheck` didn't find in its set or a
+`DuplicateCheck` found twice, or the names a `StringLengthCheck` found too long. For the columns checked most, these
+are often personal data. They go wherever the message goes:
+
+- the run's log (stderr: the CI job's or scheduler's log, kept as long as it keeps it), and the
+  [`log_path`](#the-log-file) file;
+- the [reports](#reports) (`--format json`, `junit`, `markdown`), e.g. a job summary or a pull request comment,
+  with the failing rows' keys and an errored check's query (with the filters' values);
+- the [alerts](#alerts): Slack and Teams, a third party, get the messages of the checks with a result in the
+  alert's `on`; a `webhook` gets the JSON report too, of **every** check of its bundles whatever its `on`, with each
+  check's `diagnostics`: the `rows` listed, the failing rows' `keys` (with [`key_columns`](#the-failing-rows-keys))
+  and, for an errored check, its `query` with the filters' values;
+- with [`keys_table`](#the-keys-table), up to `keys_limit` (10,000) key values of the failing rows per check, in a
+  table koality only appends to.
+
+Besides the diagnostics, values of the data can be in the filters' values (in an identifier such as `customer_id=4711`,
+also in `result_table`, in `koality explain` and in the queries `verbose` logs), in an error's text (DuckDB quotes a
+value it can't convert, e.g. `Could not convert string 'jane.doe@example.org' to INT32`), and in what
+`koality init --table` writes (a proposed `ValueSetCheck`'s set of the column's values).
+
+To keep them out:
+
+- `diagnostics: false` (short for `enabled: false`) in the `defaults`, a bundle's `defaults` or on a check of a
+  personal column: its message then says only the value and the thresholds (e.g. the share of rows not matching);
+- no `key_columns` (and no `keys_table`) for checks whose keys are personal, e.g. a customer id;
+- the alerts can't leave out the diagnostics while the log keeps them: send alerts only from configurations whose
+  personal columns have `diagnostics: false`, or Slack and Teams alerts only `on: [error]`, whose messages list no
+  values found (an error's text may still quote one); a `webhook` gets every check's diagnostics whatever its `on`
+  ([#740](https://github.com/ottogroup/koality/issues/740)).
+
+Keep in mind that `keys_table` and `log_path` with `log_mode: append` only grow: koality never deletes from them, so
+delete or rotate them as your retention rules say (e.g. a scheduled `DELETE ... WHERE INSERT_TIMESTAMP < ...`, or
+`logrotate`).
 
 ## Exit codes
 
@@ -421,6 +465,10 @@ Values not in the set: 'lost' (8), NULL (6).
 The other checks (e.g. `CountCheck`, `MatchRateCheck`) have none: their value says it all. A passing check runs no
 extra query, and if the diagnostics query fails, the check's result stays as it is.
 
+The listed values are values of your data, which may be personal (e-mail addresses, customer ids, names): they go to
+the log, `log_path`, the reports and the alerts. Turn diagnostics off for such columns; see
+[Personal data](#personal-data).
+
 ### The failing rows' keys
 
 With `key_columns` (e.g. `[order_id]`), a failed check whose rows fail one by one also lists the keys of up to
@@ -443,7 +491,8 @@ failing rows' keys, set [`keys_table`](#the-keys-table).
 
 In Python, a failed (or errored) check's result has them under `DIAGNOSTICS`, e.g.
 `{"description": "Values not in the set", "rows": [{"value": "lost", "count": 8}, {"value": None, "count": 6}]}`
-(`{"description": ..., "query": ..., "error": ...}` for an error), with `"keys": [{"order_id": 17}, ...]` for
+(`{"description": ..., "query": ..., "error": ...}` for an error; without `query` if what the check reads couldn't
+be read at its source, e.g. a side in another database), with `"keys": [{"order_id": 17}, ...]` for
 [`key_columns`](#the-failing-rows-keys). They aren't written to `result_table`, whose
 columns stay the same. A failed check's `crossed` attribute says which threshold its value crossed (`"lower"` or
 `"upper"`; None for a NULL value).

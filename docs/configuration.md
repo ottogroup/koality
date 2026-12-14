@@ -9,6 +9,8 @@ Which databases koality reads from, and how it reaches them, is described under 
 ```yaml
 # An overview of the keys and their types, not a working configuration
 name: string                    # Name of the configuration
+variables:                      # ${NAME} placeholders' values: tables, results, filter values (optional)
+  NAME: string                  # Its default (koality run --var NAME=value sets it), or null: --var must
 extensions:                     # DuckDB extensions to install (if missing) and load (optional)
   - string                      # An extension's name, e.g. httpfs
   - name: string                # ... or its name and
@@ -43,7 +45,8 @@ defaults:                       # Global default settings (optional)
       operator: string          # Comparison operator (default: "=")
       parse_as_date: bool       # Parse value as date (default: false)
       format: string            # The date filter's column's format: a strptime format, epoch_s or epoch_ms (optional)
-      each: bool                # An identifier filter's result per listed value (default: false)
+      each: bool                # An identifier filter's result per listed value, or with "*" per value (default: false)
+      max_identifiers: int      # The most values each with value "*" takes, more: an ERROR (default: 100)
 
 include: [string]               # Files of more bundles: paths or glob patterns relative to this file (optional)
 check_bundles:                  # List of check bundles (optional with include)
@@ -401,6 +404,9 @@ DuckDB stores persistent secrets unencrypted in `~/.duckdb/stored_secrets` and l
 `database_setup` doesn't need to repeat them. In a container, a persistent secret must be created in (or mounted
 into) the image, and prefer a provider such as `credential_chain` over a key written into the secret.
 
+A configuration is code: `database_setup` runs with these credentials whatever SQL it says. Run only configurations
+you trust; see the [Security model](security.md).
+
 ### Examples
 
 **DuckDB (in-memory with local file):**
@@ -445,7 +451,9 @@ DuckDB connections, e.g. another executor's.
 
 ### Database Setup Variables
 
-The `database_setup` field supports dynamic variable substitution using `${VAR_NAME}` syntax. This is useful for:
+The `database_setup` field supports dynamic variable substitution using `${VAR_NAME}` syntax, of secret values that
+are masked in koality's output (for the names of schemas or datasets in the checks, see [Variables](#variables)).
+This is useful for:
 
 - Using different GCP projects per environment (dev/staging/prod)
 - Keeping sensitive configuration out of YAML files
@@ -510,6 +518,66 @@ Prefer authentication that doesn't put credentials into `database_setup`, such a
 BigQuery, or [DuckDB secrets](https://duckdb.org/docs/stable/configuration/secrets_manager) created outside koality
 (e.g. persistent secrets). If you do pass a token as a variable, set it through the `DATABASE_SETUP_VARIABLES`
 environment variable rather than `-dsv`, which is visible in the process list and shell history.
+
+## Variables
+
+One configuration for several environments (dev and prod schemas or datasets, a schema per tenant): `variables`
+declares the names of `${NAME}` placeholders with their values, which `--var NAME=value` replaces in `koality run`,
+`validate`, `explain`, `print` and `setup` (and `Config.from_yaml(text, path, variables={...})` in Python; `setup`
+only reads the extensions when a variable has no value):
+
+```yaml
+name: shop
+variables:
+  SCHEMA: analytics_dev     # the default; koality run --var SCHEMA=analytics reads (and writes) prod
+  DAY: yesterday
+defaults:
+  result_table: ${SCHEMA}.dqm_results
+  filters:
+    partition_date: {column: order_date, value: "${DAY}", type: date}
+check_bundles:
+  - name: orders
+    defaults:
+      table: ${SCHEMA}.orders
+    checks:
+      - check_type: CountCheck
+        check_column: "*"
+        lower_threshold: 100
+      - check_type: MatchRateCheck
+        left_table: ${SCHEMA}.orders
+        right_table: ${SCHEMA}.customers
+        join_columns: [customer_id]
+        check_column: customer_id
+        lower_threshold: 0.99
+```
+
+```bash
+koality run --config_path checks.yaml --var SCHEMA=analytics
+```
+
+They're substituted, after the YAML is read (so a value can't add keys) and before the configuration is validated,
+in these keys of the defaults, a bundle's defaults and the checks (also of the files `include` reads): `table`,
+`left_table`, `right_table`, `left_accessor`, `right_accessor`, `result_table`, `keys_table`, `result_accessor`,
+`log_path`, a check's own SQL (`sql`, `condition`, `aggregate`, `aggregate_right`), and the value of a filter of
+`filters`, `filters_left` and `filters_right` (text, or each text of a list); in `database_accessor`; and in
+`database_setup`, whose other placeholders are its [secret variables](#database-setup-variables). Other keys are left
+as they are. A configuration without `variables` (or with none) is read as before: a `${NAME}` outside
+`database_setup` is text.
+
+A filter's value is text with the variables' values in it, as a quoted value in YAML (e.g. a code `0123` compared
+with a text column), and a date filter reads it as a date (e.g. `yesterday`). DuckDB casts the text for a numeric
+column (`total_revenue >= '1000'`), but a source that runs the filter itself and doesn't cast it (BigQuery) refuses
+it: write such a number in the filter itself.
+
+- A variable written as `NAME:` (null) has no default: `--var NAME=...` must give it.
+- A `${NAME}` that `variables` doesn't declare, a `--var` of a name it doesn't declare (e.g. a typo), and a value with
+  a `${...}` placeholder are configuration errors (exit code 2).
+- A variable's value isn't secret: `koality print`, `explain` and `validate` show the substituted values (and `print`
+  no `variables`, as their values are in place, so that a `--var` for its output is refused rather than changing
+  nothing), and `result_table` and the reports have the substituted table names. A secret,
+  e.g. a token in `database_setup`, is a [database setup variable](#database-setup-variables): `-dsv` can't set
+  one of `variables`, and an entry of the `DATABASE_SETUP_VARIABLES` environment variable with the name of one is
+  ignored with a warning (and not masked), as the environment may hold it for another configuration.
 
 ## Global Defaults
 
@@ -786,7 +854,9 @@ filters:
 The identifier value appears in check results and failure messages. How it's formatted depends on the `identifier_format` global setting.
 
 With `each: true`, a check gives a result per value of the filter's list, as if written once per value:
-see [A result per value](identifier_filters.md#a-result-per-value-each).
+see [A result per value](identifier_filters.md#a-result-per-value-each). With `value: "*"`, it gives a result per
+distinct value of the column on the checked day, NULL included:
+see [A result per distinct value](identifier_filters.md#a-result-per-distinct-value-each-with-value).
 
 For more details about naming-only identifier filters and the `identifier_placeholder` option, see the guides:
 [Naming-only identifier filters](identifier_filters.md#naming-only-identifier-filters) and
@@ -1023,13 +1093,15 @@ check_bundles:
 
 ```yaml
 name: ecommerce_dqm
+variables:
+  SCHEMA: main  # the tables' schema; koality run --var SCHEMA=analytics reads another (see Variables)
 database_setup: |
   ATTACH 'warehouse.duckdb' AS warehouse;
 database_accessor: warehouse
 
 defaults:
   monitor_only: false
-  result_table: dqm_results
+  result_table: ${SCHEMA}.dqm_results
   log_path: /var/log/dqm/failed_checks.log
   identifier_format: identifier  # Results show "shop_code=SHOP01"
   filters:
@@ -1041,7 +1113,7 @@ defaults:
 check_bundles:
   - name: orders
     defaults:
-      table: orders
+      table: ${SCHEMA}.orders
       filters:
         shop_id:
           column: shop_code
@@ -1058,7 +1130,7 @@ check_bundles:
 
   - name: products
     defaults:
-      table: products
+      table: ${SCHEMA}.products
     checks:
       - check_type: DuplicateCheck
         check_column: sku

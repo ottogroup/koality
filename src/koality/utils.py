@@ -20,7 +20,7 @@ from typing import Any, Literal, Self
 import duckdb
 
 from koality.exceptions import DatabaseError
-from koality.models import DatabaseProvider
+from koality.models import VARIABLE_PATTERN, DatabaseProvider
 
 log = getLogger(__name__)
 
@@ -336,19 +336,22 @@ def identifier_selects(config: Mapping[str, Any]) -> bool:
     """Return whether an identifier filter selects rows, as `assemble_where_statement` writes it.
 
     It doesn't (it only names the results) without a column, or without a value (or with `"*"`), unless with `!=`
-    (IS NOT NULL).
+    (IS NOT NULL) or as the NULL value of an `each` with `value: "*"` (`is_null`, IS NULL,
+    https://github.com/ottogroup/koality/issues/538).
 
     Examples:
         >>> identifier_selects({"column": "shop", "value": "DE"}), identifier_selects({"column": "shop"})
         (True, False)
         >>> identifier_selects({"column": "shop", "operator": "!="})
         True
+        >>> identifier_selects({"column": "shop", "is_null": True})
+        True
 
     """
     value = config.get("value")
     if not config.get("column") or (isinstance(value, str) and value == "*"):
         return False
-    return value is not None or config.get("operator", "=") == "!="
+    return value is not None or config.get("operator", "=") == "!=" or bool(config.get("is_null"))
 
 
 def identifier_name(
@@ -363,8 +366,9 @@ def identifier_name(
     `filter_name` or `column_name` the column is the filter's name or its column, upper-cased, and the identifier the
     value. An operator other than `=` is part of the name (https://github.com/ottogroup/koality/issues/608), joined
     to the value (`!=`, `<`, `<=`, `>`, `>=`) or apart from it (`IN`, `NOT IN`, `LIKE`, `NOT LIKE`), with a list as
-    `(AT, DE)`, sorted and without duplicates. `value: null` with `!=` (IS NOT NULL) is `!=NULL`; a filter that only
-    names the results (no column, no value, or `"*"`) is named with `=`, without a value as `placeholder`.
+    `(AT, DE)`, sorted and without duplicates. `value: null` with `!=` (IS NOT NULL) is `!=NULL`, the NULL value of an
+    `each` (`is_null`, IS NULL) `=NULL`; a filter that only names the results (no column, no value, or `"*"`) is named
+    with `=`, without a value as `placeholder`.
 
     Examples:
         >>> identifier_name("shop", {"column": "shop", "value": "DE"})
@@ -379,12 +383,17 @@ def identifier_name(
         ('SHOP', '!=NULL')
         >>> identifier_name("shop_id", {"column": "shop"}, "column_name")
         ('SHOP', 'ALL')
+        >>> identifier_name("shop", {"column": "shop", "is_null": True})
+        ('IDENTIFIER', 'shop=NULL')
 
     """
     value = config.get("value")
     column = config.get("column") or ""
     operator = config.get("operator") or "="
-    if value is None and operator == "!=" and column:
+    if value is None and column and config.get("is_null"):
+        # The rows whose column is NULL, a value of its own (https://github.com/ottogroup/koality/issues/538)
+        operator, value = "=", "NULL"
+    elif value is None and operator == "!=" and column:
         # It selects the rows whose column isn't NULL, not every row: named so, its results aren't those of a check
         # over every row (https://github.com/ottogroup/koality/issues/593)
         value = "NULL"
@@ -891,8 +900,6 @@ def substitute_variables(text: str, variables: dict[str, str]) -> str:
         'project=my-project'
 
     """
-    # Find all ${VAR} patterns
-    pattern = re.compile(r"\$\{([a-zA-Z_][a-zA-Z0-9_]*)\}")
 
     def replace(match: re.Match) -> str:
         var_name = match.group(1)
@@ -904,7 +911,7 @@ def substitute_variables(text: str, variables: dict[str, str]) -> str:
             raise ValueError(msg)
         return variables[var_name]
 
-    return pattern.sub(replace, text)
+    return VARIABLE_PATTERN.sub(replace, text)
 
 
 def literal_with(value: object, quote: Callable[[str], str], float_type: str) -> str:
@@ -1230,6 +1237,15 @@ class SqlDialect:
     def try_cast(self, value: str, type_: str) -> str:
         """Return `value` converted to the DuckDB type `type_` (e.g. `DATE`), NULL where it can't be converted."""
         return f"TRY_CAST({value} AS {type_})"
+
+    def magnitude(self, value: str) -> str | None:
+        """Return the absolute value of the floating-point number `value` as a DOUBLE; NULL if it isn't one.
+
+        What a ReconciliationCheck's DOUBLE SUM or AVG is compared relative to
+        (https://github.com/ottogroup/koality/issues/676): NULL of an exact number, whose SUM and AVG DuckDB computes
+        exactly, and of e.g. an INTERVAL, which DuckDB sums too. None if the dialect can't tell (no scale then).
+        """
+        return f"ABS(TRY_CAST(IF(typeof({value}) IN ('DOUBLE', 'FLOAT'), {value}, NULL) AS DOUBLE))"
 
 
 DUCKDB_DIALECT = SqlDialect()

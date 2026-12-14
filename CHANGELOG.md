@@ -18,6 +18,12 @@ Types of changes:
 
 ### Added
 
+- A configuration's `variables` (`${NAME}` with a default, or none) and `--var NAME=value` (`koality run`, `validate`,
+  `explain`, `print`, `setup`; `Config.from_yaml(variables=...)`): one configuration for dev and prod schemas or
+  datasets. Substituted before validation in tables, accessors, `result_table`, `keys_table`, `log_path`, a check's
+  SQL, filter values and `database_setup`; not secret, so shown and written as substituted (`-dsv` stays for secrets).
+  An undeclared `${NAME}` or `--var` is a configuration error; a configuration without `variables` is read as before
+  ([#628](https://github.com/ottogroup/koality/issues/628))
 - `SchemaCheck` takes `expected: previous`: the table's columns at the last run, which each run appends to the new
   `defaults.schema_table` (`keys_table`'s columns, the columns as JSON in `KEYS`), so a column `added`, `removed` or
   `retyped` since counts (`on`), without listing the columns ([#631](https://github.com/ottogroup/koality/issues/631))
@@ -29,6 +35,12 @@ Types of changes:
   failure isn't sent again every run, and `on: [recovered]` lists the checks that pass again; a webhook's checks
   then have their `previous_result` and `previous_metric`. `Backend.read_latest` reads each check's latest row
   ([#630](https://github.com/ottogroup/koality/issues/630))
+- `SECURITY.md`, how to report a vulnerability privately and the supported versions, and the docs' "Security model":
+  a configuration is code; only plain `koality validate` may run on a configuration from others, e.g. a pull
+  request's, in a job without secrets ([#745](https://github.com/ottogroup/koality/issues/745))
+- The results page's "Personal data": a failed check's diagnostics list values of the data, which go to the log,
+  `log_path`, the reports and the alerts, and `keys_table` keeps failing rows' keys; how to keep them out
+  ([#740](https://github.com/ottogroup/koality/issues/740))
 - `CheckExecutor.close()` and `with CheckExecutor(config) as executor:` close the connection the executor created,
   with what its `database_setup` attached, so another executor of the configuration can attach the same files; a
   connection passed in stays open. `koality validate --connect`, `explain --connect` and the Python examples use it
@@ -47,6 +59,13 @@ Types of changes:
   share one query at the source, with a row per value (`GROUP BY`), also when written one by one. Each created check has
   its place in the config, `DataQualityCheck.origin` (bundle, its position, index), which replaces
   `CheckExecutor.check_positions` (new in this release) ([#538](https://github.com/ottogroup/koality/issues/538))
+- `each: true` with `value: "*"` on an identifier filter gives a check a result per distinct value of its column in the
+  checked day's rows, found as it runs, NULL as a value of its own (`shop=NULL`, selecting `IS NULL`): a new shop is
+  checked from its first day, each value with its own `result_table` row, `keys_table` rows, `adaptive_thresholds`
+  history and alert line. More values than `max_identifiers` (default 100) give the check one `ERROR` naming how many.
+  The values come from the fetched rows, or with `aggregate_at_source` from one `GROUP BY` query of the aggregates;
+  `--from/--to` find each day's, `koality explain` shows their query and `validate --connect` binds it. Adaptive
+  thresholds are now set once the checks' data is staged ([#538](https://github.com/ottogroup/koality/issues/538))
 - `koality run --from/--to` runs the checks once per day of a range, oldest first, in one call (backfills, the
   history of `adaptive_thresholds`): each day moves the date filters to it and relative dates by as many days, and its
   results are written before the next day runs, so its adaptive thresholds read them. One `database_setup`, report,
@@ -231,6 +250,12 @@ Types of changes:
   DuckDB reads, but from fetched rows for BigQuery and Snowflake, which convert some text otherwise; a
   `FreshnessCheck`'s latest value is read with it there
   ([#455](https://github.com/ottogroup/koality/issues/455))
+- `koality init` for several tables in one call: `--table` repeated, or `--tables` glob patterns of the database's
+  `schema.table` names (e.g. `sales.*`, all tables of a schema) with `--exclude`. One configuration with a bundle per
+  table, each with its own date filter or none; a table that can't be profiled is left out and named in the header.
+  A repeated `--table` kept only the last. `Backend.tables()` lists a database's tables (`DuckDBBackend`: DuckDB's
+  catalog; BigQuery, Snowflake and Redshift can't list theirs yet)
+  ([#632](https://github.com/ottogroup/koality/issues/632))
 
 ### Changed
 
@@ -409,13 +434,21 @@ Types of changes:
 
 ### Fixed
 
-- A semicolon in a check's column or expression (e.g. a filter's `column: "amount; SELECT 1"`), outside quotes and
-  comments, is a configuration error of `run`, `validate` and `explain`: without a `database_accessor`, the check read
-  the second statement's result instead of failing. A trailing one in `sql`, `condition` or `aggregate` is still
-  dropped ([#760](https://github.com/ottogroup/koality/issues/760))
-- `koality validate --connect`: a problem quoting a value with a line that starts with `LINE ` (e.g. a cast's
-  `Could not convert string`) is no longer cut short there; only DuckDB's quote of the query at the end is dropped
-  ([#773](https://github.com/ottogroup/koality/issues/773))
+- Under `SET integer_division = true` (e.g. in `database_setup`), koality's SQL still divides as DOUBLEs:
+  `NullRatioCheck`'s, `MatchRateCheck`'s and `RowDiffCheck`'s shares and `DriftCheck`'s PSI shares (also in its
+  diagnostics) were integer divisions, 0 or 1, so e.g. any drift's PSI was about 0
+  ([#675](https://github.com/ottogroup/koality/issues/675))
+- `DriftCheck` with `bins`: an edge's position among the reference days' values is computed in integers, so an edge
+  at a whole position is the value there and a number's other edges are interpolated exactly, not QUANTILE_CONT's
+  floating-point result just below them (0.7 of 0 to 90 was 62.99999999999999, of 0 to 45 31.499999999999996), which
+  put a value equal to the edge in the bin above ([#703](https://github.com/ottogroup/koality/issues/703))
+- `ReconciliationCheck`: of an aggregate that is one `SUM(x)` or `AVG(x)` of DOUBLEs, a difference within the rounding
+  error the sums can carry is 0: each side's (n - 1) · 2^-53 of its `SUM(ABS(x))` of its n summed values, at most 1e-12
+  of it, computed with it (at its source too). So the same DOUBLEs netting to about 0 in another order reconcile, not
+  -50% or NULL ([#676](https://github.com/ottogroup/koality/issues/676))
+- An errored two-table check whose side in another database couldn't be read (or a source query check whose result
+  couldn't be fetched) has no `query` in its diagnostics, which showed the connection's own table in place of the
+  side's ([#723](https://github.com/ottogroup/koality/issues/723))
 - MySQL, MariaDB and Postgres: the rules for filters the extensions push wrongly into their scans (a backslash, negative
   infinity, a `FLOAT`, ENUM, `citext` or `character(n)` column) also hold without a `database_accessor`, for a table
   qualified with its catalog (e.g. `src.paths`), and for a DuckDB view over such a table, into whose scan DuckDB pushes
@@ -970,12 +1003,18 @@ Types of changes:
   before with another one (with `aggregate_at_source`, computed at the source as the entry of
   [#585](https://github.com/ottogroup/koality/issues/585) says)
   ([#484](https://github.com/ottogroup/koality/issues/484))
+- `koality init --table 'sales."my.orders"'` names its bundle `my_orders`, not `orders"`: the table's own name, with
+  other characters than letters, digits and `_` as `_` ([#768](https://github.com/ottogroup/koality/issues/768))
+- A semicolon in a check's column or expression (e.g. a filter's `column: "amount; SELECT 1"`), outside quotes and
+  comments, is a configuration error of `run`, `validate` and `explain`: without a `database_accessor`, the check read
+  the second statement's result instead of failing. A trailing one in `sql`, `condition` or `aggregate` is still
+  dropped ([#760](https://github.com/ottogroup/koality/issues/760))
+- `koality validate --connect`: a problem quoting a value with a line that starts with `LINE ` (e.g. a cast's
+  `Could not convert string`) is no longer cut short there; only DuckDB's quote of the query at the end is dropped
+  ([#773](https://github.com/ottogroup/koality/issues/773))
 
 ### Security
 
-- A `database_setup` variable's value of several lines (e.g. a key passed with `-dsv`) is masked in the traceback of an
-  exception group, too, where Python starts each of its lines with the group's margin (`    | `)
-  ([#772](https://github.com/ottogroup/koality/issues/772))
 - A query's error quoting a value of the data (e.g. a cast's `Could not convert string '...'`), and a webhook's answer
   to a failed alert, are logged and reported with their control characters escaped as a failed check's diagnostics
   show values (e.g. `\x1b`, `\n`): in the log, the `log_path` file, the Markdown report and the error of
@@ -1069,6 +1108,9 @@ Types of changes:
 - An alert's failure logged a proxy's error that repeats the request's `Proxy-Authorization` with the proxy's
   credentials (`HTTP_PROXY`'s or `HTTPS_PROXY`'s `user:password`, base64): they're masked as the alert URL's are
   ([#673](https://github.com/ottogroup/koality/issues/673))
+- A `database_setup` variable's value of several lines (e.g. a key passed with `-dsv`) is masked in the traceback of an
+  exception group, too, where Python starts each of its lines with the group's margin (`    | `)
+  ([#772](https://github.com/ottogroup/koality/issues/772))
 
 ## [1.1.0] - 2026-12-08
 

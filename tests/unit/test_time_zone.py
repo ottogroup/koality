@@ -16,7 +16,7 @@ from koality.utils import DUCKDB_DIALECT, day_start, fixed_time_zone, parse_date
 
 pytestmark = pytest.mark.unit
 
-# 25 hours apart: their days always differ
+# 25 hours apart: their days always differ, by one day, or by two between 10:00 and 11:00 UTC
 EAST, WEST = "Pacific/Kiritimati", "Pacific/Pago_Pago"
 
 
@@ -37,7 +37,7 @@ def _config(time_zone: str | None) -> Config:
 
 def test_today_and_relative_dates_are_of_the_time_zone() -> None:
     """Not UTC's."""
-    assert today(EAST) - today(WEST) == dt.timedelta(days=1)
+    assert today(EAST) - today(WEST) in {dt.timedelta(days=1), dt.timedelta(days=2)}
     with fixed_time_zone(EAST):
         assert run_day() == today(EAST)
         assert parse_date("yesterday") == (today(EAST) - dt.timedelta(days=1)).isoformat()
