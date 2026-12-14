@@ -529,7 +529,7 @@ def _check_run(config: Config, selection: Selection, days: list[dt.date]) -> Non
     run failed, so that an earlier run's file doesn't read as this run's.
     """
     try:
-        _check_selection(config, selection)
+        selection.check(config)
         if days and _checks_can_be_created(config):
             day_configs(config, days, selection)
     except KoalityError as e:
@@ -545,14 +545,6 @@ def _checks_can_be_created(config: Config) -> bool:
     except KoalityError:
         return False
     return True
-
-
-def _check_selection(config: Config, selection: Selection) -> None:
-    """Raise KoalityError if `selection` names what `config` doesn't have, or selects no check."""
-    selection.check(config)
-    if any(selection) and not selection.positions(config):
-        msg = f"No check matches the selection ({selection.options()})"
-        raise KoalityError(msg)
 
 
 def _days(first_day: str | None, last_day: str | None, time_zone: str | None = None) -> list[dt.date]:
@@ -1661,7 +1653,7 @@ def explain(  # noqa: C901, PLR0912, PLR0915
         variables = _get_variables_with_env(database_setup_variable)
         config = _load_config_with_overwrites(config_path, overwrites, variables)
         # Before database_setup runs, so a mistyped --bundle doesn't wait for (or change) the database
-        Selection(bundles, check_types, tags, exclude_tags).check(config)
+        Selection(bundles, check_types, tags, exclude_tags).check(config, allow_empty=True)
         if connect_database:
             # Masking the variables' values in what it logs (https://github.com/ottogroup/koality/issues/469)
             executor = CheckExecutor(config=config, writes_log=False, masked_values=variables.values())

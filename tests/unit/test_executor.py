@@ -1317,6 +1317,24 @@ def test_executor_refuses_a_selection_of_what_the_config_lacks(tmp_path: Path) -
     assert (executor.check_failed, executor.check_errored, executor.result_dicts) == (True, True, [])
 
 
+def test_executor_refuses_a_selection_of_no_check() -> None:
+    """Names that all exist but together select no check: refused as by `koality run`, not a green run of none.
+
+    https://github.com/ottogroup/koality/issues/738
+    """
+    config = _tagged_config()
+    selection = Selection(bundles=["products"], tags=["nightly"])
+
+    with pytest.raises(KoalityError, match=r"No check matches the selection \(--bundle products --tag nightly\)"):
+        CheckExecutor(config, selection=selection, send_alerts=False)
+    executor = CheckExecutor(config, send_alerts=False)
+    executor.selection = selection
+    with pytest.raises(KoalityError, match="No check matches the selection"):
+        executor.find_missing_columns()
+    # koality explain says so instead
+    selection.check(config, allow_empty=True)
+
+
 def test_executor_creates_the_selected_checks() -> None:
     """With their positions in the configuration, which the report names them by."""
     executor = CheckExecutor(_tagged_config(), selection=Selection(tags=["nightly", "daily"]))

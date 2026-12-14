@@ -52,6 +52,24 @@ def test_close_closes_the_executors_own_connection() -> None:
         executor.run()
 
 
+def test_a_closed_executor_s_entry_points_refuse_it() -> None:
+    """Not a closed connection as a check's problem or a table's error (https://github.com/ottogroup/koality/issues/764)."""
+    with CheckExecutor(_config(), send_alerts=False) as executor:
+        executor.run()
+
+    for call in (
+        executor.execute_checks,
+        executor.find_missing_columns,
+        lambda: executor.fetch_data_into_memory(executor.get_data_requirements()),
+        executor.load_to_database,
+        executor.write_failing_keys,
+    ):
+        with pytest.raises(KoalityError, match="The executor is closed"):
+            call()
+    # Not the earlier run's clean state
+    assert (executor.check_failed, executor.check_errored) == (True, True)
+
+
 def test_close_leaves_an_assigned_connection_open() -> None:
     """It closes the connection the executor created, not one assigned to `duckdb_client` afterwards."""
     connection = duckdb.connect()
