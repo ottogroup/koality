@@ -1015,6 +1015,15 @@ class SqlDialect:
         """Return `value` converted to the DuckDB type `type_` (e.g. `DATE`), NULL where it can't be converted."""
         return f"TRY_CAST({value} AS {type_})"
 
+    def magnitude(self, value: str) -> str | None:
+        """Return the absolute value of the floating-point number `value` as a DOUBLE; NULL if it isn't one.
+
+        What a ReconciliationCheck's DOUBLE SUM or AVG is compared relative to
+        (https://github.com/ottogroup/koality/issues/676): NULL of an exact number, whose SUM and AVG DuckDB computes
+        exactly, and of e.g. an INTERVAL, which DuckDB sums too. None if the dialect can't tell (no scale then).
+        """
+        return f"ABS(TRY_CAST(IF(typeof({value}) IN ('DOUBLE', 'FLOAT'), {value}, NULL) AS DOUBLE))"
+
 
 DUCKDB_DIALECT = SqlDialect()
 

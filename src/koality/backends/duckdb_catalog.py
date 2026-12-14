@@ -178,6 +178,10 @@ class DuckDBBackend(Backend):
         """
         return SqlDialect.is_text(self, column) if self._tells_text else None
 
+    def magnitude(self, value: str) -> str | None:
+        """Return `SqlDialect.magnitude` by DuckDB's `typeof`, None where DuckDB may not evaluate it (see `is_text`)."""
+        return SqlDialect.magnitude(self, value) if self._tells_text else None
+
     def filter_at_source(self, config: Mapping[str, Any], table: str | None = None) -> FilterAtSource:
         """Return how the source applies the filter `config` (see `SqlDialect.filter_at_source`).
 

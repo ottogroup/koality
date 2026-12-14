@@ -44,7 +44,10 @@ other filters (e.g. an identifier filter) apply to both. The value isn't rounded
   share of the checked day's values and `expected` its share of the reference days'. A share below 0.0001 (e.g. 0)
   counts as 0.0001, so a value new on the checked day (or gone from it) adds a large term. With `bins`, the categories
   are bins between the reference days' quantiles (e.g. with `bins: 10`, deciles), for a numeric, date or time
-  column. 0 means the same shares.
+  column; a value is in the bin above the edges below it. An edge's position among the reference days' `n` values,
+  `(n - 1) * i / bins`, is computed in integers: a whole one is the value there exactly, another a number's
+  interpolation between the two values around it (a date's or time's, DuckDB's `QUANTILE_CONT`)
+  ([#703](https://github.com/ottogroup/koality/issues/703)). 0 means the same shares.
 - **`ks`:** the largest difference between the two cumulative distributions, from 0 (the same) to 1 (no overlap), for
   a column whose values are ordered (numbers, dates). It measures how far apart the distributions are, not how
   significant the difference is.
@@ -78,8 +81,8 @@ WITH
     shares AS (
         SELECT
             value,
-            IF(ANY_VALUE(current_rows) IS NULL, NULL, GREATEST(COUNT(*) FILTER (WHERE is_current) / ANY_VALUE(current_rows), 0.0001)) AS actual,
-            IF(ANY_VALUE(reference_rows) IS NULL, NULL, GREATEST(COUNT(*) FILTER (WHERE NOT is_current) / ANY_VALUE(reference_rows), 0.0001)) AS expected
+            IF(ANY_VALUE(current_rows) IS NULL, NULL, GREATEST(COUNT(*) FILTER (WHERE is_current) * 1e0 / ANY_VALUE(current_rows), 0.0001)) AS actual,
+            IF(ANY_VALUE(reference_rows) IS NULL, NULL, GREATEST(COUNT(*) FILTER (WHERE NOT is_current) * 1e0 / ANY_VALUE(reference_rows), 0.0001)) AS expected
         FROM
             days, counts
         GROUP BY

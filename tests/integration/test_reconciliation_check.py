@@ -578,3 +578,192 @@ def test_validate_reads_an_expression_on_the_other_database_s_side() -> None:
         executor.backend_of("mart").aggregates_like_duckdb = not fetched_rows  # ty: ignore[invalid-assignment]
         (result,) = executor.run()
         assert result["VALUE"] == pytest.approx(0.05)
+
+
+# The same DOUBLEs netting to about 0, in other orders: summed, 5.55e-17, 2.78e-17 and 0.0
+# (https://github.com/ottogroup/koality/issues/676)
+NETTING = {
+    "first": "(0.1), (0.2), (-0.3)",
+    "second": "(-0.3), (0.2), (0.1)",
+    "zero": "(0.1), (-0.1), (0.2), (-0.2), (0.3), (-0.3), (0.0)",
+    "noisy": "(0.1), (0.2), (-0.1), (-0.2), (0.3), (-0.3), (0.0)",
+    "hundred": "(100.0)",
+    "hundred_and_more": "(100.001), (1e9), (-1e9)",
+    "netting_billions": "(1e9), (-1e9), (0.001)",
+    "turnover": "(5e9), (5e9), (-1e10), (100.0)",
+    "turnover_and_a_cent": "(5e9), (5e9), (-1e10), (100.01)",
+    "total": "(0.0)",
+    "three_thousandths": "(0.003)",
+}
+
+
+def _run_netting(accessor: str, left: str, right: str, *, remote: bool = False, **options: Any) -> dict[str, Any]:  # noqa: ANN401
+    """Run a check of SUM(x) of `NETTING[left]` against `NETTING[right]`; with `remote`, the right one in `mart`."""
+    conn = duckdb.connect()
+    for name in {accessor, "mart"} - {""}:
+        conn.execute(f"ATTACH ':memory:' AS {name}")
+    prefix = f"{accessor}." if accessor else ""
+    conn.execute(f"CREATE TABLE {prefix}l AS SELECT CAST(x AS DOUBLE) AS x FROM (VALUES {NETTING[left]}) t(x)")  # noqa: S608
+    right_table = "mart.r" if remote else f"{prefix}r"
+    conn.execute(f"CREATE TABLE {right_table} AS SELECT CAST(x AS DOUBLE) AS x FROM (VALUES {NETTING[right]}) t(x)")  # noqa: S608
+    check = {
+        "check_type": "ReconciliationCheck",
+        "left_table": "l",
+        "right_table": "r",
+        "name": "net_difference",
+        "aggregate": "SUM(x)",
+        "lower_threshold": 0,
+        "upper_threshold": 0,
+        **({"right_accessor": "mart"} if remote else {}),
+        **options,
+    }
+    (result,) = CheckExecutor(_config(accessor, check), duckdb_client=conn, send_alerts=False).run()
+    return result
+
+
+@pytest.mark.parametrize("remote", [False, True], ids=["same_database", "right_at_its_source"])
+@pytest.mark.parametrize(
+    ("left", "right"),
+    [("first", "second"), ("second", "first"), ("zero", "noisy"), ("noisy", "zero")],
+)
+@pytest.mark.parametrize("aggregate", ["SUM(x)", "AVG(x)", "sum ( {column:x} ) -- net"])
+def test_doubles_that_net_to_about_0_reconcile(
+    accessor: str,
+    left: str,
+    right: str,
+    aggregate: str,
+    *,
+    remote: bool,
+) -> None:
+    """Their difference is within 1e-12 of the summed values' magnitude, SUM(ABS(x)): 0, not -50% or NULL.
+
+    https://github.com/ottogroup/koality/issues/676
+    """
+    result = _run_netting(accessor, left, right, remote=remote, aggregate=aggregate)
+
+    assert (result["VALUE"], result["RESULT"]) == (0, "SUCCESS")
+
+
+@pytest.mark.parametrize("remote", [False, True], ids=["same_database", "right_at_its_source"])
+def test_a_difference_beyond_the_summed_values_precision_fails(accessor: str, *, remote: bool) -> None:
+    """A billionth more than 0 isn't floating-point error of values summing to 0.6 in magnitude."""
+    result = _run_netting(accessor, "zero", "zero", remote=remote, aggregate_right="SUM(x) + 1e-9")
+
+    assert (result["VALUE"], result["RESULT"]) == (None, "FAIL")
+
+
+@pytest.mark.parametrize("remote", [False, True], ids=["same_database", "right_at_its_source"])
+def test_one_side_s_rows_that_net_to_0_don_t_widen_the_tolerance(accessor: str, *, remote: bool) -> None:
+    """100 against 100.001 differs, also with 1e9 and -1e9 more on the right, whose sum carries at most 4.4e-7."""
+    result = _run_netting(accessor, "hundred", "hundred_and_more", remote=remote, lower_threshold=-1e-6)
+
+    assert (result["VALUE"], result["RESULT"]) == (pytest.approx(1e-5, rel=1e-3), "FAIL")
+
+
+def test_without_a_scale_on_one_side_the_tolerance_is_of_the_aggregates(accessor: str) -> None:
+    """Not of the other side's summed values alone: 0.003 against 0.001 netted from billions is 200% more."""
+    result = _run_netting(accessor, "netting_billions", "three_thousandths", aggregate_right="SUM(x) * 1")
+
+    assert (result["VALUE"], result["RESULT"]) == (pytest.approx(2, rel=1e-3), "FAIL")
+
+
+@pytest.mark.parametrize("remote", [False, True], ids=["same_database", "right_at_its_source"])
+def test_a_difference_beyond_the_rounding_error_of_large_sums_fails(accessor: str, *, remote: bool) -> None:
+    """A cent of 100 netted from 2e10 differs: 4 rows' sum carries at most 3 * 2^-53 * 2e10 (7e-6), not 1e-12 * 2e10."""
+    result = _run_netting(accessor, "turnover", "turnover_and_a_cent", remote=remote, lower_threshold=-1e-6)
+
+    assert (result["VALUE"], result["RESULT"]) == (pytest.approx(1e-4, rel=1e-3), "FAIL")
+
+
+@pytest.mark.parametrize("remote", [False, True], ids=["same_database", "right_at_its_source"])
+@pytest.mark.parametrize(("left", "right"), [("first", "total"), ("total", "first")])
+def test_detail_rows_netting_to_about_0_reconcile_with_a_total_of_0(
+    accessor: str,
+    left: str,
+    right: str,
+    *,
+    remote: bool,
+) -> None:
+    """Within the detail rows' rounding error, though the total's one row carries none."""
+    result = _run_netting(accessor, left, right, remote=remote)
+
+    assert (result["VALUE"], result["RESULT"]) == (0, "SUCCESS")
+
+
+# A million values of plus and minus a billion (ten million), and a few more
+_BILLIONS = "IF(i % 2 = 0, 1000000000, -1000000000) AS x FROM range(1000000) t(i)"
+_TEN_MILLIONS = "IF(i % 2 = 0, 10000000, -10000000) AS x FROM range(1000000) t(i)"
+
+
+@pytest.mark.parametrize(
+    ("left", "right", "aggregate"),
+    [
+        # An AVG of BIGINTs, a DOUBLE that DuckDB computes exactly: 0 against 1 / 1000001
+        (
+            f"SELECT CAST(x AS BIGINT) AS x FROM (SELECT {_BILLIONS})",  # noqa: S608
+            f"SELECT {_BILLIONS} UNION ALL SELECT 1",
+            "AVG(x)",
+        ),
+        # A DECIMAL SUM, exact, against one DOUBLE: 100.00 against 100.01
+        (
+            f"SELECT CAST(x AS DECIMAL(18, 2)) AS x FROM (SELECT {_TEN_MILLIONS} UNION ALL SELECT 100)",  # noqa: S608
+            "SELECT 100.01::DOUBLE",
+            "SUM(x)",
+        ),
+    ],
+    ids=["avg_of_bigints", "decimal_against_double"],
+)
+def test_an_exact_side_s_summed_values_don_t_widen_the_tolerance(left: str, right: str, aggregate: str) -> None:
+    """Only a floating-point SUM's or AVG's summed values carry rounding error, not an exact one's.
+
+    https://github.com/ottogroup/koality/issues/676
+    """
+    conn = duckdb.connect()
+    conn.execute(f"CREATE TABLE l AS SELECT x FROM ({left}) t(x)")  # noqa: S608
+    conn.execute(f"CREATE TABLE r AS SELECT x FROM ({right}) t(x)")  # noqa: S608
+    check = ReconciliationCheck("", None, "l", "r", "d", aggregate, lower_threshold=0, upper_threshold=0)
+
+    assert check(conn)["RESULT"] == "FAIL"
+
+
+def test_null_rows_don_t_widen_the_tolerance() -> None:
+    """Only the values summed (not NULL, not 0) carry rounding error: a thousandth differs among a million NULLs."""
+    conn = duckdb.connect()
+    nulls = "UNION ALL SELECT NULL FROM range(1000000)"
+    conn.execute(f"CREATE TABLE l AS SELECT x::DOUBLE AS x FROM (VALUES (1e9), (-1e9)) t(x) {nulls}")  # noqa: S608
+    conn.execute(f"CREATE TABLE r AS SELECT x::DOUBLE AS x FROM (VALUES (1e9), (-1e9 + 0.001)) t(x) {nulls}")  # noqa: S608
+    check = ReconciliationCheck("", None, "l", "r", "d", "SUM(x)", lower_threshold=0, upper_threshold=0)
+
+    assert check(conn)["RESULT"] == "FAIL"
+
+
+def test_an_expression_of_a_table_of_one_row() -> None:
+    """Not an aggregate function: a pre-computed total's only row, as before the scale of a SUM or AVG."""
+    conn = duckdb.connect()
+    conn.execute("CREATE TABLE l AS SELECT 5.0::DOUBLE AS total; CREATE TABLE r AS SELECT 6.0::DOUBLE AS total")
+    check = ReconciliationCheck("", None, "l", "r", "d", "total", upper_threshold=0)
+
+    assert (check(conn)["VALUE"], check.status) == (pytest.approx(0.2), "FAIL")
+
+
+def test_another_aggregate_s_tolerance_is_of_the_aggregates() -> None:
+    """Not one SUM or AVG: its summed values aren't known, so the 1e-12 is of the aggregates, as documented."""
+    result = _run_netting("", "first", "second", aggregate="SUM(x) * 1")
+
+    assert result["RESULT"] == "FAIL"
+
+
+@pytest.mark.parametrize("accessor", ["src", ""], ids=["fetched", "direct"])
+def test_an_errored_side_in_another_database_shows_no_query(accessor: str) -> None:
+    """Its diagnostics don't show the check's query, which would read the connection's own table, not the side's.
+
+    https://github.com/ottogroup/koality/issues/723
+    """
+    left = {} if accessor else {"left_table": "src.orders"}
+    conn, config = _across(accessor=accessor, aggregate_right="nofunc(revenue)", **left)
+
+    (result,) = CheckExecutor(config, duckdb_client=conn, send_alerts=False).run()
+
+    assert result["RESULT"] == "ERROR"
+    assert result["DIAGNOSTICS"].keys() == {"description", "error"}
+    assert "couldn't be computed at its source" in result["DIAGNOSTICS"]["error"]

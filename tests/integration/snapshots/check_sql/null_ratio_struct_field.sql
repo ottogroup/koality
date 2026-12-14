@@ -3,7 +3,7 @@ SELECT
 
             CASE
                 WHEN COUNT(*) = 0 THEN 0.0
-                ELSE COUNTIF(info_shop IS NULL) / COUNT(*)
+                ELSE COUNTIF(info_shop IS NULL) * 1e0 / COUNT(*)
             END AS shop_null_ratio
 
         FROM

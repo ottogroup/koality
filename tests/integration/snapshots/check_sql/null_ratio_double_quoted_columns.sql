@@ -3,7 +3,7 @@ SELECT
 
             CASE
                 WHEN COUNT(*) = 0 THEN 0.0
-                ELSE COUNTIF("group" IS NULL) / COUNT(*)
+                ELSE COUNTIF("group" IS NULL) * 1e0 / COUNT(*)
             END AS group_null_ratio
 
         FROM

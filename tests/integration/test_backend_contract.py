@@ -1607,6 +1607,36 @@ def test_check_computed_at_the_source_gives_the_same_result(
     assert (executor.checks[0].aggregate_table is not None) == computed
 
 
+INTEGER_DIVISION_CASES = [
+    *(pytest.param(case, False, id=f"fetched-{case.id}") for case in CASES),
+    *(pytest.param(case, True, id=f"at_source-{case.id}") for case in AGGREGATE_CASES),
+]
+
+
+@pytest.mark.parametrize(("case", "at_source"), INTEGER_DIVISION_CASES)
+def test_integer_division_doesn_t_change_a_value(
+    case: Case,
+    at_source: bool,  # noqa: FBT001
+    tmp_path: Path,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """Under `SET integer_division = true` (e.g. in database_setup), koality's SQL still divides as DOUBLEs.
+
+    Of fetched rows and at the source, which a DuckDB file is in DuckDB's SQL
+    (https://github.com/ottogroup/koality/issues/675).
+    """
+    backend = next(backend for backend in BACKENDS if backend.name == "duckdb_file")
+    assert backend.database_setup is not None
+    setup = "SET integer_division = true;\n" + backend.database_setup(tmp_path)
+    executor = make_executor(_config(backend, setup, case.check, aggregate_at_source=at_source))
+
+    (result,) = executor.run()
+
+    assert not executor.check_errored, executor.result_dicts
+    assert result["VALUE"] == pytest.approx(case.value), result
+    assert result["RESULT"] == case.result, result
+
+
 @pytest.mark.parametrize("at_source", [False, True], ids=["fetched", "at_source"])
 def test_each_identifier_value_gives_its_result(
     backend: Backend,

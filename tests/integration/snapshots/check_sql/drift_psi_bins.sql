@@ -19,14 +19,51 @@ WITH
             FROM
                 days
         ),
-        edges AS (
-            SELECT DISTINCT
-                UNNEST(QUANTILE_CONT(value, [0.5])) AS edge,
-                UNNEST(QUANTILE_CONT(TRY_CAST(value AS DOUBLE), [0.5])) AS number_edge
+        quantiles AS (
+            SELECT
+                QUANTILE_CONT(value, [0.5]) AS edges,
+                COUNT(*) - 1 AS last
             FROM
                 days
             WHERE
                 NOT is_current
+        ),
+        positions AS (
+            SELECT
+                edges[i] AS edge,
+                last * i // 2 AS position,
+                last * i % 2 AS remainder
+            FROM
+                quantiles, range(1, 2) AS bins(i)
+        ),
+        ranked AS (
+            SELECT
+                value,
+                TRY_CAST(value AS DOUBLE) AS number,
+                ROW_NUMBER() OVER (ORDER BY value) - 1 AS position
+            FROM
+                days
+            WHERE
+                NOT is_current
+        ),
+        edges AS (
+            SELECT DISTINCT
+                IF(remainder = 0, below.value, positions.edge) AS edge,
+                IF(
+                    remainder = 0,
+                    below.number,
+                    below.number + (above.number - below.number) * remainder / 2
+                ) AS number_edge
+            FROM
+                positions
+            LEFT JOIN
+                ranked AS below
+            ON
+                below.position = positions.position
+            LEFT JOIN
+                ranked AS above
+            ON
+                remainder > 0 AND above.position = positions.position + 1
         ),
         binned AS (
             SELECT
@@ -40,8 +77,8 @@ WITH
         shares AS (
             SELECT
                 value,
-                IF(ANY_VALUE(current_rows) IS NULL, NULL, GREATEST(COUNT(*) FILTER (WHERE is_current) / ANY_VALUE(current_rows), 0.0001)) AS actual,
-                IF(ANY_VALUE(reference_rows) IS NULL, NULL, GREATEST(COUNT(*) FILTER (WHERE NOT is_current) / ANY_VALUE(reference_rows), 0.0001)) AS expected
+                IF(ANY_VALUE(current_rows) IS NULL, NULL, GREATEST(COUNT(*) FILTER (WHERE is_current) * 1e0 / ANY_VALUE(current_rows), 0.0001)) AS actual,
+                IF(ANY_VALUE(reference_rows) IS NULL, NULL, GREATEST(COUNT(*) FILTER (WHERE NOT is_current) * 1e0 / ANY_VALUE(reference_rows), 0.0001)) AS expected
             FROM
                 binned, counts
             GROUP BY

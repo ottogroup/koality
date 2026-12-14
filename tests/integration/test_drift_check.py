@@ -2,6 +2,8 @@
 """DriftCheck: the PSI or KS statistic of the checked day's values against the days before."""
 
 import math
+from collections import Counter
+from fractions import Fraction
 from typing import Any
 
 import duckdb
@@ -306,3 +308,100 @@ def test_bin_edges_of_any_column_type_are_its_quantiles(column_type: str) -> Non
 
     # Both of the checked day's -2 are in the upper bin, against half of the reference days' values
     assert result["VALUE"] == pytest.approx(_psi([(0, 0.5), (1, 0.5)]))
+
+
+@pytest.mark.parametrize(
+    ("check", "value"),
+    [
+        # a: 9/10 against 5/10, b: 1/10 against 5/10
+        ({}, _psi([(0.9, 0.5), (0.1, 0.5)])),
+        # The reference day's median of 1 and 2 is 1.5: the same shares in the bins
+        ({"check_column": "x", "bins": 2}, _psi([(0.9, 0.5), (0.1, 0.5)])),
+        ({"check_column": "x", "method": "ks"}, 0.4),
+    ],
+)
+def test_integer_division_doesn_t_change_the_value(accessor: str, check: dict[str, Any], value: float) -> None:
+    """Under `SET integer_division = true` (e.g. in database_setup), the shares are still fractions, not 0 or 1.
+
+    https://github.com/ottogroup/koality/issues/675
+    """
+    rows = f"{_day('2024-01-09', 5, 10)} UNION ALL {_day('2024-01-10', 9, 10)}"
+    conn = duckdb.connect()
+    conn.execute("SET integer_division = true")
+    if accessor:
+        conn.execute(f"ATTACH ':memory:' AS {accessor}")
+    table = f"{accessor}.events" if accessor else "events"
+    conn.execute(f"CREATE TABLE {table} AS SELECT d, 'A' AS shop, cat, x FROM ({rows})")  # noqa: S608
+    drift = _drift(reference_days=1, upper_threshold=0.1, **check)
+
+    (result,) = CheckExecutor(_config(accessor, drift), duckdb_client=conn, send_alerts=False).run()
+
+    assert (result["VALUE"], result["RESULT"]) == (pytest.approx(value), "FAIL")
+    if not check:
+        shares = [(row["value"], row["share"], row["reference_share"]) for row in result["DIAGNOSTICS"]["rows"]]
+        assert shares == [("b", 0.1, 0.5), ("a", 0.9, 0.5)]
+
+
+def _exact_binned_psi(n: int, bins: int, checked: list[float]) -> float:
+    """Return the PSI of `checked` against 0 to n - 1, in bins between their exact quantiles."""
+    edges = {Fraction((n - 1) * i, bins) for i in range(1, bins)}
+    reference = Counter(sum(edge < value for edge in edges) for value in range(n))
+    actual = Counter(sum(edge < value for edge in edges) for value in checked)
+    return _psi([(actual[b] / len(checked), reference[b] / n) for b in reference.keys() | actual.keys()])
+
+
+def _binned_psi(conn: duckdb.DuckDBPyConnection, n: int, bins: int, checked: list[float], as_type: str) -> float:
+    """Return a DriftCheck's binned PSI of `checked` against 0 to n - 1 the day before, each as `as_type`."""
+    conn.execute(
+        "CREATE OR REPLACE TABLE events AS "  # noqa: S608
+        f"SELECT DATE '2024-01-09' AS d, {as_type.format('x')} AS x FROM range({n}) t(x) "
+        f"UNION ALL SELECT DATE '2024-01-10', {as_type.format('x')} FROM unnest({checked}) t(x)",
+    )
+    day = {"day": {"column": "d", "value": "2024-01-10", "type": "date"}}
+    check = DriftCheck("", None, "events", "x", reference_days=1, method="psi", bins=bins, filters=day)
+    return check(conn)["VALUE"]
+
+
+@pytest.mark.parametrize(
+    "as_type",
+    [
+        "CAST({} AS DOUBLE)",
+        "CAST({} AS INTEGER)",
+        "CAST({} AS DECIMAL(10, 1))",
+        "DATE '2024-01-01' + CAST({} AS INTEGER)",
+    ],
+)
+@pytest.mark.parametrize(("n", "bins", "value"), [(91, 10, 63), (56, 11, 15)])
+def test_a_bin_edge_at_a_whole_position_is_the_value_there(as_type: str, n: int, bins: int, value: int) -> None:
+    """0.7 of 0 to 90 is 63, not QUANTILE_CONT's 62.99999999999999, so 63 is in the bin up to it, not above.
+
+    https://github.com/ottogroup/koality/issues/703
+    """
+    psi = _binned_psi(duckdb.connect(), n, bins, [value], as_type)
+
+    assert psi == pytest.approx(_exact_binned_psi(n, bins, [value]))
+
+
+def test_a_bin_edge_between_two_values_is_interpolated_exactly() -> None:
+    """0.7 of 0 to 45 is 31.5, not QUANTILE_CONT's 31.499999999999996: 31.5 is in the bin up to it, not above.
+
+    https://github.com/ottogroup/koality/issues/703
+    """
+    psi = _binned_psi(duckdb.connect(), 46, 10, [31.5], "CAST({} AS DOUBLE)")
+
+    assert psi == pytest.approx(_exact_binned_psi(46, 10, [31.5]))
+
+
+def test_bin_edges_brute_force() -> None:
+    """For 2 to 99 values in 10 or 11 bins, a value at an edge (one a DOUBLE holds exactly) is in the bin up to it.
+
+    https://github.com/ottogroup/koality/issues/703
+    """
+    conn = duckdb.connect()
+    for bins in (10, 11):
+        for n in range(2, 100):
+            edges = (Fraction((n - 1) * i, bins) for i in range(1, bins))
+            checked = sorted({float(edge) for edge in edges if Fraction(float(edge)) == edge})
+            if checked:
+                psi = _binned_psi(conn, n, bins, checked, "CAST({} AS DOUBLE)")
+                assert psi == pytest.approx(_exact_binned_psi(n, bins, checked)), (bins, n)
