@@ -1133,8 +1133,11 @@ class DataQualityCheck(abc.ABC):
         For `koality validate --connect` (https://github.com/ottogroup/koality/issues/650): its data-exists query, then
         its own, each run as a `LIMIT 0` of it, which DuckDB plans as an empty result, and its error as the run's check
         reports it, e.g. a CheckError naming `cast: VARCHAR` for a RegexMatchCheck of a number, or a side that couldn't
-        be read at its source.
+        be read at its source. Refused, as a run is, for a check whose data the executor didn't stage
+        (https://github.com/ottogroup/koality/issues/689).
         """
+        # Before reading the connection's same-named table
+        self._require_staged_data()
         self.read_types(duckdb_client)
         try:
             # The data-exists query as a run sends it (`find_empty_table`), its own through the check's `_check`; not
