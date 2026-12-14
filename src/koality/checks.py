@@ -37,6 +37,7 @@ from koality.utils import (
     date_format_problem,
     day_of,
     day_start,
+    escaped_error,
     execute_query,
     fetch_rows,
     flat_column,
@@ -1009,7 +1010,7 @@ class DataQualityCheck(abc.ABC):
         keys, query_error = DataQualityCheck._check(self, duckdb_client, keys_query)
         found = found or {"description": "Failing rows"}
         if query_error is not None:
-            return {**found, "keys_error": str(query_error)}
+            return {**found, "keys_error": escaped_error(query_error)}
         if self.keys_limit:
             self.failing_keys = keys[: self.keys_limit]
         keys = keys[:sample_size]
@@ -1024,7 +1025,7 @@ class DataQualityCheck(abc.ABC):
         # The base class's: a subclass's _check may read its own query's result (e.g. IqrOutlierCheck's thresholds)
         rows, query_error = DataQualityCheck._check(self, duckdb_client, query)
         if query_error is not None:
-            return {"description": description, "error": str(query_error)}
+            return {"description": description, "error": escaped_error(query_error)}
         # Nothing found (e.g. a MaxCheck that failed its lower threshold): nothing to report
         return {"description": description, "rows": rows} if rows else None
 
@@ -1280,8 +1281,10 @@ class DataQualityCheck(abc.ABC):
                 return result_dict
             result = "ERROR"
             how = "query errored with" if query_failed else "errored:"
-            self.message = f"{self.identifier}: Metric {self.name} {how} {error}"
-            self.diagnostics = self.diagnose(duckdb_client, str(error), query_failed=query_failed)
+            # The error may quote the data, also its control characters
+            error_text = escaped_error(error)
+            self.message = f"{self.identifier}: Metric {self.name} {how} {error_text}"
+            self.diagnostics = self.diagnose(duckdb_client, error_text, query_failed=query_failed)
         elif self.monitor_only:
             result = "MONITOR_ONLY"
         else:

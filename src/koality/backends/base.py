@@ -10,7 +10,7 @@ import duckdb
 
 from koality.exceptions import DatabaseError
 from koality.models import DatabaseProvider
-from koality.utils import SqlDialect, mask_values
+from koality.utils import SqlDialect, escaped_error, mask_values
 
 # The result_table columns adaptive thresholds read (see `Backend.read_results`), the identifier's as IDENTIFIER
 HISTORY_COLUMNS = ("DATE", "METRIC_NAME", "TABLE", "COLUMN", "IDENTIFIER", "VALUE", "RESULT", "INSERT_TIMESTAMP")
@@ -179,8 +179,11 @@ class Backend(SqlDialect, abc.ABC):
     parses_like_duckdb: ClassVar[bool] = False
 
     def masked(self, text: object) -> str:
-        """Return `text` (e.g. an error) as text, with `masked_values` masked (`koality.utils.mask_values`), to log."""
-        return mask_values(str(text), self.masked_values)
+        """Return `text` (e.g. an error) as text, with `masked_values` masked (`koality.utils.mask_values`), to log.
+
+        Its control characters escaped (`koality.utils.escaped_error`): an error may quote the data.
+        """
+        return escaped_error(mask_values(str(text), self.masked_values))
 
     def through_day(self, column: str, day: str, time_zone: str | None = None) -> str:  # noqa: ARG002
         """Return whether `column` is on or before `day` by its date, in SQL a source takes (not DuckDB's text rule).

@@ -14,7 +14,6 @@ import os
 import re
 import threading
 import time
-import traceback
 import uuid
 from collections import defaultdict
 from collections.abc import Callable, Collection, Generator, Iterable, Iterator, Mapping, Sequence
@@ -77,6 +76,9 @@ from koality.utils import (
     DUCKDB_DIALECT,
     attached_databases,
     day_of,
+    escape_control,
+    escaped_error,
+    escaped_traceback,
     fixed_run_day,
     fixed_time_zone,
     flat_column,
@@ -2385,7 +2387,8 @@ class CheckExecutor:
         """Return `error` (with a DatabaseError's cause) on one line, masked, without DuckDB's quote of the query."""
         cause = f": {error.__cause__}" if isinstance(error, DatabaseError) and error.__cause__ else ""
         text = f"{error}{cause}".split("\nLINE ", 1)[0]
-        return mask_values(" ".join(line.strip() for line in text.splitlines() if line.strip()), self.masked_values)
+        one_line = " ".join(line.strip() for line in text.splitlines() if line.strip())
+        return escape_control(mask_values(one_line, self.masked_values))
 
     def _remote_side_failed(self, check: TwoTableCheck, table: str, accessor: str, error: Exception) -> None:
         """Log that a two-table check's side couldn't be computed at `accessor`, the check's own error."""
@@ -2535,7 +2538,7 @@ class CheckExecutor:
                     None,
                 ):
                     # Without the context of the query staging them
-                    error_text = self._error_text(conversion).split("\n", 1)[0]
+                    error_text = escape_control(mask_values(str(conversion), self.masked_values).split("\n", 1)[0])
                     log.warning("%s: %s", msg, error_text)
                     failed[table] = f"the rows of {table} couldn't be fetched: {error_text}"
                     continue
@@ -3267,7 +3270,7 @@ class CheckExecutor:
                 if _is_interruption(e):
                     raise
                 cause = f": {e.__cause__}" if isinstance(e, DatabaseError) and e.__cause__ else ""
-                tables[accessor, table] = (f"{e}{cause}".splitlines() or [type(e).__name__])[0]
+                tables[accessor, table] = escape_control((f"{e}{cause}".splitlines() or [type(e).__name__])[0])
         available = tables[accessor, table]
         if isinstance(available, str):
             # Bound, its binding reported it
@@ -3653,11 +3656,13 @@ class CheckExecutor:
     def _log_traceback(self, level: int, msg: str, error: BaseException) -> None:
         """Log `msg` about `error` at `level`, with its traceback, masked_values masked.
 
-        Not with `exc_info`, which would repeat them (https://github.com/ottogroup/koality/issues/501).
+        With `exc_info`, unless that would repeat them (https://github.com/ottogroup/koality/issues/501): then as text,
+        its messages' control characters escaped (https://github.com/ottogroup/koality/issues/739). A handler's
+        formatter escapes `exc_info`'s (the CLI's: `koality.utils.EscapingFormatter`).
         """
         if self.masked_values:
-            text = "".join(traceback.format_exception(error))
-            log.log(level, "%s\n%s", msg, mask_values(text, self.masked_values))
+            text = mask_values(escaped_traceback(error), self.masked_values).rstrip("\n")
+            log.log(level, "%s\n%s", msg, text)
         else:
             log.log(level, msg, exc_info=error)
 
@@ -3669,8 +3674,11 @@ class CheckExecutor:
             log.debug(msg, exc_info=error)
 
     def _error_text(self, error: BaseException) -> str:
-        """Return `error`'s text with `masked_values` masked, for the log: a query's error may repeat them."""
-        return mask_values(str(error), self.masked_values)
+        """Return `error`'s text with `masked_values` masked, for the log: a query's error may repeat them.
+
+        Its control characters escaped: it may quote the data (https://github.com/ottogroup/koality/issues/739).
+        """
+        return escaped_error(mask_values(str(error), self.masked_values))
 
     def _run_checks(self) -> list[dict]:
         """Run all instantiated checks against the in-memory data and return their results."""
