@@ -10606,6 +10606,29 @@
       "title": "Name",
       "type": "string"
     },
+    "variables": {
+      "anyOf": [
+        {
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_]*$": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Variables"
+    },
     "extensions": {
       "anyOf": [
         {

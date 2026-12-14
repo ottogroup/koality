@@ -18,6 +18,12 @@ Types of changes:
 
 ### Added
 
+- A configuration's `variables` (`${NAME}` with a default, or none) and `--var NAME=value` (`koality run`, `validate`,
+  `explain`, `print`, `setup`; `Config.from_yaml(variables=...)`): one configuration for dev and prod schemas or
+  datasets. Substituted before validation in tables, accessors, `result_table`, `keys_table`, `log_path`, a check's
+  SQL, filter values and `database_setup`; not secret, so shown and written as substituted (`-dsv` stays for secrets).
+  An undeclared `${NAME}` or `--var` is a configuration error; a configuration without `variables` is read as before
+  ([#628](https://github.com/ottogroup/koality/issues/628))
 - `SchemaCheck` takes `expected: previous`: the table's columns at the last run, which each run appends to the new
   `defaults.schema_table` (`keys_table`'s columns, the columns as JSON in `KEYS`), so a column `added`, `removed` or
   `retyped` since counts (`on`), without listing the columns ([#631](https://github.com/ottogroup/koality/issues/631))

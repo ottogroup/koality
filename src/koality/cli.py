@@ -87,6 +87,7 @@ from koality.models import (
     include_bundles,
     included_bundles_note,
     load_yaml,
+    set_variables,
     yaml_list_of_scalars,
 )
 from koality.report import REPORT_FORMATS, ReportFormat, render
@@ -289,6 +290,19 @@ def _stop_on_signals(ctx: click.Context) -> None:
         ctx.call_on_close(lambda signum=signum, previous=previous: signal.signal(signum, previous))
 
 
+def _variable_option(function: Callable[..., Any]) -> Callable[..., Any]:
+    """Add --var, which sets a variable of the configuration's `variables` (https://github.com/ottogroup/koality/issues/628)."""
+    return click.option(
+        "--var",
+        "config_variables",
+        multiple=True,
+        help="Set a variable of the configuration's `variables`, replacing its default. Format: NAME=value. Its "
+        "${NAME} placeholders in tables, accessors, result_table, keys_table, log_path, a check's SQL, filter values "
+        "and database_setup take the value, which isn't secret (printed and written as substituted). Can be used "
+        "multiple times. Example: --var SCHEMA=analytics",
+    )(function)
+
+
 def _selection_options(verb: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """Return the options that select checks (`executor.Selection`): --bundle, --check-type, --tag, --exclude-tag."""
     options = [
@@ -398,10 +412,12 @@ def _selection_options(verb: str) -> Callable[[Callable[..., Any]], Callable[...
     "2024-01-01 or today-30 (see the description).",
 )
 @click.option("--to", "last_day", help="The last day of --from's range, e.g. 2024-01-31 or yesterday.")
+@_variable_option
 def run(
     config_path: Path,
     overwrites: tuple[str, ...],
     database_setup_variable: tuple[str, ...],
+    config_variables: tuple[str, ...],
     verbose: bool | None,  # noqa: FBT001
     exit_zero: bool,  # noqa: FBT001
     report_format: ReportFormat | None,
@@ -427,9 +443,15 @@ def run(
     can also be set via the DATABASE_SETUP_VARIABLES environment variable using
     comma-separated VAR=value pairs.
 
+    --var NAME=value sets one of the configuration's `variables`, whose ${NAME} placeholders in tables, accessors,
+    result_table, keys_table, log_path, a check's SQL and filter values (and database_setup) take its value, e.g. the
+    schema of an environment. Unlike -dsv's, these values aren't secret: they're shown and written as substituted.
+
     Usage examples:
 
         koality run --config_path checks.yaml
+
+        koality run --config_path checks.yaml --var SCHEMA=analytics
 
         koality run --config_path checks.yaml -o partition_date=2023-01-01
 
@@ -494,7 +516,7 @@ def run(
     variables: dict[str, str] = {}
     try:
         variables = _get_variables_with_env(database_setup_variable)
-        config = _read_config(config_path, overwrites, variables)
+        config = _read_config(config_path, overwrites, variables, config_variables, database_setup_variable)
         # Relative days (e.g. today-30) of the config's time zone (https://github.com/ottogroup/koality/issues/687)
         days = _days(first_day, last_day, config.time_zone)
         selection = Selection(bundles, check_types, tags, exclude_tags)
@@ -1326,14 +1348,26 @@ def _convert_value(field_name: str, value: str, *, of_model: bool = True) -> str
     return value
 
 
-def _read_config(config_path: Path, overwrites: tuple[str, ...], variables: dict[str, str]) -> Config:
+def _read_config(
+    config_path: Path,
+    overwrites: tuple[str, ...],
+    variables: dict[str, str],
+    config_variables: tuple[str, ...] = (),
+    database_setup_variables: tuple[str, ...] = (),
+) -> Config:
     """Return the config as `_load_config_with_overwrites` does, reporting what the other commands do as a RunError.
 
     That is a file it can't read or decode, or a value such as a YAML date that doesn't exist (2023-02-30)
     (https://github.com/ottogroup/koality/issues/435).
     """
     try:
-        return _load_config_with_overwrites(config_path, overwrites, variables)
+        return _load_config_with_overwrites(
+            config_path,
+            overwrites,
+            variables,
+            config_variables=config_variables,
+            database_setup_variables=database_setup_variables,
+        )
     except (OSError, UnicodeDecodeError) as e:
         msg = f"Configuration '{config_path}' could not be read: {e}"
         raise RunError(msg) from e
@@ -1352,6 +1386,8 @@ def _load_config_with_overwrites(
     variables: dict[str, str] | None = None,
     *,
     substitute: bool = True,
+    config_variables: tuple[str, ...] = (),
+    database_setup_variables: tuple[str, ...] = (),
 ) -> Config:
     """Load and parse config file, applying overwrites before validation and variables after it.
 
@@ -1362,6 +1398,10 @@ def _load_config_with_overwrites(
             in database_setup.
         substitute: Whether to return database_setup with variables substituted. If False, undefined
             variables are still reported, but database_setup keeps its ${VAR} placeholders.
+        config_variables: Tuple of "NAME=value" strings (--var) setting the configuration's `variables`, which the
+            validation substitutes (https://github.com/ottogroup/koality/issues/628).
+        database_setup_variables: The -dsv strings `variables` came from (with the environment's): a declared
+            variable's name is an error there, and is removed from `variables` (see `_set_config_variables`).
 
     Returns:
         Parsed and validated Config object with overwrites and variables applied.
@@ -1381,9 +1421,18 @@ def _load_config_with_overwrites(
 
     if overwrites:
         overwrite_dict = _parse_overwrites(overwrites)
+        declared = config_dict.get("variables")
+        declared = declared if isinstance(declared, dict) else {}
+        if any(key.startswith("variables.") and key.partition(".")[2] in declared for key, _ in overwrite_dict):
+            msg = "-o can't set a variable of `variables`: set it with --var NAME=value"
+            raise click.ClickException(msg)
         _apply_overwrites_to_dict(config_dict, overwrite_dict)
+    if variables is None:
+        variables = {}
+    _set_config_variables(config_dict, _parse_variables(config_variables), variables, database_setup_variables)
 
-    # Substituted after validation, so validation errors never contain variable values
+    # database_setup's secret variables are substituted after validation, so validation errors never contain their
+    # values (the configuration's `variables` aren't secret: the validation substitutes them)
     try:
         config = Config.model_validate(config_dict)
     except ValidationError as e:
@@ -1396,6 +1445,47 @@ def _load_config_with_overwrites(
     except ValueError as e:
         raise click.ClickException(str(e)) from None
     return config.model_copy(update={"database_setup": database_setup}) if substitute else config
+
+
+def _set_config_variables(
+    config_dict: dict[str, Any],
+    values: dict[str, str],
+    secrets: dict[str, str],
+    given_secrets: tuple[str, ...],
+) -> None:
+    """Set the configuration's `variables` to `values` (--var), which it must declare, before validation.
+
+    `secrets` are database_setup's variables (-dsv, `given_secrets`, and DATABASE_SETUP_VARIABLES): one of a declared
+    name is left out of them (removed), which the environment variable may set for other configurations, but not
+    masked: the declared variable's value is used, which isn't secret.
+
+    Raises:
+        click.ClickException: If the configuration doesn't declare a variable of `values`, or -dsv sets a declared one,
+            whose value would be printed and written.
+
+    """
+    try:
+        set_variables(config_dict, values)
+    except ValueError as e:
+        msg = f"--var: {e}"
+        raise click.ClickException(msg) from e
+    declared = config_dict.get("variables")
+    if not isinstance(declared, dict):
+        return
+    if both := [name for name in _parse_variables(given_secrets) if name in declared]:
+        msg = (
+            f"{both[0]} is one of the configuration's `variables`, which aren't secret (they're printed and written as "
+            f"substituted): set it with --var {both[0]}=<value>, not -dsv"
+        )
+        raise click.ClickException(msg)
+    if ignored := [name for name in declared if name in secrets]:
+        click.echo(
+            f"Warning: {DATABASE_SETUP_VARIABLES_ENV} sets {', '.join(ignored)}, which the configuration declares "
+            "under `variables`: its value there isn't used; set it with --var NAME=value",
+            err=True,
+        )
+    for name in ignored:
+        del secrets[name]
 
 
 @cli.command()
@@ -1427,17 +1517,19 @@ def _load_config_with_overwrites(
     default=False,
     help="Also run database_setup and bind the queries a run sends, at the source and in DuckDB, without reading data.",
 )
+@_variable_option
 def validate(  # noqa: C901, PLR0912, PLR0915
     config_path: Path,
     overwrites: tuple[str, ...],
     database_setup_variable: tuple[str, ...],
+    config_variables: tuple[str, ...],
     connect_database: bool,  # noqa: FBT001
 ) -> None:
     """Validate a koality configuration file without executing checks.
 
-    The configuration is loaded as `koality run` loads it: overwrites (-o) are applied before validation, and
-    every ${VAR_NAME} in database_setup must be defined through -dsv or the DATABASE_SETUP_VARIABLES
-    environment variable.
+    The configuration is loaded as `koality run` loads it: overwrites (-o) and --var values of its `variables` are
+    applied before validation, and every ${VAR_NAME} in database_setup must be defined through its `variables`, -dsv
+    or the DATABASE_SETUP_VARIABLES environment variable.
 
     With --connect, database_setup runs (as for `koality run`, including `extensions`), and the queries a run
     sends are bound without reading data: at the source each fetch, aggregate, source and remote side's query
@@ -1467,7 +1559,13 @@ def validate(  # noqa: C901, PLR0912, PLR0915
     variables: dict[str, str] = {}
     try:
         variables = _get_variables_with_env(database_setup_variable)
-        config = _load_config_with_overwrites(config_path, overwrites, variables)
+        config = _load_config_with_overwrites(
+            config_path,
+            overwrites,
+            variables,
+            config_variables=config_variables,
+            database_setup_variables=database_setup_variable,
+        )
         # Settings that don't work together (or values such as an unparsable date) are only found when the
         # checks are created, and result_table and keys_table when the executor is
         create_checks(config)
@@ -1603,10 +1701,12 @@ def _find_missing_columns(config: Config, variables: dict[str, str]) -> list[str
     default=False,
     help="With --connect, also estimate the bytes (and cost) with defaults.aggregate_at_source the other way.",
 )
+@_variable_option
 def explain(  # noqa: C901, PLR0912, PLR0915
     config_path: Path,
     overwrites: tuple[str, ...],
     database_setup_variable: tuple[str, ...],
+    config_variables: tuple[str, ...],
     bundles: tuple[str, ...],
     check_types: tuple[str, ...],
     tags: tuple[str, ...],
@@ -1666,7 +1766,13 @@ def explain(  # noqa: C901, PLR0912, PLR0915
     executor = None
     try:
         variables = _get_variables_with_env(database_setup_variable)
-        config = _load_config_with_overwrites(config_path, overwrites, variables)
+        config = _load_config_with_overwrites(
+            config_path,
+            overwrites,
+            variables,
+            config_variables=config_variables,
+            database_setup_variables=database_setup_variable,
+        )
         # Before database_setup runs, so a mistyped --bundle doesn't wait for (or change) the database
         Selection(bundles, check_types, tags, exclude_tags).check(config, allow_empty=True)
         if connect_database:
@@ -2111,7 +2217,8 @@ def _propose_several(
     default=False,
     help="Reinstall extensions that are already installed, e.g. one installed for another DuckDB version.",
 )
-def setup(config_path: Path, force: bool) -> None:  # noqa: FBT001
+@_variable_option
+def setup(config_path: Path, force: bool, config_variables: tuple[str, ...]) -> None:  # noqa: FBT001
     """Install the DuckDB extensions a configuration declares, without running checks.
 
     Installs each extension in `extensions` that isn't installed yet into `extension_directory` (DuckDB's
@@ -2132,7 +2239,12 @@ def setup(config_path: Path, force: bool) -> None:  # noqa: FBT001
 
     """
     try:
-        config = Config.from_yaml(Path(config_path).read_text(encoding="utf-8"), config_path)
+        text = Path(config_path).read_text(encoding="utf-8")
+        values = _parse_variables(config_variables)
+        if any(name not in values for name in _unset_variables(text)):
+            config = _extensions_only(text, config_path, values)
+        else:
+            config = Config.from_yaml(text, config_path, values)
     except (ValidationError, yaml.YAMLError) as e:
         msg = f"Configuration '{config_path}' is invalid:\n{e}"
         raise RunError(msg) from e
@@ -2147,6 +2259,27 @@ def setup(config_path: Path, force: bool) -> None:  # noqa: FBT001
         _echo_escaped(f"Configuration '{config_path}' declares no extensions.")
         return
     _install_extensions(config.extensions, config.extension_directory, force=force)
+
+
+def _unset_variables(text: str) -> list[str]:
+    """Return the variables the configuration `text` declares without a value (null), none if it can't be read."""
+    with contextlib.suppress(yaml.YAMLError, ValueError):
+        data = load_yaml(text)
+        if isinstance(data, dict) and isinstance(variables := data.get("variables"), dict):
+            return [name for name, value in variables.items() if value is None]
+    return []
+
+
+def _extensions_only(text: str, config_path: Path, values: dict[str, str]) -> Config:
+    """Return the configuration `text` with only its extensions, for `koality setup` without the variables' values.
+
+    The checks need them, the extensions don't: e.g. while building an image, when the environment's values aren't
+    known yet (https://github.com/ottogroup/koality/issues/628). `values` (--var) must be declared still.
+    """
+    data = load_yaml(text, config_path)
+    set_variables(data, values)
+    keys = ("name", "extensions", "extension_directory")
+    return Config.model_validate({**{key: data[key] for key in keys if key in data}, "check_bundles": []})
 
 
 def _install_extensions(
@@ -2345,12 +2478,14 @@ def extensions_list(extension_directory: str | None) -> None:
     help="Print database_setup with variables substituted. By default it is printed as written, "
     "with ${VAR_NAME} placeholders, so values passed as variables (e.g. tokens) don't end up in logs.",
 )
+@_variable_option
 def print_config(
     config_path: Path,
     output_format: str,
     indent: int,
     overwrites: tuple[str, ...],
     database_setup_variable: tuple[str, ...],
+    config_variables: tuple[str, ...],
     show_secrets: bool,  # noqa: FBT001
 ) -> None:
     """Print the resolved koality configuration.
@@ -2364,7 +2499,8 @@ def print_config(
     Database setup variables can be provided using --database_setup_variable (-dsv)
     or the DATABASE_SETUP_VARIABLES environment variable (comma-separated VAR=value
     pairs). They must all be defined, but database_setup is printed as written, with
-    its ${VAR_NAME} placeholders, unless --show-secrets is given.
+    its ${VAR_NAME} placeholders, unless --show-secrets is given. The configuration's
+    `variables` (--var NAME=value) aren't secret: they're printed substituted.
 
     Output formats:
 
@@ -2390,6 +2526,8 @@ def print_config(
 
         koality print --config_path checks.yaml -o partition_date=2023-01-01
 
+        koality print --config_path checks.yaml --var SCHEMA=analytics
+
         koality print --config_path checks.yaml -dsv PROJECT_ID=my-gcp-project --show-secrets
 
         DATABASE_SETUP_VARIABLES="PROJECT_ID=my-project" koality print --config_path checks.yaml
@@ -2399,7 +2537,14 @@ def print_config(
     # Reported as the other commands report them: a message, no traceback, and exit code 2
     try:
         variables = _get_variables_with_env(database_setup_variable)
-        config = _load_config_with_overwrites(config_path, overwrites, variables, substitute=show_secrets)
+        config = _load_config_with_overwrites(
+            config_path,
+            overwrites,
+            variables,
+            substitute=show_secrets,
+            config_variables=config_variables,
+            database_setup_variables=database_setup_variable,
+        )
     except click.UsageError:
         raise
     except click.ClickException as e:

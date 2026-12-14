@@ -2198,6 +2198,200 @@ def _valid_default_filters(filters: object) -> dict:
     }
 
 
+#: A `${NAME}` placeholder, as in database_setup (see `koality.utils.substitute_variables`)
+VARIABLE_PATTERN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+_VariableName = Annotated[str, Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")]
+#: The keys of the defaults and checks whose text takes the configuration's `variables`, and filters' values
+#: (https://github.com/ottogroup/koality/issues/628)
+VARIABLE_KEYS = frozenset(
+    {
+        "table",
+        "left_table",
+        "right_table",
+        "left_accessor",
+        "right_accessor",
+        "result_table",
+        "keys_table",
+        "result_accessor",
+        "log_path",
+        # SQL of a check's own, e.g. a join with a table of the environment's schema
+        "sql",
+        "condition",
+        "aggregate",
+        "aggregate_right",
+    },
+)
+#: The filters of a check or defaults, whose values take the variables
+_FILTER_KEYS = ("filters", "filters_left", "filters_right")
+
+
+def set_variables(data: dict, values: Mapping[str, str]) -> None:
+    """Set the variables the configuration `data` declares (its `variables`) to `values`, before validating it.
+
+    As `koality run --var NAME=value` does (https://github.com/ottogroup/koality/issues/628).
+
+    Raises:
+        ValueError: If `data` doesn't declare a variable of `values`.
+
+    """
+    declared = data.get("variables")
+    if declared is not None and not isinstance(declared, dict):
+        # The validation reports it
+        return
+    declared = declared or {}
+    if unknown := [name for name in values if name not in declared]:
+        names = ", ".join(str(name) for name in declared) or "none"
+        msg = f"the configuration declares no variable {unknown[0]} under `variables` (declared: {names})"
+        raise ValueError(msg)
+    if values:
+        data["variables"] = {**declared, **values}
+
+
+def _with_variables(data: dict) -> dict:
+    """Return the configuration `data` with its `variables` substituted where they apply (see `VARIABLE_KEYS`).
+
+    An undeclared `${NAME}` there is an error; in database_setup it's left for its own (secret) variables.
+    """
+    variables = data["variables"]
+    if not isinstance(variables, dict) or not all(isinstance(name, str) for name in variables):
+        # The validation of `variables` reports it
+        return data
+    if other := [name for name, value in variables.items() if not isinstance(value, str | None)]:
+        msg = f'variables {", ".join(other)}: a variable\'s value is text: quote it, e.g. {other[0]}: "2024-01-31"'
+        raise ValueError(msg)
+    if missing := [name for name, value in variables.items() if value is None]:
+        msg = f"variables {', '.join(missing)} have no value: set them, e.g. `koality run --var {missing[0]}=<value>`"
+        raise ValueError(msg)
+    if nested := [
+        name for name, value in variables.items() if isinstance(value, str) and VARIABLE_PATTERN.search(value)
+    ]:
+        msg = f"variables {', '.join(nested)}: a variable's value can't hold a ${{NAME}} placeholder"
+        raise ValueError(msg)
+    data = {**data}
+    if isinstance(data.get("database_accessor"), str):
+        data["database_accessor"] = _substituted(data["database_accessor"], variables, "database_accessor")
+    if isinstance(data.get("database_setup"), str):
+        # Only the declared variables: the others are database_setup's secret ones, which the CLI substitutes
+        data["database_setup"] = VARIABLE_PATTERN.sub(
+            lambda match: variables[match[1]] if match[1] in variables else match[0],
+            data["database_setup"],
+        )
+    if "defaults" in data:
+        data["defaults"] = _level_with(data["defaults"], variables, "defaults")
+    if isinstance(bundles := data.get("check_bundles"), list | tuple):
+        data["check_bundles"] = [_bundle_with(bundle, index, variables) for index, bundle in enumerate(bundles)]
+    return data
+
+
+def _substituted(text: str, variables: dict[str, Any], where: str) -> str:
+    """Return `text` with its `${NAME}` placeholders substituted; one of a name `variables` lacks is an error."""
+
+    def value(match: re.Match) -> str:
+        name = match[1]
+        # Their values are text: `_with_variables` checked them
+        if name not in variables:
+            declared = ", ".join(variables) or "none"
+            msg = (
+                f"{where}: ${{{name}}} isn't one of the configuration's variables (declared: {declared}); "
+                "add it to `variables` (database_setup's secret variables, -dsv, are only substituted there)"
+            )
+            raise ValueError(msg)
+        return variables[name]
+
+    return VARIABLE_PATTERN.sub(value, text)
+
+
+def _level_with(level: object, variables: dict[str, Any], where: str, *, defaults: bool = True) -> object:
+    """Return defaults or a check (`level`) with `variables` substituted in `VARIABLE_KEYS` and its filters' values.
+
+    A model instance of a configuration built in code: defaults as the fields they were given, as
+    `propagate_defaults_to_checks` reads them; a check, validated already, as it is (see `_refuse_placeholders`).
+    """
+    if isinstance(level, BaseModel):
+        if not defaults:
+            _refuse_placeholders(level, where)
+            return level
+        level = level.model_dump(exclude_unset=True)
+    if not isinstance(level, dict):
+        return level
+    result = {
+        key: _substituted(value, variables, f"{where}.{key}")
+        if key in VARIABLE_KEYS and isinstance(value, str)
+        else value
+        for key, value in level.items()
+    }
+    for key in _FILTER_KEYS:
+        if isinstance(filters := result.get(key), dict):
+            result[key] = {
+                name: _filter_with(config, variables, f"{where}.{key}.{name}") for name, config in filters.items()
+            }
+    return result
+
+
+def _filter_with(config: object, variables: dict[str, Any], where: str) -> object:
+    """Return a filter's `config` (or its short form, the value) with `variables` substituted in its value."""
+    if not isinstance(config, dict):
+        return _filter_value_with(config, variables, where)
+    if "value" not in config:
+        return config
+    return {**config, "value": _filter_value_with(config["value"], variables, f"{where}.value")}
+
+
+def _filter_value_with(value: object, variables: dict[str, Any], where: str) -> object:
+    """Return a filter's `value` with `variables` substituted in its text, or each text of a list.
+
+    The result is text, as a quoted value in YAML: e.g. a code of digits (`"0123"`, `"123"`) compared with a text
+    column, which a number would make DuckDB cast to a number (and fail on another code).
+    """
+    if isinstance(value, list | tuple):
+        return [_filter_value_with(item, variables, f"{where}[{index}]") for index, item in enumerate(value)]
+    return _substituted(value, variables, where) if isinstance(value, str) else value
+
+
+def _bundle_with(bundle: object, index: int, variables: dict[str, Any]) -> object:
+    """Return `bundle` with `variables` substituted in its defaults and checks (see `_with_variables`).
+
+    A model instance, validated already with its checks, as it is (see `_refuse_placeholders`).
+    """
+    if isinstance(bundle, BaseModel):
+        _refuse_placeholders(bundle.model_dump().get("defaults") or {}, f"check_bundles[{index}].defaults")
+        for i, check in enumerate(getattr(bundle, "checks", None) or []):
+            _refuse_placeholders(check, f"check_bundles[{index}].checks[{i}]")
+        return bundle
+    if not isinstance(bundle, dict):
+        return bundle
+    where = f"check_bundles[{bundle['name']!r}]" if isinstance(bundle.get("name"), str) else f"check_bundles[{index}]"
+    bundle = {**bundle}
+    if "defaults" in bundle:
+        bundle["defaults"] = _level_with(bundle["defaults"], variables, f"{where}.defaults")
+    if isinstance(checks := bundle.get("checks"), list | tuple):
+        bundle["checks"] = [
+            _level_with(check, variables, f"{where}.checks[{i}]", defaults=False) for i, check in enumerate(checks)
+        ]
+    return bundle
+
+
+def _refuse_placeholders(level: object, where: str) -> None:
+    """Raise a ValueError if validated defaults or a check (`level`) hold a placeholder where variables apply.
+
+    Its values can't be substituted any more: given as a mapping, they are.
+    """
+    values = level.model_dump() if isinstance(level, BaseModel) else level
+    if not isinstance(values, dict):
+        return
+    texts = [value for key, value in values.items() if key in VARIABLE_KEYS]
+    for key in _FILTER_KEYS:
+        for config in (values.get(key) or {}).values():
+            value = config.get("value") if isinstance(config, dict) else config
+            texts += value if isinstance(value, list) else [value]
+    if any(isinstance(text, str) and VARIABLE_PATTERN.search(text) for text in texts):
+        msg = (
+            f"{where} is a model instance with a ${{NAME}} placeholder: give it as a mapping, whose placeholders the "
+            "configuration's variables are substituted in"
+        )
+        raise ValueError(msg)
+
+
 class _CheckBundle(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -2240,11 +2434,17 @@ class Config(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True, ser_json_inf_nan="constants")
 
     @classmethod
-    def from_yaml(cls, text: str, path: Path | str | None = None) -> Self:
+    def from_yaml(
+        cls,
+        text: str,
+        path: Path | str | None = None,
+        variables: Mapping[str, str] | None = None,
+    ) -> Self:
         """Validate a configuration from YAML text, read as `koality run` reads it (see `load_yaml`).
 
         With the bundles of the files its `include` names, relative to the directory of `path`, the file the text was
-        read from (the current directory without one); see `include_bundles`.
+        read from (the current directory without one); see `include_bundles`. `variables` set the values of the
+        variables its `variables` declares, as `koality run --var NAME=value` does (see `set_variables`).
 
         Examples:
             >>> Config.from_yaml(Path("checks.yaml").read_text(), path="checks.yaml")  # doctest: +SKIP
@@ -2253,8 +2453,8 @@ class Config(BaseModel):
             ConfigSyntaxError: If the text isn't YAML (a `yaml.YAMLError` too, with PyYAML's as its cause).
             ConfigValidationError: If the configuration doesn't validate (pydantic's `ValidationError`, with its
                 errors).
-            ConfigError: If a value can't be read (e.g. the date 2023-02-30), or an `include` can't (see
-                `include_bundles`); a `ValueError` too.
+            ConfigError: If a value can't be read (e.g. the date 2023-02-30), an `include` can't (see
+                `include_bundles`), or the configuration doesn't declare a variable of `variables`; a `ValueError` too.
             OSError: If an included file can't be read.
 
         Each is a `KoalityError` (https://github.com/ottogroup/koality/issues/693).
@@ -2269,11 +2469,21 @@ class Config(BaseModel):
             raise wrapped_error(ConfigError, e) from e
         include_bundles(data, path)
         try:
+            if isinstance(data, dict):
+                set_variables(data, variables or {})
+        except ValueError as e:
+            raise wrapped_error(ConfigError, e) from e
+        try:
             return cls.model_validate(data)
         except ValidationError as e:
             raise wrapped_error(ConfigValidationError, e) from e
 
     name: str
+    # Values (defaults; `koality run --var NAME=value` sets them) of the ${NAME} placeholders in tables, accessors, SQL,
+    # result_table, keys_table, log_path, filter values and database_setup; not secret: printed and written as
+    # substituted (https://github.com/ottogroup/koality/issues/628). Not dumped: a dump (e.g. `koality print`'s) has
+    # their values in place of the placeholders, so a --var for it would change nothing; it's refused instead
+    variables: dict[_VariableName, str | None] = Field(default_factory=dict, exclude=True, repr=False)
     # Installed if missing and loaded before database_setup runs, for connections koality creates
     extensions: list[ExtensionConfig] = Field(default_factory=list)
     # Where DuckDB installs and looks for extensions (DuckDB's default: ~/.duckdb/extensions)
@@ -2299,6 +2509,12 @@ class Config(BaseModel):
             msg = f"time_zone {value!r} isn't a time zone: give an IANA name, e.g. Europe/Berlin or America/New_York"
             raise ValueError(msg)
         return value
+
+    @field_validator("variables", mode="before", json_schema_input_type=dict[_VariableName, str | None] | None)
+    @classmethod
+    def no_variables_for_null(cls, value: object) -> object:
+        """Read an empty `variables:` (null) as none."""
+        return {} if value is None else value
 
     @field_validator("database_setup", "database_accessor", mode="before", json_schema_input_type=str | None)
     @classmethod
@@ -2541,6 +2757,21 @@ class Config(BaseModel):
                     # Shorthand: just a value
                     result[name]["value"] = config
         return result
+
+    @model_validator(mode="before")
+    @classmethod
+    def substitute_variables(cls, data: object) -> object:
+        """Substitute the configuration's `variables` (see `_with_variables`); without any, nothing is.
+
+        Also not for an empty `variables`, which a dumped configuration has (e.g. `koality print`'s), so that it
+        validates again as the configuration it was dumped from.
+
+        Defined last of the before validators, so that it runs first (pydantic runs them in reverse order): the others
+        read the substituted values, e.g. a date filter's.
+        """
+        if isinstance(data, dict) and data.get("variables"):
+            return _with_variables(data)
+        return data
 
     @model_validator(mode="after")
     def validate_identifier_consistency(self) -> Self:

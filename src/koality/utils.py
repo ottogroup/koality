@@ -20,7 +20,7 @@ from typing import Any, Literal, Self
 import duckdb
 
 from koality.exceptions import DatabaseError
-from koality.models import DatabaseProvider
+from koality.models import VARIABLE_PATTERN, DatabaseProvider
 
 log = getLogger(__name__)
 
@@ -847,8 +847,6 @@ def substitute_variables(text: str, variables: dict[str, str]) -> str:
         'project=my-project'
 
     """
-    # Find all ${VAR} patterns
-    pattern = re.compile(r"\$\{([a-zA-Z_][a-zA-Z0-9_]*)\}")
 
     def replace(match: re.Match) -> str:
         var_name = match.group(1)
@@ -860,7 +858,7 @@ def substitute_variables(text: str, variables: dict[str, str]) -> str:
             raise ValueError(msg)
         return variables[var_name]
 
-    return pattern.sub(replace, text)
+    return VARIABLE_PATTERN.sub(replace, text)
 
 
 def literal_with(value: object, quote: Callable[[str], str], float_type: str) -> str:
