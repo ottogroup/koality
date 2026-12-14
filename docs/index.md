@@ -57,6 +57,7 @@ with a page per check.
 - [Checks](checks/index.md) - Every check type, with its SQL and pitfalls
 - [Results](results.md) - Result fields, the result table, exit codes and the log file
 - [Databases](databases/index.md) - What's supported and tested, credentials and secrets
+- [Security model](security.md) - What koality trusts, configurations from others, personal data
 - Recipes - Running koality in [GitHub Actions](recipes/github-actions.md) and [Airflow](recipes/airflow.md)
 - [API Reference](machinery/index.md) - Full API documentation
 

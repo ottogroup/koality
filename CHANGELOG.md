@@ -26,6 +26,12 @@ Types of changes:
   failure isn't sent again every run, and `on: [recovered]` lists the checks that pass again; a webhook's checks
   then have their `previous_result` and `previous_metric`. `Backend.read_latest` reads each check's latest row
   ([#630](https://github.com/ottogroup/koality/issues/630))
+- `SECURITY.md`, how to report a vulnerability privately and the supported versions, and the docs' "Security model":
+  a configuration is code; only plain `koality validate` may run on a configuration from others, e.g. a pull
+  request's, in a job without secrets ([#745](https://github.com/ottogroup/koality/issues/745))
+- The results page's "Personal data": a failed check's diagnostics list values of the data, which go to the log,
+  `log_path`, the reports and the alerts, and `keys_table` keeps failing rows' keys; how to keep them out
+  ([#740](https://github.com/ottogroup/koality/issues/740))
 - `CheckExecutor.close()` and `with CheckExecutor(config) as executor:` close the connection the executor created,
   with what its `database_setup` attached, so another executor of the configuration can attach the same files; a
   connection passed in stays open. `koality validate --connect`, `explain --connect` and the Python examples use it

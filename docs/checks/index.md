@@ -75,7 +75,9 @@ generates for the example and the pitfalls to know.
    otherwise, also if the value is NULL. A query that errors gives `ERROR`. With
    [`adaptive_thresholds`](#adaptive-thresholds), the thresholds come from the check's earlier values.
 5. **Diagnostics:** a failed check of most types runs one more query to show what made it fail, e.g. the values
-   that aren't in the set, which its failure message lists ([diagnostics](../results.md#diagnostics)).
+   that aren't in the set, which its failure message lists ([diagnostics](../results.md#diagnostics)). They're values
+   of your data, which may be personal (e.g. e-mail addresses): see
+   [Personal data](../results.md#personal-data).
 
 A check with `monitor_only: true` records its value as `MONITOR_ONLY` without comparing it. Missing data still fails
 it. A check with `severity: warning` is compared as usual, but crossing its thresholds gives `WARN` instead of
