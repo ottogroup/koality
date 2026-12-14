@@ -18,6 +18,9 @@ Types of changes:
 
 ### Added
 
+- `SchemaCheck` takes `expected: previous`: the table's columns at the last run, which each run appends to the new
+  `defaults.schema_table` (`keys_table`'s columns, the columns as JSON in `KEYS`), so a column `added`, `removed` or
+  `retyped` since counts (`on`), without listing the columns ([#631](https://github.com/ottogroup/koality/issues/631))
 - `adaptive_thresholds` take a `period` (as `RelChangeCheck`'s), e.g. 7: only the same weekday before the check's
   date makes up its history, so data with a weekly pattern doesn't fail every weekend; `window_days` then defaults to
   28 such days (28 × `period`), `min_history` counts them (by default 7, or `window_days // period` if fewer), and

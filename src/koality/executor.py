@@ -1640,7 +1640,7 @@ class _OtherThreads(logging.Filter):
 
 def _check_settings(config: Config) -> None:
     """Validate the tables the run writes, before connecting."""
-    for name in ("result_table", "keys_table"):
+    for name in ("result_table", "keys_table", "schema_table"):
         if (table := getattr(config.defaults, name)) is not None:
             validate_table_name(table, name)
 
@@ -1786,6 +1786,9 @@ class CheckExecutor:
         # Checked before connecting, since it needs no database
         self.result_table = self.config.defaults.result_table
         self.keys_table = self.config.defaults.keys_table
+        #: Where the columns of SchemaChecks with `expected: previous` are kept between runs
+        #: (https://github.com/ottogroup/koality/issues/631)
+        self.schema_table = self.config.defaults.schema_table
         #: When the latest run persisted its results and keys (their INSERT_TIMESTAMP), None before
         self.insert_timestamp: dt.datetime | None = None
         #: When the latest run started (UTC), how many seconds loading its data and running its checks took, and each
@@ -3200,6 +3203,7 @@ class CheckExecutor:
             for name, table, columns_of in (
                 ("result_table", self.result_table if self.persist_results else None, result_columns),
                 ("keys_table", self.keys_table, keys_columns),
+                ("schema_table", self.schema_table if self._previous_schema_checks(checks) else None, keys_columns),
             )
             if table is not None
         ]
@@ -3344,6 +3348,7 @@ class CheckExecutor:
         if self.result_table is not None:
             apply_adaptive_thresholds(self.checks, self.result_backend, self.result_table)
             self._read_last_results()
+        self._read_previous_schemas()
 
         # Now, fetch all data into memory if using a database accessor
         # this is required so that we can run all checks against the in-memory data and rely solely on
@@ -3365,6 +3370,52 @@ class CheckExecutor:
 
         self.result_dicts = results
         self.duration_seconds = time.perf_counter() - started
+
+    @staticmethod
+    def _previous_schema_checks(checks: Iterable[DataQualityCheck]) -> list[SchemaCheck]:
+        """Return the SchemaChecks with `expected: previous` (https://github.com/ottogroup/koality/issues/631)."""
+        return [check for check in checks if isinstance(check, SchemaCheck) and check.compares_previous]
+
+    def _read_previous_schemas(self) -> None:
+        """Set the `previous` columns of SchemaChecks with `expected: previous` from schema_table, before they run.
+
+        Each check's latest row there (same METRIC_NAME, TABLE, COLUMN and identifier), of any date. One that can't be
+        read stops the run, as adaptive thresholds' history does, rather than run the checks without it.
+        """
+        checks = self._previous_schema_checks(self.checks)
+        if not checks or self.schema_table is None:
+            return
+        rows = self.result_backend.read_latest(
+            self.schema_table,
+            self._identifier_column(),
+            sorted({check.name for check in checks}),
+            sorted({check.table for check in checks}),
+            columns=("KEYS",),
+        )
+        found = {(row["METRIC_NAME"], row["TABLE"], row["COLUMN"], row["IDENTIFIER"]): row["KEYS"] for row in rows}
+        for check in checks:
+            columns = found.get((check.name, check.table, check.check_column, check.identifier))
+            try:
+                # Before the check runs, so that its query (e.g. in the log) is the one it runs
+                check.previous = None if columns is None else dict(json.loads(columns))
+            except (TypeError, ValueError) as e:
+                msg = f"schema_table {self.schema_table} has no columns as JSON for {check.table}: {columns!r}"
+                raise DatabaseError(msg) from e
+
+    def _schema_rows(self) -> list[dict]:
+        """Return the rows to append to schema_table: the columns each SchemaCheck with `expected: previous` found."""
+        return [
+            {
+                "DATE": check.result_date,
+                "METRIC_NAME": check.name,
+                "TABLE": check.table,
+                check.identifier_column: check.identifier,
+                "COLUMN": check.check_column,
+                "KEYS": json.dumps(check.current_columns, ensure_ascii=False),
+            }
+            for check in self._previous_schema_checks(self.checks)
+            if check.current_columns is not None
+        ]
 
     def _read_last_results(self) -> None:
         """Read the checks' last results from result_table if an alert compares with them, before they're written.
@@ -3883,6 +3934,26 @@ class CheckExecutor:
         written leaves no results behind, which a run again would append a second time; elsewhere the keys first
         (https://github.com/ottogroup/koality/issues/679).
         """
+        self._persist_results_and_keys()
+        # After them, so that a change whose result couldn't be written isn't taken as the columns to compare with
+        if self.schema_table is not None and (schema_rows := self._schema_rows()):
+            now = self.insert_timestamp or dt.datetime.now(tz=dt.UTC)
+            try:
+                target = self.result_backend.write_keys(self.schema_table, schema_rows, self._identifier_column(), now)
+            except DatabaseError as e:
+                # Logged, not raised: the results are written, and a run again would append them a second time; the
+                # next run compares with the columns before, finding the change again
+                log.error(  # noqa: TRY400 - the error, without its traceback
+                    "Could not write the tables' columns to schema_table %s, so the next run compares with the "
+                    "columns before: %s",
+                    self.schema_table,
+                    _masked(str(e), self.masked_values),
+                )
+            else:
+                log.info("The columns of %d tables were persisted to %s", len(schema_rows), target)
+
+    def _persist_results_and_keys(self) -> None:
+        """Append the results and keys, for `_persist`."""
         if self.keys_table is None:
             if self.persist_results:
                 self.load_to_database()

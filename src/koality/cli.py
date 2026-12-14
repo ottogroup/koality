@@ -1456,7 +1456,7 @@ def validate(  # noqa: C901, PLR0912, PLR0915
         # Settings that don't work together (or values such as an unparsable date) are only found when the
         # checks are created, and result_table and keys_table when the executor is
         create_checks(config)
-        for name in ("result_table", "keys_table"):
+        for name in ("result_table", "keys_table", "schema_table"):
             if (table := getattr(config.defaults, name)) is not None:
                 validate_table_name(table, name)
     except click.UsageError:
