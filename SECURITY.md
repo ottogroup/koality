@@ -33,8 +33,10 @@ runs it. In short:
   webhook. koality doesn't put values of the data into SQL unescaped, escapes them in reports and alerts, sends alerts
   over http(s) only without following redirects, and bounds a webhook's answer and time.
 - **On an untrusted configuration:** only plain `koality validate` (without `--connect`), which reads and validates
-  it without running any of it, and only where no secrets can be read: its `include` may name any file the runner can
-  read, and an error may quote a line of it ([#777](https://github.com/ottogroup/koality/issues/777)).
+  it without running any of it, without `--include-outside`, and only where no secrets can be read: its `include`
+  reads only files in its own directory tree ([#777](https://github.com/ottogroup/koality/issues/777)), but a
+  validation error may name what an included file there holds
+  ([#794](https://github.com/ottogroup/koality/issues/794)).
   `koality run`, `validate --connect` and `explain --connect` run its SQL and extensions, and `setup` installs and
   loads the extensions it names; never run them, or any other command, on a configuration from someone else (e.g. a
   pull request from a fork) where credentials are available.

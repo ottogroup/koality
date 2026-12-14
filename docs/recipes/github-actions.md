@@ -61,8 +61,9 @@ jobs:
 
 - **Pull requests:** a configuration is code ([Security model](../security.md)): this workflow runs only the
   default branch's. To check the configurations of pull requests (also from forks), run plain
-  `koality validate --config_path checks.yaml` there, without `--connect`, `setup` or `run`, and in a job without
-  secrets (an `include` can name any file the job can read).
+  `koality validate --config_path checks.yaml` there, without `--connect`, `setup`, `run` or `--include-outside`,
+  and in a job without secrets (an `include` reads only the checkout's files, but a validation error may name what an
+  included file holds).
 - **Secrets:** pass passwords and tokens as [variables](../configuration.md#database-setup-variables) through
   `DATABASE_SETUP_VARIABLES`, from the repository's secrets, which GitHub masks in the logs. The variables are
   separated by commas, so a value can't contain one. For BigQuery, prefer
