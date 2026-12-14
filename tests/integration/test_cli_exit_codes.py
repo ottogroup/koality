@@ -300,3 +300,31 @@ class TestRunExitCodes:
         result = runner.invoke(cli, ["run", "--config_path", str(config_path)], env={"DATABASE_SETUP_VARIABLES": ""})
         assert result.exit_code == EXIT_ERROR
         assert "UNDEFINED_VAR" in result.output
+
+
+@pytest.mark.parametrize("lower_threshold", [1, 5], ids=["passing", "failing"])
+def test_a_run_closes_its_connection(tmp_path: Path, lower_threshold: int) -> None:
+    """So that a second run in the same process attaches the same file, also after a failed run's SystemExit.
+
+    https://github.com/ottogroup/koality/issues/736
+    """
+    database = (tmp_path / "shop.duckdb").as_posix()
+    with duckdb.connect(database) as connection:
+        connection.execute("CREATE TABLE orders AS SELECT 1 AS id")
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        dedent(f"""
+        name: c
+        database_setup: "ATTACH '{database}' AS shop"
+        database_accessor: shop
+        check_bundles:
+          - name: b
+            checks: [{{check_type: CountCheck, table: orders, check_column: "*", lower_threshold: {lower_threshold}}}]
+        """),
+    )
+    expected = EXIT_OK if lower_threshold == 1 else EXIT_CHECKS_FAILED
+
+    # CliRunner keeps a failed run's exception, and with it the run's frame
+    results = [CliRunner().invoke(cli, ["run", "--config_path", str(config_path)]) for _ in range(2)]
+
+    assert [result.exit_code for result in results] == [expected, expected], results[1].output

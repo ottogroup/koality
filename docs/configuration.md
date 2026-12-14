@@ -820,7 +820,7 @@ Each filter has the following properties:
 | Property        | Type   | Required | Description                                                                                                                            |
 |-----------------|--------|----------|----------------------------------------------------------------------------------------------------------------------------------------|
 | `column`        | string | Yes*     | The database column name to filter on                                                                                                  |
-| `value`         | any    | Yes*     | The filter value (string, number, list for IN operators, or `null` for IS NULL). For dates, supports inline offsets like `yesterday-2` |
+| `value`         | any    | Yes*     | The filter value (string, number, list of at least one value for IN operators, or `null` for IS NULL). For dates, supports inline offsets like `yesterday-2` |
 | `operator`      | string | No       | SQL operator: `=`, `!=`, `>`, `>=`, `<`, `<=`, `IN`, `NOT IN`, `LIKE`, `NOT LIKE`. Default: `=`                                        |
 | `type`          | string | No       | Filter type: `date`, `identifier`, or `other`. Default: `other`                                                                        |
 | `parse_as_date` | bool   | No       | If `true`, parse the value as a date (supports relative dates). Default: `false`                                                       |
@@ -1211,6 +1211,10 @@ Overwrites can target different levels of the configuration hierarchy:
 
 A filter of the defaults named like one of the configuration's settings (e.g. `name`) is the filter that
 `-o name=...` sets.
+
+A bundle-level filter that neither the bundle's defaults nor the global ones have, but some of the bundle's checks
+do, is set on each of those checks: `-o check_bundles.orders.shop_id=EC0601` (or `.filters.shop_id=...`)
+([#786](https://github.com/ottogroup/koality/issues/786)).
 
 Global overwrites apply first, then bundles', then checks', whatever their order on the command line; overwrites of
 the same level apply in their order (the last of a path wins). So a bundle- or check-level overwrite of a key of a

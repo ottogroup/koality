@@ -1287,6 +1287,22 @@ class _Check(_CheckDefaults):
             if filter_config.value is None:
                 continue
 
+            # Of the merged filter, not of a defaults' one a check completes (e.g. a placeholder `value: []`): IN
+            # selects no rows, so the check could never measure anything; NOT IN all of them, as no filter
+            # (https://github.com/ottogroup/koality/issues/785). With `each`, `validate_each` reports it
+            if (
+                filter_config.value == []
+                and filter_config.operator in ("IN", "NOT IN")
+                and not filter_config.each
+                # A two-table check's shared filter whose tables both give their own values
+                and not (field == "filters" and _sides_give_values(self, filter_name))
+                # Nor of a check that reads no rows (a SchemaCheck), whose filters only name its result
+                and self.takes_each
+            ):
+                of_field = "" if field == "filters" else f" of {field}"
+                msg = f"Filter '{filter_name}'{of_field}: {filter_config.operator} needs at least one value, not []"
+                raise ValueError(msg)
+
             # Filter has a value but no column - this is an error
             if filter_config.column is None:
                 of_field = "" if field == "filters" else f" of {field}"
@@ -2210,6 +2226,12 @@ def _sides_give_column(check: _Check, name: str) -> bool:
         )
         for side in sides
     )
+
+
+def _sides_give_values(check: _Check, name: str) -> bool:
+    """Return whether a two-table check's table filters both replace a shared filter's (`name`) value with their own."""
+    sides = (getattr(check, "filters_left", None), getattr(check, "filters_right", None))
+    return all(side is not None and name in side and side[name].value not in (None, []) for side in sides)
 
 
 def _identifier_filters(check: _Check) -> list[tuple[str, FilterConfig]]:

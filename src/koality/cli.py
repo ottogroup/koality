@@ -529,7 +529,11 @@ def run(
             masked_values=variables.values(),
             progress=progress,
         )
-        _run_and_report(check_executor, report_format, output, days)
+        # Closed after the run, also when it stopped: its connection and the files its database_setup attached, which a
+        # caller running koality in its own process (e.g. CliRunner) may attach again
+        # (https://github.com/ottogroup/koality/issues/736)
+        with check_executor:
+            _run_and_report(check_executor, report_format, output, days)
     except click.UsageError:
         raise
     except click.ClickException as e:
@@ -827,7 +831,8 @@ def _apply_overwrites_to_dict(config_dict: dict[str, Any], overwrites: list[tupl
     - Filter value: filters.partition_date=2023-01-01 -> defaults.filters.partition_date.value
     - Explicit defaults: defaults.identifier_format=column_name -> defaults.identifier_format
     - Bundle default: check_bundles.bundle_name.monitor_only=true -> bundle.defaults.monitor_only
-    - Bundle filter: check_bundles.bundle_name.filters.date=x -> bundle.defaults.filters.date.value
+    - Bundle filter: check_bundles.bundle_name.filters.date=x -> bundle.defaults.filters.date.value; of a filter
+      neither defaults have, each of the bundle's checks' filters.date.value (also check_bundles.bundle_name.date=x)
     - Check field: check_bundles.bundle_name.0.table=x -> bundle.checks[0].table
     - Check filter: check_bundles.bundle_name.0.filters.date=x -> bundle.checks[0].filters.date.value
 
@@ -913,7 +918,7 @@ def _apply_single_overwrite(  # noqa: C901 - a branch per level
             check = bundle["checks"][check_idx]
             _inherit_mapping(check, remaining[1:], bundle, config_dict)
             _set_value_at_path(check, remaining[1:], value, is_check_level=True, path=path)
-        else:
+        elif not _set_bundle_filter(config_dict, bundle, remaining, value, path):
             # Bundle-level defaults
             if bundle.get("defaults") is None:
                 bundle["defaults"] = {}
@@ -947,6 +952,51 @@ def _apply_single_overwrite(  # noqa: C901 - a branch per level
         config_dict["defaults"] = {}
     _reject_unknown_name(config_dict, parts, path)
     _set_value_at_path(config_dict["defaults"], parts, value, is_check_level=False, path=path)
+
+
+def _set_bundle_filter(
+    config_dict: dict[str, Any],
+    bundle: dict[str, Any],
+    parts: list[str],
+    value: str,
+    path: str,
+) -> bool:
+    """Set a filter only the bundle's checks have; return whether it did (else the bundle's defaults take `parts`).
+
+    `parts` follow the bundle's name: a filter's name (`shop`), or its path (`filters.shop`, `filters.shop.column`).
+    A filter neither the bundle's nor the global defaults have, but some of the bundle's checks do: each of those
+    checks gets the value, as `-o check_bundles.<bundle>.<index>.<name>` would set it
+    (https://github.com/ottogroup/koality/issues/786).
+    """
+    if parts and parts[0] in ("filters", "filters_left", "filters_right") and len(parts) >= 2:  # noqa: PLR2004
+        key, name, field = parts[0], parts[1], parts[2:]
+    elif len(parts) == 1 and parts[0] not in _KNOWN_CHECK_FIELDS:
+        key, name, field = "filters", parts[0], []
+    else:
+        return False
+    if _defaults_filter(bundle, key, name) or _defaults_filter(config_dict, key, name):
+        return False
+    checks = bundle.get("checks")
+    if not isinstance(checks, list):
+        return False
+    # The bundle's own copies: a YAML alias may share its checks, or their filters, with other bundles
+    bundle["checks"] = checks = list(checks)
+    found = False
+    for index, check in enumerate(checks):
+        filters = check.get(key) if isinstance(check, dict) else None
+        if not isinstance(filters, dict) or name not in filters:
+            continue
+        checks[index] = copy.deepcopy(check)
+        _set_value_at_path(checks[index], [key, name, *field], value, is_check_level=True, path=path)
+        found = True
+    return found
+
+
+def _defaults_filter(level: dict[str, Any], key: str, name: str) -> bool:
+    """Return whether the `defaults` of `level` (the config or a bundle) have the filter `name` in `key`."""
+    defaults = level.get("defaults")
+    filters = defaults.get(key) if isinstance(defaults, dict) else None
+    return isinstance(filters, dict) and name in filters
 
 
 # The configuration's settings -o sets (as text); not its defaults, bundles, extensions or included files
@@ -1069,7 +1119,12 @@ def _bundle_end(config_dict: dict[str, Any], parts: list[str], bundle_lookup: di
         # which sets its value
         if remaining[0] in _KNOWN_CHECK_FIELDS:
             return len(remaining) == 1 or remaining[0] in _MAPPING_FIELDS
-        return len(remaining) == 1 and remaining[0] in _filter_names(bundle)
+        return len(remaining) == 1 and remaining[0] in _filter_names(bundle) | {
+            name
+            for check in (bundle.get("checks") if isinstance(bundle.get("checks"), list) else [])
+            if isinstance(check, dict) and isinstance(check.get("filters"), dict)
+            for name in check["filters"]
+        }
 
     candidates = [end for end in ends if settable(end)]
     if len(candidates) > 1:
@@ -1636,11 +1691,9 @@ def _find_missing_columns(config: Config, variables: dict[str, str]) -> list[str
     The executor masks the `variables`' values in what it logs, as `koality run`'s
     (https://github.com/ottogroup/koality/issues/469).
     """
-    executor = CheckExecutor(config=config, writes_log=False, masked_values=variables.values())
-    try:
+    # Closed at the end; a failure to close is logged (https://github.com/ottogroup/koality/issues/736)
+    with CheckExecutor(config=config, writes_log=False, masked_values=variables.values()) as executor:
         problems = executor.find_missing_columns()
-    finally:
-        executor.close()
     # Checked here, where the run's database is, not by validate without --connect, which may run elsewhere (e.g. in
     # CI) (https://github.com/ottogroup/koality/issues/556)
     if config.defaults.log_path and (problem := _log_path_problem(config.defaults.log_path, config.defaults.log_mode)):
@@ -1702,7 +1755,7 @@ def _find_missing_columns(config: Config, variables: dict[str, str]) -> list[str
     help="With --connect, also estimate the bytes (and cost) with defaults.aggregate_at_source the other way.",
 )
 @_variable_option
-def explain(  # noqa: C901, PLR0912, PLR0915
+def explain(  # noqa: C901, PLR0912
     config_path: Path,
     overwrites: tuple[str, ...],
     database_setup_variable: tuple[str, ...],
@@ -1763,7 +1816,6 @@ def explain(  # noqa: C901, PLR0912, PLR0915
         msg = f"--price-per-tib must be a finite number, not {price_per_tib}"
         raise click.UsageError(msg)
     variables: dict[str, str] = {}
-    executor = None
     try:
         variables = _get_variables_with_env(database_setup_variable)
         config = _load_config_with_overwrites(
@@ -1775,19 +1827,24 @@ def explain(  # noqa: C901, PLR0912, PLR0915
         )
         # Before database_setup runs, so a mistyped --bundle doesn't wait for (or change) the database
         Selection(bundles, check_types, tags, exclude_tags).check(config, allow_empty=True)
-        if connect_database:
-            # Masking the variables' values in what it logs (https://github.com/ottogroup/koality/issues/469)
-            executor = CheckExecutor(config=config, writes_log=False, masked_values=variables.values())
-        explanation = explain_config(
-            config,
-            executor,
-            bundles=bundles,
-            check_types=check_types,
-            tags=tags,
-            exclude_tags=exclude_tags,
-            price_per_tib=price_per_tib,
-            compare_aggregate_at_source=compare_aggregate_at_source,
+        # Masking the variables' values in what it logs (https://github.com/ottogroup/koality/issues/469)
+        executor = (
+            CheckExecutor(config=config, writes_log=False, masked_values=variables.values())
+            if connect_database
+            else None
         )
+        # Closed at the end; a failure to close is logged (https://github.com/ottogroup/koality/issues/736)
+        with executor or contextlib.nullcontext():
+            explanation = explain_config(
+                config,
+                executor,
+                bundles=bundles,
+                check_types=check_types,
+                tags=tags,
+                exclude_tags=exclude_tags,
+                price_per_tib=price_per_tib,
+                compare_aggregate_at_source=compare_aggregate_at_source,
+            )
     except click.UsageError:
         raise
     except click.ClickException as e:
@@ -1813,9 +1870,6 @@ def explain(  # noqa: C901, PLR0912, PLR0915
         # Keep the traceback, but exit with 2 like `koality run` instead of Click's 1
         click.echo(_mask_variables(escaped_traceback(e), variables), err=True)
         raise SystemExit(EXIT_ERROR) from e
-    finally:
-        if executor is not None:
-            executor.close()
     # Plans and plan errors may repeat what database_setup attached, so variable values are masked in them as in
     # error messages; masking the whole output would also hide the config's own text and could break the JSON
     for entry in [*explanation["checks"], *explanation["fetch_queries"]]:
