@@ -769,6 +769,10 @@ class _CheckDefaults(_Defaults):
     # The names of the filters a check doesn't take from the defaults, e.g. the date filter for a table without its
     # column; see `Config.propagate_defaults_to_checks` (https://github.com/ottogroup/koality/issues/549)
     drop_filters: list[str] | None = None
+    # With a database_accessor, whether its table's fetch may be split into parts by days that read other columns
+    # (`koality.executor.fetch_parts`); false on any check of a table keeps the table's one fetch. None (unset) is true
+    # (https://github.com/ottogroup/koality/issues/669)
+    fetch_in_parts: bool | None = None
 
     @field_validator("drop_filters", mode="before", json_schema_input_type=list[str] | None)
     @classmethod
@@ -852,6 +856,9 @@ class _GlobalDefaults(_Defaults):
     # With a database_accessor, compute the values of aggregate checks (e.g. counts, NULL ratios) at the source instead
     # of fetching their rows; a failed one's rows are fetched afterwards (https://github.com/ottogroup/koality/issues/238)
     aggregate_at_source: bool = False
+    # Whether a table's fetch may be split into parts by days that read other columns (also of a bundle's defaults or
+    # a check, see `_CheckDefaults`, https://github.com/ottogroup/koality/issues/669)
+    fetch_in_parts: bool = True
     identifier_format: IdentifierFormat = "identifier"
     # Placeholder used when an identifier filter has no concrete value (e.g., naming-only filters)
     identifier_placeholder: str = "ALL"

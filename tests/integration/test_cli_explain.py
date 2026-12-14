@@ -437,3 +437,58 @@ def test_no_cost_estimate_without_bytes_or_without_connect(tmp_path: Path, sourc
     exit_code, output = _explain(config_path, "--connect", "--price-per-tib", "nan")
     assert exit_code != EXIT_OK
     assert "--price-per-tib must be a finite number" in output
+
+
+def test_a_fetch_in_parts_shows_each_part(tmp_path: Path) -> None:
+    """A rolling check reading other columns than the day's checks: a query per part, each check reading its own.
+
+    https://github.com/ottogroup/koality/issues/669
+    """
+    config_path = tmp_path / "checks.yaml"
+    checks = [
+        {"check_type": "NullRatioCheck", "check_column": "amount", "upper_threshold": 0.1},
+        {"check_type": "RelCountChangeCheck", "check_column": "*", "rolling_days": 30, "upper_threshold": 0.5},
+    ]
+    config = {
+        "name": "explain",
+        "database_setup": "",
+        "database_accessor": "src",
+        "defaults": {"table": "orders", "filters": DATE_FILTER},
+        "check_bundles": [{"name": "b", "checks": checks}],
+    }
+    config_path.write_text(yaml.safe_dump(config))
+
+    explanation = _json(config_path)
+    fetches = explanation["fetch_queries"]
+
+    assert [fetch["table"] for fetch in fetches] == ["orders (part 1 of 2)", "orders (part 2 of 2)"]
+    nulls, rolling = (check["query"] for check in explanation["checks"])
+    assert '"koality_stage".main."orders"' in nulls
+    # Under the table's name, which SQL may qualify columns with
+    assert '"koality_stage"."koality_part2"."orders"' in rolling
+    assert [" ".join(fetch["query"].split()).split(" FROM ")[0] for fetch in fetches] == [
+        "SELECT amount, d",
+        "SELECT d",
+    ]
+
+
+def test_fetch_in_parts_false_shows_the_one_fetch(tmp_path: Path) -> None:
+    """With the opt-out, a table's one fetch query, which its checks read (https://github.com/ottogroup/koality/issues/669)."""
+    config_path = tmp_path / "checks.yaml"
+    checks = [
+        {"check_type": "NullRatioCheck", "check_column": "amount", "upper_threshold": 0.1},
+        {"check_type": "RelCountChangeCheck", "check_column": "*", "rolling_days": 30, "upper_threshold": 0.5},
+    ]
+    config = {
+        "name": "explain",
+        "database_setup": "",
+        "database_accessor": "src",
+        "defaults": {"table": "orders", "filters": DATE_FILTER, "fetch_in_parts": False},
+        "check_bundles": [{"name": "b", "checks": checks}],
+    }
+    config_path.write_text(yaml.safe_dump(config))
+
+    explanation = _json(config_path)
+
+    assert [fetch["table"] for fetch in explanation["fetch_queries"]] == ["orders"]
+    assert all('"koality_stage".main."orders"' in check["query"] for check in explanation["checks"])
