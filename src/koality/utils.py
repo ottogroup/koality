@@ -480,6 +480,9 @@ def fetch_rows(relation: duckdb.DuckDBPyRelation) -> list[tuple]:
     zone database on Windows without the tzdata package, not even for UTC
     (https://github.com/ottogroup/koality/issues/724).
     """
+    if not isinstance(relation, duckdb.DuckDBPyRelation):
+        # E.g. a third party's backend's result
+        return relation.fetchall()
     types = [str(type_) for type_ in relation.types]
     count = len(types)
     zoned = [index for index, type_ in enumerate(types) if type_ == "TIMESTAMP WITH TIME ZONE"]
