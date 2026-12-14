@@ -5,10 +5,10 @@
 Please don't describe a vulnerability in a public issue, pull request or discussion. Report it privately to the
 maintainers:
 
-- If the repository's **Security** tab offers **Report a vulnerability** (GitHub's private vulnerability reporting),
-  use it.
-- Otherwise, open an issue that says only that you'd like to report a vulnerability privately, without any details;
-  a maintainer will get in touch to agree on a private channel.
+- Use GitHub's private vulnerability reporting: the **Report a vulnerability** button on the repository's
+  **Security** tab, or directly <https://github.com/ottogroup/koality/security/advisories/new>.
+- If you can't use it, open an issue that says only that you'd like to report a vulnerability privately, without any
+  details; a maintainer will get in touch to agree on a private channel.
 
 Please include the koality and DuckDB versions (`koality --version`), what an attacker controls (see the trust model
 below) and a reproduction. We'll confirm the report, agree on a fix and a date to disclose it, and credit you in the

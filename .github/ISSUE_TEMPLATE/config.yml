@@ -1,5 +1,5 @@
 blank_issues_enabled: true
 contact_links:
   - name: Report a security vulnerability
-    url: https://github.com/ottogroup/koality/blob/main/SECURITY.md
-    about: Please don't report a vulnerability in a public issue; the security policy says how to report it privately.
+    url: https://github.com/ottogroup/koality/security/advisories/new
+    about: Please don't report a vulnerability in a public issue; report it privately here (see SECURITY.md).
