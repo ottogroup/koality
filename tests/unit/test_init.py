@@ -4,7 +4,7 @@
 import pytest
 
 from koality.exceptions import KoalityError
-from koality.init import _check_column, _date_columns, _thresholds
+from koality.init import _check_column, _date_columns, _percent, _thresholds
 
 pytestmark = pytest.mark.unit
 
@@ -67,14 +67,25 @@ def test_a_column_whose_name_needs_quoting_is_named_quoted(name: str, check_colu
     ("check_type", "value", "expected"),
     [
         ("NullRatioCheck", 0.0, {"upper_threshold": 0.0}),
-        ("NullRatioCheck", 0.97, {"upper_threshold": 1.0}),
+        ("NullRatioCheck", 0.9, {"upper_threshold": 0.95}),
         ("ValueSetCheck", 1.0, {"lower_threshold": 1.0}),
-        ("ValueSetCheck", 0.02, {"lower_threshold": 0.0}),
+        ("ValueSetCheck", 0.5, {"lower_threshold": 0.45}),
         ("DuplicateCheck", 0.0, {"upper_threshold": 0.0}),
         ("CountCheck", 1.0, {"lower_threshold": 1}),
         ("CountCheck", 21.0, {"lower_threshold": 10}),
         ("RelCountChangeCheck", 0.0, {"lower_threshold": -0.5, "upper_threshold": 0.5}),
-        ("RelCountChangeCheck", -0.9, {"lower_threshold": -1.0, "upper_threshold": 0.5}),
+        ("RelCountChangeCheck", -0.45, {"lower_threshold": -0.55, "upper_threshold": 0.5}),
+        ("RelCountChangeCheck", 0.5, {"lower_threshold": -0.5, "upper_threshold": 0.6}),
+        # Still able to fail (https://github.com/ottogroup/koality/issues/657)
+        ("NullRatioCheck", 0.96, {"upper_threshold": 0.99}),
+        ("RelCountChangeCheck", -0.6, {"lower_threshold": -0.7, "upper_threshold": 0.5}),
+        ("RelCountChangeCheck", 2.0, {"lower_threshold": -0.5, "upper_threshold": 2.1}),
+        # Not floored for a float's error: 0.06 - 0.05 is 0.00999...
+        ("ValueSetCheck", 0.06, {"lower_threshold": 0.01}),
+        # A lower threshold of at least -99%, which still fails; none below that
+        ("RelCountChangeCheck", -0.899, {"lower_threshold": -0.99, "upper_threshold": 0.5}),
+        ("RelCountChangeCheck", -0.98, {"lower_threshold": -0.99, "upper_threshold": 0.5}),
+        ("RelCountChangeCheck", -0.995, {"upper_threshold": 0.5}),
     ],
 )
 def test_thresholds_include_the_profiled_value(check_type: str, value: float, expected: dict[str, float]) -> None:
@@ -85,6 +96,34 @@ def test_thresholds_include_the_profiled_value(check_type: str, value: float, ex
     assert thresholds.get("lower_threshold", value) <= value <= thresholds.get("upper_threshold", value)
 
 
+@pytest.mark.parametrize(
+    ("check_type", "value"),
+    [
+        ("NullRatioCheck", 1.0),
+        ("NullRatioCheck", 0.995),
+        # Not rounded below the value it must pass on
+        ("NullRatioCheck", 0.990000000004),
+        ("ValueSetCheck", 0.05),
+        ("ValueSetCheck", 0.0),
+    ],
+)
+def test_no_thresholds_that_couldnt_fail(check_type: str, value: float) -> None:
+    """A NULL ratio of at most 100%, a share of at least 0%: no check proposed.
+
+    https://github.com/ottogroup/koality/issues/657.
+    """
+    assert _thresholds(check_type, value) is None
+
+
 def test_a_list_of_timestamps_isnt_a_date_column() -> None:
     """Its MAX can't be cast to DATE (https://github.com/ottogroup/koality/issues/440)."""
     assert _date_columns({"stamps": "TIMESTAMP[]", "day": "DATE", "at": "TIMESTAMP"}, None) == ["day", "at"]
+
+
+@pytest.mark.parametrize(
+    ("value", "text"),
+    [(0.0, "0%"), (1.0, "100%"), (0.5, "50%"), (0.9967, "nearly 100%"), (0.004, "nearly 0%")],
+)
+def test_a_share_isnt_called_all_or_none_if_it_isnt(value: float, text: str) -> None:
+    """In the notes of the checks not proposed (https://github.com/ottogroup/koality/issues/657)."""
+    assert _percent(value) == text

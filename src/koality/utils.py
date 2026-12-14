@@ -13,7 +13,7 @@ from collections.abc import Callable, Collection, Generator, Iterable, Mapping
 from contextvars import ContextVar
 from logging import getLogger
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import duckdb
 
@@ -870,6 +870,32 @@ def day_of(dialect: "SqlDialect", column: str, date_format: object = None) -> st
     return dialect.date_column(column, str(date_format)) if date_format else dialect.date_column(column)
 
 
+#: How a source applies a filter to the rows it sends (see `SqlDialect.filter_at_source`)
+FilterAtSource = Literal["exact", "wider", "none"]
+
+
+def filter_values(config: Mapping[str, Any]) -> list[object]:
+    """Return a filter's values: its value, or the items of a list of them (e.g. of `IN`)."""
+    value = config.get("value")
+    return list(value) if isinstance(value, (list, tuple, set, frozenset)) else [value]
+
+
+def compares_text(config: Mapping[str, Any]) -> bool:
+    """Return whether the filter `config` compares its column with text, other than a date filter.
+
+    Examples:
+        >>> compares_text({"column": "shop", "value": "DE"}), compares_text({"column": "n", "value": [1, "2"]})
+        (True, True)
+        >>> compares_text({"column": "d", "value": "2024-01-10", "type": "date"}), compares_text({"column": "n"})
+        (False, False)
+
+    """
+    # A date filter compares dates; an identifier filter without a value (or "*") selects every row
+    if config.get("type") == "date" or (config.get("type") == "identifier" and not identifier_selects(config)):
+        return False
+    return any(isinstance(item, str) for item in filter_values(config))
+
+
 class SqlDialect:
     """How filter conditions are written in SQL; DuckDB's by default.
 
@@ -907,6 +933,19 @@ class SqlDialect:
     def format_filter_value(self, value: object, operator: str) -> str:
         """Format a filter value (or the parenthesized list for IN / NOT IN) as an SQL literal."""
         return format_filter_value(value, operator)
+
+    def filter_at_source(self, config: Mapping[str, Any], table: str | None = None) -> FilterAtSource:  # noqa: ARG002
+        """Return how the source applies the filter `config` (of a check on `table`) to the rows it sends.
+
+        "exact": it selects DuckDB's rows, so a check's value may be computed there. "wider": DuckDB's rows and maybe
+        more; it's sent, the rows are filtered again in DuckDB, and no value is computed there. "none": it isn't sent,
+        DuckDB alone applies it. At a source comparing text by a collation (`compares_text_exactly` False) a text filter
+        is "wider" with `=`, `IN` or `LIKE`, else "none": e.g. `!= 'ok'` would drop 'OK' there
+        (https://github.com/ottogroup/koality/issues/526); every other filter is "exact".
+        """
+        if self.compares_text_exactly or not compares_text(config):
+            return "exact"
+        return "wider" if config.get("operator", "=") in ("=", "IN", "LIKE") else "none"
 
     def column(self, column: str) -> str:
         """Return a configured column as this SQL names it: a DuckDB keyword quoted (see `quote_reserved`).

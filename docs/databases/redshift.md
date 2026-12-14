@@ -22,8 +22,8 @@ PostgreSQL ([duckdb-postgres#181](https://github.com/duckdb/duckdb-postgres/issu
 So koality has a Redshift backend, picked for a handle the extension attached: it sends every query to Redshift
 through `redshift_query`. Only the columns and rows the checks need are fetched, a `FreshnessCheck`'s latest value and
 a `DateGapCheck`'s rows per day are computed in Redshift, a `result_table` and `keys_table` are written (and read back
-for adaptive thresholds) in Redshift, and `koality validate --connect` and a `SchemaCheck` read the columns from
-`SVV_ALL_COLUMNS`. Each statement commits on its own.
+for adaptive thresholds) in Redshift, `koality validate --connect` binds its queries with Redshift's `EXPLAIN`, and a
+`SchemaCheck` reads the columns from `SVV_ALL_COLUMNS`. Each statement commits on its own.
 
 `aggregate_at_source` computes nothing in Redshift: the checks' rows are fetched, as without it. Redshift's `AVG` keeps
 a `DECIMAL`'s scale and an integer's type (the average of 1 and 2 is 1), so koality's aggregates would give other values
@@ -90,8 +90,9 @@ check_bundles:
   of the warehouse, or e.g. `awsdatacatalog."glue_db"."table"`), resolved in the handle's `DATABASE` and search path,
   without the handle's name (`rs.sales.orders` would be a database `rs`). Redshift folds names to lower case, quoted
   ones too unless `enable_case_sensitive_identifier` is on. A missing table is reported as `table_exists`, as for
-  other databases. `koality validate --connect` and a `SchemaCheck` look a table without a schema up in the current
-  schema only (the first schema of the search path that exists), so write `schema.table` for one elsewhere on it.
+  other databases. A `SchemaCheck` (and `koality validate --connect`, for the diagnostics' key columns) looks a table
+  without a schema up in the current schema only (the first schema of the search path that exists), so write
+  `schema.table` for one elsewhere on it.
 - **Columns** likewise. A column named like a Redshift reserved word (e.g. `open`, `timestamp`) is quoted. Struct
   fields (`info.shop`) are DuckDB's syntax: on a `SUPER` column, Redshift's path of the same spelling returns JSON
   (e.g. `"x"` with its quotes), so check such a field in a view that extracts it as text.

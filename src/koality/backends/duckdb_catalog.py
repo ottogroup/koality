@@ -4,14 +4,22 @@
 import datetime as dt
 import logging
 import math
-from typing import ClassVar
+from collections.abc import Mapping
+from typing import Any, ClassVar
 
 import duckdb
 
 from koality.backends.base import HISTORY_COLUMNS, Backend, keys_columns, result_columns
 from koality.exceptions import DatabaseError
 from koality.models import DatabaseProvider
-from koality.utils import SqlDialect, qualify_table_name, quote_identifier, split_catalog
+from koality.utils import (
+    FilterAtSource,
+    SqlDialect,
+    filter_values,
+    qualify_table_name,
+    quote_identifier,
+    split_catalog,
+)
 
 log = logging.getLogger(__name__)
 
@@ -27,6 +35,21 @@ _COLLATED_DISTINCT = frozenset({"mssql", "mysql"})
 # (https://github.com/ottogroup/koality/issues/585): ClickHouse's extension crashes on an aggregate over `IN`
 # (https://github.com/ottogroup/koality/issues/580), Oracle's sends the aggregate to Oracle, whose comparisons differ
 _NO_TYPEOF_AGGREGATES = frozenset({"clickhouse", "oracle"})
+# Types of attached databases whose extension writes a text value into the filter it pushes into its scan without
+# escaping a backslash, which the source may read as an escape: MySQL and MariaDB always, Postgres with
+# standard_conforming_strings off (https://github.com/ottogroup/koality/issues/701,
+# https://github.com/ottogroup/koality/issues/716)
+_BACKSLASH_ESCAPES = frozenset({"mysql", "postgres"})
+
+
+def _negative_infinity(value: object) -> bool:
+    """Return whether `value` is negative infinity, also as text DuckDB reads as one (e.g. '-inf', '-Infinity')."""
+    if isinstance(value, str):
+        try:
+            value = float(value)
+        except ValueError:
+            return False
+    return isinstance(value, float) and value == -math.inf
 
 
 def _finite(value: object) -> object:
@@ -62,6 +85,7 @@ class DuckDBBackend(Backend):
         self.compares_text_exactly = catalog_type not in _COLLATED_LITERALS
         self.counts_distinct_exactly = catalog_type not in _COLLATED_DISTINCT
         self._tells_text = self.compares_text_exactly and catalog_type not in _NO_TYPEOF_AGGREGATES
+        self._catalog_types: dict[str | None, str] = {}
 
     def through_day(self, column: str, day: str, time_zone: str | None = None) -> str:
         """Return whether `column` is on or before `day`, also text with a time zone (see `SqlDialect.through_day`)."""
@@ -75,6 +99,41 @@ class DuckDBBackend(Backend):
         (`_NO_TYPEOF_AGGREGATES`): a set with numbers is computed on fetched rows there.
         """
         return SqlDialect.is_text(self, column) if self._tells_text else None
+
+    def filter_at_source(self, config: Mapping[str, Any], table: str | None = None) -> FilterAtSource:
+        """Return how the source applies the filter `config` (see `SqlDialect.filter_at_source`).
+
+        Also "none" for a value the catalog's extension writes wrongly into the filter it pushes into its scan of the
+        table, which koality's staged queries take: a text value with a backslash for MySQL and MariaDB, which read it
+        as an escape, so another value, an invalid statement or one the value changes
+        (https://github.com/ottogroup/koality/issues/701), and for Postgres, which may too (`_BACKSLASH_ESCAPES`);
+        negative infinity for Postgres, sent as `'inf'` (https://github.com/ottogroup/koality/issues/704).
+        """
+        at_source = super().filter_at_source(config, table)
+        if at_source == "none" or config.get("type") == "date":
+            return at_source
+        values = filter_values(config)
+        catalog_type = self._catalog_type(table)
+        if catalog_type in _BACKSLASH_ESCAPES and any(isinstance(value, str) and "\\" in value for value in values):
+            return "none"
+        if catalog_type == "postgres" and any(_negative_infinity(value) for value in values):
+            return "none"
+        return at_source
+
+    def _catalog_type(self, table: str | None) -> str:
+        """Return the type of the attached database `table` is in (the accessor's without a table), lower-cased."""
+        if table not in self._catalog_types:
+            type_ = self.database_provider.type if self.database_provider is not None else None
+            if table is not None:
+                try:
+                    type_ = self._database_of(table)[1] or type_
+                except duckdb.InterruptException:
+                    raise
+                except (duckdb.Error, ValueError):
+                    # E.g. a malformed name, the check's own query's error
+                    pass
+            self._catalog_types[table] = str(type_ or "").lower()
+        return self._catalog_types[table]
 
     def table_ref(self, table: str) -> str:
         """Return `table` qualified with the accessor catalog, or a TEMP table of that name if only that exists."""
@@ -97,6 +156,15 @@ class DuckDBBackend(Backend):
             return None
         # An EXPLAIN statement, since `query` would run a statement that isn't a SELECT
         return "\n".join(plan for _, plan in self.duckdb_client.sql(f"EXPLAIN {sql}").fetchall())
+
+    def bind(self, sql: str) -> duckdb.DuckDBPyRelation | None:
+        """Return `sql`'s result without rows, bound by DuckDB: a `LIMIT 0` of it, which DuckDB plans as empty.
+
+        In a subquery, so that a statement after a semicolon in `sql` isn't run. See `Backend.bind`.
+        """
+        if type(self).query is not DuckDBBackend.query:
+            return super().bind(sql)
+        return self.duckdb_client.sql(f"SELECT * FROM ({sql}\n) LIMIT 0")  # noqa: S608
 
     def read_results(
         self,

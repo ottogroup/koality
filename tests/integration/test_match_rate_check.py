@@ -213,6 +213,8 @@ def test_match_rate_check_dotted_column_names(duckdb_client_dotted_columns: duck
             "shop_id": {"column": "value.shopId", "value": "EC1705", "type": "identifier"},
         },
     )
+    # Where the executor stages the fetched rows: a check with an accessor reads only them
+    check.staging_catalog = "memory"
     result = check(duckdb_client_dotted_columns)
     # 3 / 4 product_numbers found (PROD-999 not in skufeed)
     assert result["VALUE"] == 0.75

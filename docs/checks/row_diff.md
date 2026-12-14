@@ -156,7 +156,7 @@ check_bundles:
 
 A table missing there stops the run, as for a table whose rows are fetched; another error reading it (e.g. a column
 it lacks in a filter) is the check's error (`ERROR`). `koality explain` shows the query, and
-`koality validate --connect` looks the table's columns up in its database.
+`koality validate --connect` binds the query in its database.
 
 ## Pitfalls
 

@@ -627,6 +627,129 @@ def test_a_source_comparing_text_by_a_collation_gets_only_the_text_filters_selec
     assert _fetch_where([_filter_key(filters)], backend).count("\nAND\n") == len(sent) - 1
 
 
+# Filter values the mysql or postgres extension writes wrongly into the filter it pushes into its scan
+WRONGLY_PUSHED = {
+    "plain": {"column": "s", "value": "a/b"},
+    "backslash": {"column": "s", "value": "a\\b", "type": "identifier"},
+    "trailing_backslash": {"column": "s", "operator": "!=", "value": "a\\"},
+    "like_backslash": {"column": "s", "operator": "LIKE", "value": "a\\%"},
+    "in_backslash": {"column": "s", "operator": "IN", "value": ["x", "q\\' OR 1=1 -- "]},
+    "negative_infinity": {"column": "x", "operator": ">", "value": -math.inf},
+    "negative_infinity_text": {"column": "x", "operator": "!=", "value": "-inf"},
+    "in_negative_infinity": {"column": "x", "operator": "IN", "value": ["-Infinity", 1.5]},
+    "infinity": {"column": "x", "operator": "<", "value": "inf"},
+    "null": {"column": "s", "value": None},
+}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("catalog_type", "kept"),
+    [
+        ("duckdb", []),
+        # A backslash is an escape in MySQL's and MariaDB's string literals (https://github.com/ottogroup/koality/issues/701)
+        ("mysql", ["backslash", "trailing_backslash", "like_backslash", "in_backslash"]),
+        # -inf is sent as 'inf' (https://github.com/ottogroup/koality/issues/704); a backslash escapes with
+        # standard_conforming_strings off (https://github.com/ottogroup/koality/issues/716)
+        (
+            "postgres",
+            [
+                "backslash",
+                "trailing_backslash",
+                "like_backslash",
+                "in_backslash",
+                "negative_infinity",
+                "negative_infinity_text",
+                "in_negative_infinity",
+            ],
+        ),
+    ],
+)
+def test_a_filter_value_the_extension_writes_wrongly_is_applied_in_duckdb_only(
+    catalog_type: str,
+    kept: list[str],
+) -> None:
+    """Not sent to the source, and no check with it is computed there; DuckDB filters the fetched rows."""
+    backend = DuckDBBackend(duckdb.connect(), "src", _provider(catalog_type))
+    every = {name: _fetch_where([_filter_key({name: cfg})], backend, "t") for name, cfg in WRONGLY_PUSHED.items()}
+    checks = [
+        {"check_type": "CountCheck", "check_column": "*", "metric_name": name, "filters": {name: cfg}}
+        for name, cfg in WRONGLY_PUSHED.items()
+    ]
+    config = Config.model_validate(
+        {
+            "name": "pushed",
+            "database_setup": "",
+            "database_accessor": "src",
+            "defaults": {"table": "t", "aggregate_at_source": True},
+            "check_bundles": [{"name": "b", "checks": [{**check, "lower_threshold": 0} for check in checks]}],
+        },
+    )
+    created = create_checks(config)
+
+    aggregate_staging(created, backend)
+
+    assert [name for name, where in every.items() if not where] == kept
+    computed_there = [check.aggregate_table is not None for check in created]
+    assert [name for name, there in zip(WRONGLY_PUSHED, computed_there, strict=True) if not there] == kept
+
+
+@pytest.mark.unit
+def test_an_interruption_while_looking_up_a_table_s_catalog_stops_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ctrl+C or SIGTERM isn't taken for a name that can't be looked up (https://github.com/ottogroup/koality/issues/393)."""
+    backend = DuckDBBackend(duckdb.connect(), "src", _provider("mysql"))
+
+    def interrupted(_table: str) -> None:
+        raise duckdb.InterruptException
+
+    monkeypatch.setattr(backend, "_database_of", interrupted)
+
+    with pytest.raises(duckdb.InterruptException):
+        backend.filter_at_source(WRONGLY_PUSHED["backslash"], "t")
+
+
+@pytest.mark.unit
+def test_a_source_query_and_a_side_with_a_backslash_value_at_mysql_fetch_their_rows() -> None:
+    """A FreshnessCheck's rows and a two-table check's side are filtered by it in DuckDB only.
+
+    https://github.com/ottogroup/koality/issues/701
+    """
+    filters = {
+        "day": {"column": "d", "value": "2024-01-10", "type": "date"},
+        "shop": {"column": "shop", "value": "ok"},
+        "path": {"column": "path", "value": "C:\\data"},
+    }
+    freshness = {"check_type": "FreshnessCheck", "check_column": "ts", "unit": "hours", "upper_threshold": 48}
+    reconciliation = {
+        "check_type": "ReconciliationCheck",
+        "left_table": "t",
+        "right_table": "t",
+        "right_accessor": "src",
+        "name": "rows",
+        "aggregate": "COUNT(*)",
+        "upper_threshold": 0,
+    }
+    config = Config.model_validate(
+        {
+            "name": "backslash",
+            "database_setup": "",
+            "database_accessor": "loc",
+            "defaults": {"table": "t", "filters": filters},
+            "check_bundles": [{"name": "b", "checks": [freshness, reconciliation]}],
+        },
+    )
+    freshness_check, reconciliation_check = create_checks(config)
+    backend = DuckDBBackend(duckdb.connect(), "src", _provider("mysql"))
+
+    for query, of_rows in (
+        source_fetch(freshness_check, backend),
+        remote_fetch(reconciliation_check, "right", backend),
+    ):
+        assert of_rows
+        assert "shop = 'ok'" in query
+        assert "data" not in query
+
+
 @pytest.mark.unit
 @pytest.mark.parametrize("check", ["FreshnessCheck", "DateGapCheck"])
 def test_a_source_query_s_rows_at_a_source_comparing_text_by_a_collation_get_only_the_text_filters_selecting_more(
@@ -959,6 +1082,44 @@ def test_selection() -> None:
         Selection(check_types=["Count"]).check(config)
 
 
+def test_a_selection_of_a_single_name_selects_that_one() -> None:
+    """A name given as text is one name, not each name that is part of it (https://github.com/ottogroup/koality/issues/698)."""
+    config = _tagged_config()
+    config.check_bundles.append(config.check_bundles[1].model_copy(update={"name": "orders_eu"}))
+
+    selection = Selection(bundles="orders_eu", tags="daily")
+
+    assert selection == Selection(bundles=["orders_eu"], tags=["daily"])
+    assert selection.positions(config) == [("orders_eu", 0)]
+    assert selection._replace(bundles="orders").bundles == ("orders",)
+    assert Selection(bundles=None, tags="") == Selection()  # ty: ignore[invalid-argument-type]
+    selection.check(config)
+
+
+def test_executor_refuses_a_selection_of_what_the_config_lacks(tmp_path: Path) -> None:
+    """A misspelled bundle doesn't run no check and read green; the log file says it, as `koality run --bundle`'s.
+
+    https://github.com/ottogroup/koality/issues/698
+    """
+    config = _tagged_config()
+    config.defaults.log_path = str(tmp_path / "run.log")
+
+    with pytest.raises(KoalityError, match="No bundle named 'nope'; the bundles are 'orders', 'products'"):
+        CheckExecutor(config, selection=Selection(bundles=["nope"]), send_alerts=False)
+
+    assert "KoalityError" in (tmp_path / "run.log").read_text(encoding="utf-8")
+    # Also one set afterwards, for a run of days too; written to the log file, not alerted
+    executor = CheckExecutor(config)
+    executor._send_run_error_alerts = lambda *_, **__: pytest.fail("alerted")  # noqa: SLF001
+    executor.selection = Selection(bundles=["nope"])
+    (tmp_path / "run.log").unlink()
+    with pytest.raises(KoalityError, match="No bundle named 'nope'"):
+        executor.run([dt.date(2024, 1, 1)])
+    assert "KoalityError" in (tmp_path / "run.log").read_text(encoding="utf-8")
+    # Not read as a clean run
+    assert (executor.check_failed, executor.check_errored, executor.result_dicts) == (True, True, [])
+
+
 def test_executor_creates_the_selected_checks() -> None:
     """With their positions in the configuration, which the report names them by."""
     executor = CheckExecutor(_tagged_config(), selection=Selection(tags=["nightly", "daily"]))
@@ -1117,3 +1278,14 @@ def test_athena_computes_no_set_with_numbers_at_the_source() -> None:
 
     assert check.source_aggregate(AthenaBackend(duckdb.connect(), "src", _provider("athena"))) is None
     assert check.source_aggregate(DuckDBBackend(duckdb.connect(), "src", _provider("duckdb"))) is not None
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("keyword", ["duckdb_connection", "send_alert", "verbos"])
+def test_executor_rejects_an_unknown_keyword(minimal_config: Config, keyword: str) -> None:
+    """A misspelled option isn't ignored, e.g. send_alert=False sending the alerts.
+
+    https://github.com/ottogroup/koality/issues/695
+    """
+    with pytest.raises(TypeError, match=f"unexpected keyword argument '{keyword}'"):
+        CheckExecutor(minimal_config, duckdb.connect(), **{keyword: False})
