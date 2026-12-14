@@ -11,6 +11,7 @@ values its earlier runs wrote to `result_table`, instead of rescanning the sourc
     method: iqr        # iqr | zscore | pct_change
     window_days: 28
     min_history: 7     # warm-up: until then, only lower_threshold and upper_threshold apply
+    # period: 7        # only the same weekday, for data with a weekly pattern
 ```
 
 `CheckExecutor` reads the history of all such checks in one query before they run (`apply_adaptive_thresholds`), then
@@ -86,10 +87,10 @@ def apply_adaptive_thresholds(checks: Iterable[DataQualityCheck], backend: Backe
     """Set the thresholds of the checks with `adaptive_thresholds` from their history in `result_table`.
 
     A check's history are the values of its earlier results (same METRIC_NAME, TABLE, COLUMN and identifier) of the
-    `window_days` days before its date, the last one per day, without errors (and, with `exclude_failed`, without the
-    days whose last result failed or warned). With at least `min_history` values, its thresholds become those of
-    `adaptive_bounds`, within its configured `lower_threshold` and `upper_threshold`; with fewer, they stay as
-    configured.
+    `window_days` days before its date (with `period`, of every `period`th day only), the last one per day, without
+    errors (and, with `exclude_failed`, without the days whose last result failed or warned). With at least
+    `min_history` values, its thresholds become those of `adaptive_bounds`, within its configured `lower_threshold`
+    and `upper_threshold`; with fewer, they stay as configured.
     """
     checks = list(checks)
     adaptive = [check for check in checks if check.adaptive_thresholds is not None]
@@ -154,10 +155,15 @@ def _apply(check: DataQualityCheck, history: dict[dt.date, tuple], window: tuple
     # With exclude_failed, a day whose last result failed or warned (e.g. an anomaly) doesn't widen the thresholds
     # (https://github.com/ottogroup/koality/issues/558)
     excluded = ("FAIL", "WARN") if config.exclude_failed else ()
-    window_history = [(value, result) for date, (_, value, result) in sorted(history.items()) if start <= date < end]
+    # With period, only the days a multiple of it before the check's date (https://github.com/ottogroup/koality/issues/629)
+    window_history = [
+        (value, result)
+        for date, (_, value, result) in sorted(history.items())
+        if start <= date < end and (end - date).days % config.period == 0
+    ]
     values = [value for value, result in window_history if result not in excluded]
     if len(values) < config.min_history <= len(window_history):
-        # Not a warm-up: the left-out days took the history below min_history (e.g. one does if it's window_days)
+        # Not a warm-up: the left-out days took the history below min_history (one does if it's all the window's days)
         log.warning(
             "%s: %d of its %d values are of days that failed or warned, which exclude_failed leaves out; fewer than "
             "the %d its adaptive thresholds need are left, so only its configured thresholds apply",
@@ -169,10 +175,11 @@ def _apply(check: DataQualityCheck, history: dict[dt.date, tuple], window: tuple
         return
     if len(values) < config.min_history:
         log.info(
-            "%s: %d of the %d values its adaptive thresholds need, so only its configured thresholds apply",
+            "%s: %d of the %d values its adaptive thresholds need%s, so only its configured thresholds apply",
             _describe(check),
             len(values),
             config.min_history,
+            f" (of every {config.period}th day before)" if config.period > 1 else "",
         )
         return
     learned_lower, learned_upper = adaptive_bounds(values, config)

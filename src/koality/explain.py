@@ -504,8 +504,10 @@ def _result_lines(check: dict[str, Any]) -> list[str]:
 def _adaptive_line(adaptive: dict[str, Any]) -> str:
     sides = {"both": "thresholds", "upper": "upper threshold", "lower": "lower threshold"}[adaptive["how"]]
     factor = f", factor {adaptive['factor']}" if adaptive["factor"] is not None else ""
+    period = f", one every {adaptive['period']} days," if adaptive["period"] > 1 else ""
     return (
-        f"  Adaptive: the {sides} from its results of the {adaptive['window_days']} days before in result_table "
+        f"  Adaptive: the {sides} from its results of the {adaptive['window_days']} days before{period} in "
+        "result_table "
         f"({adaptive['method']}{factor}{', failed and warned days left out' if adaptive['exclude_failed'] else ''}), "
         f"within the above; with fewer than {adaptive['min_history']} results, the above"
     )

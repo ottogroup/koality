@@ -129,6 +129,32 @@ def test_config_defaults_and_validation() -> None:
         AdaptiveThresholdsConfig.model_validate({"window": 7})
 
 
+def test_period_validation_and_min_history_default() -> None:
+    """min_history counts the window's days of the period: by default at most window_days // period.
+
+    https://github.com/ottogroup/koality/issues/629
+    """
+    # 28 days of the period by default, so a missing day still leaves min_history's 7
+    assert (AdaptiveThresholdsConfig(period=7).window_days, AdaptiveThresholdsConfig(period=7).min_history) == (196, 7)
+    assert AdaptiveThresholdsConfig(period=7).model_dump(exclude_unset=True) == {"period": 7}
+    assert AdaptiveThresholdsConfig(period=200).window_days == 3660
+    assert AdaptiveThresholdsConfig(period=7, window_days=28).min_history == 4
+    assert AdaptiveThresholdsConfig(period=7, window_days=56).min_history == 7
+    assert AdaptiveThresholdsConfig(period=7, window_days=56).model_dump(exclude_unset=True) == {
+        "period": 7,
+        "window_days": 56,
+    }
+    assert AdaptiveThresholdsConfig(period=7, window_days=28, min_history=4).min_history == 4
+    with pytest.raises(ValidationError, match="the 4 days of period 7 that window_days"):
+        AdaptiveThresholdsConfig(period=7, window_days=28, min_history=5)
+    with pytest.raises(ValidationError, match="fewer than two days of period 7"):
+        AdaptiveThresholdsConfig(period=7, window_days=13)
+    with pytest.raises(ValidationError, match="more than half of the longest window_days"):
+        AdaptiveThresholdsConfig(period=2000)
+    with pytest.raises(ValidationError):
+        AdaptiveThresholdsConfig(period=0)
+
+
 def test_a_min_history_from_window_days_stays_unset() -> None:
     """Defaults built in code merge key by key: their derived min_history doesn't pass on to another window_days."""
     config = AdaptiveThresholdsConfig(window_days=5)
@@ -292,3 +318,31 @@ def test_a_backend_passing_on_its_keyword_arguments_gets_no_result_keys() -> Non
     apply_adaptive_thresholds([check], _Forwarding(_rows(HISTORY, ["SUCCESS"] * len(HISTORY))), "results")
 
     assert check.lower_threshold > -math.inf
+
+
+def test_period_keeps_the_days_a_multiple_of_it_before_the_check_s_date() -> None:
+    """With period 7, only the same weekday counts: a weekly pattern's other days don't widen (or fail) thresholds.
+
+    https://github.com/ottogroup/koality/issues/629
+    """
+    # Days 1 to 28 before DAY: 100 on each 7th (the same weekday), 10 on the others (e.g. weekends)
+    values = [100.0 + offset if offset % 7 == 0 else 10.0 for offset in range(1, 29)]
+    check = _check(method="iqr", window_days=28, period=7, min_history=4)
+
+    apply_adaptive_thresholds([check], _History(_rows(values, ["SUCCESS"] * 28)), "results")
+
+    expected = adaptive_bounds([107.0, 114.0, 121.0, 128.0], AdaptiveThresholdsConfig(min_history=2))
+    assert (check.lower_threshold, check.upper_threshold) == expected
+
+
+def test_period_s_min_history_counts_its_days_only(caplog: pytest.LogCaptureFixture) -> None:
+    """Fewer of the period's days than min_history is a warm-up, however many other days have a value."""
+    check = _check(window_days=28, period=7, min_history=4)
+    # Days 1 to 20 before DAY: the 7th and 14th only of the period's
+    rows = _rows(HISTORY * 2, ["SUCCESS"] * 20)
+
+    with caplog.at_level(logging.INFO, logger="koality.adaptive"):
+        apply_adaptive_thresholds([check], _History(rows), "results")
+
+    assert (check.lower_threshold, check.upper_threshold) == (-math.inf, math.inf)
+    assert "2 of the 4 values its adaptive thresholds need (of every 7th day before)" in caplog.text
