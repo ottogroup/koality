@@ -341,6 +341,20 @@ Types of changes:
 
 ### Fixed
 
+- Python API: `CheckExecutor` refuses a selection whose bundles, check types and tags all exist but together select no
+  check, as `koality run` does (`KoalityError`: "No check matches the selection"), instead of a green run of none;
+  `Selection.check` has the rule, `allow_empty=True` leaves it out (`koality explain` says so instead)
+  ([#738](https://github.com/ottogroup/koality/issues/738))
+- Python API: a closed `CheckExecutor`'s `execute_checks()`, `find_missing_columns()`, `fetch_data_into_memory()`,
+  `load_to_database()` and `write_failing_keys()` raise the `KoalityError` that says it's closed, as `run()` does,
+  instead of a table's error or a closed connection as each check's problem
+  ([#764](https://github.com/ottogroup/koality/issues/764))
+- `defaults.aggregate_at_source`: a failed check with an expression filter column (e.g. `upper(shop_id)`) gets its
+  diagnostics and failing rows' keys: its rows are fetched with the columns the expression reads, not a Binder Error
+  ([#758](https://github.com/ottogroup/koality/issues/758))
+- A FreshnessCheck's or DateGapCheck's source query that fails names the check's table ("Failed to load the latest
+  value of orders"), not its internal staged table, so `koality validate --connect` lists it once per check, not once
+  per value of an identifier filter's `each` ([#759](https://github.com/ottogroup/koality/issues/759))
 - Postgres `real` and MySQL/MariaDB `FLOAT` columns: a filter selects DuckDB's rows (`x = 0.1` those of 0.1). The
   extensions compared the value they push into their scan in double precision, where the stored `0.1` isn't `0.1`, so
   `x = 0.1` reported missing data. A filter on such a column is applied in DuckDB only, and a check with it isn't
