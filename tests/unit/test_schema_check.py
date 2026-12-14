@@ -3,6 +3,7 @@
 
 from typing import Any
 
+import duckdb
 import pytest
 from pydantic import ValidationError
 
@@ -140,3 +141,60 @@ def test_extra_and_forbidden_columns_reach_the_check() -> None:
     assert "UNION ALL" not in default.query
     assert (strict.allow_extra_columns, strict.forbidden) == (False, ["Email", "*_SSN"])
     assert "NOT EXISTS" in strict.query
+
+
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        ({"expected": "previous", "on": "added"}, "on is a list of changes"),
+        ({"expected": "previous", "on": ["renamed"]}, "on is one or more of added, removed, retyped"),
+        ({"expected": "latest"}, "or 'previous'"),
+        ({"expected": {"a": "INTEGER"}, "on": ["added"]}, "is for expected: previous"),
+    ],
+)
+def test_expected_previous_options_are_checked(options: dict, message: str) -> None:
+    """`on` belongs to `expected: previous`, a list of its changes.
+
+    https://github.com/ottogroup/koality/issues/631
+    """
+    with pytest.raises(KoalityError, match=message):
+        SchemaCheck(database_accessor="", database_provider=None, table="t", **options)
+
+
+def test_expected_previous_without_a_last_run_counts_nothing_but_reads_the_table() -> None:
+    """With no columns of a last run, 0; a missing table still fails as table_exists."""
+    conn = duckdb.connect()
+    conn.execute("CREATE TABLE t (a INTEGER)")
+
+    assert SchemaCheck(database_accessor="", database_provider=None, table="t", expected="previous")(conn)["VALUE"] == 0
+    missing = SchemaCheck(database_accessor="", database_provider=None, table="missing", expected="previous")(conn)
+    assert missing["METRIC_NAME"] == "table_exists"
+
+
+def _previous(conn: duckdb.DuckDBPyConnection, previous: dict[str, str] | None, **options: Any) -> float:  # noqa: ANN401
+    check = SchemaCheck(database_accessor="", database_provider=None, table="t", expected="previous", **options)
+    check.previous = previous
+    return check(conn)["VALUE"]
+
+
+def test_previous_columns_by_their_names_and_forbidden_ones_every_run() -> None:
+    """By the name the table has; a forbidden column counts also without a last run."""
+    conn = duckdb.connect()
+    conn.execute('CREATE TABLE t ("Name" VARCHAR, n INTEGER, email VARCHAR)')
+    columns = {"Name": "VARCHAR", "n": "INTEGER", "email": "VARCHAR"}
+
+    assert _previous(conn, columns) == 0
+    assert _previous(conn, columns, forbidden=["email"]) == 1
+    assert _previous(conn, None, forbidden=["email"]) == 1
+    # A last run of a table without columns: each is added
+    assert _previous(conn, {}) == 3
+    assert _previous(conn, {}, on=["removed"]) == 0
+    assert _previous(conn, {}, on=["removed"], allow_extra_columns=False) == 3
+
+
+def test_a_retyped_forbidden_column_counts_once() -> None:
+    """It's both, but one column."""
+    conn = duckdb.connect()
+    conn.execute("CREATE TABLE t (a_ssn VARCHAR, b INTEGER)")
+
+    assert _previous(conn, {"a_ssn": "INTEGER", "b": "INTEGER"}, forbidden=["*_ssn"]) == 1

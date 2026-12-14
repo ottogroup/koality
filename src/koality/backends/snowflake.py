@@ -10,7 +10,7 @@ import logging
 import math
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from typing import ClassVar
+from typing import Any, ClassVar
 
 import duckdb
 
@@ -26,8 +26,12 @@ from koality.backends.base import (
     result_key_conditions,
 )
 from koality.exceptions import DatabaseError, KoalityError
+from koality.models import DatabaseProvider
 from koality.utils import (
     EPOCH_FORMATS,
+    FilterAtSource,
+    column_names,
+    compares_text,
     fetch_rows,
     format_filter_value,
     literal_with,
@@ -273,6 +277,22 @@ class SnowflakeBackend(Backend):
     RESULT_TABLE: ClassVar[str] = "koality_snowflake_result"
     #: Rows per INSERT; Snowflake takes at most 16,384 rows in one VALUES clause
     INSERT_BATCH_SIZE: ClassVar[int] = 1_000
+    # A constant with an exponent (1e0) is a fixed-point NUMBER in Snowflake, which divides and averages to 6 decimals;
+    # DOUBLE is a synonym of FLOAT (https://github.com/ottogroup/koality/issues/752)
+    float_one = "CAST(1 AS DOUBLE)"
+    float_zero = "CAST(0 AS DOUBLE)"
+
+    def __init__(
+        self,
+        duckdb_client: duckdb.DuckDBPyConnection,
+        database_accessor: str,
+        database_provider: DatabaseProvider | None,
+        *,
+        owns_connection: bool = False,
+    ) -> None:
+        """Bind the backend as `Backend` does, with no column types looked up yet (see `_column_kinds`)."""
+        super().__init__(duckdb_client, database_accessor, database_provider, owns_connection=owns_connection)
+        self._kinds: dict[str, dict[str, set[str]] | None] = {}
 
     @property
     def secret(self) -> str:
@@ -356,15 +376,60 @@ class SnowflakeBackend(Backend):
         """
         return f"ABS(TRY_CAST(TO_VARCHAR({value}) AS FLOAT))"
 
-    def row_value(self, columns: list[str]) -> str:
-        """Return `columns` as one text, equal for equal values (NULLs too), e.g. `n` + `v3:abc` for NULL and 'abc'.
+    def row_value(self, columns: list[str]) -> None:  # noqa: ARG002
+        """Return None: a composite key's duplicates are counted on fetched rows, by DuckDB's typed values.
 
-        Each value is its length-prefixed text (`n` for NULL; TO_VARCHAR, which also writes a VARIANT as JSON), so no
-        two combinations give the same text; not one JSON, as Snowflake's TO_JSON doesn't keep an object's key order.
+        Snowflake's text of a value (TO_VARCHAR) drops digits by default, e.g. a timestamp's beyond milliseconds, and a
+        hash of the values may collide (https://github.com/ottogroup/koality/issues/753).
         """
-        return " || ".join(
-            f"COALESCE('v' || LENGTH(TO_VARCHAR({column})) || ':' || TO_VARCHAR({column}), 'n')" for column in columns
-        )
+        return
+
+    def filter_at_source(self, config: Mapping[str, Any], table: str | None = None) -> FilterAtSource:
+        """Return how Snowflake applies the filter `config` (see `SqlDialect.filter_at_source`).
+
+        A text filter that selects fewer rows under a case-insensitive collation (`!=`, `NOT IN`, `NOT LIKE`, `<`,
+        `<=`, `>`, `>=`, e.g. `!= 'ok'` drops 'OK' under `en-ci`) is "none" unless the columns it references are known
+        not to be text (`_column_kinds`): Snowflake doesn't tell a column's collation in INFORMATION_SCHEMA, and an
+        account, database, schema or table may set one, so such a filter is applied as SQL Server's are
+        (https://github.com/ottogroup/koality/issues/756). `=`, `IN` and `LIKE` select DuckDB's rows and maybe more;
+        they're "exact", so a check with one is computed at the source, by the collation
+        (https://github.com/ottogroup/koality/issues/508).
+        """
+        at_source = super().filter_at_source(config, table)
+        column = config.get("column")
+        if at_source != "exact" or not compares_text(config) or config.get("operator", "=") in ("=", "IN", "LIKE"):
+            return at_source
+        kinds = None if table is None or not isinstance(column, str) else self._column_kinds(table)
+        names = column_names(str(column))
+        referenced = set().union(*(kinds[name] for name in names if name in kinds)) if kinds is not None else set()
+        return "exact" if referenced and "TEXT" not in referenced and "collate" not in names else "none"
+
+    def _column_kinds(self, table: str) -> dict[str, set[str]] | None:
+        """Return `table`'s lower-cased columns with their `column_types`; None if they can't be read (logged).
+
+        A set, for columns whose names differ only in case (`STATUS` and `"status"`).
+        """
+        if table not in self._kinds:
+            try:
+                kinds: dict[str, set[str]] = {}
+                for name, type_ in self.column_types(table).items():
+                    kinds.setdefault(name.lower(), set()).add(type_)
+                self._kinds[table] = kinds
+            except duckdb.InterruptException:
+                raise
+            except DatabaseError as e:
+                # Not found (or a name Snowflake can't resolve), which its fetch reports
+                log.debug("Could not look up the column types of %s in Snowflake: %s", table, self.masked(e))
+                self._kinds[table] = None
+            except duckdb.Error as e:
+                log.warning(
+                    "Could not look up the column types of %s in Snowflake; its text filters with !=, NOT IN, "
+                    "NOT LIKE, <, <=, > or >= are applied in DuckDB only: %s",
+                    table,
+                    self.masked(e),
+                )
+                self._kinds[table] = None
+        return self._kinds[table]
 
     def query(self, sql: str) -> duckdb.DuckDBPyRelation:
         """Run `sql` in Snowflake through `snowflake_query`, once, and return its result.

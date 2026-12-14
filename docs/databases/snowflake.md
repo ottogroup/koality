@@ -124,7 +124,11 @@ database (e.g. a DuckDB file) with [`result_accessor`](../results.md#results-in-
   `RangeRatioCheck` with text bounds) or counts distinct values, a `FreshnessCheck`'s latest value or a `DateGapCheck`'s
   rows per day with a text filter, and a `ReconciliationCheck`'s side there. Set `aggregate_at_source: false` for its
   checks (e.g. in their bundle's defaults) to compute them in DuckDB
-  ([#508](https://github.com/ottogroup/koality/issues/508)).
+  ([#508](https://github.com/ottogroup/koality/issues/508)). A filter with `!=`, `NOT IN`, `NOT LIKE`, `<`, `<=`, `>`
+  or `>=` and a text value, which would select fewer rows under such a collation (`!= 'ok'` drops `'OK'`), isn't sent
+  to Snowflake on a text column (or one whose type koality can't look up in `INFORMATION_SCHEMA`, which doesn't tell
+  the collation): DuckDB applies it to the fetched rows, with or without `aggregate_at_source`
+  ([#756](https://github.com/ottogroup/koality/issues/756)).
 - **The day of a `TIMESTAMP_LTZ` or `TIMESTAMP_TZ` column** (not verified against Snowflake,
   [#574](https://github.com/ottogroup/koality/issues/574)): the date filter is sent to Snowflake as
   `CAST(column AS DATE) = DATE '...'`, which takes a `TIMESTAMP_LTZ`'s date in the session's `TIMEZONE` (Snowflake's
@@ -137,9 +141,12 @@ database (e.g. a DuckDB file) with [`result_accessor`](../results.md#results-in-
       (`ALTER USER koality SET TIMEZONE = 'UTC'`), so that Snowflake's day is the UTC day too;
     - for a `TIMESTAMP_TZ` column with offsets other than UTC's, filter on a `DATE` column, e.g. of a view
       (`CONVERT_TIMEZONE('UTC', ts)::DATE AS ts_day`).
-- **Composite keys** of a `DuplicateCheck` computed with `aggregate_at_source` are compared by their values' text in
-  Snowflake, so equal values written differently count as different there: the same instant in two `TIMESTAMP_TZ`
-  offsets, or a FLOAT `0` and `-0`. Fetched, DuckDB compares the values.
+- **Composite keys** of a `DuplicateCheck` aren't counted in Snowflake with `aggregate_at_source`, but on fetched
+  rows: Snowflake's text of a value drops digits (e.g. a timestamp's beyond milliseconds), and a hash may collide
+  ([#753](https://github.com/ottogroup/koality/issues/753)).
+- **Shares and averages** computed with `aggregate_at_source` are of `DOUBLE`s (`CAST(1 AS DOUBLE)`), as a number
+  like `1e0` is a fixed-point `NUMBER` in Snowflake, whose division and average have 6 decimals
+  ([#752](https://github.com/ottogroup/koality/issues/752)).
 - **Types** a `SchemaCheck` compares are `INFORMATION_SCHEMA.COLUMNS.DATA_TYPE`'s, without precision or length:
   `NUMBER`, `FLOAT`, `TEXT`, `BOOLEAN`, `DATE`, `TIMESTAMP_NTZ`, `VARIANT`, ... The rows koality fetches arrive in
   DuckDB with the extension's types (e.g. `NUMBER` as `DECIMAL(38,0)`, `VARIANT` as `JSON`).

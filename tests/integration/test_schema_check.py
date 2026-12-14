@@ -9,7 +9,7 @@ import pytest
 from koality.backends import DuckDBBackend
 from koality.exceptions import DatabaseError
 from koality.executor import CheckExecutor
-from koality.explain import explain
+from koality.explain import explain, to_text
 from koality.models import Config
 
 pytestmark = pytest.mark.integration
@@ -266,3 +266,238 @@ def test_a_forbidden_name_is_lower_cased_as_duckdb_lower_cases_the_columns(acces
     (result,) = CheckExecutor(_config(accessor, check), duckdb_client=conn, send_alerts=False).run()
 
     assert (result["VALUE"], result["RESULT"]) == (1, "FAIL")
+
+
+def _previous_run(conn: duckdb.DuckDBPyConnection, accessor: str, **check: Any) -> dict:  # noqa: ANN401
+    """Run a SchemaCheck with `expected: previous`, its columns kept in dqm_schemas, the results in dqm_results."""
+    config = Config.model_validate(
+        {
+            "name": "schema",
+            "database_setup": "",
+            "database_accessor": accessor,
+            "defaults": {
+                "table": "orders",
+                "filters": {"day": {"column": "d", "value": "2024-01-10", "type": "date"}},
+                "result_table": "dqm_results",
+                "schema_table": "dqm_schemas",
+            },
+            "check_bundles": [
+                {
+                    "name": "b",
+                    "checks": [{"check_type": "SchemaCheck", "expected": "previous", "upper_threshold": 0, **check}],
+                },
+            ],
+        },
+    )
+    with CheckExecutor(config, duckdb_client=conn, send_alerts=False) as executor:
+        (result,) = executor.run()
+        result["message"] = executor.checks[0].message
+    return result
+
+
+def test_expected_previous_counts_the_changes_since_the_last_run(accessor: str) -> None:
+    """The first run has nothing to compare with; then a dropped, a retyped and an added column count, once.
+
+    https://github.com/ottogroup/koality/issues/631
+    """
+    conn = _connect(accessor)
+    table = f"{accessor}.orders" if accessor else "orders"
+
+    assert _previous_run(conn, accessor)["VALUE"] == 0
+    assert _previous_run(conn, accessor)["VALUE"] == 0
+    conn.execute(f'ALTER TABLE {table} DROP "Shop"; ALTER TABLE {table} ALTER order_id TYPE INTEGER')
+    conn.execute(f"ALTER TABLE {table} ADD returned BOOLEAN")
+
+    changed = _previous_run(conn, accessor, diagnostics=True)
+
+    assert (changed["VALUE"], changed["RESULT"]) == (3, "FAIL")
+    assert changed["DIAGNOSTICS"] == {
+        "description": "Columns changed since the last run (type then, type now)",
+        "rows": [
+            {"column": "order_id", "expected_type": "BIGINT", "actual_type": "INTEGER"},
+            {"column": "Shop", "expected_type": "VARCHAR", "actual_type": None},
+            {"column": "returned", "expected_type": None, "actual_type": "BOOLEAN"},
+        ],
+    }
+    # Compared with the changed columns from then on
+    assert _previous_run(conn, accessor)["VALUE"] == 0
+    schemas = f"{accessor}.dqm_schemas" if accessor else "dqm_schemas"
+    (written,) = conn.execute(f"SELECT KEYS FROM {schemas} ORDER BY INSERT_TIMESTAMP DESC LIMIT 1").fetchone()  # noqa: S608
+    assert '"returned": "BOOLEAN"' in written
+
+
+@pytest.mark.parametrize(
+    ("on", "value"),
+    [(["removed"], 1), (["added"], 1), (["retyped"], 1), (["added", "removed"], 2)],
+)
+def test_on_picks_the_changes_that_count(on: list[str], value: int) -> None:
+    """A column dropped, one added and one retyped: each counts by `on`."""
+    conn = _connect("")
+    _previous_run(conn, "")
+    conn.execute('ALTER TABLE orders DROP "Shop"; ALTER TABLE orders ADD returned BOOLEAN')
+    conn.execute("ALTER TABLE orders ALTER order_id TYPE INTEGER")
+
+    assert _previous_run(conn, "", on=on)["VALUE"] == value
+
+
+def test_a_missing_table_keeps_the_last_columns() -> None:
+    """A check that found no table writes no columns, so the next run compares with those before."""
+    conn = _connect("")
+    _previous_run(conn, "")
+    conn.execute("ALTER TABLE orders RENAME TO kept")
+
+    assert _previous_run(conn, "")["METRIC_NAME"] == "table_exists"
+    conn.execute("ALTER TABLE kept RENAME TO orders")
+    conn.execute("ALTER TABLE orders ADD returned BOOLEAN")
+
+    assert _previous_run(conn, "")["VALUE"] == 1
+    assert conn.execute("SELECT count(*) FROM dqm_schemas").fetchone() == (2,)
+
+
+def test_schema_table_that_cant_be_read_stops_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Rather than compare with nothing, as adaptive thresholds' history."""
+    conn = _connect("")
+
+    def fail(*_: object, **__: object) -> list[dict]:
+        msg = "permission denied"
+        raise DatabaseError(msg)
+
+    monkeypatch.setattr(DuckDBBackend, "read_latest", fail)
+
+    with pytest.raises(DatabaseError, match="permission denied"):
+        _previous_run(conn, "")
+
+
+@pytest.mark.parametrize(
+    ("check", "defaults", "message"),
+    [
+        ({"expected": "previous"}, {}, "set defaults.schema_table"),
+        ({"expected": {"a": "INTEGER"}, "on": ["added"]}, {"schema_table": "s"}, "on .* is for expected: previous"),
+        ({"expected": "previous", "on": ["renamed"]}, {"schema_table": "s"}, "on"),
+        ({"expected": "previous"}, {"schema_table": "k", "keys_table": "K"}, "can't be result_table or keys_table"),
+        ({"expected": "previous"}, {"schema_table": "r", "result_table": "R"}, "can't be result_table or keys_table"),
+    ],
+)
+def test_expected_previous_config(check: dict, defaults: dict, message: str) -> None:
+    """It needs schema_table, which is a table of its own; `on` is its option."""
+    with pytest.raises(ValueError, match=message):
+        Config.model_validate(
+            {
+                "name": "schema",
+                "database_setup": "",
+                "database_accessor": "",
+                "defaults": {"table": "orders", **defaults},
+                "check_bundles": [
+                    {"name": "b", "checks": [{"check_type": "SchemaCheck", "upper_threshold": 0, **check}]},
+                ],
+            },
+        )
+
+
+def test_explain_says_where_the_previous_columns_come_from() -> None:
+    """Its query, without a run, has none to compare with."""
+    config = Config.model_validate(
+        {
+            "name": "schema",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {"table": "orders", "schema_table": "dqm_schemas"},
+            "check_bundles": [
+                {
+                    "name": "b",
+                    "checks": [
+                        {"check_type": "SchemaCheck", "expected": "previous", "on": ["removed"], "upper_threshold": 0},
+                    ],
+                },
+            ],
+        },
+    )
+
+    (check,) = explain(config)["checks"]
+
+    assert check["schema_changes"] == ["removed"]
+    assert "the table's columns at the last run, from schema_table (the query shows none); counts those removed" in (
+        to_text(explain(config))
+    )
+
+
+def test_columns_aren_t_kept_when_the_results_can_t_be_written(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A run again then compares with the columns before, so the change it found isn't lost."""
+    conn = _connect("")
+    _previous_run(conn, "")
+    conn.execute("ALTER TABLE orders ADD returned BOOLEAN")
+
+    def fail(*_: object, **__: object) -> None:
+        msg = "disk full"
+        raise DatabaseError(msg)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(CheckExecutor, "load_to_database", fail)
+        with pytest.raises(DatabaseError, match="disk full"):
+            _previous_run(conn, "")
+
+    assert _previous_run(conn, "")["VALUE"] == 1
+
+
+def test_defaults_for_expected_columns_apply_to_expected_previous() -> None:
+    """A bundle's allow_extra_columns and forbidden reach a check with expected: previous too: added and forbidden."""
+    config = Config.model_validate(
+        {
+            "name": "schema",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {"table": "orders", "schema_table": "dqm_schemas"},
+            "check_bundles": [
+                {
+                    "name": "b",
+                    "defaults": {"allow_extra_columns": False, "forbidden": ["email"]},
+                    "checks": [
+                        {"check_type": "SchemaCheck", "expected": {"d": "DATE"}, "upper_threshold": 0},
+                        {"check_type": "SchemaCheck", "expected": "previous", "on": ["removed"], "upper_threshold": 0},
+                    ],
+                },
+            ],
+        },
+    )
+
+    assert config.check_bundles[0].checks[1].forbidden == ["email"]
+
+
+def test_columns_that_can_t_be_written_are_logged_after_the_results(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The results are written, so the run goes through; the next run finds the change again."""
+    conn = _connect("")
+    _previous_run(conn, "")
+    conn.execute("ALTER TABLE orders ADD returned BOOLEAN")
+
+    def fail(*_: object, **__: object) -> None:
+        msg = "permission denied"
+        raise DatabaseError(msg)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(DuckDBBackend, "write_keys", fail)
+        assert _previous_run(conn, "")["VALUE"] == 1
+
+    assert "Could not write the tables' columns to schema_table dqm_schemas" in caplog.text
+    assert _previous_run(conn, "")["VALUE"] == 1
+    assert conn.execute("SELECT count(*) FROM dqm_results").fetchone() == (3,)
+
+
+def test_an_invalid_schema_table_fails_before_connecting() -> None:
+    """As result_table and keys_table."""
+    config = Config.model_validate(
+        {
+            "name": "schema",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {"table": "orders", "schema_table": "a.b.c.d"},
+            "check_bundles": [
+                {"name": "b", "checks": [{"check_type": "SchemaCheck", "expected": "previous", "upper_threshold": 0}]},
+            ],
+        },
+    )
+
+    with pytest.raises(Exception, match="schema_table"):
+        CheckExecutor(config, duckdb_client=_connect(""), send_alerts=False)

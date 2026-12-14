@@ -23,4 +23,4 @@ AVG(CASE WHEN status IN ('ok') THEN 1e0 ELSE 0e0 END)
 AVG(CASE WHEN status IN ('ok') THEN 1e0 ELSE 0e0 END)
 
 -- source aggregate (snowflake)
-AVG(CASE WHEN status IN ('ok') THEN 1e0 ELSE 0e0 END)
+AVG(CASE WHEN status IN ('ok') THEN CAST(1 AS DOUBLE) ELSE CAST(0 AS DOUBLE) END)

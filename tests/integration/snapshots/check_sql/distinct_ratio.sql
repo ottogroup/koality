@@ -23,4 +23,4 @@ COUNT(DISTINCT shop) * 1e0 / NULLIF(COUNT(shop), 0)
 COUNT(DISTINCT shop) * 1e0 / NULLIF(COUNT(shop), 0)
 
 -- source aggregate (snowflake)
-COUNT(DISTINCT shop) * 1e0 / NULLIF(COUNT(shop), 0)
+COUNT(DISTINCT shop) * CAST(1 AS DOUBLE) / NULLIF(COUNT(shop), 0)

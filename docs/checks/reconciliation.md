@@ -183,7 +183,12 @@ translates. Where it compares text by a collation (SQL Server, see its
 [page](../databases/sqlserver.md#what-sql-server-runs)), a side with a filter on a text value is computed in DuckDB
 instead, on its rows fetched from there: its `columns_left` or `columns_right` and the filters' columns, all columns
 without them. Its aggregate may then qualify a column with the table's name (`orders.amount`), not with its schema
-([#528](https://github.com/ottogroup/koality/issues/528)).
+([#528](https://github.com/ottogroup/koality/issues/528)). So too a side in BigQuery or Snowflake with a filter those
+apply otherwise than DuckDB: a text filter with `!=`, `NOT IN`, `NOT LIKE`, `<`, `<=`, `>` or `>=` (BigQuery: on a
+collated column; Snowflake: on a text column), or in BigQuery `>`/`>=` a number on a `FLOAT64` column
+([#754](https://github.com/ottogroup/koality/issues/754), [#756](https://github.com/ottogroup/koality/issues/756)).
+Its aggregate then runs in DuckDB, so write it in SQL DuckDB runs too (e.g. `SUM(CASE WHEN ...)`, not `IFF` or
+`COUNTIF`).
 
 ## Pitfalls
 
