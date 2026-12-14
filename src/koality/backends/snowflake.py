@@ -9,12 +9,19 @@ import datetime as dt
 import logging
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from typing import ClassVar
 
 import duckdb
 
-from koality.backends.base import HISTORY_COLUMNS, Backend, keys_columns, result_columns
+from koality.backends.base import (
+    HISTORY_COLUMNS,
+    Backend,
+    ResultKey,
+    keys_columns,
+    result_columns,
+    result_key_conditions,
+)
 from koality.exceptions import DatabaseError, KoalityError
 from koality.utils import (
     EPOCH_FORMATS,
@@ -405,6 +412,8 @@ class SnowflakeBackend(Backend):
         identifier_column: str,
         metric_names: list[str],
         dates: tuple[dt.date, dt.date],
+        *,
+        result_keys: Iterable[ResultKey] | None = None,
     ) -> list[dict]:
         """Read `result_table` through Snowflake, as `write_results` writes it; see `Backend.read_results`."""
         selected = ", ".join(
@@ -412,11 +421,16 @@ class SnowflakeBackend(Backend):
             for name in HISTORY_COLUMNS
         )
         metrics = ", ".join(snowflake_literal(name) for name in metric_names)
+        keys = result_key_conditions(
+            result_keys,
+            {"TABLE": '"TABLE"', "COLUMN": '"COLUMN"', "IDENTIFIER": quote_identifier(identifier_column)},
+            snowflake_literal,
+        )
         sql = (
             f"SELECT {selected} FROM {self.table_ref(result_table)} "  # noqa: S608
             f'WHERE "DATE" >= {self.date_literal(dates[0].isoformat())} '
             f'AND "DATE" < {self.date_literal(dates[1].isoformat())} '
-            f"""AND "METRIC_NAME" IN ({metrics}) AND "RESULT" <> 'ERROR' AND "VALUE" IS NOT NULL"""
+            f"""AND "METRIC_NAME" IN ({metrics}){keys} AND "RESULT" <> 'ERROR' AND "VALUE" IS NOT NULL"""
         )
         try:
             rows = self.query(sql).fetchall()
@@ -445,11 +459,11 @@ class SnowflakeBackend(Backend):
         """Append `rows` to `result_table` through Snowflake, with values as escaped Snowflake literals."""
         return self._append(result_table, rows, result_columns(identifier_column, self.TYPE_NAMES), now)
 
-    def write_keys(self, keys_table: str, rows: list[dict], identifier_column: str, now: dt.datetime) -> str:
+    def write_keys(self, keys_table: str, rows: Sequence[dict], identifier_column: str, now: dt.datetime) -> str:
         """Append failing rows' keys to `keys_table` through Snowflake, as `write_results` does."""
         return self._append(keys_table, rows, keys_columns(identifier_column, self.TYPE_NAMES), now)
 
-    def _append(self, table: str, rows: list[dict], columns: dict[str, str], now: dt.datetime) -> str:
+    def _append(self, table: str, rows: Sequence[dict], columns: dict[str, str], now: dt.datetime) -> str:
         """Append `rows` (their values of `columns`, `now` as INSERT_TIMESTAMP) to `table`, creating it if needed.
 
         In batches of `INSERT_BATCH_SIZE` rows. Each is inserted first, and the table created only if Snowflake

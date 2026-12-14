@@ -377,3 +377,22 @@ def test_a_cast_names_the_type_as_redshift_does(type_: str, redshift_type: str) 
     assert backend.try_cast("loaded_at", type_) == (
         f"TRY_CAST(NULLIF(TRIM(CAST(loaded_at AS VARCHAR(65535))), '') AS {redshift_type})"
     )
+
+
+def test_the_history_is_read_for_the_checks_keys() -> None:
+    """Only the rows of the checks' tables, columns and identifiers (https://github.com/ottogroup/koality/issues/671)."""
+    backend = _Recording()
+    keys = [("row_count", "orders", "*", "shop=A"), ("row_count", "it's", None, "shop=A")]
+
+    backend.read_results(
+        "dq.results",
+        "SHOP",
+        ["row_count"],
+        (dt.date(2024, 1, 1), dt.date(2024, 1, 10)),
+        result_keys=keys,
+    )
+
+    assert (
+        """AND "METRIC_NAME" IN ('row_count') AND "TABLE" IN ('it''s', 'orders') """
+        """AND ("COLUMN" IN ('*') OR "COLUMN" IS NULL) AND "SHOP" IN ('shop=A') AND "RESULT" <> 'ERROR'"""
+    ) in backend.sent[0]

@@ -253,6 +253,15 @@ Types of changes:
   filter selects rows, no longer after a left table's filter that only names the results (`ALL`), and after both tables'
   (`shop_l=DE vs shop_r=AT`) when both select other rows ([#608](https://github.com/ottogroup/koality/issues/608),
   [#610](https://github.com/ottogroup/koality/issues/610))
+- `adaptive_thresholds` reads the history of its checks only: `Backend.read_results` takes their (metric, table,
+  column, identifier) as `result_keys` and the built-in backends filter `TABLE`, `COLUMN` and the identifier column by
+  them in SQL, so a run no longer reads the rows of every table and identifier with the same metric (e.g. all shops'
+  `row_count` for one shop's run: 30 rows instead of 600,000 with 20,000 shops in the history). A third party's
+  `read_results` without `result_keys` is called as before ([#671](https://github.com/ottogroup/koality/issues/671))
+- `keys_table`: a run's keys are made as the backend writes them (`write_keys` gets a `Sequence`, no longer a list of
+  them all), and DuckDB binds at most `DuckDBBackend.INSERT_BATCH_SIZE` (10,000) rows per statement; more are bound
+  batch by batch into a TEMP table and appended from it in one INSERT, so a failing row still persists nothing. 1
+  million keys took 1.5 GB of memory to write, now 0.24 GB ([#694](https://github.com/ottogroup/koality/issues/694))
 - The checks' alert goes out after the run wrote its results and `log_path`, no longer before: a SIGTERM or SIGINT
   while a webhook answers slowly lost the finished run (no rows in `result_table`, no report, an earlier run's
   `log_path`). If writing the results fails, the checks' alert still goes out, then the error's; if it's interrupted,

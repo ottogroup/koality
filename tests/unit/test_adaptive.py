@@ -10,6 +10,7 @@ from pydantic import ValidationError
 
 from koality.adaptive import adaptive_bounds, apply_adaptive_thresholds, check_date
 from koality.backends import DuckDBBackend
+from koality.backends.base import result_key_conditions
 from koality.checks import CountCheck, NullRatioCheck
 from koality.models import AdaptiveThresholdsConfig
 
@@ -232,3 +233,62 @@ def test_a_history_without_result_warns_that_nothing_is_left_out(caplog: pytest.
     config = AdaptiveThresholdsConfig(method="zscore", min_history=2)
     assert (check.lower_threshold, check.upper_threshold) == adaptive_bounds(values, config)
     assert "doesn't read the history's RESULT" in caplog.text
+
+
+class _KeyedHistory(_History):
+    """A backend that takes `result_keys`, recording them."""
+
+    def read_results(self, *_: object, result_keys: list | None = None) -> list[dict]:
+        self.result_keys = result_keys
+        return self.rows
+
+
+def test_the_history_is_read_for_the_checks_keys() -> None:
+    """A backend gets the checks' (metric, table, column, identifier) to read only their rows.
+
+    https://github.com/ottogroup/koality/issues/671
+    """
+    check = _check()
+    backend = _KeyedHistory(_rows(HISTORY, ["SUCCESS"] * len(HISTORY)))
+
+    apply_adaptive_thresholds([check], backend, "results")
+
+    assert backend.result_keys == [("row_count", "orders", "*", "ALL")]
+    assert check.lower_threshold > -math.inf
+
+
+def test_a_backend_without_result_keys_reads_every_key() -> None:
+    """A third party's `read_results` that predates `result_keys` is called without them, as before."""
+    check = _check()
+
+    # `_History.read_results` takes positional arguments only
+    apply_adaptive_thresholds([check], _History(_rows(HISTORY, ["SUCCESS"] * len(HISTORY))), "results")
+
+    assert check.lower_threshold > -math.inf
+
+
+def test_a_key_part_of_many_values_isnt_filtered() -> None:
+    """Thousands of identifiers would make a query longer than a source takes: their rows are matched in Python."""
+    keys = [("m", "orders", "*", f"shop={index}") for index in range(3)]
+    columns = {"TABLE": "t", "COLUMN": "c", "IDENTIFIER": "i"}
+
+    conditions = result_key_conditions(keys, columns, lambda value: f"'{value}'", max_values=2)
+
+    assert conditions == " AND t IN ('orders') AND c IN ('*')"
+    assert result_key_conditions([], columns, str) == " AND 1 = 0"
+    assert result_key_conditions(None, columns, str) == ""
+
+
+def test_a_backend_passing_on_its_keyword_arguments_gets_no_result_keys() -> None:
+    """`**kwargs` may go on to something that doesn't take `result_keys`: only a named parameter gets them."""
+
+    class _Forwarding(_History):
+        def read_results(self, *_: object, **kwargs: object) -> list[dict]:
+            assert not kwargs
+            return self.rows
+
+    check = _check()
+
+    apply_adaptive_thresholds([check], _Forwarding(_rows(HISTORY, ["SUCCESS"] * len(HISTORY))), "results")
+
+    assert check.lower_threshold > -math.inf

@@ -1,10 +1,12 @@
 # Copyright (c) 2026 koality maintainers
 """Module containing the actual check execution logic."""
 
+import bisect
 import contextlib
 import copy
 import datetime as dt
 import functools
+import itertools
 import json
 import logging
 import os
@@ -14,9 +16,9 @@ import time
 import traceback
 import uuid
 from collections import defaultdict
-from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Generator, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
-from typing import Any, Literal, NamedTuple, Self, cast
+from typing import Any, Literal, NamedTuple, Self, cast, overload
 
 import duckdb
 from tqdm import tqdm
@@ -1393,6 +1395,56 @@ def _check_settings(config: Config) -> None:
     for name in ("result_table", "keys_table"):
         if (table := getattr(config.defaults, name)) is not None:
             validate_table_name(table, name)
+
+
+class _KeysRows(Sequence[dict[str, Any]]):
+    """The `keys_table` rows of checks' failing keys (see `CheckExecutor.write_failing_keys`), made when read.
+
+    So a backend writing them in batches holds a batch's rows, not all of them
+    (https://github.com/ottogroup/koality/issues/694).
+    """
+
+    def __init__(self, checks: Iterable[DataQualityCheck]) -> None:
+        self._checks = [check for check in checks if check.result is not None and check.failing_keys]
+        # The index after each check's last row: the rows of the checks up to it
+        self._ends = list(itertools.accumulate(len(check.failing_keys) for check in self._checks))
+
+    def __len__(self) -> int:
+        return self._ends[-1] if self._ends else 0
+
+    @staticmethod
+    def _row(check: DataQualityCheck, keys: dict[str, Any]) -> dict[str, Any]:
+        # Imported here: koality.report imports this module
+        from koality.report import _plain  # noqa: PLC0415
+
+        result = check.result or {}
+        return {
+            "DATE": result["DATE"],
+            "METRIC_NAME": result["METRIC_NAME"],
+            "TABLE": result["TABLE"],
+            check.identifier_column: check.identifier,
+            "COLUMN": result["COLUMN"],
+            # Key columns differ between checks, so a JSON object of each row's; strict JSON, as in the reports
+            "KEYS": json.dumps(_plain(keys), ensure_ascii=False),
+        }
+
+    def __iter__(self) -> Iterator[dict[str, Any]]:
+        return (self._row(check, keys) for check in self._checks for keys in check.failing_keys)
+
+    @overload
+    def __getitem__(self, index: int) -> dict[str, Any]: ...
+    @overload
+    def __getitem__(self, index: slice) -> list[dict[str, Any]]: ...
+    def __getitem__(self, index: int | slice) -> dict[str, Any] | list[dict[str, Any]]:
+        if isinstance(index, slice):
+            return [self[position] for position in range(*index.indices(len(self)))]
+        position = index + len(self) if index < 0 else index
+        if not 0 <= position < len(self):
+            msg = "keys row index out of range"
+            raise IndexError(msg)
+        number = bisect.bisect_right(self._ends, position)
+        check = self._checks[number]
+        return self._row(check, check.failing_keys[position - (self._ends[number - 1] if number else 0)])
 
 
 class CheckExecutor:
@@ -3166,25 +3218,9 @@ class CheckExecutor:
         Those of the checks with `diagnostics.key_columns`, up to `keys_limit` each, collected when they ran
         (https://github.com/ottogroup/koality/issues/368).
         """
-        # Imported here: koality.report imports this module
-        from koality.report import _plain  # noqa: PLC0415
-
         if self.keys_table is None:
             return
-        rows = [
-            {
-                "DATE": check.result["DATE"],
-                "METRIC_NAME": check.result["METRIC_NAME"],
-                "TABLE": check.result["TABLE"],
-                check.identifier_column: check.identifier,
-                "COLUMN": check.result["COLUMN"],
-                # Key columns differ between checks, so a JSON object of each row's; strict JSON, as in the reports
-                "KEYS": json.dumps(_plain(keys), ensure_ascii=False),
-            }
-            for check in self.checks
-            if check.result is not None
-            for keys in check.failing_keys
-        ]
+        rows = _KeysRows(self.checks)
         if not rows:
             # A RowDiffCheck's keys are its join columns
             if not any(
@@ -3198,7 +3234,14 @@ class CheckExecutor:
             return
         identifier_column = self.checks[0].identifier_column
         now = self.insert_timestamp or dt.datetime.now(tz=dt.UTC)
-        target = self.result_backend.write_keys(self.keys_table, rows, identifier_column, now)
+        # A third party's backend (also a subclass of koality's) may take them as a list, as before
+        built_in = type(self.result_backend).__module__.startswith("koality.")
+        target = self.result_backend.write_keys(
+            self.keys_table,
+            rows if built_in else list(rows),
+            identifier_column,
+            now,
+        )
         self.written_insert_timestamp = now
         log.info("%d failing rows' keys were persisted to %s", len(rows), target)
 
