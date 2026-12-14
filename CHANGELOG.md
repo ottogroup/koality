@@ -18,6 +18,14 @@ Types of changes:
 
 ### Added
 
+- `adaptive_thresholds` take a `period` (as `RelChangeCheck`'s), e.g. 7: only the same weekday before the check's
+  date makes up its history, so data with a weekly pattern doesn't fail every weekend; `window_days` then defaults to
+  28 such days (28 × `period`), `min_history` counts them (by default 7, or `window_days // period` if fewer), and
+  `koality explain` shows it ([#629](https://github.com/ottogroup/koality/issues/629))
+- Alerts with `changes: true` list only the checks whose result isn't their last one in `result_table`, so a known
+  failure isn't sent again every run, and `on: [recovered]` lists the checks that pass again; a webhook's checks
+  then have their `previous_result` and `previous_metric`. `Backend.read_latest` reads each check's latest row
+  ([#630](https://github.com/ottogroup/koality/issues/630))
 - `CheckExecutor.close()` and `with CheckExecutor(config) as executor:` close the connection the executor created,
   with what its `database_setup` attached, so another executor of the configuration can attach the same files; a
   connection passed in stays open. `koality validate --connect`, `explain --connect` and the Python examples use it
@@ -200,6 +208,9 @@ Types of changes:
   FreshnessCheck or LagCheck reads. Without it, all of it is UTC, as before.
   BigQuery, Snowflake and Redshift, which compute days in their own SQL, refuse it for now
   ([#687](https://github.com/ottogroup/koality/issues/687))
+- `-o` sets the configuration's own settings too: `name`, `database_setup`, `database_accessor`,
+  `extension_directory` and `time_zone`, e.g. `-o database_accessor=prod_db` for another environment's database
+  ([#700](https://github.com/ottogroup/koality/issues/700))
 
 ### Changed
 
@@ -360,6 +371,20 @@ Types of changes:
   (`-o 'shop=[A, C]'`) instead of the one text value `[A, C]`, and an `IN` or `NOT IN` filter one value as the list of
   it; a comma outside of a list (`-o shop=A,C`), which may separate values or be part of one, is an error for `each`
   and `IN` instead of one value ([#763](https://github.com/ottogroup/koality/issues/763))
+- Python API: `CheckExecutor` refuses a selection whose bundles, check types and tags all exist but together select no
+  check, as `koality run` does (`KoalityError`: "No check matches the selection"), instead of a green run of none;
+  `Selection.check` has the rule, `allow_empty=True` leaves it out (`koality explain` says so instead)
+  ([#738](https://github.com/ottogroup/koality/issues/738))
+- Python API: a closed `CheckExecutor`'s `execute_checks()`, `find_missing_columns()`, `fetch_data_into_memory()`,
+  `load_to_database()` and `write_failing_keys()` raise the `KoalityError` that says it's closed, as `run()` does,
+  instead of a table's error or a closed connection as each check's problem
+  ([#764](https://github.com/ottogroup/koality/issues/764))
+- `defaults.aggregate_at_source`: a failed check with an expression filter column (e.g. `upper(shop_id)`) gets its
+  diagnostics and failing rows' keys: its rows are fetched with the columns the expression reads, not a Binder Error
+  ([#758](https://github.com/ottogroup/koality/issues/758))
+- A FreshnessCheck's or DateGapCheck's source query that fails names the check's table ("Failed to load the latest
+  value of orders"), not its internal staged table, so `koality validate --connect` lists it once per check, not once
+  per value of an identifier filter's `each` ([#759](https://github.com/ottogroup/koality/issues/759))
 - Postgres `real` and MySQL/MariaDB `FLOAT` columns: a filter selects DuckDB's rows (`x = 0.1` those of 0.1). The
   extensions compared the value they push into their scan in double precision, where the stored `0.1` isn't `0.1`, so
   `x = 0.1` reported missing data. A filter on such a column is applied in DuckDB only, and a check with it isn't
@@ -802,6 +827,26 @@ Types of changes:
   again for about half a minute instead of losing the run's results; the docs say which result databases runs that
   overlap can share (a DuckDB file takes one process at a time)
   ([#680](https://github.com/ottogroup/koality/issues/680))
+- A `TIMESTAMP WITH TIME ZONE` value a check's query returns (e.g. in a failed check's diagnostics and failing keys) is
+  read without Python's time zones, which Windows lacks without the `tzdata` package: it errored there
+  ([#724](https://github.com/ottogroup/koality/issues/724))
+- A `database_setup` ending in a `SELECT` runs it: its error, e.g. of a file a table function can't read, was never
+  raised; `koality init` failed on the next query after such a setup
+  ([#728](https://github.com/ottogroup/koality/issues/728))
+- A check's `filters` that isn't a mapping (e.g. `filters: 5`) is a validation error, not an `AttributeError`
+  ([#727](https://github.com/ottogroup/koality/issues/727))
+- A configuration's JSON reads back as the configuration also with an infinite or NaN value other than a check's
+  threshold (e.g. a global default's threshold, a filter's value, a RangeRatioCheck's bound, a `value_set`'s value):
+  `Config.model_dump_json` writes it as JavaScript's `Infinity`, `-Infinity` or `NaN`, which pydantic and Python's
+  `json` read, not as `null`; `koality print` writes a global default's `.inf`, not `null`
+  ([#722](https://github.com/ottogroup/koality/issues/722))
+- A date filter's day whose window or day after is beyond 0001-01-01 or 9999-12-31 (e.g. a DateGapCheck's window
+  before 0001-01-02, a FreshnessCheck on 9999-12-31) is a configuration error naming the check, not an
+  `OverflowError`'s traceback; `adaptive_thresholds` of a day near 0001-01-01 read the days since
+  ([#699](https://github.com/ottogroup/koality/issues/699))
+- `koality init` passes over DuckDB's (and Postgres') infinite dates, read as 9999-12-31 or 0001-01-01, when it chooses
+  the day to profile: it profiled that day, which no row has
+  ([#717](https://github.com/ottogroup/koality/issues/717))
 
 ### Security
 

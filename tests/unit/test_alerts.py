@@ -3,6 +3,7 @@
 
 import base64
 import contextlib
+import datetime as dt
 import http.client
 import io
 import logging
@@ -1125,3 +1126,258 @@ def test_an_error_whose_body_drips_is_tried_again_without_waiting_for_it(
 
     assert dripping.connections == alerts._ATTEMPTS  # noqa: SLF001
     assert caplog.records[0].getMessage().endswith("HTTP 503 Busy")
+
+
+def _changed(index: int, result: str, previous: str | None) -> dict[str, Any]:
+    return {
+        **_record(index, result, None if result == "SUCCESS" else "ALL: Metric failed"),
+        "previous_result": previous,
+    }
+
+
+def test_on_takes_recovered_but_not_by_default() -> None:
+    """`recovered` is an `on` of its own, which an alert without `on` doesn't have, so it reads no history."""
+    assert not AlertConfig(type="webhook", url="https://x").reads_history
+    assert AlertConfig(type="webhook", url="https://x", on=["recovered"]).reads_history
+    assert AlertConfig(type="webhook", url="https://x", changes=True).reads_history
+
+
+def test_changes_lists_the_changed_checks_and_counts_the_others() -> None:
+    """With `changes`, a check whose result is its last one isn't listed; one without a last result is.
+
+    https://github.com/ottogroup/koality/issues/630
+    """
+    records = [_changed(0, "FAIL", "FAIL"), _changed(1, "FAIL", "SUCCESS"), _changed(2, "ERROR", None)]
+
+    title, (_, *items) = alerts.message("shop", records, ["fail", "error"], changes=True)
+
+    assert title == "❌ koality: shop"
+    assert items == [
+        "orders, check 1 (CountCheck): ALL: Metric failed",
+        "orders, check 2 (CountCheck): ALL: Metric failed",
+        "1 more check with the same result as in their last run",
+    ]
+    assert alerts._reported(records[:1], ["fail"], changes=True) == ([], [], 1)  # noqa: SLF001
+    # Without changes, as before
+    assert len(alerts.message("shop", records, ["fail", "error"])[1]) == 4
+
+
+@pytest.mark.parametrize(
+    ("on", "recovered"),
+    [
+        (["recovered"], [1, 2]),
+        (["fail", "error", "warn", "recovered"], [1, 2, 3]),
+        (["warn", "recovered"], [3]),
+        (["fail"], []),
+    ],
+)
+def test_recovered_are_the_checks_that_pass_after_failing_or_erroring(on: list[str], recovered: list[int]) -> None:
+    """After a result in `on` (with `recovered` alone, a FAIL or ERROR); not after a pass, nor without a last one."""
+    records = [
+        _changed(0, "SUCCESS", "SUCCESS"),
+        _changed(1, "SUCCESS", "FAIL"),
+        _changed(2, "SUCCESS", "ERROR"),
+        _changed(3, "SUCCESS", "WARN"),
+        _changed(4, "SUCCESS", None),
+        _changed(5, "MONITOR_ONLY", "FAIL"),
+    ]
+
+    _, found, _ = alerts._reported(records, on, changes=False)  # noqa: SLF001
+
+    assert [record["index"] for record in found] == recovered
+
+
+def test_a_message_of_recoveries_only_is_titled_with_a_check_mark() -> None:
+    """A check that passes again is a line of its own, after the failures; only recoveries: ✅."""
+    title, (_, item) = alerts.message("shop", [_changed(0, "SUCCESS", "ERROR")], ["error", "recovered"])
+    assert (title, item) == ("✅ koality: shop", "orders, check 0 (CountCheck): passes again (last result: ERROR)")
+
+    title, (_, *items) = alerts.message(
+        "shop",
+        [_changed(0, "SUCCESS", "ERROR"), _changed(1, "FAIL", None)],
+        ["fail", "error", "recovered"],
+    )
+    assert title == "❌ koality: shop"
+    assert [item.split(": ")[1] for item in items] == ["ALL", "passes again (last result"]
+
+
+def test_alerts_with_and_without_changes_are_two_messages() -> None:
+    """The same URL and `on`, once with `changes`: two destinations, as they list other checks."""
+    config = Config.model_validate(
+        {
+            "name": "c",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {
+                "result_table": "dqm",
+                "alerts": [
+                    {"type": "slack", "url": "https://a"},
+                    {"type": "slack", "url": "https://a", "changes": True},
+                ],
+            },
+            "check_bundles": [
+                {
+                    "name": "b",
+                    "checks": [{"check_type": "CountCheck", "table": "t", "check_column": "*", "lower_threshold": 1}],
+                },
+            ],
+        },
+    )
+
+    assert [alert.changes for alert, _ in alerts.destinations(config)] == [False, True]
+    assert alerts.reads_history(config)
+
+
+class _Latest:
+    """A backend whose `read_latest` returns `rows`."""
+
+    def __init__(self, rows: list[dict]) -> None:
+        self.rows = rows
+
+    def read_latest(self, *_: object, **__: object) -> list[dict]:
+        return self.rows
+
+
+def _check(table: str = "orders", identifier: str = "ALL", sources: tuple[str, ...] = ()) -> SimpleNamespace:
+    return SimpleNamespace(
+        name="row_count",
+        table=table,
+        check_column="*",
+        identifier=identifier,
+        source_tables=lambda: list(sources or (table,)),
+    )
+
+
+def _latest_row(metric: str, table: str, identifier: str, result: str, hour: int, column: str | None = None) -> dict:
+    return {
+        "METRIC_NAME": metric,
+        "TABLE": table,
+        "COLUMN": column,
+        "IDENTIFIER": identifier,
+        "DATE": None,
+        "RESULT": result,
+        "INSERT_TIMESTAMP": dt.datetime(2024, 1, 10, hour),  # noqa: DTZ001
+    }
+
+
+def test_a_later_missing_data_row_of_a_table_a_check_reads_is_its_last_result() -> None:
+    """Of a two-table check's tables too, and by an identifier that has ", " itself.
+
+    https://github.com/ottogroup/koality/issues/630
+    """
+    single = _check(identifier="shop IN (AT, DE)")
+    joined = _check(table="orders_JOIN_returns", sources=("orders", "returns"))
+    rows = [
+        _latest_row("row_count", "orders", "shop IN (AT, DE)", "SUCCESS", 1, "*"),
+        _latest_row("row_count", "orders_JOIN_returns", "ALL", "SUCCESS", 1, "*"),
+        _latest_row("data_exists", "orders", "shop IN (AT, DE), shop=FR", "FAIL", 2),
+        _latest_row("data_exists", "returns", "ALL", "WARN", 3),
+    ]
+
+    found = alerts.last_results([single, joined], _Latest(rows), "dqm", "IDENTIFIER")  # ty: ignore[invalid-argument-type]
+
+    assert (found[id(single)], found[id(joined)]) == (("FAIL", "data_exists"), ("WARN", "data_exists"))
+
+
+def test_checks_with_the_same_key_have_no_last_result(caplog: pytest.LogCaptureFixture) -> None:
+    """Their rows in result_table can't be told apart, so neither takes the other's."""
+    checks = [_check(), _check()]
+    rows = [_latest_row("row_count", "orders", "ALL", "FAIL", 1, "*")]
+
+    found = alerts.last_results(checks, _Latest(rows), "dqm", "IDENTIFIER")  # ty: ignore[invalid-argument-type]
+
+    assert list(found.values()) == [None, None]
+    assert "can't be told apart" in caplog.text
+
+
+def test_a_recovery_among_unchanged_failures_isnt_titled_as_a_success() -> None:
+    """✅ only if no check fails: an unlisted known failure keeps ❌."""
+    records = [_changed(0, "SUCCESS", "FAIL"), _changed(1, "FAIL", "FAIL")]
+
+    title, (_, *items) = alerts.message("shop", records, ["fail", "recovered"], changes=True)
+
+    assert title == "❌ koality: shop"
+    assert items[-1] == "1 more check with the same result as in their last run"
+
+
+def test_a_check_s_own_row_wins_over_missing_data_of_the_same_run() -> None:
+    """Missing data another check's filters found, written with the check's own row, isn't its last result."""
+    check = _check()
+    rows = [
+        _latest_row("data_exists", "orders", "ALL", "FAIL", 1),
+        _latest_row("row_count", "orders", "ALL", "SUCCESS", 1, "*"),
+        _latest_row("table_exists", "orders_JOIN_returns", "ALL", "FAIL", 2),
+    ]
+    joined = _check(table="orders_JOIN_returns", sources=("orders", "returns"))
+
+    found = alerts.last_results([check, joined], _Latest(rows), "dqm", "IDENTIFIER")  # ty: ignore[invalid-argument-type]
+
+    # A two-table check's missing table has its label
+    assert (found[id(check)], found[id(joined)]) == (("SUCCESS", "row_count"), ("FAIL", "table_exists"))
+
+
+def test_a_recovery_isnt_titled_as_a_success_while_a_check_not_in_on_fails() -> None:
+    """With `on: [recovered]`, a failing check isn't listed, but the title isn't ✅."""
+    records = [_changed(0, "SUCCESS", "FAIL"), _changed(1, "FAIL", "SUCCESS")]
+
+    assert alerts.message("shop", records, ["recovered"])[0] == "❌ koality: shop"
+    assert alerts.message("shop", records[:1], ["recovered"])[0] == "✅ koality: shop"
+
+
+def test_missing_data_after_failing_thresholds_is_a_change() -> None:
+    """Both FAIL, but of another metric: the table's data is gone, which a known failure of its values doesn't say."""
+    record = {**_changed(0, "FAIL", "FAIL"), "metric": "data_exists", "previous_metric": "row_count"}
+
+    assert alerts._reported([record], ["fail"], changes=True) == ([record], [], 0)  # noqa: SLF001
+    assert alerts._reported([{**record, "previous_metric": "data_exists"}], ["fail"], changes=True)[2] == 1  # noqa: SLF001
+
+
+def test_a_joined_identifier_is_split_by_the_run_s_identifiers() -> None:
+    """Not at each ", ": a bare value isn't taken from an identifier that lists it (identifier_format filter_name)."""
+    assert alerts._identifiers("IN (AT, DE, FR)", {"DE", "IN (AT, DE, FR)"}) == {"IN (AT, DE, FR)"}  # noqa: SLF001
+    assert alerts._identifiers("AT, DE", {"DE"}) == {"DE"}  # noqa: SLF001
+    assert alerts._identifiers("AT, DE", {"T, D"}) == set()  # noqa: SLF001
+
+
+def test_global_alerts_every_bundle_replaces_need_no_result_table() -> None:
+    """Only alerts that a bundle sends need result_table."""
+    alert = {"type": "slack", "url": "https://a", "changes": True}
+    config = _config([alert], [{"name": "b", "defaults": {"alerts": []}}])
+
+    assert alerts.destinations(config) == []
+    with pytest.raises(ValidationError, match=r"set defaults\.result_table"):
+        _config([alert], [{"name": "b"}])
+
+
+def test_thousands_of_joined_identifiers_are_split_without_recursion() -> None:
+    """An `each` over many shops writes their missing data as one row."""
+    shops = [f"shop=S{number:04d}" for number in range(5000)]
+
+    assert alerts._identifiers(", ".join(shops), set(shops[::2])) == set(shops[::2])  # noqa: SLF001
+
+
+def test_a_run_error_is_sent_once_to_alerts_that_differ_only_in_changes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Their checks' messages differ, the error's doesn't."""
+    sent: list[dict] = []
+    monkeypatch.setattr(alerts, "_send", lambda _, body: sent.append(body))
+    alert = {"type": "webhook", "url": "https://a", "on": ["error"]}
+    config = Config.model_validate(
+        {
+            "name": "c",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {"result_table": "dqm", "alerts": [{**alert, "changes": True}]},
+            "check_bundles": [
+                {
+                    "name": name,
+                    **bundle,
+                    "checks": [{"check_type": "CountCheck", "table": "t", "check_column": "*", "lower_threshold": 1}],
+                }
+                for name, bundle in (("a", {}), ("b", {"defaults": {"alerts": [alert]}}))
+            ],
+        },
+    )
+
+    alerts.send_run_error_alerts(config, RuntimeError("x"))
+
+    assert len(sent) == 1

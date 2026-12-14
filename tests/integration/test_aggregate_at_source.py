@@ -142,6 +142,27 @@ def test_a_failed_check_s_keys_reach_keys_table() -> None:
     assert rows == [('{"k": "a"}',)]
 
 
+def test_a_failed_check_with_an_expression_filter_column_gets_its_diagnostics() -> None:
+    """Its rows are fetched with the columns the expression reads, on which the diagnostics compute it.
+
+    https://github.com/ottogroup/koality/issues/758
+    """
+    shop = {"shop": {"column": "upper(k)", "value": "A", "type": "identifier"}}
+    keyed = {**NULLS, "upper_threshold": 0, "diagnostics": {"key_columns": ["amount"]}}
+    pattern = {"check_type": "RegexMatchCheck", "check_column": "status", "regex_to_match": "y", "lower_threshold": 1}
+    config = Config.model_validate(
+        {
+            **_config(keyed, pattern).model_dump(mode="json", exclude_unset=True),
+            "defaults": {"table": "orders", "filters": {**DAY, **shop}, "aggregate_at_source": True},
+        },
+    )
+
+    nulls, regex = _executor(config).run()
+
+    assert nulls["DIAGNOSTICS"] == {"description": "Failing rows", "keys": [{"amount": 5.0}]}
+    assert regex["DIAGNOSTICS"]["rows"] == [{"value": None, "count": 1}, {"value": "x", "count": 1}]
+
+
 def test_rows_that_can_t_be_fetched_leave_the_result_without_diagnostics(caplog: pytest.LogCaptureFixture) -> None:
     """The check's result stands; a warning says why it has no diagnostics."""
     failing = {"check_type": "ValuesInSetCheck", "check_column": "status", "value_set": ["x"], "lower_threshold": 1}

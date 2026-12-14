@@ -116,7 +116,7 @@ def check_bundle_names(config: Config, bundles: Collection[str]) -> None:
 
     `Selection.check` checks a whole selection.
     """
-    Selection(bundles=bundles).check(config)
+    Selection(bundles=bundles).check(config, allow_empty=True)
 
 
 def explain(
@@ -160,7 +160,8 @@ def explain(
         msg = "executor must be built from config, or its SQL and plans would describe another configuration"
         raise ValueError(msg)
     selection = Selection(bundles, check_types, tags, exclude_tags)
-    selection.check(config)
+    # One that selects no check is said so (`to_text`)
+    selection.check(config, allow_empty=True)
     if executor is not None:
         explanation = _explain_connected(config, executor, selection, price_per_tib)
         if compare_aggregate_at_source and explanation["cost"] is not None:
@@ -516,8 +517,10 @@ def _result_lines(check: dict[str, Any]) -> list[str]:
 def _adaptive_line(adaptive: dict[str, Any]) -> str:
     sides = {"both": "thresholds", "upper": "upper threshold", "lower": "lower threshold"}[adaptive["how"]]
     factor = f", factor {adaptive['factor']}" if adaptive["factor"] is not None else ""
+    period = f", one every {adaptive['period']} days," if adaptive["period"] > 1 else ""
     return (
-        f"  Adaptive: the {sides} from its results of the {adaptive['window_days']} days before in result_table "
+        f"  Adaptive: the {sides} from its results of the {adaptive['window_days']} days before{period} in "
+        "result_table "
         f"({adaptive['method']}{factor}{', failed and warned days left out' if adaptive['exclude_failed'] else ''}), "
         f"within the above; with fewer than {adaptive['min_history']} results, the above"
     )

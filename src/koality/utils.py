@@ -473,6 +473,43 @@ def execute_query(
     return backend_for(duckdb_client, database_accessor or "", database_provider).query(query)
 
 
+def fetch_rows(relation: duckdb.DuckDBPyRelation) -> list[tuple]:
+    """Return the rows of `relation`, a `TIMESTAMP WITH TIME ZONE` value with its offset in the session's time zone.
+
+    Its local time and offset computed in SQL: DuckDB would hand it over through Python's zoneinfo, which has no time
+    zone database on Windows without the tzdata package, not even for UTC
+    (https://github.com/ottogroup/koality/issues/724).
+    """
+    if not isinstance(relation, duckdb.DuckDBPyRelation):
+        # E.g. a third party's backend's result
+        return relation.fetchall()
+    types = [str(type_) for type_ in relation.types]
+    count = len(types)
+    zoned = [index for index, type_ in enumerate(types) if type_ == "TIMESTAMP WITH TIME ZONE"]
+    # One within a list or struct, as its text
+    nested = {index for index, type_ in enumerate(types) if "TIMESTAMP WITH TIME ZONE" in type_} - set(zoned)
+    if not zoned and not nested:
+        return relation.fetchall()
+    # By position: a result may have two columns of one name; the offsets after the columns
+    columns = [
+        f"CAST(#{index + 1} AS TIMESTAMP)"
+        if index in zoned
+        else f"CAST(#{index + 1} AS VARCHAR)"
+        if index in nested
+        else f"#{index + 1}"
+        for index in range(count)
+    ]
+    columns += [f"date_part('timezone', #{index + 1})" for index in zoned]
+    rows = []
+    for row in relation.project(", ".join(columns)).fetchall():
+        values = list(row[:count])
+        for index, offset in zip(zoned, row[count:], strict=True):
+            if isinstance(values[index], dt.datetime) and offset is not None:
+                values[index] = values[index].replace(tzinfo=dt.timezone(dt.timedelta(seconds=offset)))
+        rows.append(tuple(values))
+    return rows
+
+
 #: The day of the run being set up, see `fixed_run_day`
 _RUN_DAY: ContextVar[dt.date | None] = ContextVar("run_day", default=None)
 #: The time zone of the run's days, see `fixed_time_zone`

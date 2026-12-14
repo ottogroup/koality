@@ -18,7 +18,7 @@
   "$defs": {
     "AdaptiveThresholdsConfig": {
       "additionalProperties": false,
-      "description": "Thresholds from the check's own history in `result_table`, instead of (or within) fixed ones.\n\nBefore the checks run, each check with `adaptive_thresholds` reads its values of the `window_days` days before its\ndate from `result_table` (its earlier runs: same metric, table, column and identifier; the last run per day,\nerrors left out, and with `exclude_failed` the days that failed or warned) and sets its thresholds from them with\n`method`, within its `lower_threshold` and `upper_threshold`. With fewer than `min_history` values (e.g. the first\nruns), only those fixed thresholds apply. The applied thresholds are in the result and `result_table`. See\n`koality.adaptive`.",
+      "description": "Thresholds from the check's own history in `result_table`, instead of (or within) fixed ones.\n\nBefore the checks run, each check with `adaptive_thresholds` reads its values of the `window_days` days before its\ndate (with `period`, every `period`th of them) from `result_table` (its earlier runs: same metric, table, column\nand identifier; the last run per day, errors left out, and with `exclude_failed` the days that failed or warned)\nand sets its thresholds from them with `method`, within its `lower_threshold` and `upper_threshold`. With fewer\nthan `min_history` values (e.g. the first runs), only those fixed thresholds apply. The applied thresholds are in\nthe result and `result_table`. See `koality.adaptive`.",
       "properties": {
         "method": {
           "default": "iqr",
@@ -35,6 +35,12 @@
           "maximum": 3660,
           "minimum": 2,
           "title": "Window Days",
+          "type": "integer"
+        },
+        "period": {
+          "default": 1,
+          "minimum": 1,
+          "title": "Period",
           "type": "integer"
         },
         "factor": {
@@ -97,13 +103,19 @@
             "enum": [
               "fail",
               "error",
-              "warn"
+              "warn",
+              "recovered"
             ],
             "type": "string"
           },
           "minItems": 1,
           "title": "On",
           "type": "array"
+        },
+        "changes": {
+          "default": false,
+          "title": "Changes",
+          "type": "boolean"
         }
       },
       "required": [

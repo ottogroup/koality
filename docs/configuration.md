@@ -1073,6 +1073,9 @@ rather than read either way, as it may separate values or be part of one
 Overwrites can target different levels of the configuration hierarchy:
 
 ```bash
+# The configuration's own settings (as text): name, database_setup, database_accessor, extension_directory, time_zone
+-o database_accessor=prod_db
+
 # Global defaults (propagates to all checks)
 -o defaults.filters.partition_date=2023-06-15
 -o defaults.identifier_format=column_name
@@ -1085,6 +1088,9 @@ Overwrites can target different levels of the configuration hierarchy:
 -o check_bundles.orders.0.table=orders_archive
 -o check_bundles.orders.0.filters.partition_date=2023-06-15
 ```
+
+A filter of the defaults named like one of the configuration's settings (e.g. `name`) is the filter that
+`-o name=...` sets.
 
 Global overwrites apply first, then bundles', then checks', whatever their order on the command line; overwrites of
 the same level apply in their order (the last of a path wins). So a bundle- or check-level overwrite of a key of a

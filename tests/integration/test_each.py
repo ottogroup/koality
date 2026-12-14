@@ -295,6 +295,29 @@ def test_a_missing_column_is_named_once() -> None:
     assert 'Referenced column "missing" not found' in problem
 
 
+def test_a_source_query_s_missing_table_is_named_once() -> None:
+    """Named by the check's table, not by its source query's staged table, which differs per value.
+
+    https://github.com/ottogroup/koality/issues/759
+    """
+    fresh = {
+        "check_type": "FreshnessCheck",
+        "table": "ordrs",
+        "check_column": "d",
+        "unit": "days",
+        "upper_threshold": 5,
+    }
+    gaps = {"check_type": "DateGapCheck", "table": "ordrs", "window_days": 3, "upper_threshold": 5}
+    executor = _executor(_config(fresh, gaps, accessor="src"))
+
+    problems = executor.find_missing_columns()
+
+    assert [problem.split(": Catalog Error")[0] for problem in problems] == [
+        "bundle 'b', check 0 (FreshnessCheck): Failed to load the latest value of ordrs",
+        "bundle 'b', check 1 (DateGapCheck): Failed to load the rows per day of ordrs",
+    ]
+
+
 def _write(tmp_path: Path, checks: list[dict[str, Any]]) -> Path:
     path = tmp_path / "checks.yaml"
     path.write_text(
