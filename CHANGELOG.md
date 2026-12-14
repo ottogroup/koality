@@ -351,6 +351,15 @@ Types of changes:
 
 ### Fixed
 
+- `koality explain` shows the time zone of a run's DuckDB session (the configuration's `time_zone`, or else UTC, with
+  `--connect` the zone `database_setup` left the session in), on which the days of the queries shown depend: a
+  `Time zone:` line with the `SET TimeZone` to run before a copied query, and `time_zone` and `time_zone_configured`
+  in the JSON ([#762](https://github.com/ottogroup/koality/issues/762))
+- `-o` gives a filter that takes a list of values (an identifier filter's `each`, `IN`, `NOT IN`, as a check's filter
+  is merged from the defaults; also a check's `each: false`, for one result over all of them) a YAML list
+  (`-o 'shop=[A, C]'`) instead of the one text value `[A, C]`, and an `IN` or `NOT IN` filter one value as the list of
+  it; a comma outside of a list (`-o shop=A,C`), which may separate values or be part of one, is an error for `each`
+  and `IN` instead of one value ([#763](https://github.com/ottogroup/koality/issues/763))
 - Postgres `real` and MySQL/MariaDB `FLOAT` columns: a filter selects DuckDB's rows (`x = 0.1` those of 0.1). The
   extensions compared the value they push into their scan in double precision, where the stored `0.1` isn't `0.1`, so
   `x = 0.1` reported missing data. A filter on such a column is applied in DuckDB only, and a check with it isn't

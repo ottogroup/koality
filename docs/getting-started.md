@@ -390,6 +390,7 @@ koality explain --config_path checks.yaml -o partition_date=2024-01-01 -dsv PROJ
 ```text
 Backend: duckdb (not connected; --connect uses the attached database's)
 Data: fetched from 'src' into the staging catalog koality_stage (a run adds a unique suffix), where the checks read it
+Time zone: UTC (a run's DuckDB session, unless database_setup sets another; to reproduce its queries, first: SET TimeZone = 'UTC';)
 
 Bundle 'orders', check 0: NullRatioCheck (amount_null_ratio)
   Tables: orders
@@ -406,6 +407,12 @@ Fetch queries (one per source table, for all checks of the run, or a part per da
     FROM "src"."orders"
     WHERE (CAST(d AS DATE) = DATE '2024-01-01')
 ```
+
+A line after `Data:` names the time zone a run's DuckDB session is in, its [`time_zone`](configuration.md#time_zone)
+or else UTC (with `--connect`, the zone `database_setup` left the session in), with the statement to run first when
+you copy a query into DuckDB, as a `TIMESTAMPTZ` date filter column's day depends on it: `Time zone: Europe/Berlin (a
+run's DuckDB session; to reproduce its queries, first: SET TimeZone = 'Europe/Berlin';)`. In JSON, `time_zone`, and
+`time_zone_configured` false without a `time_zone` ([#762](https://github.com/ottogroup/koality/issues/762)).
 
 Without `--connect`, no database is contacted and the SQL is written for DuckDB; with
 [`aggregate_at_source`](configuration.md#computing-aggregates-at-the-source), the checks computed at the source are
