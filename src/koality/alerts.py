@@ -45,6 +45,7 @@ from koality.checks import DataQualityCheck
 from koality.executor import _MISSING_DATA_MESSAGE, CheckExecutor, run_error_text
 from koality.models import AlertConfig, Config, alert_url_problem
 from koality.report import check_records, counts_line, json_report, run_metadata, summary
+from koality.utils import escape_control
 
 log = logging.getLogger(__name__)
 
@@ -826,7 +827,8 @@ def _http_host(url: str) -> str:
 
 
 def _log_failure(alert: AlertConfig, host: str, reason: str) -> None:
-    log.error("Could not send the %s alert to %s: %s", alert.type, host, reason)
+    # The server's answer on one line, which can't add lines to the log (https://github.com/ottogroup/koality/issues/712)
+    log.error("Could not send the %s alert to %s: %s", alert.type, host, escape_control(reason))
 
 
 def _shorten(text: str) -> str:

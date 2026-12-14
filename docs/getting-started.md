@@ -197,6 +197,23 @@ except KoalityError as e:
     print(f"The run stopped: {e}")
 ```
 
+koality logs to the `koality` logger and leaves configuring logging to the application. It escapes the control
+characters of text from the data or a server in its messages, but a record's exception (`exc_info`, e.g. for an error
+tracker) is the error as it is, whose message may quote a value of the checked data with its control characters (e.g.
+an escape sequence that clears a terminal, or a line break that starts a line of its own in a CI log). koality's own
+outputs escape them (the CLI's log, `log_path`, the reports and the alerts); what an application's handlers write is
+the application's to decide. `koality.utils.EscapingFormatter`, which the CLI's log uses, escapes them:
+
+```python
+import logging
+
+from koality.utils import EscapingFormatter
+
+handler = logging.StreamHandler()
+handler.setFormatter(EscapingFormatter(logging.BASIC_FORMAT))
+logging.getLogger("koality").addHandler(handler)
+```
+
 ### 3. Run Checks via CLI
 
 ```bash
