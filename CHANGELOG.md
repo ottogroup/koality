@@ -21,6 +21,10 @@ Types of changes:
 - `-o` sets the configuration's own settings too: `name`, `database_setup`, `database_accessor`,
   `extension_directory` and `time_zone`, e.g. `-o database_accessor=prod_db` for another environment's database
   ([#700](https://github.com/ottogroup/koality/issues/700))
+- `adaptive_thresholds` take a `period` (as `RelChangeCheck`'s), e.g. 7: only the same weekday before the check's
+  date makes up its history, so data with a weekly pattern doesn't fail every weekend; `window_days` then defaults to
+  28 such days (28 × `period`), `min_history` counts them (by default 7, or `window_days // period` if fewer), and
+  `koality explain` shows it ([#629](https://github.com/ottogroup/koality/issues/629))
 - `CheckExecutor.close()` and `with CheckExecutor(config) as executor:` close the connection the executor created,
   with what its `database_setup` attached, so another executor of the configuration can attach the same files; a
   connection passed in stays open. `koality validate --connect`, `explain --connect` and the Python examples use it
@@ -328,6 +332,16 @@ Types of changes:
   filter value that can't be cast) still shows in the run only ([#650](https://github.com/ottogroup/koality/issues/650))
 - `koality explain --connect` plans Snowflake's and Redshift's queries with their `EXPLAIN` (`Backend.plan`)
   ([#650](https://github.com/ottogroup/koality/issues/650))
+- A table's fetch reads a column only of the days that read it: where checks of other days (e.g. a rolling window's,
+  `rolling_days`, `interval_days`, `reference_days`) read other columns than the day's checks, each set of days is a
+  part of the fetch (`executor.fetch_parts`), a query and a staged table of its own, which its checks read. One
+  `RelCountChangeCheck` with `rolling_days: 30` next to 30 `NullRatioCheck`s of one day fetched the 30 columns for 31
+  days (2.2 GB of memory for 10 million rows); now one query fetches them of the day and another the date column of
+  the 31 days (0.17 GB). Days are fetched apart only where that reads fewer days times columns; a table whose checks
+  read the same days, all columns (`*`), days that aren't a range (e.g. `>=`) or with a `CustomSqlCheck` keeps its one
+  query. A source that can't skip rows by their date (e.g. a CSV file) is scanned once per part:
+  `fetch_in_parts: false` (in the `defaults`, a bundle's defaults or on a check of the table) keeps a table's one fetch.
+  `koality explain` shows each part ([#669](https://github.com/ottogroup/koality/issues/669))
 
 ### Deprecated
 
@@ -364,6 +378,18 @@ Types of changes:
 - `koality init` passes over DuckDB's (and Postgres') infinite dates, read as 9999-12-31 or 0001-01-01, when it chooses
   the day to profile: it profiled that day, which no row has
   ([#717](https://github.com/ottogroup/koality/issues/717))
+- Postgres `real` and MySQL/MariaDB `FLOAT` columns: a filter selects DuckDB's rows (`x = 0.1` those of 0.1). The
+  extensions compared the value they push into their scan in double precision, where the stored `0.1` isn't `0.1`, so
+  `x = 0.1` reported missing data. A filter on such a column is applied in DuckDB only, and a check with it isn't
+  computed at the source; the column types are read per table ([#702](https://github.com/ottogroup/koality/issues/702))
+- Postgres: a filter with `=`, `!=` or a one-value `IN` on an ENUM column no longer stops the run with the extension's
+  "Unsupported filter pushdown"; a filter on an ENUM column is applied in DuckDB only
+  ([#705](https://github.com/ottogroup/koality/issues/705))
+- Postgres `citext` and `character(n)` columns: a text filter selects DuckDB's rows, also with `aggregate_at_source`.
+  Postgres compares them case-insensitively or without trailing blanks, so `!= 'ok'` dropped `'OK'` and the value at
+  the source differed. They're handled as SQL Server's collations: `=`, `IN` and (on `citext`) `LIKE` are sent and
+  filtered again in DuckDB, the others applied in DuckDB only, and a check with such a filter isn't computed at the
+  source; the columns are looked up in Postgres's catalog ([#706](https://github.com/ottogroup/koality/issues/706))
 - Postgres: a filter with negative infinity (`x > -inf`, `value: "-inf"`, also in an `IN` list) selects DuckDB's rows:
   the `postgres` extension sent it as `'inf'` in the filter it pushes into its scan, so `x > -inf` selected no rows
   and `x = -inf` the `+Infinity` ones. Such a filter is applied in DuckDB only, and a check with it isn't computed at

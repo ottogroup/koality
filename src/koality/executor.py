@@ -9,6 +9,7 @@ import functools
 import itertools
 import json
 import logging
+import math
 import os
 import re
 import threading
@@ -440,7 +441,10 @@ def _create_checks(config: Config, database_provider: DatabaseProvider | None) -
             for segment in _segments(configured)
         ):
             check_factory = CHECK_MAP[check_config.check_type]
-            check_kwargs = check_config.model_dump(exclude={"check_type", "tags", "drop_filters"}, exclude_none=True)
+            check_kwargs = check_config.model_dump(
+                exclude={"check_type", "tags", "drop_filters", "fetch_in_parts"},
+                exclude_none=True,
+            )
             # A MatchRateCheck merges its table filters into the shared ones again: with a `value: null` dropped, a
             # filter would take the shared one's value (https://github.com/ottogroup/koality/issues/350)
             for side in ("filters_left", "filters_right"):
@@ -491,6 +495,7 @@ def _create_checks(config: Config, database_provider: DatabaseProvider | None) -
                 )
                 raise KoalityError(msg)
             check.origin = CheckOrigin(check_bundle.name, bundle_position, index)
+            check.fetch_in_parts = check_config.fetch_in_parts is not False
             checks.append(check)
     return checks
 
@@ -532,6 +537,7 @@ _REPORTING_OPTIONS = frozenset(
         "severity",
         "missing_data",
         "tags",
+        "fetch_in_parts",
         # A CustomSqlCheck's or ConditionCheck's: what's fetched (one fetch per table for all its checks) and what the
         # diagnostics show (https://github.com/ottogroup/koality/issues/363)
         "columns",
@@ -802,6 +808,25 @@ def _referenced_columns(column: str) -> frozenset[tuple[str, ...]] | str:
     )
 
 
+def _expression_columns(column: str) -> list[str]:
+    """Return the top-level columns the expression `column` (a call or a cast) references, as written; [] if none.
+
+    As `_referenced_columns` finds them, with their spelling (e.g. `"MyCol"` of `CAST("MyCol" AS DOUBLE)`); none of a
+    name, or of an expression DuckDB can't read or with a subquery or a star.
+    """
+    if ("(" not in column and "::" not in column) or not isinstance(parsed := _parsed_condition(column), dict):
+        return []
+    if (parsed.get("left") or {}).get("class") == "COLUMN_REF" or any(
+        expression.get("class") in {"SUBQUERY", "STAR"} for expression in _json_objects(parsed)
+    ):
+        return []
+    return [
+        names[0]
+        for names in _column_references(parsed, frozenset())
+        if not (len(names) == 1 and _PLAIN_NAME.fullmatch(names[0]) and _binds_without_table(names[0]))
+    ]
+
+
 def _column_references(expression: object, parameters: frozenset[str]) -> Iterable[list[str]]:
     """Yield the names of each column `expression` (DuckDB's parsed JSON) references, not of a lambda's `parameters`.
 
@@ -920,8 +945,10 @@ def data_requirements(checks: Iterable[DataQualityCheck]) -> defaultdict[str, de
     """Aggregate the tables, columns and filter groups that `checks` read, which a run fetches into memory.
 
     Returns:
-        A mapping of each table to its required "columns", its unique "filters" groups (see `fetch_query`) and the
-        "key_columns" the checks' diagnostics list, which are fetched only if the table has them.
+        A mapping of each table to its required "columns", its unique "filters" groups (see `fetch_query`), the
+        "key_columns" the checks' diagnostics list, which are fetched only if the table has them, and the
+        "column_groups": each filter group with the columns its checks read, and "one_part" if a check's SQL reads the
+        table once or a check has `fetch_in_parts: false` (see `fetch_parts`).
 
     """
     data_requirements = defaultdict(lambda: defaultdict(set))
@@ -933,8 +960,11 @@ def data_requirements(checks: Iterable[DataQualityCheck]) -> defaultdict[str, de
             # Fetches only its source query's result, e.g. its latest value (see `source_query_staging`), or its column
             # types (`schema_staging`), not the rows of its table
             continue
-        for table, columns in _required_columns(check, keys=False).items():
+        required = _required_columns(check, keys=False)
+        for table, columns in required.items():
             data_requirements[table]["columns"].update(columns)
+            if reason := _one_part(check):
+                data_requirements[table]["one_part"].add(reason)
         if key_columns := _key_columns(check):
             data_requirements[check.table]["key_columns"].update(key_columns)
         # Not the label `table` of a two-table check: its left and right tables, each with its own filters
@@ -946,16 +976,31 @@ def data_requirements(checks: Iterable[DataQualityCheck]) -> defaultdict[str, de
             ):
                 if side not in check.remote_sides:
                     data_requirements[table]["filters"].add(_filter_key(filters))
+                    data_requirements[table]["column_groups"].add((_filter_key(filters), frozenset(required[table])))
             continue
 
         # fetch_query ORs the groups, so each check gets exactly its rows (and the others' too)
         data_requirements[check.table]["filters"].add(_row_group(check))
+        columns = frozenset(required.get(check.table, set()) | key_columns)
+        data_requirements[check.table]["column_groups"].add((_row_group(check), columns))
     return data_requirements
 
 
 def _fetched_tables(check: DataQualityCheck) -> set[str]:
     """Return the tables whose fetched rows `check` reads (see `data_requirements`)."""
     return set(data_requirements([check]))
+
+
+def _one_part(check: DataQualityCheck) -> str | None:
+    """Return why the check's tables are fetched by one query each, not in parts (see `fetch_parts`), or None."""
+    if not check.fetch_in_parts:
+        return "fetch_in_parts"
+    # Its SQL may read other rows of the table than its filters select, or its two sides' rows of one table
+    if isinstance(check, CustomSqlCheck) or (
+        isinstance(check, TwoTableCheck) and check.left_table == check.right_table
+    ):
+        return type(check).__name__
+    return None
 
 
 def _row_group(check: DataQualityCheck) -> frozenset:
@@ -974,11 +1019,9 @@ def source_aggregate(check: DataQualityCheck, backend: Backend) -> str | None:
     where the source compares text by a collation (https://github.com/ottogroup/koality/issues/476), nor where it
     computes aggregates otherwise (`Backend.aggregates_like_duckdb`).
     """
-    if not backend.aggregates_like_duckdb:
+    if not backend.aggregates_like_duckdb or (aggregate := check.source_aggregate(backend)) is None:
         return None
-    if _inexact_filter(_row_group(check), backend, check.table):
-        return None
-    return check.source_aggregate(backend)
+    return None if _inexact_filter(_row_group(check), backend, check.table) else aggregate
 
 
 def aggregate_staging(
@@ -1143,11 +1186,20 @@ def _fetched_select(columns: Iterable[str], backend: Backend) -> str:
     configured quoted, or that isn't a plain name (e.g. `my-col`), is quoted (e.g. `"load time"`,
     https://github.com/ottogroup/koality/issues/532); each is written as the backend writes a column. A malformed
     name (e.g. `"my col`, an unbalanced quote) is kept as written, so the fetch fails on it rather than the check's
-    query on the fetched rows (https://github.com/ottogroup/koality/issues/575).
+    query on the fetched rows (https://github.com/ottogroup/koality/issues/575). Of an expression (a call or a cast,
+    e.g. a filter's `CAST(x AS DOUBLE)`), the columns it references, on which DuckDB then computes it.
     """
     names: dict[str, str] = {}
     malformed: list[str] = []
     for column in sorted(columns):
+        if referenced := _expression_columns(column):
+            for name in referenced:
+                # As a plain name is fetched (DuckDB's parse doesn't say whether it was quoted)
+                names.setdefault(
+                    name.lower(),
+                    backend.column(name if _PLAIN_NAME.fullmatch(name) else quote_identifier(name)),
+                )
+            continue
         try:
             name = split_table_name(column)[0]
         except ValueError:
@@ -1344,20 +1396,176 @@ def fetched_columns(requirements: Mapping[str, set]) -> set[str]:
     return set(requirements["columns"]) | set(requirements.get("key_columns", ()))
 
 
+class FetchPart(NamedTuple):
+    """The rows of a table that one query fetches, and their columns (see `fetch_parts`)."""
+
+    #: The filter groups whose rows it fetches (see `data_requirements`)
+    filters: tuple[frozenset, ...]
+    #: The columns it fetches
+    columns: frozenset[str]
+
+
+def _date_key(filter_group: frozenset) -> frozenset:
+    """Return the date conditions of a filter group (see `_row_group`): its date filters and rolling window's days."""
+    return frozenset(
+        (name, cfg_items)
+        for name, cfg_items in filter_group
+        if name == "__date_range__" or ("type", "date") in cfg_items
+    )
+
+
+def _day_range(filter_group: frozenset) -> tuple[str, dt.date, dt.date] | None:
+    """Return the date column and the first and last day a filter group selects, None if not a range of days."""
+    dates = _date_key(filter_group)
+    if len(dates) != 1:
+        return None
+    ((name, cfg_items),) = dates
+    cfg = dict(cfg_items)
+    value = cfg.get("value")
+    if name == "__date_range__" and isinstance(value, tuple) and value[0]:
+        first, last = value
+    elif name != "__date_range__" and cfg.get("operator", "=") == "=" and value is not None:
+        first = last = value
+    else:
+        return None
+    try:
+        return (
+            _name_key(str(cfg.get("column"))),
+            dt.date.fromisoformat(str(first)[:10]),
+            dt.date.fromisoformat(
+                str(last)[:10],
+            ),
+        )
+    except ValueError:
+        return None
+
+
+def _days(filter_groups: Iterable[frozenset]) -> float:
+    """Return how many days the filter groups select, infinite if unknown (not ranges of days of one date column)."""
+    ranges = [_day_range(group) for group in filter_groups]
+    if not ranges or any(found is None for found in ranges) or len({found[0] for found in ranges if found}) != 1:
+        return math.inf
+    days: set[int] = set()
+    for _, first, last in (found for found in ranges if found):
+        days.update(range(first.toordinal(), last.toordinal() + 1))
+    return len(days)
+
+
+def _cells(filter_groups: Iterable[frozenset], columns: Collection[str]) -> float:
+    """Return a measure of what a part fetches: its days times its columns."""
+    return _days(filter_groups) * max(len(columns), 1)
+
+
+def _more(a: tuple[frozenset, frozenset[str]], b: tuple[frozenset, frozenset[str]]) -> float:
+    """Return how much more two parts fetch merged than apart; 0 if either's days aren't known (merged then)."""
+    more = _cells(a[0] | b[0], a[1] | b[1]) - _cells(*a) - _cells(*b)
+    # Infinite days give an infinite difference (NaN), but of different date columns only infinite merged days
+    if math.isnan(more) or (math.isinf(more) and (math.isinf(_cells(*a)) or math.isinf(_cells(*b)))):
+        return 0
+    return more
+
+
+def fetch_parts(requirements: Mapping[str, set]) -> list[FetchPart]:
+    """Return the parts of a table's fetch (`requirements`, see `data_requirements`), a query and staged table each.
+
+    One part fetches every column of the rows any filter group selects. Groups of other days (e.g. a rolling window's)
+    that read other columns are fetched by a part of their own, of their own columns, as long as that fetches fewer
+    days times columns than together (https://github.com/ottogroup/koality/issues/669): e.g. 30 columns of a day and
+    one column of 31 days, not 30 columns of 31 days. Each check reads the part of its own group, which selects its
+    rows as a fetch of its table for that part's checks alone would. Groups of the same days are one part, so a table
+    read on one day (the common case) has one part, as do one whose checks read all columns (`*`), one whose days
+    aren't a range (e.g. a filter with `>=`, or none), and one with a CustomSqlCheck or a two-table check of the
+    table on both sides, whose SQL reads the table once, or a check with `fetch_in_parts: false` (`one_part`).
+    """
+    filters = tuple(sorted(requirements["filters"], key=_canonical))
+    every = fetched_columns(requirements)
+    single = [FetchPart(filters, frozenset(every))]
+    column_groups = requirements.get("column_groups", set())
+    if "*" in every or not column_groups or requirements.get("one_part"):
+        return single
+    # Key columns not of a check's own group (e.g. a two-table check's) are fetched by every part
+    shared = set(requirements.get("key_columns", ())) - set().union(*(columns for _, columns in column_groups))
+    by_days: dict[frozenset, tuple[set[frozenset], set[str]]] = {}
+    for filter_group, columns in column_groups:
+        groups, read = by_days.setdefault(_date_key(filter_group), (set(), set()))
+        groups.add(filter_group)
+        # Not the diagnostics' key columns the table lacks (see `_with_existing_key_columns`)
+        read.update((set(columns) | shared) & every)
+    # In an order that doesn't depend on Python's hash seed, which breaks ties between merges
+    parts = sorted(
+        ((frozenset(groups), frozenset(read)) for groups, read in by_days.values()),
+        key=_part_key,
+    )
+    # Merged while that fetches no more: the same columns (first), or days that overlap
+    while len(parts) > 1:
+        more, i, j = min(
+            (-math.inf if a[1] == b[1] else _more(a, b), i, j)
+            for i, a in enumerate(parts)
+            for j, b in enumerate(parts)
+            if i < j
+        )
+        if more > 0:
+            break
+        merged = (parts[i][0] | parts[j][0], parts[i][1] | parts[j][1])
+        parts = sorted([*(part for index, part in enumerate(parts) if index not in (i, j)), merged], key=_part_key)
+    if len(parts) == 1:
+        return single
+    # The fewest days first: staged under the table's name
+    parts.sort(key=lambda part: (_days(part[0]), sorted(part[1]), sorted(_canonical(group) for group in part[0])))
+    return [FetchPart(tuple(sorted(groups, key=_canonical)), columns) for groups, columns in parts]
+
+
+def _part_key(part: tuple[frozenset, frozenset[str]]) -> tuple:
+    """Return a part's (its filter groups' and columns') order, independent of Python's hash seed."""
+    groups, columns = part
+    return sorted(_canonical(group) for group in groups), sorted(columns)
+
+
+def _canonical(filter_group: frozenset) -> str:
+    """Return a filter group as text that doesn't depend on Python's hash seed, as a frozenset's repr does."""
+    return repr(sorted((name, sorted(cfg_items, key=repr)) for name, cfg_items in filter_group))
+
+
+def staged_parts(requirements: Mapping[str, set]) -> dict[frozenset, int]:
+    """Return the part of a table's fetch (see `fetch_parts`) each filter group's rows are staged in, from 1.
+
+    The first part is staged as the table is without parts, a later one under the table's name in a schema of its own
+    (see `koality.checks.staged_schema`), so that SQL qualifying columns with the table's name reads it too.
+    """
+    return {group: index for index, part in enumerate(fetch_parts(requirements), start=1) for group in part.filters}
+
+
+def check_groups(check: DataQualityCheck) -> dict[str, frozenset]:
+    """Return the filter group (see `data_requirements`) of each table whose fetched rows `check` reads."""
+    if isinstance(check, TwoTableCheck):
+        return {
+            table: _filter_key(filters)
+            for side, table, filters in (
+                ("left", check.left_table, check.filters_left),
+                ("right", check.right_table, check.filters_right),
+            )
+            if side not in check.remote_sides
+        }
+    return {check.table: _row_group(check)}
+
+
 def fetch_query(
     table: str,
     requirements: Mapping[str, set],
     backend: Backend,
     table_columns: Iterable[str] = (),
+    index: int = 0,
 ) -> str:
     """Return the SELECT that fetches `table`'s required columns and rows from the source, in `backend`'s SQL.
 
     `requirements` is the table's entry of `data_requirements`: its filter groups (see `_fetch_where`) are combined
     into one WHERE clause. A struct field (`value.shopId`) is fetched under its name in `fetched_names`, which avoids
-    `table_columns` (the table's columns, if all are fetched).
+    `table_columns` (the table's columns, if all are fetched). Of a fetch in several parts (see `fetch_parts`), the
+    query of the part at the position `index` (from 0; the part `index + 1` of `staged_parts`).
     """
     required = fetched_columns(requirements)
-    raw_cols = sorted(required)
+    fetch_part = fetch_parts(requirements)[index]
+    raw_cols = sorted(fetch_part.columns)
     # All columns (e.g. for a CustomSqlCheck): a column named as well would be fetched twice, except a struct
     # field (fetched flattened) and a pseudo-column, which `*` leaves out (e.g. BigQuery's _PARTITIONTIME)
     if "*" in raw_cols:
@@ -1387,7 +1595,7 @@ def fetch_query(
                 select_parts.append(f"{backend.column(col)}{alias}")
         columns = ", ".join(select_parts)
 
-    where = _fetch_where(requirements["filters"], backend, table)
+    where = _fetch_where(fetch_part.filters, backend, table)
     return f"""
             SELECT {columns}
             FROM {backend.table_ref(table)}
@@ -1608,6 +1816,9 @@ class CheckExecutor:
                 self.duckdb_client.close()
             raise
         self._backend: Backend | None = None
+        # The staged tables of each table's fetch (see `_fetch_table`), and the one of each filter group
+        self._staged_parts: dict[str, int] = {}
+        self._staged_groups: dict[str, dict[frozenset, int]] = {}
         # The backends of other attached databases a two-table check reads (see `backend_of`)
         self._accessor_backends: dict[str, Backend] = {}
         self._backend_key: tuple = ()
@@ -2144,6 +2355,7 @@ class CheckExecutor:
             check.staging_catalog = self.staging_catalog
             # The names its struct fields were fetched under (https://github.com/ottogroup/koality/issues/225)
             check.fetched_names = {table: names_by_table.get(table, {}) for table in check.source_tables()}
+            check.staged_parts = self._staged_parts_of(check)
 
     def _fetch_rows(self, table: str, all_requirements: Mapping[str, set], backend: Backend) -> dict[str, str]:
         """Fetch `table`'s required rows (see `_fetch_table`), without the diagnostics' key columns if they fail it."""
@@ -2213,6 +2425,7 @@ class CheckExecutor:
         results = list(results)
         for position, check, (table, column) in zip(positions, checks, aggregated, strict=True):
             check.fetched_names = {source: names.get(source, {}) for source in check.source_tables()}
+            check.staged_parts = self._staged_parts_of(check)
             # On the side of the threshold the source's value crossed (`crossed`, set by its check)
             check.diagnostics = check.diagnose(self.duckdb_client)
             check.aggregate_table, check.aggregate_column = table, column
@@ -2444,13 +2657,21 @@ class CheckExecutor:
             return e
         return None
 
-    def _staged_table(self, name: str) -> str:
-        """Return the reference of the staged table `name`, creating its schema if it has one of its own."""
-        schema = staged_schema(name)
+    def _staged_parts_of(self, check: DataQualityCheck) -> dict[str, int]:
+        """Return the part of each table's fetch whose rows `check` reads (see `fetch_parts`)."""
+        return {
+            table: part
+            for table, group in check_groups(check).items()
+            if (part := self._staged_groups.get(table, {}).get(group)) is not None
+        }
+
+    def _staged_table(self, name: str, part: int = 1) -> str:
+        """Return the reference of the staged table `name` (its `part`), creating its schema if it has its own."""
+        schema = staged_schema(name, part)
         if schema != "main":
             catalog = quote_identifier(self.staging_catalog)
             self.duckdb_client.sql(f"CREATE SCHEMA IF NOT EXISTS {catalog}.{quote_identifier(schema)}")
-        return staged_table_ref(self.staging_catalog, name)
+        return staged_table_ref(self.staging_catalog, name, part)
 
     def _attach_staging_catalog(self) -> None:
         """Attach this executor's in-memory staging catalog, if it isn't yet."""
@@ -2464,15 +2685,33 @@ class CheckExecutor:
     def _fetch_table(self, table: str, requirements: Mapping[str, set], backend: Backend) -> dict[str, str]:
         """Fetch `table`'s required rows into the staging catalog; return the names its struct fields got there."""
         table_columns = self._columns_fetched_with(table, requirements, backend)
-        select_query = fetch_query(table, requirements, backend, table_columns)
-        if self.verbose:
-            log.debug("Fetching data for table %s\nQuery:\n%s", table, format_sql(select_query))
-        # Execute the query to get the data as a DuckDB relation (read by name in the SQL below)
-        relation = self._read_source(backend, select_query)
-        if relation is not None:
-            # Create a table in the staging catalog from the relation
-            staged_table = self._staged_table(table)
-            self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {staged_table} AS SELECT * FROM relation")  # noqa: S608
+        # Usually one part; rows of other days that read other columns are fetched by parts of their own, staged as
+        # tables of their own, each read by the checks of its groups (https://github.com/ottogroup/koality/issues/669)
+        parts = fetch_parts(requirements)
+        # An earlier fetch's later parts (e.g. before the rows a check computed at the source is diagnosed by)
+        for part in range(len(parts) + 1, self._staged_parts.get(table, 0) + 1):
+            self.duckdb_client.sql(f"DROP TABLE IF EXISTS {self._staged_table(table, part)}")
+        self._staged_parts[table] = len(parts)
+        self._staged_groups[table] = staged_parts(requirements)
+        staged = False
+        for index in range(len(parts)):
+            select_query = fetch_query(table, requirements, backend, table_columns, index)
+            if self.verbose:
+                log.debug(
+                    "Fetching data for table %s%s\nQuery:\n%s",
+                    table,
+                    f" (part {index + 1} of {len(parts)})" if len(parts) > 1 else "",
+                    format_sql(select_query),
+                )
+            # Execute the query to get the data as a DuckDB relation (read by name in the SQL below)
+            relation = self._read_source(backend, select_query)
+            if relation is not None:
+                # Create a table in the staging catalog from the relation
+                self.duckdb_client.sql(
+                    f"CREATE OR REPLACE TABLE {self._staged_table(table, index + 1)} AS SELECT * FROM relation",  # noqa: S608
+                )
+                staged = True
+        if staged:
             log.info("Successfully loaded data for table %s into memory.", table)
         return fetched_names(fetched_columns(requirements), table_columns)
 
@@ -2642,6 +2881,8 @@ class CheckExecutor:
                 # So that the check, run on its own, refuses its remote sides again, not repeating this run's error; its
                 # remote_staged and remote_error stay, which say how this run read them
                 check.remote_catalog = None
+        self._staged_parts.clear()
+        self._staged_groups.clear()
         try:
             self.duckdb_client.sql(f'DETACH DATABASE IF EXISTS "{self.staging_catalog}"')
         except duckdb.Error as e:

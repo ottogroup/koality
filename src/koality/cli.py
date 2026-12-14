@@ -1614,7 +1614,8 @@ def explain(  # noqa: C901, PLR0912, PLR0915
     For each check: its bundle, type and name, the tables it reads, its thresholds, its filters after defaults
     and overwrites (-o), the query that checks its data exists, and the query that computes its result. With a
     database_accessor, a run first fetches each source table's rows into an in-memory staging catalog, once for
-    all checks, and the checks read them there; those fetch queries follow the checks.
+    all checks (or a part each for days of checks reading other columns), and the checks read them there; those
+    fetch queries follow the checks.
 
     Without --connect, no database is contacted, and the SQL is written for DuckDB; a source with its own
     backend (e.g. BigQuery) gets its own SQL in a run. With --connect, database_setup runs (as for `koality run`),

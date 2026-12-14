@@ -686,6 +686,8 @@ class AlertConfig(BaseModel):
 
 
 AdaptiveMethod = Literal["iqr", "zscore", "pct_change"]
+# The longest history of adaptive thresholds, in days: ten years
+MAX_WINDOW_DAYS = 3660
 _DEFAULT_ADAPTIVE_FACTORS: dict[str, float] = {"iqr": 1.5, "zscore": 3.0, "pct_change": 0.5}
 
 
@@ -693,11 +695,11 @@ class AdaptiveThresholdsConfig(BaseModel):
     """Thresholds from the check's own history in `result_table`, instead of (or within) fixed ones.
 
     Before the checks run, each check with `adaptive_thresholds` reads its values of the `window_days` days before its
-    date from `result_table` (its earlier runs: same metric, table, column and identifier; the last run per day,
-    errors left out, and with `exclude_failed` the days that failed or warned) and sets its thresholds from them with
-    `method`, within its `lower_threshold` and `upper_threshold`. With fewer than `min_history` values (e.g. the first
-    runs), only those fixed thresholds apply. The applied thresholds are in the result and `result_table`. See
-    `koality.adaptive`.
+    date (with `period`, every `period`th of them) from `result_table` (its earlier runs: same metric, table, column
+    and identifier; the last run per day, errors left out, and with `exclude_failed` the days that failed or warned)
+    and sets its thresholds from them with `method`, within its `lower_threshold` and `upper_threshold`. With fewer
+    than `min_history` values (e.g. the first runs), only those fixed thresholds apply. The applied thresholds are in
+    the result and `result_table`. See `koality.adaptive`.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -705,14 +707,18 @@ class AdaptiveThresholdsConfig(BaseModel):
     #: `iqr`: the quartiles ± `factor` times the interquartile range; `zscore`: the mean ± `factor` times the
     #: standard deviation; `pct_change`: the mean ± `factor` times its absolute value (e.g. 0.5: ±50%)
     method: AdaptiveMethod = "iqr"
-    #: How many days before the check's date make up its history
-    window_days: Annotated[int, Field(ge=2, le=3660), NotABool] = 28
+    #: How many days before the check's date make up its history; by default 28 days of the period (28 * period,
+    #: at most 3660)
+    window_days: Annotated[int, Field(ge=2, le=MAX_WINDOW_DAYS), NotABool] = 28
+    #: Only every `period`th day before the check's date counts, e.g. 7: the same weekday, for data with a weekly
+    #: pattern (https://github.com/ottogroup/koality/issues/629)
+    period: NumberOfDays = 1
     #: The method's multiplier; by default 1.5 (iqr), 3 (zscore) or 0.5 (pct_change)
     factor: Annotated[float, Field(gt=0), NotABool] | None = None
     #: Which thresholds come from the history: `both`, `upper` or `lower`; the other stays the configured one
     how: Literal["both", "upper", "lower"] = "both"
     #: How many values of the history the thresholds need; until then (a warm-up), only the fixed thresholds apply.
-    #: By default 7, or window_days if that's fewer
+    #: By default 7, or the window's days of the period (window_days // period) if that's fewer
     min_history: Annotated[int, Field(ge=2), NotABool] = 7
     #: Leave out the days whose result was FAIL or WARN (e.g. an anomaly the thresholds caught), so that it doesn't
     #: widen the thresholds of the next window_days days; such a day counts as one without a value towards
@@ -721,15 +727,33 @@ class AdaptiveThresholdsConfig(BaseModel):
 
     @model_validator(mode="after")
     def validate_min_history(self) -> Self:
-        """Reject a min_history above window_days: a window has one value per day at most.
+        """Reject a min_history above the window's days: a window has one value per day (of the period) at most.
 
-        A min_history that isn't set defaults to window_days when that's below 7, so `window_days: 5` alone is valid.
+        A min_history that isn't set defaults to those days when they're fewer than 7, so `window_days: 5` alone is
+        valid. A window_days that isn't set holds 28 days of the period, so `period: 7` alone leaves min_history room
+        for missing days, as the default window does.
         """
+        if "window_days" not in self.model_fields_set:
+            # Left unset, as min_history below
+            self.__dict__["window_days"] = min(self.window_days * self.period, MAX_WINDOW_DAYS)
+        days = self.window_days // self.period
+        if days < 2:  # noqa: PLR2004 - the two values any method needs
+            if "window_days" in self.model_fields_set:
+                msg = f"window_days ({self.window_days}) holds fewer than two days of period {self.period}"
+            else:
+                msg = f"period ({self.period}) is more than half of the longest window_days ({MAX_WINDOW_DAYS})"
+            raise ValueError(msg)
         if "min_history" not in self.model_fields_set:
             # Left unset, so that defaults merged key by key don't pass it on to another window_days
-            self.__dict__["min_history"] = min(self.min_history, self.window_days)
-        if self.min_history > self.window_days:
-            msg = f"min_history ({self.min_history}) can't be more than window_days ({self.window_days})"
+            self.__dict__["min_history"] = min(self.min_history, days)
+        if self.min_history > days:
+            if self.period == 1:
+                msg = f"min_history ({self.min_history}) can't be more than window_days ({self.window_days})"
+            else:
+                msg = (
+                    f"min_history ({self.min_history}) can't be more than the {days} days of period {self.period} "
+                    f"that window_days ({self.window_days}) holds"
+                )
             raise ValueError(msg)
         return self
 
@@ -769,6 +793,10 @@ class _CheckDefaults(_Defaults):
     # The names of the filters a check doesn't take from the defaults, e.g. the date filter for a table without its
     # column; see `Config.propagate_defaults_to_checks` (https://github.com/ottogroup/koality/issues/549)
     drop_filters: list[str] | None = None
+    # With a database_accessor, whether its table's fetch may be split into parts by days that read other columns
+    # (`koality.executor.fetch_parts`); false on any check of a table keeps the table's one fetch. None (unset) is true
+    # (https://github.com/ottogroup/koality/issues/669)
+    fetch_in_parts: bool | None = None
 
     @field_validator("drop_filters", mode="before", json_schema_input_type=list[str] | None)
     @classmethod
@@ -852,6 +880,9 @@ class _GlobalDefaults(_Defaults):
     # With a database_accessor, compute the values of aggregate checks (e.g. counts, NULL ratios) at the source instead
     # of fetching their rows; a failed one's rows are fetched afterwards (https://github.com/ottogroup/koality/issues/238)
     aggregate_at_source: bool = False
+    # Whether a table's fetch may be split into parts by days that read other columns (also of a bundle's defaults or
+    # a check, see `_CheckDefaults`, https://github.com/ottogroup/koality/issues/669)
+    fetch_in_parts: bool = True
     identifier_format: IdentifierFormat = "identifier"
     # Placeholder used when an identifier filter has no concrete value (e.g., naming-only filters)
     identifier_placeholder: str = "ALL"

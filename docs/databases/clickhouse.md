@@ -68,7 +68,8 @@ user needs `SELECT` on the checked tables and, for results, `SELECT` and `INSERT
 
 ## What ClickHouse runs and how values arrive
 
-Koality reads each table once per run, with one query for all checks on it (see `koality explain`); the extension
+Koality reads each table once per run, with one query for all checks on it (or a query per part of the fetch
+where checks of other days read other columns, see `koality explain`); the extension
 pushes its filters and the columns it needs down to ClickHouse, so only the rows they select leave the server. It
 doesn't push down aggregates: also with `aggregate_at_source`, DuckDB computes them over the rows the extension
 reads, so their values are DuckDB's. To see the statements sent to ClickHouse, add
