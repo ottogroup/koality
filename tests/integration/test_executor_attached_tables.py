@@ -275,8 +275,9 @@ def test_filter_error_does_not_fall_back_to_default_lookup(caplog: pytest.LogCap
     config = _config("orders", setup, "memory")
     config.check_bundles[0].checks[0].filters["d"].column = "no_such_fn(d)"
 
-    with pytest.raises(DatabaseError, match="Failed to load data for table orders"):
-        _run(config)
+    # The check's error (https://github.com/ottogroup/koality/issues/766)
+    (result,) = _run(config)
+    assert result["RESULT"] == "ERROR"
     assert "not found as" not in caplog.text
 
 

@@ -358,18 +358,23 @@ _MISSING_FUNCTION_OR_TYPE = re.compile(
 def _is_check_error(error: object, *, sql_errors: bool = True) -> bool:
     """Return whether a DuckDB error of a check's query is the check's own `ERROR`, not one that stops the run.
 
-    The rule for a check's data-exists query and, with a `database_accessor`, its table's fetch (whose error is that of
-    all checks reading its rows): an error of the data is the check's, a value that can't be cast (DuckDB's
-    `DataError`) or doesn't match a date filter's `format` (strptime's); with `sql_errors`, also one of its SQL, a
-    misspelled or invalid filter column (binder, parser) or a function or type that doesn't exist; the other checks
-    run. A missing table (`_is_missing_table`), an interruption and any other error, e.g. of the connection, the
-    source's files, a table function of an extension that isn't loaded or the database itself (IO, HTTP, memory, other
-    invalid input, an extension's plain `duckdb.Error`), stop the run (https://github.com/ottogroup/koality/issues/428,
+    The rule for every query that reads or stages a check's data: its data-exists query and, with a
+    `database_accessor`, its table's fetch, its source query (e.g. a latest value), a two-table check's side in
+    another database and a SchemaCheck's column types (https://github.com/ottogroup/koality/issues/767). An error of
+    the data is the check's, a value that can't be cast (DuckDB's `DataError`) or doesn't match a date filter's
+    `format` (strptime's); with `sql_errors`, also one of its SQL, a misspelled or invalid filter column (binder,
+    parser) or a function or type that doesn't exist; the other checks run. A missing table (`_is_missing_table`), an
+    interruption and any other error, e.g. of the connection, the source's files, a table function of an extension
+    that isn't loaded or the database itself (IO, HTTP, memory, other invalid input, an extension's plain
+    `duckdb.Error`), stop the run (https://github.com/ottogroup/koality/issues/428,
     https://github.com/ottogroup/koality/issues/747, https://github.com/ottogroup/koality/issues/749).
 
-    A table's fetch takes no `sql_errors`: its checks share it, so one check's SQL error can't be told from the
-    others' (https://github.com/ottogroup/koality/issues/766), and a source in its own SQL (e.g. BigQuery) raises its
-    errors as types that don't tell what failed (e.g. a denied permission as a binder error).
+    A table's fetch, which its checks share, asks first without `sql_errors`, as its data's error is all of theirs;
+    one of its SQL is then the error of the checks whose own fetch fails with it, bound one by one
+    (https://github.com/ottogroup/koality/issues/766). A source in its own SQL (e.g. BigQuery, Snowflake) raises its
+    errors as types that don't tell what failed (e.g. a denied permission as a binder error): there, any error of a
+    check's own query but a missing table is the check's (`koality.executor._is_checks_own`); a table's fetch takes
+    only DuckDB's types of SQL errors for some checks', and the run stops if every check of the table fails.
 
     Examples:
         >>> _is_check_error(duckdb.ParserException("Parser Error: syntax error at or near ';'"))

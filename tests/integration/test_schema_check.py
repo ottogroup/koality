@@ -230,6 +230,41 @@ def test_an_interruption_a_backend_wraps_stops_the_run(monkeypatch: pytest.Monke
     assert isinstance(raised.value.__cause__, duckdb.InterruptException)
 
 
+@pytest.mark.parametrize(
+    ("error", "stops"),
+    [
+        (duckdb.BinderException('Binder Error: Referenced column "status" not found'), False),
+        (duckdb.IOException("IO Error: Connection refused"), True),
+        (DatabaseError("Could not read the types"), True),
+    ],
+    ids=["an error of the SQL", "a lost connection", "another error"],
+)
+def test_a_failed_lookup_of_the_column_types(monkeypatch: pytest.MonkeyPatch, error: Exception, stops: bool) -> None:  # noqa: FBT001
+    """As a fetch's error: of the SQL (e.g. a view that no longer binds) the checks', another the run's.
+
+    It stopped the run whatever it was (https://github.com/ottogroup/koality/issues/767).
+    """
+    checks = [
+        {"check_type": "SchemaCheck", "expected": {"a": "INTEGER"}, "upper_threshold": 0},
+        {"check_type": "CountCheck", "check_column": "*", "lower_threshold": 0},
+    ]
+    executor = CheckExecutor(_config("src", *checks), duckdb_client=_connect("src"), send_alerts=False)
+
+    def failing(_self: DuckDBBackend, _table: str) -> dict[str, str]:
+        raise error
+
+    monkeypatch.setattr(DuckDBBackend, "column_types", failing)
+
+    if stops:
+        with pytest.raises(DatabaseError, match="Failed to load the column types of orders"):
+            executor.run()
+        return
+    executor.run()
+    # The count's table has no rows of the day
+    assert [check.status for check in executor.checks] == ["ERROR", "FAIL"]
+    assert "the column types of orders couldn't be fetched: Binder Error" in str(executor.checks[0].message)
+
+
 def test_explain_fetches_no_rows() -> None:
     """With a database_accessor, explain lists no fetch query for the table, and the check reads the staged types."""
     explanation = explain(
@@ -501,3 +536,19 @@ def test_an_invalid_schema_table_fails_before_connecting() -> None:
 
     with pytest.raises(Exception, match="schema_table"):
         CheckExecutor(config, duckdb_client=_connect(""), send_alerts=False)
+
+
+def test_a_failed_lookup_at_a_source_in_its_own_sql_stops_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its errors don't tell what failed, and no check's SQL looks the types up (https://github.com/ottogroup/koality/issues/767)."""
+    check = {"check_type": "SchemaCheck", "expected": {"a": "INTEGER"}, "upper_threshold": 0}
+    executor = CheckExecutor(_config("src", check), duckdb_client=_connect("src"), send_alerts=False)
+    executor.backend.parses_like_duckdb = False  # ty: ignore[invalid-assignment]
+
+    def failing(_self: DuckDBBackend, _table: str) -> dict[str, str]:
+        msg = "Binder Error: Access Denied: Table orders"
+        raise duckdb.BinderException(msg)
+
+    monkeypatch.setattr(DuckDBBackend, "column_types", failing)
+
+    with pytest.raises(DatabaseError, match="Failed to load the column types of orders"):
+        executor.run()

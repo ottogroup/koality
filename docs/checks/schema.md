@@ -169,9 +169,11 @@ first run has none and counts only the forbidden columns.
 - **Struct fields** aren't columns: expect the struct column with its whole type, e.g. `STRUCT(shop VARCHAR)`.
 - **A missing table** fails as `table_exists` without a `database_accessor`; with one, it stops the run with an error,
   as for every check.
-- **A dropped column that another check reads** stops the run with a `database_accessor`: fetching that check's
-  table fails before any check runs, so the schema check reports nothing. `koality validate --connect` names the
-  missing column.
+- **A dropped column that another check reads** is that check's error (`ERROR`), also with a `database_accessor`,
+  whose fetch of the table leaves it out ([#766](https://github.com/ottogroup/koality/issues/766)); the schema check
+  runs. At BigQuery the run stops if every check reading the table's rows reads it; at Snowflake or Redshift, whose
+  errors don't tell an SQL error from others, it stops.
+  `koality validate --connect` names the missing column.
 - **Quoted parts of a type** are compared ignoring case and spaces too, e.g. `ENUM('ok', 'late')` matches
   `ENUM('OK','LATE')`.
 - **YAML keys:** quote a column named like a YAML boolean or number, e.g. `"on": BOOLEAN` or `"1": VARCHAR`; unquoted,

@@ -430,6 +430,20 @@ Types of changes:
 - An errored two-table check whose side in another database couldn't be read (or a source query check whose result
   couldn't be fetched) has no `query` in its diagnostics, which showed the connection's own table in place of the
   side's ([#723](https://github.com/ottogroup/koality/issues/723))
+- With a `database_accessor`, an error of one check's SQL (e.g. a misspelled filter column) in its table's fetch is
+  that check's `ERROR`, not the run's: each check's fetch is bound, and the others' rows fetched without it; at
+  BigQuery, Snowflake or Redshift the run still stops if every check of the table fails, or the error's type doesn't
+  tell an SQL error (e.g. Snowflake's) ([#766](https://github.com/ottogroup/koality/issues/766))
+- A source query (`FreshnessCheck`, `DateGapCheck`), a side in another database, a `SchemaCheck`'s column types and a
+  copy staged without an accessor take the rule of the data-exists query: an error of the SQL or the data is the
+  checks', a lost connection or another error stops the run; at BigQuery, Snowflake or Redshift, whose errors don't
+  tell, any error of a check's query but a missing table is the checks'
+  ([#767](https://github.com/ottogroup/koality/issues/767))
+- `koality explain` lists the copy a run without a `database_accessor` stages for a filter its source applies
+  otherwise, and the checks reading it; unconnected, a row fetch selects an expression's columns, not the expression
+  ([#770](https://github.com/ottogroup/koality/issues/770))
+- BigQuery: a composite-key `DuplicateCheck` with `aggregate_at_source` is counted on fetched rows, not by
+  `TO_JSON_STRING` texts, which may tell `0` from `-0` ([#771](https://github.com/ottogroup/koality/issues/771))
 - MySQL, MariaDB and Postgres: the rules for filters the extensions push wrongly into their scans (a backslash, negative
   infinity, a `FLOAT`, ENUM, `citext` or `character(n)` column) also hold without a `database_accessor`, for a table
   qualified with its catalog (e.g. `src.paths`), and for a DuckDB view over such a table, into whose scan DuckDB pushes

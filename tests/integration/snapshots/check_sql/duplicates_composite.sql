@@ -18,6 +18,3 @@ WHERE
 
 -- source aggregate (duckdb)
 COUNT(*) - COUNT(DISTINCT (d, skuCode))
-
--- source aggregate (bigquery)
-COUNT(*) - COUNT(DISTINCT TO_JSON_STRING(STRUCT(d, skuCode)))

@@ -154,8 +154,10 @@ check_bundles:
         upper_threshold: 0
 ```
 
-A table missing there stops the run, as for a table whose rows are fetched; another error reading it (e.g. a column
-it lacks in a filter) is the check's error (`ERROR`). `koality explain` shows the query, and
+A table missing there stops the run, as for a table whose rows are fetched; an error of the query or the data (e.g.
+a column it lacks in a filter) is the check's error (`ERROR`), another (e.g. a lost connection, but at BigQuery,
+Snowflake or Redshift, whose errors don't tell) stops the run
+([#767](https://github.com/ottogroup/koality/issues/767)). `koality explain` shows the query, and
 `koality validate --connect` binds the query in its database.
 
 ## Pitfalls

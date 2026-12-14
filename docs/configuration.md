@@ -219,7 +219,10 @@ It applies to `CountCheck`, `NullRatioCheck`, `AverageCheck`, `MinCheck`, `MaxCh
 number or boolean, compared as text with a text column, where DuckDB doesn't compute the aggregate, e.g. in BigQuery,
 Snowflake, SQL Server, ClickHouse, Oracle or Athena; also the deprecated `ValuesInSetCheck`),
 `RollingValuesInSetCheck` (with a query of its own over its window's days), `RangeRatioCheck`,
-`RegexMatchCheck`, `DistinctRatioCheck` and `DuplicateCheck`; the other checks' rows are fetched as before, for a table
+`RegexMatchCheck`, `DistinctRatioCheck` and `DuplicateCheck` (but not with composite keys, `check_columns`, in BigQuery
+or Snowflake, whose texts of the values may differ where DuckDB's values don't, e.g. `0` and `-0`,
+[#753](https://github.com/ottogroup/koality/issues/753), [#771](https://github.com/ottogroup/koality/issues/771));
+the other checks' rows are fetched as before, for a table
 only with the columns those checks read. The values are the same (the contract suite compares them on every source),
 and so are the results, `result_table` and the reports. A check computed at the source that fails (or warns) and has
 diagnostics to show (not e.g. a `CountCheck`, whose rows explain nothing) has its rows fetched after all checks ran,

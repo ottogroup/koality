@@ -294,3 +294,34 @@ def test_a_failed_batch_says_how_many_rows_were_inserted_before(monkeypatch: pyt
 
     inserted = backend.sent[0].count("shop=")
     assert f"({inserted} rows were inserted before, with the INSERT_TIMESTAMP 2024-01-10 12:30:00)" in str(error.value)
+
+
+def test_a_composite_keys_duplicates_are_counted_on_fetched_rows() -> None:
+    """Not by BigQuery's JSON texts of the values, which may tell 0 from -0 (https://github.com/ottogroup/koality/issues/771)."""
+    from koality.executor import aggregate_staging  # noqa: PLC0415
+
+    config = Config.model_validate(
+        {
+            "name": "bq",
+            "database_setup": "",
+            "database_accessor": "bq",
+            "defaults": {"table": "ds.orders", "aggregate_at_source": True},
+            "check_bundles": [
+                {
+                    "name": "b",
+                    "checks": [
+                        {"check_type": "DuplicateCheck", "check_columns": ["d", "shop"], "upper_threshold": 0},
+                        {"check_type": "DuplicateCheck", "check_column": "shop", "upper_threshold": 0},
+                    ],
+                },
+            ],
+        },
+    )
+    backend = BigQueryBackend(duckdb.connect(), "bq", None)
+
+    checks = create_checks(config)
+    ((make_query, members),) = aggregate_staging(checks, backend).values()
+
+    assert members == [checks[1]]
+    assert "TO_JSON_STRING" not in make_query()
+    assert list(data_requirements(checks)) == ["ds.orders"]
