@@ -343,6 +343,80 @@ def _thresholds(lower_threshold: float, upper_threshold: float) -> tuple[float, 
 QueryError = duckdb.Error | str | None
 
 
+# The start of strptime's error for a text that doesn't match a date filter's `format`, a value of the data; DuckDB
+# raises other invalid input (e.g. a truncated Parquet file) as the same type
+_STRPTIME_ERROR = "Invalid Input Error: Could not parse string "
+# DuckDB's catalog error of a function or type an expression names that doesn't exist
+_MISSING_FUNCTION_OR_TYPE = re.compile(
+    r"\b(scalar function|aggregate function|type) with name \S+ does not exist",
+    re.IGNORECASE,
+)
+
+
+def _is_check_error(error: object, *, sql_errors: bool = True) -> bool:
+    """Return whether a DuckDB error of a check's query is the check's own `ERROR`, not one that stops the run.
+
+    The rule for a check's data-exists query and, with a `database_accessor`, its table's fetch (whose error is that of
+    all checks reading its rows): an error of the data is the check's, a value that can't be cast (DuckDB's
+    `DataError`) or doesn't match a date filter's `format` (strptime's); with `sql_errors`, also one of its SQL, a
+    misspelled or invalid filter column (binder, parser) or a function or type that doesn't exist; the other checks
+    run. A missing table (`_is_missing_table`), an interruption and any other error, e.g. of the connection, the
+    source's files, a table function of an extension that isn't loaded or the database itself (IO, HTTP, memory, other
+    invalid input, an extension's plain `duckdb.Error`), stop the run (https://github.com/ottogroup/koality/issues/428,
+    https://github.com/ottogroup/koality/issues/747, https://github.com/ottogroup/koality/issues/749).
+
+    A table's fetch takes no `sql_errors`: its checks share it, so one check's SQL error can't be told from the
+    others' (https://github.com/ottogroup/koality/issues/766), and a source in its own SQL (e.g. BigQuery) raises its
+    errors as types that don't tell what failed (e.g. a denied permission as a binder error).
+
+    Examples:
+        >>> _is_check_error(duckdb.ParserException("Parser Error: syntax error at or near ';'"))
+        True
+        >>> _is_check_error(duckdb.CatalogException("Catalog Error: Scalar Function with name nope does not exist!"))
+        True
+        >>> _is_check_error(
+        ...     duckdb.InvalidInputException('Invalid Input Error: Could not parse string "0" according to')
+        ... )
+        True
+        >>> _is_check_error(
+        ...     duckdb.InvalidInputException("Invalid Input Error: File 'x' too small to be a Parquet file")
+        ... )
+        False
+        >>> _is_check_error(duckdb.CatalogException("Catalog Error: Table with name orders does not exist!"))
+        False
+        >>> _is_check_error(
+        ...     duckdb.CatalogException(
+        ...         "Catalog Error: Table Function with name delta_scan is not in the "
+        ...         "catalog, but it exists in the delta extension."
+        ...     )
+        ... )
+        False
+        >>> _is_check_error(duckdb.CatalogException("Catalog Error: Type with name decimla does not exist!"))
+        True
+        >>> _is_check_error(duckdb.BinderException("Binder Error: Not found: Dataset p:ds"))
+        False
+        >>> _is_check_error(duckdb.IOException("IO Error: Connection refused"))
+        False
+        >>> _is_check_error(duckdb.BinderException("Binder Error: Referenced column nope not found"), sql_errors=False)
+        False
+
+    """
+    if isinstance(error, duckdb.DataError) or (
+        isinstance(error, duckdb.InvalidInputException) and str(error).startswith(_STRPTIME_ERROR)
+    ):
+        return True
+    if not sql_errors:
+        return False
+    if isinstance(error, duckdb.CatalogException):
+        # Of a function or type the SQL names, not of a missing table, or a table function (e.g. of an extension that
+        # isn't loaded, whose message names the extension instead)
+        return _MISSING_FUNCTION_OR_TYPE.search(str(error)) is not None
+    # A source may raise a missing table as a binder error (e.g. BigQuery's "Not found: Dataset")
+    return isinstance(error, duckdb.BinderException | duckdb.ParserException | duckdb.SyntaxException) and not (
+        _is_missing_table(error)
+    )
+
+
 def _is_missing_table(error: object) -> bool:
     """Return whether a query's error says that its table doesn't exist (a check's `table_exists` failure).
 
@@ -1100,10 +1174,10 @@ class DataQualityCheck(abc.ABC):
             # Not the check's error: the run stops (https://github.com/ottogroup/koality/issues/395)
             raise
         except duckdb.Error as e:
-            if isinstance(e, duckdb.BinderException | duckdb.ConversionException) and not _is_missing_table(e):
+            if _is_check_error(e):
                 # Of the check's filters or column (e.g. one misspelled, or a value that can't be cast): the check's
-                # error, not the run's (https://github.com/ottogroup/koality/issues/428); kept, as its own query may
-                # not read them (e.g. a CustomSqlCheck without {where})
+                # error, not the run's; kept, as its own query may not read them (e.g. a CustomSqlCheck without
+                # {where})
                 self.data_check_error = e
                 return None
             msg = f"Error while executing data check query on {self.table}"
@@ -5023,14 +5097,8 @@ class SourceQueryCheck(DataQualityCheck, abc.ABC):
         self.data_check_error = None
         if self.source_error is not None:
             return None
-        try:
-            return super().find_empty_table(duckdb_client)
-        except DatabaseError as e:
-            if isinstance(e.__cause__, duckdb.BinderException | duckdb.ConversionException) and not _is_missing_table(
-                e.__cause__,
-            ):
-                return None
-            raise
+        # Its columns' errors are kept by the base class (`_is_check_error`)
+        return super().find_empty_table(duckdb_client)
 
     def _check(self, duckdb_client: duckdb.DuckDBPyConnection, query: str) -> tuple[list[dict], QueryError]:
         """Run the check's query, unless its source query's result couldn't be fetched: then that is its error."""
