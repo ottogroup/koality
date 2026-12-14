@@ -16,6 +16,36 @@ from koality.utils import SqlDialect, mask_values
 HISTORY_COLUMNS = ("DATE", "METRIC_NAME", "TABLE", "COLUMN", "IDENTIFIER", "VALUE", "RESULT", "INSERT_TIMESTAMP")
 # A check's key in result_table (see `Backend.read_results`): its METRIC_NAME, TABLE, COLUMN and identifier
 ResultKey = tuple[str, str | None, str | None, str | None]
+# The key columns of a row `Backend.read_latest` returns, the identifier's as IDENTIFIER
+LATEST_KEY_COLUMNS = ("METRIC_NAME", "TABLE", "COLUMN", "IDENTIFIER")
+# More TABLE values than this aren't filtered in `read_latest`'s query, as in `result_key_conditions`
+MAX_FILTERED_TABLES = 1_000
+
+
+def latest_rows_sql(
+    selected: dict[str, str],
+    source: str,
+    conditions: str,
+    order: str,
+    partition: Sequence[str],
+) -> str:
+    """Return the SQL of the latest row (by `order`, descending, NULL last) per `partition`, for `Backend.read_latest`.
+
+    `selected` maps each returned column's alias to its SQL (quoted as the database quotes names), of the rows of
+    `source` that meet `conditions`. Portable: a window function in a subquery with an alias, as Redshift needs.
+
+    Examples:
+        >>> print(latest_rows_sql({"A": "a", "B": "b"}, "t", "a = 1", "ts", ["a"]))  # doctest: +NORMALIZE_WHITESPACE
+        SELECT A, B FROM (SELECT a AS A, b AS B, ROW_NUMBER() OVER (PARTITION BY a ORDER BY ts DESC NULLS LAST)
+        AS koality_row FROM t WHERE a = 1) AS koality_latest WHERE koality_row = 1
+
+    """
+    inner = ", ".join(f"{expression} AS {alias}" for alias, expression in selected.items())
+    return (
+        f"SELECT {', '.join(selected)} FROM (SELECT {inner}, "  # noqa: S608
+        f"ROW_NUMBER() OVER (PARTITION BY {', '.join(partition)} ORDER BY {order} DESC NULLS LAST) AS koality_row "
+        f"FROM {source} WHERE {conditions}) AS koality_latest WHERE koality_row = 1"
+    )
 
 
 def result_key_conditions(
@@ -283,6 +313,26 @@ class Backend(SqlDialect, abc.ABC):
         `read_results` doesn't take `result_keys` gets all rows of the metrics.
         """
         msg = f"{type(self).__name__} can't read result_table, which adaptive_thresholds need"
+        raise DatabaseError(msg)
+
+    def read_latest(
+        self,
+        table: str,
+        identifier_column: str,  # noqa: ARG002
+        metric_names: list[str],  # noqa: ARG002
+        tables: list[str],  # noqa: ARG002
+        columns: Sequence[str] = ("DATE", "RESULT"),  # noqa: ARG002
+    ) -> list[dict]:
+        """Return the latest row (by INSERT_TIMESTAMP) of each check's key in `table`, of any DATE and RESULT.
+
+        `table` is a `result_table` (or a table with its METRIC_NAME, TABLE, COLUMN, identifier and INSERT_TIMESTAMP
+        columns). Of its rows with a METRIC_NAME in `metric_names` and a TABLE in `tables` (all TABLEs if there are
+        more than `MAX_FILTERED_TABLES`), the latest of each (METRIC_NAME, TABLE, COLUMN, identifier), as a dict with
+        those (`LATEST_KEY_COLUMNS`, the identifier's as IDENTIFIER), `columns` and INSERT_TIMESTAMP; no rows if
+        `table` doesn't exist yet. Read before a run writes its results, e.g. for alerts on a change of a check's
+        result (https://github.com/ottogroup/koality/issues/630). A backend that doesn't override this can't.
+        """
+        msg = f"{type(self).__name__} can't read the latest results of {table}"
         raise DatabaseError(msg)
 
     def write_problem(self, table: str) -> str | None:  # noqa: ARG002

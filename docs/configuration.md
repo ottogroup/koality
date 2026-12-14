@@ -27,6 +27,7 @@ defaults:                       # Global default settings (optional)
   keys_limit: int               # At most this many keys per check in keys_table (default: 10000)
   result_accessor: string       # The attached database result_table and keys_table are in (default: database_accessor)
   aggregate_at_source: bool     # Compute aggregate checks at the source, not on fetched rows (default: false)
+  fetch_in_parts: bool          # Fetch a table in parts by days that read other columns (default: true)
   log_path: string              # File path to write failed checks log (optional)
   log_mode: overwrite | append  # How runs write log_path (default: overwrite)
   identifier_format: string     # How to format identifier in results (optional)
@@ -253,6 +254,37 @@ BigQuery, it adds up the bytes of each query's dry run (free) with the setting o
 attaches (e.g. Postgres) or files, nothing is billed per query; the setting then trades the rows' transfer and memory
 for more queries.
 
+### Fetching a table in parts
+
+With a `database_accessor`, a table is fetched once for all its checks: the columns they read, of the rows their filters
+select. Where checks of other days read other columns, e.g. a `RelCountChangeCheck` with `rolling_days: 30` (the date
+column of 31 days) next to `NullRatioCheck`s of the day (many columns of one day), each set of days is a part of the
+fetch: a query of its own, of its days and its checks' columns, staged as a table of its own that its checks read
+([#669](https://github.com/ottogroup/koality/issues/669)). That's done only where it reads fewer days times columns
+than one query; a table whose checks read the same days keeps its one query. `koality explain` shows the parts.
+
+- **It saves** memory and time, and at a source that skips the rows of other days (e.g. a BigQuery table partitioned
+  by the date, Parquet files with row-group statistics), the bytes read: the day's columns aren't read for the window.
+- **It costs more** at a source that can't skip rows by their date (e.g. a CSV file, a table without an index or
+  partitions on the date column): it's scanned once per part. Each part is a query of its own too: BigQuery bills at
+  least 10 MB per query, and a table changing between the parts' queries (still being loaded) may give the parts'
+  checks different rows.
+
+`fetch_in_parts: false` keeps a table's one fetch: in the `defaults` for every table, or in a bundle's defaults or a
+check, which keeps the one fetch of the check's tables (any check of a table with it does):
+
+```yaml
+check_bundles:
+  - name: events
+    defaults:
+      table: events_csv       # a view of CSV files, read once per query
+      fetch_in_parts: false
+    checks:
+      - check_type: CountCheck
+        check_column: "*"
+        lower_threshold: 1
+```
+
 ### DuckDB extensions
 
 `extensions` lists the DuckDB extensions a config needs. When koality creates its connection, it installs each one
@@ -466,6 +498,7 @@ Global defaults are applied to all checks unless overridden at the bundle or che
 | `keys_limit`        | int    | At most this many failing rows' keys per check in `keys_table` (default: 10000) |
 | `result_accessor`   | string | The attached database `result_table` and `keys_table` are in, if not `database_accessor`'s ([details](results.md#results-in-another-database)) |
 | `aggregate_at_source` | bool | Compute aggregate checks' values at the source instead of fetching their rows ([details](#computing-aggregates-at-the-source)) |
+| `fetch_in_parts` | bool | Fetch a table in parts where checks of other days read other columns (default: `true`); also of a bundle's defaults or a check ([details](#fetching-a-table-in-parts)) |
 | `log_path`          | string | File path to write failed checks log                          |
 | `log_mode`          | string | `overwrite` (default): the latest run's failures; `append`: a block per run ([the log file](results.md#the-log-file)) |
 | `identifier_format` | string | How to format identifier in output (see below)                |
@@ -1033,6 +1066,9 @@ rather than names, can't be set with `-o`.
 Overwrites can target different levels of the configuration hierarchy:
 
 ```bash
+# The configuration's own settings (as text): name, database_setup, database_accessor, extension_directory, time_zone
+-o database_accessor=prod_db
+
 # Global defaults (propagates to all checks)
 -o defaults.filters.partition_date=2023-06-15
 -o defaults.identifier_format=column_name
@@ -1045,6 +1081,9 @@ Overwrites can target different levels of the configuration hierarchy:
 -o check_bundles.orders.0.table=orders_archive
 -o check_bundles.orders.0.filters.partition_date=2023-06-15
 ```
+
+A filter of the defaults named like one of the configuration's settings (e.g. `name`) is the filter that
+`-o name=...` sets.
 
 Global overwrites apply first, then bundles', then checks', whatever their order on the command line; overwrites of
 the same level apply in their order (the last of a path wins). So a bundle- or check-level overwrite of a key of a

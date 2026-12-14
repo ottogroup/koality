@@ -491,6 +491,49 @@ def test_a_window_before_year_one_reads_all_days_up_to_the_date(tmp_path: Path) 
     assert [(check["date"], check["metric"]) for check in report["checks"]] == [("0001-01-03", "data_exists")]
 
 
+@pytest.mark.parametrize(
+    ("check", "day", "index"),
+    [
+        pytest.param(
+            {"check_type": "DateGapCheck", "window_days": 5, "upper_threshold": 1},
+            "0001-01-02",
+            0,
+            id="window",
+        ),
+        pytest.param(
+            {"check_type": "FreshnessCheck", "check_column": "d", "unit": "hours", "upper_threshold": 1},
+            "9999-12-31",
+            0,
+            id="day after",
+        ),
+    ],
+)
+def test_days_around_a_date_at_the_edge_of_the_range_are_a_config_error(
+    tmp_path: Path,
+    check: dict[str, Any],
+    day: str,
+    index: int,
+) -> None:
+    """Naming the check and its day, not an OverflowError's traceback (https://github.com/ottogroup/koality/issues/699)."""
+    config_path = _config(tmp_path, [check], date_value=day)
+    exit_code, output = _run(config_path)
+    assert exit_code == EXIT_ERROR
+    assert (
+        f"Bundle 'orders', check {index} ({check['check_type']}): the days it reads around its date filter's day "
+        f"({day}) are beyond the range of dates, 0001-01-01 to 9999-12-31"
+    ) in output
+    assert "Traceback" not in output
+
+
+def test_adaptive_thresholds_of_a_day_near_year_one_read_the_days_since(tmp_path: Path) -> None:
+    """Its history from 0001-01-01, not an OverflowError (https://github.com/ottogroup/koality/issues/699)."""
+    adaptive = {**COUNT, "adaptive_thresholds": {"window_days": 30}}
+    config_path = _config(tmp_path, [adaptive])
+    exit_code, report = _run(config_path, "--from", "0001-01-03", "--to", "0001-01-03")
+    assert exit_code == EXIT_CHECKS_FAILED, report
+    assert [(check["date"], check["metric"]) for check in report["checks"]] == [("0001-01-03", "data_exists")]
+
+
 @pytest.mark.parametrize("time_zone", ["Pacific/Kiritimati", "Pacific/Pago_Pago"])
 def test_relative_days_are_of_the_config_s_time_zone(tmp_path: Path, time_zone: str) -> None:
     """--from and --to too (https://github.com/ottogroup/koality/issues/687)."""

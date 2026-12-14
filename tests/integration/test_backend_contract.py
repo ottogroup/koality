@@ -44,7 +44,7 @@ from koality.backends import (
     register_backend,
 )
 from koality.exceptions import DatabaseError
-from koality.executor import CHECK_MAP, CheckExecutor, create_checks, source_aggregate
+from koality.executor import CHECK_MAP, CheckExecutor, create_checks, data_requirements, fetch_parts, source_aggregate
 from koality.models import Config
 from koality.utils import DUCKDB_DIALECT, sql_literal
 
@@ -1557,6 +1557,54 @@ def test_check_gives_the_same_result_on_every_backend(
     (result,) = results
     assert result["VALUE"] == pytest.approx(case.value), result
     assert result["RESULT"] == case.result, result
+
+
+def test_a_fetch_in_parts_gives_each_check_its_rows(
+    backend: Backend,
+    database_setup: str,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """A rolling check reading other columns gets its days from a part of its own, the day's check the day's part.
+
+    Its rows of the day that the other check's filter doesn't select, also the one whose status is NULL, come from its
+    part (https://github.com/ottogroup/koality/issues/669).
+    """
+    if not backend.accessor:
+        pytest.skip("Without a database_accessor, the checks read the source directly")
+    checks = [
+        # 'ok' rows of the day: amounts 10 and NULL
+        {
+            "check_type": "NullRatioCheck",
+            "check_column": "amount",
+            "filters": {"status": {"column": "status", "value": "ok"}},
+            "upper_threshold": 1,
+        },
+        # 4 rows on the day against 2 on each of the 7 days before
+        {
+            "check_type": "RelCountChangeCheck",
+            "check_column": "*",
+            "rolling_days": 7,
+            "lower_threshold": -1,
+            "upper_threshold": 2,
+        },
+    ]
+    table = backend.table_prefix + "ShopOrders"
+    config = Config.model_validate(
+        {
+            "name": "contract",
+            "database_setup": database_setup,
+            "database_accessor": backend.accessor,
+            "defaults": {"table": table, "filters": DATE_FILTER},
+            "check_bundles": [{"name": "bundle", "checks": checks}],
+        },
+    )
+    executor = make_executor(config)
+
+    results = executor.run()
+
+    assert not executor.check_errored, executor.result_dicts
+    assert [result["VALUE"] for result in results] == pytest.approx([0.5, 1.0])
+    assert len(fetch_parts(data_requirements(executor.checks)[table])) == 2
 
 
 def _computed_at_the_source(case: Case) -> bool:
@@ -3752,4 +3800,165 @@ def test_a_filter_with_negative_infinity_at_postgres_selects_duckdb_s_rows(
         "at_most": 1.0,
         "in": 2.0,
         "below_infinity": 4.0,
+    }
+
+
+# Filters on a single-precision column, which the mysql and postgres extensions compare there in double precision; the
+# rows are 0.1, 0.1, 0.5, 2.5 and 0.05
+FLOAT_FILTERS = {
+    "equal": {"column": "x", "value": 0.1},
+    "not_equal": {"column": "x", "operator": "!=", "value": 0.1},
+    "at_most": {"column": "x", "operator": "<=", "value": 0.1},
+    "above": {"column": "x", "operator": ">", "value": 0.1},
+    "in": {"column": "x", "operator": "IN", "value": [0.1, 2.5]},
+    "text": {"column": "x", "value": "0.1"},
+}
+
+
+@pytest.mark.services
+@pytest.mark.parametrize("service", ["postgres_service", "mysql_service", "mariadb_service"])
+@pytest.mark.parametrize("at_source", [False, True])
+def test_a_filter_on_a_float_column_selects_duckdb_s_rows(
+    service: str,
+    at_source: bool,  # noqa: FBT001
+    request: pytest.FixtureRequest,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """`x = 0.1` on a Postgres `real` or a MySQL `FLOAT` selects the rows of 0.1, as in DuckDB.
+
+    https://github.com/ottogroup/koality/issues/702
+    """
+    setup = request.getfixturevalue(service).database_setup
+    execute = "postgres_execute" if service == "postgres_service" else "mysql_execute"
+    statements = (
+        "DROP TABLE IF EXISTS prices",
+        f"CREATE TABLE prices (d DATE, x {'REAL' if service == 'postgres_service' else 'FLOAT'})",
+        (
+            "INSERT INTO prices VALUES "
+            "('2024-01-10', 0.1), ('2024-01-10', 0.1), ('2024-01-10', 0.5), ('2024-01-10', 2.5), ('2024-01-10', 0.05)"
+        ),
+    )
+    conn = _connect(setup)
+    try:
+        for statement in statements:
+            conn.execute(f"CALL {execute}('src', {sql_literal(statement)})")
+        assert conn.execute("SELECT typeof(x) FROM src.prices LIMIT 1").fetchall() == [("FLOAT",)]
+    finally:
+        conn.close()
+
+    values = _values_per_filter(setup, "prices", FLOAT_FILTERS, make_executor, at_source=at_source)
+
+    assert values == {"equal": 2.0, "not_equal": 3.0, "at_most": 3.0, "above": 2.0, "in": 3.0, "text": 2.0}
+
+
+@pytest.mark.services
+@pytest.mark.parametrize("at_source", [False, True])
+def test_a_filter_on_a_postgres_enum_column_selects_duckdb_s_rows(
+    at_source: bool,  # noqa: FBT001
+    postgres_service: Service,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """`=`, `!=` and a one-value `IN` on an ENUM don't stop the run (https://github.com/ottogroup/koality/issues/705)."""
+    setup = postgres_service.database_setup
+    statements = (
+        "DROP TABLE IF EXISTS orders_enum",
+        "DROP TYPE IF EXISTS order_status",
+        "CREATE TYPE order_status AS ENUM ('open', 'shipped')",
+        "CREATE TABLE orders_enum (d DATE, status order_status)",
+        (
+            "INSERT INTO orders_enum VALUES "
+            "('2024-01-10', 'open'), ('2024-01-10', 'open'), ('2024-01-10', 'shipped'), ('2024-01-10', NULL)"
+        ),
+    )
+    conn = _connect(setup)
+    try:
+        for statement in statements:
+            conn.execute(f"CALL postgres_execute('src', {sql_literal(statement)})")
+    finally:
+        conn.close()
+    filters = {
+        "equal": {"column": "status", "value": "open"},
+        "identifier": {"column": "status", "value": "open", "type": "identifier"},
+        "not_equal": {"column": "status", "operator": "!=", "value": "open"},
+        "in": {"column": "status", "operator": "IN", "value": ["open"]},
+        "in_two": {"column": "status", "operator": "IN", "value": ["open", "shipped"]},
+        "above": {"column": "status", "operator": ">", "value": "open"},
+        "like": {"column": "status", "operator": "LIKE", "value": "op%"},
+        "null": {"column": "status", "value": None},
+    }
+
+    values = _values_per_filter(setup, "orders_enum", filters, make_executor, at_source=at_source)
+
+    assert values == {
+        "equal": 2.0,
+        "identifier": 2.0,
+        "not_equal": 1.0,
+        "in": 2.0,
+        "in_two": 3.0,
+        "above": 1.0,
+        "like": 2.0,
+        "null": 1.0,
+    }
+
+
+@pytest.mark.services
+@pytest.mark.parametrize("at_source", [False, True])
+def test_a_text_filter_on_a_postgres_citext_or_char_column_selects_duckdb_s_rows(
+    at_source: bool,  # noqa: FBT001
+    postgres_service: Service,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """A Postgres citext compares case-insensitively and character(n) without trailing blanks there, not in DuckDB.
+
+    https://github.com/ottogroup/koality/issues/706
+    """
+    setup = postgres_service.database_setup
+    statements = (
+        "CREATE EXTENSION IF NOT EXISTS citext",
+        "DROP TABLE IF EXISTS states",
+        "DROP DOMAIN IF EXISTS short_code",
+        "DROP DOMAIN IF EXISTS code",
+        "CREATE DOMAIN code AS character(5)",
+        # A domain over a domain
+        "CREATE DOMAIN short_code AS code",
+        'CREATE TABLE states (d DATE, ci citext, c char(5), "Code" short_code)',
+        (
+            "INSERT INTO states VALUES ('2024-01-10', 'ok', 'ok', 'ok'), ('2024-01-10', 'OK', 'ok', 'ok'), "
+            "('2024-01-10', 'Ok', 'ok', 'ok'), ('2024-01-10', 'cancelled', 'no', 'no'), ('2024-01-10', 'a', 'no', 'no')"
+        ),
+    )
+    conn = _connect(setup)
+    try:
+        for statement in statements:
+            conn.execute(f"CALL postgres_execute('src', {sql_literal(statement)})")
+    finally:
+        conn.close()
+    filters = {
+        "ci_equal": {"column": "ci", "value": "ok"},
+        "ci_not_equal": {"column": "ci", "operator": "!=", "value": "ok"},
+        "ci_at_least": {"column": "ci", "operator": ">=", "value": "b"},
+        "ci_like": {"column": "ci", "operator": "LIKE", "value": "ok%"},
+        "ci_not_in": {"column": "ci", "operator": "NOT IN", "value": ["ok"]},
+        "c_equal": {"column": "c", "value": "ok "},
+        "c_not_equal": {"column": "c", "operator": "!=", "value": "ok "},
+        "c_in": {"column": "c", "operator": "IN", "value": ["ok ", "x"]},
+        "c_like": {"column": "c", "operator": "LIKE", "value": "ok"},
+        "domain_not_equal": {"column": '"Code"', "operator": "!=", "value": "ok "},
+    }
+
+    values = _values_per_filter(setup, "states", filters, make_executor, at_source=at_source)
+
+    # DuckDB's: 'ok' alone; the four others; 'cancelled' and 'ok' at or after 'b' by bytes; 'ok' alone; the four others;
+    # no 'ok ' (Postgres sends 'ok' for 'ok   ') and so every row for !=
+    assert values == {
+        "ci_equal": 1.0,
+        "ci_not_equal": 4.0,
+        "ci_at_least": 2.0,
+        "ci_like": 1.0,
+        "ci_not_in": 4.0,
+        "c_equal": "no rows",
+        "c_not_equal": 5.0,
+        "c_in": "no rows",
+        "c_like": 3.0,
+        "domain_not_equal": 5.0,
     }

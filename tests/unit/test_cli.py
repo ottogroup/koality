@@ -687,6 +687,51 @@ class TestOverwrites:
 
         assert config_dict["defaults"]["result_accessor"] == "2024"
 
+    def test_apply_overwrites_sets_the_configuration_s_settings(self) -> None:
+        """E.g. the source database per environment, as text (https://github.com/ottogroup/koality/issues/700)."""
+        config_dict = {"name": "c", "database_accessor": "dev", "defaults": {}, "check_bundles": []}
+        overwrites = [
+            ("database_accessor", "2024"),
+            ("database_setup", "ATTACH 'prod.duckdb' AS prod"),
+            ("name", "prod-checks"),
+            ("extension_directory", "/opt/extensions"),
+            ("time_zone", "Europe/Berlin"),
+        ]
+
+        _apply_overwrites_to_dict(config_dict, overwrites)
+
+        assert config_dict == {
+            "name": "prod-checks",
+            "database_accessor": "2024",
+            "database_setup": "ATTACH 'prod.duckdb' AS prod",
+            "extension_directory": "/opt/extensions",
+            "time_zone": "Europe/Berlin",
+            "defaults": {},
+            "check_bundles": [],
+        }
+
+    def test_apply_overwrites_a_default_filter_named_like_a_setting_is_the_filter(self) -> None:
+        """As before -o set the configuration's settings."""
+        config_dict = {"name": "c", "defaults": {"filters": {"name": {"column": "n"}}}, "check_bundles": []}
+
+        _apply_overwrites_to_dict(config_dict, [("name", "x")])
+
+        assert config_dict["name"] == "c"
+        assert config_dict["defaults"]["filters"]["name"] == {"column": "n", "value": "x"}
+
+    def test_apply_overwrites_a_bundles_filter_named_like_a_setting_is_named(self) -> None:
+        """Not the setting set instead of the filter meant."""
+        bundle = {"name": "b", "defaults": {"filters": {"time_zone": {"column": "tz"}}}, "checks": []}
+        config_dict = {"name": "c", "defaults": {}, "check_bundles": [bundle]}
+
+        with pytest.raises(
+            click.BadParameter,
+            match=r"'time_zone' is a filter of a bundle or check: set check_bundles\.b\.time_zone$",
+        ):
+            _apply_overwrites_to_dict(config_dict, [("time_zone", "UTC")])
+
+        assert "time_zone" not in config_dict
+
     def test_apply_overwrites_monitor_only(self) -> None:
         """Test applying monitor_only boolean overwrite."""
         config_dict = {
@@ -1154,10 +1199,17 @@ class TestOverwrites:
                 ),
             ),
             (
-                "database_accessor",
+                "defaults.time_zone",
                 (
-                    "Can't set database_accessor: -o sets the defaults' settings and filters, not the "
-                    "configuration's database_accessor"
+                    "Can't set defaults.time_zone: time_zone is the configuration's, not the defaults': set it with -o "
+                    "time_zone=..."
+                ),
+            ),
+            (
+                "extensions",
+                (
+                    "Can't set extensions: -o sets the defaults' settings and filters and the configuration's "
+                    "database_accessor, database_setup, extension_directory, name, time_zone, not its extensions"
                 ),
             ),
         ],
