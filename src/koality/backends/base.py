@@ -196,6 +196,10 @@ class Backend(SqlDialect, abc.ABC):
         """Return None: a source's SQL doesn't tell text columns by DuckDB's `typeof` (see `SqlDialect.is_text`)."""
         return None
 
+    def magnitude(self, value: str) -> str | None:  # noqa: ARG002
+        """Return None: a source's SQL doesn't tell floating-point numbers by `typeof` (see `SqlDialect.magnitude`)."""
+        return None
+
     def __init__(
         self,
         duckdb_client: duckdb.DuckDBPyConnection,

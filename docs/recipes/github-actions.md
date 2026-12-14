@@ -59,6 +59,10 @@ jobs:
 
 ## Notes
 
+- **Pull requests:** a configuration is code ([Security model](../security.md)): this workflow runs only the
+  default branch's. To check the configurations of pull requests (also from forks), run plain
+  `koality validate --config_path checks.yaml` there, without `--connect`, `setup` or `run`, and in a job without
+  secrets (an `include` can name any file the job can read).
 - **Secrets:** pass passwords and tokens as [variables](../configuration.md#database-setup-variables) through
   `DATABASE_SETUP_VARIABLES`, from the repository's secrets, which GitHub masks in the logs. The variables are
   separated by commas, so a value can't contain one. For BigQuery, prefer
@@ -71,8 +75,10 @@ jobs:
   (`package-ecosystem: github-actions`) updates the SHAs and their version comments.
 - **Alerts:** with [`alerts`](../results.md#alerts) in the configuration, a failing run also posts to Slack or
   Teams, e.g. `url: ${SLACK_WEBHOOK_URL}`, set from the repository's secrets as above.
-- **Job summary:** the [Markdown report](../results.md#reports) becomes the job's summary page: a table of every
-  check's result and the failures with their [diagnostics](../results.md#diagnostics). For a CI system that shows
+- **Job summary:** the [Markdown report](../results.md#reports) becomes the job's summary page: a table of every check's
+  result and the failures with their [diagnostics](../results.md#diagnostics). Diagnostics are values of your data, and
+  in a public repository anyone can read the summary and download the uploaded log: turn them off for personal columns,
+  or set the artifact's `retention-days` ([Personal data](../results.md#personal-data)). For a CI system that shows
   tests, write `--format junit --output koality.xml` instead.
 - **Inputs:** the date goes through an environment variable rather than `${{ inputs.date }}` in the script, so an
   input can't inject shell code.

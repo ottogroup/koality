@@ -3,7 +3,7 @@ SELECT
 
             CASE
                 WHEN COUNT(*) = 0 THEN 0.0
-                ELSE COUNTIF("info_shop" IS NULL) / COUNT(*)
+                ELSE COUNTIF("info_shop" IS NULL) * 1e0 / COUNT(*)
             END AS shop_null_ratio
 
         FROM
@@ -28,4 +28,4 @@ CASE WHEN COUNT(*) = 0 THEN 0.0 ELSE (COUNT(*) - COUNT(info."shop")) * 1e0 / COU
 CASE WHEN COUNT(*) = 0 THEN 0.0 ELSE (COUNT(*) - COUNT(`info`.`shop`)) * 1e0 / COUNT(*) END
 
 -- source aggregate (snowflake)
-CASE WHEN COUNT(*) = 0 THEN 0.0 ELSE (COUNT(*) - COUNT(info."shop")) * 1e0 / COUNT(*) END
+CASE WHEN COUNT(*) = 0 THEN 0.0 ELSE (COUNT(*) - COUNT(info."shop")) * CAST(1 AS DOUBLE) / COUNT(*) END

@@ -169,3 +169,16 @@ def test_a_timestamp_with_a_time_zone_belongs_to_its_utc_day(
         assert result["VALUE"] == 2, f"session TIMEZONE {timezone}"
     finally:
         executor.backend.query(f"DROP TABLE IF EXISTS {table}")
+
+
+def test_a_share_computed_in_snowflake_is_a_float(snowflake: Snowflake) -> None:
+    """Not a NUMBER with 6 decimals, as a share of `1e0` would be (https://github.com/ottogroup/koality/issues/752)."""
+    backend = SnowflakeBackend(duckdb.connect(), "sf", None)
+    executor = CheckExecutor(_config(snowflake), writes_log=False)
+
+    ((type_, share),) = executor.backend.query(
+        f"SELECT SYSTEM$TYPEOF(1 * {backend.float_one} / 3000000), 1 * {backend.float_one} / 3000000",
+    ).fetchall()
+
+    assert type_.startswith("FLOAT"), type_
+    assert share == pytest.approx(1 / 3_000_000)

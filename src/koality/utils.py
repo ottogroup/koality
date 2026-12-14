@@ -1002,6 +1002,32 @@ def filter_values(config: Mapping[str, Any]) -> list[object]:
     return list(value) if isinstance(value, (list, tuple, set, frozenset)) else [value]
 
 
+# A quoted name (in double quotes or backticks) or a word of a filter's column, which may be an expression
+_COLUMN_NAME = re.compile(r'"((?:[^"]|"")*)"|`((?:[^`\\]|\\.)*)`|([^\W\d][\w$]*)')
+_WORD = re.compile(r"[^\W\d][\w$]*")
+
+
+def column_names(column: str) -> set[str]:
+    """Return the lower-cased names `column` (a name, a struct field's path or an expression) may reference.
+
+    Every quoted name and word of it, so also e.g. a function's name: more than it references, never fewer (more names
+    than DuckDB's parser finds, `executor._referenced_columns`, which a backend can't import).
+
+    Examples:
+        >>> sorted(column_names('CAST("Status" AS VARCHAR)')), sorted(column_names("Größe"))
+        (['as', 'cast', 'status', 'varchar'], ['größe'])
+        >>> sorted(column_names("info.`my status`")), sorted(column_names("CONCAT('`', status, '`')"))
+        (['info', 'my', 'my status', 'status'], ["', status, '", 'concat', 'status'])
+
+    """
+    names = {
+        (quoted.replace('""', '"') or backticked.replace("\\`", "`") or word).lower()
+        for quoted, backticked, word in _COLUMN_NAME.findall(column)
+    }
+    # Also every word inside quotes, e.g. of a backtick in a string literal ('`', status, '`')
+    return names | {word.lower() for word in _WORD.findall(column)}
+
+
 def compares_text(config: Mapping[str, Any]) -> bool:
     """Return whether the filter `config` compares its column with text, other than a date filter.
 
@@ -1052,6 +1078,12 @@ class SqlDialect:
     #: source (https://github.com/ottogroup/koality/issues/476)
     counts_distinct_exactly: bool = True
 
+    #: A float 1 and 0, by which a source aggregate computes a share or an average as a float: `1e0` and `0e0`, but in
+    #: Snowflake a number with an exponent is a fixed-point NUMBER, whose division and average have 6 decimals
+    #: (https://github.com/ottogroup/koality/issues/752)
+    float_one: str = "1e0"
+    float_zero: str = "0e0"
+
     def format_filter_value(self, value: object, operator: str) -> str:
         """Format a filter value (or the parenthesized list for IN / NOT IN) as an SQL literal."""
         return format_filter_value(value, operator)
@@ -1071,8 +1103,12 @@ class SqlDialect:
         more; it's sent, the rows are filtered again in DuckDB, and no value is computed there. "none": it isn't sent,
         DuckDB alone applies it. At a source comparing text by a collation (`compares_text_exactly` False) a text filter
         is "wider" with `=`, `IN` or `LIKE`, else "none": e.g. `!= 'ok'` would drop 'OK' there
-        (https://github.com/ottogroup/koality/issues/526); every other filter is "exact".
+        (https://github.com/ottogroup/koality/issues/526). Where NaN isn't the largest value (`nan_is_largest`), a
+        filter with a NaN value is "none": NaN equals itself in DuckDB, not e.g. in BigQuery
+        (https://github.com/ottogroup/koality/issues/754). Every other filter is "exact".
         """
+        if not self.nan_is_largest and any(isinstance(v, float) and math.isnan(v) for v in filter_values(config)):
+            return "none"
         if self.compares_text_exactly or not compares_text(config):
             return "exact"
         return "wider" if config.get("operator", "=") in ("=", "IN", "LIKE") else "none"
@@ -1137,13 +1173,26 @@ class SqlDialect:
         """
         return f"{is_text_sql(column)} OR starts_with(typeof({column}), 'ENUM(')"
 
-    def row_value(self, columns: list[str]) -> str:
-        """Return `columns` as one value, equal for equal values (NULLs too), e.g. to count distinct combinations."""
+    def row_value(self, columns: list[str]) -> str | None:
+        """Return `columns` as one value, equal for equal values (NULLs too), e.g. to count distinct combinations.
+
+        None where SQL can't write such a value: a composite key's duplicates are then counted on fetched rows
+        (https://github.com/ottogroup/koality/issues/753).
+        """
         return f"({', '.join(columns)})"
 
     def try_cast(self, value: str, type_: str) -> str:
         """Return `value` converted to the DuckDB type `type_` (e.g. `DATE`), NULL where it can't be converted."""
         return f"TRY_CAST({value} AS {type_})"
+
+    def magnitude(self, value: str) -> str | None:
+        """Return the absolute value of the floating-point number `value` as a DOUBLE; NULL if it isn't one.
+
+        What a ReconciliationCheck's DOUBLE SUM or AVG is compared relative to
+        (https://github.com/ottogroup/koality/issues/676): NULL of an exact number, whose SUM and AVG DuckDB computes
+        exactly, and of e.g. an INTERVAL, which DuckDB sums too. None if the dialect can't tell (no scale then).
+        """
+        return f"ABS(TRY_CAST(IF(typeof({value}) IN ('DOUBLE', 'FLOAT'), {value}, NULL) AS DOUBLE))"
 
 
 DUCKDB_DIALECT = SqlDialect()

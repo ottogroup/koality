@@ -6,11 +6,13 @@ https://github.com/ottogroup/koality/issues/448 (not tested against Snowflake ye
 
 import datetime as dt
 import math
+import re
 
 import duckdb
 import pytest
 
 from koality.backends import DuckDBBackend, SnowflakeBackend, backend_for, snowflake_literal
+from koality.checks import ReconciliationCheck
 from koality.exceptions import DatabaseError
 from koality.executor import aggregate_staging, create_checks, data_requirements, fetch_query
 from koality.models import Config, DatabaseProvider
@@ -188,7 +190,7 @@ def test_the_fetch_query_is_in_snowflake_sql() -> None:
 
 
 def test_aggregates_computed_at_the_source_are_in_snowflake_sql() -> None:
-    """No IF or COUNTIF (which Snowflake lacks); a regex matches anywhere; NULLs count in composite duplicates."""
+    """No IF or COUNTIF (which Snowflake lacks); a regex matches anywhere; shares are floats."""
     config = Config.model_validate(
         {
             "name": "sf",
@@ -219,15 +221,30 @@ def test_aggregates_computed_at_the_source_are_in_snowflake_sql() -> None:
 
     query = " ".join(make_query().split())
     assert "IF(" not in query
-    # Floats: Snowflake would divide and average integers to 6 decimals
-    assert "(COUNT(*) - COUNT(amount)) * 1e0 / COUNT(*)" in query
-    assert "AVG(amount * 1e0)" in query
-    assert "AVG(CASE WHEN REGEXP_INSTR(sku, '\\\\d+') > 0 THEN 1e0 ELSE 0e0 END)" in query
-    assert (
-        "COUNT(*) - COUNT(DISTINCT COALESCE('v' || LENGTH(TO_VARCHAR(sku)) || ':' || TO_VARCHAR(sku), 'n') "
-        "|| COALESCE('v' || LENGTH(TO_VARCHAR(shop)) || ':' || TO_VARCHAR(shop), 'n'))"
-    ) in query
+    # Floats, not 1e0, a NUMBER in Snowflake: it would divide and average to 6 decimals
+    # (https://github.com/ottogroup/koality/issues/752)
+    assert "1e0" not in query
+    assert "0e0" not in query
+    assert "(COUNT(*) - COUNT(amount)) * CAST(1 AS DOUBLE) / COUNT(*)" in query
+    assert "AVG(amount * CAST(1 AS DOUBLE))" in query
+    assert ("AVG(CASE WHEN REGEXP_INSTR(sku, '\\\\d+') > 0 THEN CAST(1 AS DOUBLE) ELSE CAST(0 AS DOUBLE) END)") in query
+    # A composite key's duplicates are counted on fetched rows (https://github.com/ottogroup/koality/issues/753)
+    assert "DISTINCT" not in query
     assert query.endswith("FROM orders")
+
+
+@pytest.mark.parametrize("aggregate", ["SUM(amount)", "AVG(amount)", "COUNT(*)"])
+def test_a_reconciliation_side_s_query_has_no_float_literal(aggregate: str) -> None:
+    """Its aggregate, rows and the scale of its rounding error, without 1e0 or 0e0, NUMBERs in Snowflake.
+
+    https://github.com/ottogroup/koality/issues/752, https://github.com/ottogroup/koality/issues/676
+    """
+    check = ReconciliationCheck("", None, "l", "orders", "n", aggregate, right_accessor="sf")
+
+    query = check.remote_query("right", SnowflakeBackend(duckdb.connect(), "sf", None), "orders")
+
+    assert not re.search(r"\b[01]e0\b", query)
+    assert ("ABS(TRY_CAST(TO_VARCHAR((amount)) AS FLOAT))" in query) == (aggregate != "COUNT(*)")
 
 
 @pytest.mark.parametrize(
@@ -385,20 +402,6 @@ def test_another_error_reading_the_history_is_raised() -> None:
         )
 
 
-def test_composite_values_are_equal_only_for_equal_values() -> None:
-    """The text of a combination tells its values apart, also NULL from a text 'n' and where one value ends."""
-    backend = SnowflakeBackend(duckdb.connect(), "sf", None)
-    backend.duckdb_client.execute("CREATE MACRO TO_VARCHAR(x) AS CAST(x AS VARCHAR)")
-    value = backend.row_value(["a", "b"])
-
-    [(distinct,)] = backend.duckdb_client.execute(
-        f"SELECT COUNT(DISTINCT {value}) FROM (VALUES ('a', 'bc'), ('ab', 'c'), (NULL, 'x'), ('n', 'x'), (NULL, 'x')) "  # noqa: S608
-        "t(a, b)",
-    ).fetchall()
-
-    assert distinct == 4
-
-
 def test_an_error_repeating_a_value_is_no_missing_table() -> None:
     """Told by the exception's type too (https://github.com/ottogroup/koality/issues/226): no table is created."""
     backend = _Recording(
@@ -427,3 +430,110 @@ def test_the_history_is_read_for_the_checks_keys() -> None:
         """AND "METRIC_NAME" IN ('row_count') AND "TABLE" IN ('it''s', 'orders') """
         """AND ("COLUMN" IN ('*') OR "COLUMN" IS NULL) AND "SHOP" IN ('shop=A') AND "RESULT" <> 'ERROR'"""
     ) in backend.sent[0]
+
+
+TYPES = (
+    "SELECT * FROM (VALUES ('STATUS', 'TEXT'), ('CREATED_AT', 'TIMESTAMP_NTZ'), ('AMOUNT', 'NUMBER'), "
+    "('COLLATERAL_DATE', 'DATE')) "
+    "t(column_name, data_type)"
+)
+
+
+@pytest.mark.parametrize(
+    ("filter_", "at_source"),
+    [
+        ({"column": "status", "value": "ok", "operator": "!="}, "none"),
+        ({"column": "status", "value": ["ok", "OK"], "operator": "NOT IN"}, "none"),
+        ({"column": "status", "value": "o%", "operator": "NOT LIKE"}, "none"),
+        ({"column": "status", "value": "m", "operator": ">"}, "none"),
+        ({"column": "LOWER(status)", "value": "ok", "operator": "!="}, "none"),
+        ({"column": "created_at", "value": "2024-01-10", "operator": ">="}, "exact"),
+        ({"column": "collateral_date", "value": "2024-01-10", "operator": ">="}, "exact"),
+        ({"column": "COLLATE(created_at, 'en-ci')", "value": "2024-01-10", "operator": ">="}, "none"),
+        # A column the table hasn't: its type isn't known
+        ({"column": "nope", "value": "ok", "operator": "!="}, "none"),
+    ],
+)
+def test_a_text_filter_selecting_fewer_rows_by_a_collation_is_applied_in_duckdb(
+    filter_: dict[str, object],
+    at_source: str,
+) -> None:
+    """Snowflake's INFORMATION_SCHEMA doesn't tell a column's collation, which may be case-insensitive (`en-ci`).
+
+    So `!= 'ok'` would drop 'OK' there; not on a column that isn't text (https://github.com/ottogroup/koality/issues/756).
+    """
+    backend = _Recording(TYPES)
+
+    assert backend.filter_at_source(filter_, "orders") == at_source
+
+
+@pytest.mark.parametrize(
+    "filter_",
+    [
+        {"column": "status", "value": "ok"},
+        {"column": "status", "value": ["ok"], "operator": "IN"},
+        {"column": "status", "value": "o%", "operator": "LIKE"},
+        {"column": "amount", "value": 0, "operator": "!="},
+        {"column": "status", "value": None, "operator": "!="},
+        {"column": "d", "value": "2024-01-10", "type": "date", "operator": ">="},
+    ],
+)
+def test_other_filters_are_exact_without_looking_up_the_types(filter_: dict[str, object]) -> None:
+    """`=`, `IN` and `LIKE` select DuckDB's rows and maybe more (https://github.com/ottogroup/koality/issues/508)."""
+    backend = _Recording(TYPES)
+
+    assert backend.filter_at_source(filter_, "orders") == "exact"
+    assert backend.sent == []
+
+
+def test_a_text_column_named_as_another_column_but_in_case_counts() -> None:
+    """`STATUS` (text) and `"status"` (a number) are both `status` to a filter's names, so it may be the text one."""
+    backend = _Recording("SELECT * FROM (VALUES ('STATUS', 'TEXT'), ('status', 'NUMBER')) t(column_name, data_type)")
+
+    assert backend.filter_at_source({"column": "STATUS", "value": "ok", "operator": "!="}, "orders") == "none"
+
+
+def test_the_types_are_looked_up_once_per_table() -> None:
+    """In INFORMATION_SCHEMA, as `column_types` does."""
+    backend = _Recording(TYPES)
+
+    for _ in range(2):
+        backend.filter_at_source({"column": "status", "value": "ok", "operator": "!="}, "orders")
+        backend.filter_at_source({"column": "created_at", "value": "2024", "operator": ">"}, "orders")
+
+    assert len(backend.sent) == 1
+
+
+def test_a_failed_type_lookup_applies_the_filter_in_duckdb(caplog: pytest.LogCaptureFixture) -> None:
+    """The column may be text, with a collation."""
+    backend = _Recording(errors=["SQL compilation error: Information schema not available"])
+
+    assert backend.filter_at_source({"column": "created_at", "value": "2024", "operator": ">"}, "orders") == "none"
+    assert "Could not look up the column types of orders in Snowflake" in caplog.text
+
+
+def test_the_fetch_query_leaves_a_text_filter_on_a_collated_column_to_duckdb() -> None:
+    """Also without aggregate_at_source: rows the source drops can't be brought back."""
+    config = Config.model_validate(
+        {
+            "name": "sf",
+            "database_setup": "",
+            "database_accessor": "sf",
+            "defaults": {
+                "table": "orders",
+                "filters": {
+                    "day": {"column": "d", "value": "2024-01-10", "type": "date"},
+                    "open": {"column": "status", "value": "ok", "operator": "!="},
+                },
+            },
+            "check_bundles": [
+                {"name": "b", "checks": [{"check_type": "CountCheck", "check_column": "*", "lower_threshold": 2}]},
+            ],
+        },
+    )
+    (check,) = create_checks(config)
+    backend = _Recording(TYPES)
+
+    query = fetch_query("orders", data_requirements([check])["orders"], backend)
+
+    assert " ".join(query.split()) == "SELECT d, status FROM orders WHERE (CAST(d AS DATE) = DATE '2024-01-10')"

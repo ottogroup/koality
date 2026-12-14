@@ -3,7 +3,7 @@ SELECT
 
             CASE
                 WHEN COUNT(*) = 0 THEN 0.0
-                ELSE COUNTIF(amount IS NULL) / COUNT(*)
+                ELSE COUNTIF(amount IS NULL) * 1e0 / COUNT(*)
             END AS amount_null_ratio_3d
 
         FROM
@@ -28,4 +28,4 @@ CASE WHEN COUNT(*) = 0 THEN 0.0 ELSE (COUNT(*) - COUNT(amount)) * 1e0 / COUNT(*)
 CASE WHEN COUNT(*) = 0 THEN 0.0 ELSE (COUNT(*) - COUNT(amount)) * 1e0 / COUNT(*) END
 
 -- source aggregate (snowflake)
-CASE WHEN COUNT(*) = 0 THEN 0.0 ELSE (COUNT(*) - COUNT(amount)) * 1e0 / COUNT(*) END
+CASE WHEN COUNT(*) = 0 THEN 0.0 ELSE (COUNT(*) - COUNT(amount)) * CAST(1 AS DOUBLE) / COUNT(*) END
