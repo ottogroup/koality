@@ -2037,8 +2037,11 @@ class Config(BaseModel):
 
     # Alert URLs are secrets, and pydantic only takes hide_input_in_errors from the model validated (not from a nested
     # AlertConfig): no error repeats its input, which may be a mapping holding them, e.g. the defaults with an unknown
-    # key (https://github.com/ottogroup/koality/issues/279)
-    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    # key (https://github.com/ottogroup/koality/issues/279). An infinite or NaN float that isn't a threshold (e.g. a
+    # filter's value, a global default's threshold) is written to JSON as JavaScript's Infinity, -Infinity or NaN,
+    # which pydantic and Python's json read back as the float: not as null, nor as text, which such a value may be
+    # too (https://github.com/ottogroup/koality/issues/722); pydantic takes it only from the model written
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True, ser_json_inf_nan="constants")
 
     @classmethod
     def from_yaml(cls, text: str, path: Path | str | None = None) -> Self:
@@ -2228,12 +2231,11 @@ class Config(BaseModel):
                         if "drop_filters" in check
                         else bundle_dropped
                     )
-                    merged["filters"] = cls._merge_filters(
+                    merged["filters"] = cls._check_filters(
+                        check.get("filters", {}),
                         {name: config for name, config in global_filters.items() if name not in dropped},
                         {name: config for name, config in bundle_filters.items() if name not in dropped},
-                        check.get("filters", {}),
                     )
-                    _drop_inherited_nulls(merged["filters"], check.get("filters"))
                     _drop_inherited_table_nulls(merged, check)
                     # Key by key, as the filters, a type alone being the checked column's
                     cls._merge_cast(
@@ -2307,6 +2309,19 @@ class Config(BaseModel):
                 value = value.model_dump(exclude_unset=True)
             result = {**result, **value} if isinstance(result, dict) and isinstance(value, dict) else value
         return result
+
+    @classmethod
+    def _check_filters(cls, own: object, *defaults: dict) -> object:
+        """Return a check's `own` filters merged into those of its `defaults` (see `_merge_filters`).
+
+        Filters that aren't a mapping (e.g. `filters: 5`) as they are, for the check's validation to report
+        (https://github.com/ottogroup/koality/issues/727); empty ones (e.g. `filters: []`) are none, as before.
+        """
+        if own and not isinstance(own, dict):
+            return own
+        merged = cls._merge_filters(*defaults, own if isinstance(own, dict) else {})
+        _drop_inherited_nulls(merged, own)
+        return merged
 
     @staticmethod
     def _merge_filters(*filter_dicts: dict) -> dict:

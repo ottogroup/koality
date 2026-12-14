@@ -429,6 +429,32 @@ def test_malformed_checks_are_a_validation_error(patch: dict) -> None:
         Config.model_validate(_config(**patch))
 
 
+@pytest.mark.parametrize("filters", [5, [1], "abc"])
+@pytest.mark.parametrize(
+    ("level", "location"),
+    [
+        ("check", ("check_bundles", 0, "checks", 0, "CountCheck", "filters")),
+        ("bundle", ("check_bundles", 0, "defaults", "filters")),
+        ("defaults", ("defaults", "filters")),
+    ],
+)
+def test_filters_that_arent_a_mapping_are_a_validation_error(filters: object, level: str, location: tuple) -> None:
+    """Not an AttributeError of the defaults' merge (https://github.com/ottogroup/koality/issues/727)."""
+    patch = {"defaults": {"filters": filters}} if level == "bundle" else {"filters": filters}
+    with pytest.raises(ValidationError) as exc_info:
+        Config.model_validate(_config(**{level: patch}))
+    assert [(error["loc"], error["type"]) for error in exc_info.value.errors()] == [(location, "dict_type")]
+
+
+@pytest.mark.parametrize("filters", [None, [], ""])
+def test_empty_filters_of_a_check_take_the_defaults(filters: object) -> None:
+    """As before https://github.com/ottogroup/koality/issues/727."""
+    config = Config.model_validate(
+        _config(defaults={"filters": {"d": {"column": "d", "value": "x"}}}, check={"filters": filters}),
+    )
+    assert list(config.check_bundles[0].checks[0].filters) == ["d"]
+
+
 def test_persist_results_overwrite_on_check_is_unknown_key() -> None:
     """Test that `-o check_bundles.<b>.0.persist_results=...` is set as a field, not treated as a filter."""
     config = _config()

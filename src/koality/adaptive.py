@@ -214,7 +214,8 @@ def _window(check: DataQualityCheck) -> tuple[dt.date, dt.date]:
     config = check.adaptive_thresholds
     end = check_date(check)
     days = config.window_days if config is not None else 0
-    return end - dt.timedelta(days=days), end
+    # From 0001-01-01 at the earliest (https://github.com/ottogroup/koality/issues/699)
+    return end - dt.timedelta(days=min(days, (end - dt.date.min).days)), end
 
 
 def _key(check: DataQualityCheck) -> tuple:

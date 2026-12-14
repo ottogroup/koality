@@ -382,6 +382,41 @@ def test_a_sole_date_columns_far_date_isnt_profiled(caplog: pytest.LogCaptureFix
     assert "2024-03-05 instead (or profile all rows with --no_date_column)" in caplog.text
 
 
+def test_infinite_dates_arent_the_latest_date(caplog: pytest.LogCaptureFixture) -> None:
+    """DuckDB's infinite dates, read as 9999-12-31 and 0001-01-01, are no date (https://github.com/ottogroup/koality/issues/717)."""
+    conn = duckdb.connect()
+    conn.execute("CREATE TABLE only_infinite AS SELECT * FROM (VALUES ('infinity'::DATE), ('-infinity'::DATE)) t(d)")
+    conn.execute(
+        "CREATE TABLE mixed AS SELECT * FROM (VALUES ('infinity'::TIMESTAMP), (TIMESTAMP '2024-03-05 10:00')) t(d)",
+    )
+    backend = DuckDBBackend(conn, "", None)
+
+    assert init._choose_date(backend, "only_infinite", ["d"]) == (None, None, "")  # noqa: SLF001
+    assert init._choose_date(backend, "mixed", ["d"]) == (  # noqa: SLF001
+        "d",
+        "2024-03-05",
+        "WHERE CAST(d AS DATE) = DATE '2024-03-05'",
+    )
+    assert "9999-12-31" not in caplog.text
+
+
+def test_a_database_setup_ending_in_a_select(tmp_path: Path) -> None:
+    """Runs to its end, and leaves no unfinished result on the connection (https://github.com/ottogroup/koality/issues/728)."""
+    setup = "CREATE TABLE t AS SELECT i AS x FROM range(5) r(i); SELECT * FROM t"
+    exit_code, out = _invoke("init", "--table", "t", "--database_setup", setup, "--output", str(tmp_path / "c.yaml"))
+    assert exit_code == EXIT_OK, out
+
+    exit_code, out = _invoke(
+        "init",
+        "--table",
+        "t",
+        "--database_setup",
+        "CREATE TABLE t AS SELECT 1 AS x; SELECT error('boom')",
+    )
+    assert exit_code != EXIT_OK
+    assert "boom" in out
+
+
 def test_checks_whose_thresholds_couldnt_fail_arent_proposed(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     """But named in the header, and an incomplete day is warned of (https://github.com/ottogroup/koality/issues/657).
 

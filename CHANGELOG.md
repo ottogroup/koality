@@ -18,6 +18,9 @@ Types of changes:
 
 ### Added
 
+- `-o` sets the configuration's own settings too: `name`, `database_setup`, `database_accessor`,
+  `extension_directory` and `time_zone`, e.g. `-o database_accessor=prod_db` for another environment's database
+  ([#700](https://github.com/ottogroup/koality/issues/700))
 - `CheckExecutor.close()` and `with CheckExecutor(config) as executor:` close the connection the executor created,
   with what its `database_setup` attached, so another executor of the configuration can attach the same files; a
   connection passed in stays open. `koality validate --connect`, `explain --connect` and the Python examples use it
@@ -341,6 +344,26 @@ Types of changes:
 
 ### Fixed
 
+- A `TIMESTAMP WITH TIME ZONE` value a check's query returns (e.g. in a failed check's diagnostics and failing keys) is
+  read without Python's time zones, which Windows lacks without the `tzdata` package: it errored there
+  ([#724](https://github.com/ottogroup/koality/issues/724))
+- A `database_setup` ending in a `SELECT` runs it: its error, e.g. of a file a table function can't read, was never
+  raised; `koality init` failed on the next query after such a setup
+  ([#728](https://github.com/ottogroup/koality/issues/728))
+- A check's `filters` that isn't a mapping (e.g. `filters: 5`) is a validation error, not an `AttributeError`
+  ([#727](https://github.com/ottogroup/koality/issues/727))
+- A configuration's JSON reads back as the configuration also with an infinite or NaN value other than a check's
+  threshold (e.g. a global default's threshold, a filter's value, a RangeRatioCheck's bound, a `value_set`'s value):
+  `Config.model_dump_json` writes it as JavaScript's `Infinity`, `-Infinity` or `NaN`, which pydantic and Python's
+  `json` read, not as `null`; `koality print` writes a global default's `.inf`, not `null`
+  ([#722](https://github.com/ottogroup/koality/issues/722))
+- A date filter's day whose window or day after is beyond 0001-01-01 or 9999-12-31 (e.g. a DateGapCheck's window
+  before 0001-01-02, a FreshnessCheck on 9999-12-31) is a configuration error naming the check, not an
+  `OverflowError`'s traceback; `adaptive_thresholds` of a day near 0001-01-01 read the days since
+  ([#699](https://github.com/ottogroup/koality/issues/699))
+- `koality init` passes over DuckDB's (and Postgres') infinite dates, read as 9999-12-31 or 0001-01-01, when it chooses
+  the day to profile: it profiled that day, which no row has
+  ([#717](https://github.com/ottogroup/koality/issues/717))
 - Postgres: a filter with negative infinity (`x > -inf`, `value: "-inf"`, also in an `IN` list) selects DuckDB's rows:
   the `postgres` extension sent it as `'inf'` in the filter it pushes into its scan, so `x > -inf` selected no rows
   and `x = -inf` the `+Infinity` ones. Such a filter is applied in DuckDB only, and a check with it isn't computed at

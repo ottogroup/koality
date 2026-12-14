@@ -330,6 +330,7 @@ def _selection_options(verb: str) -> Callable[[Callable[..., Any]], Callable[...
     multiple=True,
     help="Override filter values in defaults. Format: filter_name=value. "
     "Overwrites propagate to all checks. Can be used multiple times. "
+    "Also the configuration's name, database_setup, database_accessor, extension_directory and time_zone. "
     "Example: -o partition_date=2023-01-01 -o shop_id=SHOP02",
 )
 @click.option(
@@ -826,7 +827,7 @@ def _overwrite_level(config_dict: dict[str, Any], parts: list[str], bundle_looku
     return 2 if end is not None and parts[end:] and parts[end].isdecimal() else 1
 
 
-def _apply_single_overwrite(
+def _apply_single_overwrite(  # noqa: C901 - a branch per level
     config_dict: dict[str, Any],
     parts: list[str],
     value: str,
@@ -896,11 +897,33 @@ def _apply_single_overwrite(
         _set_value_at_path(config_dict["defaults"], parts[1:], value, is_check_level=False, path=path)
         return
 
+    name = parts[0]
+    if (
+        len(parts) == 1
+        and name in _CONFIG_SETTINGS
+        and not (_is_default_filter(config_dict, name) or _filter_paths(config_dict, name))
+    ):
+        # The configuration's own, e.g. the source database per environment
+        # (https://github.com/ottogroup/koality/issues/700)
+        config_dict[name] = value
+        return
+
     # Default: apply to global defaults (implicit)
     if config_dict.get("defaults") is None:
         config_dict["defaults"] = {}
     _reject_unknown_name(config_dict, parts, path)
     _set_value_at_path(config_dict["defaults"], parts, value, is_check_level=False, path=path)
+
+
+# The configuration's settings -o sets (as text); not its defaults, bundles, extensions or included files
+_CONFIG_SETTINGS = frozenset({"name", "database_setup", "database_accessor", "extension_directory", "time_zone"})
+
+
+def _is_default_filter(config_dict: dict[str, Any], name: str) -> bool:
+    """Return whether `name` is a filter of the global defaults, which `-o <name>=...` sets."""
+    defaults = config_dict.get("defaults")
+    filters = defaults.get("filters") if isinstance(defaults, dict) else None
+    return isinstance(filters, dict) and name in filters
 
 
 def _reject_unknown_name(config_dict: dict[str, Any], parts: list[str], path: str) -> None:
@@ -914,11 +937,17 @@ def _reject_unknown_name(config_dict: dict[str, Any], parts: list[str], path: st
         # Left for the validation to report, resp. set
         return
     name = parts[0]
-    if name in Config.model_fields:
-        msg = f"Can't set {path}: -o sets the defaults' settings and filters, not the configuration's {name}"
-        raise click.BadParameter(msg)
     if paths := _filter_paths(config_dict, name):
         msg = f"Can't set {path}: {name!r} is a filter of a bundle or check: set {' or '.join(paths)}"
+        raise click.BadParameter(msg)
+    if name in _CONFIG_SETTINGS:
+        msg = f"Can't set {path}: {name} is the configuration's, not the defaults': set it with -o {name}=..."
+        raise click.BadParameter(msg)
+    if name in Config.model_fields:
+        msg = (
+            f"Can't set {path}: -o sets the defaults' settings and filters and the configuration's "
+            f"{', '.join(sorted(_CONFIG_SETTINGS))}, not its {name}"
+        )
         raise click.BadParameter(msg)
     names = [str(filter_name) for filter_name in filters]
     msg = (
@@ -1850,6 +1879,8 @@ def init(  # noqa: C901, PLR0912, PLR0915
             setup = substitute_variables(database_setup, variables)
             with warning_of_created_databases(setup, variables.values()):
                 duckdb_client.execute(setup)
+                # A last SELECT to its end, also its error (https://github.com/ottogroup/koality/issues/728)
+                duckdb_client.complete()
             notes: list[str] = []
             config, day = propose_config(
                 duckdb_client,
@@ -2137,6 +2168,7 @@ def extensions_list(extension_directory: str | None) -> None:
     multiple=True,
     help="Override filter values in defaults. Format: filter_name=value. "
     "Overwrites propagate to all checks. Can be used multiple times. "
+    "Also the configuration's name, database_setup, database_accessor, extension_directory and time_zone. "
     "Example: -o partition_date=2023-01-01 -o shop_id=SHOP02",
 )
 @click.option(
@@ -2241,8 +2273,8 @@ def print_config(
 def _config_json(config: Config, indent: int, *, ensure_ascii: bool = False) -> str:
     """Return `config` as JSON that koality reads back: an infinite number (an open threshold) as 1e999.
 
-    Pydantic writes infinity as null, which a filter reads as IS NULL (an open threshold as the text "Infinity"), and
-    JSON has no literal for it; 1e999 overflows to
+    Pydantic's JSON writes infinity as JavaScript's Infinity (an open threshold as the text "Infinity"), which strict
+    JSON readers reject, and JSON has no literal for it; 1e999 overflows to
     infinity in readers that parse numbers as IEEE 754 doubles (Python's, JavaScript's, koality's YAML loader), while
     strict ones (e.g. Go's, serde_json) reject it (https://github.com/ottogroup/koality/issues/436). With
     `ensure_ascii`, non-ASCII text as escapes; a lone surrogate, which no encoding writes, always is

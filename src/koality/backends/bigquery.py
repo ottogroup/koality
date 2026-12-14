@@ -23,6 +23,7 @@ from koality.backends.base import (
 from koality.exceptions import DatabaseError, KoalityError
 from koality.utils import (
     EPOCH_FORMATS,
+    fetch_rows,
     format_bytes,
     format_filter_value,
     literal_with,
@@ -484,7 +485,8 @@ class BigQueryBackend(Backend):
             f"AND `METRIC_NAME` IN ({metrics}){keys} AND `RESULT` <> 'ERROR' AND `VALUE` IS NOT NULL"
         )
         try:
-            rows = self.query(sql).fetchall()
+            # INSERT_TIMESTAMP without Python's time zones (https://github.com/ottogroup/koality/issues/724)
+            rows = fetch_rows(self.query(sql))
         except duckdb.Error as e:
             if _is_table_not_found(e):
                 # No run has written results yet
