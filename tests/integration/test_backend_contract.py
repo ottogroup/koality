@@ -3315,6 +3315,78 @@ def test_a_text_filter_selecting_fewer_rows_at_sql_server_selects_duckdb_s(
     }
 
 
+# Rows of SQL Server and DuckDB with text its collation and its LIKE's character classes read otherwise
+COLLATED_ROWS = ("ok", "OK", "ok ", "x", "a[x]b", "axb", "a[x]", "ab", "a_b", "[a-z]1", "x[^a]")
+# LIKE patterns with brackets, a character class in T-SQL (https://github.com/ottogroup/koality/issues/730)
+BRACKET_PATTERNS = ("%[x]%", "a[x]%", "%[x]", "a[x]_", "a[x]%b", "[a-z]%", "%[^a]%", "_[x]%")
+
+
+@pytest.mark.services
+@pytest.mark.parametrize("at_source", [False, True])
+def test_a_table_qualified_into_sql_server_and_a_bracket_pattern_select_duckdb_s_rows(
+    at_source: bool,  # noqa: FBT001
+    sqlserver_service: Service,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """Not by SQL Server's collation, also of a table qualified into it from a DuckDB accessor, nor its LIKE's classes.
+
+    https://github.com/ottogroup/koality/issues/715, https://github.com/ottogroup/koality/issues/730
+    """
+    setup = sqlserver_service.database_setup
+    rows = ", ".join(f"('2024-01-10', N{sql_literal(text)})" for text in COLLATED_ROWS)
+    conn = _connect(setup)
+    try:
+        for statement in (
+            "DROP TABLE IF EXISTS dbo.collated",
+            "CREATE TABLE dbo.collated (d DATE, s NVARCHAR(10))",
+            f"INSERT INTO dbo.collated VALUES {rows}",  # noqa: S608
+        ):
+            conn.execute("SELECT mssql_exec('src', ?)", [statement]).fetchall()
+    finally:
+        conn.close()
+    filters = {
+        "not_equal": {"column": "s", "operator": "!=", "value": "ok"},
+        "equal": {"column": "s", "value": "ok"},
+        **{
+            f"like_{index}": {"column": "s", "operator": "LIKE", "value": p} for index, p in enumerate(BRACKET_PATTERNS)
+        },
+    }
+    checks = [
+        {"check_type": "CountCheck", "check_column": "*", "metric_name": name, "filters": {name: f}}
+        for name, f in filters.items()
+    ]
+    checks.append({"check_type": "DistinctRatioCheck", "check_column": "s", "metric_name": "distinct"})
+    local = "ATTACH ':memory:' AS loc"
+    results = {}
+    for accessor, table in (("src", "collated"), ("loc", "src.dbo.collated")):
+        config = Config.model_validate(
+            {
+                "name": "collated",
+                "database_setup": f"{setup}; {local}",
+                "database_accessor": accessor,
+                "defaults": {"table": table, "filters": DATE_FILTER, "aggregate_at_source": at_source},
+                "check_bundles": [{"name": "b", "checks": [{**check, "lower_threshold": 0} for check in checks]}],
+            },
+        )
+        executor = make_executor(config)
+        executor.run()
+        assert not executor.check_errored, executor.result_dicts
+        results[accessor] = {result["METRIC_NAME"]: result["VALUE"] for result in executor.result_dicts}
+
+    duckdb_rows = duckdb.connect().execute("CREATE TABLE t (s VARCHAR)")
+    duckdb_rows.executemany("INSERT INTO t VALUES (?)", [[text] for text in COLLATED_ROWS])
+    expected = {
+        name: float(
+            duckdb_rows.execute(
+                f"SELECT COUNT(*) FROM t WHERE s {f.get('operator', '=')} {sql_literal(f['value'])}",  # noqa: S608
+            ).fetchall()[0][0],
+        )
+        for name, f in filters.items()
+    }
+    expected["distinct"] = float(len(set(COLLATED_ROWS))) / len(COLLATED_ROWS)
+    assert results == {"src": expected, "loc": expected}
+
+
 # The same rows in SQL Server and in DuckDB: k, s, amount
 DIFF_ROWS = "(1, 'ok', 10.0), (2, 'OK', 20.0), (3, 'ok ', 30.0), (4, 'x', 40.0)"
 
@@ -3670,6 +3742,153 @@ def test_a_filter_value_with_a_backslash_at_mysql_selects_duckdb_s_rows(
 
 @pytest.mark.services
 @pytest.mark.parametrize("at_source", [False, True])
+def test_a_backslash_value_at_mysql_without_an_accessor_or_through_a_view_selects_duckdb_s_rows(
+    at_source: bool,  # noqa: FBT001
+    mysql_service: Service,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """DuckDB pushes the filter into the extension's scan of a qualified table or under a view, too.
+
+    https://github.com/ottogroup/koality/issues/713
+    """
+    setup = mysql_service.database_setup
+    rows = ", ".join(
+        f"('2024-01-10', '{text.replace(chr(92), chr(92) * 2)}', '2024-01-10 {8 + hour:02}:00')"
+        for hour, text in enumerate(BACKSLASH_TEXTS)
+    )
+    conn = _connect(setup)
+    try:
+        for statement in (
+            "DROP TABLE IF EXISTS paths",
+            "CREATE TABLE paths (d DATE, s VARCHAR(20), ts DATETIME)",
+            f"INSERT INTO paths VALUES {rows}",  # noqa: S608
+        ):
+            conn.execute(f"CALL mysql_execute('src', {sql_literal(statement)})")
+    finally:
+        conn.close()
+    views = (
+        "ATTACH ':memory:' AS loc; CREATE VIEW loc.v AS SELECT * FROM src.paths; "
+        'CREATE VIEW loc."v of v" AS SELECT d, s, ts FROM v'
+    )
+    checks = [
+        {"check_type": "CountCheck", "check_column": "*", "metric_name": name, "filters": {name: f}}
+        for name, f in BACKSLASH_FILTERS.items()
+    ]
+    checks.append(
+        {
+            "check_type": "FreshnessCheck",
+            "check_column": "ts",
+            "unit": "hours",
+            "filters": {"s": BACKSLASH_FILTERS["equal"]},
+        },
+    )
+    results = {}
+    for accessor, table in (("", "src.paths"), ("loc", "v"), ("loc", '"v of v"')):
+        config = Config.model_validate(
+            {
+                "name": "pushed-elsewhere",
+                "database_setup": f"{setup}; {views}",
+                "database_accessor": accessor,
+                "defaults": {"table": table, "filters": DATE_FILTER, "aggregate_at_source": at_source},
+                "check_bundles": [{"name": "b", "checks": [{**check, "lower_threshold": 0} for check in checks]}],
+            },
+        )
+        executor = make_executor(config)
+        executor.run()
+        assert not executor.check_errored, executor.result_dicts
+        results[table] = {result["METRIC_NAME"]: result["VALUE"] for result in executor.result_dicts}
+
+    # DuckDB's, as at the accessor's own table (`test_a_filter_value_with_a_backslash_at_mysql_selects_duckdb_s_rows`)
+    expected = {
+        "equal": 2.0,
+        "not_equal": 3.0,
+        "trailing": 1.0,
+        "like": 3.0,
+        "injected": 1.0,
+        "ts_freshness_hours": 15.0,
+    }
+    assert results == dict.fromkeys(("src.paths", "v", '"v of v"'), expected)
+
+
+@pytest.mark.services
+@pytest.mark.parametrize("service", ["mysql_service", "postgres_service"])
+@pytest.mark.parametrize("identifier", ["A\\B", "A\\"])
+def test_the_history_of_an_identifier_with_a_backslash_in_mysql_or_postgres_sets_adaptive_thresholds(
+    service: str,
+    identifier: str,
+    request: pytest.FixtureRequest,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """Its key isn't sent to a source reading a backslash as an escape (https://github.com/ottogroup/koality/issues/737).
+
+    Postgres with standard_conforming_strings off, as MySQL always.
+    """
+    setup = request.getfixturevalue(service).database_setup
+    postgres = service == "postgres_service"
+    if postgres:
+        conn = _connect(setup)
+        try:
+            conn.execute("CALL postgres_execute('src', 'ALTER DATABASE koality SET standard_conforming_strings = off')")
+        finally:
+            conn.close()
+    # 10 rows on the first day, a row more each day after
+    orders = (
+        f"CREATE TABLE orders AS SELECT {sql_literal(identifier)} AS shop_id, DATE '2024-01-01' + d::INT AS day, "  # noqa: S608
+        "i AS id FROM range(0, 6) r(d), range(0, 10 + d) q(i)"
+    )
+    config = Config.model_validate(
+        {
+            "name": "history",
+            "database_setup": f"{setup}; DROP TABLE IF EXISTS src.dqm_history; {orders}",
+            "database_accessor": "",
+            "defaults": {
+                "result_table": "dqm_history",
+                "result_accessor": "src",
+                "filters": {
+                    "shop": {"column": "shop_id", "value": identifier, "type": "identifier"},
+                    "day": {"column": "day", "value": "2024-01-01", "type": "date"},
+                },
+            },
+            "check_bundles": [
+                {
+                    "name": "b",
+                    "checks": [
+                        {
+                            "check_type": "CountCheck",
+                            "table": "orders",
+                            "check_column": "*",
+                            "adaptive_thresholds": {
+                                "method": "pct_change",
+                                "factor": 0.5,
+                                "window_days": 5,
+                                "min_history": 2,
+                            },
+                        },
+                    ],
+                },
+            ],
+        },
+    )
+    try:
+        results = make_executor(config).run([dt.date(2024, 1, day) for day in range(1, 6)])
+    finally:
+        if postgres:
+            conn = _connect(setup)
+            try:
+                conn.execute("CALL postgres_execute('src', 'ALTER DATABASE koality RESET standard_conforming_strings')")
+            finally:
+                conn.close()
+
+    # From the third day on, half and one and a half times the mean of the days before (10, 11; 10, 11, 12; ...)
+    assert [(result["LOWER_THRESHOLD"], result["UPPER_THRESHOLD"]) for result in results[2:]] == [
+        (5.25, 15.75),
+        (5.5, 16.5),
+        (5.75, 17.25),
+    ]
+
+
+@pytest.mark.services
+@pytest.mark.parametrize("at_source", [False, True])
 def test_a_filter_value_with_a_backslash_at_postgres_without_standard_strings_selects_duckdb_s_rows(
     at_source: bool,  # noqa: FBT001
     postgres_service: Service,
@@ -3700,6 +3919,36 @@ def test_a_filter_value_with_a_backslash_at_postgres_without_standard_strings_se
             conn.execute("CALL postgres_execute('src', 'ALTER DATABASE koality RESET standard_conforming_strings')")
         finally:
             conn.close()
+
+    assert values == {"equal": 2.0, "not_equal": 3.0, "trailing": 1.0, "like": 3.0, "injected": 1.0}
+
+
+@pytest.mark.services
+@pytest.mark.parametrize("at_source", [False, True])
+def test_a_filter_value_with_a_backslash_at_clickhouse_selects_duckdb_s_rows(
+    at_source: bool,  # noqa: FBT001
+    clickhouse_service: Service,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """ClickHouse reads a backslash in a string literal as an escape, as MySQL does.
+
+    https://github.com/ottogroup/koality/issues/716
+    """
+    setup = clickhouse_service.database_setup
+    rows = ", ".join(f"('2024-01-10', {sql_literal(text.replace(chr(92), chr(92) * 2))})" for text in BACKSLASH_TEXTS)
+    conn = _connect(setup)
+    try:
+        for statement in (
+            "DROP TABLE IF EXISTS paths",
+            "CREATE TABLE paths (d Date, s String) ENGINE = MergeTree ORDER BY d",
+            f"INSERT INTO paths VALUES {rows}",  # noqa: S608
+        ):
+            conn.execute("CALL clickhouse_execute('src', ?)", [statement])
+        assert sorted(text for (text,) in conn.execute("SELECT s FROM src.paths").fetchall()) == sorted(BACKSLASH_TEXTS)
+    finally:
+        conn.close()
+
+    values = _values_per_filter(setup, "paths", BACKSLASH_FILTERS, make_executor, at_source=at_source)
 
     assert values == {"equal": 2.0, "not_equal": 3.0, "trailing": 1.0, "like": 3.0, "injected": 1.0}
 
