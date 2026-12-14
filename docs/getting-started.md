@@ -276,7 +276,7 @@ check_bundles:
 
 `--from` and `--to` run the checks once per day of a range, oldest first, in one call: a backfill after an outage, a
 first look at how the thresholds would have done, or the history `adaptive_thresholds` need (`min_history` earlier
-results), e.g. without alerts:
+results; with `period`, of every `period`th day), e.g. without alerts:
 
 ```bash
 koality run --config_path checks.yaml --from 2024-01-01 --to 2024-01-31 --no-alerts

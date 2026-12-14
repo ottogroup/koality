@@ -18,6 +18,10 @@ Types of changes:
 
 ### Added
 
+- `adaptive_thresholds` take a `period` (as `RelChangeCheck`'s), e.g. 7: only the same weekday before the check's
+  date makes up its history, so data with a weekly pattern doesn't fail every weekend; `window_days` then defaults to
+  28 such days (28 × `period`), `min_history` counts them (by default 7, or `window_days // period` if fewer), and
+  `koality explain` shows it ([#629](https://github.com/ottogroup/koality/issues/629))
 - `CheckExecutor.close()` and `with CheckExecutor(config) as executor:` close the connection the executor created,
   with what its `database_setup` attached, so another executor of the configuration can attach the same files; a
   connection passed in stays open. `koality validate --connect`, `explain --connect` and the Python examples use it

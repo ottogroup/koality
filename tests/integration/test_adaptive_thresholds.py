@@ -315,6 +315,7 @@ def test_a_checks_adaptive_thresholds_are_merged_with_the_defaults_key_by_key() 
     assert check.adaptive_thresholds.model_dump() == {
         "method": "zscore",
         "window_days": 21,
+        "period": 1,
         "factor": None,
         "how": "upper",
         "min_history": 3,
@@ -437,3 +438,27 @@ def test_the_history_of_other_tables_columns_and_identifiers_isnt_read(conn: duc
         patch.setattr(DuckDBBackend, "read_results", counted)
         assert _run(conn, DAY, {"method": "iqr", "window_days": 14})["RESULT"] == "FAIL"
     assert read == [10]
+
+
+@pytest.mark.parametrize(("period", "expected"), [(7, "SUCCESS"), (1, "FAIL")])
+def test_period_compares_with_the_same_weekday_only(period: int, expected: str) -> None:
+    """A weekly pattern: 10 to 12 rows on each 7th day, 100 on the others; with period 7, DAY's 11 rows are as usual.
+
+    https://github.com/ottogroup/koality/issues/629
+    """
+    connection = duckdb.connect(":memory:")
+    connection.execute("CREATE TABLE orders (d DATE, shop VARCHAR)")
+    for offset in range(1, 22):
+        rows = 9 + offset // 7 if offset % 7 == 0 else 100
+        day = DAY - dt.timedelta(days=offset)
+        connection.execute(f"INSERT INTO orders SELECT DATE '{day}', 'S1' FROM range({rows})")  # noqa: S608
+    connection.execute(f"INSERT INTO orders SELECT DATE '{DAY}', 'S1' FROM range(11)")  # noqa: S608
+    for offset in range(21, 0, -1):
+        _run(connection, DAY - dt.timedelta(days=offset), None, lower_threshold=0)
+
+    result = _run(connection, DAY, {"window_days": 21, "period": period, "min_history": 3})
+
+    assert result["RESULT"] == expected
+    if period == 7:
+        # The quartiles of 10, 11 and 12 (10.5 and 11.5), ± 1.5 times their difference
+        assert (result["LOWER_THRESHOLD"], result["UPPER_THRESHOLD"]) == (9.0, 13.0)
