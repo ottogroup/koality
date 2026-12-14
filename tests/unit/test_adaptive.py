@@ -5,6 +5,7 @@ import datetime as dt
 import logging
 import math
 
+import duckdb
 import pytest
 from pydantic import ValidationError
 
@@ -318,6 +319,62 @@ def test_a_backend_passing_on_its_keyword_arguments_gets_no_result_keys() -> Non
     apply_adaptive_thresholds([check], _Forwarding(_rows(HISTORY, ["SUCCESS"] * len(HISTORY))), "results")
 
     assert check.lower_threshold > -math.inf
+
+
+class _RecordingConnection:
+    """A DuckDB connection recording the statements it executes."""
+
+    def __init__(self, connection: duckdb.DuckDBPyConnection) -> None:
+        self.connection = connection
+        self.statements: list[str] = []
+
+    def execute(self, sql: str, parameters: object = None) -> duckdb.DuckDBPyConnection:
+        self.statements.append(sql)
+        return self.connection.execute(sql, parameters)
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self.connection, name)
+
+
+@pytest.mark.parametrize("catalog_type", ["duckdb", "mysql", "postgres"])
+def test_a_history_key_with_a_backslash_isn_t_sent_to_a_source_reading_it_as_an_escape(
+    catalog_type: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its key part is selected by `koality.adaptive` instead (https://github.com/ottogroup/koality/issues/737).
+
+    DuckDB would push the condition into the mysql or postgres extension's scan, which writes the backslash unescaped.
+    """
+    connection = duckdb.connect()
+    connection.execute("ATTACH ':memory:' AS res")
+    connection.execute(
+        'CREATE TABLE res.results ("DATE" DATE, METRIC_NAME VARCHAR, "TABLE" VARCHAR, "COLUMN" VARCHAR, '
+        'IDENTIFIER VARCHAR, "VALUE" DOUBLE, "RESULT" VARCHAR, INSERT_TIMESTAMP TIMESTAMP)',
+    )
+    connection.execute(
+        "INSERT INTO res.results VALUES (DATE '2024-01-09', 'row_count', 'orders', '*', 'shop=A\\', 1, 'SUCCESS', "
+        "TIMESTAMP '2024-01-10 00:00:00'), (DATE '2024-01-09', 'row_count', 'orders', '*', 'shop=B', 2, 'SUCCESS', "
+        "TIMESTAMP '2024-01-10 00:00:00')",
+    )
+    backend = DuckDBBackend(connection, "res", None)
+    monkeypatch.setattr(backend, "_database_of", lambda _table: (None, catalog_type))
+    recording = _RecordingConnection(connection)
+    backend.duckdb_client = recording  # ty: ignore[invalid-assignment]
+
+    rows = backend.read_results(
+        "results",
+        "IDENTIFIER",
+        ["row_count"],
+        (dt.date(2024, 1, 1), dt.date(2024, 1, 10)),
+        result_keys=[("row_count", "orders", "*", "shop=A\\")],
+    )
+
+    (read,) = [sql for sql in recording.statements if "METRIC_NAME" in sql]
+    escapes = catalog_type != "duckdb"
+    assert ('"IDENTIFIER" IN' not in read) is escapes
+    assert '"TABLE" IN' in read
+    # The other identifier's row too where its condition isn't sent
+    assert sorted(row["IDENTIFIER"] for row in rows) == (["shop=A\\", "shop=B"] if escapes else ["shop=A\\"])
 
 
 def test_period_keeps_the_days_a_multiple_of_it_before_the_check_s_date() -> None:

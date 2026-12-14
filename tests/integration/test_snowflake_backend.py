@@ -94,14 +94,17 @@ def test_checks_run_on_rows_fetched_through_snowflake_query(client: duckdb.DuckD
 
 
 def test_aggregates_computed_at_the_source_equal_those_of_fetched_rows(client: duckdb.DuckDBPyConnection) -> None:
-    """With aggregate_at_source, each value comes from one aggregate query sent through `snowflake_query`."""
+    """With aggregate_at_source, each value comes from one aggregate query sent through `snowflake_query`.
+
+    But a composite key's duplicates, counted on fetched rows (https://github.com/ottogroup/koality/issues/753).
+    """
     fetched = [result["VALUE"] for result in _run(client).result_dicts]
 
     executor = _run(client, aggregate_at_source=True)
 
     assert not executor.check_errored, executor.result_dicts
     assert [result["VALUE"] for result in executor.result_dicts] == pytest.approx(fetched)
-    assert all(check.aggregate_table is not None for check in executor.checks)
+    assert [check.aggregate_table is not None for check in executor.checks] == [True, True, False, True, True]
 
 
 def test_result_accessor_keeps_results_keys_and_history_in_another_database(
