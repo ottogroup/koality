@@ -1,0 +1,296 @@
+# Copyright (c) 2026 koality maintainers
+"""The BigQuery backend's SQL, without BigQuery: its filters by column types and collations, its batched INSERTs."""
+
+import datetime as dt
+import math
+
+import duckdb
+import pytest
+
+from koality.backends import BigQueryBackend
+from koality.exceptions import DatabaseError
+from koality.executor import create_checks, data_requirements, fetch_query
+from koality.models import Config
+from koality.utils import DUCKDB_DIALECT
+
+pytestmark = pytest.mark.unit
+
+NOW = dt.datetime(2024, 1, 10, 12, 30, tzinfo=dt.UTC)
+# INFORMATION_SCHEMA.COLUMN_FIELD_PATHS of ds.orders
+COLUMNS = (
+    "SELECT * FROM (VALUES ('d', 'DATE', NULL), ('status', 'STRING', 'und:ci'), ('shop', 'STRING', NULL), "
+    "('sku', 'STRING', ''), ('score', 'FLOAT64', NULL), ('amount', 'INT64', NULL), ('price', 'NUMERIC', NULL), "
+    "('info', 'STRUCT<Code STRING, ratio FLOAT64>', NULL), ('info.Code', 'STRING', 'und:ci'), "
+    "('info.ratio', 'FLOAT64', NULL)) t(field_path, data_type, collation_name)"
+)
+LOOKUP = (
+    "SELECT DISTINCT field_path, data_type, collation_name FROM `ds`.INFORMATION_SCHEMA.COLUMN_FIELD_PATHS "
+    "WHERE table_name = 'orders'"
+)
+
+
+class _Recording(BigQueryBackend):
+    """Records the SQL sent to BigQuery; answers with `answer`'s rows, or raises the next of `errors`."""
+
+    def __init__(self, answer: str = COLUMNS, errors: list[str | None] | None = None) -> None:
+        super().__init__(duckdb.connect(), "bq", None)
+        self.sent: list[str] = []
+        self.answer = answer
+        self.errors = errors or []
+
+    def query(self, sql: str) -> duckdb.DuckDBPyRelation:
+        self.sent.append(sql)
+        if self.errors and (error := self.errors.pop(0)) is not None:
+            raise duckdb.Error(error)
+        return self.duckdb_client.query(self.answer)
+
+
+@pytest.mark.parametrize(
+    ("filter_", "at_source"),
+    [
+        ({"column": "score", "value": 0, "operator": ">="}, "none"),
+        ({"column": "score", "value": 0.5, "operator": ">"}, "none"),
+        ({"column": "score", "value": -math.inf, "operator": ">"}, "none"),
+        ({"column": "SCORE * 2", "value": 1, "operator": ">"}, "none"),
+        ({"column": "info.ratio", "value": 0, "operator": ">="}, "none"),
+        # An expression may make a FLOAT64 of other columns
+        ({"column": "SAFE_CAST(shop AS FLOAT64)", "value": 0, "operator": ">"}, "none"),
+        ({"column": "IEEE_DIVIDE(amount, price)", "value": 0, "operator": ">"}, "none"),
+        ({"column": "amount + price", "value": 0, "operator": ">"}, "exact"),
+        # Not NaN in DuckDB either, or the same in both
+        ({"column": "amount", "value": 0, "operator": ">="}, "exact"),
+        ({"column": "price", "value": 0.5, "operator": ">"}, "exact"),
+        ({"column": "score", "value": 0, "operator": "<="}, "exact"),
+        ({"column": "score", "value": 0, "operator": "!="}, "exact"),
+        ({"column": "score", "value": [1, 2], "operator": "NOT IN"}, "exact"),
+        ({"column": "score", "value": True, "operator": ">="}, "exact"),
+        # A column the table hasn't: its type isn't known
+        ({"column": "nope", "value": 0, "operator": ">="}, "none"),
+    ],
+)
+def test_a_filter_above_a_number_on_a_float64_column_is_applied_in_duckdb(
+    filter_: dict[str, object],
+    at_source: str,
+) -> None:
+    """NaN is the largest number in DuckDB; in BigQuery every comparison with it but != is false.
+
+    https://github.com/ottogroup/koality/issues/754
+    """
+    backend = _Recording()
+
+    assert backend.filter_at_source(filter_, "ds.orders") == at_source
+    assert backend.sent == ([LOOKUP] if filter_["operator"] in (">", ">=") and filter_["value"] is not True else [])
+
+
+@pytest.mark.parametrize("operator", ["=", "!=", ">=", "<"])
+def test_a_filter_with_a_nan_value_is_applied_in_duckdb(operator: str) -> None:
+    """NaN equals itself in DuckDB, not in BigQuery (https://github.com/ottogroup/koality/issues/754)."""
+    assert _Recording().filter_at_source({"column": "score", "value": math.nan, "operator": operator}) == "none"
+    assert _Recording().filter_at_source({"column": "score", "value": [1.0, math.nan], "operator": "IN"}) == "none"
+    assert DUCKDB_DIALECT.filter_at_source({"column": "score", "value": math.nan, "operator": operator}) == "exact"
+
+
+def test_the_fetch_query_leaves_a_filter_dropping_nan_to_duckdb() -> None:
+    """Also without aggregate_at_source: rows the source drops can't be brought back."""
+    config = Config.model_validate(
+        {
+            "name": "bq",
+            "database_setup": "",
+            "database_accessor": "bq",
+            "defaults": {
+                "table": "ds.orders",
+                "filters": {
+                    "day": {"column": "d", "value": "2024-01-10", "type": "date"},
+                    "scored": {"column": "score", "value": 0, "operator": ">="},
+                    "counted": {"column": "amount", "value": 0, "operator": ">="},
+                },
+            },
+            "check_bundles": [
+                {"name": "b", "checks": [{"check_type": "MaxCheck", "check_column": "score", "upper_threshold": 1}]},
+            ],
+        },
+    )
+    (check,) = create_checks(config)
+
+    query = fetch_query("ds.orders", data_requirements([check])["ds.orders"], _Recording())
+
+    assert " ".join(query.split()) == (
+        "SELECT amount, d, score FROM `ds.orders` WHERE (amount >= 0 AND CAST(d AS DATE) = DATE '2024-01-10')"
+    )
+
+
+@pytest.mark.parametrize(
+    ("filter_", "at_source"),
+    [
+        ({"column": "status", "value": "ok", "operator": "!="}, "none"),
+        ({"column": "STATUS", "value": ["ok"], "operator": "NOT IN"}, "none"),
+        ({"column": "status", "value": "o%", "operator": "NOT LIKE"}, "none"),
+        ({"column": "status", "value": "m", "operator": "<"}, "none"),
+        ({"column": "info.code", "value": "a", "operator": ">="}, "none"),
+        ({"column": "LOWER(`status`)", "value": "ok", "operator": "!="}, "none"),
+        ({"column": "COLLATE(shop, 'und:ci')", "value": "ok", "operator": "!="}, "none"),
+        ({"column": "nope", "value": "ok", "operator": "!="}, "none"),
+        # No collation, or an empty (binary) one
+        ({"column": "shop", "value": "ok", "operator": "!="}, "exact"),
+        ({"column": "sku", "value": "ok", "operator": "!="}, "exact"),
+        ({"column": "d", "value": "2024-01-10", "operator": ">"}, "exact"),
+    ],
+)
+def test_a_text_filter_selecting_fewer_rows_by_a_collation_is_applied_in_duckdb(
+    filter_: dict[str, object],
+    at_source: str,
+) -> None:
+    """Under `und:ci`, `!= 'ok'` drops 'OK' (https://github.com/ottogroup/koality/issues/756)."""
+    backend = _Recording()
+
+    assert backend.filter_at_source(filter_, "ds.orders") == at_source
+    assert backend.sent == ([] if "COLLATE" in str(filter_["column"]) else [LOOKUP])
+
+
+def test_the_columns_of_a_wildcard_table_are_those_of_every_table_it_matches() -> None:
+    """A collation of an older table counts too; looked up once."""
+    backend = _Recording()
+
+    backend.filter_at_source({"column": "shop", "value": "ok", "operator": "!="}, "ds.events_*")
+    backend.filter_at_source({"column": "status", "value": "ok", "operator": "!="}, "ds.events_*")
+
+    assert backend.sent == [
+        (
+            "SELECT DISTINCT field_path, data_type, collation_name FROM `ds`.INFORMATION_SCHEMA.COLUMN_FIELD_PATHS "
+            "WHERE STARTS_WITH(table_name, 'events_')"
+        ),
+    ]
+
+
+@pytest.mark.parametrize("column", ["_TABLE_SUFFIX", "_PARTITIONTIME"])
+def test_a_pseudo_column_s_filter_is_exact_without_a_lookup(column: str) -> None:
+    """A wildcard table's shards stay selected at the source, also if the lookup would fail."""
+    backend = _Recording(errors=["Access Denied"])
+
+    assert backend.filter_at_source({"column": column, "value": "20241201", "operator": ">="}, "ds.events_*") == "exact"
+    assert backend.sent == []
+
+
+@pytest.mark.parametrize(
+    "filter_",
+    [
+        {"column": "status", "value": "ok"},
+        {"column": "status", "value": ["ok"], "operator": "IN"},
+        {"column": "status", "value": "o%", "operator": "LIKE"},
+        {"column": "score", "value": 0, "operator": "!="},
+        {"column": "status", "value": None, "operator": "!="},
+        {"column": "d", "value": "2024-01-10", "type": "date", "operator": ">="},
+    ],
+)
+def test_other_filters_are_exact_without_a_lookup(filter_: dict[str, object]) -> None:
+    """`=`, `IN` and `LIKE` select DuckDB's rows and maybe more (https://github.com/ottogroup/koality/issues/508)."""
+    backend = _Recording()
+
+    assert backend.filter_at_source(filter_, "ds.orders") == "exact"
+    assert backend.sent == []
+
+
+def test_a_failed_lookup_applies_the_filter_in_duckdb(caplog: pytest.LogCaptureFixture) -> None:
+    """The types and collations aren't known, so the filter may select fewer rows there."""
+    backend = _Recording(errors=["Access Denied: Table ds.INFORMATION_SCHEMA.COLUMN_FIELD_PATHS"])
+
+    assert backend.filter_at_source({"column": "shop", "value": "a", "operator": "!="}, "ds.orders") == "none"
+    assert backend.filter_at_source({"column": "amount", "value": 0, "operator": ">"}, "ds.orders") == "none"
+    assert len(backend.sent) == 1
+    assert "Could not look up the column types of ds.orders in BigQuery" in caplog.text
+    # Without a table, or one BigQuery can't name, likewise
+    assert backend.filter_at_source({"column": "shop", "value": "a", "operator": "!="}) == "none"
+    assert backend.filter_at_source({"column": "shop", "value": "a", "operator": "!="}, "orders") == "none"
+
+
+def test_a_table_without_columns_in_information_schema_is_not_known(caplog: pytest.LogCaptureFixture) -> None:
+    """E.g. missing, which its fetch reports: its filter isn't taken as exact."""
+    backend = _Recording("SELECT 'a' AS field_path, 'STRING' AS data_type, NULL AS collation_name WHERE FALSE")
+
+    with caplog.at_level("DEBUG"):
+        assert backend.filter_at_source({"column": "shop", "value": "a", "operator": "!="}, "ds.orders") == "none"
+
+    assert "BigQuery's INFORMATION_SCHEMA has no columns of ds.orders" in caplog.text
+
+
+ROW = {
+    "DATE": "2024-01-10",
+    "METRIC_NAME": "customer_email_regex_match_ratio",
+    "TABLE": "my-project.sales.orders_enriched",
+    "COLUMN": "customer_email",
+    "VALUE": 0.9987654321,
+    "LOWER_THRESHOLD": 0.99,
+    "UPPER_THRESHOLD": math.inf,
+    "RESULT": "SUCCESS",
+}
+
+
+def test_results_are_inserted_in_one_statement_when_they_fit() -> None:
+    """All or none (https://github.com/ottogroup/koality/issues/755): more than keys' 1,000 rows in one INSERT."""
+    backend = _Recording()
+    rows = [{**ROW, "IDENTIFIER": f"shop_code=SHOP{i:05d}"} for i in range(1_500)]
+
+    assert backend.write_results("dq.results", rows, "IDENTIFIER", NOW) == "bq.dq.results"
+
+    (insert,) = backend.sent
+    assert insert.count("SHOP0") == len(rows)
+
+
+def test_results_longer_than_bigquery_takes_are_inserted_in_statements_that_fit() -> None:
+    """A query is at most 1 MB long (https://github.com/ottogroup/koality/issues/755)."""
+    backend = _Recording()
+    rows = [{**ROW, "IDENTIFIER": f"shop_code=SHOP{i:05d}"} for i in range(10_000)]
+
+    backend.write_results("dq.results", rows, "IDENTIFIER", NOW)
+
+    assert len(backend.sent) == 3
+    assert all(len(insert.encode()) <= BigQueryBackend.MAX_STATEMENT_BYTES for insert in backend.sent)
+    assert all(insert.startswith("INSERT INTO `dq.results` (`DATE`, ") for insert in backend.sent)
+    assert sum(insert.count("SHOP") for insert in backend.sent) == len(rows)
+    # In order
+    assert "SHOP00000" in backend.sent[0]
+    assert "SHOP09999" in backend.sent[-1]
+
+
+def test_keys_are_inserted_in_batches_of_rows_and_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A KEYS value of a few hundred bytes takes fewer rows than KEYS_BATCH_SIZE past the limit."""
+    monkeypatch.setattr(BigQueryBackend, "MAX_STATEMENT_BYTES", 1_400)
+    backend = _Recording()
+    rows = [{"METRIC_NAME": "m", "KEYS": f'{{"id": "{i:03d}{"x" * 500}"}}'} for i in range(5)]
+
+    backend.write_keys("dq.keys", rows, "IDENTIFIER", NOW)
+
+    assert [insert.count('{"id": ') for insert in backend.sent] == [2, 2, 1]
+    assert all(len(insert.encode()) <= 1_400 for insert in backend.sent)
+
+
+def test_a_missing_table_is_created_before_the_first_batch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Once, then each batch is inserted."""
+    monkeypatch.setattr(BigQueryBackend, "MAX_STATEMENT_BYTES", 2_000)
+    backend = _Recording(errors=["Not found: Table koality:dq.results was not found in location US"])
+    rows = [{**ROW, "IDENTIFIER": f"shop={i}"} for i in range(20)]
+
+    backend.write_results("dq.results", rows, "IDENTIFIER", NOW)
+
+    first, create, *inserts = backend.sent
+    assert create.startswith("CREATE TABLE IF NOT EXISTS `dq.results` (")
+    assert inserts[0] == first
+    assert len(inserts) > 1
+    assert not any(statement.startswith("CREATE") for statement in inserts)
+    assert sum(insert.count("shop=") for insert in inserts) == len(rows)
+
+
+def test_a_failed_batch_says_how_many_rows_were_inserted_before(monkeypatch: pytest.MonkeyPatch) -> None:
+    """So that they can be found by their INSERT_TIMESTAMP: BigQuery can't write several statements in one transaction.
+
+    https://github.com/ottogroup/koality/issues/755
+    """
+    monkeypatch.setattr(BigQueryBackend, "MAX_STATEMENT_BYTES", 2_000)
+    backend = _Recording(errors=[None, "Quota exceeded"])
+    rows = [{**ROW, "IDENTIFIER": f"shop={i}"} for i in range(20)]
+
+    with pytest.raises(DatabaseError, match=r"Could not insert rows into table dq\.results") as error:
+        backend.write_results("dq.results", rows, "IDENTIFIER", NOW)
+
+    inserted = backend.sent[0].count("shop=")
+    assert f"({inserted} rows were inserted before, with the INSERT_TIMESTAMP 2024-01-10 12:30:00)" in str(error.value)

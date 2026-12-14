@@ -33,6 +33,7 @@ from koality.models import DatabaseProvider
 from koality.utils import (
     FilterAtSource,
     SqlDialect,
+    column_names,
     filter_values,
     identifier_selects,
     qualify_table_name,
@@ -66,22 +67,6 @@ _FLOAT_IN_DOUBLE = frozenset({"mysql", "postgres"})
 # Postgres's text types (by `pg_type.typname`) that compare otherwise than DuckDB, which reads them as VARCHAR: citext
 # case-insensitively, character(n) (bpchar) without trailing blanks (https://github.com/ottogroup/koality/issues/706)
 _POSTGRES_LOOSE_TEXT = ("citext", "bpchar")
-# A quoted name or a word of a filter's column, which may be an expression: more names than DuckDB's parser finds
-# (`executor._referenced_columns`, which a backend can't import), never fewer
-_COLUMN_NAME = re.compile(r'"((?:[^"]|"")*)"|([^\W\d][\w$]*)')
-
-
-def _column_names(column: str) -> set[str]:
-    """Return the lower-cased names `column` (a name, a struct field's path or an expression) may reference.
-
-    Every quoted name and word of it, so also e.g. a function's name: more than it references, never fewer.
-
-    Examples:
-        >>> sorted(_column_names('CAST("Status" AS VARCHAR)')), sorted(_column_names("Größe"))
-        (['as', 'cast', 'status', 'varchar'], ['größe'])
-
-    """
-    return {(quoted.replace('""', '"') or word).lower() for quoted, word in _COLUMN_NAME.findall(column)}
 
 
 # Table functions of the extensions whose scans take filters, by prefix, with their database's type
@@ -235,6 +220,12 @@ def _finite(value: object) -> object:
     return None if isinstance(value, float) and not math.isfinite(value) else value
 
 
+#: The schema a table name without one is in, per type of attached database (`duckdb_databases().type`)
+_DEFAULT_SCHEMAS = {"duckdb": "main", "sqlite": "main", "ducklake": "main", "postgres": "public", "mssql": "dbo"}
+#: A table's name or schema written without quotes in `DuckDBBackend.tables`
+_PLAIN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
 class DuckDBBackend(Backend):
     """Reads and writes through DuckDB's catalog of the attached database, or the session's own tables.
 
@@ -279,12 +270,16 @@ class DuckDBBackend(Backend):
         """
         return SqlDialect.is_text(self, column) if self._tells_text else None
 
+    def magnitude(self, value: str) -> str | None:
+        """Return `SqlDialect.magnitude` by DuckDB's `typeof`, None where DuckDB may not evaluate it (see `is_text`)."""
+        return SqlDialect.magnitude(self, value) if self._tells_text else None
+
     def for_table(self, table: str | None) -> "DuckDBBackend":
         """Return this backend as it computes a check's value on `table`, by the type of the database it's in.
 
-        `compares_text_exactly`, `counts_distinct_exactly` and `is_text` are the accessor's and those of the type of the
-        database `table` is in, or of a DuckDB view's tables (`_catalog_types_of`), e.g. SQL Server's collation for a
-        table qualified into an attached SQL Server while the accessor is a DuckDB file
+        `compares_text_exactly`, `counts_distinct_exactly`, `is_text` and `magnitude` are the accessor's and those of
+        the type of the database `table` is in, or of a DuckDB view's tables (`_catalog_types_of`), e.g. SQL Server's
+        collation for a table qualified into an attached SQL Server while the accessor is a DuckDB file
         (https://github.com/ottogroup/koality/issues/715).
         """
         types = self._catalog_types_of(table)
@@ -334,9 +329,7 @@ class DuckDBBackend(Backend):
             return at_source
         kinds = self._column_kinds_of(table, types)
         # Not sent if the types aren't known
-        referenced = (
-            {"unknown"} if kinds is None else set().union(*(kinds.get(n, set()) for n in _column_names(column)))
-        )
+        referenced = {"unknown"} if kinds is None else set().union(*(kinds.get(n, set()) for n in column_names(column)))
         if referenced and referenced <= {"citext", "bpchar"}:
             # Postgres matches a pattern on character(n) with its trailing blanks, which DuckDB doesn't read
             wider = ("=", "IN") if "bpchar" in referenced else ("=", "IN", "LIKE")
@@ -554,6 +547,49 @@ class DuckDBBackend(Backend):
     def query(self, sql: str) -> duckdb.DuckDBPyRelation:
         """Run `sql` on the DuckDB connection."""
         return self.duckdb_client.query(sql)
+
+    def default_schema(self) -> str | None:
+        """Return the schema a table name without one is in: without a `database_accessor` DuckDB's current one (`USE`).
+
+        Else the attached database type's (`main`, Postgres' `public`, SQL Server's `dbo`), None for another type's.
+        """
+        if not self.database_accessor:
+            return str(self.duckdb_client.execute("SELECT current_schema()").fetchall()[0][0])
+        rows = self.duckdb_client.execute(
+            "SELECT type FROM duckdb_databases() WHERE lower(database_name) = lower(?)",
+            [self.database_accessor],
+        ).fetchall()
+        return _DEFAULT_SCHEMAS.get(str(rows[0][0]).lower()) if rows else None
+
+    def tables(self) -> list[str]:
+        """Return the base tables of the attached database in DuckDB's catalog (`duckdb_tables()`), `schema.table`.
+
+        Without a `database_accessor` those of DuckDB's current database. A part that isn't a plain name is quoted,
+        and a table whose schema has an attached database's name is named with its database (`shop.shop.orders`),
+        which `shop.orders` would name the default schema's table of, or is ambiguous
+        (https://github.com/ottogroup/koality/issues/632). Views aren't listed.
+        """
+        # A subclass that reads another way (e.g. through an API) overrides `query`: DuckDB's catalog may not list it
+        if type(self).query is not DuckDBBackend.query:
+            return super().tables()
+        # A schema named as an attached database is ambiguous without its own database's name
+        databases = {
+            str(name).lower()
+            for (name,) in self.duckdb_client.execute("SELECT database_name FROM duckdb_databases()").fetchall()
+        }
+        rows = self.duckdb_client.execute(
+            "SELECT database_name, schema_name, table_name FROM duckdb_tables() "
+            "WHERE lower(database_name) = lower(COALESCE(NULLIF(?, ''), current_database())) "
+            "AND NOT internal AND NOT temporary ORDER BY schema_name, table_name",
+            [self.database_accessor],
+        ).fetchall()
+        return [
+            ".".join(
+                part if _PLAIN_NAME.fullmatch(part) else quote_identifier(part)
+                for part in ((database, schema, table) if schema.lower() in databases else (schema, table))
+            )
+            for database, schema, table in rows
+        ]
 
     def plan(self, sql: str) -> str | None:
         """Return DuckDB's plan of `sql` (as `EXPLAIN` shows it), which binds the query without running it."""

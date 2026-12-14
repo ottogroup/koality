@@ -48,6 +48,7 @@ from koality.checks import (
     SchemaCheck,
     SourceQueryCheck,
     TwoTableCheck,
+    _is_check_error,
     _is_missing_table,
     cast_type_name,
     source_filters,
@@ -1050,7 +1051,10 @@ def data_requirements(checks: Iterable[DataQualityCheck]) -> defaultdict[str, de
             # Fetches only its source query's result, e.g. its latest value (see `source_query_staging`), or its column
             # types (`schema_staging`), not the rows of its table
             continue
-        required = _required_columns(check, keys=False)
+        # The columns an expression reads, not the expression (https://github.com/ottogroup/koality/issues/765)
+        required = {
+            table: _with_expression_columns(columns) for table, columns in _required_columns(check, keys=False).items()
+        }
         for table, columns in required.items():
             data_requirements[table]["columns"].update(columns)
             if reason := _one_part(check):
@@ -1730,21 +1734,21 @@ def fetched_names(columns: Iterable[str], table_columns: Iterable[str] = ()) -> 
     return names
 
 
-def _with_expression_columns(requirements: Mapping[str, set]) -> Mapping[str, set]:
-    """Return a table's `requirements` with the columns of each expression (a call or a cast) instead of it.
+def _with_expression_columns(columns: Iterable[str]) -> set[str]:
+    """Return `columns` with the columns of each expression (a call or a cast) instead of it, as a fetch selects them.
 
-    As `_fetched_select` fetches them: for the diagnostics of a check computed at the source, which read its filter
-    columns as written, e.g. `upper(shop_id)`, so the diagnostics' queries compute them on the fetched rows as the
-    source did (https://github.com/ottogroup/koality/issues/758).
+    As `_fetched_select` fetches them: a check's query reads a filter (or its own) column as written, e.g.
+    `upper(shop_id)`, so it computes it on the fetched rows as DuckDB does on the source's
+    (https://github.com/ottogroup/koality/issues/758, https://github.com/ottogroup/koality/issues/765).
     """
-    columns: set[str] = set()
-    for column in requirements["columns"]:
+    fetched: set[str] = set()
+    for column in columns:
         if referenced := _expression_columns(column):
             # As a plain name is fetched (DuckDB's parse doesn't say whether it was quoted)
-            columns.update(name if _PLAIN_NAME.fullmatch(name) else quote_identifier(name) for name in referenced)
+            fetched.update(name if _PLAIN_NAME.fullmatch(name) else quote_identifier(name) for name in referenced)
         else:
-            columns.add(column)
-    return {**requirements, "columns": columns}
+            fetched.add(column)
+    return fetched
 
 
 def fetched_columns(requirements: Mapping[str, set]) -> set[str]:
@@ -2710,14 +2714,16 @@ class CheckExecutor:
                     names_by_table[table] = self._fetch_failed(table, e, backend)
                     continue
                 msg = f"Failed to load data for table {table}"
-                # A value of the data (e.g. a date filter's text that isn't a date) is the error of the checks reading
-                # the table, as without a database_accessor (https://github.com/ottogroup/koality/issues/683)
-                if conversion := next(
-                    (error for error in (e, e.__cause__) if isinstance(error, duckdb.ConversionException)),
+                # An error of the data (e.g. a date filter's text that isn't a date) is the error of the checks
+                # reading the table, as without a database_accessor; one of the SQL, which the checks share, stops the
+                # run (`_is_check_error`, https://github.com/ottogroup/koality/issues/683,
+                # https://github.com/ottogroup/koality/issues/749)
+                if check_error := next(
+                    (error for error in (e, e.__cause__) if _is_check_error(error, sql_errors=False)),
                     None,
                 ):
                     # Without the context of the query staging them
-                    error_text = escape_control(mask_values(str(conversion), self.masked_values).split("\n", 1)[0])
+                    error_text = self._error_text(check_error).split("\n", 1)[0]
                     log.warning("%s: %s", msg, error_text)
                     failed[table] = f"the rows of {table} couldn't be fetched: {error_text}"
                     continue
@@ -2785,7 +2791,7 @@ class CheckExecutor:
             check.aggregate_table, check.aggregate_column = None, ""
         try:
             names = {
-                table: self._fetch_rows(table, _with_expression_columns(requirements), self.backend)
+                table: self._fetch_rows(table, requirements, self.backend)
                 for table, requirements in data_requirements(checks).items()
             }
         except (duckdb.Error, DatabaseError) as e:

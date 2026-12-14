@@ -1,6 +1,7 @@
 # Copyright (c) 2026 koality maintainers
 """Explain a configuration without running it: its checks, their filters and thresholds, and the SQL a run executes."""
 
+import contextlib
 import functools
 import json
 import math
@@ -37,7 +38,7 @@ from koality.executor import (
     staged_parts,
 )
 from koality.models import Config
-from koality.utils import format_bytes, format_sql
+from koality.utils import format_bytes, format_sql, sql_literal
 
 #: The staging catalog named in the checks' queries; a run's catalog adds a unique suffix
 STAGING_CATALOG = "koality_stage"
@@ -205,6 +206,12 @@ def _explain_connected(
         backend_of=executor.backend_of,
     )
     explanation["cost"] = _cost(explanation, price_per_tib)
+    if not config.time_zone:
+        # The session's as database_setup left it, which may have set one; without ICU (no time zones) none to read
+        with contextlib.suppress(duckdb.Error):
+            (explanation["time_zone"],) = executor.duckdb_client.execute(  # ty: ignore[not-iterable]
+                "SELECT current_setting('TimeZone')",
+            ).fetchone()
     return explanation
 
 
@@ -354,6 +361,11 @@ def _explain(
         "database_accessor": config.database_accessor,
         "staging_catalog": STAGING_CATALOG if fetched else None,
         "aggregate_at_source": config.defaults.aggregate_at_source,
+        # The DuckDB session's TimeZone while a run's checks run, on which their days of a TIMESTAMPTZ depend: without
+        # a time_zone, that of koality's connection, unless database_setup sets another
+        # (https://github.com/ottogroup/koality/issues/762)
+        "time_zone": config.time_zone or "UTC",
+        "time_zone_configured": bool(config.time_zone),
         # Unconnected, the checks computed at the source are those a DuckDB source computes, without the attached
         # database's type (https://github.com/ottogroup/koality/issues/607)
         "aggregates_assume_duckdb_source": not connected and any(name in staged for name in aggregates),
@@ -571,6 +583,24 @@ def _plan_lines(entry: dict[str, Any], backend: str, *, connected: bool) -> list
     return []
 
 
+def _time_zone_lines(explanation: dict[str, Any]) -> list[str]:
+    """Return the run's time zone, with the statement that sets it for the queries shown.
+
+    A query copied into another session reads another day of a TIMESTAMPTZ otherwise
+    (https://github.com/ottogroup/koality/issues/762).
+    """
+    time_zone = explanation["time_zone"]
+    unless = (
+        ""
+        if explanation["time_zone_configured"]
+        else ", as database_setup left it"
+        if explanation["connected"]
+        else ", unless database_setup sets another"
+    )
+    statement = f"SET TimeZone = {sql_literal(time_zone)};"
+    return [f"Time zone: {time_zone} (a run's DuckDB session{unless}; to reproduce its queries, first: {statement})"]
+
+
 def _data_lines(explanation: dict[str, Any]) -> list[str]:
     """Return where the checks read the data, and which source the aggregates at the source assume, if any."""
     if not explanation["staging_catalog"]:
@@ -595,6 +625,7 @@ def to_text(explanation: dict[str, Any]) -> str:
         f"Backend: {backend}"
         + ("" if explanation["connected"] else " (not connected; --connect uses the attached database's)"),
         *_data_lines(explanation),
+        *_time_zone_lines(explanation),
     ]
 
     if not explanation["checks"]:

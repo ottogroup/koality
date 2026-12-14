@@ -9,6 +9,8 @@ Which databases koality reads from, and how it reaches them, is described under 
 ```yaml
 # An overview of the keys and their types, not a working configuration
 name: string                    # Name of the configuration
+variables:                      # ${NAME} placeholders' values: tables, results, filter values (optional)
+  NAME: string                  # Its default (koality run --var NAME=value sets it), or null: --var must
 extensions:                     # DuckDB extensions to install (if missing) and load (optional)
   - string                      # An extension's name, e.g. httpfs
   - name: string                # ... or its name and
@@ -32,6 +34,9 @@ defaults:                       # Global default settings (optional)
   log_path: string              # File path to write failed checks log (optional)
   log_mode: overwrite | append  # How runs write log_path (default: overwrite)
   identifier_format: string     # How to format identifier in results (optional)
+  identifier_placeholder: string  # The identifier of a naming-only identifier filter's results (default: ALL)
+  verbose: bool                 # Log each query koality sends at DEBUG level (default: false)
+  alerts: [...]                 # Slack, Teams or webhook messages when checks fail or error (optional)
   filters:                      # Default filters applied to all checks
     <filter_name>:
       column: string            # Column to filter on
@@ -39,6 +44,7 @@ defaults:                       # Global default settings (optional)
       type: date | identifier | other  # Filter type
       operator: string          # Comparison operator (default: "=")
       parse_as_date: bool       # Parse value as date (default: false)
+      format: string            # The date filter's column's format: a strptime format, epoch_s or epoch_ms (optional)
       each: bool                # An identifier filter's result per listed value, or with "*" per value (default: false)
       max_identifiers: int      # The most values each with value "*" takes, more: an ERROR (default: 100)
 
@@ -59,17 +65,26 @@ check_bundles:                  # List of check bundles (optional with include)
         extra_info: string      # Appended to the failure message (optional)
         date_info: string       # Shown after the date in the failure message (optional)
         tags: [string]          # Names to select checks by: koality run --tag, --exclude-tag (optional)
+        metric_name: string     # The check's metric name instead of the generated one (optional; never in defaults)
+        monitor_only: bool      # As in the defaults, also severity, missing_data (optional)
+        adaptive_thresholds: {...}  # Thresholds from the check's history in result_table (optional)
         diagnostics:            # What a failed check reports about its data (optional; or false to turn off)
           enabled: bool         # Default: true
           sample_size: int      # How many values to list (default: 10)
           key_columns: [string] # Also list the failing rows' keys (optional)
-        # ... check-specific arguments
+        # ... the check type's own arguments, see its page
 ```
 
 Unknown keys are rejected, so a typo such as `uper_threshold` fails validation instead of being ignored, and so is a
 key written twice in a mapping (e.g. a second `checks:` of a bundle), which YAML 1.2 forbids. Keys in
-`defaults` and in a bundle's `defaults` must be arguments of some check type; each applies to the checks whose type
-has that argument (e.g. `table` is not applied to `MatchRateCheck`), and must apply to at least one of them.
+`defaults` and in a bundle's `defaults` must be arguments some check type takes from the defaults; each applies to the
+checks whose type has that argument (e.g. `table` is not applied to `MatchRateCheck`), and must apply to at least one
+of them. Some arguments are a check's own and never come from the defaults, as they'd make every check alike: e.g.
+`metric_name`, a `ValueSetCheck`'s `direction` and `reference_days`, a column check's `window_days` (not a
+`DateGapCheck`'s), a `RollingValuesInSetCheck`'s `rolling_days`, a `CustomSqlCheck`'s `name` and `sql` (each check
+type's page says which). In the defaults, one that no check type takes from there is an unknown key (`'direction' (an
+argument of ValueSetCheck that isn't taken from the defaults: set it on the check)`); one that another check type
+takes from there (e.g. `window_days` for a `DateGapCheck`) is rejected if none of the checks it applies to takes it.
 Run-level settings such as `result_table`, `keys_table`, `schema_table`, `log_path`, `log_mode` and `verbose` are only allowed in the top-level `defaults`.
 Each bundle needs its `checks`; `koality validate` and `koality run` warn about a configuration without any check.
 
@@ -217,7 +232,11 @@ no rows; if they can't be fetched, the result stands without diagnostics
 ([#238](https://github.com/ottogroup/koality/issues/238)). In BigQuery, `MinCheck` and a `RangeRatioCheck` without
 `max_value` aren't computed at the source but on fetched rows: BigQuery's `MIN` returns NaN if any value is NaN, and a
 comparison with NaN is false, while koality's values follow DuckDB, where NaN is larger than every number
-([#385](https://github.com/ottogroup/koality/issues/385)), and neither is a check with a
+([#385](https://github.com/ottogroup/koality/issues/385)); for the same reason a filter with `>` or `>=` a number on a
+`FLOAT64` column (by `INFORMATION_SCHEMA.COLUMN_FIELD_PATHS`) or an expression of names other than columns (e.g.
+`SAFE_CAST(x AS FLOAT64)`), or with a NaN value, isn't sent to BigQuery, which would
+drop the NaN rows DuckDB selects: DuckDB applies it to the fetched rows, with or without `aggregate_at_source`
+([#754](https://github.com/ottogroup/koality/issues/754)). Neither is a check with a
 [`cast`](#reading-columns-as-another-type), as BigQuery's `SAFE_CAST` converts some text otherwise than DuckDB's
 `TRY_CAST`. Likewise where a source compares text by a collation, by default case-insensitively, where DuckDB compares
 exactly: in SQL Server, a check with a filter on a text value, a `ValueSetCheck` with text values or a
@@ -226,18 +245,25 @@ check counting distinct values (`DuplicateCheck`, `DistinctRatioCheck`, a distin
 with `reference_days`), also on a numeric column, whose type koality doesn't look up for it
 ([#476](https://github.com/ottogroup/koality/issues/476)); `koality explain` shows this with `--connect`, which finds
 the source's type. A case-insensitive collation configured in BigQuery (`default_collation = 'und:ci'`, or
-`COLLATE 'und:ci'` on a column) or Snowflake (e.g. `COLLATE 'en-ci'`) isn't detected: set `aggregate_at_source: false`
-for the checks of such a column, whose text filters, compared texts and distinct counts would follow it there; a
-`FreshnessCheck`'s or `DateGapCheck`'s text filter, computed at the source either way, follows it too
-([#508](https://github.com/ottogroup/koality/issues/508)). If a source can't run a query (e.g. a function it lacks), koality
-runs its aggregates in parts to find those that fail (unless it can't even count the rows), logs a warning naming
-their checks, and fetches only those checks' rows instead ([#559](https://github.com/ottogroup/koality/issues/559)).
+`COLLATE 'und:ci'` on a column) or Snowflake (e.g. `COLLATE 'en-ci'`) isn't detected for the checks: set
+`aggregate_at_source: false` for the checks of such a column, whose `=`, `IN` and `LIKE` text filters, compared texts
+and distinct counts would follow it there; a `FreshnessCheck`'s or `DateGapCheck`'s such filter, computed at the source
+either way, follows it too ([#508](https://github.com/ottogroup/koality/issues/508)). A text filter with `!=`,
+`NOT IN`, `NOT LIKE`, `<`, `<=`, `>` or `>=`, which would select fewer rows under the collation, is applied in DuckDB
+only, with or without `aggregate_at_source`: in BigQuery on a column with a collation (from
+`INFORMATION_SCHEMA.COLUMN_FIELD_PATHS`, of every table a wildcard table matches), in Snowflake on a text column, as
+its `INFORMATION_SCHEMA` doesn't tell the collation; also where these can't be looked up
+([#756](https://github.com/ottogroup/koality/issues/756)). The types and collations are looked up once per table and
+run (also by `koality explain --connect`, whose cost estimate leaves that query out), only for a table with such a
+filter. If a source can't run a query (e.g. a function it lacks),
+koality runs its aggregates in parts to find those that fail (unless it can't even count the rows), logs a warning
+naming their checks, and fetches only those checks' rows instead ([#559](https://github.com/ottogroup/koality/issues/559)).
 `koality explain` shows the queries. Without a `database_accessor`, the checks read the source directly, so the
 setting changes nothing.
 
 #### Does it cost more?
 
-For a source that bills per query, such as BigQuery (on-demand: the bytes of the columns a query scans, at least 10 MB
+For a source that bills per query, such as BigQuery (on-demand: the bytes of the columns a query scans, at least 10 MiB
 per query), the number of queries a run sends matters, and the setting changes it:
 
 - **It saves** the transfer of the rows out of the source (in BigQuery, the Storage Read API's charge per byte read),
@@ -246,8 +272,10 @@ per query), the number of queries a run sends matters, and the setting changes i
 - **It costs more** when a table is scanned more often:
     - a table with checks that aren't computed at the source (e.g. a `QuantileCheck`, `IqrOutlierCheck` or
       `MatchRateCheck`) is scanned by the aggregate query and again by the fetch of those checks' rows;
-    - checks of a table with different filters (e.g. an identifier filter per shop) share one fetch query today, with
-      their conditions combined; at the source, each set of filters is a query of its own, each scanning the day again;
+    - checks of a table whose filters differ in more than their identifier filter's value (e.g. a status filter of
+      one check) share one fetch query today, with their conditions combined; at the source, each such set of filters
+      is a query of its own, each scanning the day again (checks differing only in the identifier filter's value
+      share one, [above](#computing-aggregates-at-the-source));
     - a failed check with diagnostics has its rows fetched afterwards, another scan of its table.
 
 To compare, run `koality explain --connect --compare-aggregate-at-source` (add `--price-per-tib` for the cost): for
@@ -376,6 +404,9 @@ DuckDB stores persistent secrets unencrypted in `~/.duckdb/stored_secrets` and l
 `database_setup` doesn't need to repeat them. In a container, a persistent secret must be created in (or mounted
 into) the image, and prefer a provider such as `credential_chain` over a key written into the secret.
 
+A configuration is code: `database_setup` runs with these credentials whatever SQL it says. Run only configurations
+you trust; see the [Security model](security.md).
+
 ### Examples
 
 **DuckDB (in-memory with local file):**
@@ -420,7 +451,9 @@ DuckDB connections, e.g. another executor's.
 
 ### Database Setup Variables
 
-The `database_setup` field supports dynamic variable substitution using `${VAR_NAME}` syntax. This is useful for:
+The `database_setup` field supports dynamic variable substitution using `${VAR_NAME}` syntax, of secret values that
+are masked in koality's output (for the names of schemas or datasets in the checks, see [Variables](#variables)).
+This is useful for:
 
 - Using different GCP projects per environment (dev/staging/prod)
 - Keeping sensitive configuration out of YAML files
@@ -486,6 +519,66 @@ BigQuery, or [DuckDB secrets](https://duckdb.org/docs/stable/configuration/secre
 (e.g. persistent secrets). If you do pass a token as a variable, set it through the `DATABASE_SETUP_VARIABLES`
 environment variable rather than `-dsv`, which is visible in the process list and shell history.
 
+## Variables
+
+One configuration for several environments (dev and prod schemas or datasets, a schema per tenant): `variables`
+declares the names of `${NAME}` placeholders with their values, which `--var NAME=value` replaces in `koality run`,
+`validate`, `explain`, `print` and `setup` (and `Config.from_yaml(text, path, variables={...})` in Python; `setup`
+only reads the extensions when a variable has no value):
+
+```yaml
+name: shop
+variables:
+  SCHEMA: analytics_dev     # the default; koality run --var SCHEMA=analytics reads (and writes) prod
+  DAY: yesterday
+defaults:
+  result_table: ${SCHEMA}.dqm_results
+  filters:
+    partition_date: {column: order_date, value: "${DAY}", type: date}
+check_bundles:
+  - name: orders
+    defaults:
+      table: ${SCHEMA}.orders
+    checks:
+      - check_type: CountCheck
+        check_column: "*"
+        lower_threshold: 100
+      - check_type: MatchRateCheck
+        left_table: ${SCHEMA}.orders
+        right_table: ${SCHEMA}.customers
+        join_columns: [customer_id]
+        check_column: customer_id
+        lower_threshold: 0.99
+```
+
+```bash
+koality run --config_path checks.yaml --var SCHEMA=analytics
+```
+
+They're substituted, after the YAML is read (so a value can't add keys) and before the configuration is validated,
+in these keys of the defaults, a bundle's defaults and the checks (also of the files `include` reads): `table`,
+`left_table`, `right_table`, `left_accessor`, `right_accessor`, `result_table`, `keys_table`, `result_accessor`,
+`log_path`, a check's own SQL (`sql`, `condition`, `aggregate`, `aggregate_right`), and the value of a filter of
+`filters`, `filters_left` and `filters_right` (text, or each text of a list); in `database_accessor`; and in
+`database_setup`, whose other placeholders are its [secret variables](#database-setup-variables). Other keys are left
+as they are. A configuration without `variables` (or with none) is read as before: a `${NAME}` outside
+`database_setup` is text.
+
+A filter's value is text with the variables' values in it, as a quoted value in YAML (e.g. a code `0123` compared
+with a text column), and a date filter reads it as a date (e.g. `yesterday`). DuckDB casts the text for a numeric
+column (`total_revenue >= '1000'`), but a source that runs the filter itself and doesn't cast it (BigQuery) refuses
+it: write such a number in the filter itself.
+
+- A variable written as `NAME:` (null) has no default: `--var NAME=...` must give it.
+- A `${NAME}` that `variables` doesn't declare, a `--var` of a name it doesn't declare (e.g. a typo), and a value with
+  a `${...}` placeholder are configuration errors (exit code 2).
+- A variable's value isn't secret: `koality print`, `explain` and `validate` show the substituted values (and `print`
+  no `variables`, as their values are in place, so that a `--var` for its output is refused rather than changing
+  nothing), and `result_table` and the reports have the substituted table names. A secret,
+  e.g. a token in `database_setup`, is a [database setup variable](#database-setup-variables): `-dsv` can't set
+  one of `variables`, and an entry of the `DATABASE_SETUP_VARIABLES` environment variable with the name of one is
+  ignored with a warning (and not masked), as the environment may hold it for another configuration.
+
 ## Global Defaults
 
 Global defaults are applied to all checks unless overridden at the bundle or check level.
@@ -505,6 +598,8 @@ Global defaults are applied to all checks unless overridden at the bundle or che
 | `log_path`          | string | File path to write failed checks log                          |
 | `log_mode`          | string | `overwrite` (default): the latest run's failures; `append`: a block per run ([the log file](results.md#the-log-file)) |
 | `identifier_format` | string | How to format identifier in output (see below)                |
+| `identifier_placeholder` | string | The identifier of the results of a naming-only identifier filter, with `identifier_format: filter_name` or `column_name` (default: `ALL`; [details](identifier_placeholder.md)) |
+| `verbose`           | bool   | Log each query koality sends, at DEBUG level (default: `false`; [details](#verbose-output)) |
 | `alerts`            | list   | Slack, Teams or webhook messages when checks fail or error ([details](results.md#alerts)); a bundle's `defaults.alerts` replaces them |
 | `filters`           | object | Default filters applied to all checks (see Filtering section) |
 
@@ -526,6 +621,14 @@ An identifier filter with another `operator` than `=` names its results with it:
 
 **Consistency requirement**: When using `filter_name` or `column_name` format, all identifier filters across all checks must use the same filter name or column name respectively. This ensures consistent column headers in results. The `identifier` format has no such restriction since it always uses `IDENTIFIER` as the column header.
 
+**Every check needs an identifier filter** with `filter_name` or `column_name`, as its results are named in that
+column: a check without one is a configuration error (`Check 'DuplicateCheck' in bundle 'products' is missing an
+identifier filter. When identifier_format is 'column_name', every check must have a filter with type='identifier'.`).
+A [naming-only identifier filter](identifier_filters.md#naming-only-identifier-filters) in the global `defaults`
+(`shop_id: {column: shop_code, type: identifier}`, without a value) gives every check one; a check without a value
+of it is named with the [identifier placeholder](identifier_placeholder.md) (`ALL` by default). So switching
+`identifier_format` (e.g. with `-o defaults.identifier_format=column_name`) needs such a filter on every check.
+
 With `column_name`, an identifier filter on a struct's field (`column: meta.shop`) names the field `META.SHOP`. BigQuery
 column names can't have a dot, so a BigQuery `result_table` or `keys_table` names the column `META_SHOP`; other
 databases keep `META.SHOP` ([#472](https://github.com/ottogroup/koality/issues/472)).
@@ -539,6 +642,15 @@ defaults:
       value: SHOP001
       type: identifier
 ```
+
+### Verbose output
+
+`defaults.verbose: true` (or `koality run --verbose`, `-v`) logs each query a run sends before it runs: every check's
+query, each table's fetch query, the aggregates computed at the source, a `FreshnessCheck`'s or `DateGapCheck`'s
+source query and a two-table check's side in another database, at DEBUG level on the `koality.executor` logger, which
+`koality run` then shows on stderr. In Python, `CheckExecutor(config, verbose=True)` logs them alike; configure that
+logger's level (e.g. `logging.getLogger("koality.executor").setLevel(logging.DEBUG)`) to see them. The queries have
+the filters' values in them.
 
 ## Check Bundles
 
@@ -712,6 +824,7 @@ Each filter has the following properties:
 | `operator`      | string | No       | SQL operator: `=`, `!=`, `>`, `>=`, `<`, `<=`, `IN`, `NOT IN`, `LIKE`, `NOT LIKE`. Default: `=`                                        |
 | `type`          | string | No       | Filter type: `date`, `identifier`, or `other`. Default: `other`                                                                        |
 | `parse_as_date` | bool   | No       | If `true`, parse the value as a date (supports relative dates). Default: `false`                                                       |
+| `format`        | string | No       | Of the date filter: how its column holds the day, a strptime format (e.g. `"%Y%m%d"`), `epoch_s` or `epoch_ms` ([details](#date-filters))  |
 | `each`          | bool   | No       | Of an identifier filter: a result per value of its list ([details](identifier_filters.md#a-result-per-value-each)). Default: `false`   |
 
 *`column` and `value` are optional in defaults (global or bundle level) but must be set after merging. This allows defining partial filters in defaults that are completed at the check level.
@@ -980,13 +1093,15 @@ check_bundles:
 
 ```yaml
 name: ecommerce_dqm
+variables:
+  SCHEMA: main  # the tables' schema; koality run --var SCHEMA=analytics reads another (see Variables)
 database_setup: |
   ATTACH 'warehouse.duckdb' AS warehouse;
 database_accessor: warehouse
 
 defaults:
   monitor_only: false
-  result_table: dqm_results
+  result_table: ${SCHEMA}.dqm_results
   log_path: /var/log/dqm/failed_checks.log
   identifier_format: identifier  # Results show "shop_code=SHOP01"
   filters:
@@ -998,7 +1113,7 @@ defaults:
 check_bundles:
   - name: orders
     defaults:
-      table: orders
+      table: ${SCHEMA}.orders
       filters:
         shop_id:
           column: shop_code
@@ -1015,7 +1130,7 @@ check_bundles:
 
   - name: products
     defaults:
-      table: products
+      table: ${SCHEMA}.products
     checks:
       - check_type: DuplicateCheck
         check_column: sku
@@ -1046,14 +1161,14 @@ koality run --config_path checks.yaml -o defaults.filters.partition_date=2023-06
 
 # Override filter field (column, operator, type, etc.)
 koality run --config_path checks.yaml -o defaults.filters.partition_date.column=OTHER_DATE_COL
-koality run --config_path checks.yaml -o defaults.filters.amount.operator=">="
+koality run --config_path checks.yaml -o check_bundles.orders.filters.shop_id.operator="!="
 
 # Override other defaults
-koality run --config_path checks.yaml -o defaults.identifier_format=column_name
+koality run --config_path checks.yaml -o defaults.missing_data=warn
 koality run --config_path checks.yaml -o defaults.monitor_only=true
 
 # Multiple overwrites
-koality run --config_path checks.yaml -o defaults.filters.partition_date=2023-06-15 -o defaults.filters.shop_id=SHOP02
+koality run --config_path checks.yaml -o defaults.filters.partition_date=2023-06-15 -o check_bundles.orders.filters.shop_id=SHOP02
 
 # A list of names, separated by commas
 koality run --config_path checks.yaml -o check_bundles.orders.tags=nightly,slow --tag nightly
@@ -1066,6 +1181,13 @@ value is an empty list, which e.g. `tags` takes): `tags`, `drop_filters`, `check
 name with a comma in it is quoted in the YAML list (`'...check_columns=["total, net", id]'`); a `value_set`, of values
 rather than names, can't be set with `-o`.
 
+A filter's value that a check's filter, as merged from the defaults, takes as a list (an identifier filter with
+`each: true`, or the operator `IN` or `NOT IN`) is a YAML list: `-o 'shop_id=[A, C]'`, a value with a comma quoted in
+it (`'shop_id=["A,C", B]'`); one value alone is the list of it for `IN` and `NOT IN`, and a list one result over all
+values for a check's `each: false`. A comma outside of a list is an error there
+rather than read either way, as it may separate values or be part of one
+([#763](https://github.com/ottogroup/koality/issues/763)); another filter's value stays its text.
+
 ### Overwrite Levels
 
 Overwrites can target different levels of the configuration hierarchy:
@@ -1076,7 +1198,7 @@ Overwrites can target different levels of the configuration hierarchy:
 
 # Global defaults (propagates to all checks)
 -o defaults.filters.partition_date=2023-06-15
--o defaults.identifier_format=column_name
+-o defaults.monitor_only=true
 
 # Bundle-level defaults (only affects that bundle's checks)
 -o check_bundles.orders.filters.partition_date=2023-06-15

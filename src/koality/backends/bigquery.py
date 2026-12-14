@@ -8,7 +8,7 @@ import re
 import time
 from collections.abc import Iterable, Mapping, Sequence
 from types import MappingProxyType
-from typing import ClassVar
+from typing import Any, ClassVar
 
 import duckdb
 
@@ -24,9 +24,14 @@ from koality.backends.base import (
     result_key_conditions,
 )
 from koality.exceptions import DatabaseError, KoalityError
+from koality.models import DatabaseProvider
 from koality.utils import (
     EPOCH_FORMATS,
+    FilterAtSource,
+    column_names,
+    compares_text,
     fetch_rows,
+    filter_values,
     format_bytes,
     format_filter_value,
     literal_with,
@@ -40,6 +45,10 @@ log = logging.getLogger(__name__)
 # The strptime directives of a date filter's `format` BigQuery's PARSE_DATETIME reads as DuckDB's strptime does
 # (https://github.com/ottogroup/koality/issues/686)
 _SHARED_DIRECTIVES = ("Y", "y", "m", "d", "H", "M", "S", "b", "%")
+
+# A column's collation_name in INFORMATION_SCHEMA that compares text as DuckDB does: none (NULL, maybe as text) or
+# binary (https://cloud.google.com/bigquery/docs/reference/standard-sql/collation-concepts)
+_BINARY_COLLATIONS = frozenset({"", "binary", "null"})
 
 _WRITE_STATEMENTS = ("INSERT", "CREATE", "UPDATE", "DELETE", "MERGE", "TRUNCATE", "DROP", "ALTER")
 # GoogleSQL's reserved keywords, which a column can be named like only in backticks
@@ -255,6 +264,18 @@ class BigQueryBackend(Backend):
 
     backslash_escapes = True
 
+    def __init__(
+        self,
+        duckdb_client: duckdb.DuckDBPyConnection,
+        database_accessor: str,
+        database_provider: DatabaseProvider | None,
+        *,
+        owns_connection: bool = False,
+    ) -> None:
+        """Bind the backend as `Backend` does, with no column types looked up yet (see `_column_kinds`)."""
+        super().__init__(duckdb_client, database_accessor, database_provider, owns_connection=owns_connection)
+        self._kinds: dict[str, dict[str, set[str]] | None] = {}
+
     def table_ref(self, table: str) -> str:
         """Return `table` in backticks, as BigQuery resolves it.
 
@@ -309,25 +330,8 @@ class BigQueryBackend(Backend):
         The types are INFORMATION_SCHEMA.COLUMNS' `data_type`, e.g. `INT64`, `NUMERIC(18, 3)` or
         `STRUCT<shop STRING>`.
         """
-        try:
-            parts = split_table_name(table)
-        except ValueError:
-            parts = []
-        # A quoted part with dots (`` `sales.orders` ``) is split at them, as BigQuery does
-        *qualifier, name = [piece for part in parts for piece in part.split(".")] or [""]
-        if not qualifier:
-            msg = f"BigQuery table {table!r} must be written as dataset.table or project.dataset.table"
-            raise DatabaseError(msg)
-        dataset = self._qualified(qualifier) if _is_quoted(table) else f"`{'.'.join(qualifier)}`"
-        wildcard = name.endswith("*")
-        if wildcard:
-            condition = (
-                f"table_name = (SELECT table_name FROM {dataset}.INFORMATION_SCHEMA.TABLES "  # noqa: S608
-                f"WHERE STARTS_WITH(table_name, {bigquery_literal(name[:-1])}) AND table_type = 'BASE TABLE' "
-                "ORDER BY creation_time DESC LIMIT 1)"
-            )
-        else:
-            condition = f"table_name = {bigquery_literal(name)}"
+        dataset, condition = self._information_schema_of(table)
+        wildcard = condition.startswith("table_name = (")
         rows = self.query(
             f"SELECT column_name, data_type FROM {dataset}.INFORMATION_SCHEMA.COLUMNS "  # noqa: S608
             f"WHERE {condition} ORDER BY ordinal_position",
@@ -342,6 +346,121 @@ class BigQueryBackend(Backend):
         if wildcard:
             types["_TABLE_SUFFIX"] = "STRING"
         return types
+
+    def _information_schema_of(self, table: str, *, every_shard: bool = False) -> tuple[str, str]:
+        """Return the dataset of `table`, whose INFORMATION_SCHEMA describes it, and the condition selecting its rows.
+
+        For a wildcard table (e.g. `events_*`), the most recently created table it matches, whose schema BigQuery
+        reads it with, or with `every_shard` every table it matches.
+
+        Raises:
+            DatabaseError: If `table` isn't written as dataset.table or project.dataset.table.
+
+        """
+        try:
+            parts = split_table_name(table)
+        except ValueError:
+            parts = []
+        # A quoted part with dots (`` `sales.orders` ``) is split at them, as BigQuery does
+        *qualifier, name = [piece for part in parts for piece in part.split(".")] or [""]
+        if not qualifier:
+            msg = f"BigQuery table {table!r} must be written as dataset.table or project.dataset.table"
+            raise DatabaseError(msg)
+        dataset = self._qualified(qualifier) if _is_quoted(table) else f"`{'.'.join(qualifier)}`"
+        if name.endswith("*") and every_shard:
+            condition = f"STARTS_WITH(table_name, {bigquery_literal(name[:-1])})"
+        elif name.endswith("*"):
+            condition = (
+                f"table_name = (SELECT table_name FROM {dataset}.INFORMATION_SCHEMA.TABLES "  # noqa: S608
+                f"WHERE STARTS_WITH(table_name, {bigquery_literal(name[:-1])}) AND table_type = 'BASE TABLE' "
+                "ORDER BY creation_time DESC LIMIT 1)"
+            )
+        else:
+            condition = f"table_name = {bigquery_literal(name)}"
+        return dataset, condition
+
+    def filter_at_source(self, config: Mapping[str, Any], table: str | None = None) -> FilterAtSource:
+        """Return how BigQuery applies the filter `config` (see `SqlDialect.filter_at_source`).
+
+        "none", applied in DuckDB only, where BigQuery would select fewer rows, by the columns the filter references
+        (`_column_kinds`, from INFORMATION_SCHEMA), and where they can't be looked up:
+
+        - `>` or `>=` a number on a FLOAT64 column: NaN is the largest number in DuckDB, while in BigQuery every
+          comparison with NaN but `!=` is false (https://github.com/ottogroup/koality/issues/754);
+        - `!=`, `NOT IN`, `NOT LIKE`, `<`, `<=`, `>` or `>=` a text value on a column with a collation (e.g. `und:ci`,
+          under which `!= 'ok'` drops 'OK'), as SQL Server's text filters are
+          (https://github.com/ottogroup/koality/issues/756). `=`, `IN` and `LIKE` select DuckDB's rows and maybe
+          more; they're "exact", so a check with one is computed at the source, by the collation
+          (https://github.com/ottogroup/koality/issues/508).
+
+        A pseudo-column (e.g. `_TABLE_SUFFIX`) has neither.
+        """
+        at_source = super().filter_at_source(config, table)
+        column = config.get("column")
+        operator = config.get("operator", "=")
+        if at_source != "exact" or not isinstance(column, str) or config.get("type") == "date":
+            return at_source
+        if compares_text(config):
+            if operator in ("=", "IN", "LIKE"):
+                return at_source
+            kind = "collated"
+        elif operator in (">", ">=") and any(
+            isinstance(value, int | float) and not isinstance(value, bool) for value in filter_values(config)
+        ):
+            kind = "FLOAT64"
+        else:
+            return at_source
+        names = column_names(column)
+        # An expression may set a collation itself, e.g. COLLATE(status, 'und:ci')
+        if kind == "collated" and "collate" in names:
+            return "none"
+        if names <= {name.lower() for name in self.pseudo_columns}:
+            return at_source
+        kinds = None if table is None else self._column_kinds(table)
+        known = [kinds[name] for name in names if name in kinds] if kinds is not None else []
+        # A number's comparison only of the columns' values: an expression may make a FLOAT64 of others, e.g. with
+        # SAFE_CAST or IEEE_DIVIDE, whose names aren't columns
+        unknown = kind == "FLOAT64" and len(known) < len(names)
+        return "exact" if known and not unknown and not any(kind in kinds_of for kinds_of in known) else "none"
+
+    def _column_kinds(self, table: str) -> dict[str, set[str]] | None:
+        """Return the lower-cased columns and fields of `table`, each with "FLOAT64" and "collated" if they apply.
+
+        By INFORMATION_SCHEMA.COLUMN_FIELD_PATHS' `data_type` and `collation_name` (other than binary): a field
+        (`info.status`) by its name (`status`), so a column of that name too; of every table a wildcard table matches.
+        None if they can't be read (logged).
+        """
+        if table not in self._kinds:
+            kinds: dict[str, set[str]] | None = {}
+            try:
+                dataset, condition = self._information_schema_of(table, every_shard=True)
+                rows = self.query(
+                    "SELECT DISTINCT field_path, data_type, collation_name "  # noqa: S608
+                    f"FROM {dataset}.INFORMATION_SCHEMA.COLUMN_FIELD_PATHS WHERE {condition}",
+                ).fetchall()
+            except duckdb.InterruptException:
+                raise
+            except (duckdb.Error, DatabaseError) as e:
+                log.warning(
+                    "Could not look up the column types of %s in BigQuery; its text filters with !=, NOT IN, NOT LIKE, "
+                    "<, <=, > or >= and its number filters with > or >= are applied in DuckDB only: %s",
+                    table,
+                    self.masked(e),
+                )
+                kinds = None
+            else:
+                for path, data_type, collation in rows:
+                    of_name = kinds.setdefault(str(path).rsplit(".", 1)[-1].lower(), set())
+                    if str(data_type).upper() == "FLOAT64":
+                        of_name.add("FLOAT64")
+                    if collation is not None and str(collation).lower() not in _BINARY_COLLATIONS:
+                        of_name.add("collated")
+                if not kinds:
+                    # Not found; its fetch reports that
+                    log.debug("BigQuery's INFORMATION_SCHEMA has no columns of %s", table)
+                    kinds = None
+            self._kinds[table] = kinds
+        return self._kinds[table]
 
     def query(self, sql: str) -> duckdb.DuckDBPyRelation:
         """Run `sql` in BigQuery: `bigquery_execute` for statements that write, `bigquery_query` otherwise.
@@ -395,6 +514,13 @@ class BigQueryBackend(Backend):
     # SAFE_CAST parses text otherwise than DuckDB's TRY_CAST (e.g. a DATE of '2024-01-10 08:00' is NULL), so a check
     # with a `cast` isn't computed at the source; only a FreshnessCheck's latest value is (https://github.com/ottogroup/koality/issues/455)
     casts_like_duckdb = False
+
+    def magnitude(self, value: str) -> str:
+        """Return the absolute value of the number `value` as a FLOAT64, also of an exact one (no `typeof`).
+
+        Through its text, NULL of an INTERVAL, which BigQuery sums but doesn't cast to a FLOAT64.
+        """
+        return f"ABS(SAFE_CAST(CAST({value} AS STRING) AS FLOAT64))"
 
     def try_cast(self, value: str, type_: str) -> str:
         """Return BigQuery's SAFE_CAST of `value` to the BigQuery type of the DuckDB type `type_`.
@@ -535,50 +661,85 @@ class BigQueryBackend(Backend):
     }
 
     def write_results(self, result_table: str, rows: list[dict], identifier_column: str, now: dt.datetime) -> str:
-        """Append `rows` to `result_table` through BigQuery, with values as escaped BigQuery literals."""
+        """Append `rows` to `result_table` through BigQuery, with values as escaped BigQuery literals.
+
+        In one INSERT, so either all are written or none, unless they're longer than BigQuery takes in one statement
+        (`MAX_STATEMENT_BYTES`): then in as few as fit (https://github.com/ottogroup/koality/issues/755).
+        """
         return self._append(result_table, rows, result_columns(identifier_column, self.TYPE_NAMES), now)
 
     #: Rows per INSERT into keys_table: keys_limit rows per check would exceed BigQuery's limit of a query's length
     KEYS_BATCH_SIZE: ClassVar[int] = 1_000
+    #: Bytes per INSERT: BigQuery takes a query of at most 1 MB
+    #: (https://cloud.google.com/bigquery/quotas#query_jobs, https://github.com/ottogroup/koality/issues/755)
+    MAX_STATEMENT_BYTES: ClassVar[int] = 1_000_000
 
     def write_keys(self, keys_table: str, rows: Sequence[dict], identifier_column: str, now: dt.datetime) -> str:
         """Append failing rows' keys to `keys_table` through BigQuery, as `write_results` does, in batches."""
         columns = keys_columns(identifier_column, self.TYPE_NAMES)
-        target = f"{self.database_accessor}.{keys_table}"
-        for start in range(0, len(rows), self.KEYS_BATCH_SIZE):
-            target = self._append(keys_table, rows[start : start + self.KEYS_BATCH_SIZE], columns, now)
-        return target
+        return self._append(keys_table, rows, columns, now, max_rows=self.KEYS_BATCH_SIZE)
 
-    def _append(self, result_table: str, rows: Sequence[dict], columns: dict[str, str], now: dt.datetime) -> str:
-        """Append `rows` (their values of `columns`, `now` as INSERT_TIMESTAMP) to a table, creating it if needed."""
-        column_definitions = ", ".join(f"`{_column_name(name)}` {type_}" for name, type_ in columns.items())
+    def _append(
+        self,
+        table: str,
+        rows: Sequence[dict],
+        columns: dict[str, str],
+        now: dt.datetime,
+        max_rows: int | None = None,
+    ) -> str:
+        """Append `rows` (their values of `columns`, `now` as INSERT_TIMESTAMP) to a table, creating it if needed.
+
+        In INSERTs of at most `max_rows` rows (any without) and `MAX_STATEMENT_BYTES`. If one fails after others were
+        inserted, the error says how many rows were.
+        """
         column_list = ", ".join(f"`{_column_name(name)}`" for name in columns)
-        values = ", ".join(
-            "("
-            + ", ".join(bigquery_literal(str(now) if name == "INSERT_TIMESTAMP" else row.get(name)) for name in columns)
-            + ")"
-            for row in rows
-        )
         # In backticks as a check's table, e.g. one with a dash (https://github.com/ottogroup/koality/issues/554)
-        table_ref = self.table_ref(result_table)
-        insert = f"INSERT INTO {table_ref} ({column_list}) VALUES {values}"  # noqa: S608
-        # Inserted first, and the table created only if BigQuery doesn't find it: a DDL statement may need permission to
-        # create tables in the dataset, which an account that may only insert into the table lacks; an existing table
-        # takes one statement (https://github.com/ottogroup/koality/issues/331)
+        prefix = f"INSERT INTO {self.table_ref(table)} ({column_list}) VALUES "  # noqa: S608
+        batch: list[str] = []
+        size = len(prefix.encode())
+        inserted = 0
+        for row in rows:
+            values = (
+                "("
+                + ", ".join(
+                    bigquery_literal(str(now) if name == "INSERT_TIMESTAMP" else row.get(name)) for name in columns
+                )
+                + ")"
+            )
+            values_size = len(values.encode()) + len(", ")
+            if batch and (len(batch) == max_rows or size + values_size > self.MAX_STATEMENT_BYTES):
+                self._insert(table, prefix + ", ".join(batch), columns, inserted, now)
+                inserted += len(batch)
+                batch, size = [], len(prefix.encode())
+            batch.append(values)
+            size += values_size
+        if batch:
+            self._insert(table, prefix + ", ".join(batch), columns, inserted, now)
+        return f"{self.database_accessor}.{table}"
+
+    def _insert(self, table: str, insert: str, columns: dict[str, str], inserted: int, now: dt.datetime) -> None:
+        """Run the INSERT `insert` into `table`, after `inserted` rows; if BigQuery doesn't find it, create it first.
+
+        Inserted first, and the table created only if BigQuery doesn't find it: a DDL statement may need permission to
+        create tables in the dataset, which an account that may only insert into the table lacks; an existing table
+        takes one statement (https://github.com/ottogroup/koality/issues/331).
+        """
+        timestamp = (now.astimezone(dt.UTC) if now.tzinfo else now).replace(tzinfo=None)
+        written = f" ({inserted} rows were inserted before, with the INSERT_TIMESTAMP {timestamp})" if inserted else ""
         try:
             self.query(insert)
         except duckdb.Error as e:
             if not _is_table_not_found(e):
-                msg = f"Could not insert rows into table {result_table}"
+                msg = f"Could not insert rows into table {table}{written}"
                 raise DatabaseError(msg) from e
+            column_definitions = ", ".join(f"`{_column_name(name)}` {type_}" for name, type_ in columns.items())
             try:
-                self.query(f"CREATE TABLE IF NOT EXISTS {table_ref} ({column_definitions})")
+                self.query(f"CREATE TABLE IF NOT EXISTS {self.table_ref(table)} ({column_definitions})")
             except duckdb.Error as create_error:
-                msg = f"Could not create table {result_table}, which inserting rows didn't find ({e})"
+                msg = f"Could not create table {table}, which inserting rows didn't find ({e})"
                 raise DatabaseError(msg) from create_error
             try:
                 self.query(insert)
             except duckdb.Error as insert_error:
-                msg = f"Could not insert rows into table {result_table}"
+                msg = f"Could not insert rows into table {table}{written}"
                 raise DatabaseError(msg) from insert_error
-        return f"{self.database_accessor}.{result_table}"

@@ -23,4 +23,4 @@ STDDEV_SAMP(amount * 1e0)
 STDDEV_SAMP(amount * 1e0)
 
 -- source aggregate (snowflake)
-STDDEV_SAMP(amount * 1e0)
+STDDEV_SAMP(amount * CAST(1 AS DOUBLE))
