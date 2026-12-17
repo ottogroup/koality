@@ -52,7 +52,7 @@ difference within the rounding error the two sums can carry is 0 too: the sum of
 `SUM(ABS(x))` (`AVG(ABS(x))`) of its n summed values (not NULL or 0), computed with it (at its source too), at most
 1e-12 of it; of a side whose aggregate is DOUBLE or FLOAT, and in DuckDB only of DOUBLE or FLOAT values `x`, as a SUM or
 AVG of exact numbers (e.g. DECIMALs or BIGINTs) carries none (in BigQuery and Snowflake, every number counts, e.g. of an
-AVG of INT64s). A side computed at Oracle, SQL Server or Athena, where DuckDB may not evaluate `typeof`, or
+AVG of INT64s). A side computed at SQL Server or Athena, where DuckDB may not evaluate `typeof`, or
 at a third-party backend's source, has none; one computed in DuckDB on rows fetched from its source (e.g. Redshift's)
 has one. So DOUBLEs that net to about 0 (e.g. payments and their refunds) differ by 0 as well, while a difference of
 more than a sum can carry still shows ([#676](https://github.com/ottogroup/koality/issues/676)). The check passes if

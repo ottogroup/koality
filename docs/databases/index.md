@@ -21,7 +21,7 @@ koality's contract suite runs every check type against each tested database belo
 | MySQL, MariaDB | the `mysql` extension | CI, emulated (MySQL 8.4, MariaDB 11.4) | [MySQL and MariaDB](mysql.md) |
 | SQL Server | the community `mssql` extension | CI, emulated (SQL Server 2022) | [SQL Server](sqlserver.md) |
 | ClickHouse | the community `clickhouse_scanner` extension | CI, emulated (ClickHouse 25.8) | [ClickHouse](clickhouse.md) |
-| Oracle | the community `oracle_scanner` or `oracle` extension | not tested: the services suite has no Oracle yet ([#571](https://github.com/ottogroup/koality/issues/571)) | [Oracle](oracle.md) |
+| Oracle | the community `oracle_scanner` or `oracle` extension | CI, emulated (Oracle Free 26ai) | [Oracle](oracle.md) |
 | Files on S3 (Parquet, CSV, JSON) | the `httpfs` extension | CI, emulated (moto) | [AWS](aws.md) |
 | Files on Azure Blob Storage | the `azure` extension | CI, emulated (Azurite) | [Files and Delta tables](files.md) |
 | Files on Azure Data Lake Storage Gen2 (`abfss://`) | the `azure` extension | not tested | [Files and Delta tables](files.md) |

@@ -91,6 +91,7 @@ starts and removes for the test session:
 | MySQL, MariaDB | `mysql` and `mariadb` images, attached with DuckDB's `mysql` extension; results are also written to them |
 | SQL Server | `mssql/server` image (`azure-sql-edge` on arm64, where SQL Server's amd64-only image doesn't run), attached with the community `mssql` extension; results and failing keys are also written to it |
 | ClickHouse | `clickhouse/clickhouse-server` image, attached with the community `clickhouse_scanner` extension; results and failing keys are also written to it |
+| Oracle | `gvenzl/oracle-free` image, attached with the community `oracle_scanner` extension and, if `OCI_LIB_DIR` is the directory of [Oracle Instant Client](https://www.oracle.com/database/technologies/instant-client/), with the community `oracle` extension; results and failing keys are also written to it. Skipped where Docker has less than 3 GB of memory, as Colima by default (`colima start --memory 4`) |
 | Parquet and CSV files on S3 | [moto](https://docs.getmoto.org/) server, read with `httpfs` |
 | Parquet files on Azure Blob Storage | Azurite, Azure's storage emulator, read with the `azure` extension |
 | Parquet files on Google Cloud Storage | [`fsouza/fake-gcs-server`](https://github.com/fsouza/fake-gcs-server), read with `httpfs` (as its HTTP proxy, since it serves only `storage.googleapis.com`'s requests) |
@@ -116,7 +117,7 @@ export TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/var/run/docker.sock
 
 These are emulators, not the real services: they check the SQL koality writes and
 the DuckDB extensions it goes through, not every behaviour of the service. Only
-Postgres, MySQL, MariaDB, SQL Server and ClickHouse are real databases (Azure SQL Edge, a discontinued edition of SQL
+Postgres, MySQL, MariaDB, SQL Server, ClickHouse and Oracle are real databases (Azure SQL Edge, a discontinued edition of SQL
 Server, stands in for SQL Server on arm64); moto is a community S3 mock, the Iceberg image is
 the Iceberg project's REST catalog test fixture, and the BigQuery emulator is a
 community project (Google has none). For BigQuery, the live tests below remain the
