@@ -868,10 +868,13 @@ class DataQualityCheck(abc.ABC):
     def source_name(self, column: str, dialect: SqlDialect, *, exact: bool = True) -> str | None:
         """Return `column` as the source reads it in `dialect`'s SQL, cast with its `try_cast` if `cast` names it.
 
-        None for a cast column if `exact` and the dialect doesn't cast as DuckDB does (`casts_like_duckdb`): its
-        check is then computed in DuckDB, not at the source.
+        None for a cast column if `exact` and the dialect doesn't cast as DuckDB does (`casts_like_duckdb`), and for an
+        expression its scanned rows may give another value (`SqlDialect.evaluates`): its check is then computed in
+        DuckDB on fetched rows, not at the source.
         """
         name = dialect.column(column)
+        if exact and not dialect.evaluates(name):
+            return None
         if column not in self.cast:
             return name
         return dialect.try_cast(name, self.cast[column]) if dialect.casts_like_duckdb or not exact else None
@@ -2405,11 +2408,11 @@ class ValueSetCheck(ColumnTransformationCheck):
             return f"{self._history_share(self.in_memory_column, day, date)} AS {self.name}"
         if self.direction == "set_in_values":
             return f"{self._set_share(self.in_memory_column, DUCKDB_DIALECT)} AS {self.name}"
-        in_set = self._matches(self.in_memory_column, sorted_values(self.value_set), "IN")
+        in_set = self._matches(self.in_memory_column, sorted_values(self.value_set))
         return f"""AVG(IF({in_set}, 1, 0)) AS {self.name}"""
 
-    def _matches(self, column: str, values: object, operator: str, dialect: SqlDialect = DUCKDB_DIALECT) -> str:
-        """Return whether `column` is `values` (of the set) by `operator`, "IN" a list or "=" one value, in `dialect`.
+    def _matches(self, column: str, values: object, dialect: SqlDialect = DUCKDB_DIALECT) -> str:
+        """Return whether `column` is one of `values` (a list of the set's) or the one value, in `dialect`.
 
         A set with a number or boolean (`compared_as_text`) is compared as text on a text column, also an ENUM's (e.g.
         a Postgres enum's) or the mssql extension's text types: as they are, DuckDB would cast the column to the
@@ -2419,14 +2422,20 @@ class ValueSetCheck(ColumnTransformationCheck):
         integer column. Only where `dialect` tells text columns by their type (`SqlDialect.is_text`, DuckDB's
         `typeof`): elsewhere such a set isn't computed at the source (see `source_aggregate`).
         """
-        typed = f"{column} {operator} {dialect.format_filter_value(values, operator)}"
+
+        def compared(value: str, values: object) -> str:
+            if isinstance(values, list):
+                return dialect.is_in(value, values)
+            return f"{value} = {dialect.format_filter_value(values, '=')}"
+
+        typed = compared(column, values)
         if not self.compared_as_text:
             return typed
         if (is_text := dialect.is_text(column)) is None:
             msg = f"{type(dialect).__name__} can't compare a set with numbers as text"
             raise KoalityError(msg)
         texts = [_as_text(value) for value in values] if isinstance(values, list) else _as_text(values)
-        text = f"CAST({column} AS VARCHAR) {operator} {dialect.format_filter_value(texts, operator)}"
+        text = compared(f"CAST({column} AS VARCHAR)", texts)
         return f"CASE WHEN {is_text} THEN {text} ELSE {typed} END"
 
     def _occurrences(self, column: str, dialect: SqlDialect) -> list[str]:
@@ -2436,7 +2445,7 @@ class ValueSetCheck(ColumnTransformationCheck):
         equal (e.g. a date and its midnight timestamp, or 1 and "1") each occur: their share can reach 1.
         """
         return [
-            f"MAX(CASE WHEN {self._matches(column, value, '=', dialect)} THEN 1 ELSE 0 END)"
+            f"MAX(CASE WHEN {self._matches(column, value, dialect)} THEN 1 ELSE 0 END)"
             for value in sorted_values(self.value_set)
         ]
 
@@ -2481,7 +2490,7 @@ class ValueSetCheck(ColumnTransformationCheck):
             return None
         if self.direction == "set_in_values":
             return self._set_share(column, dialect)
-        in_set = self._matches(column, sorted_values(self.value_set), "IN", dialect)
+        in_set = self._matches(column, sorted_values(self.value_set), dialect)
         return f"AVG(CASE WHEN {in_set} THEN {dialect.float_one} ELSE {dialect.float_zero} END)"
 
     def _known_rows(self) -> str:
@@ -2612,7 +2621,7 @@ class ValueSetCheck(ColumnTransformationCheck):
             if self.crossed == "upper":
                 return f"{day} = {date} AND {self.in_memory_column} IS NOT NULL AND {first_day} < {date}"
             return f"{day} = {date} AND ({self.in_memory_column} IS NULL OR {first_day} = {date})"
-        in_set = f"COALESCE({self._matches(self.in_memory_column, sorted_values(self.value_set), 'IN')}, FALSE)"
+        in_set = f"COALESCE({self._matches(self.in_memory_column, sorted_values(self.value_set))}, FALSE)"
         return in_set if self.crossed == "upper" else f"NOT {in_set}"
 
     def assemble_data_exists_query(self) -> str:
@@ -3640,6 +3649,10 @@ class TwoTableCheck(DataQualityCheck, abc.ABC):
         """Return no columns: a `cast` doesn't apply to the columns of two tables."""
         return []
 
+    def remote_expressions(self, side: Literal["left", "right"], dialect: SqlDialect) -> list[str]:
+        """Return the SQL of a side's columns or aggregate that its `remote_query` computes, in `dialect`'s SQL."""
+        return [dialect.column(column) for column in self.side_columns(fetched=False)[0 if side == "left" else 1]]
+
     @abc.abstractmethod
     def side_columns(self, *, fetched: bool) -> tuple[list[str], list[str]]:
         """Return the columns the check reads from the left and the right table, but its filters' columns.
@@ -4058,6 +4071,23 @@ class ReconciliationCheck(TwoTableCheck):
             **options,
         )
 
+    def remote_expressions(self, side: Literal["left", "right"], dialect: SqlDialect) -> list[str]:
+        """Return a side's aggregate, its placeholders' columns named in `dialect`'s SQL."""
+        aggregate = self.aggregate if side == "left" else self.aggregate_right or self.aggregate
+        # Also a semicolon only the source's reading finds trailing, e.g. before BigQuery's `# comment`
+        # (https://github.com/ottogroup/koality/issues/472)
+        aggregate = strip_trailing_semicolons(aggregate, backslash_escapes=dialect.backslash_escapes)
+        return [
+            in_sql_code(
+                aggregate,
+                lambda code: CustomSqlCheck.COLUMN_PLACEHOLDER.sub(
+                    lambda match: dialect.column(match.group(1).strip()),
+                    code,
+                ),
+                backslash_escapes=dialect.backslash_escapes,
+            ),
+        ]
+
     def remote_query(self, side: Literal["left", "right"], dialect: SqlDialect, table_ref: str) -> str:
         """Return the query of a side's rows (`koality_rows`), aggregate (`koality_value`) and `_scale` at its source.
 
@@ -4065,18 +4095,7 @@ class ReconciliationCheck(TwoTableCheck):
 
         In `dialect`'s SQL (its source's), with its filters; `table_ref` is how that source names the table.
         """
-        aggregate = self.aggregate if side == "left" else self.aggregate_right or self.aggregate
-        # Also a semicolon only the source's reading finds trailing, e.g. before BigQuery's `# comment`
-        # (https://github.com/ottogroup/koality/issues/472)
-        aggregate = strip_trailing_semicolons(aggregate, backslash_escapes=dialect.backslash_escapes)
-        aggregate = in_sql_code(
-            aggregate,
-            lambda code: CustomSqlCheck.COLUMN_PLACEHOLDER.sub(
-                lambda match: dialect.column(match.group(1).strip()),
-                code,
-            ),
-            backslash_escapes=dialect.backslash_escapes,
-        )
+        (aggregate,) = self.remote_expressions(side, dialect)
         filters = self.filters_left if side == "left" else self.filters_right
         where = self.assemble_where_statement(filters, strip_dotted_columns=False, dialect=dialect)
         scale, summed = self._scale(aggregate, dialect)
