@@ -345,3 +345,51 @@ def test_keys_table_without_diagnostics_warns(caplog: pytest.LogCaptureFixture) 
     _executor("", _check(diagnostics=False), keys_table="failing_keys").run()
 
     assert "no check has diagnostics.key_columns" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("left", "right", "keys"),
+    [
+        ("BIGINT", "DOUBLE", [9, 10, 2**53, 2**53 + 1]),
+        ("DOUBLE", "BIGINT", [9, 10, 2**53, 2**53 + 1]),
+        ("DECIMAL(18, 2)", "DOUBLE", [9, 10, 2**53, 2**53 + 1]),
+    ],
+)
+def test_the_keys_of_a_bigint_and_a_double_are_numbers_in_their_order(left: str, right: str, keys: list[int]) -> None:
+    """Though compared by their texts (https://github.com/ottogroup/koality/issues/861)."""
+    ids = {"BIGINT": 2**53 + 1, "DOUBLE": 2**53, "DECIMAL(18, 2)": 2**53 + 1}
+    conn = duckdb.connect()
+    for table, type_, value in (("l", left, 1), ("r", right, 2)):
+        conn.execute(f"CREATE TABLE {table} AS SELECT unnest([10, 9, {ids[type_]}])::{type_} AS id, {value} AS x")
+    config = Config.model_validate(
+        {
+            "name": "keys",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {"keys_table": "failing_keys"},
+            "check_bundles": [
+                {
+                    "name": "b",
+                    "checks": [
+                        {
+                            "check_type": "RowDiffCheck",
+                            "left_table": "l",
+                            "right_table": "r",
+                            "join_columns": ["id"],
+                            "compare_columns": ["x"],
+                            "count_missing": True,
+                            "upper_threshold": 0,
+                        },
+                    ],
+                },
+            ],
+        },
+    )
+
+    (result,) = CheckExecutor(config, duckdb_client=conn, send_alerts=False).run()
+
+    shown = [row["id"] for row in result["DIAGNOSTICS"]["rows"]]
+    assert shown == keys
+    assert not any(isinstance(key, str) for key in shown)
+    stored = conn.execute("SELECT KEYS FROM failing_keys").fetchall()
+    assert [float(json.loads(row)["id"]) for (row,) in stored] == [float(key) for key in keys]

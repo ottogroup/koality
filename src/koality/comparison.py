@@ -13,6 +13,7 @@ https://github.com/ottogroup/koality/issues/843).
 
 import math
 import re
+import struct
 from collections.abc import Callable, Iterable, Sequence
 from decimal import ROUND_FLOOR, Context, Decimal, InvalidOperation
 from typing import Literal
@@ -32,7 +33,10 @@ NOT_COMPARABLE = "Not comparable: "
 _INTEGER = re.compile(r"U?(TINYINT|SMALLINT|INTEGER|BIGINT)")
 #: Integers of more digits than a DECIMAL with decimals has, to which DuckDB converts them compared with one
 _WIDE_INTEGERS = ("HUGEINT", "UHUGEINT", "BIGNUM")
+_INTEGER_BITS = {"TINYINT": 8, "SMALLINT": 16, "INTEGER": 32, "BIGINT": 64, "HUGEINT": 128}
 _DECIMAL = re.compile(r"DECIMAL\((\d+),\s*(\d+)\)")
+#: The types of floating-point numbers, by the bits of the integers they tell from the next, and `struct`'s format
+_FLOATS = {"DOUBLE": (53, "<d"), "FLOAT": (24, "<f")}
 #: The types of a timestamp without a time zone, by their decimals of a second
 _TIMESTAMPS = {"TIMESTAMP_S": 0, "TIMESTAMP_MS": 3, "TIMESTAMP": 6, "TIMESTAMP_NS": 9}
 _ZONED = ("TIMESTAMP WITH TIME ZONE", "TIMESTAMPTZ_NS")
@@ -159,6 +163,13 @@ def condition(
         return _variant_condition(column, operator, values)
     if type_ == "JSON":
         return _json_condition(column, operator, values, compared) or plain
+    if type_.startswith("UNION(") and operator in _ORDER:
+        # Which DuckDB orders by its members first (https://github.com/ottogroup/koality/issues/864)
+        message = sql_literal(
+            f"{NOT_COMPARABLE}{column} is {type_}, whose values are in the order of its members, not of their numbers: "
+            "compare one of them",
+        )
+        return f"CASE WHEN {column} IS NOT NULL THEN error({message}) END"
     literals = [sql_literal(item) for item in values]
     if _is_text(type_):
         numbers = numbers_of(values) if operator in _EQUALITY and text_as_numbers else []
@@ -176,9 +187,13 @@ def _stepped_condition(
     """Return the condition of `column`, whose `type_` has steps (e.g. an INTEGER's or a DATE's); None if as configured.
 
     A value between two steps equals no value of the column, and is ordered as the step below it: above it is above the
-    value. So the column isn't converted, which its values may not fit.
+    value. So the column isn't converted, which its values may not fit. One beyond the type's range, which DuckDB can't
+    convert to it, equals none either, and is above or below all of them.
     """
-    stepped = [_step_below(type_, item) for item in values]
+    beyond = [_beyond(type_, item) for item in values]
+    if operator not in _EQUALITY and beyond[0]:
+        return f"{column} {'=' if (beyond[0] > 0) == (operator in ('<', '<=')) else '!='} {column}"
+    stepped = [("", True) if out else _step_below(type_, item) for out, item in zip(beyond, values, strict=True)]
     if all(step == (sql_literal(item), False) for step, item in zip(stepped, values, strict=True)):
         return None
     if operator not in _EQUALITY:
@@ -239,6 +254,30 @@ def _converted(column: str, type_: str) -> str:
     return f"COALESCE(TRY_CAST({column} AS {type_}), CAST({column} AS BIGINT))"
 
 
+def _beyond(type_: str, value: object) -> int:
+    """Return 1 or -1 if `value` is above or below every value of the integer or DECIMAL `type_`, else 0.
+
+    Of an unquoted number, to whose type DuckDB converts an integer column, only for a DECIMAL.
+
+    Examples:
+        >>> [_beyond("TINYINT", value) for value in ("127", "128", "-129", 128)], _beyond("DECIMAL(4,1)", 1000)
+        ([0, 1, -1, 0], 1)
+
+    """
+    decimal = _DECIMAL.fullmatch(type_)
+    if isinstance(value, bool) or not isinstance(value, str if not decimal else str | int | float):
+        return 0
+    if (number := _number(str(value))) is None:
+        return 0
+    if decimal:
+        largest = 10 ** (int(decimal[1]) - int(decimal[2]))
+        return int(number >= largest) - int(number <= -largest)
+    if (bits := _INTEGER_BITS.get(type_.removeprefix("U"))) is None:
+        return 0
+    smallest, end = (0, 2**bits) if type_.startswith("U") else (-(2 ** (bits - 1)), 2 ** (bits - 1))
+    return int(number >= end) - int(number < smallest)
+
+
 def _step_below(type_: str, value: object) -> tuple[str, bool]:  # noqa: PLR0911 - one per kind of type
     """Return the literal of the last step of `type_` up to `value`, and whether `value` is above it.
 
@@ -268,14 +307,53 @@ def _step_below(type_: str, value: object) -> tuple[str, bool]:  # noqa: PLR0911
             return configured
         step = number.quantize(Decimal(1).scaleb(-scale), ROUND_FLOOR, Context(prec=2 * _FAR_EXPONENT))
         return format(step, "f"), True
+    if type_ in _FLOATS:
+        return _float_below(type_, text) or configured
+    if type_ in _TIMES and _DAY.match(text) is not None and not isinstance(value, int | float):
+        # An error, which says that it needs a cast: a TIME has no day, and DuckDB reads a day alone as 00:00:00
+        # (https://github.com/ottogroup/koality/issues/868)
+        return f"TIMESTAMP {sql_literal(text)}", False
     if isinstance(value, int | float) or (moment := _MOMENT.fullmatch(text)) is None:
         return configured
-    if type_ in _TIMES:
-        # An error, which says that it needs a cast: a TIME has no day
-        return f"TIMESTAMP {sql_literal(text)}", False
     if type_ == "DATE" or type_ in _TIMESTAMPS or type_ in _ZONED:
         return _moment_below(type_, text, moment)
     return configured
+
+
+def _float_below(type_: str, text: str) -> tuple[str, bool] | None:
+    """Return `_step_below` of the number `text` for a DOUBLE or FLOAT, if it's one the type can't hold; else None.
+
+    An integer, or a number with decimals, from where the type doesn't tell every integer, to which DuckDB would round
+    it (https://github.com/ottogroup/koality/issues/861). Not one written as DuckDB writes a value of the type, with the
+    fewest digits that tell it, e.g. 0.1 or 123456790 of the FLOAT 123456792, nor with an exponent, a DOUBLE itself.
+
+    Examples:
+        >>> [_float_below("DOUBLE", text) for text in ("9007199254740993", "-9007199254740993")]
+        [('9007199254740992', True), ('-9007199254740994', True)]
+        >>> [_float_below("FLOAT", text) for text in ("0.1", "16777216", "123456790", "123456789")]
+        [None, None, None, ('123456784', True)]
+
+    """
+    bits, code = _FLOATS[type_]
+    number = _number(text)
+    if number is None or "e" in text.lower() or abs(number) < 2**bits:
+        return None
+    whole = math.floor(number)
+    shift = max(0, whole.bit_length() - bits)
+    step = whole >> shift << shift
+    if step == number:
+        return None
+
+    def held(value: float) -> float:
+        try:
+            return struct.unpack(code, struct.pack(code, value))[0]
+        except OverflowError:
+            # Beyond a FLOAT
+            return math.inf
+
+    nearest = held(float(number))
+    shortest = next(t for digits in range(17) if held(float(t := f"{nearest:.{digits}e}")) == nearest)
+    return None if Decimal(shortest) == number else (str(step), True)
 
 
 def _moment_below(type_: str, text: str, moment: re.Match) -> tuple[str, bool]:
@@ -577,6 +655,8 @@ def _aligned(  # noqa: PLR0911 - one per kind of type
         return _aligned_variant(one, other, other_type)
     if (wide := _wide_type(one_type, other_type)) is not None:
         return f"CAST({one} AS {wide})", f"CAST({other} AS {wide})"
+    if other_type in _FLOATS and _outgrows(one_type, _FLOATS[other_type][0]):
+        return _exact_and_float(one, one_type, other, other_type)
     if one_type != "JSON" and not _is_text(one_type):
         return None
     if other_type in ("DOUBLE", "FLOAT"):
@@ -597,6 +677,66 @@ def _aligned(  # noqa: PLR0911 - one per kind of type
         boolean = f"CAST(CAST({one} AS BOOLEAN) AS DOUBLE)"
         return f"COALESCE(TRY_CAST({one} AS DOUBLE), {boolean})", f"CAST({other} AS DOUBLE)"
     return None
+
+
+def _outgrows(type_: str, bits: int) -> bool:
+    """Return whether the integer or DECIMAL `type_` has values from `2**bits`, where a float doesn't tell integers.
+
+    Examples:
+        >>> [
+        ...     _outgrows(type_, 53)
+        ...     for type_ in ("INTEGER", "BIGINT", "BIGNUM", "DECIMAL(17,2)", "DECIMAL(18,2)", "DATE")
+        ... ]
+        [False, True, True, False, True, False]
+
+    """
+    if decimal := _DECIMAL.fullmatch(type_):
+        return 10 ** (int(decimal[1]) - int(decimal[2])) > 2**bits
+    return type_ == "BIGNUM" or _INTEGER_BITS.get(type_.removeprefix("U"), 0) - 1 > bits
+
+
+def is_exact_and_float(one_type: str | None, other_type: str | None) -> bool:
+    """Return whether `aligned` compares two columns of numbers of these types by their texts (`_exact_and_float`).
+
+    Examples:
+        >>> is_exact_and_float("BIGINT", "DOUBLE"), is_exact_and_float("FLOAT", "INTEGER")
+        (True, True)
+        >>> is_exact_and_float("INTEGER", "DOUBLE"), is_exact_and_float("VARCHAR", "DOUBLE")
+        (False, False)
+
+    """
+    pairs = ((str(one_type), str(other_type)), (str(other_type), str(one_type)))
+    return any(real in _FLOATS and _outgrows(exact, _FLOATS[real][0]) for exact, real in pairs)
+
+
+def _exact_and_float(exact: str, exact_type: str, real: str, type_: str) -> tuple[str, str]:
+    """Return the integer or DECIMAL `exact` and the DOUBLE or FLOAT (`type_`) `real` as texts of their values.
+
+    Up to where the type tells every integer, as DuckDB compares them, converted to it (0.1 is 0.1); from there, each
+    side by its own digits, as DuckDB would round the integer to the float
+    (https://github.com/ottogroup/koality/issues/861).
+    """
+    limit = 2 ** _FLOATS[type_][0]
+
+    def text(value: str, rounded: str, digits: str, *, signed: bool = True) -> str:
+        small = _digits(f"CAST({rounded} AS VARCHAR)")
+        # DuckDB converts a UHUGEINT to a HUGEINT to compare it with a negative number
+        above = f"{value} > -{limit} AND " if signed else ""
+        return f"CASE WHEN {above}{value} < {limit} THEN {small} ELSE {digits} END"
+
+    # An infinity or NaN is no BIGNUM
+    whole = f"CAST(TRY_CAST(CAST({real} AS DOUBLE) AS BIGNUM) AS VARCHAR)"
+    # DuckDB converts a BIGNUM to a DOUBLE only
+    number = f"CAST({exact} AS DOUBLE)" if exact_type == "BIGNUM" else exact
+    return (
+        text(
+            exact,
+            f"CAST({number} AS {type_})",
+            _digits(f"CAST({exact} AS VARCHAR)"),
+            signed=not exact_type.startswith("U"),
+        ),
+        text(real, real, f"COALESCE({whole}, CAST({real} AS VARCHAR))"),
+    )
 
 
 def _wide_type(one_type: str, other_type: str) -> str | None:

@@ -322,3 +322,108 @@ def test_a_source_s_number_as_text_is_one_if_the_aggregate_casts_it(monkeypatch:
     (result,) = executor.run()
 
     assert (result["RESULT"], result["VALUE"]) == ("SUCCESS", 0)
+
+
+@READS
+@pytest.mark.parametrize(
+    "check",
+    [
+        {"check_type": "MaxCheck"},
+        {"check_type": "MinCheck"},
+        {"check_type": "RelChangeCheck", "aggregate": "max", "rolling_days": 2},
+    ],
+)
+@pytest.mark.parametrize(
+    ("column", "message"),
+    [
+        ("u", "whose values are in the order of its members, not of their numbers: check a member, e.g. u.num"),
+        ("s.u", "whose values are in the order of its members, not of their numbers: check a member, e.g. s.u.num"),
+        ("b", "b is BIT, whose digits ('100' of 4) aren't its number: set `cast: HUGEINT` on the check"),
+    ],
+)
+def test_a_union_or_bit_column_s_extreme_is_an_error(
+    accessor: str,
+    at_source: bool,  # noqa: FBT001
+    check: dict[str, Any],
+    column: str,
+    message: str,
+) -> None:
+    """DuckDB orders a UNION by its members, '9' above 100 (https://github.com/ottogroup/koality/issues/864)."""
+    checks = [
+        {**check, "check_column": name, "table": "odd", "filters": DAY, "upper_threshold": 10} for name in (column, "n")
+    ]
+    executor = _odd(accessor, *checks, at_source=at_source)
+
+    (problem,) = executor.find_missing_columns()
+    result, number = executor.run()
+
+    assert (result["RESULT"], result["VALUE"]) == ("ERROR", None)
+    assert message in str(executor.checks[0].message)
+    assert message in problem
+    assert number["RESULT"] != "ERROR"
+
+
+ODD = """CREATE TABLE {table} AS SELECT *, {{'u': u}} AS s FROM (VALUES
+    (DATE '2024-01-10', union_value(num := 100)::UNION(num INTEGER, txt VARCHAR), '0000000001100100'::BIT, 1),
+    (DATE '2024-01-10', union_value(txt := '9')::UNION(num INTEGER, txt VARCHAR), '10000000'::BIT, 2),
+    (DATE '2024-01-09', union_value(num := 60)::UNION(num INTEGER, txt VARCHAR), '1'::BIT, 3)) v(d, u, b, n)"""
+
+
+def _odd(accessor: str, *checks: dict[str, Any], at_source: bool = False) -> CheckExecutor:
+    executor = _executor(accessor, *checks, at_source=at_source)
+    executor.duckdb_client.execute(ODD.format(table="src.odd" if accessor else "odd"))
+    return executor
+
+
+@READS
+def test_the_error_s_fix_reads_the_numbers(accessor: str, at_source: bool) -> None:  # noqa: FBT001
+    """A UNION's member, or a BIT as a HUGEINT."""
+    options = {"check_type": "MaxCheck", "table": "odd", "filters": DAY, "lower_threshold": 0}
+    checks = [{**options, "check_column": "u.num"}, {**options, "check_column": "b", "cast": "HUGEINT"}]
+
+    results = _odd(accessor, *checks, at_source=at_source).run()
+
+    assert [result["VALUE"] for result in results] == [100, 128]
+
+
+@pytest.mark.parametrize("accessor", ["", "src"], ids=["direct", "fetched"])
+@pytest.mark.parametrize("aggregate", ["MAX(u)", "CAST(MIN(b) AS DOUBLE)"])
+def test_a_reconciled_extreme_of_a_union_or_bit_is_an_error(accessor: str, aggregate: str) -> None:
+    """As of text (https://github.com/ottogroup/koality/issues/864)."""
+    check = {
+        "check_type": "ReconciliationCheck",
+        "name": "odd",
+        "left_table": "odd",
+        "right_table": "odd",
+        "aggregate": aggregate,
+        "difference": "absolute",
+        "upper_threshold": 0,
+    }
+    executor = _odd(accessor, check)
+
+    (result,) = executor.run()
+
+    assert result["RESULT"] == "ERROR"
+    assert "convert it in the aggregate" in str(executor.checks[0].message)
+
+
+@READS
+@pytest.mark.parametrize(
+    "check",
+    [
+        {"check_type": "RangeRatioCheck", "check_column": "u", "min_value": 10},
+        {
+            "check_type": "CountCheck",
+            "check_column": "*",
+            "filters": {"u": {"column": "u", "operator": "<", "value": 10}},
+        },
+    ],
+)
+def test_a_union_isnt_ordered_with_a_value(accessor: str, at_source: bool, check: dict[str, Any]) -> None:  # noqa: FBT001
+    """'9' was above 10, as any text is above any number (https://github.com/ottogroup/koality/issues/864)."""
+    executor = _odd(accessor, {"table": "odd", "lower_threshold": 0, **check}, at_source=at_source)
+
+    (result,) = executor.run()
+
+    assert result["RESULT"] == "ERROR"
+    assert "in the order of its members" in str(executor.checks[0].message)

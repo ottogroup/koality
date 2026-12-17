@@ -26,6 +26,7 @@ from koality.comparison import (
     distinct_key,
     double_of,
     extreme,
+    is_exact_and_float,
     needs_type,
     same_kind_of_number,
     total_of,
@@ -1555,6 +1556,21 @@ class DataQualityCheck(abc.ABC):
         types = self._column_types.get(table or self.table)
         return TypedDialect(types.get) if types else DUCKDB_DIALECT
 
+    def _order_error(self, type_: str | None) -> CheckError | None:
+        """Return the error of comparing the check column's values as numbers, if those of its `type_` order otherwise.
+
+        Text's, and a UNION's or BIT's (https://github.com/ottogroup/koality/issues/864).
+        """
+        if type_ is None or _is_text_type(type_):
+            return None if type_ is None else self._text_order_error(type_)
+        if (why := _misorder(type_)) is None:
+            return None
+        if member := re.match(r'UNION\(("(?:[^"]|"")+"|\w+)', type_):
+            fix = f"check a member, e.g. {self.check_column}.{member[1]}"
+        else:
+            fix = "set `cast: HUGEINT` on the check"
+        return CheckError(f"{self.check_column} is {type_}, {why}: {fix}, to compare its values as numbers")
+
     def _text_order_error(self, type_: str) -> CheckError:
         """Return the error of comparing the check column's values, text by its `type_`, as numbers.
 
@@ -2141,15 +2157,15 @@ class ColumnTransformationCheck(DataQualityCheck, abc.ABC):
         """Run the query; a check that `orders_values` refuses text, also as the source gave its value.
 
         Raises:
-            CheckError: If such a check's value is text, naming its type and `cast: DOUBLE`; or a BLOB, whose bytes
-                Python would read as text.
+            CheckError: If such a check's value is text, naming its type and `cast: DOUBLE`; or of a UNION or BIT
+                (`_order_error`); or a BLOB, whose bytes Python would read as text.
 
         """
         data, error = super()._check(duckdb_client, query)
         if error is None and self.orders_values:
             type_ = self.column_type(duckdb_client, quote_identifier(self.name), f"({query})")
-            if type_ is not None and _is_text_type(type_) and not self.number_as_text:
-                raise self._text_order_error(type_)
+            if not self.number_as_text and (order_error := self._order_error(type_)) is not None:
+                raise order_error
             if type_ == "BLOB":
                 msg = f"{self.check_column} is a BLOB, whose bytes aren't in the order of the numbers they hold"
                 raise CheckError(msg)
@@ -2331,6 +2347,12 @@ _HEX_GROUP = "[0-9A-Fa-f]{1,4}"
 _OCTET = "(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])"
 _IPV4 = f"{_OCTET}([.]{_OCTET}){{3}}"
 _HOST_LABEL = "[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+# A host's last label: not only digits, which would be an IPv4 address's (https://github.com/ottogroup/koality/issues/868)
+# One that starts and ends with a digit may be longer than 63 characters: no pattern without lookarounds tells both
+_LAST_HOST_LABEL = (
+    "([A-Za-z]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?|[0-9][A-Za-z0-9-]{0,61}[A-Za-z]"
+    "|[0-9]{1,61}[A-Za-z-][A-Za-z0-9-]{0,60}[0-9])"
+)
 _ISO_DATE = "[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])"
 _EMAIL_ATOM = "[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+"
 
@@ -2355,7 +2377,7 @@ REGEX_FORMATS: dict[str, str] = {
     "uuid": "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$",
     # http(s) with a host name (or IPv4 address), an optional port, then the characters RFC 3986 allows
     "url": (
-        f"^[Hh][Tt][Tt][Pp][Ss]?://{_HOST_LABEL}([.]{_HOST_LABEL})*(:[0-9]{{1,5}})?"
+        f"^[Hh][Tt][Tt][Pp][Ss]?://(({_HOST_LABEL}[.])*{_LAST_HOST_LABEL}|{_IPV4})(:[0-9]{{1,5}})?"
         "([/?#][A-Za-z0-9._~:/?#@!$&'()*+,;=%-]*)?$"
     ),
     "ipv4": f"^{_IPV4}$",
@@ -2363,7 +2385,8 @@ REGEX_FORMATS: dict[str, str] = {
     "ipv6": f"^({_ipv6_forms()})$",
     # A month's day up to 31, whatever the month
     "iso_date": f"^{_ISO_DATE}$",
-    # T (or a space) between date and time, seconds and their fraction optional, then optionally Z or an offset
+    # T (or a space) between date and time, T and Z in either case as RFC 3339 allows, seconds and their fraction
+    # optional, then optionally Z or an offset
     "iso_timestamp": (
         f"^{_ISO_DATE}[Tt ]([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9]([.][0-9]{{1,9}})?)?"
         "([Zz]|[+-]([01][0-9]|2[0-3])(:?[0-5][0-9])?)?$"
@@ -2519,6 +2542,17 @@ def _is_text_type(type_: str) -> bool:
     [True, True, False, False]
     """
     return re.search(TEXT_TYPE_NAME, type_) is not None or type_ == "JSON" or type_.startswith("ENUM(")
+
+
+def _misorder(type_: str) -> str | None:
+    """Return why DuckDB's order of the values of `type_`, not text, isn't that of the numbers they're read as; or None.
+
+    >>> _misorder("UNION(num INTEGER, txt VARCHAR)"), _misorder("DOUBLE")
+    ('whose values are in the order of its members, not of their numbers', None)
+    """
+    if type_.startswith("UNION("):
+        return "whose values are in the order of its members, not of their numbers"
+    return "whose digits ('100' of 4) aren't its number" if type_ == "BIT" else None
 
 
 #: Why text isn't compared as the numbers it holds (https://github.com/ottogroup/koality/issues/837)
@@ -3612,6 +3646,24 @@ class StringLengthCheck(ColumnTransformationCheck):
             **options,
         )
 
+    def _check(self, duckdb_client: duckdb.DuckDBPyConnection, query: str) -> tuple[list[dict], QueryError]:
+        """Run the query, but for a column that isn't text, whose length is e.g. a LIST's or BIT's, or DuckDB's error.
+
+        Raises:
+            CheckError: If it isn't, naming its type and `cast: VARCHAR`
+                (https://github.com/ottogroup/koality/issues/868).
+
+        """
+        type_ = self.column_type(duckdb_client, self.in_memory_column, self.table_ref(self.table))
+        if not self._aggregated() and type_ is not None and not _is_text_type(type_) and type_ != '"NULL"':
+            read_as = "cast to" if self.check_column in self.cast else "is"
+            msg = (
+                f"{self.check_column} {read_as} {type_}, not text, whose length is checked: set `cast: VARCHAR` on the "
+                "check for the length of its text as DuckDB writes it"
+            )
+            raise CheckError(msg)
+        return super()._check(duckdb_client, query)
+
     def transformation_statement(self) -> str:
         """Return the SQL statement for the aggregate of the values' lengths."""
         return f"{self.aggregate.upper()}(LENGTH({self.in_memory_column})) AS {self.name}"
@@ -3619,6 +3671,9 @@ class StringLengthCheck(ColumnTransformationCheck):
     def source_aggregate(self, dialect: SqlDialect) -> str | None:
         """Return the aggregate of the values' lengths (in characters) in `dialect`'s SQL; an average of floats."""
         if (column := self.source_column(dialect)) is None:
+            return None
+        if (type_ := dialect.type_of(column)) is not None and not _is_text_type(type_):
+            # Its error on the fetched rows (`_check`)
             return None
         length = f"LENGTH({column})"
         return f"{self.aggregate.upper()}({length}{f' * {dialect.float_one}' if self.aggregate == 'avg' else ''})"
@@ -4615,13 +4670,17 @@ class ReconciliationCheck(TwoTableCheck):
         """
         for found in _extremes_read_as_numbers(aggregate):
             type_ = self.column_type(duckdb_client, found.value, table_ref)
-            if type_ is not None and _is_text_type(type_):
+            if type_ is not None and (_is_text_type(type_) or _misorder(type_) is not None):
                 return self.extreme_error(side, found.function, found.value, type_)
         return None
 
     def extreme_error(self, side: str, function: str, value: str, type_: str) -> CheckError:
-        """Return the error of reading `function` (MIN or MAX) of a side's text `value` as a number."""
+        """Return the error of reading `function` (MIN or MAX) of a side's text (or UNION, BIT) `value` as a number."""
         table = self.left_table if side == "left" else self.right_table
+        if (why := _misorder(type_)) is not None:
+            return CheckError(
+                f"{function} of {table} reads {value}, which is {type_}, {why}: convert it in the aggregate",
+            )
         return CheckError(
             f"{function} of {table} reads {value}, which is {type_}, {_TEXT_ORDER}: cast it in the aggregate to "
             f"compare its values as numbers, e.g. {function}(CAST({value} AS DOUBLE))",
@@ -5035,11 +5094,14 @@ class RowDiffCheck(TwoTableCheck):
     def _converted_key(self, index: int) -> str | None:
         """Return how the key column `index` of `pairs` is shown, if its two columns are converted to compare them.
 
-        As the table has it whose column isn't text, JSON or a VARIANT, as text.
+        As the table has it whose column isn't text, JSON or a VARIANT, as text. Of a BIGINT and a DOUBLE, or the like,
+        the number either table has: in a VARIANT, as no one type holds both.
         """
         left, right = f"lefty.koality_key_{index}", f"righty.koality_key_{index}"
         if self._aligned(index, left, right) is None:
             return None
+        if is_exact_and_float(*self._pair_types[index]):
+            return f"COALESCE(CAST({left} AS VARIANT), CAST({right} AS VARIANT))"
         ordered = (right, left) if converts_first(*self._pair_types[index]) else (left, right)
         return f"COALESCE({', '.join(f'CAST({key} AS VARCHAR)' for key in ordered)})"
 
@@ -5174,8 +5236,14 @@ class RowDiffCheck(TwoTableCheck):
 
     def _failing_keys(self, columns: list[str], limit: int) -> str:
         """Return the query of the first `limit` failing keys, with `columns` (expressions with their names)."""
-        keys = [f"koality_key_{index} NULLS FIRST" for index in range(len(self.join_columns))]
-        order = ", ".join([*keys, "koality_null_key"])
+        names = [
+            # Numbers compared as text
+            f"CAST(koality_shown_{index} AS DOUBLE) NULLS FIRST, koality_key_{index}"
+            if self._pair_types and is_exact_and_float(*self._pair_types[index])
+            else f"koality_key_{index} NULLS FIRST"
+            for index in range(len(self.join_columns))
+        ]
+        order = ", ".join([*names, "koality_null_key"])
         return f"""
         {self._keys()}
         SELECT
@@ -5530,16 +5598,16 @@ class RelChangeCheck(DataQualityCheck):
         return f"DATE '{(self.date_filter or {})['value']}'"
 
     def _check(self, duckdb_client: duckdb.DuckDBPyConnection, query: str) -> tuple[list[dict], QueryError]:
-        """Run the query, but for the smallest or largest value of a text column.
+        """Run the query, but for the smallest or largest value of a column whose order isn't that of its numbers.
 
         Raises:
-            CheckError: If it's of a text column, naming its type and `cast: DOUBLE`.
+            CheckError: If it's of such a column, e.g. text, naming its type and `cast: DOUBLE` (`_order_error`).
 
         """
         if self.aggregate in ("min", "max"):
             type_ = self.column_type(duckdb_client, self.in_memory_column, self.table_ref(self.table))
-            if type_ is not None and _is_text_type(type_):
-                raise self._text_order_error(type_)
+            if (order_error := self._order_error(type_)) is not None:
+                raise order_error
         return super()._check(duckdb_client, query)
 
     def typed_columns(self) -> list[str]:

@@ -45,11 +45,11 @@ Instead of writing a pattern, name the format the values must have:
 |---|---|
 | `email` | an address like `jane.doe@example.com`: a local part of letters, digits and the other characters RFC 5322 allows unquoted (e.g. `+`, `_`, `'`), dots only between them, and a host name with at least one dot |
 | `uuid` | 8-4-4-4-12 hexadecimal digits, any version, either case, without braces |
-| `url` | an `http` or `https` URL with a host name or IPv4 address, an optional port and the characters RFC 3986 allows after it |
+| `url` | an `http` or `https` URL with a host name (its last part not only digits) or IPv4 address, an optional port and the characters RFC 3986 allows after it |
 | `ipv4` | four numbers from 0 to 255 without leading zeros, e.g. `192.168.0.1` |
 | `ipv6` | an IPv6 address, also compressed (`::1`) or ending in an IPv4 address (`::ffff:192.168.0.1`), without a zone (`%eth0`) |
 | `iso_date` | `YYYY-MM-DD`, a month from 01 to 12 and a day from 01 to 31 |
-| `iso_timestamp` | `YYYY-MM-DD`, `T` or a space, `hh:mm`, optional `:ss` and fraction, then optionally `Z` or an offset like `+01:00` |
+| `iso_timestamp` | `YYYY-MM-DD`, `T` or a space, `hh:mm`, optional `:ss` and fraction, then optionally `Z` or an offset like `+01:00`; `t` and `z` too, as RFC 3339 allows |
 
 Each format is one anchored pattern (`koality.checks.REGEX_FORMATS`) that every source matches alike, also with
 [`aggregate_at_source`](../configuration.md#computing-aggregates-at-the-source): DuckDB's and BigQuery's RE2 and
