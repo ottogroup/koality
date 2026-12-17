@@ -334,9 +334,14 @@ def _write(tmp_path: Path, checks: list[dict[str, Any]]) -> Path:
     return path
 
 
-def test_an_overwrite_lists_the_values(tmp_path: Path) -> None:
-    """As a YAML list; a comma alone, which may be part of a value, is refused (https://github.com/ottogroup/koality/issues/763)."""
+@pytest.mark.parametrize("variables", ["", "variables: {ENV: dev}\n"])
+def test_an_overwrite_lists_the_values(tmp_path: Path, variables: str) -> None:
+    """As a YAML list; a comma alone, which may be part of a value, is refused (https://github.com/ottogroup/koality/issues/763).
+
+    Also in a configuration with `variables` (https://github.com/ottogroup/koality/issues/855).
+    """
     path = _write(tmp_path, [ROWS])
+    path.write_text(variables + path.read_text(encoding="utf-8"), encoding="utf-8")
     runner = CliRunner()
 
     listed = runner.invoke(

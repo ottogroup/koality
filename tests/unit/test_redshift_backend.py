@@ -172,6 +172,21 @@ def test_the_fetch_query_is_in_redshift_sql() -> None:
     )
 
 
+def test_a_filter_on_a_division_is_applied_in_duckdb_only() -> None:
+    """Redshift divides integers without a fraction, `3 / 2 = 1` (https://github.com/ottogroup/koality/issues/860)."""
+    count = {"check_type": "CountCheck", "check_column": "*", "lower_threshold": 1}
+    half = {"column": "id / 2", "value": 1.5, "type": "other"}
+    (check,) = create_checks(_config([{**count, "filters": {"half": half}}], shop={"column": "shop", "value": "A"}))
+    backend = RedshiftBackend(duckdb.connect(), "rs", None)
+
+    query = fetch_query("sales.orders", data_requirements([check])["sales.orders"], backend)
+
+    assert " ".join(query.split()) == (
+        "SELECT id, order_date, shop FROM sales.orders "
+        "WHERE (CAST(order_date AS DATE) = DATE '2024-01-10' AND shop = 'A')"
+    )
+
+
 def test_no_aggregate_is_computed_in_redshift() -> None:
     """Redshift's AVG keeps a DECIMAL's scale and an integer's type, so a check's rows are fetched instead."""
     checks = create_checks(

@@ -273,6 +273,8 @@ class RedshiftBackend(Backend):
     # A database or column can be CASE_INSENSITIVE, and Redshift ignores trailing blanks when it compares text
     compares_text_exactly = False
     counts_distinct_exactly = False
+    # Integers are divided without a fraction, and an array's first element is its 0th
+    computes_otherwise = re.compile(r"/|\[\s*-?\d")
 
     @property
     def handle(self) -> str:

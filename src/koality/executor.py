@@ -795,8 +795,8 @@ def _required_columns(check: DataQualityCheck, *, fetched: bool = True, keys: bo
 def _key_columns(check: DataQualityCheck) -> set[str]:
     """Return the key columns of the failing rows `check`'s diagnostics list (https://github.com/ottogroup/koality/issues/236).
 
-    Only of a check whose rows fail one by one (see `DataQualityCheck.failing_row_condition`); of an expression (a call
-    or a cast), its columns.
+    Only of a check whose rows fail one by one (see `DataQualityCheck.failing_row_condition`); of an expression, its
+    columns.
     """
     # A monitor_only check never fails, so it never lists keys; nor a check whose rows don't fail one by one (e.g. a
     # ValueSetCheck with set_in_values)
@@ -929,6 +929,21 @@ def _binds_without_table(name: str) -> bool:
     return True
 
 
+def _is_session_value(names: Sequence[str], column: str) -> bool:
+    """Return whether the `names` of a column reference in `column` are one DuckDB reads without a table.
+
+    E.g. `current_date`. Not `user`, always "duckdb" in DuckDB, so a table's column, nor one written in quotes: not
+    fetched, it would be the session's value (https://github.com/ottogroup/koality/issues/860).
+    """
+    if len(names) != 1 or names[0].lower() == "user" or not _PLAIN_NAME.fullmatch(names[0]):
+        return False
+    if not _binds_without_table(names[0]):
+        return False
+    # At byte offsets
+    encoded, quoted = column.encode(), quote_identifier(names[0]).encode()
+    return not any(encoded.startswith(quoted, position) for position, _ in duckdb.tokenize(column))
+
+
 def _referenced_columns(column: str) -> frozenset[tuple[str, ...]] | str:
     """Return the lower-cased names of the columns `column`, as DuckDB reads it in a query, references; or why it can't.
 
@@ -951,27 +966,28 @@ def _referenced_columns(column: str) -> frozenset[tuple[str, ...]] | str:
     return frozenset(
         tuple(name.lower() for name in names)
         for names in _column_references(parsed, frozenset())
-        if not (len(names) == 1 and _PLAIN_NAME.fullmatch(names[0]) and _binds_without_table(names[0]))
+        if not _is_session_value(names, column)
     )
 
 
 def _expression_columns(column: str) -> list[str]:
-    """Return the top-level columns the expression `column` (a call or a cast) references, as written; [] if none.
+    """Return the top-level columns the expression `column` (e.g. `id % 2`) references, as written; [] if none.
 
     As `_referenced_columns` finds them, with their spelling (e.g. `"MyCol"` of `CAST("MyCol" AS DOUBLE)`); none of a
-    name, or of an expression DuckDB can't read or with a subquery or a star.
+    name (but one in parentheses), or of an expression DuckDB can't read or with a subquery or a star.
     """
-    if ("(" not in column and "::" not in column) or not isinstance(parsed := _parsed_condition(column), dict):
+    if _is_plain_name(column):
         return []
-    if (parsed.get("left") or {}).get("class") == "COLUMN_REF" or any(
-        expression.get("class") in {"SUBQUERY", "STAR"} for expression in _json_objects(parsed)
-    ):
+    parsed = _parsed_condition(column)
+    if isinstance(parsed, str):
+        # A comparison (e.g. `id > 3`, a key column), which a filter can't compare with its value
+        parsed = _parsed_condition(f"({column})")
+    if not isinstance(parsed, dict):
         return []
-    return [
-        names[0]
-        for names in _column_references(parsed, frozenset())
-        if not (len(names) == 1 and _PLAIN_NAME.fullmatch(names[0]) and _binds_without_table(names[0]))
-    ]
+    is_name = (parsed.get("left") or {}).get("class") == "COLUMN_REF" and not column.lstrip().startswith("(")
+    if is_name or any(expression.get("class") in {"SUBQUERY", "STAR"} for expression in _json_objects(parsed)):
+        return []
+    return [names[0] for names in _column_references(parsed, frozenset()) if not _is_session_value(names, column)]
 
 
 def _column_references(expression: object, parameters: frozenset[str]) -> Iterable[list[str]]:
@@ -1609,7 +1625,8 @@ def _fetched_select(
     malformed: list[str] = []
     for column in columns:
         if table_columns is None:
-            referenced = _expression_columns(column)
+            # Any other may be a column's name
+            referenced = _expression_columns(column) if "(" in column or "::" in column else []
         elif columns_known or _may_be_expression(column, table):
             referenced = _columns_of_expression(column, cast("str", table), table_columns)
         else:
@@ -1902,17 +1919,22 @@ def fetched_names(columns: Iterable[str], table_columns: Iterable[str] = ()) -> 
 
 
 def _with_expression_columns(columns: Iterable[str]) -> set[str]:
-    """Return `columns` with the columns of each expression (a call or a cast) instead of it, as a fetch selects them.
+    """Return `columns` with the columns of each expression instead of it, as a fetch selects them.
 
-    As `_fetched_select` fetches them: a check's query reads a filter (or its own) column as written, e.g.
-    `upper(shop_id)`, so it computes it on the fetched rows as DuckDB does on the source's
-    (https://github.com/ottogroup/koality/issues/758, https://github.com/ottogroup/koality/issues/765).
+    A check's query reads a filter (or its own) column as written, e.g. `upper(shop_id)` or `id % 2`, also one named so
+    only in quotes, so it computes it on the fetched rows as DuckDB does on the source's
+    (https://github.com/ottogroup/koality/issues/758, https://github.com/ottogroup/koality/issues/765,
+    https://github.com/ottogroup/koality/issues/860).
     """
     fetched: set[str] = set()
     for column in columns:
         if referenced := _expression_columns(column):
-            # As a plain name is fetched (DuckDB's parse doesn't say whether it was quoted)
-            fetched.update(name if _PLAIN_NAME.fullmatch(name) else quote_identifier(name) for name in referenced)
+            # As a plain name is fetched (DuckDB's parse doesn't say whether it was quoted), but e.g. `"current_date"`,
+            # which was, as a source may read it as the function, too
+            fetched.update(
+                name if _PLAIN_NAME.fullmatch(name) and not _is_session_value([name], name) else quote_identifier(name)
+                for name in referenced
+            )
         else:
             fetched.add(column)
     return fetched
@@ -4165,7 +4187,20 @@ class CheckExecutor:
         filters' columns and its own (e.g. a ReconciliationCheck's aggregate's `{column:...}` columns) there.
         """
         accessor = self.config.database_accessor
-        read = {(accessor, table): columns for table, columns in _required_columns(check, fetched=fetched).items()}
+        # Filter columns the run can't compare with a value (e.g. `amount > 0`), reported as they are
+        unreadable = {
+            column
+            for filters in (check.filters, getattr(check, "filters_left", {}), getattr(check, "filters_right", {}))
+            for column in _filter_columns(filters, fetched=fetched)
+            if fetched and isinstance(_parsed_condition(column), str)
+        }
+        read = {
+            # Of an expression, the columns fetched for it (`data_requirements`)
+            (accessor, table): _with_expression_columns(columns - unreadable) | (columns & unreadable)
+            if fetched
+            else columns
+            for table, columns in _required_columns(check, fetched=fetched).items()
+        }
         if isinstance(check, TwoTableCheck):
             for side in check.remote_sides:
                 table = check.left_table if side == "left" else check.right_table

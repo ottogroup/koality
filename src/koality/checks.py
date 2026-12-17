@@ -47,6 +47,7 @@ from koality.models import (
 )
 from koality.utils import (
     DUCKDB_DIALECT,
+    QUOTED,
     TEXT_TIME_ZONE,
     TEXT_TYPE_NAME,
     SqlDialect,
@@ -719,6 +720,14 @@ class ColumnCheckOptions(CheckOptions, total=False):
     """
 
     window_days: int | None
+
+
+def _as_operand(column: str) -> str:
+    """Return a filter's column (SQL) as compared with its value: in parentheses if it has an AND or OR.
+
+    `a OR b = 1` is `a OR (b = 1)`, and true whatever the other filters (https://github.com/ottogroup/koality/issues/860).
+    """
+    return f"({column})" if re.search(r"\b(?:AND|OR)\b", QUOTED.sub("", column), re.IGNORECASE) else column
 
 
 class DataQualityCheck(abc.ABC):
@@ -1521,6 +1530,9 @@ class DataQualityCheck(abc.ABC):
                 elif read == self.in_memory_name(column, table):
                     # Not with a `cast`
                     types[read] = type_of(table, column)
+                if read in types:
+                    # Also as a filter writes it
+                    types[_as_operand(read)] = types[read]
         self._column_types = column_types
 
     @contextlib.contextmanager
@@ -1981,7 +1993,7 @@ class DataQualityCheck(abc.ABC):
                 # The name it was fetched under (see `fetched_names`)
                 column = fetched_name(column, names)
                 # else: keep dotted notation for native DuckDB struct support
-            column = dialect.column(column)
+            column = _as_operand(dialect.column(column))
 
             operator = filter_dict.get("operator", "=")
 

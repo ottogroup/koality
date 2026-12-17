@@ -83,6 +83,31 @@ def test_a_filter_above_a_number_on_a_float64_column_is_applied_in_duckdb(
     assert backend.sent == ([LOOKUP] if filter_["operator"] in (">", ">=") and filter_["value"] is not True else [])
 
 
+@pytest.mark.parametrize(
+    ("filter_", "at_source"),
+    [
+        ({"column": "amount % 2", "value": 1}, "none"),
+        ({"column": "items[1]", "value": 1}, "none"),
+        ({"column": "\"amount\" || '-'", "value": "1-"}, "none"),
+        ({"column": 'ABS("amount")', "value": 1}, "none"),
+        ({"column": 'CASE WHEN "amount" IS NULL THEN 1 END', "value": 1}, "none"),
+        ({"column": '"amount"', "value": 1}, "exact"),
+        ({"column": 'REGEXP_CONTAINS(shop, "a%")', "value": True}, "exact"),
+        ({"column": "items[OFFSET(0)]", "value": 1}, "exact"),
+        ({"column": "amount / 2", "value": 1}, "exact"),
+    ],
+)
+def test_a_filter_on_an_expression_bigquery_computes_otherwise_is_applied_in_duckdb(
+    filter_: dict[str, object],
+    at_source: str,
+) -> None:
+    """It has no operator %, an array's first element is its 0th, and a name in double quotes is a text.
+
+    https://github.com/ottogroup/koality/issues/860
+    """
+    assert _Recording().filter_at_source(filter_, "ds.orders") == at_source
+
+
 @pytest.mark.parametrize("operator", ["=", "!=", ">=", "<"])
 def test_a_filter_with_a_nan_value_is_applied_in_duckdb(operator: str) -> None:
     """NaN equals itself in DuckDB, not in BigQuery (https://github.com/ottogroup/koality/issues/754)."""

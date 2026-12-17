@@ -644,9 +644,31 @@ class OverwrittenFilterValue(str):
     (`[A, C]`) as its values (each item as its text, as `-o` gives a value); a comma outside of one is an error there,
     as it may separate values or be part of one. Any other filter reads the text as written
     (https://github.com/ottogroup/koality/issues/763).
+
+    The configuration's `variables` are substituted in the values read, as in a list of the configuration's file: a
+    variable's value isn't read as YAML (https://github.com/ottogroup/koality/issues/855).
     """
 
-    __slots__ = ()
+    __slots__ = ("variables", "written")
+
+    written: str
+    variables: Mapping[str, str]
+
+    def __new__(cls, text: str, written: str | None = None, variables: Mapping[str, str] | None = None) -> Self:
+        """Return the value `text`, which has the values of the `variables` in the text `written` as the overwrite."""
+        value = super().__new__(cls, text)
+        value.written = text if written is None else written
+        value.variables = variables or {}
+        return value
+
+    def _listed(self) -> list[str] | None:
+        """Return the items of the YAML list it's written as, with the variables' values; None if it isn't one."""
+        if not self.variables:
+            return yaml_list_of_scalars(self.written)
+        # A placeholder's braces are YAML's, unless quoted
+        marked = VARIABLE_PATTERN.sub("\ue000\\1\ue001", self.written)
+        items = yaml_list_of_scalars(marked)
+        return items and [re.sub("\ue000(\\w+)\ue001", lambda name: self.variables[name[1]], item) for item in items]
 
     def read(self, settings: Mapping[str, object], *, strict: bool = True) -> str | list[str]:
         """Return the value as the filter of `settings` (its other fields) takes it.
@@ -665,18 +687,18 @@ class OverwrittenFilterValue(str):
         value = str(self)
         # A check's `each: false` reads a list as one result over all values (as IN), and a single value as it is
         listing = takes_list or ("each" in settings and operator in (None, "="))
-        if (text := value.strip()).startswith("[") and text.endswith("]") and listing:
-            if (listed := yaml_list_of_scalars(text)) is not None:
+        if (text := self.written.strip()).startswith("[") and text.endswith("]") and listing:
+            if (listed := self._listed()) is not None:
                 return listed
             if strict and takes_list:
-                msg = f"the value {value!r} from -o isn't a YAML list of values, e.g. [A, B]"
+                msg = f"the value {self.written!r} from -o isn't a YAML list of values, e.g. [A, B]"
                 raise ValueError(msg)
-        elif "," in value and strict and takes_list:
-            listed_text = ", ".join(json.dumps(part.strip()) for part in value.split(","))
+        elif "," in self.written and strict and takes_list:
+            listed_text = ", ".join(json.dumps(part.strip()) for part in self.written.split(","))
             msg = (
-                f"the value {value!r} from -o is ambiguous: the filter takes a list of values (each or IN), and a "
-                f"comma may separate them or be part of one; write them as a YAML list, [{listed_text}], or one value "
-                f"with a comma quoted in one, [{json.dumps(value)}]"
+                f"the value {self.written!r} from -o is ambiguous: the filter takes a list of values (each or IN), and "
+                f"a comma may separate them or be part of one; write them as a YAML list, [{listed_text}], or one "
+                f"value with a comma quoted in one, [{json.dumps(self.written)}]"
             )
             raise ValueError(msg)
         # One value: of IN or NOT IN, the list of it (not of none, which they refuse); of each, one result
@@ -2651,6 +2673,7 @@ VARIABLE_KEYS = frozenset(
         "right_accessor",
         "result_table",
         "keys_table",
+        "schema_table",
         "result_accessor",
         "log_path",
         # SQL of a check's own, e.g. a join with a table of the environment's schema
@@ -2789,6 +2812,9 @@ def _filter_value_with(value: object, variables: dict[str, Any], where: str) -> 
             _substituted(item, variables, f"{where}[{index}]") if isinstance(item, str) else item
             for index, item in enumerate(value)
         ]
+    if isinstance(value, OverwrittenFilterValue):
+        # Still read as a list where the filter takes one (https://github.com/ottogroup/koality/issues/855)
+        return OverwrittenFilterValue(_substituted(value, variables, where), value, variables)
     return _substituted(value, variables, where) if isinstance(value, str) else value
 
 
