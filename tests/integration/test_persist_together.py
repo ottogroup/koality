@@ -359,6 +359,55 @@ def test_a_sqlite_database_locked_by_another_run_is_written_once_it_s_free(
     assert _count(client, "res.dqm_keys") == (2 if together else 1)
 
 
+DEADLOCK = (
+    "IO Error: Failed to run query: Deadlock found when trying to get lock; try restarting transaction"  # MySQL's error
+)
+
+
+@pytest.mark.parametrize("together", [True, False], ids=["results and keys", "results only"])
+@pytest.mark.parametrize("deadlocks", [2, 3])
+def test_a_deadlocked_write_is_written_again_as_a_whole(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    deadlocks: int,
+    *,
+    together: bool,
+) -> None:
+    """Its transaction was rolled back: nothing is written twice, nor partly if it fails each time.
+
+    https://github.com/ottogroup/koality/issues/823
+    """
+    client = duckdb.connect()
+    backend = DuckDBBackend(client, "memory", None)
+    monkeypatch.setattr(duckdb_catalog, "LOCK_RETRY_DELAYS", (0.0, 0.0))
+    execute = backend._execute  # noqa: SLF001
+    failures = []
+
+    def deadlocked(insert: duckdb_catalog._Insert) -> None:
+        # The results', after the keys were written
+        if insert.what == "results" and len(failures) < deadlocks:
+            failures.append(insert)
+            raise duckdb.IOException(DEADLOCK)
+        execute(insert)
+
+    monkeypatch.setattr(backend, "_execute", deadlocked)
+    run = (("dqm_results", [RESULT]), ("dqm_keys", [KEY]) if together else None, "IDENTIFIER", NOW)
+
+    with caplog.at_level(logging.WARNING):
+        if deadlocks > 2:
+            with pytest.raises(DatabaseError) as raised:
+                backend.write_run(*run)
+            assert "Deadlock found" in str(raised.value.__cause__)
+        else:
+            backend.write_run(*run)
+
+    written = 0 if deadlocks > 2 else 1
+    assert _count(client, "dqm_results") == written
+    if together:
+        assert _count(client, "dqm_keys") == written
+    assert caplog.text.count("A deadlock with another write, maybe another run's, rolled this one back") == 2
+
+
 def test_a_locked_sqlite_database_in_the_caller_s_transaction_isn_t_tried_again(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

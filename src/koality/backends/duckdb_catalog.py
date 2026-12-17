@@ -159,8 +159,11 @@ _TRANSACTIONAL = frozenset({"duckdb", "ducklake", "mysql", "postgres", "sqlite"}
 _DROPS_ON_CREATE = frozenset({"mysql"})
 # SQLite's errors when another connection holds the lock a statement needs (SQLITE_BUSY, SQLITE_LOCKED)
 _LOCKED = ("database is locked", "database table is locked")
+# MySQL's and MariaDB's error of a statement whose transaction they rolled back, as it and another waited for each other
+_DEADLOCK = "Deadlock found when trying to get lock"
 _NEITHER = "so neither the run's results nor its keys were persisted"
-#: Seconds to wait, about half a minute in all, before each try again of a write that found its database locked
+#: Seconds to wait, about half a minute in all, before each try again of a write that found its database locked,
+#: or that a deadlock rolled back
 LOCK_RETRY_DELAYS: tuple[float, ...] = (0.1, 0.2, 0.5, 1.0, 2.0, 4.0, 8.0, 15.0)
 
 
@@ -179,26 +182,32 @@ class _Insert(NamedTuple):
     database: tuple[str | None, str | None]
 
 
-def _is_locked(error: duckdb.Error) -> bool:
-    """Return whether `error` is SQLite's that another connection holds the lock its statement needs."""
-    return any(message in str(error) for message in _LOCKED)
+def _lock_problem(error: duckdb.Error) -> str | None:
+    """Return what kept `error`'s statement from a lock that another connection held, None if it's another error."""
+    if _DEADLOCK in str(error):
+        return "A deadlock with another write, maybe another run's, rolled this one back"
+    if any(message in str(error) for message in _LOCKED):
+        return "The database is locked, maybe by another run writing it"
+    return None
 
 
 def _retrying_locks[T](attempt: Callable[[], T]) -> T:
-    """Return `attempt()`, called again after `LOCK_RETRY_DELAYS` while it fails on a locked database (`_is_locked`).
+    """Return `attempt()`, called again after `LOCK_RETRY_DELAYS` while it fails for a lock (`_lock_problem`).
 
-    So that runs that overlap don't lose their results to one another's writes, which are short; SQLite's busy timeout
-    doesn't wait for a lock that a connection's transaction would upgrade to (https://github.com/ottogroup/koality/issues/680).
+    `attempt` is a transaction, or its statements up to the COMMIT, rolled back if it fails, as MySQL itself does one
+    of those in a deadlock (https://github.com/ottogroup/koality/issues/823). So that runs that overlap don't lose
+    their results to one another's writes, which are short; SQLite's busy timeout doesn't wait for a lock that a
+    connection's transaction would upgrade to (https://github.com/ottogroup/koality/issues/680).
     """
     for delay in (*LOCK_RETRY_DELAYS, None):
         try:
             return attempt()
         except duckdb.Error as e:
-            if delay is None or not _is_locked(e):
+            if delay is None or (problem := _lock_problem(e)) is None:
                 raise
             # Jittered, so that runs waiting together don't try together again
             wait = delay * random.uniform(0.75, 1.25)  # noqa: S311 - not for security
-            log.warning("The database is locked, maybe by another run writing it: trying again in %.1f s", wait)
+            log.warning("%s: trying again in %.1f s", problem, wait)
             time.sleep(wait)
     msg = "unreachable"
     raise AssertionError(msg)
@@ -794,7 +803,7 @@ class DuckDBBackend(Backend):
         return inserts[1].target, inserts[0].target
 
     def _insert_together(self, inserts: list["_Insert"]) -> None:
-        """Run `inserts` in one transaction, again while their database is locked (`_retrying_locks`).
+        """Run `inserts` in one transaction, again while a lock or a deadlock fails them (`_retrying_locks`).
 
         Not COMMIT again, whose failure may have left the database's side of it, nor in the caller's transaction, which
         only the caller can roll back.

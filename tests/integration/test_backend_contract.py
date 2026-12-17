@@ -18,6 +18,7 @@ import functools
 import hashlib
 import hmac
 import json
+import logging
 import math
 import os
 import platform
@@ -27,6 +28,7 @@ import time
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterator, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
@@ -2752,6 +2754,67 @@ def test_runs_creating_result_and_keys_tables_together_all_persist(
                 assert len(written) == RACE_RUNS, table
         finally:
             conn.close()
+
+
+@pytest.mark.services
+@pytest.mark.parametrize("service", ["mysql_service", "mariadb_service"])
+def test_a_run_s_write_that_a_deadlock_rolled_back_is_written_again(
+    service: str,
+    request: pytest.FixtureRequest,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Once, its results and keys (https://github.com/ottogroup/koality/issues/823)."""
+    setup = request.getfixturevalue(service).database_setup
+    day = dt.date(2024, 1, 10)
+    result = {"DATE": day, "METRIC_NAME": "row_count", "TABLE": "t", "IDENTIFIER": "ALL", "RESULT": "FAIL"}
+    key = {"DATE": day, "METRIC_NAME": "row_count", "TABLE": "t", "IDENTIFIER": "ALL", "KEYS": "{}"}
+    tables = ("deadlock_results", "deadlock_keys")
+    other, watcher, conn = (_connect(setup) for _ in range(3))
+    backend = DuckDBBackend(conn, "src", None)
+
+    def write(second: int) -> None:
+        now = dt.datetime(2024, 1, 10, 0, 0, second, tzinfo=dt.UTC)
+        backend.write_run((tables[0], [result]), (tables[1], [key]), "IDENTIFIER", now)
+
+    def locked(table: str) -> None:
+        other.execute(f"CALL mysql_execute('src', 'SELECT * FROM {table} FOR UPDATE')")  # noqa: S608
+
+    def waits() -> bool:
+        running = (
+            "SELECT COUNT(*) AS n FROM information_schema.processlist WHERE info LIKE ''INSERT%deadlock_results%''"
+        )
+        return watcher.execute(f"SELECT n FROM mysql_query('src', '{running}')").fetchall()[0][0] > 0  # noqa: S608
+
+    try:
+        write(0)
+        # Another transaction that has written more, which the database rolls back last, locks the results
+        other.execute("BEGIN TRANSACTION")
+        for _ in range(8):
+            other.execute(f"CALL mysql_execute('src', 'INSERT INTO {tables[0]} SELECT * FROM {tables[0]}')")  # noqa: S608
+        locked(tables[0])
+        with caplog.at_level(logging.WARNING), ThreadPoolExecutor(1) as pool:
+            # It writes its keys, then waits for the results' lock, whose holder then waits for the keys': a deadlock
+            written = pool.submit(write, 1)
+            deadline = time.monotonic() + 20
+            while not waits() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            try:
+                locked(tables[1])
+            finally:
+                other.execute("ROLLBACK")
+            written.result()
+
+        assert "deadlock" in caplog.text
+        for table in tables:
+            rows = watcher.execute(f'SELECT second("INSERT_TIMESTAMP") FROM src.{table}').fetchall()  # noqa: S608
+            assert sorted(rows) == [(0,), (1,)], table
+    finally:
+        # Their open transactions would block the DROP
+        other.close()
+        conn.close()
+        for table in tables:
+            watcher.execute(f"CALL mysql_execute('src', 'DROP TABLE IF EXISTS {table}')")
+        watcher.close()
 
 
 def test_open_threshold_is_null_in_a_catalog_without_infinity_without_accessor(

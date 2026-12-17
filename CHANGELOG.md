@@ -958,6 +958,10 @@ Types of changes:
   again for about half a minute instead of losing the run's results; the docs say which result databases runs that
   overlap can share (a DuckDB file takes one process at a time)
   ([#680](https://github.com/ottogroup/koality/issues/680))
+- Runs that write `result_table` and `keys_table` to MySQL or MariaDB at the same time no longer lose a run's results
+  to a deadlock (`Deadlock found when trying to get lock`): the database rolled that run's transaction back, which is
+  written again as a whole, for about half a minute at most
+  ([#823](https://github.com/ottogroup/koality/issues/823))
 - A `TIMESTAMP WITH TIME ZONE` value a check's query returns (e.g. in a failed check's diagnostics and failing keys) is
   read without Python's time zones, which Windows lacks without the `tzdata` package: it errored there
   ([#724](https://github.com/ottogroup/koality/issues/724))
