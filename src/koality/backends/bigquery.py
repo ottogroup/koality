@@ -419,7 +419,10 @@ class BigQueryBackend(Backend):
         if not qualifier:
             msg = f"BigQuery table {table!r} must be written as dataset.table or project.dataset.table"
             raise DatabaseError(msg)
-        dataset = self._qualified(qualifier) if _is_quoted(table) else f"`{'.'.join(qualifier)}`"
+        # The project's ID as one part: a domain-scoped one has a dot (`example.com:shop`), but no dataset's name
+        # (https://github.com/ottogroup/koality/issues/820)
+        parents = [".".join(qualifier[:-1]), qualifier[-1]] if len(qualifier) > 1 else qualifier
+        dataset = self._qualified(parents) if _is_quoted(table) else f"`{'.'.join(qualifier)}`"
         if name.endswith("*") and every_shard:
             condition = f"STARTS_WITH(table_name, {bigquery_literal(name[:-1])})"
         elif name.endswith("*"):

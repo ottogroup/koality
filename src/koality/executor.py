@@ -1515,8 +1515,9 @@ def source_fetch(check: SourceQueryCheck, backend: Backend, *, columns_known: bo
     `columns_known`, the table's columns aren't looked up (see `_fetched_select`).
     """
     table_ref = backend.table_ref(check.table)
-    if not fetches_source_rows(check, backend) or (where := check.source_where(backend)) is None:
-        return check.source_query(backend, table_ref), False
+    dialect = backend.for_table(check.table)
+    if not fetches_source_rows(check, backend) or (where := check.source_where(dialect)) is None:
+        return check.source_query(dialect, table_ref), False
     select = _fetched_select(_staged_check_columns(check), backend, check.table, columns_known=columns_known)
     return f"SELECT {select} FROM {table_ref} {where}", True  # noqa: S608
 
@@ -1714,8 +1715,9 @@ def remote_fetch(
     """
     table = check.left_table if side == "left" else check.right_table
     table_ref = backend.table_ref(table)
+    dialect = backend.for_table(table)
     if not fetches_remote_rows(check, side, backend):
-        return check.remote_query(side, backend, table_ref), False
+        return check.remote_query(side, dialect, table_ref), False
     filters = check.filters_left if side == "left" else check.filters_right
     read = check.side_columns(fetched=True)[0 if side == "left" else 1]
     columns = [*read, *sorted(_filter_columns(filters, fetched=False))]
@@ -1723,7 +1725,7 @@ def remote_fetch(
     where = DataQualityCheck.assemble_where_statement(
         source_filters(filters, backend, table),
         strip_dotted_columns=False,
-        dialect=backend,
+        dialect=dialect,
     )
     return f"SELECT {select} FROM {table_ref} {where}", True  # noqa: S608
 
@@ -1740,6 +1742,7 @@ def _group_condition(
     Either is "" without conditions; a group without any selects all rows. With `fetched`, of rows DuckDB filters
     again, without the filters the source doesn't apply to the rows of `table` as DuckDB does (see `source_filters`).
     """
+    dialect = backend.for_table(table)
     filters: dict[str, dict[str, Any]] = {}
     ranges = []
     # By name, so that the query doesn't depend on the set's order
@@ -1749,7 +1752,7 @@ def _group_condition(
         if name != "__date_range__":
             filters[name] = cfg
             continue
-        column = day_of(backend, backend.column(str(cfg["column"])), cfg.get("format"))
+        column = day_of(dialect, dialect.column(str(cfg["column"])), cfg.get("format"))
         start, end = cfg["value"]
         if start:
             ranges.append(f"{column} BETWEEN {backend.date_literal(start)} AND {backend.date_literal(end)}")
@@ -1758,7 +1761,7 @@ def _group_condition(
 
     def where(selected: dict[str, dict[str, Any]]) -> list[str]:
         # Dotted columns (e.g. "value.shopId") stay as they are, as the source names them
-        statement = DataQualityCheck.assemble_where_statement(selected, strip_dotted_columns=False, dialect=backend)
+        statement = DataQualityCheck.assemble_where_statement(selected, strip_dotted_columns=False, dialect=dialect)
         return [condition] if (condition := statement.strip().removeprefix("WHERE").strip()) else []
 
     dates = where({name: cfg for name, cfg in filters.items() if cfg.get("type") == "date"})

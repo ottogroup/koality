@@ -439,6 +439,21 @@ Types of changes:
 
 ### Fixed
 
+- Snowflake (not tested against it): the date filter takes the day of a `TIMESTAMP_LTZ` or `TIMESTAMP_TZ` column in the
+  DuckDB session's time zone (UTC by default), as DuckDB does, not in Snowflake's session's `TIMEZONE` or the value's
+  offset, so a check gets all its day's rows, the same with `aggregate_at_source`; koality looks up a table's column
+  types once per run. An expression of such a
+  column as the date filter's column, and a table whose types can't be looked up, are warned about
+  ([#574](https://github.com/ottogroup/koality/issues/574))
+- Snowflake: with `aggregate_at_source`, a `RegexMatchCheck` of a column that isn't text (or of an expression) is
+  computed on fetched rows, so it's the error it is without, not the share of matches of the text Snowflake makes of
+  e.g. a date ([#615](https://github.com/ottogroup/koality/issues/615))
+- Redshift: a table's columns are looked up in `SVV_ALL_COLUMNS` by its names as Redshift stores them, not with
+  `LOWER()` in the filters, which AWS advises against; ignoring case only if that finds none. A quoted name with
+  upper-case letters is looked up as written first, then in lower case
+  ([#817](https://github.com/ottogroup/koality/issues/817))
+- BigQuery: the columns of a table of a domain-scoped project, written `` `example.com:shop`.sales.orders ``, are looked
+  up in its dataset, not in one that doesn't exist ([#820](https://github.com/ottogroup/koality/issues/820))
 - Of a ClickHouse table read without a `database_accessor` (e.g. `ch.events.orders`), a `NullRatioCheck` gave 0
   whatever the NULLs, and a `ValueSetCheck` with `values_in_set` crashed the connection; so did the latter with
   `aggregate_at_source`, and a `ReconciliationCheck` aggregate with an `IN` at a ClickHouse side, where one with an
