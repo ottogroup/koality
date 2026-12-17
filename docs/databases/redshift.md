@@ -102,7 +102,8 @@ check_bundles:
 - **Text comparisons:** Redshift ignores trailing blanks when it compares text, and a database or column can be
   `CASE_INSENSITIVE`. So a filter on a text value that could select fewer rows in Redshift than in DuckDB (`!=`,
   `NOT IN`, a range) is applied in DuckDB only, on the rows fetched without it; DuckDB filters all fetched rows again
-  exactly, as for SQL Server.
+  exactly, as for SQL Server. So is a filter on an expression with a division (`id / 2`), as Redshift divides integers
+  without a fraction, or an array's element (`items[1]`), whose first is the 0th in Redshift.
 - **`LIKE`** escapes with a backslash in Redshift, but not in DuckDB, where the checks run, so a backslash in a `LIKE`
   filter's pattern is doubled.
 - **Casts:** a `FreshnessCheck` with [`cast`](../configuration.md#reading-columns-as-another-type) reads its latest

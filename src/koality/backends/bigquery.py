@@ -28,6 +28,7 @@ from koality.exceptions import DatabaseError, KoalityError
 from koality.models import DatabaseProvider
 from koality.utils import (
     EPOCH_FORMATS,
+    QUOTED,
     FilterAtSource,
     column_names,
     compares_text,
@@ -435,7 +436,11 @@ class BigQueryBackend(Backend):
             condition = f"table_name = {bigquery_literal(name)}"
         return dataset, condition
 
-    def filter_at_source(self, config: Mapping[str, Any], table: str | None = None) -> FilterAtSource:
+    def filter_at_source(  # noqa: PLR0911
+        self,
+        config: Mapping[str, Any],
+        table: str | None = None,
+    ) -> FilterAtSource:
         """Return how BigQuery applies the filter `config` (see `SqlDialect.filter_at_source`).
 
         "none", applied in DuckDB only, where BigQuery would select fewer rows, by the columns the filter references
@@ -447,15 +452,19 @@ class BigQueryBackend(Backend):
           under which `!= 'ok'` drops 'OK'), as SQL Server's text filters are
           (https://github.com/ottogroup/koality/issues/756). `=`, `IN` and `LIKE` select DuckDB's rows and maybe
           more; they're "exact", so a check with one is computed at the source, by the collation
-          (https://github.com/ottogroup/koality/issues/508).
+          (https://github.com/ottogroup/koality/issues/508);
+        - on an expression with a column in double quotes (`"user" || shop`), which is a text in BigQuery
+          (https://github.com/ottogroup/koality/issues/860).
 
-        A pseudo-column (e.g. `_TABLE_SUFFIX`) has neither.
+        A pseudo-column (e.g. `_TABLE_SUFFIX`) has none.
         """
         at_source = super().filter_at_source(config, table)
         column = config.get("column")
         operator = config.get("operator", "=")
         if at_source != "exact" or not isinstance(column, str) or config.get("type") == "date":
             return at_source
+        if self._has_quoted_column(column, table):
+            return "none"
         if compares_text(config):
             if operator in ("=", "IN", "LIKE"):
                 return at_source
@@ -478,6 +487,16 @@ class BigQueryBackend(Backend):
         # SAFE_CAST or IEEE_DIVIDE, whose names aren't columns
         unknown = kind == "FLOAT64" and len(known) < len(names)
         return "exact" if known and not unknown and not any(kind in kinds_of for kinds_of in known) else "none"
+
+    def _has_quoted_column(self, column: str, table: str | None) -> bool:
+        """Return whether the expression `column` has a column of `table` in double quotes, not (only) texts."""
+        quoted = {part[1:-1].lower() for part in QUOTED.findall(column) if part.startswith('"')}
+        parts = QUOTED.sub("\0", column).split(".")
+        # Not in a name (`info."group"`), whose parts are put in backticks (`column`)
+        if not quoted or not any("\0" in part and part.strip() != "\0" for part in parts):
+            return False
+        kinds = None if table is None else self._column_kinds(table)
+        return kinds is None or not quoted.isdisjoint(kinds)
 
     def _column_kinds(self, table: str) -> dict[str, set[str]] | None:
         """Return the lower-cased columns and fields of `table`, each with "FLOAT64" and "collated" if they apply.
@@ -538,6 +557,8 @@ class BigQueryBackend(Backend):
 
     # MIN returns NaN if any value is NaN, and a comparison with NaN is false
     nan_is_largest = False
+    # It has no operator %, and an array's first element is its 0th
+    computes_otherwise = re.compile(r"%|\[\s*-?\d")
 
     def date_column(self, column: str, date_format: str | None = None) -> str:
         """Return `column` converted to a date, as BigQuery's SQL writes `SqlDialect.date_column`.

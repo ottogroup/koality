@@ -1,6 +1,7 @@
 # Copyright (c) 2026 koality maintainers
 """The configuration's `variables` in tables, results and filters (https://github.com/ottogroup/koality/issues/628)."""
 
+from collections.abc import Iterable
 from datetime import date
 from pathlib import Path
 from textwrap import dedent
@@ -13,7 +14,14 @@ from pydantic import ValidationError
 
 from koality.cli import cli
 from koality.exceptions import ConfigError
-from koality.models import Config
+from koality.models import (
+    _CHECK_FIELDS,
+    _SQL_EXPRESSIONS,
+    VARIABLE_KEYS,
+    Config,
+    OverwrittenFilterValue,
+    _GlobalDefaults,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -28,6 +36,7 @@ def _config(variables: object = None, **check: Any) -> dict[str, Any]:  # noqa: 
         "defaults": {
             "result_table": "${SCHEMA}.results",
             "keys_table": "${SCHEMA}.keys",
+            "schema_table": "${SCHEMA}.schemas",
             "log_path": "logs/${SCHEMA}.log",
             "filters": {"day": {"column": "day", "value": "${DAY}", "type": "date"}},
         },
@@ -70,12 +79,65 @@ def test_variables_are_substituted_where_they_apply() -> None:
     assert config.database_accessor == "warehouse"
     assert config.defaults.result_table == "analytics.results"
     assert config.defaults.keys_table == "analytics.keys"
+    assert config.defaults.schema_table == "analytics.schemas"
     assert config.defaults.log_path == "logs/analytics.log"
     assert count.table == "analytics.orders"
     assert count.filters["day"].value == "2024-01-02"
     assert count.filters["shop"].value == ["EC01"]
     assert (reconciliation.left_table, reconciliation.right_table) == ("analytics.orders", "analytics.payments")
     assert reconciliation.right_accessor == "warehouse"
+
+
+def test_every_key_of_a_table_database_or_path_takes_the_variables() -> None:
+    """A new one isn't forgotten in VARIABLE_KEYS nor in the docs (https://github.com/ottogroup/koality/issues/856)."""
+
+    def named(keys: Iterable[str]) -> set[str]:
+        parts = {"table", "accessor", "path", "directory", "file", "database", "catalog", "schema"}
+        return {key for key in keys if parts & set(key.split("_"))}
+
+    docs = (Path(__file__).parents[2] / "docs" / "configuration.md").read_text(encoding="utf-8")
+    listed = docs[docs.index("in these keys of the defaults") : docs.index("Other keys are left\nas they are.")]
+
+    assert named({*_CHECK_FIELDS, *_GlobalDefaults.model_fields}) | set(_SQL_EXPRESSIONS) == VARIABLE_KEYS
+    # `koality setup` installs the extensions without the variables' values
+    assert named(Config.model_fields) == {"database_accessor", "database_setup", "extension_directory"}
+    assert {key for key in VARIABLE_KEYS | {"database_accessor", "database_setup"} if f"`{key}`" not in listed} == set()
+
+
+@pytest.mark.parametrize(
+    ("settings", "overwrite", "value"),
+    [
+        ({"type": "identifier", "each": True}, "[${SHOP}, B]", ["EC01", "B"]),
+        ({"operator": "IN"}, "[A, B]", ["A", "B"]),
+        ({"operator": "IN"}, "${SHOP}", ["EC01"]),
+        ({}, "[A, B]", "[A, B]"),
+        # A variable's value isn't read as YAML, as in a list of the configuration's file
+        ({"operator": "IN"}, "[${LIST}, 'x${QUOTE}y']", ["A, [B", "xO'Brien: #1y"]),
+        ({"operator": "IN"}, "${LIST}", ["A, [B"]),
+        ({"type": "identifier", "each": True}, "${LIST}", "A, [B"),
+        ({}, "[${LIST}]", "[A, [B]"),
+    ],
+)
+def test_an_overwritten_value_is_still_read_as_the_filter_takes_it(
+    settings: dict[str, Any],
+    overwrite: str,
+    value: object,
+) -> None:
+    """A list where it takes one, as without `variables` (https://github.com/ottogroup/koality/issues/855)."""
+    data = _config({**VARIABLES, "LIST": "A, [B", "QUOTE": "O'Brien: #1"})
+    shop = {"column": "shop", "value": OverwrittenFilterValue(overwrite), **settings}
+    data["check_bundles"][0]["defaults"]["filters"] = {"shop": shop}
+
+    assert Config.model_validate(data).check_bundles[0].checks[0].filters["shop"].value == value
+
+
+def test_an_ambiguous_overwrite_is_an_error() -> None:
+    """As without `variables` (https://github.com/ottogroup/koality/issues/763)."""
+    data = _config(VARIABLES)
+    data["check_bundles"][0]["defaults"]["filters"]["shop"]["value"] = OverwrittenFilterValue("A,B")
+
+    with pytest.raises(ValidationError, match="from -o is ambiguous"):
+        Config.model_validate(data)
 
 
 def test_database_setup_takes_the_declared_variables_and_keeps_the_others() -> None:

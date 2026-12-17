@@ -522,7 +522,15 @@ def test_a_source_that_binds_without_telling_the_columns_binds_its_queries_there
 
 def test_a_source_that_can_t_bind_has_its_columns_looked_up_by_name(tmp_path: Path, source: Path) -> None:
     """A backend without a plan (`Backend.bind` raises NotImplementedError), e.g. one reading through an API."""
-    executor = _executor(tmp_path, source, TYPE_AND_NAME_ERRORS)
+    # An expression's columns are looked up, not the expression (https://github.com/ottogroup/koality/issues/860)
+    filtered = {
+        "check_type": "NullRatioCheck",
+        "check_column": "amount",
+        "filters": {"f": {"column": "amount || d", "value": "x"}},
+    }
+    # A comparison isn't one that a filter's value can be compared with
+    compared = {**filtered, "metric_name": "positive", "filters": {"f": {"column": "amount > 0", "value": True}}}
+    executor = _executor(tmp_path, source, [*TYPE_AND_NAME_ERRORS, filtered, compared])
 
     def bind(sql: str) -> None:
         raise NotImplementedError(sql)
@@ -533,7 +541,8 @@ def test_a_source_that_can_t_bind_has_its_columns_looked_up_by_name(tmp_path: Pa
     finally:
         executor.duckdb_client.close()
 
-    assert problems == ["bundle 'orders', check 1 (NullRatioCheck): column 'amout' not found in table 'orders'"]
+    missing = "bundle 'orders', check {} (NullRatioCheck): column '{}' not found in table 'orders'"
+    assert problems == [missing.format(1, "amout"), missing.format(len(TYPE_AND_NAME_ERRORS) + 1, "amount > 0")]
 
 
 @pytest.mark.parametrize("method", ["bind", "columns"])

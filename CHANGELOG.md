@@ -24,10 +24,11 @@ Types of changes:
   ([#740](https://github.com/ottogroup/koality/issues/740))
 - A configuration's `variables` (`${NAME}` with a default, or none) and `--var NAME=value` (`koality run`, `validate`,
   `explain`, `print`, `setup`; `Config.from_yaml(variables=...)`): one configuration for dev and prod schemas or
-  datasets. Substituted before validation in tables, accessors, `result_table`, `keys_table`, `log_path`, a check's
-  SQL, filter values and `database_setup`; not secret, so shown and written as substituted (`-dsv` stays for secrets).
-  An undeclared `${NAME}` or `--var` is a configuration error; a configuration without `variables` is read as before
-  ([#628](https://github.com/ottogroup/koality/issues/628))
+  datasets. Substituted before validation in tables, accessors, `result_table`, `keys_table`, `schema_table`,
+  `log_path`, a check's SQL, filter values and `database_setup`; not secret, so shown and written as substituted
+  (`-dsv` stays for secrets). An undeclared `${NAME}` or `--var` is a configuration error; a configuration without
+  `variables` is read as before ([#628](https://github.com/ottogroup/koality/issues/628),
+  [#856](https://github.com/ottogroup/koality/issues/856))
 - `SchemaCheck` takes `expected: previous`: the table's columns at the last run, which each run appends to the new
   `defaults.schema_table` (`keys_table`'s columns, the columns as JSON in `KEYS`), so a column `added`, `removed` or
   `retyped` since counts (`on`), without listing the columns ([#631](https://github.com/ottogroup/koality/issues/631))
@@ -1044,11 +1045,15 @@ Types of changes:
   is merged from the defaults; also a check's `each: false`, for one result over all of them) a YAML list
   (`-o 'shop=[A, C]'`) instead of the one text value `[A, C]`, and an `IN` or `NOT IN` filter one value as the list of
   it; a comma outside of a list (`-o shop=A,C`), which may separate values or be part of one, is an error for `each`
-  and `IN` instead of one value ([#763](https://github.com/ottogroup/koality/issues/763))
-- With a `database_accessor`, a filter column (or a check's column) that's a call or a cast, e.g. `upper(shop_id)` or
-  `CAST(ts AS DATE)`, works: a table's fetch selects the columns it reads, on which the checks compute it, instead of
-  the expression, on whose rows every check of the table failed with a Binder Error
-  ([#765](https://github.com/ottogroup/koality/issues/765))
+  and `IN` instead of one value; also in a configuration with `variables`
+  ([#763](https://github.com/ottogroup/koality/issues/763), [#855](https://github.com/ottogroup/koality/issues/855))
+- With a `database_accessor`, a filter column (or a check's column) that's an expression, e.g. `upper(shop_id)`,
+  `CAST(ts AS DATE)`, `id % 2` or `CASE WHEN ... END`, works: a table's fetch selects the columns DuckDB's parser
+  finds in it, on which the checks compute it, instead of the expression, on whose rows every check of the table
+  failed with a Binder Error; so does a diagnostics key column (e.g. `id || '-' || line`). One with a division
+  (Redshift, Snowflake), `%` (BigQuery) or an array's element (all three), which the source computes otherwise, is
+  applied in DuckDB only, and one with `OR` or `AND` is compared as a whole, not its last condition
+  ([#765](https://github.com/ottogroup/koality/issues/765), [#860](https://github.com/ottogroup/koality/issues/860))
 - Docs: with `identifier_format: filter_name` or `column_name`, every check needs an identifier filter, and the `-o`
   examples of the configuration and getting-started pages work on the pages' configurations
   ([#742](https://github.com/ottogroup/koality/issues/742), [#751](https://github.com/ottogroup/koality/issues/751));

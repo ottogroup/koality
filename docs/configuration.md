@@ -239,7 +239,9 @@ comparison with NaN is false, while koality's values follow DuckDB, where NaN is
 `FLOAT64` column (by `INFORMATION_SCHEMA.COLUMN_FIELD_PATHS`) or an expression of names other than columns (e.g.
 `SAFE_CAST(x AS FLOAT64)`), or with a NaN value, isn't sent to BigQuery, which would
 drop the NaN rows DuckDB selects: DuckDB applies it to the fetched rows, with or without `aggregate_at_source`
-([#754](https://github.com/ottogroup/koality/issues/754)). Neither is a check with a
+([#754](https://github.com/ottogroup/koality/issues/754)). So is a filter on an expression that BigQuery computes
+otherwise: with `%`, an array's element (`items[1]`, whose first is the 0th there) or a column in double quotes, a text
+there ([#860](https://github.com/ottogroup/koality/issues/860)). Neither is a check with a
 [`cast`](#reading-columns-as-another-type), as BigQuery's `SAFE_CAST` converts some text otherwise than DuckDB's
 `TRY_CAST`. Likewise where a source compares text by a collation, by default case-insensitively, where DuckDB compares
 exactly: in SQL Server, a check with a filter on a text value, a `ValueSetCheck` with text values or a
@@ -562,9 +564,9 @@ koality run --config_path checks.yaml --var SCHEMA=analytics
 
 They're substituted, after the YAML is read (so a value can't add keys) and before the configuration is validated,
 in these keys of the defaults, a bundle's defaults and the checks (also of the files `include` reads): `table`,
-`left_table`, `right_table`, `left_accessor`, `right_accessor`, `result_table`, `keys_table`, `result_accessor`,
-`log_path`, a check's own SQL (`sql`, `condition`, `aggregate`, `aggregate_right`), and the value of a filter of
-`filters`, `filters_left` and `filters_right` (text, or each text of a list); in `database_accessor`; and in
+`left_table`, `right_table`, `left_accessor`, `right_accessor`, `result_table`, `keys_table`, `schema_table`,
+`result_accessor`, `log_path`, a check's own SQL (`sql`, `condition`, `aggregate`, `aggregate_right`), and the value of
+a filter of `filters`, `filters_left` and `filters_right` (text, or each text of a list); in `database_accessor`; and in
 `database_setup`, whose other placeholders are its [secret variables](#database-setup-variables). Other keys are left
 as they are. A configuration without `variables` (or with none) is read as before: a `${NAME}` outside
 `database_setup` is text.
@@ -1239,7 +1241,8 @@ rather than names, can't be set with `-o`.
 A filter's value that a check's filter, as merged from the defaults, takes as a list (an identifier filter with
 `each: true`, or the operator `IN` or `NOT IN`) is a YAML list: `-o 'shop_id=[A, C]'`, a value with a comma quoted in
 it (`'shop_id=["A,C", B]'`); one value alone is the list of it for `IN` and `NOT IN`, and a list one result over all
-values for a check's `each: false`. A comma outside of a list is an error there
+values for a check's `each: false`. The [variables](#variables) are substituted in the list's values, so a comma in a
+variable's value is part of one. A comma outside of a list is an error there
 rather than read either way, as it may separate values or be part of one
 ([#763](https://github.com/ottogroup/koality/issues/763)); another filter's value stays its text.
 

@@ -464,6 +464,11 @@ TYPES = (
         ({"column": "COLLATE(created_at, 'en-ci')", "value": "2024-01-10", "operator": ">="}, "none"),
         # A column the table hasn't: its type isn't known
         ({"column": "nope", "value": "ok", "operator": "!="}, "none"),
+        # Divided to 6 decimals, or the array's second element (https://github.com/ottogroup/koality/issues/860)
+        ({"column": "clicks / 3", "value": 0.3333333, "operator": ">="}, "none"),
+        ({"column": "items[1]", "value": 1}, "none"),
+        ({"column": "status || '/[1]'", "value": "ok/[1]"}, "exact"),
+        ({"column": "payload['a']", "value": 1}, "exact"),
     ],
 )
 def test_a_text_filter_selecting_fewer_rows_by_a_collation_is_applied_in_duckdb(

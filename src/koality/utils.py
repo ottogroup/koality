@@ -1270,6 +1270,8 @@ def filter_values(config: Mapping[str, Any]) -> list[object]:
     return list(value) if isinstance(value, (list, tuple, set, frozenset)) else [value]
 
 
+#: A string literal or a quoted name of a filter's column, which may be an expression
+QUOTED = re.compile(r"""'(?:[^']|'')*'|"(?:[^"]|"")*"|`[^`]*`""")
 # A quoted name (in double quotes or backticks) or a word of a filter's column, which may be an expression
 _COLUMN_NAME = re.compile(r'"((?:[^"]|"")*)"|`((?:[^`\\]|\\.)*)`|([^\W\d][\w$]*)')
 _WORD = re.compile(r"[^\W\d][\w$]*")
@@ -1360,6 +1362,9 @@ class SqlDialect:
     #: it doesn't (e.g. BigQuery, whose MIN returns NaN if any value is NaN) computes no check at the source
     #: whose value depends on it (https://github.com/ottogroup/koality/issues/385)
     nan_is_largest: bool = True
+    #: Matches an expression (without its quoted parts) this SQL computes otherwise than DuckDB, or not at all, e.g. an
+    #: integer's division: a filter on it is applied in DuckDB only (`filter_at_source`)
+    computes_otherwise: re.Pattern[str] | None = None
     #: Whether `try_cast` converts text as DuckDB's TRY_CAST does. A source where it doesn't (e.g. BigQuery, whose
     #: SAFE_CAST of '2024-01-10 08:00' to a DATE is NULL) computes no check with a `cast` at the source
     #: (https://github.com/ottogroup/koality/issues/455)
@@ -1421,8 +1426,15 @@ class SqlDialect:
         (https://github.com/ottogroup/koality/issues/526). Where NaN isn't the largest value (`nan_is_largest`), a
         filter with a NaN value is "none": NaN equals itself in DuckDB, not e.g. in BigQuery
         (https://github.com/ottogroup/koality/issues/754); so is one on an expression that the source's rows may give
-        another value as scanned (`evaluates`, but a date filter's). Every other filter is "exact".
+        another value as scanned (`evaluates`, but a date filter's), or that its SQL computes otherwise
+        (`computes_otherwise`, https://github.com/ottogroup/koality/issues/860). Every other filter is "exact".
         """
+        if (
+            config.get("type") != "date"
+            and self.computes_otherwise is not None
+            and self.computes_otherwise.search(QUOTED.sub("", str(config.get("column", ""))))
+        ):
+            return "none"
         if config.get("type") != "date" and not self.evaluates(str(config.get("column", ""))):
             return "none"
         if not self.nan_is_largest and any(isinstance(v, float) and math.isnan(v) for v in filter_values(config)):
