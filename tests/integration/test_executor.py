@@ -670,7 +670,11 @@ def test_cached_missing_data_marks_every_check_failed(duckdb_client: duckdb.Duck
 
 @pytest.mark.integration
 def test_data_exists_cache_distinguishes_check_specific_queries(duckdb_client: duckdb.DuckDBPyConnection) -> None:
-    """An IqrOutlierCheck's 'no non-NULL values' result must not be reused for other checks on the same data."""
+    """An IqrOutlierCheck's result must not be reused for other checks on the same data.
+
+    Of a day of only NULLs, its own: without values the days before, an ERROR
+    (https://github.com/ottogroup/koality/issues/886).
+    """
     duckdb_client.execute(
         "CREATE TABLE t AS SELECT DATE '2024-01-01' AS d, NULL::DOUBLE AS x, i AS id FROM range(3) t(i)",
     )
@@ -702,7 +706,7 @@ def test_data_exists_cache_distinguishes_check_specific_queries(duckdb_client: d
     executor = CheckExecutor(config=config, duckdb_client=duckdb_client)
     executor.run()
 
-    assert [check.status for check in executor.checks] == ["FAIL", "SUCCESS"]
+    assert [check.status for check in executor.checks] == ["ERROR", "SUCCESS"]
 
 
 @pytest.mark.integration

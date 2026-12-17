@@ -5980,11 +5980,11 @@ class IqrOutlierCheck(ColumnTransformationCheck):
 
     def assemble_data_exists_query(self) -> str:
         """Assemble the query to check if data exists for IQR outlier detection."""
-        # The values as they are: one that can't be cast is the check's failure, not missing data
-        column = self.in_memory_name(self.check_column)
+        # Rows, also of only NULLs: a day without values fails as the check's own, NULL value
+        # (https://github.com/ottogroup/koality/issues/886)
         data_exists_query = f"""
         SELECT
-            IF(COUNTIF({column} IS NOT NULL) > 0, '', {sql_literal(self.table)}) AS empty_table
+            IF(COUNT(*) > 0, '', {sql_literal(self.table)}) AS empty_table
         FROM
             {self.table_ref(self.table)}
         """
@@ -6976,7 +6976,8 @@ class DriftCheck(DataQualityCheck):
     - `method="ks"`: the Kolmogorov-Smirnov statistic, the largest difference of the two cumulative distributions
       (between 0 and 1), for a column whose values are ordered (e.g. numbers or dates).
 
-    Without values on the reference days, the value is NULL and the check fails.
+    Without values on the reference days, or on the checked day (a day of only NULLs has rows, so it isn't missing
+    data), the value is NULL and the check fails.
 
     Args:
         table: The table to check (e.g. "orders", or "dataset.orders" in BigQuery).
@@ -7362,13 +7363,16 @@ class DriftCheck(DataQualityCheck):
         return "Values whose share changed the most (share, reference share)", query
 
     def assemble_data_exists_query(self) -> str:
-        """Assemble the query that finds a table without values of the column on the checked day."""
+        """Assemble the query that finds a table without rows on the checked day.
+
+        A day of only NULLs has rows: its value is NULL, which fails (https://github.com/ottogroup/koality/issues/886).
+        """
         date_column = self._date_column()
         where = self._where(self.filters)
         where = "AND " + where.removeprefix("WHERE\n") if where else ""
         return f"""
         SELECT
-            IF(COUNT({self.in_memory_name(self.check_column)}) > 0, '', {sql_literal(self.table)}) AS empty_table
+            IF(COUNT(*) > 0, '', {sql_literal(self.table)}) AS empty_table
         FROM
             {self.table_ref(self.table)}
         WHERE

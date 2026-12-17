@@ -454,6 +454,15 @@ Types of changes:
   column that dropped had a PSI of 0. Where the checked day has such values, its PSI rises, e.g. by 0.05 for 1% of them
   and by 18.4 for 100%, and so does the history of `adaptive_thresholds`; without any, or where no value fills the
   lowest bin (e.g. of most prices), it's as before ([#863](https://github.com/ottogroup/koality/issues/863))
+- **BREAKING:** An `IqrOutlierCheck` or `DriftCheck` of a day whose rows are all NULL in its column fails with its own
+  metric and the value NULL, as an `AverageCheck` of the column does, not as `data_exists` ("No data in ..."): the day
+  has rows, so `missing_data: pass` or `warn` no longer lets a column that went entirely NULL pass. An
+  `IqrOutlierCheck` without `min_history` values the days before is then an `ERROR`, as on a day with values. As
+  the NULL value of any check, it's recorded as `MONITOR_ONLY` with `monitor_only: true` and a `WARN` with `severity:
+  warning`, where missing data failed them: set `monitor_only` back once the check has settled, or add a
+  `NullRatioCheck` of the column. A query or dashboard of `result_table` that looks for `data_exists` rows of these
+  checks finds such a day under the check's `METRIC_NAME` with a NULL `VALUE`
+  ([#886](https://github.com/ottogroup/koality/issues/886))
 
 ### Deprecated
 

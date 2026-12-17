@@ -47,7 +47,7 @@ WITH
 
 -- data exists query
 SELECT
-            IF(COUNTIF(revenue IS NOT NULL) > 0, '', 'daily_metrics') AS empty_table
+            IF(COUNT(*) > 0, '', 'daily_metrics') AS empty_table
         FROM
             "koality_stage".main."daily_metrics"
 
