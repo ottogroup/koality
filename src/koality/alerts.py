@@ -18,6 +18,10 @@ defaults:
 With `changes: true`, an alert lists only the checks whose result isn't their last one in `result_table`, and with
 `recovered` in its `on`, the checks that pass again (https://github.com/ottogroup/koality/issues/630): the executor
 reads those last results before the checks run (`last_results`).
+
+With `include_values: false`, an alert has no diagnostics, error texts or identifiers, which may be or repeat values of
+the data (https://github.com/ottogroup/koality/issues/740): it's made of the fields of `without_values` alone, not of
+the checks' messages.
 """
 
 import base64
@@ -41,7 +45,7 @@ from http import HTTPStatus
 from typing import Any, NamedTuple
 
 from koality.backends import Backend
-from koality.checks import DataQualityCheck
+from koality.checks import DataQualityCheck, _value_text
 from koality.executor import _MISSING_DATA_MESSAGE, CheckExecutor, run_error_text
 from koality.models import AlertConfig, Config, alert_url_problem
 from koality.report import check_records, counts_line, json_report, run_metadata, summary
@@ -72,6 +76,26 @@ _MAX_BODY_WAIT = 2
 _MAX_LOGGED = 200
 _VARIABLE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _RESULTS = {"fail": "FAIL", "error": "ERROR", "warn": "WARN"}
+# The fields of a check's record an alert with `include_values: false` sends: names and dates of the configuration,
+# results, and numbers. A field added to the records (`check_records`) isn't sent until it's listed here
+# (https://github.com/ottogroup/koality/issues/740)
+_VALUE_FREE_FIELDS = (
+    "bundle",
+    "index",
+    "check_type",
+    "metric",
+    "table",
+    "column",
+    "date",
+    "result",
+    "value",
+    "lower_threshold",
+    "upper_threshold",
+    "duration_seconds",
+    "insert_timestamp",
+    "previous_result",
+    "previous_metric",
+)
 # The results of missing data, a row per table, date and result in result_table, with the identifiers joined
 _MISSING_DATA_METRICS = ("data_exists", "table_exists")
 # Markup characters of Slack's mrkdwn and Teams' Markdown; an _ within a word (snake_case) is none
@@ -292,22 +316,28 @@ def destinations(config: Config) -> list[tuple[AlertConfig, set[int]]]:
     """Return each distinct alert of `config` with the positions of the bundles that send it.
 
     A bundle sends its `defaults.alerts`, or, without them, the global `defaults.alerts`. Bundles that send the same
-    alert (type, URL, `on` in any order, and `changes`) share its message.
+    alert (type, URL, `on` in any order, `changes` and `include_values`) share its message.
     """
     found: dict[tuple, tuple[AlertConfig, set[int]]] = {}
     for position, bundle in enumerate(config.check_bundles):
         alerts = config.defaults.alerts if bundle.defaults.alerts is None else bundle.defaults.alerts
         for alert in alerts:
-            key = (alert.type, alert.url.strip(), frozenset(alert.on), alert.changes)
+            key = (alert.type, alert.url.strip(), frozenset(alert.on), alert.changes, alert.include_values)
             found.setdefault(key, (alert, set()))[1].add(position)
     return list(found.values())
 
 
 def _urls(config: Config) -> list[tuple[AlertConfig, set[int]]]:
-    """Return `destinations`, those that differ only in `changes` as one (whose checks' messages differ, not more)."""
+    """Return `destinations`, those that differ only in `changes` or `include_values` as one, for a run's error.
+
+    Their checks' messages differ, not more. One with `include_values: false` makes it the shared one's, as the
+    message (a webhook's has the checks' records) is of the bundles of both.
+    """
     merged: dict[tuple, tuple[AlertConfig, set[int]]] = {}
     for alert, bundles in destinations(config):
-        merged.setdefault((alert.type, alert.url.strip(), frozenset(alert.on)), (alert, set()))[1].update(bundles)
+        key = (alert.type, alert.url.strip(), frozenset(alert.on))
+        known, positions = merged.get(key, (alert, set()))
+        merged[key] = (known if alert.include_values else alert, positions | bundles)
     return list(merged.values())
 
 
@@ -332,6 +362,48 @@ def url_warnings(config: Config) -> list[str]:
     return found
 
 
+def without_values(record: dict[str, Any]) -> dict[str, Any]:
+    """Return a check's `record` (`check_records`) for an alert with `include_values: false`.
+
+    Without values of the data, but for the measured value (a MaxCheck's is a row's): with the fields of
+    `_VALUE_FREE_FIELDS` alone. `identifier` and `diagnostics` are None (an identifier may be a value, e.g.
+    `customer_id=4711`), and `message`, for a failed, errored or warning check, is made from those fields anew, not
+    from the check's, which may list values or quote one in an error. Only missing data's is the check's, up to its
+    identifiers: the table (a two-table check's empty one, which no field has) and the date, or "any date".
+    """
+    found = {field: record[field] for field in _VALUE_FREE_FIELDS if field in record}
+    missing_data = _missing_data(record)
+    text = missing_data[0] if missing_data else _value_free_message(found)
+    return {**found, "identifier": None, "message": text, "diagnostics": None}
+
+
+def _value_free_message(record: dict[str, Any]) -> str | None:
+    """Return why the check of `record` (with `_VALUE_FREE_FIELDS` alone) failed, errored or warned, None if not."""
+    result, metric, table, date = (record.get(field) for field in ("result", "metric", "table", "date"))
+    if result not in _RESULTS.values():
+        return None
+    if result == "ERROR":
+        return f"Metric {metric} errored on {date} for {table} (see the run's log)"
+    lower, upper = record.get("lower_threshold"), record.get("upper_threshold")
+    lower, upper = -math.inf if lower is None else lower, math.inf if upper is None else upper
+    value = record.get("value")
+    return (
+        f"Metric {metric} {'failed' if result == 'FAIL' else 'warned'} on {date} for {table}. "
+        f"Value {'NULL' if value is None else _value_text(value, lower, upper)} is not between {lower} and {upper}."
+    )
+
+
+def _missing_data(record: dict[str, Any]) -> tuple[str, str] | None:
+    """Return what the missing data (or table) of `record` is of, and its identifiers; None for another result.
+
+    Split at the first ` for: ` of its message, so an identifier's text is never in the former.
+    """
+    if record.get("metric") not in _MISSING_DATA_METRICS:
+        return None
+    match = _MISSING_DATA_MESSAGE.fullmatch(record["message"] or "")
+    return None if match is None else (match[1], match[2].strip())
+
+
 def message(
     name: str,
     records: list[dict[str, Any]],
@@ -341,6 +413,7 @@ def message(
     checks_ran: bool = False,
     stopped_on: str | None = None,
     changes: bool = False,
+    include_values: bool = True,
 ) -> tuple[str, list[str]]:
     """Return an alert's title and lines: the counts, then a line per check with a result in `on`, or the error.
 
@@ -348,7 +421,8 @@ def message(
     the log, before the other checks' lines (https://github.com/ottogroup/koality/issues/564). With `checks_ran`, the
     error stopped the run after its checks, writing their results; with `stopped_on`, a run of several days on
     that day, after the `records` had results. With `changes` and `recovered` in `on`, see `_reported`: the
-    recovered checks' lines follow, then how many checks were left out as unchanged.
+    recovered checks' lines follow, then how many checks were left out as unchanged. Without `include_values`, a
+    line has the message of `without_values`, and missing data's no identifiers.
     """
     if error is not None:
         if stopped_on is not None:
@@ -363,19 +437,16 @@ def message(
     missing: dict[tuple[str, str], list[str]] = {}
     items: list[tuple[str, int]] = []
     for record in listed:
-        match = (
-            _MISSING_DATA_MESSAGE.fullmatch(record["message"] or "")
-            if record.get("metric") in ("data_exists", "table_exists")
-            else None
-        )
-        if match:
-            missing.setdefault((match[1], record["result"]), []).append(match[2].strip())
+        missing_data = _missing_data(record)
+        if missing_data:
+            missing.setdefault((missing_data[0], record["result"]), []).append(missing_data[1])
         else:
             text = f"{record['bundle']}, check {record['index']} ({record['check_type']}): "
-            items.append((text + _shorten(record["message"] or record["result"]), 1))
+            reason = (record if include_values else without_values(record))["message"]
+            items.append((text + _shorten(reason or record["result"]), 1))
     items[:0] = [
         (
-            _shorten(f"{subject} for: {CheckExecutor.aggregate_values(identifiers)}")
+            _shorten(subject + (f" for: {CheckExecutor.aggregate_values(identifiers)}" if include_values else ""))
             + f" ({len(identifiers)} check{'s' if len(identifiers) > 1 else ''}"
             + f"{', warned' if result == 'WARN' else ''})",
             len(identifiers),
@@ -420,7 +491,8 @@ def payload(
 ) -> dict[str, Any]:
     """Return the JSON body that `alert` POSTs about `records` (or about `error`), in the format of its `type`.
 
-    A webhook's has the JSON report, with the `run`'s metadata (`run_metadata`), if given.
+    A webhook's has the JSON report, with the `run`'s metadata (`run_metadata`), if given. With the alert's
+    `include_values: false`, all of it is of the `records` `without_values`.
     """
     title, (first, *items) = message(
         name,
@@ -430,6 +502,7 @@ def payload(
         checks_ran=checks_ran,
         stopped_on=stopped_on,
         changes=alert.changes,
+        include_values=alert.include_values,
     )
     if alert.type == "slack":
         lines = [f"*{_slack(title)}*", _slack(first), *(f"• {_slack(item)}" for item in items)]
@@ -454,6 +527,8 @@ def payload(
         }
     text = "\n".join([title, first, *(f"- {item}" for item in items)])
     extra = {} if error is None else {"error": run_error_text(error)}
+    if not alert.include_values:
+        records = [without_values(record) for record in records]
     return {"text": text, **json_report(name, records, run), **extra}
 
 

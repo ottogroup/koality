@@ -6,6 +6,7 @@ import contextlib
 import datetime as dt
 import http.client
 import io
+import json
 import logging
 import re
 import socket
@@ -1403,3 +1404,117 @@ def test_a_run_error_is_sent_once_to_alerts_that_differ_only_in_changes(monkeypa
     alerts.send_run_error_alerts(config, RuntimeError("x"))
 
     assert len(sent) == 1
+
+
+def _record_with_values(index: int, result: str, metric: str = "email_regex_match_ratio") -> dict[str, Any]:
+    """Return a record as `check_records`' with the value `jane` in every field that may have one, and a new one."""
+    return {
+        "bundle": "customers",
+        "index": index,
+        "check_type": "RegexMatchCheck",
+        "metric": metric,
+        "table": "customers",
+        "column": "email",
+        "identifier": "user=jane",
+        "date": "2024-01-10",
+        "result": result,
+        "value": 0.5 if result in ("FAIL", "WARN", "SUCCESS") and metric != "data_exists" else None,
+        "lower_threshold": 1.0,
+        "upper_threshold": None,
+        "duration_seconds": 0.1,
+        "insert_timestamp": None,
+        "message": f"user=jane: Metric {metric} … 'jane@example.org' (1)",
+        "diagnostics": {"rows": [{"value": "jane"}], "keys": [{"id": "jane"}], "query": "user = 'jane'"},
+        "a_later_field": "jane",
+    }
+
+
+@pytest.mark.parametrize("type_", ["slack", "teams", "webhook"])
+def test_include_values_false_sends_the_listed_fields_alone(type_: str) -> None:
+    """No diagnostics, message, identifier or unknown field is sent (https://github.com/ottogroup/koality/issues/740)."""
+    records = [
+        _record_with_values(0, "FAIL"),
+        _record_with_values(1, "ERROR"),
+        _record_with_values(2, "WARN"),
+        {**_record_with_values(3, "SUCCESS"), "previous_result": "FAIL", "previous_metric": "data_exists"},
+        _record_with_values(4, "MONITOR_ONLY"),
+    ]
+    on = ["fail", "error", "warn", "recovered"]
+    alert = AlertConfig.model_validate({"type": type_, "url": "https://x", "on": on, "include_values": False})
+
+    body = alerts.payload(alert, "shop", records)
+
+    assert "jane" not in json.dumps(body)
+    assert "jane" in json.dumps(alerts.payload(alert.model_copy(update={"include_values": True}), "shop", records))
+    if type_ == "webhook":
+        metric, crossed = "Metric email_regex_match_ratio", "Value 0.5000 is not between 1.0 and inf."
+        assert body["text"].splitlines() == [
+            "❌ koality: shop",
+            "5 checks: 1 passed, 1 failed, 1 errored, 1 warned, 1 monitor only.",
+            f"- customers, check 0 (RegexMatchCheck): {metric} failed on 2024-01-10 for customers. {crossed}",
+            f"- customers, check 1 (RegexMatchCheck): {metric} errored on 2024-01-10 for customers (see the run's log)",
+            f"- customers, check 2 (RegexMatchCheck): {metric} warned on 2024-01-10 for customers. {crossed}",
+            "- customers, check 3 (RegexMatchCheck): passes again (last result: FAIL)",
+        ]
+        # The report's fields stay, those that may have a value empty
+        first = body["checks"][0]
+        assert set(first) == set(records[0]) - {"a_later_field"}
+        assert (first["identifier"], first["diagnostics"], first["value"]) == (None, None, 0.5)
+        assert first["message"].startswith("Metric email_regex_match_ratio failed")
+        assert [check["message"] for check in body["checks"][3:]] == [None, None]
+
+
+def test_include_values_false_lists_missing_data_once_without_identifiers() -> None:
+    """Missing data is a line per table, date and result with its number of checks, without the identifiers."""
+    day, identifier = "on 2024-01-10", "user=jane for: jane"
+    messages = [
+        ("FAIL", "data_exists", f"No data in customers {day} for: {identifier}"),
+        # A two-table check's empty table, which its record's `table` (both) doesn't say
+        ("FAIL", "data_exists", f"No data in customers {day} for: user=jane.doe"),
+        ("WARN", "data_exists", f"No data in customers {day} (warning) for: {identifier}"),
+        # A date filter without a value, whose record's `date` is the run's day
+        ("FAIL", "data_exists", f"No data in customers on any date for: {identifier}"),
+        ("FAIL", "table_exists", f"Table orders not found for: {identifier}"),
+    ]
+    records = [
+        {**_record_with_values(index, result, metric), "table": "customers_VS_orders", "message": message}
+        for index, (result, metric, message) in enumerate(messages)
+    ]
+    alert = AlertConfig.model_validate({"type": "webhook", "url": "https://x", "include_values": False})
+
+    body = alerts.payload(alert, "shop", records)
+
+    assert "jane" not in json.dumps(body)
+    assert body["text"].splitlines()[2:] == [
+        "- No data in customers on 2024-01-10 (2 checks)",
+        "- No data in customers on 2024-01-10 (warning) (1 check, warned)",
+        "- No data in customers on any date (1 check)",
+        "- Table orders not found (1 check)",
+    ]
+    assert body["checks"][3]["message"] == "No data in customers on any date"
+
+
+@pytest.mark.parametrize("first", [True, False])
+def test_include_values_false_holds_for_a_run_errors_shared_message(
+    monkeypatch: pytest.MonkeyPatch,
+    first: bool,  # noqa: FBT001
+) -> None:
+    """Alerts differing in `include_values` are two for the checks, and one without values for the run's error."""
+    hook = {"type": "webhook", "url": "https://x"}
+    config = _config(
+        [{**hook, "include_values": first}],
+        [{"name": "a"}, {"name": "b", "defaults": {"alerts": [{**hook, "include_values": not first}]}}],
+    )
+    sent: list[dict] = []
+    monkeypatch.setattr(alerts, "_send", lambda _, body: sent.append(body))
+
+    assert [(alert.include_values, bundles) for alert, bundles in alerts.destinations(config)] == [
+        (first, {0}),
+        (not first, {1}),
+    ]
+    records = [{**_record_with_values(0, "FAIL"), "bundle": name} for name in ("a", "b")]
+    alerts.send_run_error_alerts(config, ValueError("jane"), checks_ran=True, records=records)
+
+    (body,) = sent
+    assert [check["bundle"] for check in body["checks"]] == ["a", "b"]
+    assert "jane" not in json.dumps(body)

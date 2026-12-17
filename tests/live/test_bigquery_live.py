@@ -87,6 +87,26 @@ def test_backend_columns_of_real_table(
         backend.columns(f"{dataset}.koality_no_such_table")
 
 
+def test_the_tables_of_a_real_dataset_are_listed(
+    duckdb_bigquery_client: duckdb.DuckDBPyConnection,
+    bigquery_project: str,
+    bigquery_table_ref: tuple[str, str],
+) -> None:
+    """From the dataset's INFORMATION_SCHEMA.TABLES, also with its project; a missing dataset is BigQuery's error.
+
+    https://github.com/ottogroup/koality/issues/761.
+    """
+    dataset, table = bigquery_table_ref
+    backend = BigQueryBackend(duckdb_bigquery_client, "bq", None)
+    pattern = f"{dataset}.{table[:3]}*"
+
+    assert f"{dataset}.{table}" in backend.tables([pattern])
+    assert f"{bigquery_project}.{dataset}.{table}" in backend.tables([f"{bigquery_project}.{pattern}"])
+    assert backend.tables([f"{dataset}.koality_no_such_table*"]) == []
+    with pytest.raises(duckdb.Error):
+        backend.tables(["koality_no_such_dataset.*"])
+
+
 def test_explain_estimates_the_bytes_of_a_real_query(
     duckdb_bigquery_client: duckdb.DuckDBPyConnection,
     bigquery_table_ref: tuple[str, str],

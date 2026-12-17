@@ -15,6 +15,7 @@ from koality.backends import DuckDBBackend, RedshiftBackend, backend_for, redshi
 from koality.checks import _is_missing_table
 from koality.exceptions import DatabaseError
 from koality.executor import create_checks, data_requirements, fetch_query, fetches_remote_rows, source_aggregate
+from koality.init import same_tables_once
 from koality.models import Config, DatabaseProvider
 
 pytestmark = pytest.mark.unit
@@ -396,3 +397,43 @@ def test_the_history_is_read_for_the_checks_keys() -> None:
         """AND "METRIC_NAME" IN ('row_count') AND "TABLE" IN ('it''s', 'orders') """
         """AND ("COLUMN" IN ('*') OR "COLUMN" IS NULL) AND "SHOP" IN ('shop=A') AND "RESULT" <> 'ERROR'"""
     ) in backend.sent[0]
+
+
+def test_tables_come_from_svv_redshift_tables(caplog: pytest.LogCaptureFixture) -> None:
+    """Of the handle's database, without views, the tables of materialized ones and the system catalog's.
+
+    A name Redshift wouldn't resolve unquoted is quoted (https://github.com/ottogroup/koality/issues/761).
+    """
+    listed = (
+        "('pg_catalog', 'pg_class', 'TABLE'), ('information_schema', 'sql_features', 'TABLE'), "
+        "('sales', 'orders', 'TABLE'), ('sales', 'orders_view', 'VIEW'), ('sales', 'Orders', 'TABLE'), "
+        "('sales', 'open', 'TABLE'), ('sales', 'mv_tbl__daily__0', 'TABLE')"
+    )
+
+    class _Catalog(_Recording):
+        def query(self, sql: str) -> duckdb.DuckDBPyRelation:
+            self.answer = "SELECT 'de''v'" if "CURRENT_DATABASE" in sql else f"SELECT * FROM (VALUES {listed}) t"  # noqa: S608
+            return super().query(sql)
+
+    backend = _Catalog()
+
+    assert backend.tables(["sales.*"]) == ["sales.orders", 'sales."Orders"', 'sales."open"']
+    assert backend.sent == [
+        "SELECT CURRENT_DATABASE()",
+        (
+            "SELECT schema_name, table_name, table_type FROM svv_redshift_tables WHERE database_name = 'de''v' "
+            "ORDER BY schema_name, table_name"
+        ),
+    ]
+    assert 'a name with upper-case letters (sales."Orders") in lower case' in caplog.text
+
+
+def test_a_table_is_named_as_redshift_folds_it() -> None:
+    """A quoted name is another one, which it is with `enable_case_sensitive_identifier`."""
+    names = ["Sales.Orders", "sales.orders", 'sales."Orders"', 'sales."orders"', 'Sales."Sales"', 'sales."Sales"']
+
+    assert same_tables_once(names, "rs", None, _Recording().stored_name) == [
+        "Sales.Orders",
+        'sales."Orders"',
+        'Sales."Sales"',
+    ]

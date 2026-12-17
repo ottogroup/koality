@@ -93,18 +93,20 @@ to `database_setup`. Other settings of the extension, e.g. its connection pool, 
 
 A filter with negative infinity (e.g. `x > -inf`, to leave out non-finite values) isn't sent to Postgres: the extension
 sends it as `'inf'`. DuckDB applies it to the fetched rows, and a check with it isn't computed at the source with
-`aggregate_at_source` ([#704](https://github.com/ottogroup/koality/issues/704)). So is a text value with a backslash,
-which the extension doesn't escape, and which Postgres reads as an escape with `standard_conforming_strings` off
-([#716](https://github.com/ottogroup/koality/issues/716)); a filter on a `real` column, which the extension compares
-in double precision, where the stored `0.1` isn't `0.1` ([#702](https://github.com/ottogroup/koality/issues/702)); and
-one on an ENUM column, whose `=`, `!=` or one-value `IN` the extension can't push down
-([#705](https://github.com/ottogroup/koality/issues/705)). For that, koality reads the column types of each table with
-a filter other than a date filter once per run: DuckDB's (a `SELECT * ... LIMIT 0`) and Postgres's own (a query of
-`pg_attribute` through `postgres_query`, see below); if DuckDB's can't be read, every filter on the table is applied
-in DuckDB only, and if Postgres's can't, every text filter. These rules also hold without a `database_accessor` (a
-table qualified with its catalog, whose rows a check with such a filter then reads staged without it) and for a DuckDB
-view over a Postgres table, whose text filters are then all applied in DuckDB only, as its columns' Postgres types
-aren't looked up ([#713](https://github.com/ottogroup/koality/issues/713)).
+`aggregate_at_source` ([#704](https://github.com/ottogroup/koality/issues/704),
+[duckdb-postgres#687](https://github.com/duckdb/duckdb-postgres/issues/687)). So is a text value with a backslash, which
+the extension doesn't escape, and which Postgres reads as an escape with `standard_conforming_strings` off
+([#716](https://github.com/ottogroup/koality/issues/716)); a filter on a `real` column, which the extension compares in
+double precision, where the stored `0.1` isn't `0.1` ([#702](https://github.com/ottogroup/koality/issues/702),
+[duckdb-postgres#688](https://github.com/duckdb/duckdb-postgres/issues/688)); and one on an ENUM column, whose `=`, `!=`
+or one-value `IN` the extension can't push down ([#705](https://github.com/ottogroup/koality/issues/705),
+[duckdb-postgres#628](https://github.com/duckdb/duckdb-postgres/issues/628)). For that, koality reads the column types
+of each table with a filter other than a date filter once per run: DuckDB's (a `SELECT * ... LIMIT 0`) and Postgres's
+own (a query of `pg_attribute` through `postgres_query`, see below); if DuckDB's can't be read, every filter on the
+table is applied in DuckDB only, and if Postgres's can't, every text filter. These rules also hold without a
+`database_accessor` (a table qualified with its catalog, whose rows a check with such a filter then reads staged without
+it) and for a DuckDB view over a Postgres table, whose text filters are then all applied in DuckDB only, as its columns'
+Postgres types aren't looked up ([#713](https://github.com/ottogroup/koality/issues/713)).
 
 A column with a nondeterministic collation (e.g. a case-insensitive ICU one, `deterministic = false`) compares and
 counts text by it in Postgres, e.g. `'ok'` and `'OK'` as one value, also in a query the extension pushes to
@@ -120,4 +122,5 @@ and `character(n)` without trailing blanks (DuckDB reads `'ok   '` as `'ok'`). A
 a domain over one, is handled as on SQL Server: an `=`, `IN` or (on `citext`) `LIKE` is sent and DuckDB filters the
 fetched rows again, the others are applied in DuckDB only, and a check with it isn't computed at the source; koality
 looks these columns up in `pg_attribute` with `postgres_query`
-([#706](https://github.com/ottogroup/koality/issues/706)).
+([#706](https://github.com/ottogroup/koality/issues/706),
+[duckdb-postgres#689](https://github.com/duckdb/duckdb-postgres/issues/689)).

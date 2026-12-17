@@ -256,8 +256,8 @@ of `❌`.
 - **The URL is a secret:** write `${VAR}`, which koality replaces with the environment variable `VAR` when it sends
   the alert, e.g. from a CI secret, and keep the URL out of the configuration. koality never logs it.
 - **Per bundle:** a bundle's `defaults.alerts` replaces `defaults.alerts` for its checks, e.g. to alert the team
-  that owns its table; `alerts: []` sends none. Bundles with the same alert (type, URL, `on` and `changes`) share
-  its message.
+  that owns its table; `alerts: []` sends none. Bundles with the same alert (type, URL, `on`, `changes` and
+  `include_values`) share its message.
 - **Run errors:** a run that fails before its checks have results, e.g. because `database_setup` fails or their data
   can't be loaded, sends the error's type to the alerts with `error` in their `on`; its message, which may repeat
   secrets of `database_setup`, is only in the run's log. So does a run whose checks ran but whose `result_table` or
@@ -306,7 +306,50 @@ of `❌`.
   `&`, `<` and `>`.
 - **Trial runs:** `koality run --no-alerts` (`CheckExecutor(config, send_alerts=False)`) sends none.
 - **Values of the data:** a message has the check's diagnostics, e.g. the values that didn't match, which may be
-  personal data; see [Personal data](#personal-data).
+  personal data ([Personal data](#personal-data)). With `include_values: false`, the alert has no
+  diagnostics, error texts or identifiers, but still the measured values
+  ([Alerts without values](#alerts-without-values)).
+
+### Alerts without values
+
+With `include_values: false` (the default is `true`), an alert has no diagnostics, error texts or identifiers. It isn't
+the full message with parts cut out: it's made of the fields below alone, for Slack, Teams and webhooks, and for the
+alert about a run's error. The log, `log_path` and the reports keep the full messages
+([#740](https://github.com/ottogroup/koality/issues/740)).
+
+```yaml
+defaults:
+  alerts:
+    - type: slack
+      url: ${SLACK_WEBHOOK_URL}
+      include_values: false
+```
+
+```text
+❌ koality: customers
+10 checks: 2 passed, 7 failed, 1 errored.
+• No data in returns on 2024-01-10 (6 checks)
+• customers, check 0 (RegexMatchCheck): Metric email_regex_match_ratio failed on 2024-01-10 for customers. Value 0.9800 is not between 1.0 and inf.
+• customers, check 1 (AverageCheck): Metric age_average errored on 2024-01-10 for customers (see the run's log)
+```
+
+| | With `include_values: false` |
+|---|---|
+| **Sent** | the configuration's name; per check its bundle and position, type, metric name, table, column, date, result, **measured value** and thresholds, and with `changes` or `recovered` its last result and metric; the counts; in a webhook's report also the run's and the checks' times and the koality version; for a run's error, its type |
+| **Not sent** | the check's own message (so its `extra_info` and `date_info` too; missing data's line names only the table and the date), an error's text, diagnostics (`rows`, `keys`, `query`), and **identifiers** (e.g. `customer_id=4711`), also those only in the configuration |
+
+A webhook's report keeps its fields: a check's `identifier` and `diagnostics` are `null`, its `message` is the line
+above. Without identifiers, the results of a check with an identifier filter's
+[`each`](identifier_filters.md), e.g. one per shop, are lines that don't say which shop failed: the run's log, its
+report or `result_table` does.
+
+Two things sent can still tell something about a person, as koality can't know what they mean:
+
+- The **measured value** is a number such as a share or a count, but a `MaxCheck`'s or `MinCheck`'s (often a
+  `QuantileCheck`'s, or a `CustomSqlCheck`'s) is the number of a row, e.g. the highest salary; any aggregate of a
+  single row is, too. The thresholds of `adaptive_thresholds` come from earlier ones.
+- **Names from the configuration** are sent as written there, so keep personal data out of names, tables (e.g. a file's
+  path), columns and dates.
 
 ## Personal data
 
@@ -320,7 +363,7 @@ are often personal data. They go wherever the message goes:
   [`log_path`](#the-log-file) file;
 - the [reports](#reports) (`--format json`, `junit`, `markdown`), e.g. a job summary or a pull request comment,
   with the failing rows' keys and an errored check's query (with the filters' values);
-- the [alerts](#alerts): Slack and Teams, a third party, get the messages of the checks with a result in the
+- the [alerts](#alerts), unless they have `include_values: false`: Slack and Teams, a third party, get the messages of the checks with a result in the
   alert's `on`; a `webhook` gets the JSON report too, of **every** check of its bundles whatever its `on`, with each
   check's `diagnostics`: the `rows` listed, the failing rows' `keys` (with [`key_columns`](#the-failing-rows-keys))
   and, for an errored check, its `query` with the filters' values;
@@ -337,10 +380,9 @@ To keep them out:
 - `diagnostics: false` (short for `enabled: false`) in the `defaults`, a bundle's `defaults` or on a check of a
   personal column: its message then says only the value and the thresholds (e.g. the share of rows not matching);
 - no `key_columns` (and no `keys_table`) for checks whose keys are personal, e.g. a customer id;
-- the alerts can't leave out the diagnostics while the log keeps them: send alerts only from configurations whose
-  personal columns have `diagnostics: false`, or Slack and Teams alerts only `on: [error]`, whose messages list no
-  values found (an error's text may still quote one); a `webhook` gets every check's diagnostics whatever its `on`
-  ([#740](https://github.com/ottogroup/koality/issues/740)).
+- [`include_values: false`](#alerts-without-values) on an alert: it then has no diagnostics, error texts or
+  identifiers, while the log and the reports keep them. The measured values are still sent, also a `MaxCheck`'s or
+  `MinCheck`'s, which is a value of the data.
 
 Keep in mind that `keys_table` and `log_path` with `log_mode: append` only grow: koality never deletes from them, so
 delete or rotate them as your retention rules say (e.g. a scheduled `DELETE ... WHERE INSERT_TIMESTAMP < ...`, or

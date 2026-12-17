@@ -17,6 +17,7 @@ import pytest
 from koality.backends import SnowflakeBackend
 from koality.executor import CheckExecutor
 from koality.models import Config
+from koality.utils import split_table_name
 from tests.live_snowflake.conftest import Snowflake
 
 pytestmark = pytest.mark.snowflake_live
@@ -103,6 +104,16 @@ def test_columns_come_from_information_schema(snowflake: Snowflake) -> None:
     assert executor.find_missing_columns() == []
     types = executor.backend.column_types(snowflake.table)
     assert snowflake.column.upper() in {column.upper() for column in types}
+
+
+def test_the_tables_are_listed_for_init(snowflake: Snowflake) -> None:
+    """`koality init --tables` finds the configured table (https://github.com/ottogroup/koality/issues/761)."""
+    executor = CheckExecutor(_config(snowflake), writes_log=False)
+
+    tables = executor.backend.tables(["*"])
+
+    name = split_table_name(snowflake.table)[-1].lower()
+    assert name in {split_table_name(table)[-1].lower() for table in tables}
 
 
 @pytest.mark.parametrize("type_", ["TIMESTAMP_LTZ", "TIMESTAMP_TZ"])
