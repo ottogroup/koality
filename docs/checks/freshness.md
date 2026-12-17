@@ -97,7 +97,7 @@ FROM
   when the check runs, after its latest value was fetched, so a row loaded meanwhile doesn't have a negative age
   ([#492](https://github.com/ottogroup/koality/issues/492)). A run that starts before midnight UTC and creates its
   checks after it counts as one for a past day.
-- **Text timestamps:** a source without date types (e.g. SQLite) gives text; the latest is the text that sorts last,
+- **Text timestamps:** a text column (e.g. SQLite's, in a table DuckDB created there) gives text; the latest is the text that sorts last,
   so timestamps stored as text must be ISO formatted (`2024-01-09 08:00:00`), in one time zone (with several, the
   latest text isn't always the latest instant). Epoch numbers aren't supported.
 - **The date filter's operator** is ignored: the rows up to its day count, whatever the operator.

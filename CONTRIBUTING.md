@@ -317,7 +317,10 @@ so that a signing step that fails leaves none. Both are signed with the `publish
 docs' "Verifying a release" (`docs/getting-started.md`) shows how users check them. The signing step runs
 `uv run --locked`, so `uv.lock` must match `pyproject.toml`: after changing `pyproject.toml` (its version or
 dependencies), run `uv lock`. The `Checks` workflow (`uv sync --locked`) fails a pull request that leaves the lock
-stale, and the `build` job (`uv lock --check`) a release, before the `pypi` environment's approval.
+stale, and the `build` job (`uv lock --check`) a release, before the `pypi` environment's approval. Before that,
+`build` fails a release whose tag isn't `v` and `pyproject.toml`'s version (e.g. `v2.0.0` for `version = "2.0.0"`), so
+bump the version in the release's pull request, before tagging
+([#879](https://github.com/ottogroup/koality/issues/879)).
 
 Every workflow's `astral-sh/setup-uv` installs the uv pinned in the checked-out `pyproject.toml`'s `ci` dependency
 group (`uv==…`), so `build` and `publish`, which may run days apart, use the same uv (the docs of a tag from before the

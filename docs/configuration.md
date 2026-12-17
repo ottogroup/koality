@@ -500,7 +500,9 @@ A variable's value is inserted as text, so inside a SQL string (`'${TOKEN}'`) a 
 
 1. CLI options (`-dsv`) take highest priority
 2. Environment variable (`DATABASE_SETUP_VARIABLES`) is used as fallback
-3. If a variable is referenced but not provided, an error is shown with a helpful hint
+3. If a variable is referenced but not provided, an error is shown with a helpful hint; plain `koality validate`
+   (without `--connect`), which doesn't run `database_setup`, only warns, so that a job without the secrets (e.g. a
+   pull request's) can validate the configuration ([#884](https://github.com/ottogroup/koality/issues/884))
 
 **Preview with print:**
 
@@ -899,9 +901,8 @@ starts, which relative dates are of too, also when it runs past midnight
 ([details](getting-started.md#run-a-range-of-days)).
 
 The column is converted to a date (`CAST(column AS DATE)`): a `DATE`, `TIMESTAMP`, `TIMESTAMPTZ` or ISO text. A
-value of the column that DuckDB can't convert (e.g. an empty text) is an `ERROR` of the checks filtering on it, and
-with a `database_accessor` of all checks reading the table's rows, which are fetched in one query; the other tables'
-checks run.
+value of the column that DuckDB can't convert (e.g. an empty text) is an `ERROR` of the checks filtering on it; the
+other checks run, also those of the same table.
 
 A column that holds its day otherwise takes a `format` ([#686](https://github.com/ottogroup/koality/issues/686)):
 
@@ -1026,7 +1027,7 @@ side is rounded or cut to the other's type.
 | `DATE` or a timestamp | `"2024-01-01T12:00:00"` | as points in time: a day is its midnight, before its noon |
 | `DATE` or a timestamp | `"2024-01-01T12:00:00+02:00"` | as points in time, the column's in DuckDB's session time zone (UTC, or the configuration's `time_zone`) |
 | text | `"10"` | as text: `'10.0'` isn't `"10"`, and `'10'` is before `"9"` |
-| text | `10` | as numbers by `=`, `!=`, `IN` and `NOT IN`: `'10'` and `'010'` are 10, `'10.4'` isn't. By `<` etc. an `ERROR`; in a `ValueSetCheck`, as text |
+| text | `10` | as numbers by `=`, `!=`, `IN` and `NOT IN`: `'10'` and `'010'` are 10, `'10.4'` isn't, and a text that isn't a number (e.g. `'abc'`) is an `ERROR`, as DuckDB's cast is. By `<` etc. an `ERROR`; in a `ValueSetCheck`, as text |
 | JSON | `10` | as numbers |
 | JSON | `"10"` | by `<` etc. as numbers, by `=` etc. as JSON text (text is `'"DE"'`) |
 | `VARIANT` | `10` or `"10"` | a number as a number, whatever its type; text as text. A value that has no order with it (a number with `"DE"`, text with `10`) is an `ERROR` by `<` etc. |
@@ -1283,8 +1284,9 @@ A bundle-level filter (`-o check_bundles.orders.shop_id=EC0601`, or `.filters.sh
 bundle's defaults is set in the bundle's defaults, so a check that sets its own value of it keeps that
 ([#805](https://github.com/ottogroup/koality/issues/805)). One that neither have (or that the bundle drops with
 `drop_filters`), but some of the bundle's checks do, is set on each of those checks
-([#786](https://github.com/ottogroup/koality/issues/786)). Next to a bundle `v1` of three or more checks, a bundle
-`v1.2` isn't reached so: `check_bundles.v1.2.shop_id` is the filter of `v1`'s check 2.
+([#786](https://github.com/ottogroup/koality/issues/786)). Next to a bundle `v1` of three or more checks,
+`check_bundles.v1.2.shop_id` is the filter of `v1`'s check 2; if a bundle `v1.2` has a `shop_id` filter, the path
+names both, which is an error: rename one of the bundles.
 
 An overwrite changes only the level its path names, also where a YAML alias (`*name`) shares a mapping with another:
 that one keeps its values, as if both were written out

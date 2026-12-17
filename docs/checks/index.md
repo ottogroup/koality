@@ -153,8 +153,10 @@ check without a value writes its own result (`VALUE` NULL) to `result_table`, wh
 | `tags` | | names to select checks by: `koality run --tag`, `--exclude-tag` ([details](../getting-started.md#run-some-of-the-checks)) |
 | `diagnostics` | enabled, 10 values | what a failed check reports; `false` turns it off ([diagnostics](../results.md#diagnostics)) |
 | `adaptive_thresholds` | | thresholds from the check's history in `result_table` ([below](#adaptive-thresholds)) |
-| `metric_name` | generated | the check's metric name (letters, digits and `_`) instead of e.g. `price_range_ratio` |
-| `cast` | | the types a check of one table reads its columns as, e.g. `DATE` or `{amount: DECIMAL(18, 2)}` ([details](../configuration.md#reading-columns-as-another-type)) |
+| `metric_name` | generated | the check's metric name (letters, digits and `_`, not starting with a digit) instead of e.g. `price_range_ratio`; not of a `CustomSqlCheck`, `ConditionCheck` or `ReconciliationCheck`, whose `name` is their metric name |
+| `cast` | | the types a check of one table reads its columns as, e.g. `DATE` or `{amount: DECIMAL(18, 2)}` ([details](../configuration.md#reading-columns-as-another-type)); not of a `SchemaCheck` |
+| `drop_filters` | | names of the defaults' filters the check doesn't take ([details](../configuration.md#dropping-default-filters)) |
+| `fetch_in_parts` | `true` | `false` keeps the one fetch of the check's tables, for all their checks ([details](../configuration.md#fetching-a-table-in-parts)) |
 
 Every option can also be set in the global `defaults` or a bundle's `defaults`, and the check inherits it from there
 (see [Check Bundles](../configuration.md#check-bundles)), except `metric_name`, which would name every check alike.

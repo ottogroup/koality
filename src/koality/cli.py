@@ -82,6 +82,7 @@ from koality.models import (
     _CHECK_FIELDS,
     CHECK,
     SCHEMA_URL,
+    VARIABLE_PATTERN,
     Config,
     DiagnosticsConfig,
     ExtensionConfig,
@@ -1510,6 +1511,7 @@ def _load_config_with_overwrites(
     config_variables: tuple[str, ...] = (),
     database_setup_variables: tuple[str, ...] = (),
     include_outside: bool = False,
+    require_variables: bool = True,
 ) -> Config:
     """Load and parse config file, applying overwrites before validation and variables after it.
 
@@ -1526,6 +1528,8 @@ def _load_config_with_overwrites(
             variable's name is an error there, and is removed from `variables` (see `_set_config_variables`).
         include_outside: Whether `include` may read files outside the configuration's directory (see
             `include_bundles`).
+        require_variables: Whether an undefined variable of database_setup is an error. If False, database_setup is
+            returned with its ${VAR} placeholders.
 
     Returns:
         Parsed and validated Config object with overwrites and variables applied.
@@ -1564,6 +1568,8 @@ def _load_config_with_overwrites(
             msg = f"Configuration '{config_path}' is invalid:\n{e}\n{note}"
             raise click.ClickException(msg) from e
         raise
+    if not require_variables:
+        return config
     try:
         database_setup = substitute_variables(config.database_setup, variables or {})
     except ValueError as e:
@@ -1612,6 +1618,15 @@ def _set_config_variables(
         del secrets[name]
 
 
+def _undefined_variables(database_setup: str, variables: dict[str, str]) -> list[str]:
+    """Return the names of database_setup's ${VAR} placeholders that `variables` don't define, each once.
+
+    >>> _undefined_variables("SET a='${A}'; SET b='${B}'; SET c='${A}'", {"B": "x"})
+    ['A']
+    """
+    return list(dict.fromkeys(name for name in VARIABLE_PATTERN.findall(database_setup) if name not in variables))
+
+
 @cli.command()
 @click.option(
     "--config_path",
@@ -1654,8 +1669,9 @@ def validate(  # noqa: C901, PLR0912, PLR0915
     """Validate a koality configuration file without executing checks.
 
     The configuration is loaded as `koality run` loads it: overwrites (-o) and --var values of its `variables` are
-    applied before validation, and every ${VAR_NAME} in database_setup must be defined through its `variables`, -dsv
-    or the DATABASE_SETUP_VARIABLES environment variable.
+    applied before validation. A ${VAR_NAME} in database_setup that isn't defined through its `variables`, -dsv or the
+    DATABASE_SETUP_VARIABLES environment variable is a warning, as database_setup doesn't run, so that a job without
+    secrets can validate the configuration; with --connect, it's an error.
 
     With --connect, database_setup runs (as for `koality run`, including `extensions`), and the queries a run
     sends are bound without reading data: at the source each fetch, aggregate, source and remote side's query
@@ -1668,8 +1684,8 @@ def validate(  # noqa: C901, PLR0912, PLR0915
 
         0: Configuration is valid (and, with --connect, its queries bind).
 
-        2: Configuration is invalid, a variable is undefined, or (with --connect) database_setup fails or a query
-        doesn't bind (e.g. a table or column is missing).
+        2: Configuration is invalid, or (with --connect) a variable of database_setup is undefined, database_setup
+        fails or a query doesn't bind (e.g. a table or column is missing).
 
         130: Validation was interrupted (143: by SIGTERM).
 
@@ -1692,6 +1708,7 @@ def validate(  # noqa: C901, PLR0912, PLR0915
             config_variables=config_variables,
             database_setup_variables=database_setup_variable,
             include_outside=include_outside,
+            require_variables=connect_database,
         )
         # Settings that don't work together (or values such as an unparsable date) are only found when the
         # checks are created, and result_table and keys_table when the executor is
@@ -1724,6 +1741,16 @@ def validate(  # noqa: C901, PLR0912, PLR0915
     _echo_warnings(config)
     for warning in url_warnings(config):
         click.echo(f"Warning: {escape_control(warning)}", err=True)
+    if not connect_database and (undefined := _undefined_variables(config.database_setup, variables)):
+        # A secret's value isn't needed to validate, e.g. in a pull request's job without secrets
+        # (https://github.com/ottogroup/koality/issues/884)
+        names = ", ".join(f"${{{name}}}" for name in undefined)
+        isnt, it = ("isn't", "it") if len(undefined) == 1 else ("aren't", "them")
+        click.echo(
+            f"Warning: database_setup's {names} {isnt} given (-dsv or DATABASE_SETUP_VARIABLES): "
+            f"koality run and validate --connect need {it}.",
+            err=True,
+        )
     if not any(bundle.checks for bundle in config.check_bundles):
         # Valid, but its run checks nothing (https://github.com/ottogroup/koality/issues/635)
         click.echo("Warning: The configuration has no checks, so its run checks nothing.", err=True)

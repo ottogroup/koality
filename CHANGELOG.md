@@ -275,6 +275,10 @@ Types of changes:
 
 ### Changed
 
+- Plain `koality validate` (without `--connect`), which doesn't run `database_setup`, warns about a variable of
+  `database_setup` that `-dsv` or `DATABASE_SETUP_VARIABLES` doesn't give, instead of exiting 2, so the GitHub Actions
+  recipe's pull-request job validates a configuration whose run takes a password from the secrets; with `--connect`
+  it's still an error ([#884](https://github.com/ottogroup/koality/issues/884))
 - The progress bar of the checks is shown only if stderr is a terminal, not in CI or scheduler logs or a captured
   stderr; `--progress` or `progress=True` shows it anyway ([#692](https://github.com/ottogroup/koality/issues/692))
 - `Config.from_yaml` raises koality's exceptions, each also the type it raised before: `ConfigSyntaxError` for text that
@@ -897,6 +901,15 @@ Types of changes:
   (`uv lock --check`), as does the Checks workflow on every pull request that changes the dependencies
   (`uv sync --locked`), and the build-provenance attestation is made after the PEP 740 signing
   ([#512](https://github.com/ottogroup/koality/issues/512))
+- A release whose tag isn't `v` and `pyproject.toml`'s version (e.g. `v2.0.0` before the version's bump) failed only at
+  `uv publish`, after the `pypi` environment's approval and the signing and attestation of dists of another version.
+  The release's `build` job now checks the tag first ([#879](https://github.com/ottogroup/koality/issues/879))
+- Docs: what `-dsv` variables are masked in, `{column:...}` in a `CustomSqlCheck`'s string literals, a date filter's
+  unconvertible values with a `database_accessor`, `-o` paths of bundles named like `v1.2`, a text column compared with
+  a number, the alert examples' metric names, `changes: true` with two checks of one metric, missing key columns,
+  the exit code of a `SchemaCheck`'s missing table, SQLite's column types, YAML keys in a `SchemaCheck`, the options
+  of every check and `koality explain`'s output said otherwise than koality does
+  ([#887](https://github.com/ottogroup/koality/issues/887))
 - The docs workflow ordered release tags with `sort -V`, which ranks `v1.2.0rc1` above `v1.2.0`, so after a promoted
   pre-release the final release's docs wouldn't have been deployed; tags are now compared as PEP 440 versions (a tag
   that isn't one is ignored) ([#513](https://github.com/ottogroup/koality/issues/513))

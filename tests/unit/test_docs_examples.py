@@ -3,6 +3,7 @@
 
 import re
 import shlex
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -201,6 +202,47 @@ def test_the_github_actions_recipe_pins_its_actions_as_the_workflows_do() -> Non
             assert workflows[action] == {(ref, version)}, (
                 f"{action}: pin it in docs/recipes/github-actions.md as .github/workflows do"
             )
+
+
+# A YAML block, also one indented in a list item
+_INDENTED_YAML = re.compile(r"^( *)```ya?ml\n(.*?)^\1```", re.MULTILINE | re.DOTALL)
+
+
+def test_the_github_actions_recipe_validates_pull_requests_without_secrets(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its pull-request job validates a configuration with the variables its run job passes from secrets.
+
+    https://github.com/ottogroup/koality/issues/884
+    """
+    recipe = (DOCS / "recipes" / "github-actions.md").read_text()
+    blocks = [load_yaml(textwrap.dedent(body)) for _, body in _INDENTED_YAML.findall(recipe)]
+    steps = [
+        step
+        for block in blocks
+        if isinstance(block, dict) and "jobs" in block
+        for job in block["jobs"].values()
+        for step in job["steps"]
+    ]
+    secrets = [
+        name
+        for step in steps
+        for name in re.findall(r"(\w+)=\$\{\{ secrets\.", step.get("env", {}).get("DATABASE_SETUP_VARIABLES", ""))
+    ]
+    (validate,) = [step["run"] for step in steps if "koality validate" in step.get("run", "")]
+    setup = " ".join(f"SET VARIABLE v{i} = '${{{name}}}';" for i, name in enumerate(secrets))
+    (tmp_path / "checks.yaml").write_text(
+        f"name: recipe\ndatabase_setup: \"{setup}\"\ndatabase_accessor: ''\ncheck_bundles:\n"
+        "  - {name: b, checks: [{check_type: CountCheck, table: t, check_column: '*', lower_threshold: 1}]}\n",
+    )
+    monkeypatch.delenv("DATABASE_SETUP_VARIABLES", raising=False)
+    monkeypatch.chdir(tmp_path)
+
+    assert secrets, "no secret variables in the recipe's run job"
+    assert shlex.split(validate)[:2] == ["uvx", "koality"]
+    result = CliRunner().invoke(cli, shlex.split(validate)[2:])
+    assert result.exit_code == 0, result.output
 
 
 def test_the_github_actions_recipe_restores_no_cache() -> None:

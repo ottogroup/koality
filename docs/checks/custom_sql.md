@@ -27,7 +27,7 @@ check_bundles:
 | Option | Required | Meaning |
 |---|---|---|
 | `name` | yes | the metric's name in the results (`METRIC_NAME`): letters, digits and underscores, not starting with a digit; not `data_exists` or `table_exists` (missing data) |
-| `sql` | yes | a query returning one number; `{table}` stands for the table, `{where}` for the WHERE clause of the check's filters, `{column:info.shop}` for a column as the data names it |
+| `sql` | yes | a query returning one number; `{table}` (required) stands for the table, `{where}` for the WHERE clause of the check's filters, `{column:info.shop}` for a column as the data names it |
 | `columns` | no | with a `database_accessor`, the columns the query reads, which koality fetches with the filters' columns; all columns by default |
 | `check_column` | no | only shown in the results (`COLUMN`, otherwise `*`); the query doesn't use it |
 
@@ -48,8 +48,8 @@ compared with the thresholds, while a NULL passes.
 `{column:info.shop}` is a column, here the struct field `info.shop`, under the name the query reads it by. Without a
 `database_accessor` that's `info.shop`; with one, it's the name the field was fetched under: `info_shop`, or
 `info_shop_1` when the table has a column `info_shop` as well. A column named this way is fetched even if `columns`
-doesn't list it, and a keyword is quoted (`{column:order}` is `"order"`). It is replaced anywhere in `sql`, also in a
-string literal or a comment.
+doesn't list it, and a keyword is quoted (`{column:order}` is `"order"`). It is replaced in the SQL, not in a string
+literal or a comment ([#426](https://github.com/ottogroup/koality/issues/426)).
 
 ## Generated SQL
 

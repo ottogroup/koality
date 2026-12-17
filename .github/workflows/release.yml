@@ -41,6 +41,19 @@ jobs:
           # (https://github.com/ottogroup/koality/issues/462)
           enable-cache: false
 
+      # A tag that isn't v<pyproject.toml's version> (e.g. a release made before the version's bump) would have its
+      # dists built, approved, signed and attested, and fail only at `uv publish`
+      # (https://github.com/ottogroup/koality/issues/879)
+      - name: Check that the tag is v<the version in pyproject.toml>
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(uv version --short)
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::The release's tag $TAG isn't v$version (pyproject.toml): bump the version, or tag its commit"
+            exit 1
+          fi
+
       # `publish` signs with the locked `release` group (`uv run --locked`); a stale uv.lock fails here, before the
       # `pypi` environment's approval, rather than there (https://github.com/ottogroup/koality/issues/512)
       - name: Check that uv.lock is up to date

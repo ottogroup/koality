@@ -243,7 +243,7 @@ such check with its message, missing data first, a line per table and date for a
 9 checks: 1 passed, 7 failed, 1 errored.
 • No data in returns on 2024-01-10 for: shop=S2, shop=S4 (6 checks)
 • orders, check 1 (ValueSetCheck): ALL: Metric status_values_in_set_ratio failed on 2024-01-10 for orders. …
-• orders, check 2 (AverageCheck): ALL: Metric amount_average query errored with Binder Error: …
+• orders, check 2 (AverageCheck): ALL: Metric amount_avg query errored with Binder Error: …
 ```
 
 A message lists 20 lines, then how many more checks there are. One that lists only warnings is titled `⚠️` instead
@@ -272,7 +272,9 @@ of `❌`.
   check fails (or warns, with `warn` in `on`). A check's last result is its latest row there before the run (by
   `INSERT_TIMESTAMP`, of any date, so a rerun of a day counts too), or its table's missing data with its identifier,
   if that's later; in a run of several days (`--from`/`--to`), the day before's. So after a backfill of earlier days,
-  the next run compares with the backfill's last day. Missing data is one row per table and date for all the table's
+  the next run compares with the backfill's last day. Two checks of the same metric, table, column and identifier
+  (e.g. a failing and a warning threshold on `row_count`) can't be told apart there, so they're listed every run (the
+  log warns about it): give one a `metric_name`. Missing data is one row per table and date for all the table's
   checks of an identifier, so it's the last result of each, also of a check that another check's run found no rows
   for. The checks of a webhook's alert (not of a run error's) then have their `previous_result` and `previous_metric`
   (`null` without one); a check whose metric changed (e.g. missing data after failing its thresholds) has changed too.
@@ -335,7 +337,7 @@ defaults:
 10 checks: 2 passed, 7 failed, 1 errored.
 • No data in returns on 2024-01-10 (6 checks)
 • customers, check 0 (RegexMatchCheck): Metric email_regex_match_ratio failed on 2024-01-10 for customers. Value 0.9800 is not between 1.0 and inf.
-• customers, check 1 (AverageCheck): Metric age_average errored on 2024-01-10 for customers (see the run's log)
+• customers, check 1 (AverageCheck): Metric age_avg errored on 2024-01-10 for customers (see the run's log)
 ```
 
 | | With `include_values: false` |
@@ -401,7 +403,7 @@ delete or rotate them as your retention rules say (e.g. a scheduled `DELETE ... 
 |------|-----------------------------------------------------------------------------------------------------------|
 | `0`  | All checks passed, or only warned (`severity: warning`, or `missing_data: warn`).                         |
 | `1`  | At least one check failed: its value is outside its thresholds, or its data is missing.                   |
-| `2`  | At least one check errored (e.g. its query failed), the configuration or database setup is invalid, a table is missing, or data could not be loaded from the `database_accessor` database. |
+| `2`  | At least one check errored (e.g. its query failed), the configuration or database setup is invalid, a table is missing (except for a `SchemaCheck` without a `database_accessor`, which fails as `table_exists`), or data could not be loaded from the `database_accessor` database. |
 | `130`| The run was interrupted (e.g. Ctrl-C or SIGINT).                                                       |
 | `143`| The run was stopped by SIGTERM (e.g. `docker stop`, a Kubernetes pod's termination, an orchestrator's timeout): as on SIGINT, the running query is interrupted and `log_path` says `INTERRUPTED`. |
 
@@ -533,7 +535,8 @@ With `key_columns` (e.g. `[order_id]`), a failed check whose rows fail one by on
 
 With a `database_accessor`, the key columns are fetched with those checks' columns; one the table doesn't have isn't
 fetched (a warning in the log, and `keys_error` for its checks, never another column's values), so it doesn't stop the
-run. `koality validate --connect` looks them up. A check's own `diagnostics` replaces the defaults' as a whole, so it
+run. `koality validate --connect` reports one the table doesn't have as a problem (exit 2), though the run only warns.
+A missing key column leaves out all of its checks' keys, also those of the columns the table has. A check's own `diagnostics` replaces the defaults' as a whole, so it
 needs its own `key_columns`. The keys are in the result's `DIAGNOSTICS` as `keys` (`keys_error` if their query failed),
 in the JSON report, and in the JUnit and Markdown reports under the failure's message, but not in the message itself. To
 save all failing rows' keys, set [`keys_table`](#the-keys-table).
