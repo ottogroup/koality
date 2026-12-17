@@ -565,7 +565,7 @@ class DuckDBBackend(Backend):
         ).fetchall()
         return _DEFAULT_SCHEMAS.get(str(rows[0][0]).lower()) if rows else None
 
-    def tables(self) -> list[str]:
+    def tables(self, patterns: Sequence[str] = ()) -> list[str]:
         """Return the base tables of the attached database in DuckDB's catalog (`duckdb_tables()`), `schema.table`.
 
         Without a `database_accessor` those of DuckDB's current database. A part that isn't a plain name is quoted,
@@ -575,7 +575,7 @@ class DuckDBBackend(Backend):
         """
         # A subclass that reads another way (e.g. through an API) overrides `query`: DuckDB's catalog may not list it
         if type(self).query is not DuckDBBackend.query:
-            return super().tables()
+            return super().tables(patterns)
         # A schema named as an attached database is ambiguous without its own database's name
         databases = {
             str(name).lower()

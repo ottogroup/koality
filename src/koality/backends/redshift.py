@@ -25,7 +25,7 @@ from koality.backends.base import (
     result_columns,
     result_key_conditions,
 )
-from koality.backends.snowflake import _double_quoted, datetime_format
+from koality.backends.snowflake import _double_quoted, _stored_parts, datetime_format
 from koality.exceptions import DatabaseError
 from koality.utils import (
     EPOCH_FORMATS,
@@ -209,6 +209,8 @@ _CHR_CHARACTERS = re.compile(r"([?\\])")
 # (not a missing column's, 'column "x" of relation "t" does not exist')
 _TABLE_NOT_FOUND = re.compile(r'(?<!of )\b(relation|schema|database) ".*?" does not exist', re.IGNORECASE)
 _MAX_NAME_PARTS = 3
+# A name as Redshift stores one written without quotes: in lower case
+_PLAIN_STORED_NAME = re.compile(r"[a-z_][a-z0-9_]*")
 
 
 def _redshift_quote(text: str) -> str:
@@ -372,6 +374,53 @@ class RedshiftBackend(Backend):
         }
         text = f"NULLIF(TRIM(CAST({value} AS VARCHAR(65535))), '')"
         return f"TRY_CAST({text} AS {redshift_types.get(duckdb_type, type_)})"
+
+    def stored_name(self, table: str) -> tuple[str, ...]:
+        """Return the parts of `table`, a plain one in lower case as Redshift folds it, a quoted one as written."""
+        return tuple(_stored_parts(table, str.lower))
+
+    def tables(self, patterns: Sequence[str] = ()) -> list[str]:  # noqa: ARG002
+        """Return the tables the user may see in the handle's database, as `schema.table`, from SVV_REDSHIFT_TABLES.
+
+        That lists Redshift's tables and views, not external ones
+        (https://docs.aws.amazon.com/redshift/latest/dg/r_SVV_REDSHIFT_TABLES.html,
+        https://github.com/ottogroup/koality/issues/761): all but the views, the tables Redshift keeps the materialized
+        views' rows in (`mv_tbl__<view>__0`) and the system catalog's. A name Redshift wouldn't resolve unquoted is
+        quoted: a reserved word, or one with upper-case letters, which it resolves only with
+        `enable_case_sensitive_identifier` on (logged).
+        """
+        # In a query of its own, as `column_types` asks for it. The views and the system catalog's tables are left out
+        # here: AWS advises against functions in a metadata query's filters
+        # (https://docs.aws.amazon.com/redshift/latest/mgmt/discovering-metadata-system-tables.html)
+        ((database,),) = self.query("SELECT CURRENT_DATABASE()").fetchall()
+        rows = self.query(
+            "SELECT schema_name, table_name, table_type FROM svv_redshift_tables "  # noqa: S608
+            f"WHERE database_name = {redshift_literal(str(database))} ORDER BY schema_name, table_name",
+        ).fetchall()
+        found = [
+            (schema, table)
+            for schema, table, type_ in rows
+            if "VIEW" not in type_.upper()
+            and not table.startswith("mv_tbl__")
+            and not schema.startswith("pg_")
+            and schema != "information_schema"
+        ]
+        tables = [
+            ".".join(
+                part
+                if _PLAIN_STORED_NAME.fullmatch(part) and part not in _RESERVED_KEYWORDS
+                else quote_identifier(part)
+                for part in name
+            )
+            for name in found
+        ]
+        if mixed := [table for table in tables if table != table.lower()]:
+            log.warning(
+                "Redshift reads a name with upper-case letters (%s) in lower case, so maybe as another table, unless "
+                "enable_case_sensitive_identifier is on for koality's user",
+                ", ".join(mixed),
+            )
+        return tables
 
     def columns(self, table: str) -> list[str]:
         """Return the column names of `table` from SVV_ALL_COLUMNS, as `column_types` finds them."""

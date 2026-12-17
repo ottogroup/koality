@@ -70,9 +70,27 @@ tables, not views), e.g. all tables of a schema, and `--exclude` the ones to lea
 once, also written with or without the `--database_accessor` or the database's default schema (`main`, Postgres'
 `public`, SQL Server's `dbo`; without `--database_accessor` DuckDB's current one), the schema in any case. A table that
 can't be profiled (e.g. one without rows) is left out and named in the file's header, and doesn't stop the others.
-`--tables` lists the tables of the database (the `--database_accessor`'s, DuckDB's own without) in DuckDB's catalog;
-BigQuery, Snowflake and Redshift can't list theirs yet ([#761](https://github.com/ottogroup/koality/issues/761)), name
-their tables with `--table`.
+`--tables` lists the tables of the database (the `--database_accessor`'s, DuckDB's own without) in DuckDB's catalog,
+those of BigQuery, Snowflake and Redshift in the source's own
+([#761](https://github.com/ottogroup/koality/issues/761)):
+
+- **BigQuery** lists a dataset's tables (`INFORMATION_SCHEMA.TABLES`), so a pattern names its dataset, in its case:
+  `--tables "sales.*"`, or of another project `--tables "my-project.sales.*"`; repeat `--tables` for several datasets.
+  One without (`*`, `*.orders`, `sales_*.orders`) is an error. Listed are standard tables and clones, not external
+  tables or snapshots. Each day of a date-sharded table (`events_20240110`) is a table: leave them out with
+  `--exclude "sales.events_*"`.
+- **Snowflake** lists the tables the secret's role may see in its database (`INFORMATION_SCHEMA.TABLES`), not external
+  or temporary ones. With many tables, name the schema (`"sales.*"`): Snowflake refuses a query of its
+  `INFORMATION_SCHEMA` that returns too much. Not tested against Snowflake.
+- **Redshift** lists the tables the user may see in the handle's `DATABASE` (`SVV_REDSHIFT_TABLES`), not external ones
+  (Redshift Spectrum's). A name with upper-case letters needs `enable_case_sensitive_identifier` on for koality's user.
+  Not tested against Redshift.
+
+For these three, a pattern (also `--exclude`'s) matches a table as it's listed: with its project only if the pattern
+that listed it has one, and never with the database in Snowflake and Redshift; and a table named once with its project,
+database or default schema and once without is two.
+
+Name a table `--tables` doesn't list, e.g. a view or an external table, with `--table`.
 
 ```bash
 koality init --table orders --table customers --database_setup "ATTACH 'shop.duckdb' AS shop (READ_ONLY)" \

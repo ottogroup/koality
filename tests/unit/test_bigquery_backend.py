@@ -10,6 +10,7 @@ import pytest
 from koality.backends import BigQueryBackend
 from koality.exceptions import DatabaseError
 from koality.executor import create_checks, data_requirements, fetch_query
+from koality.init import same_tables_once
 from koality.models import Config
 from koality.utils import DUCKDB_DIALECT
 
@@ -325,3 +326,66 @@ def test_a_composite_keys_duplicates_are_counted_on_fetched_rows() -> None:
     assert members == [checks[1]]
     assert "TO_JSON_STRING" not in make_query()
     assert list(data_requirements(checks)) == ["ds.orders"]
+
+
+def _tables_sql(dataset: str) -> str:
+    return (
+        f"SELECT table_name FROM {dataset}.INFORMATION_SCHEMA.TABLES "  # noqa: S608
+        "WHERE table_type IN ('BASE TABLE', 'CLONE') ORDER BY table_name"
+    )
+
+
+def test_tables_are_listed_per_dataset_a_pattern_names() -> None:
+    """Once each, also of another project; only those matching a pattern, a name with a space in backticks.
+
+    https://github.com/ottogroup/koality/issues/761.
+    """
+    backend = _Recording("SELECT unnest(['Orders', 'customers', 'my orders', 'my-orders', 'größe']) AS table_name")
+
+    tables = backend.tables(["Sales.*orders", "my-project.sales.cust*", "Sales.gr*", "example.com:shop.sales.Orders"])
+
+    assert tables == [
+        "Sales.Orders",
+        "Sales.`my orders`",
+        "Sales.my-orders",
+        "Sales.größe",
+        "my-project.sales.customers",
+        "`example.com:shop`.sales.Orders",
+    ]
+    assert backend.sent == [
+        _tables_sql("`Sales`"),
+        _tables_sql("`my-project`.`sales`"),
+        _tables_sql("`example.com:shop`.`sales`"),
+    ]
+    refs = [backend.table_ref(table) for table in tables]
+    assert refs == [
+        "`Sales.Orders`",
+        "`Sales`.`my orders`",
+        "`Sales.my-orders`",
+        "`Sales.größe`",
+        "`my-project.sales.customers`",
+        "`example.com:shop`.`sales`.`Orders`",
+    ]
+
+
+@pytest.mark.parametrize("pattern", ["*", "orders", "sales_*.orders", "*.orders", ".orders", "my-*.sales.*", "s[ab].*"])
+def test_a_pattern_that_names_no_dataset_is_refused(pattern: str) -> None:
+    """BigQuery lists the tables of a dataset, so nothing is sent (https://github.com/ottogroup/koality/issues/761)."""
+    backend = _Recording()
+
+    with pytest.raises(DatabaseError, match=r"doesn't name: write it out, e\.g\. 'my_dataset\.\*'") as error:
+        backend.tables(["sales.*", pattern])
+
+    assert repr(pattern) in str(error.value)
+    assert backend.sent == []
+
+
+def test_datasets_that_differ_in_case_are_two() -> None:
+    """BigQuery's names are case-sensitive, so `koality init` keeps both tables; one quoted otherwise is the same."""
+    names = ["Sales.orders", "sales.orders", "`sales`.orders", "my-project.sales.orders", "`my-project.sales.orders`"]
+
+    assert same_tables_once(names, "bq", None, _Recording().stored_name) == [
+        "Sales.orders",
+        "sales.orders",
+        "my-project.sales.orders",
+    ]

@@ -258,8 +258,10 @@ Types of changes:
   `schema.table` names (e.g. `sales.*`, all tables of a schema) with `--exclude`. One configuration with a bundle per
   table, each with its own date filter or none; a table that can't be profiled is left out and named in the header.
   A repeated `--table` kept only the last. `Backend.tables()` lists a database's tables (`DuckDBBackend`: DuckDB's
-  catalog; BigQuery, Snowflake and Redshift can't list theirs yet)
-  ([#632](https://github.com/ottogroup/koality/issues/632))
+  catalog) ([#632](https://github.com/ottogroup/koality/issues/632))
+- `koality init --tables` lists the tables of BigQuery (of the datasets the patterns name, `sales.*` or
+  `my-project.sales.*`), Snowflake and Redshift (both untested against a real account) in the source's own catalog
+  ([#761](https://github.com/ottogroup/koality/issues/761))
 
 ### Changed
 

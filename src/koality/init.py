@@ -6,7 +6,7 @@ import fnmatch
 import logging
 import math
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 import duckdb
@@ -473,12 +473,13 @@ def matching_tables(
     """Return the tables of the database (`database_accessor`'s, DuckDB's without) matching one of `patterns`.
 
     The tables come from `Backend.tables` (e.g. `sales.orders`), and a pattern is a glob of their `schema.table`, in
-    any case (`sales.*`, `*.orders`); those matching one of `excluded` are left out
+    any case (`sales.*`, `*.orders`), or with two dots also of their `database.schema.table` (a BigQuery table of
+    another project, `my-project.sales.*`); those matching one of `excluded` are left out
     (https://github.com/ottogroup/koality/issues/632).
 
     Raises:
         NotImplementedError: If the database's backend can't list its tables.
-        duckdb.Error | KoalityError: If they can't be listed.
+        duckdb.Error | KoalityError: If they can't be listed, e.g. a pattern for BigQuery that names no dataset.
 
     """
     provider = identify_database_provider(duckdb_client, database_accessor) if database_accessor else None
@@ -487,10 +488,14 @@ def matching_tables(
 
     def matches(table: str, globs: list[str]) -> bool:
         # schema.table, also of a table named with its database (`Backend.tables`), in any case, as DuckDB's names
-        name = ".".join(split_table_name(table)[-2:]).lower()
-        return any(fnmatch.fnmatchcase(name, glob.lower()) for glob in globs)
+        parts = split_table_name(table)
+        name, full = ".".join(parts[-2:]).lower(), ".".join(parts).lower()
+        return any(
+            fnmatch.fnmatchcase(name, glob.lower()) or (glob.count(".") > 1 and fnmatch.fnmatchcase(full, glob.lower()))
+            for glob in globs
+        )
 
-    return [table for table in backend.tables() if matches(table, patterns) and not matches(table, excluded)]
+    return [table for table in backend.tables(patterns) if matches(table, patterns) and not matches(table, excluded)]
 
 
 def bundle_names(tables: list[str]) -> list[str]:
@@ -525,12 +530,27 @@ def default_schema(duckdb_client: duckdb.DuckDBPyConnection, database_accessor: 
     return backend_for(duckdb_client, database_accessor, provider).default_schema()
 
 
-def same_tables_once(tables: Iterable[str], database_accessor: str = "", schema: str | None = "main") -> list[str]:
-    """Return `tables` without the repeats of a table written otherwise, as DuckDB's catalog resolves them.
+def stored_name(
+    duckdb_client: duckdb.DuckDBPyConnection,
+    database_accessor: str,
+) -> Callable[[str], tuple[str, ...] | None]:
+    """Return `Backend.stored_name` of `database_accessor`'s database, for `same_tables_once`."""
+    provider = identify_database_provider(duckdb_client, database_accessor) if database_accessor else None
+    return backend_for(duckdb_client, database_accessor, provider).stored_name
 
-    With or without the database's default `schema` (see `default_schema`) and the `database_accessor` (`shop.orders`
-    is `orders` of the database shop), in any case; the table's own name as written, as a source may hold `Orders`
-    and `orders` both.
+
+def same_tables_once(
+    tables: Iterable[str],
+    database_accessor: str = "",
+    schema: str | None = "main",
+    stored_name: Callable[[str], tuple[str, ...] | None] = lambda _: None,
+) -> list[str]:
+    """Return `tables` without the repeats of a table written otherwise.
+
+    By its name as the source stores it (`stored_name`), or if that's None (the default), as DuckDB's catalog resolves
+    them: with or without the database's default `schema` (see `default_schema`) and the `database_accessor`
+    (`shop.orders` is `orders` of the database shop), in any case; the table's own name as written, as a source may hold
+    `Orders` and `orders` both.
 
     Examples:
         >>> same_tables_once(
@@ -543,10 +563,14 @@ def same_tables_once(tables: Iterable[str], database_accessor: str = "", schema:
     seen: dict[tuple[str, ...], str] = {}
     for table in tables:
         try:
+            stored = stored_name(table)
             parts = split_table_name(table)
         except ValueError:
             # Not a table name: profiling it fails, and leaves it out
-            parts = [table]
+            stored, parts = None, [table]
+        if stored is not None:
+            seen.setdefault(stored, table)
+            continue
         if len(parts) > 1 and database_accessor and parts[0].lower() == database_accessor.lower():
             parts = parts[1:]
         if len(parts) == 2 and schema is not None and parts[0].lower() == schema.lower():  # noqa: PLR2004

@@ -15,6 +15,7 @@ from koality.backends import DuckDBBackend, SnowflakeBackend, backend_for, snowf
 from koality.checks import ReconciliationCheck
 from koality.exceptions import DatabaseError
 from koality.executor import aggregate_staging, create_checks, data_requirements, fetch_query
+from koality.init import same_tables_once
 from koality.models import Config, DatabaseProvider
 
 pytestmark = pytest.mark.unit
@@ -537,3 +538,40 @@ def test_the_fetch_query_leaves_a_text_filter_on_a_collated_column_to_duckdb() -
     query = fetch_query("orders", data_requirements([check])["orders"], backend)
 
     assert " ".join(query.split()) == "SELECT d, status FROM orders WHERE (CAST(d AS DATE) = DATE '2024-01-10')"
+
+
+TABLES = "SELECT table_schema, table_name FROM INFORMATION_SCHEMA.TABLES WHERE table_type = 'BASE TABLE'"
+
+
+@pytest.mark.parametrize(
+    ("patterns", "condition"),
+    [
+        ([], ""),
+        (["*"], ""),
+        (["sales.*", "*.orders"], ""),
+        (["sales_*.*"], ""),
+        # The dot may be the schema's or the table's
+        (["sales.a.*"], ""),
+        (["sales.*", "sales.orders", "O'S.x"], " AND (table_schema ILIKE 'sales' OR table_schema ILIKE 'O''S')"),
+    ],
+)
+def test_tables_come_from_information_schema(patterns: list[str], condition: str) -> None:
+    """Of the schemas the patterns name if all do, as Snowflake refuses to return too much.
+
+    A name Snowflake wouldn't resolve unquoted is quoted (https://github.com/ottogroup/koality/issues/761).
+    """
+    backend = _Recording("SELECT * FROM (VALUES ('SALES', 'ORDERS'), ('SALES', 'Orders'), ('sales', 'ORDER')) t")
+
+    assert backend.tables(patterns) == ["SALES.ORDERS", 'SALES."Orders"', '"sales"."ORDER"']
+    assert backend.sent == [f"{TABLES}{condition} ORDER BY table_schema, table_name"]
+
+
+def test_a_table_is_named_as_snowflake_stores_it() -> None:
+    """So that `koality init` takes `sales.orders` and the listed `SALES.ORDERS` for one table."""
+    names = ["sales.orders", "SALES.ORDERS", 'SALES."orders"', '"sales"."ORDERS"', "`SALES`.orders"]
+
+    assert same_tables_once(names, "sf", None, _Recording().stored_name) == [
+        "sales.orders",
+        'SALES."orders"',
+        '"sales"."ORDERS"',
+    ]

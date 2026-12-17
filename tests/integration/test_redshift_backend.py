@@ -8,15 +8,19 @@ as rows, source queries), not Redshift's SQL; `tests/live_redshift/` does that a
 `query` table function runs only a SELECT, so writes are checked in `tests/unit/test_redshift_backend.py`.
 """
 
+import dataclasses
 import datetime as dt
+from pathlib import Path
 from typing import Any
 
 import duckdb
 import pytest
+from click.testing import CliRunner
 
 from koality.backends import RedshiftBackend
+from koality.cli import cli
 from koality.executor import CheckExecutor
-from koality.models import Config
+from koality.models import Config, DatabaseProvider
 from koality.utils import identify_database_provider
 
 pytestmark = pytest.mark.integration
@@ -166,3 +170,38 @@ def test_adaptive_thresholds_read_their_history_through_redshift(client: duckdb.
     executor.run()
 
     assert [(result["UPPER_THRESHOLD"], result["RESULT"]) for result in executor.result_dicts] == [(1.5, "FAIL")]
+
+
+def test_init_proposes_checks_of_the_tables_of_a_pattern(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`koality init --tables` lists the tables through `redshift_query` and profiles each.
+
+    https://github.com/ottogroup/koality/issues/761.
+    """
+    setup = (
+        "ATTACH ':memory:' AS rs; CREATE SCHEMA sales; CREATE VIEW sales.v AS SELECT 1 AS x; "
+        "CREATE TABLE sales.orders AS SELECT i AS id FROM range(5) t(i); "
+        'CREATE TABLE sales."open" AS SELECT i AS id FROM range(5) t(i); '
+        "CREATE TABLE sales.tmp AS SELECT 1 AS x; CREATE TABLE other AS SELECT 1 AS x; "
+        "CREATE VIEW svv_redshift_tables AS SELECT table_catalog AS database_name, table_schema AS schema_name, "
+        "table_name, IF(table_type = 'VIEW', 'VIEW', 'TABLE') AS table_type FROM information_schema.tables; "
+        "CREATE VIEW svv_all_columns AS SELECT table_catalog AS database_name, table_schema AS schema_name, "
+        "table_name, column_name, ordinal_position, data_type FROM information_schema.columns; "
+        "CREATE MACRO redshift_query(handle, sql) AS TABLE SELECT * FROM query(sql)"
+    )
+
+    def provider(client: duckdb.DuckDBPyConnection, accessor: str) -> DatabaseProvider:
+        return dataclasses.replace(identify_database_provider(client, accessor), type="redshift")
+
+    for module in ("init", "executor"):
+        monkeypatch.setattr(f"koality.{module}.identify_database_provider", provider)
+    output = tmp_path / "checks.yaml"
+    arguments = ["--tables", "SALES.*", "--exclude", "*.tmp", "--database_setup", setup, "--database_accessor", "rs"]
+
+    result = CliRunner().invoke(cli, ["init", *arguments, "--output", str(output)])
+
+    assert result.exit_code == 0, result.output
+    bundles = Config.from_yaml(output.read_text()).check_bundles
+    assert {bundle.name: bundle.checks[0].table for bundle in bundles} == {
+        "open": 'sales."open"',
+        "orders": "sales.orders",
+    }

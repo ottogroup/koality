@@ -289,21 +289,32 @@ class Backend(SqlDialect, abc.ABC):
         """
         return None
 
-    def tables(self) -> list[str]:
-        """Return the source's tables as a check's `table` names them, for `koality init --tables`.
+    def stored_name(self, table: str) -> tuple[str, ...] | None:  # noqa: ARG002
+        """Return the parts of `table` as the source stores them, None (the default) if DuckDB's catalog resolves it.
 
-        Raises NotImplementedError by default: `DuckDBBackend` lists DuckDB's catalog; BigQuery, Snowflake and Redshift
-        can't list theirs yet (https://github.com/ottogroup/koality/issues/761).
+        For `koality init` too: two names with the same parts are one table, others two, e.g. of BigQuery's datasets
+        `Sales` and `sales` (https://github.com/ottogroup/koality/issues/761).
+
+        Raises:
+            ValueError: If `table` isn't a valid dotted name.
+
+        """
+        return None
+
+    def tables(self, patterns: Sequence[str] = ()) -> list[str]:
+        """Return the source's tables (not views) as a check's `table` names them, for `koality init --tables`.
+
+        `patterns` are its globs, of which a backend may list only the schemas they name (BigQuery needs one); tables
+        not matching them may be listed too, as `koality.init.matching_tables` selects.
+
+        Raises NotImplementedError by default: a backend overrides it with its source's catalog.
 
         Raises:
             NotImplementedError: If the backend can't list its tables.
             duckdb.Error | koality.exceptions.DatabaseError: If they can't be listed.
 
         """
-        msg = (
-            f"{type(self).__name__} can't list its tables yet (https://github.com/ottogroup/koality/issues/761): name "
-            "them with --table"
-        )
+        msg = f"{type(self).__name__} can't list its tables: name them with --table"
         raise NotImplementedError(msg)
 
     def column_types(self, table: str) -> dict[str, str]:
