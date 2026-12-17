@@ -75,6 +75,7 @@ nav = [
     { "Alerts" = "machinery/alerts.md" },
     { "Adaptive thresholds" = "machinery/adaptive.md" },
     { "Models" = "machinery/models.md" },
+    { "Comparison" = "machinery/comparison.md" },
     { "Utils" = "machinery/utils.md" },
     { "Exceptions" = "machinery/exceptions.md" },
     { "CLI" = "machinery/cli.md" },

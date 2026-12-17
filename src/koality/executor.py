@@ -2765,7 +2765,7 @@ class CheckExecutor:
         return True
 
     def _dialect_of(self, table_ref: str) -> SqlDialect:
-        """Return DuckDB's SQL on `table_ref`, by the types of its columns (`SqlDialect.number_column`)."""
+        """Return DuckDB's SQL on `table_ref`, by the types of its columns (`koality.comparison`)."""
         return TypedDialect(functools.partial(bound_type, self.duckdb_client, table_ref=table_ref))
 
     @staticmethod
@@ -3285,7 +3285,7 @@ class CheckExecutor:
             check.staged_parts = self._staged_parts_of(check)
             check.keys_error = self._keys_error_of(check)
             try:
-                check.read_number_types(self.duckdb_client)
+                check.read_column_types(self.duckdb_client)
                 # On the side of the threshold the source's value crossed (`crossed`, set by its check)
                 check.diagnostics = check.diagnose(self.duckdb_client)
             except duckdb.Error as e:
@@ -3774,7 +3774,7 @@ class CheckExecutor:
         staged = set()
         for name, check in staging.items():
             try:
-                check.read_number_types(self.duckdb_client)
+                check.read_column_types(self.duckdb_client)
                 select_query = check.source_query(check.in_memory_dialect())
                 if self._binding is not None:
                     # Its result's columns without reading rows, see `find_missing_columns`
@@ -4478,7 +4478,7 @@ class CheckExecutor:
         if check.aggregate_table is not None:
             query = self._staged_values(check.aggregate_table)
         else:
-            check.read_number_types(self.duckdb_client)
+            check.read_column_types(self.duckdb_client)
             query = check.identifier_values_query(cast("tuple[str, int]", check.each_distinct)[1] + 1)
         relation = self.duckdb_client.sql(query)
         if (type_ := relation.types[0]).id in _EACH_REFUSED_TYPES:

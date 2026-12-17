@@ -279,9 +279,9 @@ class DuckDBBackend(Backend):
         self.evaluates_scans = catalog_type not in _UNSIZED_SCANS
         self._catalog_types: dict[str | None, frozenset[str]] = {}
         self._column_kinds: dict[str, dict[str, set[str]] | None] = {}
-        # The table it writes SQL on (`for_table`), and the types of its columns compared with a number (`type_of`)
+        # The table it writes SQL on (`for_table`), and the types of its columns compared with a value (`type_of`)
         self._table: str | None = None
-        self._number_types: dict[tuple[str, str], str] = {}
+        self._column_types: dict[tuple[str, str], str] = {}
 
     def through_day(self, column: str, day: str, time_zone: str | None = None) -> str:
         """Return whether `column` is on or before `day`, also text with a time zone (see `SqlDialect.through_day`)."""
@@ -324,7 +324,7 @@ class DuckDBBackend(Backend):
 
     def forget_types(self) -> None:
         """Forget the types `type_of` looked up, which may change from one run to the next."""
-        self._number_types.clear()
+        self._column_types.clear()
 
     def type_of(self, column: str) -> str | None:
         """Return the type of `column` (SQL) of the table (`for_table`), looked up once a run; None without one.
@@ -334,11 +334,11 @@ class DuckDBBackend(Backend):
         if self._table is None or not self.parses_like_duckdb:
             return None
         key = (self._table, column)
-        if key not in self._number_types:
+        if key not in self._column_types:
             if (type_ := bound_type(self.duckdb_client, column, self.table_ref(self._table))) is None:
                 return None
-            self._number_types[key] = type_
-        return self._number_types[key]
+            self._column_types[key] = type_
+        return self._column_types[key]
 
     def filter_at_source(self, config: Mapping[str, Any], table: str | None = None) -> FilterAtSource:
         """Return how the source applies the filter `config` (see `SqlDialect.filter_at_source`).

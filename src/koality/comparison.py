@@ -1,0 +1,530 @@
+# Copyright (c) 2026 koality maintainers
+"""How a column is compared with a value, or with another table's column, of another type.
+
+One rule, for a filter's value, a `RangeRatioCheck`'s bound, a `ValueSetCheck`'s set and the columns of a
+`MatchRateCheck` and a `RowDiffCheck`: a number is compared as a number, a point in time as one, and text as text,
+without rounding or cutting either side. DuckDB converts one side to the other's type, which rounds 10.4 to an INTEGER's
+10 and cuts a timestamp to a DATE's day, and orders a VARIANT's values by their types. Where it would, the SQL converts
+otherwise; where the sides have nothing in common (e.g. a TIME and a timestamp), it's an error that asks for a cast. Any
+other comparison is written as configured (https://github.com/ottogroup/koality/issues/838,
+https://github.com/ottogroup/koality/issues/841, https://github.com/ottogroup/koality/issues/842,
+https://github.com/ottogroup/koality/issues/843).
+"""
+
+import math
+import re
+from collections.abc import Callable, Iterable, Sequence
+from decimal import ROUND_FLOOR, Context, Decimal, InvalidOperation
+
+from koality.utils import (
+    TEXT_TIME_ZONE,
+    TEXT_TYPE_NAME,
+    SqlDialect,
+    sorted_values,
+    sql_literal,
+    text_timestamptz,
+)
+
+#: The start of the error of a value that can't be compared, a value of the data (`checks._is_check_error`)
+NOT_COMPARABLE = "Not comparable: "
+
+_INTEGER = re.compile(r"U?(TINYINT|SMALLINT|INTEGER|BIGINT)")
+#: Integers of more digits than a DECIMAL with decimals has, to which DuckDB converts them compared with one
+_WIDE_INTEGERS = ("HUGEINT", "UHUGEINT", "BIGNUM")
+_DECIMAL = re.compile(r"DECIMAL\((\d+),\s*(\d+)\)")
+#: The types of a timestamp without a time zone, by their decimals of a second
+_TIMESTAMPS = {"TIMESTAMP_S": 0, "TIMESTAMP_MS": 3, "TIMESTAMP": 6, "TIMESTAMP_NS": 9}
+_ZONED = ("TIMESTAMP WITH TIME ZONE", "TIMESTAMPTZ_NS")
+_TIMES = ("TIME", "TIME_NS", "TIME WITH TIME ZONE")
+
+#: A text that starts with a day, and one with a time after it, as DuckDB reads them
+_DAY = re.compile(r"\s*\d+[-/]\d{1,2}[-/]\d{1,2}")
+_MOMENT = re.compile(
+    rf"(?P<day>{_DAY.pattern})"
+    r"(?:\s*T\s*|\s+)(?P<time>\d{1,2}(?::\d{1,2}(?::\d{1,2}(?:\.(?P<fraction>\d*))?)?)?)(?P<zone>.*)",
+    re.IGNORECASE | re.DOTALL,
+)
+
+#: The first integer a DOUBLE doesn't tell from the next, and the first one that isn't a BIGINT
+_DOUBLE_INTEGERS_END, _BIGINT_END = 2**53, 2**63
+#: The exponents of the numbers read from text: not those beyond a DOUBLE's, e.g. of a code '5E400'
+_FAR_EXPONENT = 300
+#: The digits of a DECIMAL
+_DIGITS = 38
+
+_EQUALITY = ("=", "!=", "IN", "NOT IN")
+_ORDER = ("<", "<=", ">", ">=")
+#: Other spellings, which a check made in Python may have
+_SPELLINGS = {"<>": "!=", "==": "="}
+
+
+def _is_text(type_: str) -> bool:
+    return re.search(TEXT_TYPE_NAME, type_) is not None or type_.startswith("ENUM(")
+
+
+def _number(text: str) -> Decimal | None:
+    """Return the finite number `text` is, None if it's none (or one far beyond a DOUBLE)."""
+    try:
+        number = Decimal(text.strip())
+    except InvalidOperation:
+        return None
+    return number if number.is_finite() and abs(number.adjusted()) < _FAR_EXPONENT else None
+
+
+def _decimals(number: Decimal) -> int:
+    """Return how many decimals `number` needs."""
+    exponent = number.normalize(Context(prec=2 * _FAR_EXPONENT)).as_tuple().exponent
+    return max(0, -int(exponent))
+
+
+def numbers_of(values: Iterable[object]) -> list[Decimal]:
+    """Return the numbers of `values` whose type DuckDB rounds a column to that it compares with them.
+
+    Next to a number, text is one too (but for one far beyond a DOUBLE). None if `values` are only text, nor if one is
+    written as a DOUBLE (with an exponent, NaN or infinite), to which DuckDB converts the column then. Not booleans.
+
+    Examples:
+        >>> numbers_of([10, "2.5", True, None]), numbers_of(["10", "2.5"]), numbers_of([10, 1e20])
+        ([Decimal('10'), Decimal('2.5')], [], [])
+
+    """
+    values = list(values)
+    numbers = [value for value in values if isinstance(value, int | float) and not isinstance(value, bool)]
+    if not numbers or any("e" in repr(n) or not math.isfinite(n) for n in numbers if isinstance(n, float)):
+        return []
+    found = [Decimal(str(number)) for number in numbers]
+    found += [number for value in values if isinstance(value, str) and (number := _number(value)) is not None]
+    return [number for number in found if abs(number.adjusted()) < _FAR_EXPONENT]
+
+
+def needs_type(operator: str, value: object) -> bool:
+    """Return whether comparing a column with `value` depends on the column's type, which is then looked up.
+
+    Not for `=` or `IN` with text that is neither a number nor a day: e.g. `shop = 'DE'` is compared as it is.
+    """
+    operator = _SPELLINGS.get(operator, operator)
+    if operator not in _EQUALITY and operator not in _ORDER:
+        return False
+    values = [item for item in _values(operator, value) if item is not None]
+    if operator not in _EQUALITY:
+        return bool(values)
+    return any(
+        isinstance(item, int | float) or _number(str(item)) is not None or _DAY.match(str(item)) is not None
+        for item in values
+    )
+
+
+def _values(operator: str, value: object) -> list[object]:
+    """Return the values of a condition: the items of an `IN`'s list, else the one value."""
+    if operator not in ("IN", "NOT IN") or not isinstance(value, list | tuple | set | frozenset):
+        return [value]
+    # A set's in the order `format_filter_value` writes them
+    return sorted_values(value) if isinstance(value, set | frozenset) else list(value)
+
+
+def condition(
+    dialect: SqlDialect,
+    column: str,
+    operator: str,
+    value: object,
+    *,
+    text_as_numbers: bool = True,
+    without_in: bool = False,
+) -> str:
+    """Return the condition that `column` (SQL) is `operator` `value`, in `dialect`'s SQL: exactly (see the module).
+
+    By the column's type, if `dialect` tells it (`SqlDialect.type_of`): only one whose SQL DuckDB runs does. Without
+    `text_as_numbers`, a text column isn't compared with a number as one (a ValueSetCheck compares it as text). With
+    `without_in`, an `IN` is written as `=`s (see `SqlDialect.is_in`).
+    """
+    values = _values(operator, value)
+
+    def compared(side: str, literals: Sequence[str]) -> str:
+        if operator not in ("IN", "NOT IN"):
+            return f"{side} {operator} {literals[0]}"
+        if without_in:
+            return f"({' OR '.join(f'{side} = {literal}' for literal in literals)})"
+        return f"{side} {operator} ({', '.join(literals)})"
+
+    plain = (
+        compared(column, [dialect.format_filter_value(item, "=") for item in values])
+        if without_in
+        else f"{column} {operator} {dialect.format_filter_value(value, operator)}"
+    )
+    if not needs_type(operator, value) or (type_ := dialect.type_of(column)) is None:
+        return plain
+    operator = _SPELLINGS.get(operator, operator)
+    if type_ == "VARIANT":
+        return _variant_condition(column, operator, values)
+    if type_ == "JSON":
+        return _json_condition(column, operator, values, compared) or plain
+    literals = [sql_literal(item) for item in values]
+    if _is_text(type_):
+        numbers = numbers_of(values) if operator in _EQUALITY and text_as_numbers else []
+        return compared(_as_number(column, numbers), literals) if numbers else plain
+    return _stepped_condition(column, type_, operator, values, compared) or plain
+
+
+def _stepped_condition(
+    column: str,
+    type_: str,
+    operator: str,
+    values: Sequence[object],
+    compared: Callable[[str, Sequence[str]], str],
+) -> str | None:
+    """Return the condition of `column`, whose `type_` has steps (e.g. an INTEGER's or a DATE's); None if as configured.
+
+    A value between two steps equals no value of the column, and is ordered as the step below it: above it is above the
+    value. So the column isn't converted, which its values may not fit.
+    """
+    stepped = [_step_below(type_, item) for item in values]
+    if all(step == (sql_literal(item), False) for step, item in zip(stepped, values, strict=True)):
+        return None
+    if operator not in _EQUALITY:
+        ((literal, between),) = stepped
+        if between:
+            operator = "<=" if operator in ("<", "<=") else ">"
+        return f"{column} {operator} {literal}"
+    if steps := [literal for literal, between in stepped if not between]:
+        return compared(column, steps)
+    # It equals none: false, or NULL of a NULL
+    return f"{column} {'!=' if operator in ('=', 'IN') else '='} {column}"
+
+
+def _json_condition(
+    column: str,
+    operator: str,
+    values: Sequence[object],
+    compared: Callable[[str, Sequence[str]], str],
+) -> str | None:
+    """Return the condition that the JSON `column` is `operator` `values`, None if it's right as DuckDB compares it.
+
+    With a number, its numbers; a quoted number orders them too. Other text is compared with its text (e.g. `'"DE"'`).
+    """
+    literals = [sql_literal(item) for item in values]
+    if numbers := numbers_of(values):
+        return compared(_as_number(column, numbers), literals)
+    ordered = operator not in _EQUALITY and isinstance(values[0], str)
+    if ordered and (number := _number(str(values[0]))) is not None:
+        return compared(_as_number(column, [number]), [format(number, "f")])
+    if operator not in _EQUALITY or not any(isinstance(item, bool) for item in values):
+        return None
+    # DuckDB takes any number but 0 for true
+    is_number = f"json_type({column}) IN ('BIGINT', 'UBIGINT', 'DOUBLE')"
+    as_number = compared(f"CAST(CAST({column} AS VARCHAR) AS DOUBLE)", literals)
+    return f"CASE WHEN {is_number} THEN {as_number} ELSE {compared(column, literals)} END"
+
+
+def _as_number(column: str, numbers: Sequence[Decimal]) -> str:
+    """Return the text or JSON `column` as a number compared with `numbers`: as it is if DuckDB rounds it to none.
+
+    DuckDB converts it to the number's type, for 10 to an INTEGER, for 10.5 to a DECIMAL(3,1). So to a DOUBLE instead,
+    or to a DECIMAL if a DOUBLE doesn't tell one of the numbers (e.g. a long id) from the next.
+    """
+    largest = max((abs(number) for number in numbers), default=0)
+    # Beyond a BIGINT, DuckDB converts the column to a HUGEINT, more digits than a DECIMAL with decimals has. And no one
+    # type tells both a long id and many decimals
+    if largest >= _BIGINT_END or (largest >= _DOUBLE_INTEGERS_END and any(_decimals(n) > 9 for n in numbers)):  # noqa: PLR2004
+        return column
+    return _converted(column, "DOUBLE" if largest < _DOUBLE_INTEGERS_END else "DECIMAL(38, 9)")
+
+
+def _converted(column: str, type_: str) -> str:
+    """Return the text or JSON `column` as the number type `type_`.
+
+    Text that only an integer type reads, e.g. '0x0A', as one, as DuckDB reads it compared with an integer; other text
+    is an error.
+    """
+    return f"COALESCE(TRY_CAST({column} AS {type_}), CAST({column} AS BIGINT))"
+
+
+def _step_below(type_: str, value: object) -> tuple[str, bool]:  # noqa: PLR0911 - one per kind of type
+    """Return the literal of the last step of `type_` up to `value`, and whether `value` is above it.
+
+    As configured, with False, if `value` is on a step, isn't of the column's kind, or `type_` has none.
+
+    Examples:
+        >>> [_step_below("INTEGER", value) for value in (10, "10.0", "10.6", "-10.6", "x")]
+        [('10', False), ("'10.0'", False), ('10', True), ('-11', True), ("'x'", False)]
+        >>> _step_below("DATE", "2024-01-01 00:00"), _step_below("DATE", "2024-01-01T12:00:00")
+        (("'2024-01-01 00:00'", False), ("'2024-01-01'", True))
+        >>> _step_below("TIMESTAMP", "2024-01-01 12:00:00 +02")
+        ("CAST(TIMESTAMPTZ '2024-01-01 12:00:00+02' AS TIMESTAMP)", False)
+
+    """
+    configured = (sql_literal(value), False)
+    if value is None or isinstance(value, bool):
+        return configured
+    text = str(value)
+    decimal = _DECIMAL.fullmatch(type_)
+    if decimal or _INTEGER.fullmatch(type_) or type_ in _WIDE_INTEGERS:
+        number, scale = _number(text), int(decimal[2]) if decimal else 0
+        if number is None or (decimals := _decimals(number)) <= scale:
+            return configured
+        # DuckDB compares an unquoted fraction right, if a DECIMAL has the digits of both
+        digits = int(decimal[1]) - scale if decimal else _DIGITS if type_ in _WIDE_INTEGERS else _DIGITS // 2 + 1
+        if isinstance(value, int | float) and digits + decimals <= _DIGITS:
+            return configured
+        step = number.quantize(Decimal(1).scaleb(-scale), ROUND_FLOOR, Context(prec=2 * _FAR_EXPONENT))
+        return format(step, "f"), True
+    if isinstance(value, int | float) or (moment := _MOMENT.fullmatch(text)) is None:
+        return configured
+    if type_ in _TIMES:
+        # An error, which says that it needs a cast: a TIME has no day
+        return f"TIMESTAMP {sql_literal(text)}", False
+    if type_ == "DATE" or type_ in _TIMESTAMPS or type_ in _ZONED:
+        return _moment_below(type_, text, moment)
+    return configured
+
+
+def _moment_below(type_: str, text: str, moment: re.Match) -> tuple[str, bool]:
+    """Return `_step_below` of `text`, a day with a time (`moment`, `_MOMENT`'s match)."""
+    zone = moment["zone"].strip()
+    if type_ == "DATE" and not zone:
+        # Its midnight is the day
+        between = bool(moment["time"].strip("0:."))
+        return sql_literal(moment["day"].strip() if between else text), between
+    # A time with a zone is compared with a day or a coarser timestamp to the microsecond
+    nanoseconds = type_ in ("TIMESTAMP_NS", "TIMESTAMPTZ_NS")
+    decimals = 9 if nanoseconds else 6 if zone or type_ in _ZONED else _TIMESTAMPS[type_]
+    fraction = moment["fraction"] or ""
+    between = bool(fraction[decimals:].strip("0"))
+    cut = text
+    if between:
+        # Without the point, if no decimals are left
+        cut = text[: moment.start("fraction") + (decimals or -1)] + text[moment.end("fraction") :]
+    if not zone:
+        return sql_literal(cut), between
+    # DuckDB reads an offset only right after the time (as `text_timestamptz`)
+    zoned = re.sub(r"\s+([+-][0-9]|Z$)", r"\1", cut.strip().upper())
+    suffix = "_NS" if nanoseconds else ""
+    if type_ in _ZONED:
+        return (sql_literal(cut) if zoned == cut else f"TIMESTAMPTZ{suffix} {sql_literal(zoned)}"), between
+    # Where DuckDB's session time zone has it
+    return f"CAST(TIMESTAMPTZ{suffix} {sql_literal(zoned)} AS TIMESTAMP{suffix})", between
+
+
+def _is_variant_number(variant: str) -> str:
+    """Return whether the value of `variant` (SQL) is a number, as SQL."""
+    return f"regexp_matches(variant_typeof({variant}), '^(U?INT[0-9]|DOUBLE|FLOAT|DECIMAL|BIGNUM)')"
+
+
+def _variant_condition(column: str, operator: str, values: Sequence[object]) -> str:
+    """Return the condition that the VARIANT `column` is `operator` `values`, by the type each row's value has.
+
+    A number is compared with numbers, also quoted ones, another value's text with text. A value ordered with one of
+    another kind is an error; with `=` or `IN` it's another value.
+    """
+    text = f"CAST({column} AS VARCHAR)"
+    quoted = [str(v) for v in values if v is not None and not isinstance(v, int | float)]
+    numbers = [v for v in values if isinstance(v, int | float) and not isinstance(v, bool)]
+    read = [number for item in quoted if (number := _number(item)) is not None]
+    number_type = _variant_number_type(numbers, read)
+    literals = [*(sql_literal(v) for v in numbers), *(format(v, "f") for v in read)]
+    if operator in _EQUALITY:
+        # One that the type has no digits for equals none
+        is_number = f"COALESCE(TRY_CAST({text} AS {number_type}) IN ({', '.join(literals)}), FALSE)"
+        is_number = is_number if literals else "FALSE"
+        others = [
+            *([f"{text} IN ({', '.join(sql_literal(item) for item in quoted)})"] if quoted else []),
+            *(f"{column} = {sql_literal(v)}" for v in values if isinstance(v, bool)),
+        ]
+        found = (
+            f"CASE WHEN {column} IS NULL THEN NULL WHEN {_is_variant_number(column)} THEN {is_number} "
+            f"ELSE {' OR '.join(others) or 'FALSE'} END"
+        )
+        if any(v is None for v in values):
+            found = f"({found} OR NULL)"
+        return f"NOT {found}" if operator in ("!=", "NOT IN") else found
+    (value,) = values
+    if isinstance(value, bool):
+        return f"{column} {operator} {sql_literal(value)}"
+    message = sql_literal(f"{NOT_COMPARABLE}{column} is a VARIANT with a value of type ")
+    advice = sql_literal(
+        f", which has no order with {sql_literal(value)}: set `cast` on the check, or for a filter, cast its column, "
+        f"e.g. `CAST({column} AS DOUBLE)`",
+    )
+    branches = [f"WHEN {column} IS NULL THEN NULL"]
+    if literals:
+        ordered = f"TRY_CAST({text} AS {number_type}) {operator} {literals[0]}"
+        if number_type != "DOUBLE":
+            ordered = f"COALESCE({ordered}, CAST({text} AS DOUBLE) {operator} {literals[0]})"
+        branches.append(f"WHEN {_is_variant_number(column)} THEN {ordered}")
+    if quoted:
+        branches.append(f"WHEN variant_typeof({column}) = 'VARCHAR' THEN {text} {operator} {sql_literal(quoted[0])}")
+    return f"CASE {' '.join(branches)} ELSE error({message} || variant_typeof({column}) || {advice}) END"
+
+
+def _variant_number_type(numbers: Sequence[float], read: Sequence[Decimal]) -> str:
+    """Return the type that tells a VARIANT's numbers from `numbers` and those `read` from text."""
+    if any(isinstance(n, float) and ("e" in repr(n) or not math.isfinite(n)) for n in numbers):
+        return "DOUBLE"
+    exact = [*(Decimal(str(n)) for n in numbers), *read]
+    largest = max((abs(n) for n in exact), default=0)
+    if largest < _DOUBLE_INTEGERS_END:
+        return "DOUBLE"
+    decimals = max(_decimals(n) for n in exact)
+    digits = len(str(int(largest)))
+    # With decimals to spare, so that a value's aren't rounded to a number's
+    return f"DECIMAL({_DIGITS}, {min(9, _DIGITS - digits)})" if digits + decimals <= _DIGITS else "DOUBLE"
+
+
+def aligned(left: str, left_type: str | None, right: str, right_type: str | None) -> tuple[str, str] | None:
+    """Return two columns (SQL) converted so that they're equal if their values are; None to compare them as they are.
+
+    As `condition` compares a value: text or JSON with a number as numbers, with a day or a timestamp as points in time,
+    and a VARIANT's value with a column by the type it has. None too if a type isn't known. Also where DuckDB compares
+    them so, but has no type for a value of either (`COALESCE`), as a RowDiffCheck's keys are.
+
+    Examples:
+        >>> aligned("l.x", "INTEGER", "r.x", "DECIMAL(4,1)") is None
+        True
+        >>> aligned("l.x", "VARCHAR", "r.x", "INTEGER")[1]
+        'CAST(r.x AS DECIMAL(38, 18))'
+
+    """
+    if left_type is None or right_type is None:
+        return None
+    if (found := _aligned(left, left_type, right, right_type)) is not None:
+        return found
+    found = _aligned(right, right_type, left, left_type)
+    return None if found is None else (found[1], found[0])
+
+
+def converts_first(left_type: str | None, right_type: str | None) -> bool:
+    """Return whether the left column is text, JSON or a VARIANT that `aligned` converts to the right one's type.
+
+    Examples:
+        >>> converts_first("VARCHAR", "DATE"), converts_first("DATE", "VARCHAR"), converts_first("VARIANT", "VARCHAR")
+        (True, False, True)
+
+    """
+    loose = ("VARIANT", "JSON")
+    ranks = [loose.index(t) if t in loose else 2 if _is_text(t) else 3 for t in (str(left_type), str(right_type))]
+    return ranks[0] < ranks[1]
+
+
+def _aligned(  # noqa: PLR0911 - one per kind of type
+    one: str,
+    one_type: str,
+    other: str,
+    other_type: str,
+) -> tuple[str, str] | None:
+    """Return `aligned` of `one`, if it's text, JSON or a VARIANT, and `other`; None if not."""
+    if one_type == "VARIANT":
+        return _aligned_variant(one, other, other_type)
+    if (wide := _wide_type(one_type, other_type)) is not None:
+        return f"CAST({one} AS {wide})", f"CAST({other} AS {wide})"
+    if one_type != "JSON" and not _is_text(one_type):
+        return None
+    if other_type in ("DOUBLE", "FLOAT"):
+        return f"CAST({one} AS {other_type})", other
+    if (number_type := _pair_number_type(other_type)) is not None:
+        if "38, 18" in number_type:
+            return _converted(one, number_type), f"CAST({other} AS {number_type})"
+        # With too many digits for one type to have decimals to spare: by their digits. As the other's type if it has
+        # more than the first leaves
+        as_text = (
+            f"COALESCE(CAST(TRY_CAST({one} AS {number_type}) AS VARCHAR), CAST(CAST({one} AS {other_type}) AS VARCHAR))"
+        )
+        return _digits(as_text), _digits(f"CAST({other} AS VARCHAR)")
+    if (moment_type := _pair_moment_type(other_type)) is not None:
+        text = f"{one} ->> '$'" if one_type == "JSON" else f"CAST({one} AS VARCHAR)"
+        return _as_moment(f"upper(trim({text}))", moment_type), f"CAST({other} AS {moment_type})"
+    if one_type == "JSON" and other_type == "BOOLEAN":
+        boolean = f"CAST(CAST({one} AS BOOLEAN) AS DOUBLE)"
+        return f"COALESCE(TRY_CAST({one} AS DOUBLE), {boolean})", f"CAST({other} AS DOUBLE)"
+    return None
+
+
+def _wide_type(one_type: str, other_type: str) -> str | None:
+    """Return the type two DECIMALs are compared as, if DuckDB's common type of them (`COALESCE`) rounds one; else None.
+
+    Of 38 digits, all before the decimal point of the one, it has none for the other's decimals.
+    """
+    one, other = _DECIMAL.fullmatch(one_type), _DECIMAL.fullmatch(other_type)
+    if one is None or other is None or one[2] == other[2]:
+        return None
+    scale = max(int(one[2]), int(other[2]))
+    digits = max(int(one[1]) - int(one[2]), int(other[1]) - int(other[2]))
+    return f"DECIMAL({_DIGITS}, {scale})" if digits + scale > _DIGITS else None
+
+
+def _pair_number_type(type_: str) -> str | None:
+    """Return the type that text is converted to for a column of the integer or DECIMAL `type_`; None of another type.
+
+    With decimals to spare, so that the text's aren't rounded to the column's.
+    """
+    decimal = _DECIMAL.fullmatch(type_)
+    scale = int(decimal[2]) if decimal else 0
+    # A (U)BIGINT has up to 20 digits
+    if _INTEGER.fullmatch(type_) or (decimal and int(decimal[1]) - scale <= 20 and scale < 18):  # noqa: PLR2004
+        return f"DECIMAL({_DIGITS}, 18)"
+    if decimal or type_ in _WIDE_INTEGERS:
+        return f"DECIMAL({_DIGITS}, {min(_DIGITS - 1, max(9, scale + 3))})"
+    return None
+
+
+def _digits(text: str) -> str:
+    """Return the number `text` (SQL) without trailing zeros, one text of equal numbers of any types."""
+    return rf"regexp_replace(regexp_replace({text}, '(\.[0-9]*[1-9])0+$|\.0+$', '\1'), '^-0$', '0')"
+
+
+def _plain_number(number: str) -> str:
+    """Return the text of the `number` (SQL) of any type without an exponent, if 38 digits tell it exactly."""
+    text = f"CAST({number} AS VARCHAR)"
+    plain = [f"CAST(TRY_CAST({text} AS DECIMAL({_DIGITS}, {scale})) AS VARCHAR)" for scale in (0, 30)]
+    exact = " ".join(f"WHEN CAST({p} AS DOUBLE) = CAST({text} AS DOUBLE) THEN {p}" for p in plain)
+    return f"CASE WHEN NOT contains({text}, 'e') THEN {text} {exact} ELSE {text} END"
+
+
+def _pair_moment_type(type_: str) -> str | None:
+    """Return the type in which a day or timestamp of `type_` is compared with text; None of another type."""
+    if type_ in (_ZONED[1], "TIMESTAMP_NS"):
+        return type_
+    return "TIMESTAMPTZ" if type_ == _ZONED[0] else "TIMESTAMP" if type_ == "DATE" or type_ in _TIMESTAMPS else None
+
+
+def _as_moment(text: str, type_: str) -> str:
+    """Return the timestamp `text` (SQL, trimmed and upper-cased) as `type_`, one of `_pair_moment_type`'s.
+
+    Text without a time zone is in DuckDB's session's if `type_` has one; text with one has its time there if not.
+    """
+    suffix = "_NS" if type_.endswith("_NS") else ""
+    zoned = text_timestamptz(text).replace("TIMESTAMPTZ", f"TIMESTAMPTZ{suffix}")
+    if type_.startswith("TIMESTAMPTZ"):
+        return zoned
+    is_zoned = f"regexp_matches({text}, '{TEXT_TIME_ZONE}')"
+    return f"CASE WHEN {is_zoned} THEN CAST({zoned} AS {type_}) ELSE CAST({text} AS {type_}) END"
+
+
+def _aligned_variant(variant: str, other: str, other_type: str) -> tuple[str, str] | None:
+    """Return the VARIANT `variant` and `other` converted to compare equal if they hold the same value."""
+    text = f"CAST({variant} AS VARCHAR)"
+    if _is_text(other_type):
+        return text, f"CAST({other} AS VARCHAR)"
+    if (moment_type := _pair_moment_type(other_type)) is not None:
+        is_moment = f"regexp_matches(variant_typeof({variant}), '^(DATE|TIMESTAMP)')"
+        if not moment_type.endswith("_NS"):
+            # Nanoseconds differ from a coarser timestamp
+            is_moment += rf" AND NOT regexp_matches({text}, '\.[0-9]{{6}}[0-9]*[1-9]')"
+        # NULL of a day beyond a TIMESTAMP_NS, which differs from any
+        moment = _as_moment(f"upper({text})", moment_type).replace("CAST(", "TRY_CAST(")
+        of_kind = f"CASE WHEN {is_moment} THEN CAST({moment} AS VARCHAR) END"
+        return f"COALESCE({of_kind}, '#' || {text})", f"CAST(CAST({other} AS {moment_type}) AS VARCHAR)"
+
+    def tagged(number: str) -> str:
+        return f"CAST('#' || {_digits(_plain_number(number))} AS VARIANT)"
+
+    def by_number(value: str) -> str:
+        # Text with another tag, so that '#10' isn't the number 10
+        is_text = f"variant_typeof({value}) = 'VARCHAR'"
+        tagged_text = f"CAST('=' || CAST({value} AS VARCHAR) AS VARIANT)"
+        number = f"WHEN {_is_variant_number(value)} THEN {tagged(value)}"
+        return f"CASE {number} WHEN {is_text} THEN {tagged_text} ELSE {value} END"
+
+    if other_type in ("JSON", "VARIANT"):
+        return by_number(variant), by_number(f"CAST({other} AS VARIANT)" if other_type == "JSON" else other)
+    if other_type in ("DOUBLE", "FLOAT") or _pair_number_type(other_type) is not None:
+        return by_number(variant), tagged(other)
+    return None
