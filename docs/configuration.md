@@ -1007,6 +1007,11 @@ filters:
     operator: "!="        # generates: email IS NOT NULL
 ```
 
+A number also selects text by `=`, `!=`, `IN` and `NOT IN`, if the column's text are numbers (another text is an
+`ERROR`): `value: 10` selects `'10'`, `'010'` and `'10.0'`, not `'10.4'`. Quote it (`value: "10"`) to select only that
+text. On a text column, `<`, `<=`, `>` and `>=` with a number are an `ERROR`; on a JSON column, they compare its numbers
+([#838](https://github.com/ottogroup/koality/issues/838)).
+
 ### Default Filters
 
 Filters can be defined at any level (global defaults, bundle defaults, or individual checks) and are merged with inheritance:
