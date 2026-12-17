@@ -8,7 +8,7 @@ import json
 import math
 import os
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Hashable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
@@ -55,6 +55,22 @@ class _YamlLoader(yaml.SafeLoader):
         super().__init__(stream)
         # The mappings whose keys were checked, by their node's id
         self._checked_mappings: set[int] = set()
+        # The nodes read to their end, by their id
+        self._composed: set[int] = set()
+
+    def compose_node(self, parent: yaml.Node | None, index: int) -> yaml.Node | None:
+        """Return the next node, after checking that an alias isn't inside the node it names.
+
+        Such a node has no end, so no configuration holds one, and reading it recursively doesn't end
+        (https://github.com/ottogroup/koality/issues/814).
+        """
+        event = self.peek_event()
+        node = super().compose_node(parent, index)
+        if isinstance(event, yaml.AliasEvent) and id(node) not in self._composed:
+            msg = f"found the alias {event.anchor!r} inside what it names"
+            raise yaml.MarkedYAMLError(problem=msg, problem_mark=event.start_mark)
+        self._composed.add(id(node))
+        return node
 
     def flatten_mapping(self, node: yaml.MappingNode) -> None:
         """Merge the mappings of `node`'s merge keys into it, after checking that no key of its own is written twice.
@@ -83,7 +99,25 @@ class _YamlLoader(yaml.SafeLoader):
                     context, msg = "while constructing a mapping", f"found duplicate key {key!r}"
                     raise yaml.constructor.ConstructorError(context, node.start_mark, msg, key_node.start_mark)
                 seen.add(key)
+        merges = any(key_node.tag == "tag:yaml.org,2002:merge" for key_node, _ in node.value)
         super().flatten_mapping(node)
+        if merges:
+            self._drop_overridden(node)
+
+    def _drop_overridden(self, node: yaml.MappingNode) -> None:
+        """Keep each key of a merged mapping once, where it's first and with its last value, as a dict does.
+
+        PyYAML keeps every merged key, so merges of merges (`<<: [*a, *a]`) double them with each level
+        (https://github.com/ottogroup/koality/issues/814).
+        """
+        kept: dict[object, tuple[yaml.Node, yaml.Node]] = {}
+        for key_node, value_node in node.value:
+            key: object = self.construct_object(key_node, deep=True)
+            if not isinstance(key, Hashable):
+                # Which PyYAML reports
+                key = (id(key_node),)
+            kept[key] = (kept[key][0] if key in kept else key_node, value_node)
+        node.value = list(kept.values())
 
 
 _YAML_12_INT = re.compile(r"^(?:[-+]?[0-9]+|0o[0-7]+|0x[0-9a-fA-F]+)$")
@@ -1195,6 +1229,17 @@ def _reject_unknown_check_type(value: str | None) -> None:
         names = [name for name in _CHECK_FIELDS_BY_TYPE if name not in DEPRECATED_CHECK_TYPES]
         msg = f"Unknown check_type {value!r}.{_did_you_mean(value, names)} (All check types: {CHECKS_URL})"
         raise ValueError(msg)
+
+
+def _reject_check_type_container(check_type: object, where: str) -> None:
+    """Raise a ValueError if the `check_type` of the check `where` is a list or a mapping.
+
+    Pydantic would write all of it into its error, which nested YAML aliases may make endless
+    (https://github.com/ottogroup/koality/issues/814).
+    """
+    if isinstance(check_type, list | tuple | dict | set):
+        msg = f"The check_type of {where} is a {type(check_type).__name__}, not a check type's name"
+        raise ValueError(msg)  # noqa: TRY004 - a validator's error
 
 
 class _LocalDefaults(_CheckDefaults):
@@ -2738,7 +2783,12 @@ def _filter_value_with(value: object, variables: dict[str, Any], where: str) -> 
     column, which a number would make DuckDB cast to a number (and fail on another code).
     """
     if isinstance(value, list | tuple):
-        return [_filter_value_with(item, variables, f"{where}[{index}]") for index, item in enumerate(value)]
+        # Not a list in it, which is no value: nested YAML aliases may make it endless to read
+        # (https://github.com/ottogroup/koality/issues/814)
+        return [
+            _substituted(item, variables, f"{where}[{index}]") if isinstance(item, str) else item
+            for index, item in enumerate(value)
+        ]
     return _substituted(value, variables, where) if isinstance(value, str) else value
 
 
@@ -2992,7 +3042,7 @@ class Config(BaseModel):
             return data
 
         updated_bundles = []
-        for bundle in check_bundles:
+        for index, bundle in enumerate(check_bundles):
             if not isinstance(bundle, dict):
                 updated_bundles.append(bundle)
                 continue
@@ -3003,6 +3053,10 @@ class Config(BaseModel):
                 updated_bundles.append(bundle)
                 continue
 
+            # Only a text is quoted: nested YAML aliases may make another value's endless to write
+            # (https://github.com/ottogroup/koality/issues/814)
+            name = bundle.get("name")
+            label = f"bundle {name!r}" if isinstance(name, str) else f"bundle {index}"
             bundle_defaults = _defaults_dict(bundle.get("defaults"))
             inherited = {**global_check_defaults, **_check_defaults(bundle_defaults)}
             bundle_filters = _valid_default_filters(bundle_defaults.get("filters"))
@@ -3012,7 +3066,7 @@ class Config(BaseModel):
             bundle_dropped = _dropped_filters(
                 bundle_defaults.get("drop_filters"),
                 defaults_filters,
-                f"the defaults of bundle {bundle.get('name')!r}",
+                f"the defaults of {label}",
                 of_bundle=True,
             )
 
@@ -3021,6 +3075,7 @@ class Config(BaseModel):
                 if isinstance(check, dict):
                     # A default only applies to check types with that argument (e.g. `table` not to MatchRateCheck)
                     check_type = check.get("check_type", inherited.get("check_type"))
+                    _reject_check_type_container(check_type, f"check {len(merged_checks)} of {label}")
                     accepted = (
                         _CHECK_FIELDS_BY_TYPE.get(check_type, _CHECK_FIELDS)
                         if isinstance(check_type, str)
@@ -3035,7 +3090,7 @@ class Config(BaseModel):
                         _dropped_filters(
                             check["drop_filters"],
                             defaults_filters,
-                            f"check {len(merged_checks)} of bundle {bundle.get('name')!r}",
+                            f"check {len(merged_checks)} of {label}",
                         )
                         if "drop_filters" in check
                         else bundle_dropped
