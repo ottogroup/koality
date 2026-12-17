@@ -41,7 +41,7 @@ from koality.executor import (
     staged_parts,
 )
 from koality.models import Config
-from koality.utils import format_bytes, format_sql, sql_literal
+from koality.utils import format_bytes, format_sql, mask_values, sql_literal
 
 #: The staging catalog named in the checks' queries; a run's catalog adds a unique suffix
 STAGING_CATALOG = "koality_stage"
@@ -158,6 +158,9 @@ def explain(
             don't work together.
         ValueError: If `executor` was built from another configuration than `config`.
 
+    The plans and their errors have `executor`'s `masked_values` masked, as they may repeat what `database_setup`
+    attached; not the configuration's own text.
+
     """
     if executor is not None and executor.config is not config:
         msg = "executor must be built from config, or its SQL and plans would describe another configuration"
@@ -174,6 +177,10 @@ def explain(
             finally:
                 config.defaults.aggregate_at_source = not config.defaults.aggregate_at_source
             explanation["cost"]["compared"] = compared["cost"]
+        for entry in [*explanation["checks"], *explanation["fetch_queries"]]:
+            for key in ("plan", "plan_error"):
+                if entry.get(key):
+                    entry[key] = mask_values(entry[key], executor.masked_values)
         return explanation
     # Only to write SQL in DuckDB's dialect: the in-memory database has no tables and nothing is read
     client = duckdb.connect()

@@ -1157,6 +1157,17 @@ Types of changes:
 - `koality validate --connect` masks a `database_setup` variable's value of several lines in the problems it lists,
   and in the error of a table it can't look up, which showed the value's lines joined, or its first one
   ([#790](https://github.com/ottogroup/koality/issues/790))
+- The part of a `database_setup` variable's value (`-dsv`) that an error or a plan shows is masked too: a line of a
+  value of several lines (e.g. of a key, in DuckDB's quote of a failing `database_setup`), what's next to a cut in an
+  error or a plan, and a word the error names, e.g. what follows a quote or a space in a password; also of a value that
+  has another's in it. So is a value as Python's `repr` or a URL writes it, a bucket's URL as DuckDB requests it, and a
+  database file's path as the warning of a file that an ATTACH created shows it. A `-dsv` without a `=` isn't repeated
+  in its error
+  ([#810](https://github.com/ottogroup/koality/issues/810))
+- `masked_values` are masked for Python callers, too, in the problems `CheckExecutor.find_missing_columns()` returns
+  for `result_accessor`, `result_table` and `keys_table`, in the plans and their errors `koality.explain.explain()`
+  returns, and in the logged error of a table whose columns can't be looked up
+  ([#811](https://github.com/ottogroup/koality/issues/811))
 
 ## [1.1.0] - 2026-12-08
 

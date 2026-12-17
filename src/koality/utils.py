@@ -3,13 +3,16 @@
 
 import contextlib
 import datetime as dt
+import difflib
 import functools
+import itertools
 import logging
 import math
 import os
 import re
 import threading
 import traceback
+import urllib.parse
 from ast import literal_eval
 from collections.abc import Callable, Collection, Generator, Iterable, Mapping
 from contextvars import ContextVar
@@ -72,18 +75,19 @@ def warning_of_created_databases(database_setup: str, masked_values: Iterable[st
     directory, not to the configuration's file: run from another directory, DuckDB creates a new, empty database rather
     than reading the one meant (https://github.com/ottogroup/koality/issues/656). Not of another source's (e.g. `md:`,
     `s3://`, `postgres:`, or a connection string), but of a local file's with a prefix (`sqlite:`, `ducklake:`).
-    `masked_values` are masked in the warning.
+    `masked_values` are masked in the warning, also as the path shown has them (see `Path`).
     """
+
+    def without_prefix(path: str) -> str:
+        return re.sub(r"^(?:(?:sqlite|ducklake|duckdb):)+", "", path, flags=re.IGNORECASE)
+
     paths = [
         Path(path)
         for match in _ATTACHED_FILE.finditer(database_setup)
         # Without a local file's prefix; another one (of two or more letters, unlike a Windows drive's) isn't a file
         if (
-            path := re.sub(
-                r"^(?:(?:sqlite|ducklake|duckdb):)+",
-                "",
+            path := without_prefix(
                 match.group(1).replace("''", "'") if match.group(1) is not None else match.group(2).replace('""', '"'),
-                flags=re.IGNORECASE,
             )
         )
         and not re.match(r"^[A-Za-z][\w+.-]+:", path)
@@ -91,6 +95,7 @@ def warning_of_created_databases(database_setup: str, masked_values: Iterable[st
     ]
     # Once each, e.g. attached again after a DETACH
     missing = [path for path in dict.fromkeys(paths) if not _exists(path)]
+    masked_values = [shown for value in masked_values for shown in (value, str(Path(without_prefix(value))))]
     try:
         yield
     finally:
@@ -842,35 +847,137 @@ _LINE_BREAK = re.compile(
 MIN_MASKED_LENGTH = 4
 
 
+# Where an error or a plan cuts a text: DuckDB's quote of the query, or a plan's box, which also wraps it over its lines
+_CUT = re.compile(r"(?<! ) *(?:\.\.\.|…|│) *")
+# A word an error names as what couldn't be read or found, e.g. a part of a value after its quote or space: a parser's
+# (DuckDB's, or libpq's or MySQL's of a connection string), in quotes of its own too; MySQL and SQL Server quote a user
+# or database with one quote
+_NAMED_WORD = re.compile(
+    r"""\b(near|after|host\ name|server\ at|user|role|database|token:|value:?|connection\ option|number:|parameter:?)
+    \ "("[^"]*"|[^"]+)"|\b(user|host|database)\ '([^']+)'""",
+    re.VERBOSE,
+)
+# A connection string, e.g. `host=... port=...`
+_CONNECTION_STRING = re.compile(r"\s*\w+\s*=|(?:postgres(?:ql)?|mysql)://")
+# Its options at Postgres and MySQL, one of which a misspelled one is close to
+_CONNECTION_OPTIONS = [
+    "host",
+    "hostaddr",
+    "port",
+    "dbname",
+    "database",
+    "db",
+    "user",
+    "passwd",
+    "password",
+    "passfile",
+    "service",
+    "options",
+    "application_name",
+    "connect_timeout",
+    "client_encoding",
+    "keepalives",
+    "target_session_attrs",
+    "channel_binding",
+    "gssencmode",
+    "require_auth",
+    "socket",
+    "compression",
+    "sslmode",
+    "sslcert",
+    "sslkey",
+    "sslrootcert",
+    "sslpassword",
+    "ssl_mode",
+    "ssl_ca",
+    "ssl_capath",
+    "ssl_cert",
+    "ssl_cipher",
+    "ssl_crl",
+    "ssl_key",
+]
+# The type of database before what's attached, which its errors leave out
+_ATTACHED_TYPE = re.compile(r"^(?:(?:postgres|postgresql|mysql|mssql|sqlite|ducklake|duckdb):(?!//))+", re.IGNORECASE)
+# A location DuckDB requests by another URL, e.g. https://bucket.s3.amazonaws.com/key
+_BUCKET_URL = re.compile(r"(?:s3[an]?|gcs|gs|r2)://([^/]+)/?(.*)", re.DOTALL)
+
+
 def mask_values(text: str, values: Iterable[str]) -> str:
     """Replace each of `values` (database_setup variable values) in `text` with ***.
 
-    Messages may truncate a value next to "..." (e.g. DuckDB's parser errors), so such fragments are masked too. A
-    value with a quote is masked as given, with a doubled quote read as one and with its quotes doubled: one passed
+    A value with a quote is masked as given, with a doubled quote read as one and with its quotes doubled: one passed
     SQL-escaped for a string (`''`) or a quoted identifier (`""`) in database_setup comes back unescaped in DuckDB's
     errors, and the reverse (https://github.com/ottogroup/koality/issues/625).
+
+    A part of a value is masked too where a message shows only that: each line of a value of several lines (e.g. in
+    DuckDB's quote of the query, which is one line of it), what's next to a cut (`...`, or a plan's box), and in a word
+    an error names (e.g. `syntax error at or near "..."`) (https://github.com/ottogroup/koality/issues/810).
 
     Examples:
         >>> mask_values("Could not convert string 's3cr3t' to INT32", ["s3cr3t", "id"])
         "Could not convert string '***' to INT32"
         >>> mask_values("Cannot open database /data/Pa55'word/x.db", ["Pa55''word"])
         'Cannot open database /data/***/x.db'
+        >>> mask_values('syntax error at or near "word"', ["Pa55'word"])
+        'syntax error at or near "***"'
 
     """
-    # In the order of `values` (a dict, not a set), so that of two overlapping values the same one is masked each run
+    values = [shown for value in values for shown in dict.fromkeys((value, _ATTACHED_TYPE.sub("", value, count=1)))]
+    values = [value for value in values if len(value) >= MIN_MASKED_LENGTH]
+    if not values:
+        return text
+    whole = _renderings(values)
+    lines = [line.strip() for value in values for line in value.splitlines()]
+    urls = [part for value in values if (url := _BUCKET_URL.fullmatch(value)) for part in _request_parts(*url.groups())]
+    # All found in the text as it is: one masked first could hide what's around it from another's search
+    spans = [*_spans_of_several_lines(text, whole), *_spans_in_named_words(text, values)]
+    cuts = [cut.span() for cut in _CUT.finditer(text)]
+    for value in dict.fromkeys([*whole, *_renderings(lines), *_renderings(urls)]):
+        start = text.find(value)
+        while start >= 0:
+            spans.append((start, start + len(value)))
+            start = text.find(value, start + 1)
+        spans += _spans_at_cuts(text, value, cuts)
+    masked, end = [], 0
+    for span_start, span_end in sorted(spans):
+        # Overlapping ones are masked as one
+        if span_start >= end:
+            masked += [text[end:span_start], "***"]
+        end = max(end, span_end)
+    return "".join([*masked, text[end:]])
+
+
+def _renderings(values: Iterable[str]) -> list[str]:
+    """Return how a message may write `values` (see `mask_values`)."""
     renderings = dict.fromkeys(
         escaped
         for value in values
-        if len(value) >= MIN_MASKED_LENGTH
         for quote in ("'", '"')
-        for rendering in (value, value.replace(quote * 2, quote), value.replace(quote, quote * 2))
+        for rendering in (
+            value,
+            value.replace(quote * 2, quote),
+            value.replace(quote, quote * 2),
+            # E.g. in a KeyError's message, and in a URL
+            repr(value)[1:-1],
+            # A value that isn't UTF-8 (e.g. of the command line) has surrogates
+            *(urllib.parse.quote(value, safe=safe, errors="surrogatepass") for safe in ("/", "")),
+        )
         # Also as an error's text escaped (`escape_control`) repeats it, e.g. a key of several lines
         for escaped in (rendering, escape_control(rendering))
     )
-    for value in sorted(renderings, key=len, reverse=True):
-        if len(value) < MIN_MASKED_LENGTH:
-            continue
-        text = text.replace(value, "***")
+    return [rendering for rendering in renderings if len(rendering) >= MIN_MASKED_LENGTH]
+
+
+def _request_parts(bucket: str, key: str) -> tuple[str, ...]:
+    """Return the parts of the URL that DuckDB requests for a bucket's `key` (`_BUCKET_URL`), or to list a glob's."""
+    prefix = re.split(r"[*?\[]", key, maxsplit=1)[0]
+    listed = f"prefix={urllib.parse.quote(prefix, safe='', errors='surrogatepass')}"
+    return f"//{bucket}.", f"/{bucket}/", *((f"/{key}", listed) if prefix else ())
+
+
+def _spans_of_several_lines(text: str, values: Iterable[str]) -> Iterable[tuple[int, int]]:
+    """Yield where `text` has one of `values` with the margin of an exception group's traceback (`_GROUP_MARGIN`)."""
+    for value in values:
         # Its lines and line breaks, alternately; not a line break at its start or end, after which the margin is the
         # next line's
         pieces = _LINE_BREAK.split(value)
@@ -879,16 +986,77 @@ def mask_values(text: str, values: Iterable[str]) -> str:
         while len(pieces) > 1 and not pieces[-1]:
             del pieces[-2:]
         if len(pieces) > 1:
-            text = re.sub(
-                "".join(re.escape(piece) + _GROUP_MARGIN * (index % 2) for index, piece in enumerate(pieces)),
-                "***",
-                text,
-            )
-        if "..." not in text:
+            pattern = "".join(re.escape(piece) + _GROUP_MARGIN * (index % 2) for index, piece in enumerate(pieces))
+            yield from (match.span() for match in re.finditer(pattern, text))
+
+
+def _spans_at_cuts(text: str, value: str, cuts: list[tuple[int, int]]) -> Iterable[tuple[int, int]]:
+    """Yield where `text` shows a part of `value` up to or from one of its `cuts`, or all between two of them."""
+    for start, end in cuts:
+        yield from _start_before(text, value, start)
+        yield from _end_after(text, value, end)
+    for (_, start), (end, _) in itertools.pairwise(cuts):
+        if end - start >= MIN_MASKED_LENGTH and text[start:end] in value:
+            yield start, end
+
+
+def _start_before(text: str, value: str, end: int, start: int = 0) -> Iterable[tuple[int, int]]:
+    """Yield where `text[start:end]` ends with the start of `value`, if it does."""
+    before = text[max(start, end - len(value)) : end]
+    if len(before) >= MIN_MASKED_LENGTH and before[-MIN_MASKED_LENGTH:] in value:
+        for length in range(len(before), MIN_MASKED_LENGTH - 1, -1):
+            if value.startswith(before[-length:]):
+                yield end - length, end
+                return
+
+
+def _end_after(text: str, value: str, start: int, end: int | None = None) -> Iterable[tuple[int, int]]:
+    """Yield where `text[start:end]` starts with the end of `value`, if it does."""
+    after = text[start : start + len(value) if end is None else min(end, start + len(value))]
+    if len(after) >= MIN_MASKED_LENGTH and after[:MIN_MASKED_LENGTH] in value:
+        for length in range(len(after), MIN_MASKED_LENGTH - 1, -1):
+            if value.endswith(after[:length]):
+                yield start, start + length
+                return
+
+
+def _spans_in_named_words(text: str, values: list[str]) -> Iterable[tuple[int, int]]:
+    """Yield where a word that an error names (`_NAMED_WORD`) is a part of one of `values`, or has its start or end.
+
+    Not a word of the SQL itself that's also in e.g. a file's path: only a value with a quote or a space is read as
+    words of the SQL. A database's name only of a connection string: a file's path often has the name it's attached
+    as. Not an option of a connection string, which the error is about, e.g. a misspelled one (see `_is_option`).
+    """
+    connections = [value for value in values if _CONNECTION_STRING.match(value)]
+    candidates = {
+        "database": _renderings(connections),
+        "near": _renderings(filter(re.compile(r"[\s'\"]").search, values)),
+    }
+    renderings = _renderings(values)
+    for match in _NAMED_WORD.finditer(text):
+        group = 2 if match[2] else 4
+        kind, word = match[group - 1], match[group].strip("\"'")
+        start = match.start(group) + match[group].find(word)
+        end = start + len(word)
+        if len(word) < MIN_MASKED_LENGTH or (
+            kind.startswith(("connection option", "parameter"))
+            and any(_is_option(word, value) for value in connections)
+        ):
             continue
-        for length in range(len(value) - 1, MIN_MASKED_LENGTH - 1, -1):
-            text = text.replace(f"...{value[-length:]}", "...***").replace(f"{value[:length]}...", "***...")
-    return text
+        for value in candidates.get(kind, renderings):
+            if word in value:
+                yield start, end
+            else:
+                yield from _start_before(text, value, end, start)
+                yield from _end_after(text, value, start, end)
+
+
+def _is_option(word: str, connection: str) -> bool:
+    """Return whether `word` is an option's name in `connection`, maybe misspelled, not a part of its password."""
+    return (
+        re.search(rf"(?:^|[\s?&]){re.escape(word)}\s*=", connection) is not None
+        and len(difflib.get_close_matches(word.lower(), _CONNECTION_OPTIONS, n=1, cutoff=0.75)) > 0
+    )
 
 
 def substitute_variables(text: str, variables: dict[str, str]) -> str:

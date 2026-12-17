@@ -121,6 +121,16 @@ def test_a_masked_value_isnt_repeated(caplog: pytest.LogCaptureFixture) -> None:
     assert f"{WARNING} '***-shop.duckdb'" in caplog.text
 
 
+@pytest.mark.parametrize("value", ["sqlite:tenant-4711.db", "./tenant-4711.db"])
+def test_a_masked_path_is_masked_as_it_is_shown(value: str, caplog: pytest.LogCaptureFixture) -> None:
+    """Without its prefix and normalized (https://github.com/ottogroup/koality/issues/810)."""
+    with warning_of_created_databases(f"ATTACH '{value}' AS shop", (value,)):
+        Path(value.removeprefix("sqlite:")).touch()
+
+    assert WARNING in caplog.text
+    assert "tenant-4711" not in caplog.text
+
+
 def test_the_executor_warns_of_a_database_its_setup_created(caplog: pytest.LogCaptureFixture) -> None:
     """Also for `koality validate --connect` and `explain --connect`, which create an executor."""
     config = Config.model_validate(
