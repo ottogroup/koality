@@ -54,3 +54,6 @@ WHERE
   `aggregate_at_source` and in `koality validate --connect`: `'9'` would be the largest of `'9'`, `'10'` and `'100'`.
   Set `cast: DOUBLE` (or a `DECIMAL`) on the check to compare its values as numbers; one that isn't a number is NULL
   then, which the check leaves out ([#837](https://github.com/ottogroup/koality/issues/837)).
+- **`UNION` and `BIT` columns** are the check's error as well: DuckDB orders a `UNION` by its members, the text `'9'`
+  above the number 100, and a `BIT` isn't the number its digits spell. Check a member (`check_column: amount.num`), or
+  a `BIT` with `cast: HUGEINT` ([#864](https://github.com/ottogroup/koality/issues/864)).

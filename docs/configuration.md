@@ -1018,7 +1018,9 @@ side is rounded or cut to the other's type.
 
 | Column | Value | Compared |
 |---|---|---|
-| a number | `10.6` or `"10.6"` | as numbers, so 11 isn't `"10.6"` |
+| a number | `10.6` or `"10.6"` | as numbers, so 11 isn't `"10.6"`; one beyond the column's type (`"3000000000"` for an `INTEGER`) equals none |
+| `DOUBLE` or `FLOAT` | `9007199254740993` | as numbers: an integer the type can't hold equals none. A number as DuckDB writes the column's value (`0.1`, the `FLOAT` `123456790`) equals it |
+| `UNION` | `10` by `<` etc. | an `ERROR`: DuckDB orders it by its members first, e.g. any text above any number |
 | `DATE` or a timestamp | `"2024-01-01T12:00:00"` | as points in time: a day is its midnight, before its noon |
 | `DATE` or a timestamp | `"2024-01-01T12:00:00+02:00"` | as points in time, the column's in DuckDB's session time zone (UTC, or the configuration's `time_zone`) |
 | text | `"10"` | as text: `'10.0'` isn't `"10"`, and `'10'` is before `"9"` |
@@ -1026,7 +1028,12 @@ side is rounded or cut to the other's type.
 | JSON | `10` | as numbers |
 | JSON | `"10"` | by `<` etc. as numbers, by `=` etc. as JSON text (text is `'"DE"'`) |
 | `VARIANT` | `10` or `"10"` | a number as a number, whatever its type; text as text. A value that has no order with it (a number with `"DE"`, text with `10`) is an `ERROR` by `<` etc. |
-| `TIME` | `"2024-01-01T12:00:00"` | an `ERROR`: a time has no day |
+| `TIME` | `"2024-01-01T12:00:00"` or `"2024-01-01"` | an `ERROR`: a time has no day |
+
+Two tables' columns of which one is a `DOUBLE` or `FLOAT` and the other an integer or `DECIMAL` are compared as that
+type up to 2<sup>53</sup> (a `FLOAT`: 2<sup>24</sup>), so 0.1 is 0.1, and by all their digits from there, so a migrated
+`BIGINT` ID that became a `DOUBLE` of another value differs
+([#861](https://github.com/ottogroup/koality/issues/861)). Text next to a `DOUBLE` is read as one.
 
 Where it's an `ERROR`, or to compare otherwise, cast the column: with `cast` for a check's column, or in a filter's
 `column`, e.g. `CAST(x AS DOUBLE)`. The rule holds for a source DuckDB reads (e.g. a DuckDB file, Postgres, MySQL or

@@ -308,3 +308,60 @@ def test_an_average_is_the_same_at_the_source(column_type: str) -> None:
     (at_source,) = _run_on("src", setup, check, defaults={"aggregate_at_source": True})
 
     assert fetched["VALUE"] == at_source["VALUE"]
+
+
+@pytest.mark.parametrize(
+    ("accessor", "at_source"),
+    [("", False), ("src", False), ("src", True)],
+    ids=["direct", "fetched", "aggregated"],
+)
+@pytest.mark.parametrize(
+    ("value", "type_"),
+    [
+        ("[1, 2, 3]", "INTEGER[]"),
+        ("'0101'::BIT", "BIT"),
+        ("5::VARIANT", "VARIANT"),
+        ("5", "INTEGER"),
+        ("DATE '2024-01-10'", "DATE"),
+    ],
+)
+def test_the_length_of_a_column_that_isnt_text_is_an_error(
+    accessor: str,
+    at_source: bool,  # noqa: FBT001
+    value: str,
+    type_: str,
+) -> None:
+    """Not a LIST's number of elements, nor a BIT's of bits (https://github.com/ottogroup/koality/issues/868)."""
+    conn = duckdb.connect()
+    conn.execute("ATTACH ':memory:' AS src")
+    table = "src.t" if accessor else "t"
+    conn.execute(f"CREATE TABLE {table} AS SELECT {value} AS x, 'ä'::ENUM('ä') AS e")
+    check = {"check_type": "StringLengthCheck", "table": "t", "aggregate": "max", "upper_threshold": 100}
+    config = Config.model_validate(
+        {
+            "name": "length",
+            "database_setup": "",
+            "database_accessor": accessor,
+            "defaults": {"aggregate_at_source": at_source},
+            "check_bundles": [
+                {
+                    "name": "b",
+                    "checks": [
+                        {**check, "check_column": "x"},
+                        {**check, "check_column": "x", "cast": "VARCHAR", "metric_name": "text"},
+                        {**check, "check_column": "e"},
+                    ],
+                },
+            ],
+        },
+    )
+    executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
+    expected = f"x is {type_}, not text, whose length is checked: set `cast: VARCHAR`"
+
+    (problem,) = executor.find_missing_columns()
+    results = executor.run()
+
+    assert expected in problem
+    assert expected in str(executor.checks[0].message)
+    assert [result["RESULT"] for result in results] == ["ERROR", "SUCCESS", "SUCCESS"]
+    assert results[2]["VALUE"] == 1

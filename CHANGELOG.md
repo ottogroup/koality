@@ -435,6 +435,14 @@ Types of changes:
   `koality validate --connect` reports it. A `DriftCheck` with `method: ks` is an `ERROR` only if the column's text puts
   numbers in another order, which only a run finds. Nothing is cast implicitly
   ([#837](https://github.com/ottogroup/koality/issues/837))
+- **BREAKING:** So is one that takes the largest or smallest value of a `UNION` or `BIT` column: DuckDB orders a `UNION`
+  by its members, so the largest of 100 and the text `'9'` was 9, and a `BIT` was read by its digits, `'100'` as 100,
+  not 4. Check a member (`check_column: amount.num`), or a `BIT` with `cast: HUGEINT`. A filter by `<`, `<=`, `>` or
+  `>=` and a `RangeRatioCheck` of a `UNION` are an `ERROR` too ([#864](https://github.com/ottogroup/koality/issues/864))
+- **BREAKING:** A `StringLengthCheck` of a column that isn't text is an `ERROR` that names its type: a `LIST`'s was its
+  number of elements, a `BIT`'s that of its bits. Set `cast: VARCHAR` for the length of its text; for a list's elements,
+  use a `CustomSqlCheck` with `MAX(len({column:tags}))`. With `aggregate_at_source`, BigQuery's and Snowflake's own
+  `LENGTH` still decides ([#868](https://github.com/ottogroup/koality/issues/868))
 - **BREAKING:** A `FreshnessCheck` with only an `upper_threshold` and `reference: now` (or no date filter) is an `ERROR`
   if the column's latest value is more than a day in the future: its negative age is below any `upper_threshold`, so one
   row of `2099-01-01` passed a table whose loads had stopped. If the column may be in the future, e.g. a planned date,
@@ -470,6 +478,18 @@ Types of changes:
   widened. To tell the rows apart, an `INSERT_TIMESTAMP` is now in whole milliseconds, 1.x's has microseconds: a
   `result_table` whose column doesn't keep them (one you created or copied; koality creates it with them) gets no
   wider thresholds ([#862](https://github.com/ottogroup/koality/issues/862))
+- A `DOUBLE` or `FLOAT` column isn't equal to an integer it can't hold, which DuckDB rounds to it: the filter `id =
+  9007199254740993` selected the row with 9007199254740992, and a `MatchRateCheck` or `RowDiffCheck` of a `BIGINT` or
+  `DECIMAL` ID or amount migrated to a `DOUBLE` (or an `INTEGER` to a `FLOAT`, from 16777217) found the two equal. A
+  number as DuckDB writes the column's value, e.g. 0.1, still equals it
+  ([#861](https://github.com/ottogroup/koality/issues/861))
+- A quoted number beyond the type of the integer or `DECIMAL` column it's compared with, e.g. `"3000000000"` with an
+  `INTEGER`, equals none of its values and is above (or below) all, as an unquoted one, not a Conversion Error
+  ([#861](https://github.com/ottogroup/koality/issues/861))
+- A `TIME` column compared with a day alone (`"2024-01-01"`) is an `ERROR`, as with a timestamp: DuckDB read the day as
+  `00:00:00` ([#868](https://github.com/ottogroup/koality/issues/868))
+- `format: url` of a `RegexMatchCheck` doesn't match a host that ends in a number but isn't an IPv4 address, e.g.
+  `http://999.1.1.1` ([#868](https://github.com/ottogroup/koality/issues/868))
 - A `FreshnessCheck` of a `TIME` or `INTERVAL` column, which has no day, is an `ERROR`, not the hours since 1970
   ([#868](https://github.com/ottogroup/koality/issues/868))
 - A `FreshnessCheck` of a `TIMESTAMPTZ_NS` column (DuckDB 2's timestamp with a time zone and nanoseconds, e.g. an Arrow

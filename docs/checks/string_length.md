@@ -54,3 +54,9 @@ WHERE
 
 - If every value of the day is NULL, the length is NULL, and the check fails.
 - Spaces count: a padded value is longer than it looks.
+- **Columns that aren't text**, e.g. a number, a date, a `LIST` or a `BIT`, are an `ERROR`: set `cast: VARCHAR` for the
+  length of the text DuckDB writes them as. For a list's number of elements, use a
+  [`CustomSqlCheck`](custom_sql.md) with `MAX(len({column:tags}))`
+  ([#868](https://github.com/ottogroup/koality/issues/868)). With `aggregate_at_source`, BigQuery and Snowflake compute
+  the length by their own `LENGTH`, without this error: of a `BYTES` column in bytes, of a Snowflake number its digits.
+- **JSON** is text, whose length is that of the JSON as written: `"abc"` has 5 characters, with its quotes.

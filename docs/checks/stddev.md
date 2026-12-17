@@ -51,3 +51,5 @@ WHERE
 - With fewer than two values, the standard deviation is NULL, and the check fails.
 - A few extreme values dominate it; a [`QuantileCheck`](quantile.md) or the [`IqrOutlierCheck`](iqr_outlier.md)
   is more robust.
+- It's computed in floating point: integers from 2<sup>53</sup> (about 9 · 10<sup>15</sup>), e.g. IDs, that differ by
+  less than a `DOUBLE` tells apart have a standard deviation of 0.

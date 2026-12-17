@@ -9,7 +9,7 @@ https://github.com/ottogroup/koality/issues/843.
 import datetime as dt
 import operator as op
 from collections.abc import Callable
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from typing import Any
 
 import duckdb
@@ -292,9 +292,61 @@ def test_a_day_or_timestamp_is_compared_with_the_point_in_time(
 def test_a_time_has_no_day(accessor: str, at_source: bool) -> None:  # noqa: FBT001
     """Compared with a timestamp, whose day DuckDB drops, it's an error."""
     rows = [dt.time(9), dt.time(12), dt.time(15)]
-    expected = [("12:00:00", _expected(rows, dt.time(12))), ("2024-01-02 12:00:00", [ERROR] * len(_checks(None)))]
+    error = [ERROR] * len(_checks(None))
+    # DuckDB reads a day alone as 00:00:00 (https://github.com/ottogroup/koality/issues/868)
+    expected = [("12:00:00", _expected(rows, dt.time(12))), ("2024-01-02 12:00:00", error), ("2024-01-02", error)]
 
     _assert_matrix((accessor, at_source), _sql(["09:00", "12:00", "15:00"], "'{}'::TIME"), expected)
+
+
+@READS
+@pytest.mark.parametrize(
+    ("type_", "values"),
+    [
+        ("TINYINT", ["-128", "0", "127"]),
+        ("USMALLINT", ["0", "65535"]),
+        ("INTEGER", ["-2147483648", "5", "2147483647"]),
+        ("BIGINT", [str(-(2**63)), "5", str(2**63 - 1)]),
+        ("HUGEINT", [str(-(2**127)), "5", str(2**127 - 1)]),
+        ("UHUGEINT", ["0", str(2**128 - 1)]),
+        ("DECIMAL(4, 1)", ["-999.9", "5", "999.9"]),
+        ("DECIMAL(38, 0)", ["-" + "9" * 38, "9" * 38]),
+    ],
+)
+def test_a_quoted_number_beyond_a_columns_range_equals_none(
+    accessor: str,
+    at_source: bool,  # noqa: FBT001
+    type_: str,
+    values: list[str],
+) -> None:
+    """It was DuckDB's Conversion Error (https://github.com/ottogroup/koality/issues/861)."""
+    rows = [Decimal(value) for value in values]
+    below, above = min(rows), max(rows)
+    with localcontext(prec=60):
+        beyond = [str(above + 1), str(below - 1), str(above), str(below), "1" + "0" * 45, "-1e45"]
+        expected = [(value, _expected(rows, Decimal(value))) for value in beyond]
+
+    _assert_matrix((accessor, at_source), _sql(values, f"'{{}}'::{type_}"), expected)
+
+
+@READS
+@pytest.mark.parametrize(("type_", "limit"), [("DOUBLE", 2**53), ("FLOAT", 2**24)])
+def test_a_float_isnt_an_integer_it_cant_hold(
+    accessor: str,
+    at_source: bool,  # noqa: FBT001
+    type_: str,
+    limit: int,
+) -> None:
+    """DuckDB rounds the value to the nearest one it can (https://github.com/ottogroup/koality/issues/861)."""
+    rows = [Decimal(value) for value in (-limit - 2, -limit, 5, limit, limit + 2, 4 * limit)]
+    near = [sign * (limit + step) for sign in (1, -1) for step in range(-1, 4)]
+    values = [*near, *map(str, near), f"{limit + 1}.5", 4 * limit + 1, 4 * limit - 1]
+
+    _assert_matrix(
+        (accessor, at_source),
+        _sql([str(row) for row in rows], f"{{}}::{type_}"),
+        [(value, _expected(rows, Decimal(str(value)))) for value in values],
+    )
 
 
 @pytest.mark.parametrize(
@@ -437,6 +489,22 @@ def test_two_tables_numbers_are_compared_as_numbers(left: str, right: str) -> No
         ("'2024-01-01 14:00:00 +02:00'", "'2024-01-01 12:00:00'::TIMESTAMP"),
         ("'0x0A'", "10::INTEGER"),
         ("'10'", "10::HUGEINT"),
+        # A DOUBLE or FLOAT, and a number it holds or is the nearest to
+        ("9007199254740992::BIGINT", "9007199254740992::DOUBLE"),
+        ("1152921504606846976::BIGINT", "1152921504606846976::DOUBLE"),
+        (f"{2**120}::HUGEINT", f"{2**120}::DOUBLE"),
+        (f"{2**200}::BIGNUM", f"{2**200}::DOUBLE"),
+        ("0::BIGINT", "'-0.0'::DOUBLE"),
+        ("0.1::DECIMAL(38, 2)", "0.1::DOUBLE"),
+        ("-12345678901234.56::DECIMAL(18, 2)", "-12345678901234.56::DOUBLE"),
+        ("9007199254740992.00::DECIMAL(38, 2)", "9007199254740992::DOUBLE"),
+        ("16777216::INTEGER", "16777216::FLOAT"),
+        ("0.1::DECIMAL(18, 2)", "0.1::FLOAT"),
+        ("5::BIGNUM", "5::FLOAT"),
+        (f"{2**100}::BIGNUM", f"{2**100}::FLOAT"),
+        # Rounded up to where a FLOAT doesn't tell every integer
+        ("16777215.6::DECIMAL(18, 2)", "16777215.6::FLOAT"),
+        ("9007199254740991.99::DECIMAL(18, 2)", "9007199254740991.99::DOUBLE"),
     ],
 )
 def test_two_spellings_of_a_value_are_equal(left: str, right: str) -> None:
@@ -457,12 +525,43 @@ def test_two_spellings_of_a_value_are_equal(left: str, right: str) -> None:
         ("'10'::VARIANT", "10::VARIANT"),
         ("'#10'::VARIANT", "10::INTEGER"),
         ("'#10'::VARIANT", "10::VARIANT"),
+        # Which DuckDB would round to the DOUBLE or FLOAT (https://github.com/ottogroup/koality/issues/861)
+        ("9007199254740993::BIGINT", "9007199254740992::DOUBLE"),
+        ("-9007199254740993::BIGINT", "-9007199254740992::DOUBLE"),
+        ("9007199254740993::UBIGINT", "9007199254740992::DOUBLE"),
+        ("9007199254740993::HUGEINT", "9007199254740992::DOUBLE"),
+        ("9007199254740993::DECIMAL(38, 0)", "9007199254740992::DOUBLE"),
+        ("9007199254740992.01::DECIMAL(18, 2)", "9007199254740992::DOUBLE"),
+        ("16777217::INTEGER", "16777216::FLOAT"),
+        ("16777217::DECIMAL(10, 0)", "16777216::FLOAT"),
+        (f"'{-(2**63)}'::BIGINT", "'-inf'::DOUBLE"),
+        ("5::BIGINT", "'nan'::DOUBLE"),
+        ("5::BIGINT", "1e300::DOUBLE"),
     ],
 )
 def test_two_close_values_differ(left: str, right: str) -> None:
     """Neither is rounded to the other."""
     assert _joined(f"SELECT {left}", f"SELECT {right}") == (0, 1, 1)
     assert _joined(f"SELECT {right}", f"SELECT {left}") == (0, 1, 1)
+
+
+@pytest.mark.parametrize("real", ["DOUBLE", "FLOAT"])
+@pytest.mark.parametrize(
+    ("exact", "values"),
+    [
+        ("BIGINT", [-(2**63), 5, 2**63 - 1]),
+        ("UBIGINT", [0, 5, 2**64 - 1]),
+        ("HUGEINT", [-(2**127), 5, 2**127 - 1]),
+        ("UHUGEINT", [0, 5, 2**128 - 1]),
+        ("BIGNUM", [-(2**200) - 1, 5, 2**200 + 1]),
+        ("DECIMAL(38, 0)", [-(10**38) + 1, 5, 10**38 - 1]),
+    ],
+)
+def test_an_integer_column_up_to_its_largest_is_compared_with_a_float(exact: str, real: str, values: list[int]) -> None:
+    """Without an overflow, of the rows of a table (https://github.com/ottogroup/koality/issues/861)."""
+    left = _sql([str(value) for value in values], f"'{{}}'::{exact}")
+
+    assert _joined(left, f"SELECT unnest([5, 7])::{real}")[0] == pytest.approx(1 / 3)
 
 
 def test_text_in_the_hour_a_zone_skips_isnt_the_hour_after_it() -> None:
