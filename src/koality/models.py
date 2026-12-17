@@ -1049,6 +1049,11 @@ class AlertConfig(BaseModel):
     #: Only the checks whose result isn't their last one in `result_table` (new failures, not known ones); a run
     #: without such a check sends nothing (https://github.com/ottogroup/koality/issues/630)
     changes: bool = False
+    #: With `false`, the alert has no diagnostics, error texts or identifiers, which may be or repeat values of the
+    #: data, only the checks' names, tables, columns, dates, results, measured values (a MaxCheck's is a value of the
+    #: data) and thresholds (`koality.alerts.without_values`,
+    #: https://github.com/ottogroup/koality/issues/740)
+    include_values: bool = True
 
     @property
     def reads_history(self) -> bool:

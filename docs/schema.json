@@ -102,6 +102,11 @@
           "default": false,
           "title": "Changes",
           "type": "boolean"
+        },
+        "include_values": {
+          "default": true,
+          "title": "Include Values",
+          "type": "boolean"
         }
       },
       "required": [

@@ -11,7 +11,7 @@ configurations written by others. To report a vulnerability, see the repository'
 |---|---|---|
 | The configuration, the files it [`include`](configuration.md#bundles-in-files-of-their-own)s, `-o` overwrites | **Yes, as code** | `database_setup` runs any SQL: it can read and write files, read environment variables (`getenv`) and reach the network through extensions. `extensions` installs and loads native code. Filters, a `CustomSqlCheck`'s `sql` and a `ConditionCheck`'s `condition` are SQL. `log_path`, `keys_table`, `result_table` and `--output` write where they say. YAML is read with a safe loader (no Python objects). |
 | The environment: [`-dsv` and `DATABASE_SETUP_VARIABLES`](configuration.md#database-setup-variables), the variables an alert's `url` names, proxy variables | **Yes** | `-dsv` values are put into `database_setup` as SQL text, unescaped. An alert's `url: https://example.com/${VAR}` sends any environment variable `VAR` to that host. The variables' values are masked in the checks' messages and in what koality logs, so also in reports and alerts. |
-| The alerts' URLs | **Yes** | koality sends the alert's message (and to a `webhook`, the JSON report) to them. |
+| The alerts' URLs | **Yes** | koality sends the alert's message (and to a `webhook`, the JSON report) to them, with the check's diagnostics, error text and identifier, so values of the data, unless the alert has [`include_values: false`](results.md#alerts-without-values) (measured values are still sent). |
 | The checked data, the source's schema (table and column names, types) | **No** | Values of the data never go into SQL text unescaped (bound parameters, or the backend's literal, e.g. for `keys_table` in BigQuery, Snowflake or Redshift); they're escaped in reports and alerts (Slack's and Teams' markup); `koality init` writes them as YAML that reads back as the same text. |
 | A webhook's endpoint and its answers | **No** | http(s) only, no redirects followed, its answer read only in part and for a bounded time, masked in the log. |
 
@@ -42,7 +42,9 @@ does).
 
 koality reads your data where it is, but a failed check's message lists some of its values (the
 [diagnostics](results.md#diagnostics)), which go to the log, `log_path`, the reports and the alerts, and
-`keys_table` keeps the failing rows' keys. For personal data, see [Personal data](results.md#personal-data).
+`keys_table` keeps the failing rows' keys. An alert with `include_values: false` has no diagnostics, error texts or
+identifiers, but still the checks' names, tables, dates, measured values and thresholds
+([what exactly](results.md#alerts-without-values)). For personal data, see [Personal data](results.md#personal-data).
 
 ## Secrets
 

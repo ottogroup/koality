@@ -18,6 +18,10 @@ Types of changes:
 
 ### Added
 
+- An alert's `include_values: false` keeps values of the data out of it, for Slack, Teams and webhooks: no diagnostics,
+  error texts or identifiers, only the checks' names, tables, columns, dates, results, measured values (a `MaxCheck`'s
+  or `MinCheck`'s is a value of the data) and thresholds. The default stays `true`
+  ([#740](https://github.com/ottogroup/koality/issues/740))
 - A configuration's `variables` (`${NAME}` with a default, or none) and `--var NAME=value` (`koality run`, `validate`,
   `explain`, `print`, `setup`; `Config.from_yaml(variables=...)`): one configuration for dev and prod schemas or
   datasets. Substituted before validation in tables, accessors, `result_table`, `keys_table`, `log_path`, a check's
@@ -434,6 +438,9 @@ Types of changes:
 
 ### Fixed
 
+- The MySQL page warns that `CREATE TABLE IF NOT EXISTS` in `database_setup` empties an existing MySQL or MariaDB table
+  (a bug of DuckDB 2.0.1's `mysql` extension; koality's own tables aren't affected), and the MySQL and Postgres pages
+  link the extensions' issues koality works around ([#812](https://github.com/ottogroup/koality/issues/812))
 - Under `SET integer_division = true` (e.g. in `database_setup`), koality's SQL still divides as DOUBLEs:
   `NullRatioCheck`'s, `MatchRateCheck`'s and `RowDiffCheck`'s shares and `DriftCheck`'s PSI shares (also in its
   diagnostics) were integer divisions, 0 or 1, so e.g. any drift's PSI was about 0
