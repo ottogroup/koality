@@ -210,5 +210,10 @@ Its aggregate then runs in DuckDB, so write it in SQL DuckDB runs too (e.g. `SUM
   ([#676](https://github.com/ottogroup/koality/issues/676)).
 - **All columns are fetched without `columns_left`/`columns_right`:** with a `database_accessor`, a table is fetched
   once for all its checks, so name the columns the aggregates read.
+- **Numbers stored as text:** `MIN(x)` or `MAX(x)` of a text column picks by the order of the text (`'9'` is above
+  `'100'`), so reading it as a number, also by `CAST(MAX(x) AS DOUBLE)`, is the check's `ERROR`: cast the column in the
+  aggregate, e.g. `MAX(CAST(x AS DOUBLE))`. Of a table whose source computes the aggregate in its own SQL (BigQuery,
+  Snowflake), only an aggregate that is one `MIN` or `MAX` is recognized
+  ([#837](https://github.com/ottogroup/koality/issues/837)).
 - **A sign:** the difference is the right table's from the left one's; a target with fewer rows than its source gives
   a negative value, so a `lower_threshold` catches missing rows.

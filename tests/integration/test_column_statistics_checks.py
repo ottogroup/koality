@@ -210,13 +210,13 @@ def test_the_quantile_of_a_date_column_errors() -> None:
 def test_a_value_that_is_no_number_errors_even_if_it_reads_not_found() -> None:
     """The check's own error isn't a missing table, whatever its message says, e.g. a value 'not found'."""
     conn = duckdb.connect()
-    conn.execute("CREATE TABLE t AS SELECT 'not found' AS s")
+    conn.execute("CREATE TABLE t AS SELECT {'a': 'not found'} AS s")
     check = MaxCheck("", None, "t", "s", upper_threshold=1)
 
     result = check(conn)
 
     assert (result["METRIC_NAME"], result["RESULT"]) == ("s_max", "ERROR")
-    assert "errored: the value 'not found' is not a number" in str(check.message)
+    assert "errored: the value {'a': 'not found'} is not a number" in str(check.message)
 
 
 def test_a_check_error_from_an_own_check_errors_the_check() -> None:

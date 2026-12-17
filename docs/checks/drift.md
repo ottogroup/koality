@@ -108,4 +108,8 @@ FROM
   be fewer than `bins` bins.
 - **Bins of text:** a column without quantiles (e.g. `VARCHAR` or `BOOLEAN`) can't be binned: the check is an `ERROR`
   saying the column's type; without `bins`, each value is a category.
+- **Numbers stored as text:** `ks` of a text column compares its values in the order of their text. If that isn't the
+  order of the numbers among them (`'9'` is above `'100'`), the check is an `ERROR`: set `cast: DOUBLE`. ISO dates or
+  numbers of one length are in order. `koality validate --connect` can't report it, as it reads no rows
+  ([#837](https://github.com/ottogroup/koality/issues/837)).
 - **Fetching:** with a `database_accessor`, the rows of the reference days are fetched too.

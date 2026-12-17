@@ -111,7 +111,9 @@ A failed check's diagnostics list the aggregate of the checked day and of each d
   and the check fails until there is history; so does a checked day whose aggregate is NULL.
 - **`period` and `rolling_days`:** `rolling_days` is the window in days, not the number of days compared with:
   `rolling_days: 28` with `period: 7` compares with 4 days, `rolling_days: 7` with `period: 7` with 1.
-- **Only numbers:** `sum`, `avg`, `min` and `max` of a date or text column error.
+- **Only numbers:** `sum`, `avg`, `min` and `max` of a date or text column are the check's error. Numbers stored as text
+  need a `cast`, e.g. `cast: DOUBLE`: as text, `'9'` is above `'100'`
+  ([#837](https://github.com/ottogroup/koality/issues/837)).
 - **The name** has neither `period` nor `rolling_days`: two checks of the same column and aggregate (e.g. against
   every day and against the same weekday) need a `metric_name` each, or koality rejects the config; and a check
   whose `period` changes keeps its name, so its history in `result_table` (e.g. for `adaptive_thresholds`) mixes

@@ -425,6 +425,15 @@ Types of changes:
   columns without running it (BigQuery, Snowflake, Redshift), the checks' own queries on its data aren't bound. An error
   a query raises only on rows (e.g. a filter value that can't be cast) still shows in the run only
   ([#650](https://github.com/ottogroup/koality/issues/650))
+- **BREAKING:** A check that takes a text column's largest or smallest value as a number is an `ERROR`, as text isn't in
+  the order of the numbers it holds: a `MaxCheck` found `'9'`, not `'100'`, so `upper_threshold: 50` passed. The error
+  names the column's type and the fix, `cast: DOUBLE` on the check (an ENUM's and a JSON column's too; a BLOB, e.g. of a
+  SQLite column without a type, is an error as well). It applies to `MaxCheck`, `MinCheck` (also with
+  `aggregate_at_source`), `RelChangeCheck` with `aggregate: min` or `max` and `ReconciliationCheck` with a `MIN` or
+  `MAX` of text in its aggregate, read or cast to a number (there the fix is `MAX(CAST(x AS DOUBLE))`), and
+  `koality validate --connect` reports it. A `DriftCheck` with `method: ks` is an `ERROR` only if the column's text puts
+  numbers in another order, which only a run finds. Nothing is cast implicitly
+  ([#837](https://github.com/ottogroup/koality/issues/837))
 
 ### Deprecated
 

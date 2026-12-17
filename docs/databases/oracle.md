@@ -86,9 +86,10 @@ of day. `koality explain --connect` shows the filters sent.
 - **CHAR(n)** is padded with blanks to its length, and DuckDB compares the blanks: filter `'ok   '`, not `'ok'`, in a
   `CHAR(5)`, also in a `value_set` or a regular expression.
 - **Numbers:** `oracle_scanner` reads a `NUMBER` declared without a precision as text by default, so a `SumCheck` or
-  `AverageCheck` on it is an `ERROR`, and a `MaxCheck` or `MinCheck` compares text, where `'9'` is above `'10'`. Set
-  `oracle_unconstrained_number` to `'double'`, as above (digits beyond about 15 are lost, e.g. of long keys), or to
-  a type like `'decimal(38, 10)'`; or leave it and give the check a `cast`, e.g. `cast: {amount: "DECIMAL(38, 10)"}`.
+  `AverageCheck` on it is an `ERROR`, as is a `MaxCheck` or `MinCheck`, which names the column's type and the `cast`
+  ([#837](https://github.com/ottogroup/koality/issues/837)). Set `oracle_unconstrained_number` to `'double'`, as above
+  (digits beyond about 15 are lost, e.g. of long keys), or to a type like `'decimal(38, 10)'`; or leave it and give the
+  check a `cast`, e.g. `cast: {amount: "DECIMAL(38, 10)"}`.
   `oracle_scanner` also reads a `FLOAT` column as text, whatever that setting: give its checks a `cast`, e.g.
   `cast: {amount: DOUBLE}`. The `oracle` extension reads both as a `DOUBLE` (its `oracle_number_as` setting for the
   `NUMBER`). A `NUMBER(p, s)`, `BINARY_FLOAT` or `BINARY_DOUBLE` is a number in both.
