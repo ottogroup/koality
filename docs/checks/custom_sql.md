@@ -81,6 +81,9 @@ SELECT
   fields are fetched with underscores (`info.shop` as `info_shop`, or `info_shop_1` next to a column `info_shop`),
   so read them as `{column:info.shop}`: a query that writes `info_shop` reads the column of that name if the table
   has one.
+- **`VARIANT` columns:** DuckDB rounds a `VARIANT`'s number to an integer to calculate with it, so `SUM(x)` of 9.5 is 10,
+  and orders numbers by their types. Cast it in your query, e.g. `SUM(CAST(x AS DOUBLE))`
+  ([#851](https://github.com/ottogroup/koality/issues/851)).
 - **Numbers stored as text:** your query compares text as text, so `MAX(x)` of a text column picks `'9'` over `'100'`,
   which is then read as 9. Cast the column: `MAX(CAST(x AS DOUBLE))`
   ([#837](https://github.com/ottogroup/koality/issues/837)).

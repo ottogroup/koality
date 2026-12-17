@@ -60,6 +60,7 @@ from koality.checks import (
     staged_table_ref,
     validate_table_name,
 )
+from koality.comparison import distinct_key
 from koality.exceptions import (
     CheckError,
     ConfigError,
@@ -1425,12 +1426,15 @@ def _values_query(
     (`koality_rows`) and aggregates, at most `limit` rows; without, how many values there are (`koality_values`).
     """
     condition, _ = _group_condition(filter_group, backend, table)
-    identifier = backend.column(column)
+    identifier = key = backend.column(column)
+    if backend.for_table(table).type_of(identifier) == "VARIANT":
+        # One of its equal numbers, whose filter selects them all
+        identifier, key = f"MIN({identifier})", distinct_key(identifier)
     where = f"WHERE {condition}" if condition else ""
     if aggregates is None:
         return f"""
             SELECT COUNT(*) AS koality_values
-            FROM (SELECT {identifier} AS koality_identifier FROM {backend.table_ref(table)} {where} GROUP BY {identifier}) koality_found
+            FROM (SELECT {identifier} AS koality_identifier FROM {backend.table_ref(table)} {where} GROUP BY {key}) koality_found
             """  # noqa: E501, S608
     selected = [
         f"{identifier} AS koality_identifier",
@@ -1443,7 +1447,7 @@ def _values_query(
                 {columns}
             FROM {backend.table_ref(table)}
             {where}
-            GROUP BY {identifier}
+            GROUP BY {key}
             {f"LIMIT {limit}" if limit is not None else ""}
             """  # noqa: S608
 

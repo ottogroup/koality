@@ -2,12 +2,14 @@
 """Module containing data quality check classes."""
 
 import abc
+import contextlib
 import dataclasses
 import datetime as dt
+import functools
 import hashlib
 import math
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from decimal import Decimal
 from numbers import Integral, Real
 from types import MappingProxyType
@@ -21,10 +23,12 @@ from koality.comparison import (
     aligned,
     condition,
     converts_first,
+    distinct_key,
+    double_of,
     extreme,
     needs_type,
-    numbers_first,
     same_kind_of_number,
+    total_of,
     variant_number,
 )
 from koality.exceptions import CheckError, DatabaseError, KoalityError
@@ -75,6 +79,7 @@ from koality.utils import (
     to_set,
     today,
 )
+from koality.variant import exact_total, reads_numbers
 
 FLOAT_PRECISION = 4
 #: How many offending values a failed check's diagnostics list by default
@@ -1107,9 +1112,12 @@ class DataQualityCheck(abc.ABC):
         for table, filters in self.identifier_sides():
             column = self.in_memory_name(str(filters[name]["column"]), table)
             others = {other: spec for other, spec in filters.items() if other != name}
+            key = self._distinct(column, self.in_memory_dialect(table))
+            # One of a VARIANT's equal numbers, whose filter selects them all
+            distinct, group_by = (f"DISTINCT {column}", "") if key == column else (f"MIN({column})", f"GROUP BY {key}")
             selects.append(
-                f"SELECT DISTINCT {column} AS koality_identifier FROM {self.table_ref(table)} "
-                f"{self._where(others, table)}",
+                f"SELECT {distinct} AS koality_identifier FROM {self.table_ref(table)} "
+                f"{self._where(others, table)} {group_by}".rstrip(),
             )
         values = "\nUNION\n".join(selects)
         return f"""
@@ -1429,19 +1437,56 @@ class DataQualityCheck(abc.ABC):
         except duckdb.Error:
             return None
 
-    def compares(self) -> list[tuple[str, object]]:
-        """Return the operators and values the check compares its column with, e.g. a RangeRatioCheck's bounds.
-
-        Also of a check that only orders its values, e.g. a MaxCheck: a threshold.
-        """
+    def typed_columns(self) -> list[str]:
+        """Return the columns of the check's table, but its filters', whose types its queries depend on."""
         return []
+
+    def _own_column(self) -> list[str]:
+        """Return the check column, if it's a column (not `*`)."""
+        return [self.check_column] if isinstance(self.check_column, str) and self.check_column != "*" else []
+
+    @property
+    def _is_variant(self) -> bool:
+        """Return whether the check reads a VARIANT column, whose values DuckDB tells apart by their types."""
+        return self.in_memory_dialect().type_of(self.in_memory_column) == "VARIANT"
+
+    def _distinct(self, column: str, dialect: SqlDialect | None = None) -> str:
+        """Return `column` (SQL), by default in memory, to tell its distinct values: a VARIANT's numbers by value."""
+        return distinct_key(column) if (dialect or self.in_memory_dialect()).type_of(column) == "VARIANT" else column
+
+    def _combinations(self, columns: list[str], names: list[str]) -> tuple[str, str, str]:
+        """Return what to select, group and order by for the combinations of `columns` (SQL), as `names`.
+
+        A VARIANT's numbers that are equal are one value, shown as one of them (see `_distinct`).
+        """
+        keys = [self._distinct(column) for column in columns]
+        variants = [key != column for key, column in zip(keys, columns, strict=True)]
+        shown = [f"MIN({column})" if variant else column for column, variant in zip(columns, variants, strict=True)]
+        ordered = [key if variant else name for key, name, variant in zip(keys, names, variants, strict=True)]
+        return (
+            ", ".join(f"{column} AS {name}" for column, name in zip(shown, names, strict=True)),
+            ", ".join(keys) if any(variants) else "ALL",
+            ", ".join(f"{value} NULLS FIRST" for value in ordered),
+        )
+
+    @staticmethod
+    def _total(function: Literal["SUM", "AVG"], column: str, dialect: SqlDialect) -> str:
+        """Return the sum or average of `column` in `dialect`'s SQL: a VARIANT's of its numbers, not rounded."""
+        variant = dialect.type_of(column) == "VARIANT"
+        return total_of(function, column, "set `cast: DOUBLE` on the check") if variant else f"{function}({column})"
+
+    @staticmethod
+    def _number(column: str, dialect: SqlDialect) -> str:
+        """Return `column` in `dialect`'s SQL to calculate with: a VARIANT's numbers, which DuckDB would round."""
+        variant = dialect.type_of(column) == "VARIANT"
+        return double_of(column, "set `cast: DOUBLE` on the check") if variant else column
 
     def read_column_types(
         self,
         duckdb_client: duckdb.DuckDBPyConnection,
         type_of: Callable[[str, str], str | None] | None = None,
     ) -> None:
-        """Look up the types of the columns that filters, or the check (`compares`), compare with a value.
+        """Look up the types of the columns that filters compare with a value, and of the check's (`typed_columns`).
 
         Of the tables as its queries read them, before they're assembled, as they compare them by their types
         (`koality.comparison`). Or with `type_of`, the types it
@@ -1464,8 +1509,11 @@ class DataQualityCheck(abc.ABC):
                 for config in filters.values()
                 if config.get("column") is not None and config.get("type") != "date" and _filter_needs_type(config)
             }
-            if table == self.table and any(needs_type(*compared) for compared in self.compares()):
-                columns[self.in_memory_column] = self.check_column
+            if table == self.table:
+                columns |= {self.read_name(column): column for column in self.typed_columns()}
+            if self.each_distinct is not None and self.each_distinct[0] in filters:
+                identifier = str(filters[self.each_distinct[0]]["column"])
+                columns[self.in_memory_name(identifier, table)] = identifier
             types = column_types.setdefault(table, {})
             for read, column in sorted(columns.items()):
                 if type_of is None:
@@ -1474,6 +1522,33 @@ class DataQualityCheck(abc.ABC):
                     # Not with a `cast`
                     types[read] = type_of(table, column)
         self._column_types = column_types
+
+    @contextlib.contextmanager
+    def _types_of_sql(
+        self,
+        duckdb_client: duckdb.DuckDBPyConnection,
+        table: str,
+        configured: str,
+        type_of: Callable[[str, str], str | None] | None,
+    ) -> Generator[Callable[[str], str | None]]:
+        """Give a function that returns the type of SQL on `table`, in memory, and keep what it found.
+
+        Of SQL of `configured`, the user's. With `type_of`, as it finds it for the SQL with the columns as configured.
+        """
+        types = dict(self._column_types.get(table, {}))
+        placeholders = CustomSqlCheck.COLUMN_PLACEHOLDER.findall(sql_code(configured, backslash_escapes=False))
+        names = {self.in_memory_name(name.strip(), table): name.strip() for name in placeholders}
+
+        def read(sql: str) -> str | None:
+            if sql not in types:
+                if type_of is None:
+                    types[sql] = bound_type(duckdb_client, sql, self.table_ref(table))
+                else:
+                    types[sql] = type_of(table, functools.reduce(lambda text, n: text.replace(*n), names.items(), sql))
+            return types[sql]
+
+        yield read
+        self._column_types = {**self._column_types, table: types}
 
     def in_memory_dialect(self, table: str | None = None) -> SqlDialect:
         """Return DuckDB's SQL on `table` (by default the check's) as its queries read it (`read_column_types`)."""
@@ -2054,8 +2129,13 @@ class ColumnTransformationCheck(DataQualityCheck, abc.ABC):
         ordered = variant_number(column, "set `cast: DOUBLE` on the check") if is_variant else "value"
         return self.values_query(
             condition(dialect, column, operator, threshold),
-            order=f"{ordered} {'DESC' if operator == '>' else 'ASC'}",
+            order=ordered,
+            descending=operator == ">",
         )
+
+    def typed_columns(self) -> list[str]:
+        """Return the check column."""
+        return self._own_column()
 
     def _check(self, duckdb_client: duckdb.DuckDBPyConnection, query: str) -> tuple[list[dict], QueryError]:
         """Run the query; a check that `orders_values` refuses text, also as the source gave its value.
@@ -2104,33 +2184,41 @@ class ColumnTransformationCheck(DataQualityCheck, abc.ABC):
 
         return main_query
 
+    def _shown(self, column: str) -> str:
+        """Return the value shown of those grouped as one: `column`, or one of a VARIANT's equal numbers."""
+        return f"MIN({column})" if self._is_variant else column
+
     def values_query(
         self,
         condition: str = "",
         *,
         column: str | None = None,
         having: str = "",
-        order: str = "count DESC",
+        order: str = "count",
+        descending: bool = True,
     ) -> str:
         """Return a query of the values of `column` (the check column) with their counts, on the check's rows.
 
         Only rows meeting `condition` and groups meeting `having` (e.g. "COUNT(*) > 1") count; the
-        `diagnostics_sample_size` first are returned, in `order` (then by value, NULL first).
+        `diagnostics_sample_size` first are returned, in `order` (the `count`, the `value` or SQL on it; then by value,
+        NULL first). A VARIANT's numbers that are equal are one value, shown as one of them.
         """
         column = column or self.in_memory_column
+        variant = self._is_variant and column == self.in_memory_column
+        ordered = f"ANY_VALUE({order})" if variant and order not in ("count", "value") else order
         where = self.diagnostics_where()
         if condition:
             where = f"{where}\n    AND ({condition})" if where else f"WHERE\n    {condition}"
         return f"""
         SELECT
-            {column} AS value,
+            {f"MIN({column})" if variant else column} AS value,
             COUNT(*) AS count
         FROM
             {self.table_ref(self.table)}
         {where}
-        GROUP BY 1
+        GROUP BY {distinct_key(column) if variant else 1}
         {f"HAVING {having}" if having else ""}
-        ORDER BY {order}, value NULLS FIRST
+        ORDER BY {ordered} {"DESC" if descending else "ASC"}, {distinct_key(column) if variant else "value"} NULLS FIRST
         LIMIT {self.diagnostics_sample_size}
         """
 
@@ -2618,15 +2706,11 @@ class ValueSetCheck(ColumnTransformationCheck):
         """Return the SQL statement of the check's value (see the class's docstring)."""
         if self.reference_days is not None and self.direction == "set_in_values":
             day, date = self._day()
-            return f"{self._history_share(self.in_memory_column, day, date)} AS {self.name}"
+            return f"{self._history_share(self._distinct(self.in_memory_column), day, date)} AS {self.name}"
         if self.direction == "set_in_values":
             return f"{self._set_share(self.in_memory_column, self.in_memory_dialect())} AS {self.name}"
         in_set = self._matches(self.in_memory_column, sorted_values(self.value_set), self.in_memory_dialect())
         return f"""AVG(IF({in_set}, 1, 0)) AS {self.name}"""
-
-    def compares(self) -> list[tuple[str, object]]:
-        """Return the set's values."""
-        return [("=", value) for value in self.value_set]
 
     def _matches(self, column: str, values: object, dialect: SqlDialect) -> str:
         """Return whether `column` is one of `values` (a list of the set's) or the one value, in `dialect`.
@@ -2707,6 +2791,7 @@ class ValueSetCheck(ColumnTransformationCheck):
                 return None
             date_column = str((self.date_filter or {}).get("column"))
             day = day_of(dialect, dialect.column(date_column), self.date_format)
+            column = self._distinct(column, dialect)
             return self._history_share(column, day, dialect.date_literal(self.date_filter_value), dialect)
         # A set with a number or boolean is compared as text with a text column (see `_matches`)
         if (self.compared_as_text and dialect.is_text(column) is None) or (
@@ -2725,7 +2810,7 @@ class ValueSetCheck(ColumnTransformationCheck):
             SELECT
                 {self.in_memory_column} AS koality_value,
                 {day} AS koality_day,
-                MIN({day}) OVER (PARTITION BY {self.in_memory_column}) AS koality_first_day
+                MIN({day}) OVER (PARTITION BY {self._distinct(self.in_memory_column)}) AS koality_first_day
             FROM
                 {self.table_ref(self.table)}
             {self.diagnostics_where()}
@@ -2770,15 +2855,15 @@ class ValueSetCheck(ColumnTransformationCheck):
                 description,
                 f"""
         SELECT
-            koality_value AS value,
+            {self._shown("koality_value")} AS value,
             COUNT(*) AS count
         FROM
             {self._known_rows()}
         WHERE
             koality_day = {date}
             AND ({self._known_failing()})
-        GROUP BY 1
-        ORDER BY count DESC, value NULLS FIRST
+        GROUP BY {distinct_key("koality_value") if self._is_variant else "1"}
+        ORDER BY count DESC, {distinct_key("koality_value") if self._is_variant else "value"} NULLS FIRST
         LIMIT {self.diagnostics_sample_size}
         """,
             )
@@ -2842,7 +2927,7 @@ class ValueSetCheck(ColumnTransformationCheck):
             return None
         if self._known:
             day, date = self._day()
-            first_day = f"MIN({day}) OVER (PARTITION BY {self.in_memory_column})"
+            first_day = f"MIN({day}) OVER (PARTITION BY {self._distinct(self.in_memory_column)})"
             if self.crossed == "upper":
                 return f"{day} = {date} AND {self.in_memory_column} IS NOT NULL AND {first_day} < {date}"
             return f"{day} = {date} AND ({self.in_memory_column} IS NULL OR {first_day} = {date})"
@@ -3062,6 +3147,10 @@ class DuplicateCheck(ColumnTransformationCheck):
             **options,
         )
 
+    def typed_columns(self) -> list[str]:
+        """Return the key's columns."""
+        return self._own_column() if self.check_columns is None else self.check_columns
+
     @property
     def key_columns(self) -> list[str]:
         """Return the in-memory names of the key's columns (one without `check_columns`)."""
@@ -3079,9 +3168,10 @@ class DuplicateCheck(ColumnTransformationCheck):
     def transformation_statement(self) -> str:
         """Return the SQL statement for counting duplicates."""
         if self.check_columns is None:
-            return f"COUNT(*) - COUNT(DISTINCT {self.in_memory_column}) AS {self.name}"
+            return f"COUNT(*) - COUNT(DISTINCT {self._distinct(self.in_memory_column)}) AS {self.name}"
         # A row of the key's values: NULLs in it compare as equal, as in GROUP BY
-        return f"COUNT(*) - COUNT(DISTINCT ({', '.join(self.key_columns)})) AS {self.name}"
+        keys = ", ".join(self._distinct(column) for column in self.key_columns)
+        return f"COUNT(*) - COUNT(DISTINCT ({keys})) AS {self.name}"
 
     def source_aggregate(self, dialect: SqlDialect) -> str | None:
         """Return the number of duplicates in `dialect`'s SQL (a composite key as its `row_value`).
@@ -3094,9 +3184,10 @@ class DuplicateCheck(ColumnTransformationCheck):
         columns = [self.source_name(column, dialect) for column in self.check_columns or [self.check_column]]
         if any(column is None for column in columns):
             return None
+        keys = [self._distinct(str(column), dialect) for column in columns]
         if self.check_columns is None:
-            return f"COUNT(*) - COUNT(DISTINCT {columns[0]})"
-        row = dialect.row_value([str(column) for column in columns])
+            return f"COUNT(*) - COUNT(DISTINCT {keys[0]})"
+        row = dialect.row_value(keys)
         return None if row is None else f"COUNT(*) - COUNT(DISTINCT {row})"
 
     def cast_columns(self) -> list[str]:
@@ -3107,7 +3198,8 @@ class DuplicateCheck(ColumnTransformationCheck):
         """Return a row whose value (or combination) is repeated, or NULL; None below the lower threshold."""
         if self.crossed == "lower":
             return None
-        repeated = f"COUNT(*) OVER (PARTITION BY {', '.join(self.key_columns)}) > 1"
+        keys = ", ".join(self._distinct(column) for column in self.key_columns)
+        repeated = f"COUNT(*) OVER (PARTITION BY {keys}) > 1"
         return repeated if self.check_columns is not None else f"{repeated} OR {self.in_memory_column} IS NULL"
 
     def diagnostics_query(self) -> tuple[str, str] | None:
@@ -3118,11 +3210,11 @@ class DuplicateCheck(ColumnTransformationCheck):
         if self.crossed == "lower":
             return None
         if self.check_columns is None:
-            having = f"COUNT(*) > 1 OR {self.in_memory_column} IS NULL"
+            having = f"COUNT(*) > 1 OR {self._distinct(self.in_memory_column)} IS NULL"
             return "Repeated values", self.values_query(having=having)
         # Named as configured (a column `count` suffixed), so struct fields `a.id` and `b.id` stay apart in the rows
         names = [quote_identifier(name) for name in _diagnostics_names(self.check_columns)]
-        columns = ", ".join(f"{column} AS {name}" for column, name in zip(self.key_columns, names, strict=True))
+        columns, group_by, order_by = self._combinations(self.key_columns, names)
         return (
             "Repeated combinations",
             f"""
@@ -3132,9 +3224,9 @@ class DuplicateCheck(ColumnTransformationCheck):
         FROM
             {self.table_ref(self.table)}
         {self.diagnostics_where()}
-        GROUP BY ALL
+        GROUP BY {group_by}
         HAVING COUNT(*) > 1
-        ORDER BY count DESC, {", ".join(f"{name} NULLS FIRST" for name in names)}
+        ORDER BY count DESC, {order_by}
         LIMIT {self.diagnostics_sample_size}
         """,
         )
@@ -3169,12 +3261,14 @@ class DistinctRatioCheck(ColumnTransformationCheck):
 
     def transformation_statement(self) -> str:
         """Return the SQL statement for the distinct values divided by the values."""
-        return f"{self._ratio(self.in_memory_column)} AS {self.name}"
+        return f"{self._ratio(self._distinct(self.in_memory_column))} AS {self.name}"
 
     def source_aggregate(self, dialect: SqlDialect) -> str | None:
         """Return the distinct values divided by the values in `dialect`'s SQL; None as in `DuplicateCheck`'s."""
         column = self.source_column(dialect)
-        return None if column is None or not dialect.counts_distinct_exactly else self._ratio(column, dialect)
+        if column is None or not dialect.counts_distinct_exactly:
+            return None
+        return self._ratio(self._distinct(column, dialect), dialect)
 
     @staticmethod
     def _ratio(column: str, dialect: SqlDialect = DUCKDB_DIALECT) -> str:
@@ -3259,7 +3353,7 @@ class CountCheck(ColumnTransformationCheck):
     def transformation_statement(self) -> str:
         """Return the SQL statement for counting rows or distinct values."""
         if self.distinct:
-            return f"COUNT(DISTINCT {self.in_memory_column}) AS {self.name}"
+            return f"COUNT(DISTINCT {self._distinct(self.in_memory_column)}) AS {self.name}"
 
         return f"COUNT({self.in_memory_column}) AS {self.name}"
 
@@ -3269,7 +3363,7 @@ class CountCheck(ColumnTransformationCheck):
             return None
         if (column := self.source_column(dialect)) is None:
             return None
-        return f"COUNT({'DISTINCT ' if self.distinct else ''}{column})"
+        return f"COUNT(DISTINCT {self._distinct(column, dialect)})" if self.distinct else f"COUNT({column})"
 
     def assemble_name(self) -> str:
         """Return the check name, using 'row_' prefix for wildcard columns."""
@@ -3290,12 +3384,12 @@ class AverageCheck(ColumnTransformationCheck):
 
     def transformation_statement(self) -> str:
         """Return the SQL statement for computing the average, as at the source (`average`)."""
-        return f"{self.average(self.in_memory_column)} AS {self.name}"
+        return f"{self.average(self._number(self.in_memory_column, self.in_memory_dialect()))} AS {self.name}"
 
     def source_aggregate(self, dialect: SqlDialect) -> str | None:
         """Return the average in `dialect`'s SQL."""
         column = self.source_column(dialect)
-        return None if column is None else self.average(column, dialect)
+        return None if column is None else self.average(self._number(column, dialect), dialect)
 
     @staticmethod
     def average(column: str, dialect: SqlDialect = DUCKDB_DIALECT) -> str:
@@ -3317,10 +3411,6 @@ class MaxCheck(ColumnTransformationCheck):
 
     transformation_name = "max"
     orders_values = True
-
-    def compares(self) -> list[tuple[str, object]]:
-        """Return the upper threshold."""
-        return [(">", self.upper_threshold)]
 
     def transformation_statement(self) -> str:
         """Return the SQL statement for computing the maximum."""
@@ -3348,10 +3438,6 @@ class MinCheck(ColumnTransformationCheck):
 
     transformation_name = "min"
     orders_values = True
-
-    def compares(self) -> list[tuple[str, object]]:
-        """Return the lower threshold."""
-        return [("<", self.lower_threshold)]
 
     def transformation_statement(self) -> str:
         """Return the SQL statement for computing the minimum."""
@@ -3381,12 +3467,12 @@ class SumCheck(ColumnTransformationCheck):
 
     def transformation_statement(self) -> str:
         """Return the SQL statement for computing the sum."""
-        return f"SUM({self.in_memory_column}) AS {self.name}"
+        return f"{self._total('SUM', self.in_memory_column, self.in_memory_dialect())} AS {self.name}"
 
     def source_aggregate(self, dialect: SqlDialect) -> str | None:
         """Return the SUM in `dialect`'s SQL."""
         column = self.source_column(dialect)
-        return None if column is None else f"SUM({column})"
+        return None if column is None else self._total("SUM", column, dialect)
 
 
 class StddevCheck(ColumnTransformationCheck):
@@ -3401,12 +3487,12 @@ class StddevCheck(ColumnTransformationCheck):
 
     def transformation_statement(self) -> str:
         """Return the SQL statement for computing the sample standard deviation."""
-        return f"STDDEV_SAMP({self.in_memory_column}) AS {self.name}"
+        return f"STDDEV_SAMP({self._number(self.in_memory_column, self.in_memory_dialect())}) AS {self.name}"
 
     def source_aggregate(self, dialect: SqlDialect) -> str | None:
         """Return the sample standard deviation in `dialect`'s SQL."""
         column = self.source_column(dialect)
-        return None if column is None else f"STDDEV_SAMP({column} * {dialect.float_one})"
+        return None if column is None else f"STDDEV_SAMP({self._number(column, dialect)} * {dialect.float_one})"
 
 
 class QuantileCheck(ColumnTransformationCheck):
@@ -3466,7 +3552,8 @@ class QuantileCheck(ColumnTransformationCheck):
         Of DOUBLEs: DuckDB interpolates a DECIMAL's in its own scale, cutting off e.g. the median 2.5 of 2 and 3 to 2,
         and a FLOAT's in 32 bits (https://github.com/ottogroup/koality/issues/664).
         """
-        return f"QUANTILE_CONT({self.in_memory_column} * 1e0, {self.quantile!r}) AS {self.name}"
+        number = self._number(self.in_memory_column, self.in_memory_dialect())
+        return f"QUANTILE_CONT({number} * 1e0, {self.quantile!r}) AS {self.name}"
 
 
 class StringLengthCheck(ColumnTransformationCheck):
@@ -3542,10 +3629,14 @@ class StringLengthCheck(ColumnTransformationCheck):
         if self.aggregate == "max" and math.isfinite(self.upper_threshold):
             condition = f"{length} > {self.upper_threshold}"
             # The grouped column, not the `value` alias: a table's own `value` column would shadow it
-            return "Values longer than the upper threshold", self.values_query(condition, order=f"{length} DESC")
+            return "Values longer than the upper threshold", self.values_query(condition, order=length)
         if self.aggregate == "min" and math.isfinite(self.lower_threshold):
             condition = f"{length} < {self.lower_threshold}"
-            return "Values shorter than the lower threshold", self.values_query(condition, order=length)
+            return "Values shorter than the lower threshold", self.values_query(
+                condition,
+                order=length,
+                descending=False,
+            )
         return None
 
 
@@ -3626,8 +3717,8 @@ class RangeRatioCheck(ColumnTransformationCheck):
             **options,
         )
 
-    def compares(self) -> list[tuple[str, object]]:
-        """Return the bounds, each compared on its own."""
+    def _bounds(self) -> list[tuple[str, object]]:
+        """Return the bounds with their operators, each compared on its own."""
         return [(operator, v) for operator, v in ((">=", self.min_value), ("<=", self.max_value)) if v is not None]
 
     def in_range(self) -> str:
@@ -3636,7 +3727,7 @@ class RangeRatioCheck(ColumnTransformationCheck):
 
     def _within(self, column: str, dialect: SqlDialect) -> str:
         """Return the condition of `column` within the range, in `dialect`'s SQL."""
-        return " AND ".join(condition(dialect, column, operator, bound) for operator, bound in self.compares())
+        return " AND ".join(condition(dialect, column, operator, bound) for operator, bound in self._bounds())
 
     def transformation_statement(self) -> str:
         """Return the SQL statement for the share of values within the range."""
@@ -3732,7 +3823,8 @@ class OccurrenceCheck(ColumnTransformationCheck):
 
     def transformation_statement(self) -> str:
         """Return the SQL statement for counting occurrences."""
-        return f"{self.in_memory_column}, COUNT(*) AS {self.name}"
+        column = self.in_memory_column
+        return f"{f'MIN({column})' if self._is_variant else column}, COUNT(*) AS {self.name}"
 
     def assemble_query(self) -> str:
         """Assemble query to find max or min occurrence of any value."""
@@ -3742,7 +3834,7 @@ class OccurrenceCheck(ColumnTransformationCheck):
         return f"""
             {self.query_boilerplate(self.transformation_statement())}
             {self.diagnostics_where()}
-            GROUP BY {self.in_memory_column}
+            GROUP BY {self._distinct(self.in_memory_column)}
             ORDER BY {quote_reserved(self.name)} {order}
             LIMIT 1  -- only the first entry is needed
         """
@@ -3753,11 +3845,11 @@ class OccurrenceCheck(ColumnTransformationCheck):
             if not math.isfinite(self.upper_threshold):
                 return None
             having = f"COUNT(*) > {self.upper_threshold}"
-            return "Values occurring too often", self.values_query(having=having, order="count DESC")
+            return "Values occurring too often", self.values_query(having=having)
         if not math.isfinite(self.lower_threshold):
             return None
         having = f"COUNT(*) < {self.lower_threshold}"
-        return "Values occurring too rarely", self.values_query(having=having, order="count ASC")
+        return "Values occurring too rarely", self.values_query(having=having, descending=False)
 
 
 class TwoTableCheck(DataQualityCheck, abc.ABC):
@@ -4324,6 +4416,20 @@ def _without_keyword(sql: str, keyword: str) -> str:
     return re.sub(rf"^\s*({keyword})\b", "", code, flags=re.IGNORECASE).strip()
 
 
+def _by_numbers(aggregate: str, type_of: Callable[[str], str | None]) -> tuple[str, str, str | None]:
+    """Return a ReconciliationCheck's `aggregate` with a VARIANT's numbers read as such, by its values' `type_of`.
+
+    And as one SUM or AVG of DOUBLEs, if it is one, for its `_scale`; and whether it's exact (`exact_total`).
+    """
+    aggregate = _with_numeric_extremes(aggregate, type_of)
+    cast = "cast it in the aggregate, e.g. SUM(CAST(x AS DOUBLE)),"
+    return (
+        reads_numbers(aggregate, type_of, cast),
+        reads_numbers(aggregate, type_of, cast, exact=False),
+        exact_total(aggregate, type_of, cast),
+    )
+
+
 def _with_numeric_extremes(aggregate: str, type_of: Callable[[str], str | None]) -> str:
     """Return `aggregate` with each MIN and MAX of a VARIANT it reads as a number by its numbers (`extreme`).
 
@@ -4547,9 +4653,8 @@ class ReconciliationCheck(TwoTableCheck):
         duckdb_client: duckdb.DuckDBPyConnection,
         type_of: Callable[[str, str], str | None] | None = None,
     ) -> None:
-        """Look up the types also of the values whose MIN or MAX an aggregate reads as a number."""
+        """Look up the types also of what the aggregates compare and calculate with."""
         super().read_column_types(duckdb_client, type_of)
-        types = {table: dict(columns) for table, columns in self._column_types.items()}
         for side, table, aggregate in (
             ("left", self.left_table, self.aggregate),
             ("right", self.right_table, self.aggregate_right or self.aggregate),
@@ -4557,16 +4662,8 @@ class ReconciliationCheck(TwoTableCheck):
             # Computed at its source, by the types there (`remote_query`)
             if side in self.remote_sides:
                 continue
-            read = _extremes_read_as_numbers(self._in_memory_sql(aggregate, table))
-            configured = _extremes_read_as_numbers(CustomSqlCheck.COLUMN_PLACEHOLDER.sub(r"\1", aggregate))
-            for found, named in zip(read, configured, strict=False):
-                type_ = (
-                    bound_type(duckdb_client, found.value, self.table_ref(table))
-                    if type_of is None
-                    else type_of(table, named.value.strip())
-                )
-                types.setdefault(table, {}).setdefault(found.value, type_)
-        self._column_types = types
+            with self._types_of_sql(duckdb_client, table, aggregate, type_of) as read:
+                _by_numbers(self._in_memory_sql(aggregate, table), read)
 
     def _in_memory_sql(self, sql: str, table: str) -> str:
         """Return `sql` with its `{column:...}` placeholders replaced with the names of `table`'s columns in memory."""
@@ -4589,8 +4686,9 @@ class ReconciliationCheck(TwoTableCheck):
         (aggregate,) = self.remote_expressions(side, dialect)
         filters = self.filters_left if side == "left" else self.filters_right
         where = self.assemble_where_statement(filters, strip_dotted_columns=False, dialect=dialect)
-        scale, summed = self._scale(aggregate, dialect)
-        aggregate = _with_numeric_extremes(aggregate, dialect.type_of)
+        aggregate, scaled, exact = _by_numbers(aggregate, dialect.type_of)
+        scale, summed = self._scale(scaled, dialect)
+        scale = self._scale_unless(exact, scale)
         # The aggregate on lines of its own: a trailing comment in it ends at its line
         return f"""
         SELECT
@@ -4656,6 +4754,14 @@ class ReconciliationCheck(TwoTableCheck):
         function, magnitude = found
         return f"{function}({magnitude})", f"COUNT(NULLIF({magnitude}, 0))"
 
+    def _scale_unless(self, exact: str | None, scale: str) -> str:
+        """Return `scale`, or -inf if the aggregate is `exact` (SQL), though a DOUBLE: a sum of a VARIANT's integers."""
+        return (
+            scale
+            if exact is None or self.difference != "relative"
+            else f"CASE WHEN {exact} THEN CAST('-inf' AS DOUBLE) ELSE {scale} END"
+        )
+
     @staticmethod
     def _aggregate(aggregate: str, option: str) -> str:
         """Return `aggregate` without a trailing semicolon; a KoalityError if it's blank or names a blank column."""
@@ -4695,9 +4801,11 @@ class ReconciliationCheck(TwoTableCheck):
         (n - 1) * 2^-53 of that, at most `FLOAT_TOLERANCE` of it; NULL without a scale, or of an exact aggregate
         (https://github.com/ottogroup/koality/issues/676).
         """
-        inexact = "typeof(koality_value) IN ('DOUBLE', 'FLOAT')"
         # TRY_CAST: a source may stage a NULL without a scale as text (e.g. Snowflake's)
         scale = "TRY_CAST(koality_scale AS DOUBLE)"
+        inexact = "typeof(koality_value) IN ('DOUBLE', 'FLOAT')"
+        # With a scale of `_scale_unless` there's no such error
+        unless_exact = f"{inexact} AND COALESCE({scale}, 0) >= 0"
         summed = "TRY_CAST(koality_summed AS BIGINT)"
         bound = f"LEAST(GREATEST({summed} - 1, 0) * {self.UNIT_ROUNDOFF}, {self.FLOAT_TOLERANCE})"
         error = f"IF({inexact} AND isfinite({scale}), {bound} * {scale}, NULL) AS koality_error"
@@ -4705,23 +4813,24 @@ class ReconciliationCheck(TwoTableCheck):
             return f"""
                 SELECT
                     CAST(koality_value AS DOUBLE) AS koality_value,
-                    {inexact} AS koality_inexact,
+                    {unless_exact} AS koality_inexact,
                     {error}
                 FROM
                     {remote}"""
         table = self.left_table if side == "left" else self.right_table
         aggregate = self.aggregate if side == "left" else self.aggregate_right or self.aggregate
         filters = self.filters_left if side == "left" else self.filters_right
-        aggregate, magnitude, summed = (
-            self._in_memory_sql(sql, table) for sql in (aggregate, *self._scale(aggregate, DUCKDB_DIALECT))
-        )
-        aggregate = _with_numeric_extremes(aggregate, self.in_memory_dialect(table).type_of)
+        in_memory = self._in_memory_sql(aggregate, table)
+        by_numbers, scale_of, exact = _by_numbers(in_memory, self.in_memory_dialect(table).type_of)
+        scaled = self._scale(aggregate if by_numbers == in_memory else scale_of, DUCKDB_DIALECT)
+        magnitude, summed = (self._in_memory_sql(sql, table) for sql in scaled)
+        aggregate, magnitude = by_numbers, self._scale_unless(exact, magnitude)
         # On lines of its own: a trailing comment in the aggregate ends at its line. As a scalar subquery: DuckDB
         # rejects more than one row (e.g. of a column that isn't aggregated) instead of comparing an arbitrary one
         return f"""
                 SELECT
                     CAST(koality_value AS DOUBLE) AS koality_value,
-                    {inexact} AS koality_inexact,
+                    {inexact if exact is None else unless_exact} AS koality_inexact,
                     {error}
                 FROM (
                     SELECT koality_side.* FROM (SELECT (
@@ -5212,12 +5321,16 @@ class RelCountChangeCheck(DataQualityCheck):
             return "row_count_change"
         return f"{self.name_part(self.check_column)}_{'' if self.distinct else 'value_'}count_change"
 
+    def typed_columns(self) -> list[str]:
+        """Return the check column."""
+        return self._own_column()
+
     def count_statement(self) -> str:
         """Return the count per day: of rows, of the column's distinct values, or of its non-NULL values."""
         if self.check_column == "*":
             return "COUNT(*)"
         if self.distinct:
-            return f"COUNT(DISTINCT {self.in_memory_column})"
+            return f"COUNT(DISTINCT {self._distinct(self.in_memory_column)})"
         return f"COUNT({self.in_memory_column})"
 
     def assemble_query(self) -> str:
@@ -5429,6 +5542,10 @@ class RelChangeCheck(DataQualityCheck):
                 raise self._text_order_error(type_)
         return super()._check(duckdb_client, query)
 
+    def typed_columns(self) -> list[str]:
+        """Return the check column."""
+        return self._own_column()
+
     def _days(self) -> str:
         """Return the CTE `days`: the aggregate (`koality_value`) of each day (`koality_day`) of the window."""
         column = "*" if self.check_column == "*" else self.in_memory_column
@@ -5437,6 +5554,11 @@ class RelChangeCheck(DataQualityCheck):
             type_ = self.in_memory_dialect().type_of(column)
             function: Literal["MIN", "MAX"] = "MIN" if self.aggregate == "min" else "MAX"
             aggregate = extreme(function, column, type_, "set `cast: DOUBLE` on the check")
+        elif self.aggregate in ("sum", "avg"):
+            total: Literal["SUM", "AVG"] = "SUM" if self.aggregate == "sum" else "AVG"
+            aggregate = self._total(total, column, self.in_memory_dialect())
+        elif self.aggregate == "distinct_count":
+            aggregate = self.AGGREGATES[self.aggregate].format(self._distinct(column))
         date_column = f"{self.in_memory_day}"
         where = self._where(self.filters)
         where = "AND\n" + where.removeprefix("WHERE\n") if where else ""
@@ -5454,10 +5576,6 @@ class RelChangeCheck(DataQualityCheck):
                 GROUP BY
                     {date_column}
             )"""
-
-    def compares(self) -> list[tuple[str, object]]:
-        """Return a number, as the smallest or largest value of a day is one."""
-        return [(">", 0)] if self.aggregate in ("min", "max") else []
 
     def _compared(self, day: str = "koality_day") -> str:
         """Return whether `day` is one the checked day is compared with: before it, every `period`th day."""
@@ -5774,7 +5892,11 @@ class IqrOutlierCheck(ColumnTransformationCheck):
         ]
         if not bounds:
             return None
-        return "The day's values outside the bounds", self.values_query(" OR ".join(bounds), order=number)
+        return "The day's values outside the bounds", self.values_query(
+            " OR ".join(bounds),
+            order=number,
+            descending=False,
+        )
 
     def assemble_data_exists_query(self) -> str:
         """Assemble the query to check if data exists for IQR outlier detection."""
@@ -6561,7 +6683,10 @@ class CustomSqlCheck(DataQualityCheck):
 
     def assemble_query(self) -> str:
         """Return `sql` with its placeholders replaced, as one value cast to DOUBLE (non-numeric text errors)."""
-        sql = self.with_placeholders(self.sql)
+        return self._as_value(self.with_placeholders(self.sql))
+
+    def _as_value(self, sql: str) -> str:
+        """Return the query of the value `sql` selects, as a DOUBLE."""
         # As a scalar subquery: DuckDB rejects more than one row or column
         return f"""
         SELECT
@@ -6645,7 +6770,8 @@ class ConditionCheck(CustomSqlCheck):
             database_provider=database_provider,
             table=table,
             name=name,
-            sql=f"SELECT AVG(IF({self.meets()}, 1, 0)) FROM {{table}} {{where}}",
+            # On lines of its own: a trailing comment in the condition ends at its line
+            sql=f"SELECT AVG(IF(COALESCE((\n{self.condition}\n), FALSE), 1, 0)) FROM {{table}} {{where}}",
             lower_threshold=lower_threshold,
             upper_threshold=upper_threshold,
             columns=columns,
@@ -6655,13 +6781,39 @@ class ConditionCheck(CustomSqlCheck):
 
     def failing_row_condition(self) -> str:
         """Return a row not meeting the condition (a NULL one included), or meeting it if too many do."""
-        meets = self.with_placeholders(self.meets())
+        meets = self.meets()
         return meets if self.crossed == "upper" else f"NOT {meets}"
 
     def meets(self) -> str:
         """Return whether a row meets the condition, FALSE (not NULL) for a NULL condition."""
+        condition = self._by_numbers(self.with_placeholders(self.condition), self.in_memory_dialect().type_of)
         # On lines of its own: a trailing comment in the condition ends at its line
-        return f"COALESCE((\n{self.condition}\n), FALSE)"
+        return f"COALESCE((\n{condition}\n), FALSE)"
+
+    @staticmethod
+    def _by_numbers(condition: str, type_of: Callable[[str], str | None]) -> str:
+        """Return `condition` with a VARIANT's numbers read as such (`koality.variant`)."""
+        return reads_numbers(condition, type_of, "cast it in the condition, e.g. CAST(x AS DOUBLE),")
+
+    def assemble_query(self) -> str:
+        """Assemble the query of the share of the rows that meet the condition."""
+        share = f"SELECT AVG(IF({self.meets()}, 1, 0)) FROM {self.table_ref(self.table)} {self.where_statement()}"
+        return self._as_value(share)
+
+    def typed_columns(self) -> list[str]:
+        """Return the columns listed with the failing rows."""
+        return self.columns or []
+
+    def read_column_types(
+        self,
+        duckdb_client: duckdb.DuckDBPyConnection,
+        type_of: Callable[[str, str], str | None] | None = None,
+    ) -> None:
+        """Look up the types also of what the condition compares and calculates with."""
+        super().read_column_types(duckdb_client, type_of)
+        condition = self.with_placeholders(self.condition)
+        with self._types_of_sql(duckdb_client, self.table, self.condition, type_of) as read:
+            self._by_numbers(condition, read)
 
     def diagnostics_query(self) -> tuple[str, str] | None:
         """Return the most frequent combinations of `columns` among the rows not meeting the condition.
@@ -6676,9 +6828,7 @@ class ConditionCheck(CustomSqlCheck):
         where = f"{where}\n    AND {condition}" if where else f"WHERE\n    {condition}"
         # Named as configured (a column `count` suffixed), so struct fields `a.id` and `b.id` stay apart in the rows
         names = [quote_identifier(name) for name in _diagnostics_names(self.columns)]
-        columns = ", ".join(
-            f"{self.read_name(column)} AS {name}" for column, name in zip(self.columns, names, strict=True)
-        )
+        columns, group_by, order_by = self._combinations([self.read_name(column) for column in self.columns], names)
         return (
             description,
             f"""
@@ -6688,8 +6838,8 @@ class ConditionCheck(CustomSqlCheck):
         FROM
             {self.table_ref(self.table)}
         {where}
-        GROUP BY ALL
-        ORDER BY count DESC, {", ".join(f"{name} NULLS FIRST" for name in names)}
+        GROUP BY {group_by}
+        ORDER BY count DESC, {order_by}
         LIMIT {self.diagnostics_sample_size}
         """,
         )
@@ -6801,25 +6951,27 @@ class DriftCheck(DataQualityCheck):
         """Return the date filter's column cast to a date, flattened as fetched (see `in_memory_date_column`)."""
         return f"{self.in_memory_day}"
 
-    def compares(self) -> list[tuple[str, object]]:
-        """Return a number, as the KS statistic and bins order the values."""
-        return [(">", 0)] if self.method == "ks" or self.bins else []
+    def typed_columns(self) -> list[str]:
+        """Return the check column."""
+        return self._own_column()
 
     def _rows(self) -> str:
         """Return the CTEs `days` (the rows: `is_current` and `value`) and `counts` (each side's number of rows)."""
         date_column = self._date_column()
         day = self._day()
         value = self.in_memory_column
-        if self.compares() and self.in_memory_dialect().type_of(value) == "VARIANT":
+        shown = ""
+        if self._is_variant:
             # Bins are of DOUBLEs
-            value = same_kind_of_number(value) if self.bins else numbers_first(value)
+            value = same_kind_of_number(value) if self.bins else distinct_key(value)
+            shown = f",\n                {self.in_memory_column} AS shown"
         where = self._where(self.filters)
         where = "AND " + where.removeprefix("WHERE\n") if where else ""
         return f"""
         days AS (
             SELECT
                 {date_column} = {day} AS is_current,
-                {value} AS value
+                {value} AS value{shown}
             FROM
                 {self.table_ref(self.table)}
             WHERE
@@ -6931,7 +7083,7 @@ class DriftCheck(DataQualityCheck):
         {self._rows()},{binning}
         shares AS (
             SELECT
-                value,{raw}
+                value,{"MIN(shown) AS shown," if self._is_variant and not self.bins else ""}{raw}
                 {actual} AS actual,
                 {expected} AS expected
             FROM
@@ -7046,7 +7198,7 @@ class DriftCheck(DataQualityCheck):
         query = f"""
         {self._psi_shares(unclamped=True)}
         SELECT
-            value,
+            {"shown AS value" if self._is_variant else "value"},
             ROUND(share, 4) AS share,
             ROUND(reference_share, 4) AS reference_share
         FROM
@@ -7054,7 +7206,7 @@ class DriftCheck(DataQualityCheck):
         WHERE
             actual <> expected
         ORDER BY
-            (actual - expected) * LN(actual / expected) DESC, value
+            (actual - expected) * LN(actual / expected) DESC, {"shares.value" if self._is_variant else "value"}
         LIMIT {self.diagnostics_sample_size}
         """
         return "Values whose share changed the most (share, reference share)", query

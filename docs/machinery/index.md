@@ -17,6 +17,7 @@ This section contains the complete API reference for Koality.
 ### Utilities
 
 - [comparison](comparison.md) - How a column is compared with a value or column of another type
+- [variant](variant.md) - How your SQL reads a `VARIANT` column's numbers
 - [utils](utils.md) - Utility functions
 - [exceptions](exceptions.md) - Exception classes
 - [cli](cli.md) - Command-line interface

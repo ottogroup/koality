@@ -1159,6 +1159,16 @@ Types of changes:
   of a `DriftCheck` with `method: ks` or `bins`. A column whose numbers are of one type keeps its result. A value that
   isn't a number (e.g. a date, or text) is an `ERROR` that names the `cast`, but not in a `DriftCheck`
   ([#850](https://github.com/ottogroup/koality/issues/850))
+- Every check reads a `VARIANT` column's numbers as numbers, as it reads a `DOUBLE` column's
+  ([#851](https://github.com/ottogroup/koality/issues/851)):
+  - `SumCheck`, `RelChangeCheck` with `sum` or `avg` and a `ReconciliationCheck`'s aggregate calculate with them as
+    `DOUBLE`s: DuckDB rounded each to an integer, so three 9.5 summed to 30
+  - equal numbers of two types, e.g. 1 and 1.0, are one value: for `DuplicateCheck`, `DistinctRatioCheck`,
+    `OccurrenceCheck`, `CountCheck`, `RelCountChangeCheck` and `RelChangeCheck` of distinct values, `ValueSetCheck`
+    with `reference_days`, `DriftCheck`, the values diagnostics list, and an identifier filter's `each` with
+    `value: "*"`
+  - a `ConditionCheck`'s condition compares and calculates with them, e.g. `x > 4.6`; a `CustomSqlCheck` still runs its
+    SQL as you wrote it, so cast there, e.g. `SUM(CAST(x AS DOUBLE))`
 
 ### Security
 

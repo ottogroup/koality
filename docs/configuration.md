@@ -1031,6 +1031,21 @@ Where it's an `ERROR`, or to compare otherwise, cast the column: with `cast` for
 Parquet) and for the fetched rows; a filter sent to BigQuery, Snowflake or Redshift is first applied by that
 database's own rules ([#843](https://github.com/ottogroup/koality/issues/843)).
 
+### `VARIANT` Columns
+
+Every check reads a `VARIANT` column's numbers as it reads those of a `DOUBLE` column, whatever their types: it
+calculates and orders with their values, and 1 and 1.0 are one value. DuckDB itself would round them to integers to
+calculate with them, and order and tell them apart by their types. Where a check needs a number, any other value is an
+`ERROR` that names the `cast`; a [`SumCheck`](checks/sum.md) and others that calculate also take `true` as 1 and text
+that is a number.
+
+It also holds for a [`ConditionCheck`](checks/condition.md)'s condition and a
+[`ReconciliationCheck`](checks/reconciliation.md)'s aggregate, but not in their subqueries and window functions. In
+conditions joined by `AND` or `OR`, a value that isn't a number meets no comparison with one, so that another condition
+can leave it out, e.g. `variant_typeof(x) <> 'VARCHAR' AND x > 4`. It's still an `ERROR` where the comparison is part of
+another expression, e.g. `COALESCE(x > 4, FALSE)`. A [`CustomSqlCheck`](checks/custom_sql.md) runs its SQL as you wrote
+it: cast the column there, e.g. `SUM(CAST(x AS DOUBLE))` ([#851](https://github.com/ottogroup/koality/issues/851)).
+
 ### Default Filters
 
 Filters can be defined at any level (global defaults, bundle defaults, or individual checks) and are merged with inheritance:
