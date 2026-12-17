@@ -389,6 +389,19 @@ def test_bigquery_query_dollar_tag_does_not_occur_in_query(query: str, expected_
     assert client.bigquery == [f"SELECT * FROM bigquery_query('o''x', {expected_tag}{query}{expected_tag})"]  # noqa: S608
 
 
+def test_a_query_of_several_statements_isn_t_run() -> None:
+    """DuckDB would run each and return the last one's result (https://github.com/ottogroup/koality/issues/792)."""
+    conn = duckdb.connect()
+
+    with pytest.raises(duckdb.ParserException, match="another statement"):
+        execute_query("SELECT 1; CREATE TABLE made AS SELECT 2", conn, None, None)
+
+    assert conn.execute("SELECT COUNT(*) FROM duckdb_tables()").fetchall() == [(0,)]
+    # One statement: a semicolon in a string, at the end, or in a comment
+    for query in ("SELECT ';'", "SELECT ';';", "SELECT ';' -- a; b"):
+        assert execute_query(query, conn, None, None).fetchall() == [(";",)]
+
+
 def test_bigquery_query_options_are_passed_to_reads_only() -> None:
     """Test that a BigQuery backend's query_options are appended to bigquery_query calls, not bigquery_execute."""
 
