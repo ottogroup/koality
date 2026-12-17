@@ -781,7 +781,8 @@ def _parse_variables(variables: tuple[str, ...] | list[str]) -> dict[str, str]:
     result = {}
     for var in variables:
         if "=" not in var:
-            msg = f"Invalid variable format: '{var}'. Expected format: VAR_NAME=value"
+            # Not repeated: it may be a secret given without its name, as in DATABASE_SETUP_VARIABLES
+            msg = "Invalid variable format: one has no '='. Expected format: VAR_NAME=value"
             raise click.BadParameter(msg)
         name, value = var.split("=", 1)
         result[name.strip()] = value.strip()
@@ -850,8 +851,9 @@ def _apply_overwrites_to_dict(config_dict: dict[str, Any], overwrites: list[tupl
     - Filter value: filters.partition_date=2023-01-01 -> defaults.filters.partition_date.value
     - Explicit defaults: defaults.identifier_format=column_name -> defaults.identifier_format
     - Bundle default: check_bundles.bundle_name.monitor_only=true -> bundle.defaults.monitor_only
-    - Bundle filter: check_bundles.bundle_name.filters.date=x -> bundle.defaults.filters.date.value; of a filter
-      neither defaults have, each of the bundle's checks' filters.date.value (also check_bundles.bundle_name.date=x)
+    - Bundle filter: check_bundles.bundle_name.filters.date=x (or check_bundles.bundle_name.date=x) ->
+      bundle.defaults.filters.date.value; of a filter neither defaults have (or the bundle drops), each of the
+      bundle's checks' filters.date.value
     - Check field: check_bundles.bundle_name.0.table=x -> bundle.checks[0].table
     - Check filter: check_bundles.bundle_name.0.filters.date=x -> bundle.checks[0].filters.date.value
 
@@ -919,31 +921,40 @@ def _apply_single_overwrite(  # noqa: C901 - a branch per level
             raise click.BadParameter(msg)
 
         bundle_name = ".".join(parts[1:end])
-        bundle_idx = bundle_lookup[bundle_name]
-        bundle = config_dict["check_bundles"][bundle_idx]
+        _own_copy(config_dict, "check_bundles")
+        bundle = _own_copy(config_dict["check_bundles"], bundle_lookup[bundle_name])
         remaining = parts[end:]
 
         # Check if next part is a check index
         if remaining and remaining[0].isdecimal():
             check_idx = int(remaining[0])
-            checks = bundle.get("checks")
-            if not isinstance(checks, list):
+            if not isinstance(bundle.get("checks"), list):
                 # Left for the config's validation to report
                 return
+            checks = _own_copy(bundle, "checks")
             num_checks = len(checks)
             if check_idx >= num_checks:
                 msg = f"Check index {check_idx} out of range for bundle '{bundle_name}' (has {num_checks} checks)"
                 raise click.BadParameter(msg)
-            check = bundle["checks"][check_idx]
+            check = _own_copy(checks, check_idx)
             _inherit_mapping(check, remaining[1:], bundle, config_dict)
             _set_value_at_path(check, remaining[1:], value, is_check_level=True, path=path)
         elif not _set_bundle_filter(config_dict, bundle, remaining, value, path):
             # Bundle-level defaults
             if bundle.get("defaults") is None:
                 bundle["defaults"] = {}
+            defaults = _own_copy(bundle, "defaults")
+            if (
+                len(remaining) == 1
+                and remaining[0] not in _KNOWN_CHECK_FIELDS
+                and _defaults_filter(config_dict, "filters", remaining[0])
+            ):
+                # As its path, filters.<name>: the bundle's value of it
+                # (https://github.com/ottogroup/koality/issues/805)
+                remaining = ["filters", *remaining]
             # As for a check, from the global defaults (https://github.com/ottogroup/koality/issues/469)
-            _inherit_mapping(bundle["defaults"], remaining, config_dict)
-            _set_value_at_path(bundle["defaults"], remaining, value, is_check_level=False, path=path)
+            _inherit_mapping(defaults, remaining, config_dict)
+            _set_value_at_path(defaults, remaining, value, is_check_level=False, path=path)
         return
 
     # Handle explicit defaults prefix (optional but supported)
@@ -952,7 +963,7 @@ def _apply_single_overwrite(  # noqa: C901 - a branch per level
         if config_dict.get("defaults") is None:
             config_dict["defaults"] = {}
         _reject_unknown_name(config_dict, parts[1:], path)
-        _set_value_at_path(config_dict["defaults"], parts[1:], value, is_check_level=False, path=path)
+        _set_value_at_path(_own_copy(config_dict, "defaults"), parts[1:], value, is_check_level=False, path=path)
         return
 
     name = parts[0]
@@ -970,7 +981,25 @@ def _apply_single_overwrite(  # noqa: C901 - a branch per level
     if config_dict.get("defaults") is None:
         config_dict["defaults"] = {}
     _reject_unknown_name(config_dict, parts, path)
-    _set_value_at_path(config_dict["defaults"], parts, value, is_check_level=False, path=path)
+    _set_value_at_path(_own_copy(config_dict, "defaults"), parts, value, is_check_level=False, path=path)
+
+
+def _own_copy(parent: Any, key: str | int) -> Any:  # noqa: ANN401 - a level of the raw config
+    """Replace the mapping or list at `key` of `parent` by a copy of its own, and return it (another value as it is).
+
+    Each level an overwrite goes into is copied so before it's set: a YAML alias (`*name`) or merge (`<<: *name`)
+    shares it with other bundles or checks, which keep their value
+    (https://github.com/ottogroup/koality/issues/797).
+    """
+    if isinstance(parent[key], dict | list):
+        parent[key] = copy.copy(parent[key])
+    return parent[key]
+
+
+def _drops(level: object, name: str) -> bool:
+    """Return whether the `drop_filters` of `level` (a bundle's defaults or a check) name the filter `name`."""
+    dropped = _names(level.get("drop_filters")) if isinstance(level, dict) else None
+    return isinstance(dropped, list) and name in dropped
 
 
 def _set_bundle_filter(
@@ -983,9 +1012,10 @@ def _set_bundle_filter(
     """Set a filter only the bundle's checks have; return whether it did (else the bundle's defaults take `parts`).
 
     `parts` follow the bundle's name: a filter's name (`shop`), or its path (`filters.shop`, `filters.shop.column`).
-    A filter neither the bundle's nor the global defaults have, but some of the bundle's checks do: each of those
-    checks gets the value, as `-o check_bundles.<bundle>.<index>.<name>` would set it
-    (https://github.com/ottogroup/koality/issues/786).
+    A filter neither the bundle's nor the global defaults have (or that the bundle drops), but some of the bundle's
+    checks do: each of those checks gets the value, as `-o check_bundles.<bundle>.<index>.<name>` would set it. So
+    does a check that takes a filter its bundle drops from the global defaults again (by a `drop_filters` of its own)
+    (https://github.com/ottogroup/koality/issues/786, https://github.com/ottogroup/koality/issues/805).
     """
     if parts and parts[0] in ("filters", "filters_left", "filters_right") and len(parts) >= 2:  # noqa: PLR2004
         key, name, field = parts[0], parts[1], parts[2:]
@@ -993,20 +1023,23 @@ def _set_bundle_filter(
         key, name, field = "filters", parts[0], []
     else:
         return False
-    if _defaults_filter(bundle, key, name) or _defaults_filter(config_dict, key, name):
+    global_filter = _defaults_filter(config_dict, key, name)
+    # drop_filters is of `filters` alone
+    dropped = key == "filters" and _drops(bundle.get("defaults"), name)
+    if _defaults_filter(bundle, key, name) or (global_filter and not dropped):
         return False
-    checks = bundle.get("checks")
-    if not isinstance(checks, list):
+    if not isinstance(bundle.get("checks"), list):
         return False
-    # The bundle's own copies: a YAML alias may share its checks, or their filters, with other bundles
-    bundle["checks"] = checks = list(checks)
+    checks = _own_copy(bundle, "checks")
     found = False
     for index, check in enumerate(checks):
-        filters = check.get(key) if isinstance(check, dict) else None
-        if not isinstance(filters, dict) or name not in filters:
+        if not isinstance(check, dict):
             continue
-        checks[index] = copy.deepcopy(check)
-        _set_value_at_path(checks[index], [key, name, *field], value, is_check_level=True, path=path)
+        filters = check.get(key)
+        takes_again = global_filter and "drop_filters" in check and not _drops(check, name)
+        if not takes_again and not (isinstance(filters, dict) and name in filters):
+            continue
+        _set_value_at_path(_own_copy(checks, index), [key, name, *field], value, is_check_level=True, path=path)
         found = True
     return found
 
@@ -1228,7 +1261,7 @@ def _set_value_at_path(
     # Inside a check's mapping (e.g. diagnostics), an unknown field isn't a filter's name
     # (https://github.com/ottogroup/koality/issues/438)
     _set_value_at_path(
-        target[parts[0]],
+        _own_copy(target, parts[0]),
         parts[1:],
         value,
         is_check_level=False,
@@ -1257,7 +1290,7 @@ def _set_filter_field(
     """
     if key not in target:
         target[key] = {}
-    filters = target[key]
+    filters = _own_copy(target, key)
     if not isinstance(filters, dict):
         # Left for the config's validation to report
         return
@@ -1272,7 +1305,7 @@ def _set_filter_field(
         filters[filter_name] = {field_name: value}
         return
 
-    filter_config = filters[filter_name]
+    filter_config = _own_copy(filters, filter_name)
     if isinstance(filter_config, dict):
         filter_config[field_name] = value
     elif field_name == "value":
@@ -1304,12 +1337,7 @@ def _set_single_field(
     # Check if this is a filter name (backward compatibility)
     filters = target.get("filters")
     if isinstance(filters, dict) and field_name in filters:
-        filter_config = filters[field_name]
-        # Read as a list where the check's filter, merged from the defaults, takes one (`OverwrittenFilterValue`)
-        if isinstance(filter_config, dict):
-            filter_config["value"] = OverwrittenFilterValue(value)
-        else:
-            filters[field_name] = OverwrittenFilterValue(value)
+        _set_filter_field(target, field_name, "value", value)
     elif (
         is_check_level
         and field_name not in _KNOWN_CHECK_FIELDS
@@ -1901,12 +1929,6 @@ def explain(  # noqa: C901, PLR0912
         # Keep the traceback, but exit with 2 like `koality run` instead of Click's 1
         click.echo(_mask_variables(escaped_traceback(e), variables), err=True)
         raise SystemExit(EXIT_ERROR) from e
-    # Plans and plan errors may repeat what database_setup attached, so variable values are masked in them as in
-    # error messages; masking the whole output would also hide the config's own text and could break the JSON
-    for entry in [*explanation["checks"], *explanation["fetch_queries"]]:
-        for key in ("plan", "plan_error"):
-            if entry.get(key):
-                entry[key] = _mask_variables(entry[key], variables)
     _echo_escaped(to_json(explanation) if output_format == "json" else to_text(explanation))
     if (price_per_tib is not None or compare_aggregate_at_source) and explanation["cost"] is None:
         entries = [*explanation["checks"], *explanation["fetch_queries"]]

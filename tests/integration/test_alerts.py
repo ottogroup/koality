@@ -661,3 +661,86 @@ def test_changes_and_recovered_need_a_result_table() -> None:
                     "check_bundles": [{"name": "b", "checks": [{**PASSING, "table": "orders"}]}],
                 },
             )
+
+
+@pytest.mark.parametrize("results_fail", [False, True])
+def test_include_values_false_keeps_the_datas_values_out(
+    webhook: Webhook,
+    monkeypatch: pytest.MonkeyPatch,
+    results_fail: bool,  # noqa: FBT001
+) -> None:
+    """No value of the data is in any alert, whatever the check's result (https://github.com/ottogroup/koality/issues/740).
+
+    Not from diagnostics, failing keys, an error quoting a value, a value that's not a number, or an identifier read
+    from the data (`each` with `*`); nor in the alert about a run that failed writing its results.
+    """
+    setup = """
+    CREATE TABLE customers AS SELECT DATE '2024-01-10' AS d, * FROM (VALUES
+        (1, 'jane.doe@example', 'jane.doe'), (2, 'j.jane@example.org', 'jane.smith')
+    ) v(id, email, login);
+    """
+    email = {"check_column": "email", "lower_threshold": 1}
+    checks = [
+        {
+            "check_type": "RegexMatchCheck",
+            **email,
+            "regex_to_match": r"\.org$",
+            "diagnostics": {"key_columns": ["login"]},
+        },
+        {"check_type": "RegexMatchCheck", **email, "regex_to_match": r"\.org$", "severity": "warning"},
+        {"check_type": "AverageCheck", **email},
+        {"check_type": "MaxCheck", **email},
+        {"check_type": "ConditionCheck", "name": "ids", "condition": "CAST(email AS INT) > 0", "lower_threshold": 1},
+        {
+            "check_type": "CountCheck",
+            "check_column": "*",
+            "lower_threshold": 5,
+            "filters": {"login": {"column": "login", "type": "identifier", "each": True, "value": "*"}},
+        },
+        {
+            "check_type": "CountCheck",
+            "check_column": "*",
+            "lower_threshold": 1,
+            "filters": {"login": {"column": "login", "type": "identifier", "value": "jane.nobody"}},
+        },
+    ]
+    types = ["slack", "teams", "webhook"]
+    config = Config.model_validate(
+        {
+            "name": "customers",
+            "database_setup": setup,
+            "database_accessor": "",
+            "defaults": {
+                "alerts": [
+                    {"type": type_, "url": f"{webhook.url}/{path}/{type_}", "include_values": include}
+                    for path, include in (("none", False), ("all", True))
+                    for type_ in types
+                ],
+                "filters": {"day": {"column": "d", "value": "2024-01-10", "type": "date"}},
+            },
+            "check_bundles": [{"name": "customers", "defaults": {"table": "customers"}, "checks": checks}],
+        },
+    )
+    with CheckExecutor(config) as executor:
+        if results_fail:
+            executor.persist_results = True
+
+            def fail() -> None:
+                msg = "Could not persist results: jane.doe"
+                raise DatabaseError(msg)
+
+            monkeypatch.setattr(executor, "load_to_database", fail)
+            with pytest.raises(DatabaseError):
+                executor.run()
+        else:
+            executor.run()
+
+    for type_ in types:
+        assert webhook.bodies(f"/none/{type_}")
+        assert "jane" not in json.dumps(webhook.bodies(f"/none/{type_}"))
+        assert "jane" in json.dumps(webhook.bodies(f"/all/{type_}"))
+    bodies = webhook.bodies("/none/webhook")
+    assert len(bodies) == 1 + results_fail
+    for body in bodies:
+        results = [check["result"] for check in body["checks"]]
+        assert results == ["FAIL", "WARN", "ERROR", "ERROR", "ERROR", "FAIL", "FAIL", "FAIL"]

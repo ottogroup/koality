@@ -542,3 +542,34 @@ def test_relative_days_are_of_the_config_s_time_zone(tmp_path: Path, time_zone: 
     exit_code, report = _run(config_path, "--from", "yesterday", "--to", "yesterday")
     assert exit_code == EXIT_OK, report
     assert [check["date"] for check in report["checks"]] == [(today(time_zone) - dt.timedelta(days=1)).isoformat()]
+
+
+def test_a_bundles_overwrite_of_a_global_filter_by_its_name(tmp_path: Path) -> None:
+    """Only that bundle's checks read the other rows (https://github.com/ottogroup/koality/issues/805)."""
+    config_path = tmp_path / "checks.yaml"
+    config_path.write_text(
+        """
+name: t
+database_setup: "CREATE TABLE t AS FROM (VALUES ('A', DATE '2024-01-01'), ('B', DATE '2024-01-01'),
+  ('B', DATE '2024-01-01')) AS v(shop, d)"
+defaults:
+  check_type: CountCheck
+  table: t
+  check_column: "*"
+  lower_threshold: 1
+  filters:
+    day: {column: d, value: "2024-01-01", type: date}
+    shop: {column: shop, value: A, type: identifier}
+check_bundles:
+  - {name: a, checks: [{}]}
+  - {name: b, checks: [{}]}
+""",
+    )
+    report = tmp_path / "report.json"
+    args = ["run", "--config_path", str(config_path), "--format", "json", "--output", str(report)]
+
+    result = CliRunner().invoke(cli, [*args, "-o", "check_bundles.b.shop=B"])
+
+    assert result.exit_code == 0, result.output
+    checks = json.loads(report.read_text())["checks"]
+    assert [(check["identifier"], check["value"]) for check in checks] == [("shop=A", 1), ("shop=B", 2)]

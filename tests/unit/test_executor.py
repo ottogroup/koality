@@ -34,6 +34,7 @@ from koality.executor import (
     remote_fetch,
     source_fetch,
 )
+from koality.explain import explain
 from koality.models import Config, DatabaseProvider
 from koality.utils import fixed_run_day
 
@@ -1912,3 +1913,48 @@ def test_a_table_that_can_t_be_looked_up_is_reported_masked_and_whole() -> None:
     (problem,) = executor.find_missing_columns()
 
     assert problem.endswith("can't be read: IO Error: orders: login with key '***' refused: try again")
+
+
+@pytest.mark.unit
+def test_masked_values_are_masked_for_python_callers(caplog: pytest.LogCaptureFixture) -> None:
+    """In the problems, the plans and the log (https://github.com/ottogroup/koality/issues/811)."""
+    value = "tenant-4711-key"
+    conn = duckdb.connect()
+    conn.execute(f"ATTACH ':memory:' AS \"{value}\"")
+    conn.execute("CREATE TABLE orders AS SELECT range::VARCHAR AS id, range AS other FROM range(9)")
+    conn.execute(f"CREATE VIEW v AS SELECT * FROM orders WHERE id || other <> '{value}'")  # noqa: S608 - the test's own value
+    config = Config.model_validate(
+        {
+            "name": "masked",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {
+                "table": "v",
+                "lower_threshold": 0,
+                "persist_results": True,
+                "result_accessor": "nope",
+                "result_table": "results",
+            },
+            "check_bundles": [{"name": "b", "checks": [{"check_type": "CountCheck", "check_column": "id"}]}],
+        },
+    )
+    executor = CheckExecutor(config, duckdb_client=conn, masked_values=(value,), send_alerts=False)
+
+    problems = executor.find_missing_columns()
+    explanation = explain(config, executor)
+
+    assert problems == [
+        "result_accessor: Database accessor 'nope' isn't an attached database; attached databases: ***.",
+    ]
+    assert "***" in explanation["checks"][0]["plan"]
+    assert value not in str(explanation)
+
+    def refused(table: str) -> list[str]:
+        msg = f"IO Error: {table}: key '{value}' refused"
+        raise duckdb.IOException(msg)
+
+    executor.backend.columns = refused  # ty: ignore[invalid-assignment]
+    with caplog.at_level("DEBUG", logger="koality.executor"):
+        assert executor_module._table_columns("v", executor.backend) is None  # noqa: SLF001
+    assert "key '***' refused" in caplog.text
+    assert value not in caplog.text

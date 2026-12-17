@@ -62,10 +62,12 @@ _NO_TYPEOF_AGGREGATES = frozenset({"clickhouse", "oracle"})
 # https://github.com/ottogroup/koality/issues/716)
 _BACKSLASH_ESCAPES = frozenset({"mysql", "postgres"})
 # Types of attached databases whose extension compares a FLOAT column with a filter's value it pushes into its scan in
-# double precision, where e.g. the stored 0.1 isn't 0.1 (https://github.com/ottogroup/koality/issues/702)
+# double precision, where e.g. the stored 0.1 isn't 0.1 (https://github.com/ottogroup/koality/issues/702,
+# https://github.com/duckdb/duckdb-mysql/issues/394, https://github.com/duckdb/duckdb-postgres/issues/688)
 _FLOAT_IN_DOUBLE = frozenset({"mysql", "postgres"})
 # Postgres's text types (by `pg_type.typname`) that compare otherwise than DuckDB, which reads them as VARCHAR: citext
-# case-insensitively, character(n) (bpchar) without trailing blanks (https://github.com/ottogroup/koality/issues/706)
+# case-insensitively, character(n) (bpchar) without trailing blanks (https://github.com/ottogroup/koality/issues/706,
+# https://github.com/duckdb/duckdb-postgres/issues/689)
 _POSTGRES_LOOSE_TEXT = ("citext", "bpchar")
 
 
@@ -153,6 +155,7 @@ def _negative_infinity(value: object) -> bool:
 # (https://github.com/ottogroup/koality/issues/679); the tables are created before it, as MySQL commits a CREATE at once
 _TRANSACTIONAL = frozenset({"duckdb", "ducklake", "mysql", "postgres", "sqlite"})
 # Types of attached databases whose extension drops a table it creates IF NOT EXISTS before creating it
+# (https://github.com/duckdb/duckdb-mysql/issues/393)
 _DROPS_ON_CREATE = frozenset({"mysql"})
 # SQLite's errors when another connection holds the lock a statement needs (SQLITE_BUSY, SQLITE_LOCKED)
 _LOCKED = ("database is locked", "database table is locked")
@@ -303,15 +306,16 @@ class DuckDBBackend(Backend):
         table, which koality's staged queries take: a text value with a backslash for MySQL and MariaDB, which read it
         as an escape, so another value, an invalid statement or one the value changes
         (https://github.com/ottogroup/koality/issues/701), and for Postgres, which may too (`_BACKSLASH_ESCAPES`);
-        negative infinity for Postgres, sent as `'inf'` (https://github.com/ottogroup/koality/issues/704).
+        negative infinity for Postgres, sent as `'inf'` (https://github.com/ottogroup/koality/issues/704,
+        https://github.com/duckdb/duckdb-postgres/issues/687).
 
         And by the type of a column the filter references (`_column_kinds_of`): "none" on a `FLOAT` column of MySQL,
         MariaDB or Postgres (`real`), compared there in double precision (https://github.com/ottogroup/koality/issues/702),
         and on a Postgres ENUM, whose `=`, `!=` or one-value `IN` the extension can't push and fails on
-        (https://github.com/ottogroup/koality/issues/705). On a Postgres `citext` or `character(n)` column, compared
-        there case-insensitively or without trailing blanks, as SQL Server's collation (`compares_text_exactly`):
-        `=`, `IN` and (but on `character(n)`) `LIKE` "wider", the others "none"
-        (https://github.com/ottogroup/koality/issues/706).
+        (https://github.com/ottogroup/koality/issues/705, https://github.com/duckdb/duckdb-postgres/issues/628). On a
+        Postgres `citext` or `character(n)` column, compared there case-insensitively or without trailing blanks, as SQL
+        Server's collation (`compares_text_exactly`): `=`, `IN` and (but on `character(n)`) `LIKE` "wider", the others
+        "none" (https://github.com/ottogroup/koality/issues/706).
         """
         at_source = SqlDialect.filter_at_source(self.for_table(table), config, table)
         values = filter_values(config)
@@ -885,8 +889,9 @@ class DuckDBBackend(Backend):
         except duckdb.Error as e:
             msg = f"Could not persist {what} to {target}"
             raise DatabaseError(msg) from e
-        # MySQL's extension sends a CREATE TABLE IF NOT EXISTS of a table it doesn't know as a DROP TABLE IF EXISTS,
-        # then the CREATE: of another run's table too, with its rows (https://github.com/ottogroup/koality/issues/678)
+        # MySQL's extension sends any CREATE TABLE IF NOT EXISTS as a DROP TABLE IF EXISTS, then the CREATE, so an
+        # existing table, e.g. one another run just created, loses its rows
+        # (https://github.com/duckdb/duckdb-mysql/issues/393, https://github.com/ottogroup/koality/issues/678)
         if_not_exists = "" if database[1] in _DROPS_ON_CREATE else "IF NOT EXISTS "
         return _Insert(
             what,
