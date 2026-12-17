@@ -1236,6 +1236,9 @@ Types of changes:
   or as merges (`<<: [*l1, *l1]`), no longer take twice the time and memory, or more, with each level, so a few lines
   can't hang `koality validate`; an alias inside what it names (`&a [*a]`) is a configuration error with its line and
   column, not a traceback ([#814](https://github.com/ottogroup/koality/issues/814))
+- A merge list (`<<: [*strict, *lenient]`) is read the same with every version of PyYAML: the first mapping that has a
+  key gives its value, also if a mapping is merged twice, for which PyYAML 6.0.5 takes a later mapping's
+  ([#880](https://github.com/ottogroup/koality/issues/880))
 - A query's error quoting a value of the data (e.g. a cast's `Could not convert string '...'`), and a webhook's answer
   to a failed alert, are logged and reported with their control characters escaped as a failed check's diagnostics
   show values (e.g. `\x1b`, `\n`): in the log, the `log_path` file, the Markdown report and the error of

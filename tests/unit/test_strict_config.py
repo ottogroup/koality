@@ -3,6 +3,7 @@
 
 import re
 from pathlib import Path
+from random import Random
 
 import pytest
 import yaml
@@ -923,18 +924,61 @@ def test_merges_of_merges_dont_double_their_keys() -> None:
 
 
 @pytest.mark.parametrize(
-    "text",
+    ("text", "last"),
     [
-        "a: &a {x: 1, y: 2}\nb: {<<: *a, y: 3, z: 4}",
-        "a: &a {x: 1, y: 2}\nb: &b {y: 5, w: 6}\nc: {z: 0, <<: [*a, *b], w: 7}",
-        "a: &a {x: 1, y: 2}\nb: &b {<<: *a, y: 5}\nc: {<<: [*a, *b, *a]}\nd: {<<: [*b, *a], x: 9}",
-        "a: &a {1: x, two: y}\nb: {true: z, <<: *a}",
-        "a: &a [1, 2]\nb: {c: *a, d: [*a, *a]}",
+        ("a: &a {x: 1, y: 2}\nb: {<<: *a, y: 3, z: 4}", {"x": 1, "y": 3, "z": 4}),
+        (
+            "a: &a {x: 1, y: 2}\nb: &b {y: 5, w: 6}\nc: {z: 0, <<: [*a, *b], w: 7}",
+            {"y": 2, "w": 7, "x": 1, "z": 0},
+        ),
+        ("a: &a {x: 1, y: 2}\nb: &b {<<: *a, y: 5}\nc: {<<: [*a, *b, *a]}", {"x": 1, "y": 2}),
+        # A mapping merged directly and by way of another one
+        ("a: &a {x: 1, y: 2}\nb: &b {<<: *a, y: 5}\nc: {<<: [*b, *a]}", {"x": 1, "y": 5}),
+        ("a: &a {x: 1, y: 2}\nb: &b {<<: *a, y: 5}\nc: {<<: [*b, *a], x: 9}", {"x": 9, "y": 5}),
+        ("a: &a {1: x, two: y}\nb: {true: z, <<: *a}", {1: "z", "two": "y"}),
+        ("a: &a [1, 2]\nb: {c: *a, d: [*a, *a]}", {"c": [1, 2], "d": [[1, 2], [1, 2]]}),
     ],
 )
-def test_aliases_and_merges_read_as_pyyaml_reads_them(text: str) -> None:
-    """Their keys in its order, with its values (https://github.com/ottogroup/koality/issues/814)."""
-    assert str(load_yaml(text)) == str(yaml.safe_load(text))
+def test_aliases_and_merges(text: str, last: dict) -> None:
+    """Its own keys win, then the first merged mapping that has one; not as PyYAML, whose versions differ.
+
+    https://github.com/ottogroup/koality/issues/814 and https://github.com/ottogroup/koality/issues/880.
+    """
+    # Their order too
+    assert str(list(load_yaml(text).values())[-1]) == str(last)
+
+
+def test_merges_follow_yamls_rule_whatever_pyyaml_does(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Random mappings that merge each other, some by several routes (https://github.com/ottogroup/koality/issues/880)."""
+
+    def fail(*_: object) -> None:
+        pytest.fail("PyYAML's flatten_mapping changes with its versions")
+
+    monkeypatch.setattr(yaml.SafeLoader, "flatten_mapping", fail)
+    random = Random(880)  # noqa: S311
+    for _ in range(300):
+        expected: dict[str, dict[str, int]] = {}
+        lines = []
+        for i in range(5):
+            own = {key: random.randint(0, 99) for key in random.sample("vwxyz", random.randint(0, 3))}
+            merged = random.choices(list(expected), k=random.randint(1, 3)) if expected else []
+            items = [f"{key}: {value}" for key, value in own.items()]
+            if merged:
+                items.insert(random.randint(0, len(items)), f"<<: [{', '.join(f'*{name}' for name in merged)}]")
+            lines.append(f"m{i}: &m{i} {{{', '.join(items)}}}")
+            values = dict(own)
+            for name in merged:
+                values = {**expected[name], **values}
+            expected[f"m{i}"] = values
+        text = "\n".join(lines)
+        assert load_yaml(text) == expected, text
+
+
+@pytest.mark.parametrize("merge", ["1", "[*a, 1]"])
+def test_a_merge_of_something_else_is_an_error(merge: str) -> None:
+    """As PyYAML's."""
+    with pytest.raises(ConfigSyntaxError, match="expected a mapping for merging, but found scalar"):
+        Config.from_yaml(f"a: &a {{x: 1}}\nb: {{<<: {merge}}}", path="checks.yaml")
 
 
 @pytest.mark.parametrize(
