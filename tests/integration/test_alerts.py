@@ -556,7 +556,8 @@ def test_recovered_alerts_on_a_check_that_passes_again(tmp_path: Path, webhook: 
     assert [check["previous_result"] for check in failed["checks"]] == [None, None]
     assert recovered["text"] == (
         "✅ koality: shop-checks\n2 checks: 2 passed, 0 failed, 0 errored.\n"
-        "- orders, check 1 (ValuesInSetCheck): passes again (last result: FAIL)"
+        "- orders, check 1 (ValuesInSetCheck): ALL: Metric status_values_in_set_ratio passes again on "
+        f"{recovered['checks'][1]['date']} (last result: FAIL)"
     )
     assert [check["previous_result"] for check in recovered["checks"]] == ["SUCCESS", "FAIL"]
 
@@ -573,7 +574,9 @@ def test_missing_data_that_stays_missing_isnt_a_change(tmp_path: Path, webhook: 
     missing, recovered = webhook.bodies("/hook")
     assert "No data in orders" in missing["text"]
     assert [check["previous_result"] for check in recovered["checks"]] == ["FAIL", "FAIL"]
-    assert recovered["text"].count("passes again (last result: FAIL)") == 2
+    day = recovered["checks"][0]["date"]
+    assert f"check 0 (CountCheck): ALL: Metric row_count passes again on {day} (last result: FAIL)" in recovered["text"]
+    assert f"check 1 (CountCheck): status=open: Metric row_count passes again on {day} (last" in recovered["text"]
 
 
 def test_alerts_without_changes_read_no_history(

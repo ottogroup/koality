@@ -8,10 +8,11 @@ import json
 import math
 import os
 import re
-from collections.abc import Callable, Hashable, Iterable, Mapping
+from collections.abc import Callable, Collection, Hashable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
+from logging import getLogger
 from pathlib import Path
 from types import UnionType
 from typing import Annotated, Any, ClassVar, Literal, NoReturn, Self, TypeAliasType, Union, get_args, get_origin
@@ -35,6 +36,8 @@ from pydantic import (
 )
 
 from koality.exceptions import ConfigError, ConfigSyntaxError, ConfigValidationError, wrapped_error
+
+log = getLogger(__name__)
 
 
 class _YamlLoader(yaml.SafeLoader):
@@ -377,7 +380,12 @@ def _any_close(names: list[str], valid: Iterable[str]) -> str:
     return next((hint for name in names if (hint := _did_you_mean(name, valid))), "")
 
 
-def _included_files(patterns: object, path: Path | str | None, *, include_outside: bool) -> list[Path]:
+def _included_files(  # noqa: C901
+    patterns: object,
+    path: Path | str | None,
+    *,
+    include_outside: bool,
+) -> list[Path]:
     """Return the files `include` (`patterns`) names, relative to the directory of `path`; see `include_bundles`."""
     patterns = [patterns] if isinstance(patterns, str) else patterns or []
     if not (
@@ -394,9 +402,25 @@ def _included_files(patterns: object, path: Path | str | None, *, include_outsid
     root = Path(os.path.realpath(directory))
     absolute = Path(os.path.normpath(directory.absolute()))
 
+    left_out: set[Path] = set()
+
     def inside(file: Path) -> bool:
         # Its resolved path (also of a symlink loop, which `Path.resolve` raises on), whether or not it exists
         return include_outside or Path(os.path.realpath(file)).is_relative_to(root)
+
+    def matched_inside(file: Path) -> bool:
+        # Of one a pattern matches by its name, not any symlink `**` finds: if outside, warned of
+        if inside(file):
+            return True
+        if file not in left_out:
+            left_out.add(file)
+            # Its checks, if any, don't run (https://github.com/ottogroup/koality/issues/870); whether or not it exists
+            log.warning(
+                "include leaves out %r, a symlink out of the configuration's directory; --include-outside reads it, if "
+                "you trust the configuration",
+                str(file),
+            )
+        return False
 
     def is_file(file: Path) -> bool:
         # Not a file outside the directory a pattern matches through a symlink in it, as if it weren't there: an error
@@ -416,8 +440,9 @@ def _included_files(patterns: object, path: Path | str | None, *, include_outsid
             or _detours(directory, parts[:fixed], (absolute, root))
         ):
             _refuse_outside(pattern, directory)
-        found = _matches(directory.joinpath(*parts[:fixed]), parts[fixed:], inside) if fixed < len(parts) else []
-        matched = [file for file in sorted(found, key=str) if is_file(file)]
+        start = directory.joinpath(*parts[:fixed])
+        found = _matches(start, parts[fixed:], inside, matched_inside) if fixed < len(parts) else []
+        matched = [file for file in sorted(found, key=str) if matched_inside(file) and file.is_file()]
         if not matched and is_file(literal):
             # A path with glob's special characters, e.g. bundles/[eu].yaml
             matched = [literal]
@@ -433,12 +458,17 @@ def _included_files(patterns: object, path: Path | str | None, *, include_outsid
     return files
 
 
-def _matches(start: Path, parts: tuple[str, ...], inside: Callable[[Path], bool]) -> list[Path]:
+def _matches(
+    start: Path,
+    parts: tuple[str, ...],
+    inside: Callable[[Path], bool],
+    matched_inside: Callable[[Path], bool],
+) -> list[Path]:
     """Return what a glob pattern's `parts` match below the directory `start`, as `glob.glob(recursive=True)` does.
 
-    But each directory once per part, however many symlinks lead to it, and only those `inside`: `glob.glob` follows a
-    symlink cycle until its paths get too long, and a symlink to / through the whole file system
-    (https://github.com/ottogroup/koality/issues/795).
+    But each directory once per part, however many symlinks lead to it, and only those `inside` (one a part other than
+    `**` matches: `matched_inside`, which notes it if it isn't): `glob.glob` follows a symlink cycle until its paths get
+    too long, and a symlink to / through the whole file system (https://github.com/ottogroup/koality/issues/795).
     """
     if parts[-1] == "**":
         # As glob: the files at any depth
@@ -451,7 +481,7 @@ def _matches(start: Path, parts: tuple[str, ...], inside: Callable[[Path], bool]
         found: dict[object, Path] = {}
         for directory in directories:
             for name in sorted(glob.glob(part, root_dir=directory)):  # noqa: PTH207 (root_dir)
-                if inside(path := directory / name) and _is_directory(path):
+                if matched_inside(path := directory / name) and _is_directory(path):
                     found.setdefault(_file_identity(path), path)
         directories = list(found.values())
     return [
@@ -2426,6 +2456,38 @@ _CHECK_MODELS_BY_TYPE = {
 _CHECK_MODELS_BY_NAME = {model.__name__: model for model in get_args(CHECK.__value__)}
 
 
+#: The least and largest value of the check types whose thresholds can include every value, of data that isn't missing:
+#: not those of a check whose value may be NULL then, which fails (e.g. a DistinctRatioCheck's of a column of NULLs)
+_VALUE_RANGES: dict[str, tuple[float, float]] = {
+    **dict.fromkeys(
+        (
+            "NullRatioCheck",
+            "RegexMatchCheck",
+            "ValueSetCheck",
+            "ValuesInSetCheck",
+            "RollingValuesInSetCheck",
+            "RangeRatioCheck",
+            "ConditionCheck",
+            "MatchRateCheck",
+        ),
+        (0, 1),
+    ),
+    **dict.fromkeys(("CountCheck", "DuplicateCheck", "SchemaCheck"), (0, math.inf)),
+    # Of a value that occurs
+    "OccurrenceCheck": (1, math.inf),
+}
+
+
+def _value_range(check: _Check) -> tuple[float, float] | None:
+    """Return the least and largest value `check` can have, None if not known or if it may be NULL."""
+    if isinstance(check, _DateGapCheck):
+        return 0, check.window_days
+    if isinstance(check, _RowDiffCheck):
+        # Without count_missing, NULL if no key is in both tables
+        return (0, 1) if check.count_missing else None
+    return _VALUE_RANGES.get(getattr(check, "check_type", ""))
+
+
 def _column_key(column: str) -> str:
     """Return a column's name as DuckDB compares it: unquoted, ignoring case (e.g. `"Amount"` is `amount`)."""
     # Imported here: koality.utils imports this module
@@ -2721,6 +2783,31 @@ def set_variables(data: dict, values: Mapping[str, str]) -> None:
         raise ValueError(msg)
     if values:
         data["variables"] = {**declared, **values}
+
+
+def _placeholders(values: object, names: Collection[str]) -> Iterator[tuple[str, str, str]]:
+    """Yield the path, name and text of each `${NAME}` of `names` in the texts of `values` (a model, or its values).
+
+    Each container once, not recursively: the defaults keep a check's options as they were read, in which a few lines of
+    nested YAML aliases may be endless (https://github.com/ottogroup/koality/issues/814), as a dump of them would be.
+    """
+    seen: set[int] = set()
+    stack: list[tuple[str, object]] = [("", values)]
+    while stack:
+        path, value = stack.pop()
+        if isinstance(value, str):
+            yield from ((path, match[1], value) for match in VARIABLE_PATTERN.finditer(value) if match[1] in names)
+            continue
+        if not isinstance(value, BaseModel | Mapping | list | tuple | set | frozenset) or id(value) in seen:
+            continue
+        seen.add(id(value))
+        items: list[tuple[str, object]] = []
+        if isinstance(value, BaseModel | Mapping):
+            for key, item in value.items() if isinstance(value, Mapping) else value:
+                items += [(path, key), (f"{path}.{key}" if path else str(key), item)]
+        else:
+            items = [(path, item) for item in value]
+        stack.extend(reversed(items))
 
 
 def _with_variables(data: dict) -> dict:
@@ -3541,6 +3628,69 @@ class Config(BaseModel):
             for bundle in self.check_bundles
             for index, check in enumerate(bundle.checks)
             if (replacement := DEPRECATED_CHECK_TYPES.get(check.check_type))
+        ]
+
+    def warnings(self) -> list[str]:
+        """Return what is valid but likely not meant, which `koality validate` and `explain` show and `run` logs.
+
+        A check that can't fail (https://github.com/ottogroup/koality/issues/866), and a `${NAME}` of `variables` in a
+        key they aren't substituted in (https://github.com/ottogroup/koality/issues/870).
+        """
+        return [*self._checks_that_cant_fail(), *self._unsubstituted_variables()]
+
+    def _checks_that_cant_fail(self) -> list[str]:
+        """Return a warning per check whose thresholds include every value it can have (`_value_range`).
+
+        E.g. a share's `upper_threshold: 1` instead of `lower_threshold: 1`. Not one that only records its value
+        (`monitor_only`), nor one whose thresholds its history sets.
+        """
+        return [
+            f"bundle '{bundle.name}', check {index} ({check.check_type}) can't fail, whatever the data's values: its "
+            f"value is {'at least ' if values[1] == math.inf else ''}{values[0]:g}"
+            f"{'' if values[1] == math.inf else f' to {values[1]:g}'}, all within its thresholds "
+            f"({check.lower_threshold:g} to {check.upper_threshold:g}). Set the other threshold, or one within that "
+            "range, or monitor_only: true to only record the value"
+            for bundle in self.check_bundles
+            for index, check in enumerate(bundle.checks)
+            if check.uses_thresholds
+            and not check.monitor_only
+            and check.adaptive_thresholds is None
+            and (values := _value_range(check)) is not None
+            and check.lower_threshold <= values[0]
+            and values[1] <= check.upper_threshold
+        ]
+
+    def _unsubstituted_variables(self) -> list[str]:
+        """Return a warning per key with a variable's `${NAME}`, where it's written, not where checks inherit it.
+
+        Not of an alert's `url`, whose placeholders are environment variables.
+        """
+        if not self.variables:
+            return []
+        found: dict[tuple[str, str, str], None] = {}
+
+        def find(where: str, values: object, inherited: Collection[tuple[str, str, str]] = ()) -> set:
+            # With what it inherits: the same text in the same key
+            placeholders = {
+                hit: None
+                for hit in _placeholders(values, self.variables)
+                if hit not in inherited and not hit[0].startswith("alerts")
+            }
+            found.update(dict.fromkeys((where, path, name) for path, name, _ in placeholders))
+            return {*inherited, *placeholders}
+
+        levels = ("database_setup", "defaults", "check_bundles")
+        find("the configuration", {key: value for key, value in self if key not in levels})
+        defaults = find("defaults", self.defaults)
+        for bundle in self.check_bundles:
+            find(f"bundle '{bundle.name}'", {"name": bundle.name})
+            inherited = find(f"bundle '{bundle.name}'", bundle.defaults, defaults)
+            for index, check in enumerate(bundle.checks):
+                find(f"bundle '{bundle.name}', check {index} ({check.check_type})", check, inherited)
+        return [
+            f"{where}: ${{{name}}} in {key} stays as it is, as `variables` aren't substituted there, only in tables, "
+            "accessors, result tables, log_path, SQL, filters' values and database_setup"
+            for where, key, name in found
         ]
 
 

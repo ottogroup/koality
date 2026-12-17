@@ -282,7 +282,10 @@ def test_an_absolute_path_in_the_configurations_directory_is_read(tmp_path: Path
     assert _names(Config.from_yaml(config_path.read_text(), path=config_path)) == ["own", "a"]
 
 
-def test_a_symlink_out_of_the_configurations_directory_is_read_only_if_allowed(tmp_path: Path) -> None:
+def test_a_symlink_out_of_the_configurations_directory_is_read_only_if_allowed(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     """A path through one is an error, a glob's match through one is left out, as if it didn't exist.
 
     Whether or not its target exists, so that neither tells it (https://github.com/ottogroup/koality/issues/777).
@@ -305,7 +308,11 @@ def test_a_symlink_out_of_the_configurations_directory_is_read_only_if_allowed(t
         for include in ("[bundles/x.yaml]", "[linked/x.yaml]", f"[linked/{target}]"):
             with pytest.raises(ValueError, match=OUTSIDE):
                 read(include)
+        # Warned of, as its checks don't run (https://github.com/ottogroup/koality/issues/870)
+        caplog.clear()
         assert read("[bundles/*.yaml]") == ["own", "a"]
+        (warning,) = caplog.messages
+        assert f"leaves out {str(link)!r}, a symlink out of the configuration's directory" in warning
         with pytest.raises(ValueError, match=r"matches no file in "):
             read("['*/x.yaml']")
     link.unlink()
@@ -585,7 +592,7 @@ def test_a_pattern_matches_the_files_glob_matches(tmp_path: Path, pattern: str) 
         (tmp_path / name).write_text("")
     expected = {tmp_path / name for name in glob.glob(pattern, root_dir=tmp_path, recursive=True)}  # noqa: PTH207
 
-    found = _matches(tmp_path, Path(pattern).parts, lambda _: True)
+    found = _matches(tmp_path, Path(pattern).parts, lambda _: True, lambda _: True)
 
     assert len(found) == len(set(found))
     assert {path for path in found if path.is_file()} == {path for path in expected if path.is_file()}

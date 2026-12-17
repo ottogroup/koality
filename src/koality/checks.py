@@ -58,6 +58,7 @@ from koality.utils import (
     date_format_problem,
     day_of,
     day_start,
+    escape_control,
     escaped_error,
     execute_query,
     fetch_rows,
@@ -1065,6 +1066,15 @@ class DataQualityCheck(abc.ABC):
             self.identifier_column = "IDENTIFIER"
 
     @property
+    def shown_identifier(self) -> str:
+        """Return `identifier` for messages: its control characters escaped (`koality.utils.escape_control`).
+
+        One that an identifier filter's `each` found in the data may have them
+        (https://github.com/ottogroup/koality/issues/870).
+        """
+        return escape_control(str(self.identifier))
+
+    @property
     def query(self) -> str:
         """Return the assembled SQL query for this check."""
         return self.assemble_query()
@@ -1281,7 +1291,7 @@ class DataQualityCheck(abc.ABC):
         if not hasattr(self, "identifier"):
             return self.name
 
-        return f"{self.identifier}_{self.name}"
+        return f"{self.shown_identifier}_{self.name}"
 
     def _require_staged_data(self) -> None:
         """Raise a KoalityError if the check reads an attached database whose data `CheckExecutor` didn't fetch.
@@ -1684,7 +1694,7 @@ class DataQualityCheck(abc.ABC):
             if query_failed and self.query_error_may_be_missing_table and _is_missing_table(error):
                 self.status = "FAIL"
                 # Logged and written to log_path with the other failures, grouped by table like missing data's
-                self.message = f"Table {self.table} not found for: {self.identifier}"
+                self.message = f"Table {self.table} not found for: {self.shown_identifier}"
                 result_dict = {
                     "DATE": date,
                     "METRIC_NAME": "table_exists",
@@ -1702,7 +1712,7 @@ class DataQualityCheck(abc.ABC):
             how = "query errored with" if query_failed else "errored:"
             # The error may quote the data, also its control characters
             error_text = escaped_error(error)
-            self.message = f"{self.identifier}: Metric {self.name} {how} {error_text}"
+            self.message = f"{self.shown_identifier}: Metric {self.name} {how} {error_text}"
             self.diagnostics = self.diagnose(duckdb_client, error_text, query_failed=query_failed)
         elif self.monitor_only:
             result = "MONITOR_ONLY"
@@ -1739,7 +1749,7 @@ class DataQualityCheck(abc.ABC):
                 else "NULL"
             )
             self.message = (
-                f"{self.identifier}: Metric {self.name} {'failed' if result == 'FAIL' else 'warned'} on "
+                f"{self.shown_identifier}: Metric {self.name} {'failed' if result == 'FAIL' else 'warned'} on "
                 f"{date}{self.date_info_string} "
                 f"for {self.table}. Value {value_string} is not between {self.lower_threshold} and "
                 f"{self.upper_threshold}.{self._diagnostics_string()}{self.extra_info_string}"
@@ -1892,7 +1902,7 @@ class DataQualityCheck(abc.ABC):
             date = "any date"
         # Grouped apart from those that fail (see `CheckExecutor._aggregate_checks_msgs`)
         warning = " (warning)" if self.missing_data == "warn" else ""
-        return f"No data in {table} on {date or self.result_date}{warning} for: {self.identifier}"
+        return f"No data in {table} on {date or self.result_date}{warning} for: {self.shown_identifier}"
 
     @property
     def result_date(self) -> str:
@@ -4319,11 +4329,8 @@ class MatchRateCheck(TwoTableCheck):
         )
 
     def side_columns(self, *, fetched: bool) -> tuple[list[str], list[str]]:  # noqa: ARG002
-        """Return the join columns of each table, and the left table's check_column (only read from it)."""
-        left = list(self.join_columns_left)
-        if self.check_column and self.check_column != "*":
-            left.append(self.check_column)
-        return left, list(self.join_columns_right)
+        """Return the join columns of each table; not the check_column, which only names the result."""
+        return list(self.join_columns_left), list(self.join_columns_right)
 
     def compared_columns(self) -> tuple[list[str], list[str]]:
         """Return the join columns."""

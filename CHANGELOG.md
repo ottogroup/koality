@@ -18,6 +18,13 @@ Types of changes:
 
 ### Added
 
+- `koality validate`, `explain` and `run` warn of a check that can't fail, whatever the data's values, as its thresholds
+  include every value it can have, e.g. a share's `upper_threshold: 1` (meant: `lower_threshold: 1`) or a count's
+  `lower_threshold: 0` (`Config.warnings()`); the configuration stays valid
+  ([#866](https://github.com/ottogroup/koality/issues/866))
+- They also warn of a declared variable's `${NAME}` in a key that doesn't take the `variables` (e.g. a `value_set`),
+  which stays as it is, and of a file or directory that an `include` pattern matches but leaves out, as it's a symlink
+  out of the configuration's directory ([#870](https://github.com/ottogroup/koality/issues/870))
 - An alert's `include_values: false` keeps values of the data out of it, for Slack, Teams and webhooks: no diagnostics,
   error texts or identifiers, only the checks' names, tables, columns, dates, results, measured values (a `MaxCheck`'s
   or `MinCheck`'s is a value of the data) and thresholds. The default stays `true`
@@ -501,6 +508,16 @@ Types of changes:
   `http://999.1.1.1` ([#868](https://github.com/ottogroup/koality/issues/868))
 - A `FreshnessCheck` of a `TIME` or `INTERVAL` column, which has no day, is an `ERROR`, not the hours since 1970
   ([#868](https://github.com/ottogroup/koality/issues/868))
+- An identifier's control characters (a value of the data with an identifier filter's `each` and `value: "*"`) are
+  escaped in the checks' messages, so in the log, `log_path` and alerts, and in the JUnit and Markdown reports: one
+  with a line break or a terminal's escape sequence could add a line of its own. `result_table` and the JSON report
+  keep the value ([#870](https://github.com/ottogroup/koality/issues/870))
+- An alert's line for a recovered check names its identifier, metric and date, as a failure's does, e.g. `shop=A: Metric
+  row_count passes again on 2024-01-10 (last result: FAIL)`; without the identifier with `include_values: false`
+  ([#870](https://github.com/ottogroup/koality/issues/870))
+- A `MatchRateCheck`'s `check_column`, which only names the result, isn't fetched with a `database_accessor` any more:
+  one that isn't a column of the left table was an `ERROR` there, but not without a `database_accessor`
+  ([#870](https://github.com/ottogroup/koality/issues/870))
 - A `FreshnessCheck` of a `TIMESTAMPTZ_NS` column (DuckDB 2's timestamp with a time zone and nanoseconds, e.g. an Arrow
   one's, so likely Snowflake's `TIMESTAMP_LTZ` and `TIMESTAMP_TZ`) isn't an error any more, and it, a `LagCheck`, the
   diagnostics, `each` with `value: "*"` and a `result_table`'s `INSERT_TIMESTAMP` treat one as a `TIMESTAMPTZ`
