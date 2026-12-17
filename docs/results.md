@@ -149,7 +149,9 @@ joins, and the error says that they were written
 Runs that overlap (two schedules, parallel tasks of a DAG, a CI matrix) can share `result_table` and `keys_table` in a
 database server (PostgreSQL, MySQL, BigQuery, ...): when the first runs create them at the same time, a run whose
 `CREATE TABLE` loses the race uses the table the other run created
-([#678](https://github.com/ottogroup/koality/issues/678)). In files:
+([#678](https://github.com/ottogroup/koality/issues/678)), and one that MySQL or MariaDB rolls back for a deadlock
+(`Deadlock found when trying to get lock`) writes its results and keys again, for about half a minute at most
+([#823](https://github.com/ottogroup/koality/issues/823)). In files:
 
 - **SQLite** takes one writer at a time: a run whose write finds the database locked (`database is locked`) waits and
   tries again, for about half a minute in all, before it fails.
