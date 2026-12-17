@@ -8,6 +8,8 @@ on:
     branches: [ main ]
   pull_request:
     branches: [ main ]
+  # main's merge queue, whose required checks these are (see CONTRIBUTING.md)
+  merge_group:
 
   # Allow job to be triggered manually.
   workflow_dispatch:
@@ -22,8 +24,8 @@ env:
   PYTHON: "3.15"
 
 jobs:
-  # Which jobs a pull request's changes concern (see .github/filters.yml); a push or manual run runs them all, and so
-  # does a pull request whose filtering failed
+  # Which jobs a pull request's changes concern (see .github/filters.yml); a push, the merge queue or a manual run runs
+  # them all, and so does a pull request whose filtering failed
   changes:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
