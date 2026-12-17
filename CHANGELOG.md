@@ -454,6 +454,8 @@ Types of changes:
   one's, so likely Snowflake's `TIMESTAMP_LTZ` and `TIMESTAMP_TZ`) isn't an error any more, and it, a `LagCheck`, the
   diagnostics, `each` with `value: "*"` and a `result_table`'s `INSERT_TIMESTAMP` treat one as a `TIMESTAMPTZ`
   ([#828](https://github.com/ottogroup/koality/issues/828))
+- An executor can run after `koality.explain.explain` was called with it: the call left its connection with an
+  unfinished result, so the next query on it failed ([#844](https://github.com/ottogroup/koality/issues/844))
 - Snowflake: a `FreshnessCheck` with `cast: TIMESTAMPTZ` reads text without an offset in the DuckDB session's time
   zone (UTC by default), not in Snowflake's session's `TIMEZONE`, and cuts text with one at the UTC day's end, not at
   its offset's, as in DuckDB ([#830](https://github.com/ottogroup/koality/issues/830))
