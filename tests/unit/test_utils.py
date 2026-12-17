@@ -16,6 +16,7 @@ from koality.backends import BigQueryBackend, bigquery_literal
 from koality.models import DatabaseProvider
 from koality.utils import (
     EscapingFormatter,
+    bound_type,
     escape_control,
     escaped_error,
     escaped_traceback,
@@ -23,6 +24,7 @@ from koality.utils import (
     flat_column,
     format_filter_value,
     identify_database_provider,
+    kept_types,
     mask_values,
     parse_date,
     qualify_table_name,
@@ -892,3 +894,55 @@ def test_the_escaping_formatter_escapes_a_records_message_and_exception() -> Non
     assert text.startswith("Failed:\na\\x1b[0m\n"), text
     assert text.endswith("ValueError: bad\\x1b[2J\\n::error::x"), text
     assert "\x1b" not in text
+
+
+def test_kept_types_describe_each_table_once_as_binding_them_would() -> None:
+    """A column's type by its name, of one DESCRIBE; other SQL bound; a table that doesn't bind gives none.
+
+    https://github.com/ottogroup/koality/issues/892
+    """
+    conn = duckdb.connect()
+    conn.execute('CREATE TABLE t ("Amount" DECIMAL(10, 2), "my col" VARCHAR, "order" INTEGER, s STRUCT(a INTEGER))')
+    sql = ["amount", '"AMOUNT"', '"my col"', '"order"', "s.a", "amount + 1", "nope", "order", "CAST(1 AS"]
+    bound = [bound_type(conn, column, "t") for column in sql]
+    statements: list[str] = []
+    traced = conn.query
+
+    class Traced:
+        def __getattr__(self, name: str) -> object:
+            return getattr(conn, name)
+
+        def query(self, query: str) -> duckdb.DuckDBPyRelation:
+            statements.append(query)
+            return traced(query)
+
+    client = Traced()
+    with kept_types(client):  # ty: ignore[invalid-argument-type]
+        kept = [bound_type(client, column, "t") for column in [*sql, *sql]]  # ty: ignore[invalid-argument-type]
+        missing = [bound_type(client, column, "nope") for column in sql]  # ty: ignore[invalid-argument-type]
+
+    assert bound == [
+        "DECIMAL(10,2)",
+        "DECIMAL(10,2)",
+        "VARCHAR",
+        "INTEGER",
+        "INTEGER",
+        "DECIMAL(13,2)",
+        None,
+        None,
+        None,
+    ]
+    assert kept == bound * 2
+    assert missing == [None] * len(sql)
+    # The tables described once, the SQL that isn't a name of one column bound once (not again outside)
+    assert [query.split("\n")[0] for query in statements] == [
+        "DESCRIBE SELECT * FROM t",
+        "DESCRIBE SELECT (",
+        "DESCRIBE SELECT (",
+        "DESCRIBE SELECT (",
+        "DESCRIBE SELECT (",
+        "DESCRIBE SELECT (",
+        "DESCRIBE SELECT * FROM nope",
+    ]
+    assert bound_type(client, "amount", "t") == "DECIMAL(10,2)"  # ty: ignore[invalid-argument-type]
+    assert len(statements) == 8

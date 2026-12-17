@@ -794,6 +794,8 @@ class DataQualityCheck(abc.ABC):
     number_as_text: bool = False
     #: The types of the columns of each table that its queries compare with a value (`read_column_types`)
     _column_types: Mapping[str, Mapping[str, str | None]] = MappingProxyType({})
+    #: The last query `_check` ran, and the types of its result's columns by their lower-cased names
+    _result_types: tuple[str, Mapping[str, str]] | None = None
     #: Whether the executor looked for the values of its `each_distinct` (then, found none, or the check's error)
     each_checked: bool = False
     #: Whether it found none: its day has no rows (`find_empty_table`), also where its window has some
@@ -1435,6 +1437,8 @@ class DataQualityCheck(abc.ABC):
                 None,
                 None,
             )
+            types = zip(result.columns, result.types, strict=True)
+            self._result_types = (query, {name.lower(): str(type_) for name, type_ in types})
             # Some errors (e.g. a failed cast) are raised only while the rows are fetched
             data = [dict(zip(result.columns, row, strict=False)) for row in fetch_rows(result)]
         except duckdb.InterruptException:
@@ -1518,6 +1522,9 @@ class DataQualityCheck(abc.ABC):
         """
         column_types: dict[str, dict[str, str | None]] = {}
         sides = [(self.table, self.filters)]
+        # Its value computed at the source: its queries read its staged aggregate, not its table's rows, which may not
+        # be staged (https://github.com/ottogroup/koality/issues/892)
+        aggregated = type_of is None and self._aggregated() is not None
         if isinstance(self, TwoTableCheck):
             # Not one in another database, filtered there: a table of its name here isn't what the check reads
             left, right = (self.left_table, self.filters_left), (self.right_table, self.filters_right)
@@ -1536,7 +1543,9 @@ class DataQualityCheck(abc.ABC):
                 columns[self.in_memory_name(identifier, table)] = identifier
             types = column_types.setdefault(table, {})
             for read, column in sorted(columns.items()):
-                if type_of is None:
+                if aggregated and table == self.table:
+                    types[read] = None
+                elif type_of is None:
                     types[read] = bound_type(duckdb_client, read, self.table_ref(table))
                 elif read == self.in_memory_name(column, table):
                     # Not with a `cast`
@@ -2185,7 +2194,10 @@ class ColumnTransformationCheck(DataQualityCheck, abc.ABC):
         """
         data, error = super()._check(duckdb_client, query)
         if error is None and self.orders_values:
-            type_ = self.column_type(duckdb_client, quote_identifier(self.name), f"({query})")
+            # Of the query's result, if it ran it, not bound again (https://github.com/ottogroup/koality/issues/892)
+            query_run, types = self._result_types or ("", {})
+            type_ = types.get(self.name.lower()) if query_run == query else None
+            type_ = type_ or self.column_type(duckdb_client, quote_identifier(self.name), f"({query})")
             if not self.number_as_text and (order_error := self._order_error(type_)) is not None:
                 raise order_error
             if type_ == "BLOB":

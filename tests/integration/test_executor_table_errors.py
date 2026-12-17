@@ -187,6 +187,95 @@ def test_an_sql_error_of_every_check_at_a_source_in_its_own_sql_stops_the_run() 
     assert [result["RESULT"] for result in results] == ["SUCCESS", "ERROR", "ERROR"]
 
 
+def test_a_checks_sql_error_binds_each_fetch_at_most_once() -> None:
+    """Checks of the same fetch are bound as one, and the others halved: a few binds, not one per check and value.
+
+    Each is a query at a warehouse's source (e.g. an EXPLAIN); the healthy checks still run
+    (https://github.com/ottogroup/koality/issues/895).
+    """
+    conn = duckdb.connect()
+    conn.execute("ATTACH ':memory:' AS src")
+    conn.execute("CREATE TABLE src.orders AS SELECT 'S' || (i % 64) AS shop, i AS amount FROM range(640) t(i)")
+    shops = {"shop": {"column": "shop", "type": "identifier", "each": True, "value": [f"S{i}" for i in range(64)]}}
+    checks = [
+        {"check_type": check_type, "check_column": "amount", "lower_threshold": 0, "filters": shops}
+        for check_type in ("SumCheck", "MaxCheck", "NullRatioCheck")
+    ]
+    config = Config.model_validate(
+        {
+            "name": "tables",
+            "database_setup": "",
+            "database_accessor": "src",
+            "defaults": {"table": "orders", "upper_threshold": 1e9},
+            "check_bundles": [
+                {"name": "b", "checks": [*checks, {"check_type": "NullRatioCheck", "check_column": "amuont"}]},
+            ],
+        },
+    )
+    executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
+    bound: list[str] = []
+    bind = executor.backend.bind
+
+    def counted(sql: str) -> duckdb.DuckDBPyRelation | None:
+        bound.append(sql)
+        return bind(sql)
+
+    executor.backend.bind = counted  # ty: ignore[invalid-assignment]
+
+    results = executor.run()
+
+    assert [result["RESULT"] for result in results] == ["SUCCESS"] * 192 + ["ERROR"]
+    assert '"amuont"' in str(executor.checks[-1].message)
+    # 65 different fetches halved to the failing one: twice the halvings (and the first fetch), not 193
+    assert len(bound) <= 1 + 2 * (65).bit_length()
+    assert len(set(bound)) == len(bound)
+
+
+def test_a_filter_error_of_all_checks_binds_each_fetch_once() -> None:
+    """Not halved, which would take about twice as many binds when each fails (https://github.com/ottogroup/koality/issues/895)."""
+    conn = duckdb.connect()
+    conn.execute("ATTACH ':memory:' AS src")
+    conn.execute("CREATE TABLE src.orders AS SELECT 'S' || (i % 64) AS shop, i AS amount FROM range(640) t(i)")
+    shops = {"shop": {"column": "shop", "type": "identifier", "each": True, "value": [f"S{i}" for i in range(64)]}}
+    config = Config.model_validate(
+        {
+            "name": "tables",
+            "database_setup": "",
+            "database_accessor": "src",
+            "defaults": {
+                "table": "orders",
+                "upper_threshold": 1e9,
+                "filters": {**shops, "day": {"column": "dy", "type": "date", "value": "2024-01-10"}},
+            },
+            "check_bundles": [
+                {
+                    "name": "b",
+                    "checks": [
+                        {"check_type": check_type, "check_column": "amount", "lower_threshold": 0}
+                        for check_type in ("SumCheck", "MaxCheck", "NullRatioCheck")
+                    ],
+                },
+            ],
+        },
+    )
+    executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
+    bound: list[str] = []
+    bind = executor.backend.bind
+
+    def counted(sql: str) -> duckdb.DuckDBPyRelation | None:
+        bound.append(sql)
+        return bind(sql)
+
+    executor.backend.bind = counted  # ty: ignore[invalid-assignment]
+
+    results = executor.run()
+
+    assert [result["RESULT"] for result in results] == ["ERROR"] * 192
+    assert all('"dy"' in str(check.message) for check in executor.checks)
+    # A fetch per identifier value, each bound once
+    assert len(bound) == len(set(bound)) == 64
+
+
 def test_another_error_while_binding_a_checks_fetch_stops_the_run() -> None:
     """E.g. a lost connection: not a check's own (https://github.com/ottogroup/koality/issues/766)."""
     conn = duckdb.connect()

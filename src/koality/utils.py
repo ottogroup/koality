@@ -1205,23 +1205,130 @@ def is_text_sql(column: str) -> str:
     return f"regexp_matches(typeof({column}), '{TEXT_TYPE_NAME}')"
 
 
+#: The errors of SQL that doesn't bind, e.g. a misspelled column or a missing table, which `bound_type` returns None for
+_UNBOUND = (duckdb.BinderException, duckdb.CatalogException, duckdb.ParserException, duckdb.SyntaxException)
+
+
+class BoundTypes:
+    """The types of SQL on tables, bound in DuckDB without reading rows, each found once (see `bound_type`).
+
+    A column's by its name, of one `DESCRIBE` of its table, also of a table that doesn't bind (e.g. one not staged,
+    whose columns then have none); other SQL's by binding it. As they are when first looked up: kept only while they
+    can't change, e.g. a run's checks on its staged tables (`kept_types`), or a run's source tables
+    (https://github.com/ottogroup/koality/issues/892).
+    """
+
+    def __init__(self, duckdb_client: duckdb.DuckDBPyConnection) -> None:
+        """Keep the types found on `duckdb_client`'s tables."""
+        self.duckdb_client = duckdb_client
+        # Each table's columns' types by their lower-cased names, None if it doesn't bind
+        self._tables: dict[str, dict[str, list[str]] | None] = {}
+        self._bound: dict[tuple[str, str], str | None] = {}
+
+    def clear(self) -> None:
+        """Forget the types found."""
+        self._tables.clear()
+        self._bound.clear()
+
+    def keep(self, table_ref: str, relation: duckdb.DuckDBPyRelation) -> None:
+        """Keep the types of `table_ref`'s columns, those of `relation`, a query of all of them that bound anyway."""
+        columns: dict[str, list[str]] = {}
+        for name, type_ in zip(relation.columns, relation.types, strict=True):
+            columns.setdefault(name.lower(), []).append(str(type_))
+        self._tables[table_ref] = columns
+
+    def type_of(self, column: str, table_ref: str) -> str | None:
+        """Return the type of `column` (SQL) of `table_ref`, or None, as `bound_type` does."""
+        if (column, table_ref) in self._bound:
+            return self._bound[column, table_ref]
+        # Not of a query in parentheses, whose SQL is the check's (e.g. its value's), looked up once anyway
+        if not table_ref.lstrip().startswith("("):
+            if table_ref not in self._tables:
+                self._tables[table_ref] = _described(self.duckdb_client, table_ref)
+            if (columns := self._tables[table_ref]) is None:
+                # No SQL on it binds
+                return None
+            # A name of several columns (e.g. "A" and "a" of a Postgres table) binds as DuckDB decides
+            if (name := _column_name(column)) is not None and len(found := columns.get(name.lower(), [])) == 1:
+                return found[0]
+        self._bound[column, table_ref] = type_ = _bind_type(self.duckdb_client, column, table_ref)
+        return type_
+
+
+#: The types `bound_type` found, while `kept_types` keeps them
+_KEPT_TYPES: ContextVar[BoundTypes | None] = ContextVar("kept_types", default=None)
+
+
+@contextlib.contextmanager
+def kept_types(duckdb_client: duckdb.DuckDBPyConnection) -> Generator[None]:
+    """Keep the types `bound_type` finds on `duckdb_client` within, each table described once (see `BoundTypes`).
+
+    Only while the tables don't change, e.g. while a run's checks run on its staged tables: a check looks up the types
+    of its columns before each of its queries, which the checks of a table would otherwise each bind
+    (https://github.com/ottogroup/koality/issues/892).
+    """
+    token = _KEPT_TYPES.set(BoundTypes(duckdb_client))
+    try:
+        yield
+    finally:
+        _KEPT_TYPES.reset(token)
+
+
 def bound_type(duckdb_client: duckdb.DuckDBPyConnection, column: str, table_ref: str) -> str | None:
     """Return the type of `column` (SQL) of `table_ref`, bound in DuckDB without reading rows; None if it doesn't bind.
 
-    Then (e.g. a misspelled column, a missing table) the query reading it reports it.
+    Then (e.g. a misspelled column, a missing table) the query reading it reports it. Within `kept_types`, as first
+    found there.
 
     Raises:
         duckdb.Error: Another one, e.g. of the connection, which the query may not have: without the type, it would
             compare the column otherwise (`koality.comparison`).
 
     """
+    if (kept := _KEPT_TYPES.get()) is not None and kept.duckdb_client is duckdb_client:
+        return kept.type_of(column, table_ref)
+    return _bind_type(duckdb_client, column, table_ref)
+
+
+def _bind_type(duckdb_client: duckdb.DuckDBPyConnection, column: str, table_ref: str) -> str | None:
+    """Return the type of `column` (SQL) of `table_ref` as `bound_type` does, binding it."""
     try:
         # On a line of its own: a trailing comment ends at its line
         query = f"DESCRIBE SELECT (\n{column}\n) FROM {table_ref}"  # noqa: S608
         rows = execute_query(query, duckdb_client, None, None).fetchall()
-    except (duckdb.BinderException, duckdb.CatalogException, duckdb.ParserException, duckdb.SyntaxException):
+    except _UNBOUND:
         return None
     return str(rows[0][1])
+
+
+def _described(duckdb_client: duckdb.DuckDBPyConnection, table_ref: str) -> dict[str, list[str]] | None:
+    """Return the types of `table_ref`'s columns by their lower-cased names (`DESCRIBE`), None if it doesn't bind."""
+    try:
+        rows = execute_query(f"DESCRIBE SELECT * FROM {table_ref}", duckdb_client, None, None).fetchall()  # noqa: S608
+    except _UNBOUND:
+        return None
+    columns: dict[str, list[str]] = {}
+    for name, type_, *_ in rows:
+        columns.setdefault(str(name).lower(), []).append(str(type_))
+    return columns
+
+
+def _column_name(column: str) -> str | None:
+    """Return the name of the column `column` (SQL) names, if it's one name: plain (not a keyword) or quoted.
+
+    DuckDB binds a name to the column of that name in any case, if there's one.
+
+    Examples:
+        >>> _column_name("amount"), _column_name('"my col"'), _column_name("a.b"), _column_name("order")
+        ('amount', 'my col', None, None)
+
+    """
+    column = column.strip()
+    if _PLAIN_NAME.fullmatch(column):
+        return None if column.lower() in _duckdb_reserved_words() else column
+    if re.fullmatch(r'"(?:[^"]|"")+"', column):
+        return column[1:-1].replace('""', '"')
+    return None
 
 
 #: The date filter's `format`s of a number of seconds or milliseconds since 1970 (https://github.com/ottogroup/koality/issues/686)

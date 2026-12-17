@@ -97,6 +97,7 @@ from koality.utils import (
     has_unterminated_name,
     identifier_selects,
     identify_database_provider,
+    kept_types,
     mask_values,
     parse_date,
     quote_identifier,
@@ -2383,6 +2384,8 @@ class CheckExecutor:
         self._staged_groups: dict[str, dict[frozenset, int]] = {}
         # Why each of a table's diagnostics' key columns that weren't fetched wasn't (see `_keys_error_of`)
         self._unfetched_keys: dict[str, dict[str, str]] = {}
+        # Whether the backends keep the types they looked up, for a run's days after its first (`_execute_days`)
+        self._types_kept = False
         # Of each result's key, the first check's (see `_key_conflict`): of the checks created, then of those per value
         # of an `each` with `value: "*"` (https://github.com/ottogroup/koality/issues/538)
         self._seen: _Seen = {}
@@ -3176,50 +3179,106 @@ class CheckExecutor:
         """Return the error of each of `readers` (by its id) whose own fetch of `table` fails for one of its SQL.
 
         After `table`'s fetch for all its checks failed with an error of the SQL (`error`, see `_is_check_error`), e.g.
-        of one check's misspelled filter column: each check's fetch is bound (`Backend.bind`), and an error of its SQL
-        is its own error, as without a database_accessor; the other checks' rows are then fetched without it
-        (https://github.com/ottogroup/koality/issues/766). None (the run stops) if the source can't
-        bind a query without running it, no check's fetch fails on its own, or all fail at a source whose SQL isn't
-        DuckDB's (`Backend.parses_like_duckdb`), which may raise e.g. a denied permission as an error of the SQL; one
-        failing otherwise (e.g. a lost connection) stops the run with its error (raised).
+        of one check's misspelled filter column: the fetches of its checks are bound (`Backend.bind`), and an error of a
+        check's SQL is its own error, as without a database_accessor; the other checks' rows are then fetched without it
+        (https://github.com/ottogroup/koality/issues/766). Checks of the same fetch are bound as one, and those whose
+        fetches fail together are halved until each is one fetch (`_failing_apart`), so that one failing check among
+        many takes few binds, each a query at the source, e.g. an EXPLAIN or a dry run
+        (https://github.com/ottogroup/koality/issues/895); if the first fetch fails as all together did, each is bound,
+        a bind each, each query once. None (the run stops) if the source can't bind a query without
+        running it, no check's fetch fails on its own, or all fail at a source whose SQL isn't DuckDB's
+        (`Backend.parses_like_duckdb`), which may raise e.g. a denied permission as an error of the SQL; one failing
+        otherwise (e.g. a lost connection) stops the run with its error (raised).
         """
         # The fetch's error, which the run's stop by a check's binding wouldn't say
         log.warning("Failed to load data for table %s: %s", table, self._problem_text(error))
         # Looked up once, if any check fetches all columns with a struct field (see `_columns_fetched_with`)
         table_columns = self._columns_fetched_with(table, data_requirements(readers)[table], backend)
-        errors: dict[int, str] = {}
+        # Checks of the same requirements, without the key columns, which didn't fail it (see `_fetch_rows`): the same
+        # fetch
+        units: dict[tuple[frozenset, ...], list[DataQualityCheck]] = {}
         for check in readers:
-            # Without the key columns, which didn't fail it (see `_fetch_rows`)
-            requirements = {**data_requirements([check])[table], "key_columns": set()}
-            try:
-                self._bind_fetch(table, requirements, backend, table_columns)
-            except NotImplementedError:
-                return None
-            except (duckdb.Error, DatabaseError) as e:
-                if _is_interruption(e):
-                    raise
-                if not _is_checks_own(e):
-                    # It stops the run, e.g. a lost connection
-                    msg = f"Failed to load data for table {table}"
-                    self._log_fatal(msg, e)
-                    raise DatabaseError(msg) from e
-                error_text = self._problem_text(e)
-                log.warning("Failed to load data for table %s for %s: %s", table, check.name, error_text)
-                errors[id(check)] = error_text
+            requirements = data_requirements([check])[table]
+            key = tuple(frozenset(requirements[part]) for part in ("columns", "filters", "column_groups", "one_part"))
+            units.setdefault(key, []).append(check)
+
+        bind = self._fetch_binder(table, backend, table_columns)
+        msg = f"Failed to load data for table {table}"
+        groups = list(units.values())
+        try:
+            # Checks of one fetch: bound once
+            failing = self._bind_one(groups[0], bind, msg)
+            if len(groups) > 1 and failing and str(failing[0][1]) == str(error):
+                # The first fails as all together did, e.g. by a filter of all: each likely does, which halving would
+                # take about twice as many binds for as binding each
+                failing = [found for group in groups for found in self._bind_one(group, bind, msg)]
+            elif len(groups) > 1:
+                failing = self._failing_apart(groups, error, bind, msg)
+        except NotImplementedError:
+            return None
+        errors: dict[int, str] = {}
+        for failed, own_error in failing:
+            error_text = self._problem_text(own_error)
+            log.warning("%s for %s: %s", msg, ", ".join(dict.fromkeys(check.name for check in failed)), error_text)
+            errors.update(dict.fromkeys(map(id, failed), error_text))
         if not errors or (len(errors) == len(readers) and not backend.parses_like_duckdb):
             return None
         return errors
 
+    def _bind_one(
+        self,
+        checks: list[DataQualityCheck],
+        bind: Callable[[list[DataQualityCheck]], None],
+        msg: str,
+    ) -> list[tuple[list[DataQualityCheck], BaseException]]:
+        """Return `checks` with the error of their fetch's SQL, bound with `bind`, if it fails; else none.
+
+        An error that isn't the checks' own (e.g. a lost connection) stops the run with `msg`, as in `_failing_apart`.
+        """
+        try:
+            bind(checks)
+        except (duckdb.Error, DatabaseError) as e:
+            if _is_interruption(e):
+                raise
+            if not _is_checks_own(e):
+                self._stop(msg, e, checks)
+            return [(checks, e)]
+        return []
+
     @staticmethod
-    def _bind_fetch(table: str, requirements: Mapping[str, set], backend: Backend, table_columns: list[str]) -> None:
-        """Bind the queries fetching `table`'s rows of `requirements` (see `fetch_query`, `Backend.bind`).
+    def _fetch_binder(
+        table: str,
+        backend: Backend,
+        table_columns: list[str],
+    ) -> Callable[[list[DataQualityCheck]], None]:
+        """Return a function binding the queries fetching `table`'s rows of checks (see `fetch_query`, `Backend.bind`).
+
+        It binds each query once, raising its error again: checks of other fetches may fetch the same rows together
+        (e.g. with one of all rows) (https://github.com/ottogroup/koality/issues/895).
 
         Raises:
-            NotImplementedError: If `backend` can't bind a query without running it.
+            NotImplementedError: If `backend` can't bind a query without running it (the function, when called).
 
         """
-        for index in range(len(fetch_parts(requirements))):
-            backend.bind(fetch_query(table, requirements, backend, table_columns, index))
+        # Each query's error, None if it binds
+        bound: dict[str, BaseException | None] = {}
+
+        def bind(checks: list[DataQualityCheck]) -> None:
+            # Without the key columns, which didn't fail it (see `_fetch_rows`)
+            requirements = {**data_requirements(checks)[table], "key_columns": set()}
+            for index in range(len(fetch_parts(requirements))):
+                query = fetch_query(table, requirements, backend, table_columns, index)
+                if query not in bound:
+                    try:
+                        backend.bind(query)
+                    except (duckdb.Error, DatabaseError) as e:
+                        bound[query] = e
+                    else:
+                        bound[query] = None
+                if (error := bound[query]) is not None:
+                    raise error
+
+        return bind
 
     def _fetch_rows(self, table: str, all_requirements: Mapping[str, set], backend: Backend) -> dict[str, str]:
         """Fetch `table`'s required rows (see `_fetch_table`), without the diagnostics' key columns if they fail it."""
@@ -3321,7 +3380,8 @@ class CheckExecutor:
             check.staged_parts = self._staged_parts_of(check)
             check.keys_error = self._keys_error_of(check)
             try:
-                check.read_column_types(self.duckdb_client)
+                with kept_types(self.duckdb_client):
+                    check.read_column_types(self.duckdb_client)
                 # On the side of the threshold the source's value crossed (`crossed`, set by its check)
                 check.diagnostics = check.diagnose(self.duckdb_client)
             except duckdb.Error as e:
@@ -3916,17 +3976,19 @@ class CheckExecutor:
             self._stage()
             failed = {id(check) for check, _ in self._binding}
             self._unbound_checks = set()
-            for check in checks:
-                # Not a check whose data wasn't staged, which can't bind: one whose source can't tell its query's
-                # columns has its tables of other sources looked up by name instead (`_lookup_problems`)
-                if id(check) in failed:
-                    continue
-                if self._accessors(check) & self._untyped:
-                    self._unbound_checks.add(id(check))
-                    continue
-                if (error := check.query_error(self.duckdb_client)) is not None:
-                    how = "errored:" if isinstance(error, CheckError) else "query errored with"
-                    self._binding.append((check, f"{how} {self._problem_text(error)}"))
+            # Each table's columns' types looked up once, as in a run (`_run_checks`)
+            with kept_types(self.duckdb_client):
+                for check in checks:
+                    # Not a check whose data wasn't staged, which can't bind: one whose source can't tell its query's
+                    # columns has its tables of other sources looked up by name instead (`_lookup_problems`)
+                    if id(check) in failed:
+                        continue
+                    if self._accessors(check) & self._untyped:
+                        self._unbound_checks.add(id(check))
+                        continue
+                    if (error := check.query_error(self.duckdb_client)) is not None:
+                        how = "errored:" if isinstance(error, CheckError) else "query errored with"
+                        self._binding.append((check, f"{how} {self._problem_text(error)}"))
         finally:
             log.removeFilter(quiet)
             self._detach_staging_catalog()
@@ -4385,9 +4447,8 @@ class CheckExecutor:
         Then a check of an `each` with `value: "*"` is replaced with a check per value (`_expand_each_distinct`): one
         computed at the source before the rows are fetched, so that one that finds no values fetches its rows.
         """
-        for backend in (self._backend, *self._accessor_backends.values()):
-            if isinstance(backend, DuckDBBackend):
-                backend.forget_types()
+        if not self._types_kept:
+            self._forget_types()
         self._stage_remote_sides()
         if self.config.database_accessor:
             if self.config.defaults.aggregate_at_source:
@@ -4405,6 +4466,12 @@ class CheckExecutor:
         ):
             # A value's filter its source applies otherwise (e.g. a text with a backslash at MySQL): its rows too
             self._stage_direct_copies()
+
+    def _forget_types(self) -> None:
+        """Let the backends look up the types of their tables' columns again, which may change between runs."""
+        for backend in (self._backend, *self._accessor_backends.values()):
+            if isinstance(backend, DuckDBBackend):
+                backend.forget_types()
 
     def _expand_each_distinct(self) -> None:
         """Replace each check of an `each` with `value: "*"` (`each_distinct`) with a check per value it finds.
@@ -4818,6 +4885,13 @@ class CheckExecutor:
 
     def _run_checks(self) -> list[dict]:
         """Run all instantiated checks against the in-memory data and return their results."""
+        # The staged tables don't change while the checks run: each check's look-ups of its columns' types (before
+        # its data-exists query and its own) describe each table once (https://github.com/ottogroup/koality/issues/892)
+        with kept_types(self.duckdb_client):
+            return self._run_each_check()
+
+    def _run_each_check(self) -> list[dict]:
+        """Run the checks as `_run_checks` does."""
         results = []
         for check_instance in tqdm(self.checks, desc="Executing checks", unit="check", **self._progress_options()):
             started = time.perf_counter()
@@ -5210,6 +5284,10 @@ class CheckExecutor:
         durations: list[float] = []
         written: dt.datetime | None = None
         timestamps: list[dt.datetime | None] = []
+        # A table's columns' types don't change within the run: looked up once, not each day
+        # (https://github.com/ottogroup/koality/issues/892)
+        self._forget_types()
+        self._types_kept = True
         try:
             for day, (day_config, run_day_) in zip(sorted(set(days)), plan, strict=True):
                 self._stopped_on = day
@@ -5234,6 +5312,7 @@ class CheckExecutor:
                     timestamps[len(timestamps) - day_checks :] = [self.written_insert_timestamp] * day_checks
             self._stopped_on = None
         finally:
+            self._types_kept = False
             self.config = config
             self.checks, self.result_dicts = checks_, results
             self.started_at, self.duration_seconds, self.check_durations = started_at, duration, durations
