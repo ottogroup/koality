@@ -781,7 +781,8 @@ def _parse_variables(variables: tuple[str, ...] | list[str]) -> dict[str, str]:
     result = {}
     for var in variables:
         if "=" not in var:
-            msg = f"Invalid variable format: '{var}'. Expected format: VAR_NAME=value"
+            # Not repeated: it may be a secret given without its name, as in DATABASE_SETUP_VARIABLES
+            msg = "Invalid variable format: one has no '='. Expected format: VAR_NAME=value"
             raise click.BadParameter(msg)
         name, value = var.split("=", 1)
         result[name.strip()] = value.strip()
@@ -1928,12 +1929,6 @@ def explain(  # noqa: C901, PLR0912
         # Keep the traceback, but exit with 2 like `koality run` instead of Click's 1
         click.echo(_mask_variables(escaped_traceback(e), variables), err=True)
         raise SystemExit(EXIT_ERROR) from e
-    # Plans and plan errors may repeat what database_setup attached, so variable values are masked in them as in
-    # error messages; masking the whole output would also hide the config's own text and could break the JSON
-    for entry in [*explanation["checks"], *explanation["fetch_queries"]]:
-        for key in ("plan", "plan_error"):
-            if entry.get(key):
-                entry[key] = _mask_variables(entry[key], variables)
     _echo_escaped(to_json(explanation) if output_format == "json" else to_text(explanation))
     if (price_per_tib is not None or compare_aggregate_at_source) and explanation["cost"] is None:
         entries = [*explanation["checks"], *explanation["fetch_queries"]]

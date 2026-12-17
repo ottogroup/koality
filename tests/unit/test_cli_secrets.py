@@ -89,12 +89,46 @@ def test_run_masks_variable_values_in_errors(tmp_path: Path) -> None:
     assert "***" in result.output
 
 
+def test_a_variable_without_a_name_isnt_repeated(tmp_path: Path) -> None:
+    """It may be the secret itself (https://github.com/ottogroup/koality/issues/810)."""
+    config_path = _config(tmp_path, "SELECT 1;")
+
+    result = CliRunner().invoke(cli, ["run", "--config_path", str(config_path), "-dsv", SECRET])
+
+    assert result.exit_code == 2
+    assert "VAR_NAME=value" in result.output
+    assert SECRET not in result.output
+
+
 def test_mask_variables_skips_short_values() -> None:
     """Test that values are masked longest first and very short values are kept, so messages stay readable."""
     text = "project dev-project-1 in dev with token abcd1234"
     variables = {"ENV": "dev", "PROJECT": "dev-project-1", "TOKEN": "abcd1234"}
 
     assert _mask_variables(text, variables) == "project *** in dev with token ***"
+
+
+@pytest.mark.parametrize("line", [0, 1, 2])
+@pytest.mark.parametrize(
+    "command",
+    [["run"], ["run", "-v"], ["validate", "--connect"], ["explain", "--connect"], ["init"]],
+)
+def test_no_line_of_a_variable_value_is_shown(tmp_path: Path, command: list[str], line: int) -> None:
+    """DuckDB's error quotes one line of database_setup (https://github.com/ottogroup/koality/issues/810)."""
+    lines = ["one-aaaa", "two-bbbb", "three-cccc"]
+    # A syntax error in the line: a quote that ends the string
+    value = "\n".join(f"{text}' {text}x" if index == line else text for index, text in enumerate(lines))
+    setup = "SELECT '${KEY}';"
+    if command == ["init"]:
+        arguments = [*command, "--table", "t", "--database_setup", setup]
+    else:
+        arguments = [*command, "--config_path", str(_config(tmp_path, setup))]
+
+    result = CliRunner().invoke(cli, [*arguments, "-dsv", f"KEY={value}"])
+
+    assert result.exit_code == 2
+    assert "Parser Error" in result.output
+    assert not any(part in result.output for part in ("aaaa", "bbbb", "cccc")), result.output
 
 
 @pytest.mark.parametrize("command", [["run"], ["validate", "--connect"]])

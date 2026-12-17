@@ -1577,7 +1577,7 @@ def _table_columns(table: str | None, backend: Backend) -> dict[str, str] | None
     except (duckdb.Error, DatabaseError) as e:
         if _is_interruption(e):
             raise
-        log.debug("Could not look up the columns of %s: %s", table, e)
+        log.debug("Could not look up the columns of %s: %s", table, backend.masked(e))
         return None
 
 
@@ -2174,8 +2174,9 @@ class CheckExecutor:
         """Initialize the check executor with configuration and optional DuckDB client.
 
         `masked_values` (database_setup's variable values, e.g. from `-dsv`) are masked in the checks' messages and
-        diagnostics, which may repeat them in a query's error (https://github.com/ottogroup/koality/issues/434), and in
-        what the executor and its backends (`Backend.masked_values`) log.
+        diagnostics, which may repeat them in a query's error (https://github.com/ottogroup/koality/issues/434), in
+        the problems `find_missing_columns` returns and in what the executor and its backends (`Backend.masked_values`)
+        log.
         """
         self.send_alerts = send_alerts
         self.selection = selection
@@ -3769,13 +3770,13 @@ class CheckExecutor:
         except (duckdb.Error, DatabaseError) as e:
             if _is_interruption(e):
                 raise
-            return [f"result_accessor: {e}"]
+            return [f"result_accessor: {self._problem_text(e)}"]
         problems = []
         for name, table, columns_of in targets:
             written = columns_of(identifier_column, defaultdict(str))
             problem = backend.write_problem(table) or self._missing_columns(backend, table, written, identifier_column)
             if problem:
-                problems.append(f"{name} '{table}': {problem}")
+                problems.append(f"{name} '{table}': {mask_values(problem, self.masked_values)}")
         return problems
 
     def _missing_columns(
