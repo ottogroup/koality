@@ -3418,10 +3418,10 @@ def _unsized_setup(service: Service) -> str:
     try:
         conn.execute("CREATE OR REPLACE TABLE src.unsized (d DATE, k INTEGER, s VARCHAR, x DOUBLE)")
         conn.execute(f"INSERT INTO src.unsized SELECT DATE '2024-01-10', * FROM (VALUES {UNSIZED_ROWS})")  # noqa: S608
-        # The extension's wrong value, mostly 0 but not always (https://github.com/ottogroup/koality/issues/881): once
-        # it's the right one (1), the extension is fixed, and koality's detours (`SqlDialect.evaluates_scans`) are only
-        # needed for its older versions
-        assert conn.execute("SELECT COUNT_IF(s IS NULL) FROM src.unsized").fetchall() != [(1,)]
+        # On these rows the extension's COUNT_IF(s IS NULL) is wrong only sometimes, any number or the right one, so no
+        # single query tells whether it's fixed (https://github.com/ottogroup/koality/issues/881,
+        # https://github.com/ottogroup/koality/issues/904); koality's detours (`SqlDialect.evaluates_scans`) are right
+        # either way
     finally:
         conn.close()
     return (
