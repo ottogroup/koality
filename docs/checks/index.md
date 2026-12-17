@@ -75,9 +75,12 @@ generates for the example and the pitfalls to know.
    otherwise, also if the value is NULL. A query that errors gives `ERROR`. So does, before that, an error of the
    filters or the column in the query whether its data exists, of the SQL (e.g. a misspelled or invalid filter
    column, a function that doesn't exist) or of the data (a value that can't be cast or doesn't match a date filter's
-   `format`), and the other checks run. With a `database_accessor`, the table's fetch, which its checks share, makes
-   an error of the data the `ERROR` of all checks reading it, and one of the SQL that of the checks whose own fetch
-   fails with it ([#766](https://github.com/ottogroup/koality/issues/766)). The same rule holds for what a check
+   `format`), and the other checks run. With a `database_accessor`, an error of the table's fetch, which its checks
+   share, is the `ERROR` of the checks whose own fetch fails with it
+   ([#766](https://github.com/ottogroup/koality/issues/766)). One of the data shows only when the rows are read, so
+   the table is then fetched for fewer checks at a time, at most 16 more times; if that doesn't tell the checks
+   apart, or the source is BigQuery, Snowflake or Redshift, it's the `ERROR` of all of them
+   ([#804](https://github.com/ottogroup/koality/issues/804)). The same rule holds for what a check
    fetches by itself: a latest value or date gaps, a side in another database, a `SchemaCheck`'s column types
    ([#767](https://github.com/ottogroup/koality/issues/767)). A source in its own SQL (BigQuery, Snowflake,
    Redshift) raises its errors as types that don't tell what failed (e.g. a denied permission as an error of the SQL,

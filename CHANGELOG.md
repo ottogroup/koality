@@ -1059,6 +1059,14 @@ Types of changes:
 - An error quoting a value with a line break isn't cut at it: a table's that `koality validate --connect` can't look up
   is shown whole, and a transient BigQuery error is retried, wherever it says so
   ([#791](https://github.com/ottogroup/koality/issues/791))
+- With a `database_accessor`, an error of the data that one check causes (e.g. a date filter's `format` its column
+  doesn't have, or a value of its column a SQLite table can't convert) is that check's `ERROR`, not that of every check
+  of the table: after such an error, the table is fetched for fewer checks at a time, at most 16 more times, to find
+  them. If they can't be told apart, and at BigQuery, Snowflake and Redshift, it stays the error of them all
+  ([#804](https://github.com/ottogroup/koality/issues/804))
+- Without a `database_accessor`, an error of one check (e.g. a misspelled column) in the copy staged for a filter its
+  source applies otherwise than DuckDB (e.g. a backslash at MySQL) is that check's `ERROR`, not that of every check
+  reading the copy ([#799](https://github.com/ottogroup/koality/issues/799))
 
 ### Security
 
