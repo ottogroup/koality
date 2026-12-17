@@ -141,6 +141,38 @@ class TestValidateCommand:
         assert result.exit_code != 0
         assert "Missing option" in result.output or "required" in result.output.lower()
 
+    def test_validate_names_undefined_variables_of_database_setup(
+        self,
+        runner: CliRunner,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Without --connect, database_setup doesn't run, so they're a warning; with it, an error.
+
+        A pull request's job without secrets validates the configuration (https://github.com/ottogroup/koality/issues/884).
+        """
+        monkeypatch.delenv("DATABASE_SETUP_VARIABLES", raising=False)
+        config_path = tmp_path / "checks.yaml"
+        setup = "SET VARIABLE p = '${PG_PASSWORD}'; SET VARIABLE t = '${TOKEN}'; SET VARIABLE u = '${PG_PASSWORD}';"
+        config_path.write_text(VALID_CONFIG.replace("CREATE TABLE test_table AS SELECT 1 AS id;", setup))
+        validate = ["validate", "--config_path", str(config_path)]
+
+        result = runner.invoke(cli, validate)
+        assert result.exit_code == 0, result.output
+        assert "Warning: database_setup's ${PG_PASSWORD}, ${TOKEN} aren't given" in result.output
+        assert "is valid" in result.output
+
+        result = runner.invoke(cli, [*validate, "-dsv", "PG_PASSWORD=x"])
+        assert result.exit_code == 0, result.output
+        assert "Warning: database_setup's ${TOKEN} isn't given" in result.output
+
+        result = runner.invoke(cli, [*validate, "-dsv", "PG_PASSWORD=x", "-dsv", "TOKEN=y"])
+        assert (result.exit_code, "Warning" in result.output) == (0, False)
+
+        result = runner.invoke(cli, [*validate, "--connect"])
+        assert result.exit_code == 2
+        assert "Variable '${PG_PASSWORD}' is not defined" in result.output
+
 
 class TestPrintCommand:
     """Tests for the print command."""

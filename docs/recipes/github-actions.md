@@ -62,7 +62,9 @@ jobs:
 - **Pull requests:** a configuration is code ([Security model](../security.md)): this workflow runs only the
   default branch's. To check the configurations of pull requests (also from forks), run plain `koality validate`
   there, without `--connect`, `setup`, `run` or `--include-outside`, and in a job without secrets (an `include` reads
-  only the checkout's files, but a validation error may name what an included file holds). Give that job a time limit:
+  only the checkout's files, but a validation error may name what an included file holds). It needs no
+  `DATABASE_SETUP_VARIABLES`: a variable of `database_setup` without its value is a warning there, as `database_setup`
+  doesn't run ([#884](https://github.com/ottogroup/koality/issues/884)). Give that job a time limit:
   a small file can list millions of checks through YAML aliases
   ([#824](https://github.com/ottogroup/koality/issues/824)).
 

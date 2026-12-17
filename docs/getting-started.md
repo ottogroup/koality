@@ -364,8 +364,9 @@ koality validate --config_path checks.yaml
 
 The configuration is loaded as `koality run` loads it, so pass the same `-o` overwrites, `--var` values of its
 [`variables`](configuration.md#variables) and `-dsv` variables (or set `DATABASE_SETUP_VARIABLES`); an undefined
-`${VAR_NAME}` in `database_setup`, or where `variables` apply in a configuration that declares them, is reported as
-an error.
+`${VAR_NAME}` where `variables` apply in a configuration that declares them is reported as an error. A `-dsv` variable
+of `database_setup` that isn't given is only a warning, as `database_setup` doesn't run (an error with `--connect`), so
+a job without secrets can validate the configuration.
 
 With `--connect`, koality also runs `database_setup` and binds the queries a run would send, without reading any data,
 so that it fails where the run would ([#650](https://github.com/ottogroup/koality/issues/650)):
@@ -459,7 +460,7 @@ Bundle 'orders_checks', check 0: NullRatioCheck (order_id_null_ratio)
     partition_date: date = '2024-01-01' (type date)
   ...
 
-Fetch queries (one per source table, for all checks of the run, or a part per days that read other columns; a FreshnessCheck's latest value; a DateGapCheck's rows per day; the aggregate of a table in another database):
+Fetch queries (one per source table, for all checks of the run, or a part per days that read other columns; a FreshnessCheck's latest value; a DateGapCheck's rows per day; the aggregate of a table in another database; without a database_accessor, a table's rows staged for the filters its source applies otherwise):
 
   orders:
     SELECT date, order_id

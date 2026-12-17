@@ -326,7 +326,9 @@ def _hold_lock(path: Path, seconds: float) -> subprocess.Popen:
         text=True,
     )
     assert holder.stdout is not None
-    assert holder.stdout.readline().strip() == "locked"
+    # It writes nothing more: closed, the pipe isn't left open (`python -W error` reports that)
+    with holder.stdout:
+        assert holder.stdout.readline().strip() == "locked"
     return holder
 
 

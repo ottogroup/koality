@@ -646,7 +646,10 @@ def test_variables_are_substituted_and_required(
     source: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """database_setup variables are substituted as for `koality run`, and an undefined one is an error."""
+    """database_setup variables are substituted as for `koality run`, and an undefined one is an error with --connect.
+
+    Without, database_setup doesn't run, so it's a warning (https://github.com/ottogroup/koality/issues/884).
+    """
     monkeypatch.delenv("DATABASE_SETUP_VARIABLES", raising=False)
     config_path = _write_config(
         tmp_path,
@@ -654,11 +657,14 @@ def test_variables_are_substituted_and_required(
         "ATTACH '${SOURCE_PATH}' AS src (READ_ONLY)",
     )
 
-    undefined_exit_code, undefined_output = _validate(config_path)
+    undefined_exit_code, undefined_output = _validate(config_path, "--connect")
+    plain_exit_code, plain_output = _validate(config_path)
     exit_code, _ = _validate(config_path, "--connect", "-dsv", f"SOURCE_PATH={source}")
 
     assert undefined_exit_code == EXIT_ERROR
     assert "SOURCE_PATH" in undefined_output
+    assert plain_exit_code == EXIT_OK
+    assert "Warning: database_setup's ${SOURCE_PATH} isn't given" in plain_output
     assert exit_code == EXIT_OK
 
 

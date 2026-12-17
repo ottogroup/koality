@@ -165,7 +165,8 @@ first run has none and counts only the forbidden columns.
 - **Type names:** no aliases are resolved: `TEXT`, `INT` or `STRING` don't match DuckDB's `VARCHAR`, `INTEGER` and
   `VARCHAR`. Run `DESCRIBE` on the table (or let the check fail once and copy the actual types from its message).
 - **Attached databases** report DuckDB's mapping of their types: a Postgres `text` column is `VARCHAR`; SQLite has
-  few types, so an `INTEGER` column is `BIGINT`, and a `DATE`, `TIMESTAMP` or `DECIMAL` one `VARCHAR`.
+  few types, so an `INTEGER` column is `BIGINT`, and a `DECIMAL` one `DOUBLE`, a `DATE` one `DATE` and a `TIMESTAMP`
+  one `TIMESTAMP` in a table SQLite created, but `VARCHAR` in one DuckDB created in the SQLite file.
 - **Struct fields** aren't columns: expect the struct column with its whole type, e.g. `STRUCT(shop VARCHAR)`.
 - **A missing table** fails as `table_exists` without a `database_accessor`; with one, it stops the run with an error,
   as for every check.
@@ -176,7 +177,7 @@ first run has none and counts only the forbidden columns.
   `koality validate --connect` names the missing column.
 - **Quoted parts of a type** are compared ignoring case and spaces too, e.g. `ENUM('ok', 'late')` matches
   `ENUM('OK','LATE')`.
-- **YAML keys:** quote a column named like a YAML boolean or number, e.g. `"on": BOOLEAN` or `"1": VARCHAR`; unquoted,
-  it is not a name.
+- **YAML keys:** quote a column named `true`, `false`, `null`, like a number or like a date, e.g. `"true": BOOLEAN` or
+  `"1": VARCHAR`; unquoted, it is not a name. `on`, `yes`, `no` and `off` are names (koality reads them as text).
 - **Extra columns** pass unless `allow_extra_columns: false` or `forbidden` names them: by default the check doesn't
   fail on a column it doesn't expect.
