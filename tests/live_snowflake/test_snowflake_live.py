@@ -118,12 +118,6 @@ def test_the_tables_are_listed_for_init(snowflake: Snowflake) -> None:
 
 @pytest.mark.parametrize("type_", ["TIMESTAMP_LTZ", "TIMESTAMP_TZ"])
 @pytest.mark.parametrize("aggregate_at_source", [False, True])
-@pytest.mark.xfail(
-    reason="https://github.com/ottogroup/koality/issues/574: Snowflake's CAST(... AS DATE) of a timestamp with a time "
-    "zone follows the session's TIMEZONE (or the value's offset), DuckDB's the UTC day; unverified, never run",
-    raises=AssertionError,
-    strict=False,
-)
 def test_a_timestamp_with_a_time_zone_belongs_to_its_utc_day(
     snowflake: Snowflake,
     type_: str,
@@ -131,6 +125,8 @@ def test_a_timestamp_with_a_time_zone_belongs_to_its_utc_day(
     aggregate_at_source: bool,
 ) -> None:
     """The day's rows are those of its UTC day, with and without aggregate_at_source.
+
+    https://github.com/ottogroup/koality/issues/574
 
     Five instants written with the offset -08:00 (America/Los_Angeles, Snowflake's default TIMEZONE), so that their UTC
     day and their day there differ: two are on 2024-01-10 UTC, three on 2024-01-10 there, and one on both. For a
@@ -180,6 +176,20 @@ def test_a_timestamp_with_a_time_zone_belongs_to_its_utc_day(
         assert result["VALUE"] == 2, f"session TIMEZONE {timezone}"
     finally:
         executor.backend.query(f"DROP TABLE IF EXISTS {table}")
+
+
+@pytest.mark.parametrize("aggregate_at_source", [False, True])
+def test_a_pattern_of_a_column_that_is_not_text_is_an_error(snowflake: Snowflake, *, aggregate_at_source: bool) -> None:
+    """Snowflake doesn't match the date's text (https://github.com/ottogroup/koality/issues/615)."""
+    config = _config(snowflake, aggregate_at_source=aggregate_at_source)
+    regex = {"check_type": "RegexMatchCheck", "check_column": snowflake.date_column, "regex_to_match": "^2"}
+    config = Config.model_validate(
+        {**config.model_dump(exclude_unset=True), "check_bundles": [{"name": "live", "checks": [regex]}]},
+    )
+
+    (result,) = CheckExecutor(config).run()
+
+    assert result["RESULT"] == "ERROR"
 
 
 def test_a_share_computed_in_snowflake_is_a_float(snowflake: Snowflake) -> None:

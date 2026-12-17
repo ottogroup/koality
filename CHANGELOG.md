@@ -441,6 +441,21 @@ Types of changes:
 
 ### Fixed
 
+- Snowflake (not tested against it): the date filter takes the day of a `TIMESTAMP_LTZ` or `TIMESTAMP_TZ` column in the
+  DuckDB session's time zone (UTC by default), as DuckDB does, not in Snowflake's session's `TIMEZONE` or the value's
+  offset, so a check gets all its day's rows, the same with `aggregate_at_source`; koality looks up a table's column
+  types once per run. An expression of such a
+  column as the date filter's column, and a table whose types can't be looked up, are warned about
+  ([#574](https://github.com/ottogroup/koality/issues/574))
+- Snowflake: with `aggregate_at_source`, a `RegexMatchCheck` of a column that isn't text (or of an expression) is
+  computed on fetched rows, so it's the error it is without, not the share of matches of the text Snowflake makes of
+  e.g. a date ([#615](https://github.com/ottogroup/koality/issues/615))
+- Redshift: a table's columns are looked up in `SVV_ALL_COLUMNS` by its names as Redshift stores them, not with
+  `LOWER()` in the filters, which AWS advises against; ignoring case only if that finds none. A quoted name with
+  upper-case letters is looked up as written first, then in lower case
+  ([#817](https://github.com/ottogroup/koality/issues/817))
+- BigQuery: the columns of a table of a domain-scoped project, written `` `example.com:shop`.sales.orders ``, are looked
+  up in its dataset, not in one that doesn't exist ([#820](https://github.com/ottogroup/koality/issues/820))
 - Checks of a ClickHouse table gave wrong values without an error: a `NullRatioCheck` 0 whatever the NULLs, without a
   `database_accessor` (e.g. `table: ch.events.orders`) or with `aggregate_at_source`, and without a `database_accessor`
   also a `ConditionCheck`, `CustomSqlCheck` or `ReconciliationCheck` with an `IS NULL` or `IS NOT NULL`. A
@@ -1084,6 +1099,18 @@ Types of changes:
 - Without a `database_accessor`, an error of one check (e.g. a misspelled column) in the copy staged for a filter its
   source applies otherwise than DuckDB (e.g. a backslash at MySQL) is that check's `ERROR`, not that of every check
   reading the copy ([#799](https://github.com/ottogroup/koality/issues/799))
+- A column that can't be read on the rows of another check of its table (e.g. a view's cast) no longer makes all the
+  table's checks an `ERROR` if each check's own rows can be read: after the shared fetch (with a `database_accessor`)
+  or copy failed, the checks read the rows as they were fetched for fewer checks at a time, within the same 16 fetches.
+  Not at BigQuery, Snowflake and Redshift; `key_columns` aren't fetched then, which the diagnostics say, and a
+  `CustomSqlCheck` with a `{table}` not filtered by `{where}` alone stays an `ERROR`, as it reads other checks' rows
+  ([#819](https://github.com/ottogroup/koality/issues/819))
+- With a `database_accessor`, a diagnostics' key column that isn't fetched (e.g. a struct field `info.nope` the table
+  doesn't have) no longer lists the values of another column with its flattened name (`info_nope`), or a key `info_shop`
+  the table lacks those of a field `info.shop`, as the failing rows' keys, also in `keys_table`: it's a `keys_error`,
+  which says why it wasn't fetched. And an expression of a struct field (e.g. a `check_column` `abs(info.amount)`) is
+  computed on the field, not on a column `info_amount`; as a key column it's fetched, too
+  ([#829](https://github.com/ottogroup/koality/issues/829))
 
 ### Security
 

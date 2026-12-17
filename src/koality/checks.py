@@ -217,6 +217,39 @@ def staged_table_ref(staging_catalog: str, table: str, part: int = 1) -> str:
     return f"{quote_identifier(staging_catalog)}.{schema}.{quote_identifier(table)}"
 
 
+def fetched_name(column: str, names: Mapping[str, str] | None) -> str:
+    """Return the name of `column` in rows the executor fetched, whose struct fields have `names` (`fetched_names`).
+
+    In any spelling of it (e.g. `"a".b` of `a.b`). An expression (e.g. `abs(a.b)`) is computed on its columns, not on
+    one that has its field's flattened name (https://github.com/ottogroup/koality/issues/829): read as written, but a
+    column whose quoted name has a dot, e.g. `"a.b"`, by its name there. With `names` None (rows the executor didn't
+    fetch), its flattened name.
+
+    Examples:
+        >>> (
+        ...     fetched_name('"a".b', {"a.b": "a_b_1"}),
+        ...     fetched_name("abs(a.b)", {"a.b": "a_b_1"}),
+        ...     fetched_name("a.b", None),
+        ... )
+        ('a_b_1', 'abs(a.b)', 'a_b')
+        >>> fetched_name('"a.b"::INT', {'"a.b"': '"a_b"'})
+        '"a_b"::INT'
+
+    """
+    if names is None:
+        return flat_column(column)
+    if column in names or "." not in column:
+        return names.get(column, column)
+    for other, name in names.items():
+        if _column_key(other) == _column_key(column):
+            return name
+    for other, name in names.items():
+        if other.startswith('"') and "\0" not in _column_key(other):
+            # Not a field of another column, e.g. `info."a.b"`
+            column = re.sub(rf"(?<!\.){re.escape(other)}", lambda _, name=name: name, column)
+    return column
+
+
 def validate_table_name(name: str, label: str = "table name") -> None:
     """Raise KoalityError if `name` cannot be parsed or has more than catalog.schema.table parts."""
     try:
@@ -709,6 +742,9 @@ class DataQualityCheck(abc.ABC):
     #: Set by the executor: per table, the part of its fetch the check's rows are staged in, where it's fetched in parts
     #: (see `koality.executor.fetch_parts`, https://github.com/ottogroup/koality/issues/669)
     staged_parts: Mapping[str, int] = MappingProxyType({})
+    #: Set by the executor: why its rows were fetched without one of its diagnostics' key columns, if they were, which
+    #: another column could be read as (https://github.com/ottogroup/koality/issues/829)
+    keys_error: str | None = None
     #: Whether its tables' fetches may be split into parts (`fetch_in_parts`, set by `koality.executor.create_checks`)
     fetch_in_parts: bool = True
     #: Of an identifier filter's `each` with `value: "*"`, set by `koality.executor.create_checks`: the filter's
@@ -909,12 +945,13 @@ class DataQualityCheck(abc.ABC):
         """Return `column` (of `table`, by default the check's) as in-memory queries name it.
 
         A struct field (`a.b`) fetched with a database_accessor is read under the name the executor fetched it under
-        (`fetched_names`, `a_b` unless another column had it, https://github.com/ottogroup/koality/issues/225);
+        (`fetched_names`, `a_b` unless another column had it, https://github.com/ottogroup/koality/issues/225,
+        see `fetched_name`);
         DuckDB's own tables keep the dotted notation (see `in_memory_column`).
         """
         if not self.database_accessor:
             return quote_reserved(column)
-        return quote_reserved(self._fetched(table).get(column) or flat_column(column))
+        return quote_reserved(fetched_name(column, self._fetched(table)))
 
     def _where(self, filters: dict[str, dict[str, Any]], table: str | None = None) -> str:
         """Return the WHERE statement of `filters` on `table` (by default the check's), as named in memory."""
@@ -924,9 +961,9 @@ class DataQualityCheck(abc.ABC):
             names=self._fetched(table),
         )
 
-    def _fetched(self, table: str | None = None) -> dict[str, str]:
-        """Return the names `table`'s (by default the check's) struct fields were fetched under, if it was fetched."""
-        return self.fetched_names.get(table or self.table, {})
+    def _fetched(self, table: str | None = None) -> dict[str, str] | None:
+        """Return the names `table`'s (by default the check's) struct fields were fetched under, None if it wasn't."""
+        return self.fetched_names.get(table or self.table)
 
     @property
     def in_memory_date_column(self) -> str:
@@ -1149,7 +1186,10 @@ class DataQualityCheck(abc.ABC):
         keys_query = self.keys_query(max(sample_size, self.keys_limit or 0))
         if keys_query is None:
             return found
-        keys, query_error = DataQualityCheck._check(self, duckdb_client, keys_query)
+        if self.keys_error is not None:
+            keys, query_error = [], self.keys_error
+        else:
+            keys, query_error = DataQualityCheck._check(self, duckdb_client, keys_query)
         found = found or {"description": "Failing rows"}
         if query_error is not None:
             return {**found, "keys_error": escaped_error(query_error)}
@@ -1703,7 +1743,7 @@ class DataQualityCheck(abc.ABC):
             dialect: How values, date columns and date literals are written (DuckDB by default; the fetch
                 query uses the source's backend, e.g. BigQuery literals).
             names: The names the executor fetched struct fields under (a check's `fetched_names` of its table),
-                read instead of their flattened names.
+                read instead of their flattened names (see `fetched_name`).
 
         Example:
             ```python
@@ -1746,7 +1786,7 @@ class DataQualityCheck(abc.ABC):
             # (used when querying source DBs where the original dotted expression is needed).
             if isinstance(column, str) and "." in column and strip_dotted_columns and database_accessor:
                 # The name it was fetched under (see `fetched_names`)
-                column = (names or {}).get(column) or flat_column(column)
+                column = fetched_name(column, names)
                 # else: keep dotted notation for native DuckDB struct support
             column = dialect.column(column)
 
@@ -2163,11 +2203,15 @@ class RegexMatchCheck(ColumnTransformationCheck):
         return f"""AVG(IF(regexp_matches({self.in_memory_column}, {regex}), 1, 0)) AS {self.name}"""
 
     def source_aggregate(self, dialect: SqlDialect) -> str | None:
-        """Return the share of values matching the pattern in `dialect`'s SQL (its regex function and literal)."""
+        """Return the share of values matching the pattern in `dialect`'s SQL (its regex function and literal).
+
+        None where `dialect` doesn't match the column as DuckDB does (`SqlDialect.regex_match`).
+        """
         if (column := self.source_column(dialect)) is None:
             return None
         regex = dialect.format_filter_value(self.regex_to_match, "=")
-        match = dialect.regex_match(column, regex)
+        if (match := dialect.regex_match(column, regex)) is None:
+            return None
         return f"AVG(CASE WHEN {match} THEN {dialect.float_one} ELSE {dialect.float_zero} END)"
 
     def diagnostics_query(self) -> tuple[str, str]:
