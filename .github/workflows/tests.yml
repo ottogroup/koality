@@ -8,6 +8,8 @@ on:
     branches: [ main ]
   pull_request:
     branches: [ main ]
+  # main's merge queue, whose required checks these are (see CONTRIBUTING.md)
+  merge_group:
 
   # Allow job to be triggered manually.
   workflow_dispatch:
@@ -18,8 +20,8 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
 
 jobs:
-  # Which jobs a pull request's changes concern (see .github/filters.yml); a push or manual run runs them all, and so
-  # does a pull request whose filtering failed
+  # Which jobs a pull request's changes concern (see .github/filters.yml); a push, the merge queue or a manual run runs
+  # them all, and so does a pull request whose filtering failed
   changes:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
@@ -54,11 +56,10 @@ jobs:
       matrix:
         os: ["ubuntu-latest"]
         python-version: ["3.12", "3.13", "3.14", "3.15"]
-        include:
-          - os: "macos-latest"
-            python-version: "3.15"
-          - os: "windows-latest"
-            python-version: "3.15"
+        # Not macOS in the merge queue: the pull request ran it, and a runner that never starts would remove it again
+        include: ${{ fromJSON(github.event_name == 'merge_group'
+          && '[{"os":"windows-latest","python-version":"3.15"}]'
+          || '[{"os":"macos-latest","python-version":"3.15"},{"os":"windows-latest","python-version":"3.15"}]') }}
     name: Python ${{ matrix.python-version }} on OS ${{ matrix.os }}
     env:
       # Pull requests from forks, and Dependabot's, get no secrets: there the live BigQuery tests are skipped. A push or
@@ -190,3 +191,16 @@ jobs:
 
       - name: Run tests
         run: uv run --no-sync pytest -m "not bigquery_live and not athena_live and not snowflake_live and not redshift_live and not databricks_live and not services" -n auto
+
+  tests-passed:
+    # The check main's merge queue requires for this workflow: a skipped matrix job (e.g. of a pull request that changes
+    # only SECURITY.md) doesn't report its entries' names, so requiring those would block the pull request
+    name: Tests passed
+    needs: [tests, tests-services, tests-lowest]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Fail if a test job failed or was cancelled
+        if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+        run: exit 1
