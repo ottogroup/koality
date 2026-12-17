@@ -57,7 +57,7 @@ generates for the example and the pitfalls to know.
 | [`ConditionCheck`](condition.md) | the share of rows meeting your own condition across their columns, e.g. `delivered_at >= ordered_at` |
 | [`CustomSqlCheck`](custom_sql.md) | the value of your own SQL query |
 
-**Deprecated** (removed in koality 2.0; `koality validate` and `koality run` warn about it)
+**Deprecated** (removed in koality 3.0; `koality validate` and `koality run` warn about it)
 
 | Check | Replaced by |
 |---|---|
@@ -296,6 +296,11 @@ From them, `method` sets the thresholds:
 - **Values that never change:** for `iqr` and `zscore`, a history of identical values (e.g. a NULL ratio that is
   always 0) gives that value as both thresholds, so any change fails; use `pct_change` (for a value other than 0,
   whose `pct_change` thresholds are 0 too) or a fixed threshold.
+- **After upgrading from koality 1.x:** it wrote the values of `NullRatioCheck`, `MatchRateCheck`,
+  `RelCountChangeCheck` and `FreshnessCheck` rounded to 3 decimals, and `DriftCheck`'s to 4. While a history has such a
+  value, the thresholds from it are wider by that rounding (0.0005, or 0.00005), so that the same data doesn't fail;
+  once the last one has left the window, they're those of the values alone
+  ([#862](https://github.com/ottogroup/koality/issues/862)).
 - **Checks with the same history:** two checks of a run with the same metric, table, column and identifier (e.g.
   a `RegexMatchCheck` once with `monitor_only` and once failing the run; checks with different patterns are rejected,
   see [Options of every check](#options-of-every-check)) can't be told apart in `result_table`, so they keep

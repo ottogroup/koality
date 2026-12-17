@@ -3491,11 +3491,11 @@ class Config(BaseModel):
     def deprecations(self) -> list[str]:
         """Return a warning per check of a deprecated type, naming it and what replaces it.
 
-        `koality validate` shows them and `koality run` logs them; ValuesInSetCheck is removed in koality 2.0
+        `koality validate` shows them and `koality run` logs them; ValuesInSetCheck is removed in koality 3.0
         (https://github.com/ottogroup/koality/issues/452).
         """
         return [
-            f"bundle '{bundle.name}', check {index}: {check.check_type} is deprecated and removed in koality 2.0; use "
+            f"bundle '{bundle.name}', check {index}: {check.check_type} is deprecated and removed in koality 3.0; use "
             f"{replacement} with `direction: values_in_set`, whose metric name is the same, so that the check's "
             "history (e.g. of its adaptive_thresholds) carries over (https://github.com/ottogroup/koality/issues/452)"
             for bundle in self.check_bundles

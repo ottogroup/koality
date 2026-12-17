@@ -437,10 +437,10 @@ Types of changes:
 
 ### Deprecated
 
-- `ValuesInSetCheck`, removed in koality 2.0: use `ValueSetCheck` with `direction: values_in_set`, whose metric name
+- `ValuesInSetCheck`, removed in koality 3.0: use `ValueSetCheck` with `direction: values_in_set`, whose metric name
   is the same, so a check's history in `result_table` (e.g. of its `adaptive_thresholds`) carries over. `koality
   validate` shows, `koality run` logs a warning per check of a deprecated type (`Config.deprecations()`)
-  ([#452](https://github.com/ottogroup/koality/issues/452))
+  ([#452](https://github.com/ottogroup/koality/issues/452), [#867](https://github.com/ottogroup/koality/issues/867))
 
 ### Removed
 
@@ -450,6 +450,14 @@ Types of changes:
 
 ### Fixed
 
+- Upgrading from 1.x: the `adaptive_thresholds` of a `NullRatioCheck`, `MatchRateCheck`, `RelCountChangeCheck`,
+  `FreshnessCheck` or `DriftCheck` don't fail unchanged data because 1.x wrote these checks' values rounded into
+  `result_table` (e.g. a NULL ratio of 0.0002 as `0.0`, which made both thresholds 0). While a check's window (28 days
+  by default) has a value of 1.x, its thresholds from history are wider by that rounding: by 0.0005, a `DriftCheck`'s
+  by 0.00005. After that they're those of the unrounded values alone. Nothing to do, but fixed thresholds aren't
+  widened. To tell the rows apart, an `INSERT_TIMESTAMP` is now in whole milliseconds, 1.x's has microseconds: a
+  `result_table` whose column doesn't keep them (one you created or copied; koality creates it with them) gets no
+  wider thresholds ([#862](https://github.com/ottogroup/koality/issues/862))
 - A `FreshnessCheck` of a `TIMESTAMPTZ_NS` column (DuckDB 2's timestamp with a time zone and nanoseconds, e.g. an Arrow
   one's, so likely Snowflake's `TIMESTAMP_LTZ` and `TIMESTAMP_TZ`) isn't an error any more, and it, a `LagCheck`, the
   diagnostics, `each` with `value: "*"` and a `result_table`'s `INSERT_TIMESTAMP` treat one as a `TIMESTAMPTZ`

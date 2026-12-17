@@ -32,7 +32,7 @@ Purpose: Guide Copilot to produce accurate, minimal, and maintainable changes fo
 - src/koality/variant.py
   - DuckDB rounds a VARIANT's numbers to calculate with them and tells them apart by type: checks read them with `DataQualityCheck._number` (calculate), `_total` (sum, average) and `_distinct` (tell apart, group), and `reads_numbers` rewrites the user's SQL of a ReconciliationCheck's aggregate and a ConditionCheck's condition, by DuckDB's parse of it; `tests/integration/test_variant_numbers.py` runs every check type on a VARIANT and the same numbers as DOUBLEs
 - src/koality/adaptive.py
-  - A check's `adaptive_thresholds` are set from its earlier results in `result_table` before it runs (`apply_adaptive_thresholds`, called by the executor); `Backend.read_results` reads that history
+  - A check's `adaptive_thresholds` are set from its earlier results in `result_table` before it runs (`apply_adaptive_thresholds`, called by the executor); `Backend.read_results` reads that history; values koality 1 rounded widen them by the rounding, its rows told by their `INSERT_TIMESTAMP`'s microseconds (`executor.insert_timestamp` gives whole milliseconds: keep it so)
 - src/koality/extensions.py
   - Installs (if missing) and loads the config's `extensions` before `database_setup`; `koality setup` installs them ahead of a run
 - src/koality/utils.py

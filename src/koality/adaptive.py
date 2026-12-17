@@ -28,7 +28,14 @@ from collections.abc import Iterable
 from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_EVEN, Decimal
 
 from koality.backends import Backend
-from koality.checks import DataQualityCheck
+from koality.checks import (
+    DataQualityCheck,
+    DriftCheck,
+    FreshnessCheck,
+    MatchRateCheck,
+    NullRatioCheck,
+    RelCountChangeCheck,
+)
 from koality.exceptions import KoalityError
 from koality.models import AdaptiveThresholdsConfig
 
@@ -40,10 +47,28 @@ _SIGNIFICANT_DIGITS = 6
 _EXACT_DIGITS = 12
 # The units in the last place a bound's floating-point error is at most
 _FLOAT_ERROR_ULPS = 16
+# The decimals koality 1 rounded a check's value to before writing it to result_table
+# (https://github.com/ottogroup/koality/issues/862)
+_KOALITY_1_DECIMALS: dict[type[DataQualityCheck], int] = {
+    NullRatioCheck: 3,
+    MatchRateCheck: 3,
+    RelCountChangeCheck: 3,
+    FreshnessCheck: 3,
+    DriftCheck: 4,
+}
+# What's left of a whole millisecond's microseconds: nothing, or in a SQL Server DATETIME, which keeps 1/300 seconds
+_WHOLE_MILLISECONDS = frozenset({0, 333, 666, 667})
 
 
-def adaptive_bounds(values: list[float], config: AdaptiveThresholdsConfig) -> tuple[float, float]:
+def adaptive_bounds(
+    values: list[float],
+    config: AdaptiveThresholdsConfig,
+    rounding_error: float = 0.0,
+) -> tuple[float, float]:
     """Return the lower and upper threshold that `config`'s method sets from the history `values` (two or more).
+
+    Both lie `rounding_error` further out: how far the values may be from those that were measured, if they were
+    rounded.
 
     Examples:
         >>> from koality.models import AdaptiveThresholdsConfig
@@ -51,6 +76,8 @@ def adaptive_bounds(values: list[float], config: AdaptiveThresholdsConfig) -> tu
         (9.5, 13.5)
         >>> adaptive_bounds([100, 120], AdaptiveThresholdsConfig(method="pct_change", factor=0.1, min_history=2))
         (99.0, 121.0)
+        >>> adaptive_bounds([0.002, 0.002], AdaptiveThresholdsConfig(min_history=2), rounding_error=0.0005)
+        (0.0015, 0.0025)
 
     """
     factor = config.multiplier
@@ -63,6 +90,7 @@ def adaptive_bounds(values: list[float], config: AdaptiveThresholdsConfig) -> tu
     else:
         mean = statistics.fmean(values)
         lower, upper = mean - factor * abs(mean), mean + factor * abs(mean)
+    lower, upper = lower - rounding_error, upper + rounding_error
     if config.how == "upper":
         lower = -math.inf
     elif config.how == "lower":
@@ -90,7 +118,8 @@ def apply_adaptive_thresholds(checks: Iterable[DataQualityCheck], backend: Backe
     `window_days` days before its date (with `period`, of every `period`th day only), the last one per day, without
     errors (and, with `exclude_failed`, without the days whose last result failed or warned). With at least
     `min_history` values, its thresholds become those of `adaptive_bounds`, within its configured `lower_threshold`
-    and `upper_threshold`; with fewer, they stay as configured.
+    and `upper_threshold`; with fewer, they stay as configured. Values that koality 1 rounded widen them by the
+    rounding (`_rounding_error`) until the last one has left the window.
     """
     checks = list(checks)
     adaptive = [check for check in checks if check.adaptive_thresholds is not None]
@@ -157,11 +186,12 @@ def _apply(check: DataQualityCheck, history: dict[dt.date, tuple], window: tuple
     excluded = ("FAIL", "WARN") if config.exclude_failed else ()
     # With period, only the days a multiple of it before the check's date (https://github.com/ottogroup/koality/issues/629)
     window_history = [
-        (value, result)
-        for date, (_, value, result) in sorted(history.items())
+        (value, result, inserted)
+        for date, (inserted, value, result) in sorted(history.items())
         if start <= date < end and (end - date).days % config.period == 0
     ]
-    values = [value for value, result in window_history if result not in excluded]
+    used = [(value, inserted) for value, result, inserted in window_history if result not in excluded]
+    values = [value for value, _ in used]
     if len(values) < config.min_history <= len(window_history):
         # Not a warm-up: the left-out days took the history below min_history (one does if it's all the window's days)
         log.warning(
@@ -183,9 +213,7 @@ def _apply(check: DataQualityCheck, history: dict[dt.date, tuple], window: tuple
         )
         return
     learned_lower, learned_upper = adaptive_bounds(values, config)
-    # Within the configured thresholds, which stay hard limits
-    lower, upper = max(check.lower_threshold, learned_lower), min(check.upper_threshold, learned_upper)
-    if lower > upper:
+    if max(check.lower_threshold, learned_lower) > min(check.upper_threshold, learned_upper):
         log.warning(
             "%s: the thresholds from its history (%s to %s) lie outside its configured ones, which apply",
             _describe(check),
@@ -193,7 +221,12 @@ def _apply(check: DataQualityCheck, history: dict[dt.date, tuple], window: tuple
             learned_upper,
         )
         return
-    check.lower_threshold, check.upper_threshold = lower, upper
+    # Only now: thresholds that lie outside the configured ones don't touch them by being widened
+    if rounding_error := _rounding_error(check, used):
+        learned_lower, learned_upper = adaptive_bounds(values, config, rounding_error)
+    # Within the configured thresholds, which stay hard limits
+    check.lower_threshold = max(check.lower_threshold, learned_lower)
+    check.upper_threshold = min(check.upper_threshold, learned_upper)
     log.debug(
         "%s: thresholds %s to %s from %d values",
         _describe(check),
@@ -201,6 +234,29 @@ def _apply(check: DataQualityCheck, history: dict[dt.date, tuple], window: tuple
         check.upper_threshold,
         len(values),
     )
+
+
+def _rounding_error(check: DataQualityCheck, history: Iterable[tuple[float, object]]) -> float:
+    """Return how far the history's values (each with its INSERT_TIMESTAMP) may be from the measured ones.
+
+    koality 1 rounded the values of `_KOALITY_1_DECIMALS`' checks before writing them, and compared a rounded value
+    with the thresholds; koality 2 does neither. A value that koality 1 passes is at most half a unit of the last
+    decimal outside the thresholds of its history, which are thus widened by that much, so that unchanged data doesn't
+    fail (https://github.com/ottogroup/koality/issues/862). But only while the history has a value of koality 1, which
+    isn't seen by the value alone (a ratio that is always 0.0 has the same history from both), but by its
+    INSERT_TIMESTAMP: koality 1 wrote microseconds, koality 2 writes whole milliseconds (`executor.insert_timestamp`).
+    """
+    decimals = _KOALITY_1_DECIMALS.get(type(check))
+    if decimals is None:
+        return 0.0
+    rounded = any(
+        isinstance(inserted, dt.datetime)
+        and inserted.microsecond % 1000 not in _WHOLE_MILLISECONDS
+        # Also as a 32-bit float, which a table made by the user may have
+        and math.isclose(round(value, decimals), value, rel_tol=1e-6)
+        for value, inserted in history
+    )
+    return 0.5 * 10**-decimals if rounded else 0.0
 
 
 def _takes_result_keys(backend: Backend) -> bool:
