@@ -63,6 +63,12 @@ thresholds are `NULL` too. The user needs `SELECT` on the checked tables and, fo
 the result table (and `CREATE` on its database, to create the table on the first run). To check without writing,
 leave `result_table` out and attach the database read-only: `ATTACH '' AS shop (TYPE mysql, SECRET shop_db, READ_ONLY)`.
 
+**Don't create a table in MySQL or MariaDB with `CREATE TABLE IF NOT EXISTS` in `database_setup`:** on DuckDB 2.0.1, the
+extension drops the table first if it exists, with its rows, so every run would empty it
+([duckdb-mysql#393](https://github.com/duckdb/duckdb-mysql/issues/393)). Create the table outside koality instead.
+Koality's own tables aren't affected: it creates `result_table`, `keys_table` and `schema_table` only if they don't
+exist, with a plain `CREATE TABLE`.
+
 ## Time zones
 
 MySQL and MariaDB store a `TIMESTAMP` as an instant and return it in the connection's time zone (`time_zone`, by
@@ -86,8 +92,9 @@ unescaped into the filter it pushes down, where MySQL and MariaDB read a backsla
 other rows, fail, or change the statement. DuckDB applies it to the fetched rows, and a check with it isn't computed at
 the source with `aggregate_at_source` ([#701](https://github.com/ottogroup/koality/issues/701)). So is a filter on a
 `FLOAT` column, which the extension compares in double precision, where the stored `0.1` isn't `0.1`
-([#702](https://github.com/ottogroup/koality/issues/702)); for that, koality reads the column types of each table with a
-filter other than a date filter once per run (a `SELECT * ... LIMIT 0`). These rules also hold without a
+([#702](https://github.com/ottogroup/koality/issues/702),
+[duckdb-mysql#394](https://github.com/duckdb/duckdb-mysql/issues/394)); for that, koality reads the column types of each
+table with a filter other than a date filter once per run (a `SELECT * ... LIMIT 0`). These rules also hold without a
 `database_accessor` (a table qualified with its catalog, e.g. `src.paths`, whose rows a check with such a filter then
 reads staged without it) and for a DuckDB view over a MySQL table, into whose scan DuckDB pushes a filter on the view
 ([#713](https://github.com/ottogroup/koality/issues/713)). The history of `adaptive_thresholds` in a MySQL
