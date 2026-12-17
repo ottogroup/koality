@@ -18,6 +18,10 @@ Types of changes:
 
 ### Added
 
+- An alert's `include_values: false` keeps values of the data out of it, for Slack, Teams and webhooks: no diagnostics,
+  error texts or identifiers, only the checks' names, tables, columns, dates, results, measured values (a `MaxCheck`'s
+  or `MinCheck`'s is a value of the data) and thresholds. The default stays `true`
+  ([#740](https://github.com/ottogroup/koality/issues/740))
 - A configuration's `variables` (`${NAME}` with a default, or none) and `--var NAME=value` (`koality run`, `validate`,
   `explain`, `print`, `setup`; `Config.from_yaml(variables=...)`): one configuration for dev and prod schemas or
   datasets. Substituted before validation in tables, accessors, `result_table`, `keys_table`, `log_path`, a check's
