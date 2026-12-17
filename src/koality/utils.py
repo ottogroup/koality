@@ -14,8 +14,9 @@ import threading
 import traceback
 import urllib.parse
 from ast import literal_eval
-from collections.abc import Callable, Collection, Generator, Iterable, Mapping
+from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
 from contextvars import ContextVar
+from decimal import Decimal, InvalidOperation
 from logging import getLogger
 from pathlib import Path
 from typing import Any, Literal, Self
@@ -1205,6 +1206,58 @@ def is_text_sql(column: str) -> str:
     return f"regexp_matches(typeof({column}), '{TEXT_TYPE_NAME}')"
 
 
+def bound_type(duckdb_client: duckdb.DuckDBPyConnection, column: str, table_ref: str) -> str | None:
+    """Return the type of `column` (SQL) of `table_ref`, bound in DuckDB without reading rows; None if it doesn't bind.
+
+    Then (e.g. a misspelled column, a missing table) the query reading it reports it.
+
+    Raises:
+        duckdb.Error: Another one, e.g. of the connection, which the query may not have: without the type, it would
+            compare the column rounded (`SqlDialect.number_column`).
+
+    """
+    try:
+        # On a line of its own: a trailing comment ends at its line
+        query = f"DESCRIBE SELECT (\n{column}\n) FROM {table_ref}"  # noqa: S608
+        rows = execute_query(query, duckdb_client, None, None).fetchall()
+    except (duckdb.BinderException, duckdb.CatalogException, duckdb.ParserException, duckdb.SyntaxException):
+        return None
+    return str(rows[0][1])
+
+
+#: Beyond a DOUBLE's exponents, where Python's decimal arithmetic still works
+_FAR_EXPONENT = 1000
+
+
+def numbers_of(values: Collection[object]) -> list[Decimal]:
+    """Return the numbers of `values` whose type DuckDB rounds a column to that it compares with them.
+
+    Next to a number, text is one too (but for one far beyond a DOUBLE). None if `values` are only text, nor if one is
+    written as a DOUBLE (with an exponent, NaN or infinite), to which DuckDB converts the column then. Not booleans.
+
+    Examples:
+        >>> numbers_of([10, "2.5", True, None]), numbers_of(["10", "2.5"]), numbers_of([10, 1e20])
+        ([Decimal('10'), Decimal('2.5')], [], [])
+
+    """
+    numbers = [value for value in values if isinstance(value, int | float) and not isinstance(value, bool)]
+    if not numbers or any("e" in repr(n) or not math.isfinite(n) for n in numbers if isinstance(n, float)):
+        return []
+    found = [Decimal(str(number)) for number in numbers]
+    for value in values:
+        if isinstance(value, str):
+            with contextlib.suppress(InvalidOperation):
+                found.append(Decimal(value))
+    return [number for number in found if number.is_finite() and abs(number.adjusted()) < _FAR_EXPONENT]
+
+
+def filter_numbers(config: Mapping[str, Any]) -> list[Decimal]:
+    """Return the numbers the filter `config` compares its column with, [] for a date filter or a pattern."""
+    if config.get("type") == "date" or "LIKE" in str(config.get("operator", "=")):
+        return []
+    return numbers_of(filter_values(config))
+
+
 #: The date filter's `format`s of a number of seconds or milliseconds since 1970 (https://github.com/ottogroup/koality/issues/686)
 EPOCH_FORMATS = {"epoch_s": 1, "epoch_ms": 1000}
 
@@ -1322,6 +1375,10 @@ def evaluates_unsized(expression: str) -> bool:
     )
 
 
+#: The first integer a DOUBLE doesn't tell from the next, and the first one that isn't a BIGINT
+_DOUBLE_INTEGERS_END, _BIGINT_END = 2**53, 2**63
+
+
 class SqlDialect:
     """How filter conditions are written in SQL; DuckDB's by default.
 
@@ -1420,6 +1477,35 @@ class SqlDialect:
         """
         return quote_reserved(column)
 
+    def type_of(self, column: str) -> str | None:  # noqa: ARG002
+        """Return the DuckDB type of `column` (SQL) of the table this dialect is for (`for_table`); None if not known.
+
+        Only a dialect whose SQL DuckDB runs tells (see `number_column`).
+        """
+        return None
+
+    def number_column(self, column: str, numbers: Sequence[Decimal], *, equality: bool) -> str:
+        """Return `column` (SQL) as it's compared with `numbers`: converted, if DuckDB would round it, else as it is.
+
+        DuckDB converts a JSON column to the number's type, with `equality` (`=`, `!=`, `IN`, `NOT IN`) a text or ENUM
+        one too: with 10 to an INTEGER, with 10.5 to a DECIMAL(3,1). So a 10.4 equals 10 and is within a maximum of 10
+        (https://github.com/ottogroup/koality/issues/838). Such a column is converted to a DOUBLE instead, or to a
+        DECIMAL if a DOUBLE doesn't tell one of the numbers (e.g. a long id) from the next.
+        """
+        largest = max((abs(number) for number in numbers), default=0)
+        # Beyond a BIGINT, DuckDB converts the column to a HUGEINT, more digits than a DECIMAL with decimals has
+        if not numbers or largest >= _BIGINT_END:
+            return column
+        if largest >= _DOUBLE_INTEGERS_END and any(round(number, 9) != number for number in numbers):
+            # No one type tells both a long id and so many decimals
+            return column
+        type_ = self.type_of(column) or ""
+        if type_ == "JSON" or (equality and (re.search(TEXT_TYPE_NAME, type_) or type_.startswith("ENUM("))):
+            number_type = "DOUBLE" if largest < _DOUBLE_INTEGERS_END else "DECIMAL(38, 9)"
+            # Text that only an integer type reads, e.g. '0x0A', as before; another one is an error
+            return f"COALESCE(TRY_CAST({column} AS {number_type}), CAST({column} AS BIGINT))"
+        return column
+
     def date_column(self, column: str, date_format: str | None = None) -> str:
         """Return `column` converted to a date, as compared by date filters.
 
@@ -1505,6 +1591,18 @@ class SqlDialect:
 
 
 DUCKDB_DIALECT = SqlDialect()
+
+
+class TypedDialect(SqlDialect):
+    """DuckDB's SQL on a table or rows whose columns' types are known (`number_column`)."""
+
+    def __init__(self, type_of: Callable[[str], str | None]) -> None:
+        """Take the function that returns a column's (SQL) type, None if it isn't known."""
+        self._type_of = type_of
+
+    def type_of(self, column: str) -> str | None:
+        """Return the type of `column`."""
+        return self._type_of(column)
 
 
 # Words that start a clause: lines starting with them sit at their block's level, other lines are indented below

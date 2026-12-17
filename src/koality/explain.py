@@ -225,7 +225,7 @@ def _explain_connected(
     return explanation
 
 
-def _explain(
+def _explain(  # noqa: C901
     config: Config,
     checks: list[DataQualityCheck],
     backend: Backend,
@@ -290,6 +290,8 @@ def _explain(
                 for table, group in check_groups(check).items()
                 if group in parts_of.get(table, {})
             }
+        if connected:
+            _read_number_types(check, backend)
         check_tables = list(_required_columns(check, fetched=fetched))
         if isinstance(check, SourceQueryCheck):
             staged.add(check.staged_table)
@@ -471,6 +473,22 @@ def _source_query(check: SourceQueryCheck, backend: Backend, *, connected: bool)
     Unconnected, without the table's columns, which a run looks up for an expression's (`executor._fetched_select`).
     """
     return source_fetch(check, backend, columns_known=connected)[0]
+
+
+def _read_number_types(check: DataQualityCheck, backend: Backend) -> None:
+    """Look up the types, at `backend`, of the columns `check`'s queries compare with a number, as a run compares them.
+
+    Not if a table can't be read, which its plan says.
+    """
+    try:
+        check.read_number_types(
+            backend.duckdb_client,
+            lambda table, column: backend.for_table(table).type_of(backend.column(column)),
+        )
+    except duckdb.InterruptException:
+        raise
+    except (duckdb.Error, DatabaseError):
+        return
 
 
 def _fetch_entry(table: str, query: Callable[[], str], backend: Backend, *, connected: bool) -> dict[str, Any]:

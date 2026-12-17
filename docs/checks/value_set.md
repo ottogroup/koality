@@ -109,7 +109,7 @@ WHERE
   values that look like numbers or dates to keep them text.
 - A set with numbers or booleans (e.g. `[1, 2]` or `[x, 5]`) is compared as text with a text column (`IN ('1', '2')`, so
   `'01'` isn't `1`, `1.0` is `'1.0'` and `true` is `'true'`), as written with another column (on a number column, its
-  text must be numbers). With `aggregate_at_source`, it's computed at a source DuckDB reads (e.g. a DuckDB file,
+  text must be numbers; a JSON column's numbers are compared as they are, so 10.4 isn't `10`). With `aggregate_at_source`, it's computed at a source DuckDB reads (e.g. a DuckDB file,
   Postgres or MySQL), but on fetched rows where the source's SQL can't tell a text column by its type or compares text
   by a collation (e.g. BigQuery, Snowflake, SQL Server, Athena)
   ([#585](https://github.com/ottogroup/koality/issues/585)).
