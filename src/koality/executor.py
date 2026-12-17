@@ -52,6 +52,7 @@ from koality.checks import (
     _is_missing_table,
     cast_type_name,
     source_filters,
+    sql_code,
     staged_schema,
     staged_table_ref,
     validate_table_name,
@@ -194,7 +195,7 @@ def _data_error(error: BaseException) -> BaseException | None:
 
 
 #: The most further fetches of a table's rows after its checks' shared fetch failed for an error of the data, to find
-#: the checks whose rows fail it (see `CheckExecutor._failing_apart`)
+#: the checks whose rows fail it, or fetch them apart (see `CheckExecutor._failing_apart`)
 _MOST_FETCHES_APART = 16
 
 
@@ -1125,6 +1126,27 @@ def _one_part(check: DataQualityCheck) -> str | None:
     return None
 
 
+#: A table filtered by the check's filters alone in a CustomSqlCheck's SQL, also with an alias, e.g.
+#: `FROM {table} AS t {where}`: nothing after them widens them, e.g. `{where} OR status IS NULL`
+_FILTERED_TABLE = re.compile(
+    r"\{table\}(\s+(AS\s+)?\w+)?\s*\{where\}"
+    r"(?=\s*($|[),;]|(GROUP|HAVING|WINDOW|QUALIFY|ORDER|LIMIT|OFFSET|UNION|INTERSECT|EXCEPT)\b))",
+    re.IGNORECASE,
+)
+
+
+def _reads_others_rows(check: DataQualityCheck) -> bool:
+    """Return whether `check` reads the rows of the table's other checks: a `{table}` not filtered by `{where}` alone.
+
+    Its value would depend on which of them its rows are fetched with, if they're fetched apart
+    (https://github.com/ottogroup/koality/issues/819). Not without filters, as its own rows are then all of them.
+    """
+    if not isinstance(check, CustomSqlCheck) or not check.where_statement():
+        return False
+    code = sql_code(check.sql, backslash_escapes=False)
+    return "{table}" in _FILTERED_TABLE.sub("", code)
+
+
 def _row_group(check: DataQualityCheck) -> frozenset:
     """Return the filter group of the check's own rows: its filters, with a rolling window's days instead of its day."""
     group = dict(check.filters)
@@ -1212,10 +1234,11 @@ def direct_copy_query(
     return f"SELECT {columns} FROM {backend.table_ref(table)} {_fetch_where(groups, backend, table)}"  # noqa: S608
 
 
-def direct_copy_ref(catalog: str, index: int, table: str) -> tuple[str, str]:
+def direct_copy_ref(catalog: str, index: int | str, table: str) -> tuple[str, str]:
     """Return the quoted schema and table of the copy of `table` at the position `index` of `_inexact_readers`.
 
-    In a schema of its own, named as the table, whose name a filter may qualify a column with.
+    In a schema of its own, named as the table, whose name a filter may qualify a column with. The `index` of a copy of
+    some of its checks' rows (see `CheckExecutor._own_copy_errors`) has their number too, e.g. `0_1`.
     """
     schema = quote_identifier(f"koality_copy_{index}")
     return schema, f"{quote_identifier(catalog)}.{schema}.{quote_identifier(split_table_name(table)[-1])}"
@@ -2815,8 +2838,10 @@ class CheckExecutor:
         names_by_table: dict[str, dict[str, str]] = {}
         # Each check's error of its rows' fetch, by its id
         failed: dict[int, str] = {}
+        # Of a check whose rows are staged apart from others', its fetched names and part, by its id and the table
+        apart: dict[tuple[int, str], tuple[dict[str, str], int]] = {}
         for table, requirements in data_requirements.items():
-            names_by_table[table] = self._fetch_or_fail(table, requirements, backend, failed)
+            names_by_table[table] = self._fetch_or_fail(table, requirements, backend, failed, apart)
         for check in self.checks:
             check.fetch_error = failed.get(id(check))
 
@@ -2828,24 +2853,34 @@ class CheckExecutor:
             # The names its struct fields were fetched under (https://github.com/ottogroup/koality/issues/225)
             check.fetched_names = {table: names_by_table.get(table, {}) for table in check.source_tables()}
             check.staged_parts = self._staged_parts_of(check)
+            check.keys_unfetched = (id(check), check.table) in apart and bool(_key_columns(check))
+            for table in check.source_tables():
+                if (staged := apart.get((id(check), table))) is not None:
+                    check.fetched_names[table] = staged[0]
+                    check.staged_parts = {**check.staged_parts, table: staged[1]}
 
-    def _fetch_or_fail(  # noqa: C901
+    def _fetch_or_fail(  # noqa: C901, PLR0912
         self,
         table: str,
         requirements: Mapping[str, set],
         backend: Backend,
         failed: dict[int, str],
+        apart: dict[tuple[int, str], tuple[dict[str, str], int]],
     ) -> dict[str, str]:
         """Fetch `table`'s rows (`_fetch_rows`); its checks' errors go into `failed` (by their id) if it fails for one.
 
         Return the names its struct fields were fetched under (none if it failed). An error of the data is the error of
         the checks whose rows fail to fetch without the others' (`_own_data_errors`), or of all reading the table if
         that can't be told; one of the SQL, of the checks whose own fetch fails (`_own_sql_errors`); another stops the
-        run (raised).
+        run (raised). If no check's rows fail without the others', as one's column can't be read on another's, they
+        stay staged as they were fetched apart, which goes into `apart`
+        (https://github.com/ottogroup/koality/issues/819).
         """
         readers: list[DataQualityCheck] | None = None
-        # Whether the errors of the SQL, and of the data, were already attributed to some checks
-        attributed, apart = False, False
+        # Whether the errors of the SQL were already attributed to some checks
+        attributed = False
+        # The fetches left to tell apart errors of the data
+        left = _MOST_FETCHES_APART
         while True:
             try:
                 return self._fetch_rows(table, requirements, backend)
@@ -2869,9 +2904,15 @@ class CheckExecutor:
                 if check_error := _data_error(e):
                     error_text = self._rows_error_text(check_error)
                     log.warning("%s: %s", msg, error_text)
-                    errors = {} if apart else self._own_data_errors(table, readers, backend, check_error)
+                    errors, halves, fetches = self._own_data_errors(table, readers, backend, check_error, left)
+                    left -= fetches
+                    if halves and not errors:
+                        log.warning("The rows of %s its checks read can't be fetched together: fetched apart", table)
+                        apart.update({(id(check), table): halves[id(check)] for check in readers})
+                        for check in filter(_reads_others_rows, readers):
+                            failed.setdefault(id(check), f"the rows of {table} couldn't be fetched: {error_text}")
+                        return {}
                     errors = errors or dict.fromkeys(map(id, readers), error_text)
-                    apart = True
                 else:
                     # One of the SQL may be one check's (e.g. its misspelled filter column): then the others' rows are
                     # fetched without its (https://github.com/ottogroup/koality/issues/766)
@@ -2900,36 +2941,48 @@ class CheckExecutor:
         readers: list[DataQualityCheck],
         backend: Backend,
         error: BaseException,
-    ) -> dict[int, str]:
+        most: int,
+    ) -> tuple[dict[int, str], dict[int, tuple[dict[str, str], int]], int]:
         """Return the error of each of `readers` (by its id) whose rows of `table` fail for one of the data.
 
         After the fetch for all of them failed with `error`, e.g. of one check's date filter whose `format` the column
-        doesn't have, which only reading the rows finds: their rows are fetched apart (`_failing_apart`), as without a
-        database_accessor (https://github.com/ottogroup/koality/issues/804). None have one if that can't be told; it
-        isn't at a source whose SQL isn't DuckDB's (`Backend.parses_like_duckdb`, e.g. BigQuery), which may bill each
-        fetch.
+        doesn't have, which only reading the rows finds: their rows are fetched apart, at most `most` times
+        (`_failing_apart`), as without a database_accessor (https://github.com/ottogroup/koality/issues/804). None have
+        one if that can't be told; it isn't at a source whose SQL isn't DuckDB's (`Backend.parses_like_duckdb`, e.g.
+        BigQuery), which may bill each fetch.
+
+        Also return, of each of the others, the names its struct fields were fetched under and the part its rows are
+        staged in, until the table is fetched again: without the diagnostics' key columns, which may be what fails. And
+        the number of fetches.
         """
         if not backend.parses_like_duckdb:
-            return {}
+            return {}, {}, 0
         units: dict[tuple[frozenset, frozenset], list[DataQualityCheck]] = {}
         for check in readers:
             requirements = data_requirements([check])[table]
             key = (frozenset(requirements["filters"]), frozenset(requirements["columns"]))
             units.setdefault(key, []).append(check)
         if len(units) == 1:
-            return {}
+            return {}, {}, 0
+        halves: dict[int, tuple[dict[str, str], int]] = {}
+        after = fetches = 0
 
         def fetch(checks: list[DataQualityCheck]) -> None:
+            nonlocal after, fetches
+            fetches += 1
             # Without the key columns, which didn't fail it (see `_fetch_rows`)
-            self._fetch_table(table, {**data_requirements(checks)[table], "key_columns": set()}, backend)
+            requirements = {**data_requirements(checks)[table], "key_columns": set()}
+            names = self._fetch_table(table, requirements, backend, after)
+            halves.update({id(check): (names, self._staged_parts_of(check)[table]) for check in checks})
+            after = self._staged_parts[table]
 
         errors = {}
         msg = f"Failed to load data for table {table}"
-        for failed, own_error in self._failing_apart(list(units.values()), error, fetch, msg, _MOST_FETCHES_APART):
+        for failed, own_error in self._failing_apart(list(units.values()), error, fetch, msg, most):
             error_text = self._rows_error_text(_data_error(own_error) or own_error)
             log.warning("%s for %s: %s", msg, ", ".join(dict.fromkeys(check.name for check in failed)), error_text)
             errors.update(dict.fromkeys(map(id, failed), error_text))
-        return errors
+        return errors, halves, fetches
 
     def _failing_apart(
         self,
@@ -2944,8 +2997,8 @@ class CheckExecutor:
         Each unit's checks read the same rows, and `fetch` failed for all of them together with `error`. Those it fails
         for are halved until they're one unit, so that few failing ones of many take few fetches (about twice the
         logarithm of their number each), or until `most` fetches: the checks fetched together then all have the error.
-        None if each half is fetched, as DuckDB may read a filter's rows otherwise in another query; an error that isn't
-        the checks' own (e.g. a lost connection) stops the run with `msg`.
+        None if each half is fetched, as one check's column can't be read on another's rows; an error that isn't the
+        checks' own (e.g. a lost connection) stops the run with `msg`.
         """
         found = []
         failing = [(units, error)]
@@ -3350,17 +3403,26 @@ class CheckExecutor:
             msg = f"Could not attach staging catalog {self.staging_catalog}"
             raise DatabaseError(msg) from e
 
-    def _fetch_table(self, table: str, requirements: Mapping[str, set], backend: Backend) -> dict[str, str]:
-        """Fetch `table`'s required rows into the staging catalog; return the names its struct fields got there."""
+    def _fetch_table(
+        self,
+        table: str,
+        requirements: Mapping[str, set],
+        backend: Backend,
+        after: int = 0,
+    ) -> dict[str, str]:
+        """Fetch `table`'s required rows into the staging catalog; return the names its struct fields got there.
+
+        As the parts after the first `after`, which stay staged.
+        """
         table_columns = self._columns_fetched_with(table, requirements, backend)
         # Usually one part; rows of other days that read other columns are fetched by parts of their own, staged as
         # tables of their own, each read by the checks of its groups (https://github.com/ottogroup/koality/issues/669)
         parts = fetch_parts(requirements)
         # An earlier fetch's later parts (e.g. before the rows a check computed at the source is diagnosed by)
-        for part in range(len(parts) + 1, self._staged_parts.get(table, 0) + 1):
+        for part in range(after + len(parts) + 1, self._staged_parts.get(table, 0) + 1):
             self.duckdb_client.sql(f"DROP TABLE IF EXISTS {self._staged_table(table, part)}")
-        self._staged_parts[table] = len(parts)
-        self._staged_groups[table] = staged_parts(requirements)
+        self._staged_parts[table] = after + len(parts)
+        self._staged_groups[table] = {group: after + part for group, part in staged_parts(requirements).items()}
         staged = False
         for index in range(len(parts)):
             select_query = fetch_query(table, requirements, backend, table_columns, index)
@@ -3375,9 +3437,8 @@ class CheckExecutor:
             relation = self._read_source(backend, select_query)
             if relation is not None:
                 # Create a table in the staging catalog from the relation
-                self.duckdb_client.sql(
-                    f"CREATE OR REPLACE TABLE {self._staged_table(table, index + 1)} AS SELECT * FROM relation",  # noqa: S608
-                )
+                part_table = self._staged_table(table, after + index + 1)
+                self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {part_table} AS SELECT * FROM relation")  # noqa: S608
                 staged = True
         if staged:
             log.info("Successfully loaded data for table %s into memory.", table)
@@ -4320,7 +4381,7 @@ class CheckExecutor:
             )
         segment.staging_catalog, segment.fetched_names = check.staging_catalog, check.fetched_names
         segment.staged_parts, segment.keys_limit = check.staged_parts, check.keys_limit
-        segment.staged_copies = check.staged_copies
+        segment.staged_copies, segment.keys_unfetched = check.staged_copies, check.keys_unfetched
         key = (segment.name, segment.table, segment.check_column, segment.identifier, str(segment.result_date))
         if isinstance(value, str) and value == "*":
             # A filter of "*" names every value and selects none: its check is this error, not one of every row
@@ -4337,7 +4398,7 @@ class CheckExecutor:
             segment.each_error = conflict
         return segment
 
-    def _stage_direct_copies(self) -> None:  # noqa: C901
+    def _stage_direct_copies(self) -> None:  # noqa: C901, PLR0912
         """Without a database_accessor, stage the rows of a table whose source applies a check's filter otherwise.
 
         DuckDB pushes a check's filters into its scan of a table of an attached database, also through a view, whose
@@ -4346,15 +4407,18 @@ class CheckExecutor:
         filters are staged, all their columns, and those checks read them (`DataQualityCheck.staged_copies`), applying
         all their filters in DuckDB (https://github.com/ottogroup/koality/issues/713). An error of the SQL or the data
         is the error of the checks whose own rows fail with it (`_own_copy_errors`), or of all if that can't be told;
-        of a missing table, no rows are staged: the checks read the table as it is, and report its error.
+        rows that fail only together stay in copies apart (https://github.com/ottogroup/koality/issues/819); of a
+        missing table, no rows are staged: the checks read the table as it is, and report its error.
         """
         backend = self.backend
         for check in self.checks:
             check.staged_copies, check.fetch_error = {}, None
         for index, (table, (table_readers, _)) in enumerate(_inexact_readers(self.checks, backend).items()):
             readers = table_readers
-            # Whether an error of the data (True) and one of the SQL (False) were already attributed to some checks
-            attributed: set[bool] = set()
+            # Whether an error of the SQL was already attributed to some checks
+            attributed = False
+            # The further copies left to tell apart errors of the data
+            left = _MOST_FETCHES_APART
             while readers:
                 try:
                     staged = self._stage_copy(index, table, readers, backend)
@@ -4376,9 +4440,25 @@ class CheckExecutor:
                     # Of the checks it's caused by, if that can be told
                     # (https://github.com/ottogroup/koality/issues/799)
                     of_data = _data_error(e) is not None
-                    errors = {} if of_data in attributed else self._own_copy_errors(index, table, readers, backend, e)
+                    errors: dict[int, str] = {}
+                    copies: dict[int, str] = {}
+                    if of_data or not attributed:
+                        errors, copies, fetches = self._own_copy_errors(index, table, readers, backend, e, left)
+                        left -= fetches
+                        attributed = attributed or not of_data
+                    if not errors and all(id(check) in copies for check in readers):
+                        log.warning("The rows of %s its checks read can't be staged together: staged apart", table)
+                        for check in readers:
+                            check.staged_copies = {**check.staged_copies, table: copies[id(check)]}
+                            if _reads_others_rows(check):
+                                check.fetch_error = (
+                                    f"the rows of {table} couldn't be staged for its filters: {error_text}"
+                                )
+                        break
+                    # Before all the others' rows are staged together
+                    for copy in set(copies.values()):
+                        self.duckdb_client.sql(f"DROP TABLE IF EXISTS {copy}")
                     errors = errors or dict.fromkeys(map(id, readers), error_text)
-                    attributed.add(of_data)
                     for check in readers:
                         if id(check) in errors:
                             check.fetch_error = (
@@ -4390,8 +4470,8 @@ class CheckExecutor:
                         check.staged_copies = {**check.staged_copies, table: staged}
                     break
 
-    def _stage_copy(self, index: int, table: str, readers: list[DataQualityCheck], backend: Backend) -> str:
-        """Stage the rows of `table` (at `index` of `_inexact_readers`) that `readers` read, and return the copy."""
+    def _stage_copy(self, index: int | str, table: str, readers: list[DataQualityCheck], backend: Backend) -> str:
+        """Stage the rows of `table` that `readers` read, and return the copy (at `index`, see `direct_copy_ref`)."""
         select = direct_copy_query(table, readers, _groups_of(table, readers), backend)
         if self._binding is not None:
             # Its columns without reading rows, see `find_missing_columns`
@@ -4411,33 +4491,40 @@ class CheckExecutor:
         readers: list[DataQualityCheck],
         backend: Backend,
         error: BaseException,
-    ) -> dict[int, str]:
+        most: int,
+    ) -> tuple[dict[int, str], dict[int, str], int]:
         """Return the error of each of `readers` (by its id) whose own rows of `table` fail to be staged.
 
         After staging the copy for all of them failed with `error`: one of the SQL is found by binding their queries
         (https://github.com/ottogroup/koality/issues/799), one of the data only by staging their rows, at most
-        `_MOST_FETCHES_APART` times (see `_failing_apart`). None have one if that can't be told.
+        `most` times (see `_failing_apart`). None have one if that can't be told. Also return the copy of the
+        rows of each of the others, if they were staged, and how many times.
         """
         units: dict[tuple[frozenset, frozenset], list[DataQualityCheck]] = {}
         for check in readers:
             key = (frozenset(_groups_of(table, [check])), frozenset(_required_columns(check).get(table, set())))
             units.setdefault(key, []).append(check)
         of_data = _data_error(error) is not None
+        copies: dict[int, str] = {}
+        fetches = 0
 
         def stage(checks: list[DataQualityCheck]) -> None:
+            nonlocal fetches
             if of_data:
-                self._stage_copy(index, table, checks, backend)
+                fetches += 1
+                copy = self._stage_copy(f"{index}_{fetches}", table, checks, backend)
+                copies.update(dict.fromkeys(map(id, checks), copy))
             else:
                 backend.bind(direct_copy_query(table, checks, _groups_of(table, checks), backend))
 
         msg = f"Failed to stage the rows of {table} for its checks' filters"
-        most = _MOST_FETCHES_APART if of_data else math.inf
         try:
-            found = self._failing_apart(list(units.values()), error, stage, msg, most)
+            found = self._failing_apart(list(units.values()), error, stage, msg, most if of_data else math.inf)
         except NotImplementedError:
             # A backend that can't bind a query without running it
-            return {}
-        return {id(check): self._rows_error_text(own_error) for checks, own_error in found for check in checks}
+            return {}, {}, 0
+        errors = {id(check): self._rows_error_text(own_error) for checks, own_error in found for check in checks}
+        return errors, copies, fetches
 
     def _mask_checks(self, results: list[dict]) -> None:
         """Mask `masked_values` in the errored checks' messages and diagnostics and in `results`' DIAGNOSTICS.

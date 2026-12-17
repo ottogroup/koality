@@ -603,25 +603,195 @@ def test_a_data_error_of_many_checks_takes_at_most_the_most_fetches() -> None:
     assert len(queries) == 1 + 16 + 1
 
 
-def test_a_data_error_of_no_check_alone_is_that_of_all() -> None:
-    """As DuckDB may read a filter's rows otherwise in another query (https://github.com/ottogroup/koality/issues/804)."""
-    executor, _ = _shared(
-        "src",
-        _of_id(1),
+def _readable_for_id_1(accessor: str, *checks: dict[str, Any]) -> tuple[CheckExecutor, list[str]]:
+    """Return `_shared` with a view whose `amount` can be read of the row with the id 1 only."""
+    executor, queries = _shared(accessor, *checks)
+    executor.duckdb_client.execute("UPDATE src.raw SET amount_text = '5' WHERE id = 1")
+    return executor, queries
+
+
+@pytest.mark.parametrize("accessor", ["src", ""])
+def test_a_column_unreadable_on_another_checks_rows_errors_no_check(accessor: str) -> None:
+    """Their rows are read apart, as without a database_accessor (https://github.com/ottogroup/koality/issues/819)."""
+    of_amount = _of_id(1, check_type="MaxCheck", check_column="amount")
+    executor, queries = _readable_for_id_1(
+        accessor,
+        of_amount,
         _of_id(2),
-        {"check_type": "CountCheck", "table": "raw", "check_column": "*"},
+        _of_id(3, check_type="CountCheck", check_column="id"),
     )
-    query = executor.backend.query
 
-    def together(sql: str) -> duckdb.DuckDBPyRelation:
-        if "= 1" in sql and "= 2" in sql:
-            msg = "Conversion Error: Could not convert string 'x' to INT32"
-            raise duckdb.ConversionException(msg)
-        return query(sql)
+    results = executor.run()
 
-    executor.backend.query = together  # ty: ignore[invalid-assignment]
+    assert [(result["RESULT"], result["VALUE"]) for result in results] == [
+        ("SUCCESS", 5),
+        ("SUCCESS", 1),
+        ("SUCCESS", 1),
+    ]
+    if accessor:
+        # All, and two halves, whose rows the checks read
+        assert len(queries) == 1 + 2
 
-    assert [result["RESULT"] for result in executor.run()] == ["ERROR", "ERROR", "SUCCESS"]
+
+def test_a_column_unreadable_on_anothers_rows_next_to_failing_checks() -> None:
+    """Each keeps its own error, and the others' values are theirs (https://github.com/ottogroup/koality/issues/819)."""
+    checks = [_of_id(value, check_type="MaxCheck", check_column="id") for value in range(8)]
+    checks[1] = _of_id(1, check_type="MaxCheck", check_column="amount")
+    checks[3] = _of_id(3, check_column="nope")
+    checks[6] = _of_id(6, filters=FORMATTED_DAY)
+    executor, queries = _readable_for_id_1("src", *checks)
+
+    results = executor.run()
+
+    assert [index for index, result in enumerate(results) if result["RESULT"] == "ERROR"] == [3, 6]
+    assert [result["VALUE"] for index, result in enumerate(results) if index not in (3, 6)] == [0, 5, 2, 4, 5, 7]
+    # All together with the SQL error (which binding finds), without it and without the data's, and at most 16 apart
+    assert len(queries) <= 3 + 16
+
+
+def test_rows_that_cant_be_told_apart_in_the_most_fetches_are_an_error() -> None:
+    """The fetches that tell the failing check count, too (https://github.com/ottogroup/koality/issues/819)."""
+    checks = [_of_id(value) for value in range(64)]
+    checks[1] = _of_id(1, check_column="amount")
+    checks[40] = _of_id(40, filters=FORMATTED_DAY)
+    executor, queries = _readable_for_id_1("src", *checks)
+
+    results = executor.run()
+
+    errors = [index for index, result in enumerate(results) if result["RESULT"] == "ERROR"]
+    assert {1, 40} <= set(errors)
+    assert len(errors) < 32
+    assert len(queries) <= 1 + 16 + 1
+
+
+def test_a_failing_checks_rows_arent_kept_several_times() -> None:
+    """The rows fetched apart are dropped before the others' are (https://github.com/ottogroup/koality/issues/819)."""
+    executor, _ = _shared("src", *(_of_id(value) for value in range(8)), _of_id(1, check_column="amount"))
+    fetch_rows, staged = executor._fetch_rows, []  # noqa: SLF001
+
+    def fetched(*args: Any) -> dict[str, str]:  # noqa: ANN401
+        names = fetch_rows(*args)
+        staged.extend(
+            executor.duckdb_client.execute(
+                "SELECT schema_name FROM duckdb_tables() WHERE database_name = ?",
+                [executor.staging_catalog],
+            ).fetchall(),
+        )
+        return names
+
+    executor._fetch_rows = fetched  # ty: ignore[invalid-assignment]  # noqa: SLF001
+
+    assert [result["RESULT"] for result in executor.run()] == ["SUCCESS"] * 8 + ["ERROR"]
+    assert staged == [("main",)]
+
+
+def test_rows_fetched_apart_keep_their_parts_and_struct_fields() -> None:
+    """Each check reads its own half's, also one fetched in parts (https://github.com/ottogroup/koality/issues/819)."""
+    conn = duckdb.connect()
+    conn.execute(
+        "ATTACH ':memory:' AS src; CREATE TABLE src.raw AS SELECT DATE '2024-01-01' + day::INT AS day, shop, "
+        "day AS id, {'b': day * 10} AS a, day * 100 AS a_b, day * 7 AS x, day * 8 AS y, day * 9 AS z, "
+        "CASE WHEN shop = 1 THEN '5' ELSE 'x' END AS t FROM range(31) days(day), range(1, 3) shops(shop); "
+        "CREATE VIEW src.orders AS SELECT * EXCLUDE t, CAST(t AS INT) AS amount FROM src.raw",
+    )
+
+    def of_shop(shop: int, column: str, check_type: str = "MaxCheck", **check: Any) -> dict[str, Any]:  # noqa: ANN401
+        filters = {
+            "day": {"column": "day", "value": "2024-01-31", "type": "date"},
+            "shop": {"column": "shop", "value": shop, "type": "identifier"},
+        }
+        return {"check_type": check_type, "check_column": column, "filters": filters, **check}
+
+    checks = [
+        of_shop(1, "amount"),
+        *(of_shop(1, column) for column in ("x", "y", "a.b")),
+        *(of_shop(2, column) for column in ("x", "y", "z", "a.b", "a_b")),
+        of_shop(2, "id", "RelCountChangeCheck", rolling_days=20),
+    ]
+    config = Config.model_validate(
+        {
+            "name": "apart",
+            "database_setup": "",
+            "database_accessor": "src",
+            "defaults": {"table": "orders", "lower_threshold": 0, "upper_threshold": 10000},
+            "check_bundles": [{"name": "b", "checks": checks}],
+        },
+    )
+
+    executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
+
+    results = executor.run()
+
+    assert [result["VALUE"] for result in results] == [5, 210, 240, 300, 210, 240, 270, 300, 3000, 0]
+    assert {result["RESULT"] for result in results} == {"SUCCESS"}
+    # The second half's window is a part of its own, and only there the struct field's name is another column's
+    first, *_, field, _, window = executor.checks
+    assert len({check.staged_parts["orders"] for check in (first, field, window)}) == 3
+    assert executor.checks[3].fetched_names != field.fetched_names
+
+
+def test_rows_fetched_apart_have_no_key_columns() -> None:
+    """The results stay; the diagnostics say the keys' error (https://github.com/ottogroup/koality/issues/819)."""
+    failing = _of_id(2, upper_threshold=0.5, diagnostics={"key_columns": ["day_text"]})
+    executor, _ = _readable_for_id_1("src", _of_id(1, check_column="amount"), failing)
+
+    results = executor.run()
+
+    assert [result["RESULT"] for result in results] == ["SUCCESS", "FAIL"]
+    assert "key columns weren't fetched" in results[1]["DIAGNOSTICS"]["keys_error"]
+
+
+@pytest.mark.parametrize(
+    ("column", "key"),
+    [("a_b", "a.b"), ("a.b", "a_b"), ("a.b", '"a".b')],
+)
+def test_a_key_column_not_fetched_isnt_another_columns_values(column: str, key: str) -> None:
+    """The field `a.b` is fetched as `a_b`, a column's name (https://github.com/ottogroup/koality/issues/819)."""
+    failing = _of_id(2, check_type="RangeRatioCheck", check_column=column, min_value=0, max_value=1)
+    executor, _ = _readable_for_id_1(
+        "src",
+        _of_id(1, check_column="amount"),
+        {**failing, "lower_threshold": 0.5, "diagnostics": {"key_columns": [key]}},
+    )
+    executor.duckdb_client.execute(
+        "ALTER TABLE src.raw ADD COLUMN a STRUCT(b INT); ALTER TABLE src.raw ADD COLUMN a_b INT; "
+        "UPDATE src.raw SET a = {'b': 20}, a_b = 2000; "
+        "CREATE OR REPLACE VIEW src.orders AS SELECT * EXCLUDE amount_text, CAST(amount_text AS INT) AS amount "
+        "FROM src.raw",
+    )
+
+    results = executor.run()
+
+    assert [result["RESULT"] for result in results] == ["SUCCESS", "FAIL"]
+    assert "key columns weren't fetched" in results[1]["DIAGNOSTICS"]["keys_error"]
+    assert "keys" not in results[1]["DIAGNOSTICS"]
+
+
+@pytest.mark.parametrize(
+    ("sql", "value"),
+    [
+        ("SELECT COUNT(*) FROM {table} {where}", 1),
+        ("SELECT COUNT(t.id) FROM {table} AS t {where}", 1),
+        ("SELECT SUM(n) FROM (SELECT COUNT(*) AS n FROM {table} {where} GROUP BY id)", 1),
+        ("SELECT COUNT(*) FROM {table} -- {where}", None),
+        ("SELECT COUNT(*) FROM {table} {where} OR id < 5", None),
+        ("WITH t AS (FROM {table}) SELECT (SELECT COUNT(*) FROM t {where}) / (SELECT COUNT(*) FROM t)", None),
+    ],
+)
+def test_sql_reading_all_checks_rows_isnt_run_on_some_of_them(sql: str, value: int | None) -> None:
+    """Its value would depend on how the rows were fetched (https://github.com/ottogroup/koality/issues/819)."""
+    counted = {"check_type": "CustomSqlCheck", "name": "counted", "sql": sql, "columns": ["id"]}
+    executor, _ = _readable_for_id_1(
+        "src",
+        _of_id(1, check_column="amount"),
+        {**counted, "filters": _of_id(2)["filters"]},
+        _of_id(3),
+    )
+
+    results = executor.run()
+
+    assert [result["RESULT"] for result in results] == ["SUCCESS", "ERROR" if value is None else "SUCCESS", "SUCCESS"]
+    assert results[1]["VALUE"] == value
 
 
 def test_a_data_error_at_a_source_in_its_own_sql_isnt_told_apart() -> None:

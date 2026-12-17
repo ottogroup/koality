@@ -80,7 +80,9 @@ generates for the example and the pitfalls to know.
    ([#766](https://github.com/ottogroup/koality/issues/766)). One of the data shows only when the rows are read, so
    the table is then fetched for fewer checks at a time, at most 16 more times; if that doesn't tell the checks
    apart, or the source is BigQuery, Snowflake or Redshift, it's the `ERROR` of all of them
-   ([#804](https://github.com/ottogroup/koality/issues/804)). The same rule holds for what a check
+   ([#804](https://github.com/ottogroup/koality/issues/804)). If only checks fetched together fail, as one's column
+   can't be read on another's rows, they read the rows fetched apart, without their diagnostics' `key_columns`
+   ([#819](https://github.com/ottogroup/koality/issues/819)). The same rule holds for what a check
    fetches by itself: a latest value or date gaps, a side in another database, a `SchemaCheck`'s column types
    ([#767](https://github.com/ottogroup/koality/issues/767)). A source in its own SQL (BigQuery, Snowflake,
    Redshift) raises its errors as types that don't tell what failed (e.g. a denied permission as an error of the SQL,
