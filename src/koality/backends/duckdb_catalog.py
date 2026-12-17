@@ -31,6 +31,7 @@ from koality.backends.base import (
 from koality.exceptions import DatabaseError
 from koality.models import DatabaseProvider
 from koality.utils import (
+    ZONED_TYPES,
     FilterAtSource,
     SqlDialect,
     column_names,
@@ -1017,9 +1018,9 @@ class DuckDBBackend(Backend):
             )
 
     def _has_time_zone(self, target: str) -> bool:
-        """Return whether the INSERT_TIMESTAMP column of the table `target` is a TIMESTAMP WITH TIME ZONE."""
+        """Return whether the INSERT_TIMESTAMP column of the table `target` has a time zone (`ZONED_TYPES`)."""
         relation = self.duckdb_client.query(f"SELECT {quote_identifier('INSERT_TIMESTAMP')} FROM {target} LIMIT 0")  # noqa: S608
-        return str(relation.types[0]) == "TIMESTAMP WITH TIME ZONE"
+        return str(relation.types[0]) in ZONED_TYPES
 
     def write_problem(self, table: str) -> str | None:
         """Return why `table` can't be written: its database is attached read-only, or its schema doesn't exist.

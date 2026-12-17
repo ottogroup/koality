@@ -362,7 +362,7 @@ class RedshiftBackend(Backend):
             duckdb_type = ""
         redshift_types = {
             **dict.fromkeys(("timestamp", "timestamp_s", "timestamp_ms", "timestamp_ns"), "TIMESTAMP"),
-            "timestamp with time zone": "TIMESTAMPTZ",
+            **dict.fromkeys(("timestamp with time zone", "timestamptz_ns"), "TIMESTAMPTZ"),
             "double": "DOUBLE PRECISION",
             "float": "REAL",
             **dict.fromkeys(("tinyint", "utinyint"), "SMALLINT"),

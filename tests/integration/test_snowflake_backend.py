@@ -61,13 +61,26 @@ def client() -> duckdb.DuckDBPyConnection:
     # DuckDB's `query` runs only a SELECT: an EXPLAIN (the backend's `plan`) binds its query and gives no rows. A
     # TIMESTAMP_LTZ's day is the session's, by default America/Los_Angeles
     client.execute(
-        "CREATE MACRO snowflake_query(sql, profile) AS TABLE SELECT * FROM query(replace(replace("
+        "CREATE MACRO snowflake_query(sql, profile) AS TABLE SELECT * FROM query(replace(replace(replace(replace("
         "CASE WHEN starts_with(sql, 'EXPLAIN USING TEXT ') "
         "THEN 'SELECT 1 AS plan FROM (' || sql[20:] || chr(10) || ') LIMIT 0' ELSE sql END, "
         "'INFORMATION_SCHEMA.COLUMNS', 'snowflake_columns'), "
-        "'CAST(ts AS DATE)', 'CAST(timezone(''America/Los_Angeles'', ts) AS DATE)'))",
+        "'CAST(ts AS DATE)', 'CAST(timezone(''America/Los_Angeles'', ts) AS DATE)'), "
+        # A keyword in DuckDB, so no macro's name
+        "'COLLATE(', 'without_collation('), "
+        "'TRY_CAST(ts AS TIMESTAMP_TZ)', 'text_timestamp_tz(ts)'))",
     )
-    client.execute("CREATE MACRO CONVERT_TIMEZONE(tz, ts) AS timezone(tz, ts)")
+    client.execute(
+        "CREATE MACRO CONVERT_TIMEZONE(tz, ts) AS timezone(tz, ts), "
+        "(source, tz, ts) AS timezone(tz, timezone(source, ts))",
+    )
+    # Of a text without an offset in the session's time zone
+    client.execute(
+        "CREATE MACRO text_timestamp_tz(x) AS CASE WHEN regexp_matches(x, ':[0-9.]+([+-][0-9:]+|Z)$') "
+        "THEN TRY_CAST(x AS TIMESTAMPTZ) ELSE timezone('America/Los_Angeles', TRY_CAST(x AS TIMESTAMP)) END",
+    )
+    client.execute("CREATE MACRO without_collation(x, collation) AS x")
+    client.execute("CREATE TYPE TIMESTAMP_NTZ AS TIMESTAMP")
     client.execute("CREATE MACRO TO_VARCHAR(x) AS CAST(x AS VARCHAR)")
     client.execute("CREATE MACRO REGEXP_INSTR(v, p) AS CASE WHEN regexp_matches(v, p) THEN 1 ELSE 0 END")
     return client
@@ -191,6 +204,47 @@ def test_a_pattern_of_a_column_that_is_not_text_is_an_error(
     (result,) = executor.result_dicts
     assert result["RESULT"] == "ERROR"
     assert "cast: VARCHAR" in str(executor.checks[0].message)
+
+
+@pytest.mark.parametrize(
+    ("latest", "minutes", "zone"),
+    [
+        # Without an offset: UTC, not the session's time zone, in which it would be 2024-01-11 04:00 UTC
+        ("2024-01-10 20:00:00", 240, "UTC"),
+        # As DuckDB's cast, in its session's time zone if it has another
+        ("2024-01-10 20:00:00", 300, "Europe/Berlin"),
+        # By its UTC day, not the one in its offset
+        ("2024-01-11 01:00:00+02:00", 60, "UTC"),
+        ("2024-01-11T01:30:00.5+0200", 30 - 0.5 / 60, "UTC"),
+        ("2024-01-10 23:00:00Z", 60, "Europe/Berlin"),
+        # 2024-01-11 in UTC, so not a row of the day
+        ("2024-01-10 23:30:00-02:00", 1440, "UTC"),
+    ],
+)
+def test_a_freshness_check_s_cast_reads_text_in_utc(
+    client: duckdb.DuckDBPyConnection,
+    latest: str,
+    minutes: float,
+    zone: str,
+) -> None:
+    """Whatever Snowflake's session's TIMEZONE, as DuckDB reads it (https://github.com/ottogroup/koality/issues/830)."""
+    client.execute("CREATE TABLE texts AS SELECT unnest(['2024-01-10 00:00:00', ?]) AS ts", [latest])
+    checks = [
+        {"check_type": "FreshnessCheck", "check_column": "ts", "unit": "minutes", "cast": type_}
+        for type_ in ("TIMESTAMPTZ", "TIMESTAMPTZ_NS")
+    ]
+    client.execute(f"SET TimeZone = '{zone}'")
+
+    executor = _run(
+        client,
+        checks=checks,
+        table="texts",
+        filters={"day": {"column": "ts", "value": "2024-01-10", "type": "date"}},
+        monitor_only=True,
+    )
+
+    assert not executor.check_errored, executor.result_dicts
+    assert [result["VALUE"] for result in executor.result_dicts] == pytest.approx([minutes] * 2)
 
 
 def test_result_accessor_keeps_results_keys_and_history_in_another_database(
