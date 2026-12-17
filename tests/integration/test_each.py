@@ -161,8 +161,11 @@ def test_checks_differing_only_in_their_identifier_value_share_the_query() -> No
     assert "GROUP BY" not in single
 
 
-def test_values_a_source_takes_as_one_are_computed_apart() -> None:
-    """On a number column, "1" and "01" select the same row, which the `GROUP BY` gives the first: then a query each."""
+def test_values_a_source_takes_as_one_are_computed_apart(caplog: pytest.LogCaptureFixture) -> None:
+    """On a number column, "1" and "01" select the same row, which the `GROUP BY` gives the first: then a query each.
+
+    Said in a warning, as a run of many values may then send many queries (https://github.com/ottogroup/koality/issues/896).
+    """
     shops = {"shop": {"column": "shop", "value": ["1", "01", "2"], "type": "identifier", "each": True}}
 
     def run(*, at_source: bool) -> tuple[CheckExecutor, list[dict]]:
@@ -173,8 +176,10 @@ def test_values_a_source_takes_as_one_are_computed_apart() -> None:
         executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
         return executor, executor.run()
 
-    executor, results = run(at_source=True)
+    with caplog.at_level("WARNING"):
+        executor, results = run(at_source=True)
 
+    assert "for orders in a query per identifier value, 3 queries instead of one, as its rows match" in caplog.text
     assert _values(results) == _values(run(at_source=False)[1])
     assert [r["VALUE"] for r in results] == [1, 1, 1]
     assert [check.aggregate_table for check in executor.checks] == [

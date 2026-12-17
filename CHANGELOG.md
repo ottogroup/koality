@@ -279,6 +279,9 @@ Types of changes:
   `database_setup` that `-dsv` or `DATABASE_SETUP_VARIABLES` doesn't give, instead of exiting 2, so the GitHub Actions
   recipe's pull-request job validates a configuration whose run takes a password from the secrets; with `--connect`
   it's still an error ([#884](https://github.com/ottogroup/koality/issues/884))
+- With `aggregate_at_source`, computing the aggregates of an identifier filter's values in a query each (e.g. as rows
+  match several values) is a warning naming the number of queries and why, not an INFO line
+  ([#896](https://github.com/ottogroup/koality/issues/896))
 - The progress bar of the checks is shown only if stderr is a terminal, not in CI or scheduler logs or a captured
   stderr; `--progress` or `progress=True` shows it anyway ([#692](https://github.com/ottogroup/koality/issues/692))
 - `Config.from_yaml` raises koality's exceptions, each also the type it raised before: `ConfigSyntaxError` for text that
@@ -494,7 +497,7 @@ Types of changes:
   `DESCRIBE` of it per run, also for all days of `--from/--to`, not a look-up per check and column at the source and
   per check of a table whose rows weren't staged; a check of staged rows looks up its columns' types once per table,
   not before each of its queries, and a table's reference once per run. E.g. 400 checks of a 400-column SQLite table
-  send 411 statements instead of 1,475 ([#892](https://github.com/ottogroup/koality/issues/892),
+  send 409 statements instead of 1,475 ([#892](https://github.com/ottogroup/koality/issues/892),
   [#896](https://github.com/ottogroup/koality/issues/896))
 - After one check's SQL error fails its table's fetch (e.g. a misspelled column), the checks of the same fetch are
   bound once and those of others halved until the failing ones are found: a few `EXPLAIN`s or dry runs at the source,
@@ -519,6 +522,16 @@ Types of changes:
   its rows staged in DuckDB, instead of failing with `operator does not exist: inet = text`
   ([#885](https://github.com/ottogroup/koality/issues/885), [#898](https://github.com/ottogroup/koality/issues/898),
   [#902](https://github.com/ottogroup/koality/issues/902), [#911](https://github.com/ottogroup/koality/issues/911))
+- Checks of an identifier filter's `each` with a list of about 1,000 values or more: with `aggregate_at_source` their
+  aggregates are one query again, not a query per value, which DuckDB's parser refused as nested too deeply
+  ([#893](https://github.com/ottogroup/koality/issues/893)); a SQLite source takes their fetch, whose filter of a group
+  per value it refused from 999 values, which stopped the run ([#894](https://github.com/ottogroup/koality/issues/894)).
+  The text and integer values of one identifier filter are now written as `IN` lists of up to 1,000 values of one
+  type, where each value's filter is that its column equals it
+- The JSON report, a webhook's alert and a JUnit report list a value of the data in a check's diagnostics (`rows`,
+  `keys`) of more than 1,000 characters as its first 999 and `…`, as a message cuts it to 40: two failed checks of
+  values of 1 MB made a webhook's body of 20 MB, which receivers refuse
+  ([#896](https://github.com/ottogroup/koality/issues/896))
 - Upgrading from 1.x: the `adaptive_thresholds` of a `NullRatioCheck`, `MatchRateCheck`, `RelCountChangeCheck`,
   `FreshnessCheck` or `DriftCheck` don't fail unchanged data because 1.x wrote these checks' values rounded into
   `result_table` (e.g. a NULL ratio of 0.0002 as `0.0`, which made both thresholds 0). While a check's window (28 days

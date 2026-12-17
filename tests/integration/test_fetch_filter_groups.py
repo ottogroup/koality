@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
 import duckdb
@@ -414,3 +415,97 @@ def test_fetch_in_parts_false_keeps_the_table_s_one_fetch(where: str) -> None:
         "'2023-12-11' AND DATE '2024-01-10'))) AND (((CAST(d AS DATE) = DATE '2024-01-10')) OR ((CAST(d AS DATE) "
         "BETWEEN DATE '2023-12-11' AND DATE '2024-01-10')))"
     )
+
+
+def _shops_where(*values: object) -> str:
+    """Return the fetch's WHERE clause of a CountCheck per identifier value."""
+    checks = create_checks(
+        _config(
+            *(
+                {
+                    "check_type": "CountCheck",
+                    "check_column": ROWS,
+                    "filters": {"shop": {"column": "shop", "value": value, "type": "identifier"}},
+                }
+                for value in values
+            ),
+        ),
+    )
+    query = fetch_query("t", data_requirements(checks)["t"], DuckDBBackend(duckdb.connect(), "src", None))
+    return query.split("WHERE", 1)[1].strip()
+
+
+def test_identifier_values_are_one_list_not_a_group_each() -> None:
+    """Of at most 1,000 values each, which neither DuckDB's parser nor a SQLite source nests a level per value.
+
+    https://github.com/ottogroup/koality/issues/894
+    """
+    day = "(CAST(d AS DATE) = DATE '2024-01-10')"
+
+    assert _shops_where("B", "A", "C") == f"{day} AND (shop IN ('A', 'B', 'C'))"
+    assert _shops_where(*(f"S{i:04d}" for i in range(1500))).count(" IN (") == 2
+    # Values of two types aren't one list, whose values would be compared as one type
+    assert _shops_where("B", 2, "A", 1) == f"{day} AND (shop IN ('A', 'B') OR shop IN (1, 2))"
+    assert _shops_where(1, 2**40, 2, 2**41) == f"{day} AND (shop IN (1, 2) OR shop IN (1099511627776, 2199023255552))"
+    # A float's literal is a DECIMAL or a DOUBLE, compared as their common type in one list
+    assert " IN (" not in _shops_where(0.1, 0.00001)
+    mixed = _shops_where("A", 1)
+    assert " IN (" not in mixed
+    assert all(condition in mixed for condition in ("shop = 'A'", "shop = 1", ") OR ("))
+
+
+@pytest.mark.parametrize("source", ["duckdb", "sqlite"])
+def test_checks_of_more_than_a_thousand_identifier_values_run(tmp_path: Path, source: str) -> None:
+    """A SQLite source refused the filter of an OR per value, which DuckDB pushes into it, from 999 values.
+
+    https://github.com/ottogroup/koality/issues/894
+    """
+    conn = duckdb.connect()
+    if source == "sqlite":
+        try:
+            conn.execute("INSTALL sqlite; LOAD sqlite")
+        except duckdb.Error as e:
+            pytest.skip(f"DuckDB's sqlite extension is not available: {e}")
+        conn.execute(f"ATTACH '{(tmp_path / 'src.db').as_posix()}' AS src (TYPE sqlite)")
+    else:
+        conn.execute("ATTACH ':memory:' AS src")
+    conn.execute("CREATE TABLE src.t AS SELECT DATE '2024-01-10' AS d, 'S' || (i % 1200) AS shop FROM range(3600) r(i)")
+    shops = {"shop": {"column": "shop", "type": "identifier", "each": True, "value": [f"S{i}" for i in range(1200)]}}
+    config = _config({"check_type": "CountCheck", "check_column": ROWS, "filters": shops})
+
+    results = CheckExecutor(config, duckdb_client=conn, send_alerts=False).run()
+
+    assert [result["VALUE"] for result in results] == [3] * 1200
+
+
+@pytest.mark.parametrize(
+    ("column", "values", "counts"),
+    [
+        # IN binds as tightly as LIKE: the expression in parentheses
+        ("shop LIKE 'A%'", [True, False], [3, 2]),
+        # Not in one list, as DOUBLEs (2**-17's literal is one), which a FLOAT's 0.1 isn't
+        ("f", [0.1, 2**-17], [3, 2]),
+    ],
+)
+@pytest.mark.parametrize("aggregate_at_source", [False, True])
+def test_identifier_values_of_an_expression_or_floats_select_their_rows(
+    column: str,
+    values: list[object],
+    counts: list[int],
+    *,
+    aggregate_at_source: bool,
+) -> None:
+    """As each value's own condition does (https://github.com/ottogroup/koality/issues/894)."""
+    conn = duckdb.connect()
+    conn.execute("ATTACH ':memory:' AS src")
+    conn.execute(
+        "CREATE TABLE src.t AS SELECT DATE '2024-01-10' AS d, shop, f::FLOAT AS f FROM (VALUES ('A1', 0.1),"
+        " ('A2', 0.1), ('A3', 0.1), ('B1', 2 ** -17), ('B2', 2 ** -17)) AS t(shop, f)",
+    )
+    each = {"k": {"column": column, "type": "identifier", "each": True, "value": values}}
+    defaults = {"filters": DAY, "aggregate_at_source": aggregate_at_source}
+    config = _config({"check_type": "CountCheck", "check_column": ROWS, "filters": each}, defaults=defaults)
+
+    results = CheckExecutor(config, duckdb_client=conn, send_alerts=False).run()
+
+    assert [result.get("VALUE") for result in results] == counts

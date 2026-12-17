@@ -3630,6 +3630,67 @@ def test_values_at_a_case_insensitive_source_are_duckdb_s(
 
 
 @pytest.mark.services
+@pytest.mark.parametrize("accessor", ["src", ""])
+@pytest.mark.parametrize("service", ["mysql_service", "mariadb_service", "sqlserver_service"])
+def test_more_than_a_thousand_identifier_values_are_fetched_and_staged(
+    service: str,
+    accessor: str,
+    request: pytest.FixtureRequest,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """In `IN` lists of at most 1,000 values, also into a copy of the table without an accessor.
+
+    https://github.com/ottogroup/koality/issues/894, https://github.com/ottogroup/koality/issues/891
+    """
+    setup = request.getfixturevalue(service).database_setup
+    rows = ", ".join(f"('2024-01-10', 'S{i}')" for i in range(1200))
+    conn = _connect(setup)
+    try:
+        if service == "sqlserver_service":
+            conn.execute("SELECT mssql_exec('src', ?)", ["DROP TABLE IF EXISTS dbo.many"]).fetchall()
+            conn.execute(
+                "SELECT mssql_exec('src', ?)",
+                ["CREATE TABLE dbo.many (d DATE, shop NVARCHAR(10))"],
+            ).fetchall()
+            # SQL Server inserts at most 1,000 rows of VALUES at once
+            for start in range(0, 1200, 600):
+                values = ", ".join(f"('2024-01-10', 'S{i}')" for i in range(start, start + 600))
+                statement = f"INSERT INTO dbo.many VALUES {values}"  # noqa: S608
+                conn.execute("SELECT mssql_exec('src', ?)", [statement]).fetchall()
+        else:
+            for statement in (
+                "DROP TABLE IF EXISTS many",
+                "CREATE TABLE many (d DATE, shop VARCHAR(10))",
+                f"INSERT INTO many VALUES {rows}",  # noqa: S608
+            ):
+                conn.execute(f"CALL mysql_execute('src', {sql_literal(statement)})")
+    finally:
+        conn.close()
+    shops = {"shop": {"column": "shop", "value": [f"S{i}" for i in range(1200)], "type": "identifier", "each": True}}
+    config = Config.model_validate(
+        {
+            "name": "many",
+            "database_setup": setup,
+            "database_accessor": accessor,
+            "defaults": {
+                "table": "many" if accessor else "src.many",
+                "filters": {**DATE_FILTER, **shops},
+                "aggregate_at_source": True,
+            },
+            "check_bundles": [
+                {"name": "b", "checks": [{"check_type": "CountCheck", "check_column": "shop", "lower_threshold": 1}]},
+            ],
+        },
+    )
+    executor = make_executor(config)
+
+    results = executor.run()
+
+    assert not executor.check_errored, executor.result_dicts
+    assert [result["VALUE"] for result in results] == [1] * 1200
+
+
+@pytest.mark.services
 def test_a_source_query_s_text_filter_at_sql_server_is_duckdb_s(
     sqlserver_service: Service,
     make_executor: Callable[[Config], CheckExecutor],

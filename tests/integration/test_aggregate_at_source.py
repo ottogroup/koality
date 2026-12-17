@@ -656,3 +656,31 @@ def test_column_types_are_looked_up_once_a_table(monkeypatch: pytest.MonkeyPatch
         # Its staged rows, once a day
         assert len(described) == len(days)
         assert all(table.endswith('.main."wide"') for table in described)
+
+
+def test_more_than_a_thousand_identifier_values_are_one_query() -> None:
+    """Not a query per value: DuckDB's parser refused the sum of a term per value from 996 values.
+
+    https://github.com/ottogroup/koality/issues/893
+    """
+    conn = duckdb.connect()
+    conn.execute("ATTACH ':memory:' AS src")
+    conn.execute(
+        "CREATE TABLE src.orders AS SELECT DATE '2024-01-10' AS d, 'S' || (i % 1200) AS k FROM range(3600) r(i)",
+    )
+    shops = {"shop": {"column": "k", "type": "identifier", "each": True, "value": [f"S{i}" for i in range(1201)]}}
+    executor = CheckExecutor(_config({**ROWS, "filters": shops}), duckdb_client=conn, send_alerts=False)
+    queries: list[str] = []
+    query = executor.backend.query
+
+    def counted(sql: str) -> duckdb.DuckDBPyRelation:
+        queries.append(sql)
+        return query(sql)
+
+    executor.backend.query = counted  # ty: ignore[invalid-assignment]
+
+    results = executor.run()
+
+    assert [result.get("VALUE") for result in results] == [3] * 1200 + [None]
+    assert results[-1]["METRIC_NAME"] == "data_exists"
+    assert len([sql for sql in queries if "koality_rows" in sql]) == 1
