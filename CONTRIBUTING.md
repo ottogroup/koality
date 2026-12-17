@@ -155,8 +155,9 @@ Identity Federation rather than a static service account key. Pull requests from
 forks, and Dependabot's, get no repository secrets, so both workflows skip the
 live tests there (with a notice in the log); the rest of the suite still runs, and
 its coverage alone stays above the threshold. Codecov's patch check can then count
-lines only the live tests reach (e.g. in the BigQuery backend) as uncovered. A push
-or manual run always runs the live tests, so a missing secret fails it.
+lines only the live tests reach (e.g. in the BigQuery backend) as uncovered. The merge
+queue always runs the live tests, and so does a manual run, so a missing secret fails
+it. Its push to `main` skips them: they passed on the same commit in the queue.
 
 #### Live Amazon Athena tests
 
@@ -349,9 +350,10 @@ A maintainer clicks *Merge when ready* (or runs `gh pr merge <number>`), and Git
 conflicts with `main`.
 
 The queue requires `Tests passed`, `lint`, `docs`, `type` and the three `checks` jobs, on the pull request and again in
-the queue, which runs all of them but macOS. A workflow with a required check therefore needs the `merge_group` trigger,
-and renaming such a job needs the same change in the repository's `main` ruleset. A failed check removes the pull
-request from the queue; queue it again once it's fixed.
+the queue, which runs all of them but macOS. `Tests passed` also passes, with a warning, if the macOS job got no runner.
+A workflow with a required check therefore needs the `merge_group` trigger, and renaming such a job needs the same
+change in the repository's `main` ruleset. A failed check removes the pull request from the queue; queue it again once
+it's fixed.
 
 ## Project Structure
 
