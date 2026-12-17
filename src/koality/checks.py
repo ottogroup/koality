@@ -5557,7 +5557,7 @@ class FreshnessCheck(SourceQueryCheck):
         types = []
         if self.source_error is None:
             try:
-                types = duckdb_client.sql(f"SELECT latest FROM {self._latest()} LIMIT 0").types
+                types = execute_query(f"SELECT latest FROM {self._latest()} LIMIT 0", duckdb_client, None, None).types
             except duckdb.InterruptException:
                 raise
             except duckdb.Error:
@@ -6389,7 +6389,7 @@ class DriftCheck(DataQualityCheck):
             column, table = self.in_memory_column, self.table_ref(self.table)
             try:
                 # DESCRIBE binds the query without running it
-                duckdb_client.query(f"DESCRIBE SELECT QUANTILE_CONT({column}, 0.5) FROM {table}")
+                execute_query(f"DESCRIBE SELECT QUANTILE_CONT({column}, 0.5) FROM {table}", duckdb_client, None, None)
             except duckdb.BinderException as e:
                 try:
                     rows = duckdb_client.query(f"DESCRIBE SELECT {column} FROM {table}").fetchall()
