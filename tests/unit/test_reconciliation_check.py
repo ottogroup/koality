@@ -212,11 +212,11 @@ def test_a_remote_side_computes_the_scale_in_its_sql() -> None:
     ("backend", "scaled"),
     [
         (lambda conn: DuckDBBackend(conn, "pg", _provider("postgres")), True),
-        # Oracle's extension sends the aggregate to Oracle, without DuckDB's `typeof` (as for `is_text`)
-        (lambda conn: DuckDBBackend(conn, "ora", _provider("oracle")), False),
+        # SQL Server compares text by a collation (as for `is_text`)
+        (lambda conn: DuckDBBackend(conn, "mssql", _provider("mssql")), False),
         (lambda conn: AthenaBackend(conn, "ath", None), False),
     ],
-    ids=["postgres", "oracle", "athena"],
+    ids=["postgres", "mssql", "athena"],
 )
 def test_a_source_that_may_not_evaluate_typeof_has_no_scale(
     backend: Callable[[duckdb.DuckDBPyConnection], DuckDBBackend],

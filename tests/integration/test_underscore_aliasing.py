@@ -1,6 +1,8 @@
 # Copyright (c) 2026 koality maintainers
 """Integration test for underscore aliasing of nested column names."""
 
+from typing import Any
+
 import duckdb
 import pytest
 
@@ -754,3 +756,40 @@ def test_null_ratio_diagnostics_name_a_struct_field_identifier_as_configured() -
         "description": "NULL rows per info.shop",
         "rows": [{"value": "A", "count": 1}, {"value": "B", "count": 1}],
     }
+
+
+@pytest.mark.parametrize("accessor", ["src", ""])
+@pytest.mark.parametrize("expression", ["abs(info.amount)", "info.amount::INT", '"my.amount"::INT'])
+def test_an_expression_of_a_struct_field_isnt_one_of_a_column_of_its_flattened_name(
+    accessor: str,
+    expression: str,
+) -> None:
+    """As without a database_accessor, also in a filter (https://github.com/ottogroup/koality/issues/829)."""
+    conn = duckdb.connect()
+    table = "src.t" if accessor else "t"
+    conn.execute(
+        f"ATTACH ':memory:' AS src; CREATE TABLE {table} AS "  # noqa: S608
+        "SELECT {'amount': i} AS info, i * 1000 AS info_amount, i AS \"my.amount\" FROM range(1, 4) r(i)",
+    )
+    sql = "SELECT SUM({column:expression}) FROM {table}".replace("expression", expression)
+    low = {"low": {"column": expression, "operator": "<", "value": 3}}
+    checks: list[dict[str, Any]] = [
+        {"check_type": "SumCheck", "check_column": expression, "metric_name": "check_column"},
+        {"check_type": "CustomSqlCheck", "name": "sql", "sql": sql},
+        {"check_type": "CountCheck", "check_column": "*", "filters": low},
+        # Reads the real column, so it's fetched too
+        {"check_type": "SumCheck", "check_column": "info_amount"},
+    ]
+    config = Config.model_validate(
+        {
+            "name": "expressions",
+            "database_setup": "",
+            "database_accessor": accessor,
+            "defaults": {"table": "t", "monitor_only": True},
+            "check_bundles": [{"name": "b", "checks": checks}],
+        },
+    )
+
+    results = CheckExecutor(config, duckdb_client=conn, send_alerts=False).run()
+
+    assert [result["VALUE"] for result in results] == [6, 6, 2, 6000]

@@ -41,8 +41,8 @@ defaults:
 ```
 
 Outside BigQuery, `VALUE`, `LOWER_THRESHOLD` and `UPPER_THRESHOLD` are `DOUBLE` (open thresholds are `±inf`, as
-DuckDB and PostgreSQL store them; MySQL, MariaDB and SQL Server, which have no infinity, store them and a NaN value as
-`NULL`), `DATE` is a `DATE`, `INSERT_TIMESTAMP` is a
+DuckDB and PostgreSQL store them; MySQL, MariaDB and SQL Server, which have no infinity, and Oracle, whose extensions don't write it to
+every column, store them and a NaN value as `NULL`), `DATE` is a `DATE`, `INSERT_TIMESTAMP` is a
 UTC `TIMESTAMP` (SQLite, which has neither type, stores both as text; an existing table's `TIMESTAMP WITH TIME ZONE`
 gets the run's instant, also with `SET TimeZone`), and the other fields are `VARCHAR`. The
 identifier column is named as in the result dictionary (`IDENTIFIER`, or per `identifier_format`).
@@ -527,11 +527,11 @@ With `key_columns` (e.g. `[order_id]`), a failed check whose rows fail one by on
 | `ConditionCheck` | the rows not meeting the condition (a NULL one included); above `upper_threshold`, those meeting it |
 
 With a `database_accessor`, the key columns are fetched with those checks' columns; one the table doesn't have isn't
-fetched (a warning in the log, and `keys_error` for its checks), so it doesn't stop the run. `koality validate
---connect` looks them up. A check's own `diagnostics` replaces the defaults' as a whole, so it needs its own
-`key_columns`. The keys are in the result's `DIAGNOSTICS` as `keys` (`keys_error` if their query failed), in the JSON
-report, and in the JUnit and Markdown reports under the failure's message, but not in the message itself. To save all
-failing rows' keys, set [`keys_table`](#the-keys-table).
+fetched (a warning in the log, and `keys_error` for its checks, never another column's values), so it doesn't stop the
+run. `koality validate --connect` looks them up. A check's own `diagnostics` replaces the defaults' as a whole, so it
+needs its own `key_columns`. The keys are in the result's `DIAGNOSTICS` as `keys` (`keys_error` if their query failed),
+in the JSON report, and in the JUnit and Markdown reports under the failure's message, but not in the message itself. To
+save all failing rows' keys, set [`keys_table`](#the-keys-table).
 
 In Python, a failed (or errored) check's result has them under `DIAGNOSTICS`, e.g.
 `{"description": "Values not in the set", "rows": [{"value": "lost", "count": 8}, {"value": None, "count": 6}]}`

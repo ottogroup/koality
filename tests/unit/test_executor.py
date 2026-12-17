@@ -532,8 +532,12 @@ def _provider(catalog_type: str) -> DatabaseProvider:
         # Each value of the set compared, as its extension crashes on an aggregate over IN
         # (https://github.com/ottogroup/koality/issues/580)
         ("clickhouse", ["count", "shop_count", "values", "range", "duplicates", "number_values", "number_duplicates"]),
-        # The extension computes the aggregate in Oracle
-        ("oracle", ["count", "shop_count", "values", "range", "duplicates", "number_duplicates"]),
+        # The extensions send Oracle only comparisons it answers as DuckDB does
+        ("oracle", ["count", "shop_count", "values", "range", "duplicates", "number_values", "number_duplicates"]),
+        (
+            "oracle_scanner",
+            ["count", "shop_count", "values", "range", "duplicates", "number_values", "number_duplicates"],
+        ),
         # Neither: only checks without a text filter, text values or distinct values
         ("mssql", ["count"]),
     ],
@@ -1221,6 +1225,49 @@ def test_a_copy_with_an_sql_and_a_data_error_errors_only_their_checks(monkeypatc
     executor.run()
 
     assert [check.status for check in executor.checks] == ["SUCCESS", "ERROR", "ERROR", "SUCCESS"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("failing", [False, True], ids=["none fails alone", "next to a failing one"])
+def test_rows_that_cant_be_copied_together_are_copied_apart(monkeypatch: pytest.MonkeyPatch, *, failing: bool) -> None:
+    """A column that can't be read on another check's rows fails none (https://github.com/ottogroup/koality/issues/819)."""
+    conn = duckdb.connect()
+    conn.execute(
+        "ATTACH ':memory:' AS src; CREATE TABLE src.raw AS "
+        "SELECT * FROM (VALUES (1, 'a\\b', '5'), (2, 'a\\b', 'x'), (3, 'a\\b', '7')) AS v(id, s, t)",
+    )
+    conn.execute("CREATE VIEW src.paths AS SELECT id, s, CAST(t AS INT) AS amount FROM src.raw")
+    monkeypatch.setattr(DuckDBBackend, "_database_of", lambda _self, table: (None, "mysql" if "src" in table else None))
+    of_checks = [("amount", 1), ("id", 2), ("amount", 3), *([("amount", 2)] if failing else [])]
+    checks = [
+        {
+            "check_type": "MaxCheck",
+            "check_column": column,
+            "filters": {"i": {"column": "id", "value": value, "type": "identifier"}},
+        }
+        for column, value in of_checks
+    ]
+    # Counts all rows staged for the checks, so not on some of them
+    checks.append({"check_type": "CustomSqlCheck", "name": "all", "sql": "SELECT COUNT(*) FROM {table}"})
+    config = Config.model_validate(
+        {
+            "name": "copied-apart",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {
+                "table": "src.paths",
+                "filters": {"s": {"column": "s", "value": "a\\b"}},
+                "upper_threshold": 10,
+            },
+            "check_bundles": [{"name": "b", "checks": checks}],
+        },
+    )
+    executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
+
+    results = executor.run()
+
+    assert [result["RESULT"] for result in results] == ["SUCCESS"] * 3 + ["ERROR"] * failing + ["ERROR"]
+    assert [result["VALUE"] for result in results[:3]] == [5, 2, 7]
 
 
 @pytest.mark.unit

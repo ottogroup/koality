@@ -189,6 +189,129 @@ def test_a_missing_struct_field_key_is_the_diagnostics_error_not_the_run_s(acces
     assert "nope" in result["DIAGNOSTICS"]["keys_error"]
 
 
+@pytest.mark.parametrize("aggregate_at_source", [False, True], ids=["rows", "aggregated"])
+@pytest.mark.parametrize(
+    ("column", "key"),
+    [
+        # Neither field exists, but a column of the flattened name does
+        ("info_nope", "info.nope"),
+        ("nope_shop", "nope.shop"),
+        # No such column, but a field fetched under its name
+        ("info.shop", "info_shop"),
+        ("info.shop", "INFO_SHOP"),
+        ("info.shop", "abs(info_shop)"),
+        ("info.shop", "info_shop + 0"),
+        ("info.sh$op", "info_sh$op"),
+        ('info."a""b"', '"info_a""b"'),
+    ],
+)
+def test_a_key_column_not_fetched_isnt_another_columns_values(
+    accessor: str,
+    column: str,
+    key: str,
+    aggregate_at_source: bool,  # noqa: FBT001
+) -> None:
+    """A `keys_error`, and no rows for keys_table (https://github.com/ottogroup/koality/issues/829)."""
+    conn = duckdb.connect()
+    table = "src.orders" if accessor else "orders"
+    conn.execute(
+        "ATTACH ':memory:' AS src; "
+        f"CREATE TABLE {table} AS SELECT {{'shop': 20, 'sh$op': 21, 'a\"b': 22}} AS info, "
+        "2000 AS info_nope, 3000 AS nope_shop",
+    )
+    check = {
+        "check_type": "RangeRatioCheck",
+        "table": "orders",
+        "check_column": column,
+        "max_value": 1,
+        "lower_threshold": 1,
+        "diagnostics": {"key_columns": [key]},
+    }
+    config = Config.model_validate(
+        {
+            "name": "keys",
+            "database_setup": "",
+            "database_accessor": accessor,
+            "defaults": {"aggregate_at_source": aggregate_at_source, "keys_table": "failing_keys"},
+            "check_bundles": [{"name": "b", "checks": [check]}],
+        },
+    )
+    executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
+
+    (result,) = executor.run()
+
+    assert result["RESULT"] == "FAIL"
+    assert "keys" not in result["DIAGNOSTICS"]
+    assert result["DIAGNOSTICS"]["keys_error"]
+    assert not executor.checks[0].failing_keys
+
+
+@pytest.mark.parametrize("key", ["info.shop", '"info".shop', "INFO.shop", "abs(info.shop)"])
+def test_a_struct_field_key_is_the_fields_values(accessor: str, key: str) -> None:
+    """In any spelling, or in an expression, next to a column of its name (https://github.com/ottogroup/koality/issues/829)."""
+    conn = duckdb.connect()
+    table = "src.orders" if accessor else "orders"
+    conn.execute(f"ATTACH ':memory:' AS src; CREATE TABLE {table} AS SELECT {{'shop': 20}} AS info, 2000 AS info_shop")
+    checks = [
+        {"check_type": "RangeRatioCheck", "check_column": column, "max_value": 1, "lower_threshold": 1}
+        for column in ("info.shop", "info_shop")
+    ]
+    for check, name in zip(checks, ("field", "column"), strict=True):
+        check.update(table="orders", metric_name=name, diagnostics={"key_columns": [key]})
+    config = Config.model_validate(
+        {
+            "name": "keys",
+            "database_setup": "",
+            "database_accessor": accessor,
+            "check_bundles": [{"name": "b", "checks": checks}],
+        },
+    )
+
+    executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
+
+    # Also with `koality validate --connect`
+    assert executor.find_missing_columns() == []
+    assert [result["DIAGNOSTICS"]["keys"] for result in executor.run()] == [[{key: 20}], [{key: 20}]]
+
+
+def test_a_key_column_that_is_an_expression_of_fetched_columns_lists_its_values(accessor: str) -> None:
+    """Also an operator's, which isn't fetched (https://github.com/ottogroup/koality/issues/829)."""
+    (result,) = _run(
+        accessor,
+        {"check_type": "DuplicateCheck", "check_columns": ["k", "line"], "upper_threshold": 0},
+        key_columns=["k || '-' || line"],
+    )
+
+    assert "keys_error" not in result["DIAGNOSTICS"]
+    assert len(result["DIAGNOSTICS"]["keys"]) == 2
+
+
+def test_a_key_column_the_table_lacks_changes_no_other_check() -> None:
+    """Its SQL reads a field by the name it's fetched under (https://github.com/ottogroup/koality/issues/829)."""
+    conn = duckdb.connect()
+    conn.execute("ATTACH ':memory:' AS src; CREATE TABLE src.orders AS SELECT {'shop': 20} AS info")
+    checks = [
+        {"check_type": "CustomSqlCheck", "name": "n", "sql": "SELECT MAX(info_shop) FROM {table}"},
+        {"check_type": "RangeRatioCheck", "check_column": "info.shop", "max_value": 1},
+    ]
+    checks[0].update(columns=["info.shop"], monitor_only=True)
+    checks[1].update(lower_threshold=1, diagnostics={"key_columns": ["info_shop"]})
+    config = Config.model_validate(
+        {
+            "name": "keys",
+            "database_setup": "",
+            "database_accessor": "src",
+            "defaults": {"table": "orders"},
+            "check_bundles": [{"name": "b", "checks": checks}],
+        },
+    )
+
+    results = CheckExecutor(config, duckdb_client=conn, send_alerts=False).run()
+
+    assert [(result["RESULT"], result["VALUE"]) for result in results] == [("MONITOR_ONLY", 20), ("FAIL", 0)]
+    assert "key column info_shop wasn't fetched" in results[1]["DIAGNOSTICS"]["keys_error"]
+
+
 def test_a_monitor_only_check_fetches_no_key_columns() -> None:
     """It never fails, so it never lists keys."""
     check = {"check_type": "NullRatioCheck", "check_column": "status", "monitor_only": True}

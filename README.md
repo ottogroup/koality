@@ -151,10 +151,10 @@ koality run --config_path checks.yaml -dsv PROJECT_ID=my-gcp-project
 | Database | Tested |
 |---|---|
 | DuckDB (in memory or a file), SQLite, DuckLake, Delta tables at a path (local) | in every CI run |
-| PostgreSQL, MySQL, MariaDB, SQL Server, ClickHouse, files on S3, files on Azure Blob Storage, files on Google Cloud Storage, Iceberg tables via a REST catalog, Delta tables in Unity Catalog OSS | in CI, against containers |
+| PostgreSQL, MySQL, MariaDB, SQL Server, ClickHouse, Oracle, files on S3, files on Azure Blob Storage, files on Google Cloud Storage, Iceberg tables via a REST catalog, Delta tables in Unity Catalog OSS | in CI, against containers |
 | Google BigQuery | in CI, against an emulator and live |
 | Amazon Athena, Snowflake, Amazon Redshift, Databricks through a SQL warehouse | not tested against the service: opt-in live tests, never run in CI |
-| Oracle, files on Azure Data Lake Storage Gen2, Delta tables at a path on object storage, Iceberg tables in AWS Glue, S3 Tables, Delta tables in Databricks' Unity Catalog, other databases DuckDB attaches | not tested |
+| Files on Azure Data Lake Storage Gen2, Delta tables at a path on object storage, Iceberg tables in AWS Glue, S3 Tables, Delta tables in Databricks' Unity Catalog, other databases DuckDB attaches | not tested |
 
 Setup, credentials and secrets: [Databases](https://ottogroup.github.io/koality/databases/).
 
