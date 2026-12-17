@@ -1,6 +1,6 @@
 # The files each CI job depends on, for dorny/paths-filter: a pull request runs only the jobs its changes concern (a
-# skipped job counts as passed). A push to main and a manual run always run every job. A change to this file runs them
-# all, too.
+# skipped job counts as passed). A push to main, the merge queue and a manual run always run every job. A change to this
+# file runs them all, too.
 
 # The package, its tests and its dependencies, and the docs, whose examples and schema.json the tests check
 python: &python
