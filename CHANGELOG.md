@@ -1087,6 +1087,12 @@ Types of changes:
   Not at BigQuery, Snowflake and Redshift; `key_columns` aren't fetched then, which the diagnostics say, and a
   `CustomSqlCheck` with a `{table}` not filtered by `{where}` alone stays an `ERROR`, as it reads other checks' rows
   ([#819](https://github.com/ottogroup/koality/issues/819))
+- With a `database_accessor`, a diagnostics' key column that isn't fetched (e.g. a struct field `info.nope` the table
+  doesn't have) no longer lists the values of another column with its flattened name (`info_nope`), or a key `info_shop`
+  the table lacks those of a field `info.shop`, as the failing rows' keys, also in `keys_table`: it's a `keys_error`,
+  which says why it wasn't fetched. And an expression of a struct field (e.g. a `check_column` `abs(info.amount)`) is
+  computed on the field, not on a column `info_amount`; as a key column it's fetched, too
+  ([#829](https://github.com/ottogroup/koality/issues/829))
 
 ### Security
 
