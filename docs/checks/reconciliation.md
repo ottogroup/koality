@@ -32,7 +32,7 @@ check_bundles:
 | `aggregate_right` | no | the right table's aggregate, if it differs, e.g. `SUM(revenue)` for other column names; `aggregate` by default |
 | `difference` | no | `relative` (default): `(right - left) / ABS(left)`; `absolute`: `right - left` |
 | `filters_left`, `filters_right` | no | filters of one table only, each merged into the shared filter of its name, as in a [`MatchRateCheck`](matchrate.md#pitfalls) |
-| `columns_left`, `columns_right` | no | with a `database_accessor` (or a side in SQL Server with a text filter, [below](#tables-in-two-databases)), the columns each table's aggregate reads, which koality fetches with the filters' columns; all columns by default |
+| `columns_left`, `columns_right` | no | with a `database_accessor` (or a side computed on its fetched rows, [below](#tables-in-two-databases)), the columns each table's aggregate reads, which koality fetches with the filters' columns; all columns by default |
 | `left_accessor`, `right_accessor` | no | the attached database a table is read from, if not the configuration's `database_accessor` ([below](#tables-in-two-databases)); `""` for a table in DuckDB itself |
 | `check_column` | no | only shown in the results (`COLUMN`, otherwise `*`); the aggregates don't use it |
 
@@ -52,7 +52,7 @@ difference within the rounding error the two sums can carry is 0 too: the sum of
 `SUM(ABS(x))` (`AVG(ABS(x))`) of its n summed values (not NULL or 0), computed with it (at its source too), at most
 1e-12 of it; of a side whose aggregate is DOUBLE or FLOAT, and in DuckDB only of DOUBLE or FLOAT values `x`, as a SUM or
 AVG of exact numbers (e.g. DECIMALs or BIGINTs) carries none (in BigQuery and Snowflake, every number counts, e.g. of an
-AVG of INT64s). A side computed at Oracle, ClickHouse, SQL Server or Athena, where DuckDB may not evaluate `typeof`, or
+AVG of INT64s). A side computed at Oracle, SQL Server or Athena, where DuckDB may not evaluate `typeof`, or
 at a third-party backend's source, has none; one computed in DuckDB on rows fetched from its source (e.g. Redshift's)
 has one. So DOUBLEs that net to about 0 (e.g. payments and their refunds) differ by 0 as well, while a difference of
 more than a sum can carry still shows ([#676](https://github.com/ottogroup/koality/issues/676)). The check passes if
@@ -189,6 +189,8 @@ without them. Its aggregate may then qualify a column with the table's name (`or
 apply otherwise than DuckDB: a text filter with `!=`, `NOT IN`, `NOT LIKE`, `<`, `<=`, `>` or `>=` (BigQuery: on a
 collated column; Snowflake: on a text column), or in BigQuery `>`/`>=` a number on a `FLOAT64` column
 ([#754](https://github.com/ottogroup/koality/issues/754), [#756](https://github.com/ottogroup/koality/issues/756)).
+And a side in ClickHouse whose aggregate has an `IS NULL`, an `IN` or an uncommon function (see its
+[page](../databases/clickhouse.md#what-clickhouse-runs-and-how-values-arrive)).
 Its aggregate then runs in DuckDB, so write it in SQL DuckDB runs too (e.g. `SUM(CASE WHEN ...)`, not `IFF` or
 `COUNTIF`).
 

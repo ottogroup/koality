@@ -46,7 +46,15 @@ from koality.backends import (
     register_backend,
 )
 from koality.exceptions import DatabaseError
-from koality.executor import CHECK_MAP, CheckExecutor, create_checks, data_requirements, fetch_parts, source_aggregate
+from koality.executor import (
+    CHECK_MAP,
+    CheckExecutor,
+    create_checks,
+    data_requirements,
+    fetch_parts,
+    fetches_remote_rows,
+    source_aggregate,
+)
 from koality.models import Config
 from koality.utils import DUCKDB_DIALECT, sql_literal
 
@@ -224,6 +232,9 @@ SERVICE_BACKENDS = [
     Backend("bigquery_emulator", accessor="bq", has_structs=True, service="bigquery_service", table_prefix="contract."),
     Backend("unity_catalog", accessor="src", has_structs=True, service="unity_catalog_service"),
     Backend("clickhouse", accessor="src", has_structs=False, service="clickhouse_service"),
+    # Read without a database_accessor, where DuckDB evaluates some expressions wrongly on the extension's scan
+    # (https://github.com/ottogroup/koality/issues/580)
+    Backend("clickhouse_direct", accessor="", has_structs=False, service="clickhouse_service", table_prefix="src."),
 ]
 
 
@@ -1616,13 +1627,6 @@ def _computed_at_the_source(case: Case) -> bool:
 
 
 AGGREGATE_CASES = [case for case in CASES if _computed_at_the_source(case)]
-# A backend's extension that fails on a case's source aggregate, by (backend, case); strict, so a fixed extension's
-# XPASS says to remove its entries (and the caveat in its docs page)
-SOURCE_AGGREGATE_FAILURES = {
-    # clickhouse_scanner crashes on an aggregate over `IN` (https://github.com/ottogroup/koality/issues/580)
-    ("clickhouse", "values_in_set"): "https://github.com/ottogroup/koality/issues/580",
-    ("clickhouse", "rolling_values_in_set"): "https://github.com/ottogroup/koality/issues/580",
-}
 
 
 @pytest.mark.parametrize("case", AGGREGATE_CASES, ids=lambda case: case.id)
@@ -1631,13 +1635,10 @@ def test_check_computed_at_the_source_gives_the_same_result(
     case: Case,
     database_setup: str,
     make_executor: Callable[[Config], CheckExecutor],
-    request: pytest.FixtureRequest,
 ) -> None:
     """With aggregate_at_source, the value is computed in the source's SQL, and equals the one from fetched rows."""
     if case.needs_structs and not backend.has_structs:
         pytest.skip(f"{backend.name} has no STRUCT type")
-    if reason := SOURCE_AGGREGATE_FAILURES.get((backend.name, case.id)):
-        request.applymarker(pytest.mark.xfail(reason=reason, strict=True))
     if not backend.accessor:
         pytest.skip("Without a database_accessor, the checks read the source directly")
     executor = make_executor(_config(backend, database_setup, case.check, aggregate_at_source=True))
@@ -3005,6 +3006,12 @@ def test_results_and_keys_persist_to_clickhouse(
     # The last day's count's thresholds come from the three days before, read from ClickHouse: 2 rows ± 50%
     count = executor.checks[0]
     assert (count.lower_threshold, count.upper_threshold) == (1.0, 3.0)
+    # As an alert's `changes` reads them
+    latest = executor.backend.read_latest("results", "IDENTIFIER", ["row_count", "amount_null_ratio"], ["ShopOrders"])
+    assert {(row["METRIC_NAME"], row["DATE"], row["RESULT"]) for row in latest} == {
+        ("row_count", dt.date(2024, 1, 10), "FAIL"),
+        ("amount_null_ratio", dt.date(2024, 1, 10), "FAIL"),
+    }
     conn = _connect(setup)
     try:
         results = conn.execute(
@@ -3100,6 +3107,138 @@ def test_a_null_in_a_clickhouse_column_without_nullable_is_its_type_s_default(
         "ns_null_ratio": 0.5,
         "s_empty": 0.5,
     }
+
+
+# k, s, x of the table `unsized`, in ClickHouse and in DuckDB
+UNSIZED_ROWS = "(1, 'a', 1.5), (2, 'b', 2.5), (3, 'c', -2.5), (4, NULL, NULL)"
+
+
+def _unsized_setup(service: Service) -> str:
+    """Create the table `unsized` in ClickHouse; return a setup with it, a copy of it in DuckDB and a view of it."""
+    setup = service.database_setup
+    conn = _connect(setup)
+    try:
+        conn.execute("CREATE OR REPLACE TABLE src.unsized (d DATE, k INTEGER, s VARCHAR, x DOUBLE)")
+        conn.execute(f"INSERT INTO src.unsized SELECT DATE '2024-01-10', * FROM (VALUES {UNSIZED_ROWS})")  # noqa: S608
+        # The extension's wrong value: once it's the right one (1), the extension is fixed, and koality's detours
+        # (`SqlDialect.evaluates_scans`) are only needed for its older versions
+        assert conn.execute("SELECT COUNT_IF(s IS NULL) FROM src.unsized").fetchall() == [(0,)]
+    finally:
+        conn.close()
+    return (
+        f"{setup}; ATTACH ':memory:' AS loc; CREATE TABLE loc.unsized AS SELECT DATE '2024-01-10' AS d, * "  # noqa: S608
+        f"FROM (VALUES {UNSIZED_ROWS}) v(k, s, x); CREATE VIEW loc.unsized_view AS SELECT * FROM src.koality.unsized"
+    )
+
+
+@pytest.mark.services
+@pytest.mark.parametrize(
+    ("accessor", "table"),
+    [("src", "unsized"), ("", "src.unsized"), ("loc", "unsized_view"), ("", "loc.unsized_view")],
+)
+def test_checks_of_a_clickhouse_table_have_duckdb_s_values(
+    accessor: str,
+    table: str,
+    clickhouse_service: Service,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """Also where DuckDB evaluates an expression wrongly on the extension's scan, computed at the source or without one.
+
+    There `s IS NULL` can be false for a NULL, and `s IN (...)` can crash, which ends the connection
+    (https://github.com/ottogroup/koality/issues/580).
+    """
+    null_s = {**DATE_FILTER, "s": {"column": "COALESCE(s IS NULL, FALSE)", "value": True}}
+    value_set = {"check_type": "ValueSetCheck", "direction": "values_in_set"}
+    checks = [
+        {"check_type": "NullRatioCheck", "check_column": "s"},
+        {**value_set, "check_column": "s", "value_set": ["a", "b"]},
+        {**value_set, "check_column": "k", "value_set": [1, 2, 3]},
+        {"check_type": "AverageCheck", "metric_name": "null_avg", "check_column": "CAST(s IS NULL AS INTEGER)"},
+        {"check_type": "CountCheck", "metric_name": "null_count", "check_column": "*", "filters": null_s},
+        {"check_type": "ConditionCheck", "name": "condition", "condition": "s IN ('a', 'b') OR s IS NULL"},
+        {"check_type": "SumCheck", "check_column": "x"},
+        # Fetched in one query with the others' rows: `(d = ... AND s IS NULL) OR (...)`
+        {
+            "check_type": "CountCheck",
+            "metric_name": "s_null",
+            "check_column": "x",
+            "filters": {**DATE_FILTER, "s": {"column": "s", "value": None}, "k": {"column": "k", "value": 4}},
+        },
+        {
+            "check_type": "CountCheck",
+            "metric_name": "in_count",
+            "check_column": "k",
+            "filters": {**DATE_FILTER, "s": {"column": "s", "operator": "NOT IN", "value": ["b", "c"]}},
+        },
+        {"check_type": "CustomSqlCheck", "name": "every_row", "sql": "SELECT COUNT(*) FROM {table}", "columns": ["k"]},
+    ]
+    executor = make_executor(
+        Config.model_validate(
+            {
+                "name": "unsized",
+                "database_setup": _unsized_setup(clickhouse_service),
+                "database_accessor": accessor,
+                "defaults": {"table": table, "filters": DATE_FILTER, "aggregate_at_source": True},
+                "check_bundles": [{"name": "bundle", "checks": [{**check, "upper_threshold": 9} for check in checks]}],
+            },
+        ),
+    )
+    assert executor.find_missing_columns() == []
+    results = executor.run()
+
+    assert not executor.check_errored, executor.result_dicts
+    assert [result["VALUE"] for result in results] == pytest.approx([0.25, 0.5, 0.75, 0.25, 1, 0.75, 1.5, 0, 1, 4])
+    # Koality's aggregates of columns are computed on the scan, expressions on fetched rows
+    computed = [check.aggregate_table is not None for check in executor.checks]
+    at_source = (True, True, True, False, False, False, True, True, True, False)
+    assert computed == [bool(accessor) and is_computed for is_computed in at_source]
+
+
+@pytest.mark.services
+def test_a_two_table_check_s_side_at_clickhouse_has_duckdb_s_value(
+    clickhouse_service: Service,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """A side's own aggregate too: on its rows fetched from ClickHouse unless DuckDB computes it right on the scan.
+
+    https://github.com/ottogroup/koality/issues/580
+    """
+    tables = {"left_table": "unsized", "right_table": "unsized", "right_accessor": "src"}
+    aggregates = {
+        "missing": "COUNT_IF(s IS NULL)",
+        "in_set": "SUM(CASE WHEN s IN ('a', 'b') THEN 1 ELSE 0 END)",
+        "total": "SUM(x * k)",
+    }
+    checks = [
+        {"check_type": "ReconciliationCheck", "name": name, "aggregate": aggregate, "difference": "absolute"}
+        for name, aggregate in aggregates.items()
+    ] + [{"check_type": "RowDiffCheck", "join_columns": ["k"], "compare_columns": ["s", "x"], "count_missing": True}]
+    executor = make_executor(
+        Config.model_validate(
+            {
+                "name": "unsized-sides",
+                "database_setup": _unsized_setup(clickhouse_service),
+                "database_accessor": "loc",
+                "defaults": {"filters": DATE_FILTER},
+                "check_bundles": [
+                    {
+                        "name": "bundle",
+                        "checks": [{**check, **tables, "lower_threshold": 0, "upper_threshold": 0} for check in checks],
+                    },
+                ],
+            },
+        ),
+    )
+    executor.run()
+
+    assert not executor.check_errored, executor.result_dicts
+    assert [result["VALUE"] for result in executor.result_dicts] == [0, 0, 0, 0]
+    assert [fetches_remote_rows(check, "right", executor.backend_of("src")) for check in executor.checks] == [
+        True,
+        True,
+        False,
+        False,
+    ]
 
 
 # Text a case-insensitive collation (SQL Server's, MySQL's and MariaDB's defaults) compares otherwise than DuckDB
