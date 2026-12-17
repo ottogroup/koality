@@ -1274,6 +1274,35 @@ def compares_text(config: Mapping[str, Any]) -> bool:
     return any(isinstance(item, str) for item in filter_values(config))
 
 
+# Words and calls of an expression that DuckDB evaluates right on a scan whose vectors have no size, but no others
+_UNSIZED_WORDS = re.compile(r"\b(?:IN|IS|ISNULL|NOTNULL|NOT\s+NULL)\b|--|/\*", re.IGNORECASE)
+_SQL_CALL = re.compile(r'(\w+)"?\s*\(')
+_SIZED_CALLS = re.compile(
+    r"ABS|AND|AS|AVG|BETWEEN|BY|CASE|CAST|CEIL|COALESCE|COUNT|DATE|DATE_TRUNC|DISTINCT|ELSE|FILTER|FLOOR|GREATEST|IF"
+    r"|IFNULL|LEAST|LENGTH|LIKE|LOWER|MAX|MIN|NOT|NULLIF|ON|OR|REGEXP_MATCHES|REPLACE|ROUND|STARTS_WITH|SUBSTR"
+    r"|SUBSTRING|SUM|THEN|TRIM|TRY_CAST|TYPEOF|UPPER|WHEN|WHERE",
+    re.IGNORECASE,
+)
+
+
+def evaluates_unsized(expression: str) -> bool:
+    """Return whether DuckDB evaluates the SQL `expression` right on a scan whose vectors have no size.
+
+    ClickHouse's extension returns such ones, on which `x IS NULL` is false for a NULL and `x IN (...)` crashes
+    (https://github.com/ottogroup/koality/issues/580). False for what isn't known to be right, e.g. another function.
+
+    Examples:
+        >>> evaluates_unsized("SUM(price * quantity)"), evaluates_unsized("COUNT(*) FILTER (WHERE shop = 'A')")
+        (True, True)
+        >>> evaluates_unsized("COUNT_IF(price > 1)"), evaluates_unsized("COUNT(*) FILTER (WHERE price IS NULL)")
+        (False, False)
+
+    """
+    return not _UNSIZED_WORDS.search(expression) and all(
+        _SIZED_CALLS.fullmatch(call) for call in _SQL_CALL.findall(expression)
+    )
+
+
 class SqlDialect:
     """How filter conditions are written in SQL; DuckDB's by default.
 
@@ -1308,6 +1337,12 @@ class SqlDialect:
     #: source (https://github.com/ottogroup/koality/issues/476)
     counts_distinct_exactly: bool = True
 
+    #: Whether DuckDB evaluates every expression right on the rows it scans from the source. Where it doesn't
+    #: (ClickHouse, whose extension's `x IS NULL` can be false for a NULL and whose `x IN (...)` can crash), a check
+    #: is computed on the scan only by SQL that is right there (`evaluates`), else on rows staged first
+    #: (https://github.com/ottogroup/koality/issues/580)
+    evaluates_scans: bool = True
+
     #: A float 1 and 0, by which a source aggregate computes a share or an average as a float: `1e0` and `0e0`, but in
     #: Snowflake a number with an exponent is a fixed-point NUMBER, whose division and average have 6 decimals
     #: (https://github.com/ottogroup/koality/issues/752)
@@ -1317,6 +1352,16 @@ class SqlDialect:
     def format_filter_value(self, value: object, operator: str) -> str:
         """Format a filter value (or the parenthesized list for IN / NOT IN) as an SQL literal."""
         return format_filter_value(value, operator)
+
+    def evaluates(self, expression: str) -> bool:
+        """Return whether the source's rows give `expression` (a column or an aggregate) the right value as scanned."""
+        return self.evaluates_scans or evaluates_unsized(expression)
+
+    def is_in(self, value: str, values: list[Any]) -> str:
+        """Return whether `value` is one of `values`, without `IN` where that can crash (see `evaluates_scans`)."""
+        if self.evaluates_scans:
+            return f"{value} IN {self.format_filter_value(values, 'IN')}"
+        return f"({' OR '.join(f'{value} = {self.format_filter_value(v, "=")}' for v in values)})"
 
     def for_table(self, table: str | None) -> Self:  # noqa: ARG002
         """Return this dialect as it writes SQL on `table`, e.g. a check's value or its date filter.
@@ -1337,8 +1382,11 @@ class SqlDialect:
         is "wider" with `=`, `IN` or `LIKE`, else "none": e.g. `!= 'ok'` would drop 'OK' there
         (https://github.com/ottogroup/koality/issues/526). Where NaN isn't the largest value (`nan_is_largest`), a
         filter with a NaN value is "none": NaN equals itself in DuckDB, not e.g. in BigQuery
-        (https://github.com/ottogroup/koality/issues/754). Every other filter is "exact".
+        (https://github.com/ottogroup/koality/issues/754); so is one on an expression that the source's rows may give
+        another value as scanned (`evaluates`, but a date filter's). Every other filter is "exact".
         """
+        if config.get("type") != "date" and not self.evaluates(str(config.get("column", ""))):
+            return "none"
         if not self.nan_is_largest and any(isinstance(v, float) and math.isnan(v) for v in filter_values(config)):
             return "none"
         if self.compares_text_exactly or not compares_text(config):

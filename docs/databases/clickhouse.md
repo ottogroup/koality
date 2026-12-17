@@ -85,7 +85,13 @@ reads, so their values are DuckDB's. To see the statements sent to ClickHouse, a
 - **Other types:** a `FixedString(n)` arrives padded with `\0` bytes to its length, so filter and compare it with the
   padding (as in ClickHouse itself); `LowCardinality(String)` arrives as text, `Decimal` as `DECIMAL`, and a `Float64`
   keeps its NaN and infinity.
-- **ValueSetCheck at the source:** with `aggregate_at_source`, a `ValueSetCheck` of `direction: values_in_set` with
-  a `value_set` (or a `RollingValuesInSetCheck`) fails the run: the extension crashes on its aggregate over `IN`
-  ([#580](https://github.com/ottogroup/koality/issues/580)). Without `aggregate_at_source`, its value is right. A
-  `value_set` with a number or boolean is computed on fetched rows, also with `aggregate_at_source`.
+- **Expressions on the extension's rows:** DuckDB evaluates some expressions wrongly on the rows the extension
+  returns: in `SELECT x IS NULL FROM ch.events.page_views`, a NULL gives `false`, and an aggregate over `x IN (...)`
+  crashes the connection. Koality's values aren't affected: it computes its checks on the rows it staged in DuckDB
+  first, also without a `database_accessor` (where a `CustomSqlCheck`'s `columns` then count), and with
+  `aggregate_at_source` only what is right on the extension's rows. A check column that is an expression with e.g.
+  `IS NULL`, or a `ReconciliationCheck` side's aggregate (`right_accessor`) with an `IS NULL`, an `IN` or an uncommon
+  function, is computed on fetched rows, so name that side's columns (`columns_right`). A DuckDB view of yours that
+  has such an expression over a ClickHouse table returns the wrong values itself: compute it in ClickHouse, e.g. with
+  `clickhouse_query('ch', 'SELECT ...')`
+  ([#580](https://github.com/ottogroup/koality/issues/580)).

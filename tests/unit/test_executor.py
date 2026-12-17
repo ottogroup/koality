@@ -23,7 +23,9 @@ from koality.executor import (
     _fetch_where,
     _fetched_select,
     _filter_key,
+    _groups_of,
     _has_column,
+    _inexact_readers,
     _referenced_columns,
     _required_columns,
     _table_qualifiers,
@@ -31,7 +33,10 @@ from koality.executor import (
     aggregate_staging,
     create_checks,
     day_configs,
+    direct_copy_query,
+    fetches_remote_rows,
     remote_fetch,
+    source_aggregate,
     source_fetch,
 )
 from koality.explain import explain
@@ -524,8 +529,9 @@ def _provider(catalog_type: str) -> DatabaseProvider:
         ("postgres", ["count", "shop_count", "values", "range", "duplicates", "number_values", "number_duplicates"]),
         # The extension compares with literals in a binary collation, but counts distinct values by the column's
         ("mysql", ["count", "shop_count", "values", "range", "number_values"]),
-        # The extension crashes on an aggregate over IN (https://github.com/ottogroup/koality/issues/580)
-        ("clickhouse", ["count", "shop_count", "values", "range", "duplicates", "number_duplicates"]),
+        # Each value of the set compared, as its extension crashes on an aggregate over IN
+        # (https://github.com/ottogroup/koality/issues/580)
+        ("clickhouse", ["count", "shop_count", "values", "range", "duplicates", "number_values", "number_duplicates"]),
         # The extension computes the aggregate in Oracle
         ("oracle", ["count", "shop_count", "values", "range", "duplicates", "number_duplicates"]),
         # Neither: only checks without a text filter, text values or distinct values
@@ -579,6 +585,90 @@ def test_a_source_comparing_text_by_a_collation_computes_only_exact_checks(
     aggregate_staging(checks.values(), DuckDBBackend(duckdb.connect(), "src", _provider(catalog_type)))
 
     assert [name for name, check in checks.items() if check.aggregate_table is not None] == computed
+
+
+@pytest.mark.unit
+def test_a_source_whose_scan_misreads_expressions_computes_only_the_others() -> None:
+    """At ClickHouse, DuckDB evaluates `x IS NULL` wrongly and crashes on `x IN (...)`, but not a comparison.
+
+    https://github.com/ottogroup/koality/issues/580
+    """
+    two_tables = {"left_table": "t", "right_table": "u", "right_accessor": "ch"}
+    reconciliation = {"check_type": "ReconciliationCheck", **two_tables}
+    value_set = {"check_type": "ValueSetCheck", "table": "t", "direction": "values_in_set"}
+    checks_config = [
+        {**value_set, "check_column": "v", "value_set": ["a", "b"]},
+        {"check_type": "AverageCheck", "table": "t", "check_column": "CAST(v IS NULL AS INTEGER)"},
+        {**reconciliation, "name": "total", "aggregate": "SUM({column:price} * quantity)"},
+        {**reconciliation, "name": "missing", "aggregate": "COUNT(*) FILTER (WHERE price IS NULL)"},
+        {"check_type": "RowDiffCheck", **two_tables, "join_columns": ["k"], "compare_columns": ["v"]},
+    ]
+    config = Config.model_validate(
+        {
+            "name": "unsized",
+            "database_setup": "",
+            "database_accessor": "ch",
+            "defaults": {},
+            "check_bundles": [{"name": "b", "checks": [{**check, "lower_threshold": 0} for check in checks_config]}],
+        },
+    )
+    values, average, *remote = create_checks(config)
+    clickhouse = DuckDBBackend(duckdb.connect(), "ch", _provider("clickhouse"))
+    postgres = DuckDBBackend(duckdb.connect(), "pg", _provider("postgres"))
+
+    assert source_aggregate(values, clickhouse) == "AVG(CASE WHEN (v = 'a' OR v = 'b') THEN 1e0 ELSE 0e0 END)"
+    assert source_aggregate(values, postgres) == "AVG(CASE WHEN v IN ('a', 'b') THEN 1e0 ELSE 0e0 END)"
+    assert source_aggregate(average, clickhouse) is None
+    assert source_aggregate(average, postgres) is not None
+    assert [fetches_remote_rows(check, "right", clickhouse) for check in remote] == [False, True, False]
+    assert [fetches_remote_rows(check, "right", postgres) for check in remote] == [False, False, False]
+    # A filter on such an expression is applied in DuckDB only, on the fetched rows
+    expression = {"column": "COALESCE(v IS NULL, FALSE)", "value": True}
+    assert clickhouse.filter_at_source(expression) == "none"
+    assert clickhouse.filter_at_source({"column": "lower(v)", "value": "a"}) == "exact"
+    assert postgres.filter_at_source(expression) == "exact"
+
+
+@pytest.mark.unit
+def test_the_rows_of_a_source_whose_scan_misreads_expressions_are_staged() -> None:
+    """Without a database_accessor, the checks of a ClickHouse table read a copy of their rows.
+
+    All rows for a CustomSqlCheck without {where}, and none for a FreshnessCheck, whose latest value is right on the
+    scan and whose rows are those of every day (https://github.com/ottogroup/koality/issues/580).
+    """
+    day = {"d": {"column": "d", "value": "2024-01-10", "type": "date"}}
+    checks_config = {
+        "count": {"check_type": "CountCheck", "check_column": "*", "filters": {}, "drop_filters": ["d"]},
+        "nulls": {"check_type": "NullRatioCheck", "check_column": "v"},
+        "custom": {
+            "check_type": "CustomSqlCheck",
+            "name": "c",
+            "sql": "SELECT COUNT(*) FROM {table}",
+            "columns": ["v"],
+        },
+        "freshness": {"check_type": "FreshnessCheck", "check_column": "ts", "unit": "days"},
+    }
+    config = Config.model_validate(
+        {
+            "name": "unsized",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {"table": "ch.t", "filters": day},
+            "check_bundles": [{"name": "b", "checks": [{**c, "upper_threshold": 1} for c in checks_config.values()]}],
+        },
+    )
+    checks = dict(zip(checks_config, create_checks(config), strict=True))
+    backend = DuckDBBackend(duckdb.connect(), "", _provider("clickhouse"))
+
+    def copied(*names: str) -> str:
+        readers = [checks[name] for name in names]
+        assert list(_inexact_readers(readers, backend)) == ["ch.t"]
+        return " ".join(direct_copy_query("ch.t", readers, _groups_of("ch.t", readers), backend).split())
+
+    assert copied("count") == 'SELECT * FROM "ch"."t"'
+    assert copied("nulls").startswith('SELECT d, v FROM "ch"."t" WHERE')
+    assert copied("custom") == 'SELECT d, v FROM "ch"."t"'
+    assert _inexact_readers([checks["freshness"]], backend) == {}
 
 
 @pytest.mark.unit
@@ -1008,10 +1098,10 @@ def test_a_check_without_an_accessor_reads_rows_staged_without_a_filter_its_sour
             "metric_name": "qualified",
             "filters": {**day, "s": {"column": "paths.s", "value": "a\\b"}},
         },
-        # Its SQL without {where} reads the copy's rows, as the fetched rows with a database_accessor
+        # Its SQL without {where} reads all rows
         {
             "check_type": "CustomSqlCheck",
-            "name": "copied_rows",
+            "name": "every_row",
             "sql": "SELECT COUNT(*) FROM {table}",
             "filters": {**day, **backslash},
         },
@@ -1043,9 +1133,9 @@ def test_a_check_without_an_accessor_reads_rows_staged_without_a_filter_its_sour
 
     results = {result["METRIC_NAME"]: result["VALUE"] for result in executor.run()}
 
-    assert results == {"backslash": 1.0, "day": 2.0, "d_freshness_days": 1.0, "qualified": 1.0, "copied_rows": 3.0}
-    # Three rows: the day's, and those up to the day after for the FreshnessCheck; not the plain count's
-    assert copies == [{"src.paths": 3}, {}, {"src.paths": 3}, {"src.paths": 3}, {"src.paths": 3}]
+    assert results == {"backslash": 1.0, "day": 2.0, "d_freshness_days": 1.0, "qualified": 1.0, "every_row": 4.0}
+    # One copy, of the rows of all its readers; not the plain count's
+    assert copies == [{"src.paths": 4}, {}, {"src.paths": 4}, {"src.paths": 4}, {"src.paths": 4}]
     assert all(not check.staged_copies for check in executor.checks)
 
 

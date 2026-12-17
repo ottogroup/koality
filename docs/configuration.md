@@ -220,7 +220,7 @@ defaults:
 It applies to `CountCheck`, `NullRatioCheck`, `AverageCheck`, `MinCheck`, `MaxCheck`, `SumCheck`, `StddevCheck`,
 `StringLengthCheck`, `ValueSetCheck` (but not with `reference_days` and `values_in_set`, nor with a `value_set` with a
 number or boolean, compared as text with a text column, where DuckDB doesn't compute the aggregate, e.g. in BigQuery,
-Snowflake, SQL Server, ClickHouse, Oracle or Athena; also the deprecated `ValuesInSetCheck`),
+Snowflake, SQL Server, Oracle or Athena; also the deprecated `ValuesInSetCheck`),
 `RollingValuesInSetCheck` (with a query of its own over its window's days), `RangeRatioCheck`,
 `RegexMatchCheck`, `DistinctRatioCheck` and `DuplicateCheck` (but not with composite keys, `check_columns`, in BigQuery
 or Snowflake, whose texts of the values may differ where DuckDB's values don't, e.g. `0` and `-0`,

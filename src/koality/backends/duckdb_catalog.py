@@ -53,9 +53,12 @@ _WITHOUT_INFINITY = frozenset({"mysql", "mssql"})
 _COLLATED_LITERALS = frozenset({"mssql"})
 _COLLATED_DISTINCT = frozenset({"mssql", "mysql"})
 # Types of attached databases where a set with numbers isn't computed at the source by DuckDB's `typeof`
-# (https://github.com/ottogroup/koality/issues/585): ClickHouse's extension crashes on an aggregate over `IN`
-# (https://github.com/ottogroup/koality/issues/580), Oracle's sends the aggregate to Oracle, whose comparisons differ
-_NO_TYPEOF_AGGREGATES = frozenset({"clickhouse", "oracle"})
+# (https://github.com/ottogroup/koality/issues/585): Oracle's extension sends the aggregate to Oracle, whose comparisons
+# differ
+_NO_TYPEOF_AGGREGATES = frozenset({"oracle"})
+# Types of attached databases whose extension returns a scan's vectors without their size, on which DuckDB evaluates
+# some expressions wrongly (`SqlDialect.evaluates_scans`, https://github.com/ottogroup/koality/issues/580)
+_UNSIZED_SCANS = frozenset({"clickhouse"})
 # Types of attached databases whose extension writes a text value into the filter it pushes into its scan without
 # escaping a backslash, which the source may read as an escape: MySQL and MariaDB always, Postgres with
 # standard_conforming_strings off (https://github.com/ottogroup/koality/issues/701,
@@ -72,7 +75,7 @@ _POSTGRES_LOOSE_TEXT = ("citext", "bpchar")
 
 
 # Table functions of the extensions whose scans take filters, by prefix, with their database's type
-_SCAN_FUNCTIONS = {"postgres_": "postgres", "mysql_": "mysql", "mssql_": "mssql"}
+_SCAN_FUNCTIONS = {"postgres_": "postgres", "mysql_": "mysql", "mssql_": "mssql", "clickhouse_": "clickhouse"}
 
 
 def _view_tables(sql: str) -> list[tuple[str, str, str, str | None]] | None:
@@ -265,6 +268,7 @@ class DuckDBBackend(Backend):
         catalog_type = str(database_provider.type).lower() if database_provider is not None else ""
         self.compares_text_exactly = catalog_type not in _COLLATED_LITERALS
         self.counts_distinct_exactly = catalog_type not in _COLLATED_DISTINCT
+        self.evaluates_scans = catalog_type not in _UNSIZED_SCANS
         self._tells_text = self.compares_text_exactly and catalog_type not in _NO_TYPEOF_AGGREGATES
         self._catalog_types: dict[str | None, frozenset[str]] = {}
         self._column_kinds: dict[str, dict[str, set[str]] | None] = {}
@@ -277,8 +281,8 @@ class DuckDBBackend(Backend):
         """Return whether `column` is text by DuckDB's `typeof`, which DuckDB evaluates on the catalog's rows.
 
         None for a catalog comparing text by a collation (`compares_text_exactly`), whose comparisons the extension
-        sends to the source (https://github.com/ottogroup/koality/issues/585), and for ClickHouse and Oracle
-        (`_NO_TYPEOF_AGGREGATES`): a set with numbers is computed on fetched rows there.
+        sends to the source (https://github.com/ottogroup/koality/issues/585), and for Oracle (`_NO_TYPEOF_AGGREGATES`):
+        a set with numbers is computed on fetched rows there.
         """
         return SqlDialect.is_text(self, column) if self._tells_text else None
 
@@ -289,19 +293,27 @@ class DuckDBBackend(Backend):
     def for_table(self, table: str | None) -> "DuckDBBackend":
         """Return this backend as it computes a check's value on `table`, by the type of the database it's in.
 
-        `compares_text_exactly`, `counts_distinct_exactly`, `is_text` and `magnitude` are the accessor's and those of
-        the type of the database `table` is in, or of a DuckDB view's tables (`_catalog_types_of`), e.g. SQL Server's
-        collation for a table qualified into an attached SQL Server while the accessor is a DuckDB file
+        `compares_text_exactly`, `counts_distinct_exactly`, `evaluates_scans`, `is_text` and `magnitude` are the
+        accessor's and those of the type of the database `table` is in, or of a DuckDB view's tables
+        (`_catalog_types_of`), e.g. SQL Server's collation for a table qualified into an attached SQL Server while the
+        accessor is a DuckDB file
         (https://github.com/ottogroup/koality/issues/715).
         """
         types = self._catalog_types_of(table)
         exactly = self.compares_text_exactly and not types & _COLLATED_LITERALS
         distinct = self.counts_distinct_exactly and not types & _COLLATED_DISTINCT
         tells = self._tells_text and exactly and not types & _NO_TYPEOF_AGGREGATES
-        if (exactly, distinct, tells) == (self.compares_text_exactly, self.counts_distinct_exactly, self._tells_text):
+        evaluates = self.evaluates_scans and not types & _UNSIZED_SCANS
+        if (exactly, distinct, tells, evaluates) == (
+            self.compares_text_exactly,
+            self.counts_distinct_exactly,
+            self._tells_text,
+            self.evaluates_scans,
+        ):
             return self
         dialect = copy.copy(self)
         dialect.compares_text_exactly, dialect.counts_distinct_exactly, dialect._tells_text = exactly, distinct, tells  # noqa: SLF001
+        dialect.evaluates_scans = evaluates
         return dialect
 
     def filter_at_source(self, config: Mapping[str, Any], table: str | None = None) -> FilterAtSource:
