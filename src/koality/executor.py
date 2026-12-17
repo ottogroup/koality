@@ -5066,7 +5066,7 @@ class CheckExecutor:
         if self.config.database_accessor or len(split_table_name(table)) > 1 or not _is_missing_table(error.__cause__):
             return
         try:
-            (current,) = self.duckdb_client.execute("SELECT current_database()").fetchone() or (None,)
+            ((current,),) = self.duckdb_client.execute("SELECT current_database()").fetchall()
             attached = [name for name in attached_databases(self.duckdb_client) if name != current]
         except duckdb.Error:
             return

@@ -219,9 +219,10 @@ def _explain_connected(
     if not config.time_zone:
         # The session's as database_setup left it, which may have set one; without ICU (no time zones) none to read
         with contextlib.suppress(duckdb.Error):
-            (explanation["time_zone"],) = executor.duckdb_client.execute(  # ty: ignore[not-iterable]
+            # All rows: DuckDB blocks the connection until they're fetched (https://github.com/ottogroup/koality/issues/844)
+            ((explanation["time_zone"],),) = executor.duckdb_client.execute(
                 "SELECT current_setting('TimeZone')",
-            ).fetchone()
+            ).fetchall()
     return explanation
 
 

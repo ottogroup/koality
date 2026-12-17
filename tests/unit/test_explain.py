@@ -3,6 +3,7 @@
 
 import json
 
+import duckdb
 import pytest
 
 from koality.exceptions import KoalityError
@@ -301,3 +302,20 @@ def test_a_selection_fetches_and_stages_for_its_checks_only(aggregate_at_source:
     assert selected["fetch_queries"] == alone["fetch_queries"]
     assert selected["checks"] == alone["checks"]
     assert "amount" not in json.dumps(selected["fetch_queries"])
+
+
+@pytest.mark.parametrize("accessor", ["", "src"])
+def test_an_executor_runs_after_its_explanation(accessor: str) -> None:
+    """Its connection has no unfinished result then (https://github.com/ottogroup/koality/issues/844)."""
+    conn = duckdb.connect()
+    conn.execute("ATTACH ':memory:' AS src; CREATE TABLE src.orders AS SELECT DATE '2024-01-10' AS d")
+    if not accessor:
+        conn.execute("USE src")
+    config = _config({"check_type": "CountCheck", "check_column": "*", "lower_threshold": 1})
+    config.database_accessor = accessor
+    executor = CheckExecutor(config, duckdb_client=conn)
+
+    assert explain(config, executor)["time_zone"]
+
+    assert conn.sql("SELECT 1").fetchall() == [(1,)]
+    assert [result["RESULT"] for result in executor.run()] == ["SUCCESS"]
