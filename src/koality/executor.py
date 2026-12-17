@@ -30,6 +30,7 @@ from koality.adaptive import apply_adaptive_thresholds
 from koality.backends import Backend, backend_for
 from koality.backends.base import keys_columns, result_columns
 from koality.checks import (
+    _NUMBER_TYPE,
     CheckOrigin,
     ColumnTransformationCheck,
     CustomSqlCheck,
@@ -48,8 +49,10 @@ from koality.checks import (
     SchemaCheck,
     SourceQueryCheck,
     TwoTableCheck,
+    _extremes_read_as_numbers,
     _is_check_error,
     _is_missing_table,
+    _is_text_type,
     cast_type_name,
     source_filters,
     sql_code,
@@ -184,6 +187,13 @@ def _is_checks_own(error: BaseException, backend: Backend | None = None) -> bool
     if backend is not None and not backend.parses_like_duckdb:
         return not (_is_missing_table(error) or _is_missing_table(error.__cause__) or _is_interruption(error))
     return any(_is_check_error(cause) for cause in (error, error.__cause__))
+
+
+#: A cast to a number, e.g. `CAST(x AS NUMERIC(10, 2))` or `SAFE_CAST(x AS FLOAT64)`
+_CAST_TO_NUMBER = re.compile(
+    rf"\w*CAST\s*\(.*\bAS\s+{_NUMBER_TYPE}[^()]*(\([\d\s,]*\)\s*)?\)",
+    re.IGNORECASE | re.DOTALL,
+)
 
 
 def _data_error(error: BaseException) -> BaseException | None:
@@ -2622,6 +2632,7 @@ class CheckExecutor:
                 else:
                     staged = self._staged_table(name)
                     self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {staged} AS SELECT * FROM relation")  # noqa: S608
+                    self._find_text_order(check, side, backend, backend.table_ref(table), staged)
                 check.remote_staged[side] = name
             except (duckdb.Error, DatabaseError) as e:
                 # An interruption, also one a backend wraps, stops the run, not only this check; so does an error of
@@ -2640,6 +2651,52 @@ class CheckExecutor:
                     self._stop(f"Failed to {check.remote_action} {table} at {accessor or 'DuckDB'}", e, [check])
                     continue
                 self._remote_side_failed(check, table, accessor, e)
+
+    def _find_text_order(
+        self,
+        check: TwoTableCheck,
+        side: Literal["left", "right"],
+        backend: Backend | None,
+        table_ref: str,
+        staged: str = "",
+    ) -> None:
+        """Keep the error of a ReconciliationCheck's side that reads the MIN or MAX of text as a number, if it does.
+
+        Of its aggregate computed on `table_ref`, a table of `backend`'s, or rows read there (None). DuckDB binds its
+        values' types. Those of a source computing it in its own SQL aren't known: of an aggregate that is one MIN or
+        MAX, the type of its value (`staged`) tells (https://github.com/ottogroup/koality/issues/837).
+        """
+        if not isinstance(check, ReconciliationCheck):
+            return
+        check.text_order_errors.pop(side, None)
+        error = None
+        (aggregate,) = check.remote_expressions(side, backend or DUCKDB_DIALECT)
+        if backend is None or backend.parses_like_duckdb:
+            error = check.text_order_error(self.duckdb_client, side, aggregate, table_ref)
+        elif extremes := _extremes_read_as_numbers(aggregate, whole=True):
+            ((function, value),) = extremes
+            type_ = check.column_type(self.duckdb_client, "koality_value", staged)
+            table = check.left_table if side == "left" else check.right_table
+            if type_ is not None and _is_text_type(type_) and not self._is_number_at_source(backend, table, value):
+                error = check.extreme_error(side, function, value, type_)
+        if error is not None:
+            check.text_order_errors[side] = error
+
+    def _is_number_at_source(self, backend: Backend, table: str, column: str) -> bool:
+        """Return whether `table`'s `column` (or a cast) is a number at its source, whose value arrived as text.
+
+        E.g. a BigQuery BIGNUMERIC with the extension's `bq_bignumeric_as_varchar`, whose largest value is right. False
+        if its type can't be looked up, as of a struct field or another expression.
+        """
+        if _CAST_TO_NUMBER.fullmatch(column.strip()):
+            return True
+        try:
+            types = {_name_key(name): type_ for name, type_ in backend.column_types(table).items()}
+        except (duckdb.Error, DatabaseError) as e:
+            if _is_interruption(e):
+                raise
+            return False
+        return re.match(_NUMBER_TYPE, types.get(_name_key(column), ""), re.IGNORECASE) is not None
 
     def _stage_on_rows(
         self,
@@ -2661,6 +2718,7 @@ class CheckExecutor:
             # Named as the source's table, which an aggregate may qualify a column with
             alias = quote_identifier(split_table_name(table)[-1])
             select_query = check.remote_query(side, DUCKDB_DIALECT, f"{rows} AS {alias}")
+            self._find_text_order(check, side, None, f"{rows} AS {alias}")
             if self.verbose:
                 log.debug("Then in DuckDB, on those rows:\n%s", format_sql(select_query))
             self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {self._staged_table(name)} AS {select_query}")
@@ -3200,9 +3258,31 @@ class CheckExecutor:
                     self._stop(f"Failed to compute aggregates at the source for {members[0].table}", e, members)
                     continue
                 self._stage_aggregate_parts(backend, staged, make_query, members, e)
+            if not backend.parses_like_duckdb:
+                self._tell_numbers_as_text(backend, members)
             # While binding, the staged aggregates have no rows (or none were staged)
             if self._binding is None:
                 self._stage_grouped_values(backend, make_query, staged, members)
+
+    def _tell_numbers_as_text(self, backend: Backend, members: list[DataQualityCheck]) -> None:
+        """Set which of `members`, checks that order values, have a number the source computed but gave as text.
+
+        Only looked up where a value is text, so that a check of numbers needs no further query
+        (https://github.com/ottogroup/koality/issues/837).
+        """
+        # Of their one table, looked up once
+        numbers: dict[str, bool] = {}
+        for check in members:
+            check.number_as_text = False
+            if not (isinstance(check, ColumnTransformationCheck) and check.orders_values and check.aggregate_table):
+                continue
+            staged = self._staged_table(check.aggregate_table)
+            type_ = check.column_type(self.duckdb_client, check.aggregate_column, staged)
+            if type_ is not None and _is_text_type(type_):
+                column = check.check_column
+                if column not in numbers:
+                    numbers[column] = self._is_number_at_source(backend, check.table, column)
+                check.number_as_text = numbers[column]
 
     def _stage_grouped_values(
         self,
@@ -4397,6 +4477,7 @@ class CheckExecutor:
                 segment_config,
                 null_filter=name if value is None else None,
             )
+        segment.number_as_text = check.number_as_text
         segment.staging_catalog, segment.fetched_names = check.staging_catalog, check.fetched_names
         segment.staged_parts, segment.keys_limit = check.staged_parts, check.keys_limit
         segment.staged_copies, segment.keys_unfetched = check.staged_copies, check.keys_unfetched

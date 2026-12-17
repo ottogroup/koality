@@ -45,7 +45,10 @@ WHERE
 
 ## Pitfalls
 
-- The value is compared as a number, so the column must be numeric: a date column, or a text column whose
-  value isn't a number, is the check's error (`ERROR`: `the value ... is not a number`), and the other checks run; a
-  text column of numbers is compared by its text, where `'9'` is above `'10'`
+- The value is compared as a number, so the column must be numeric: a date column is the check's error (`ERROR`:
+  `the value ... is not a number`), and the other checks run
   ([#200](https://github.com/ottogroup/koality/issues/200)).
+- **Numbers stored as text:** a text column (also an ENUM or JSON) is the check's error too, also with
+  `aggregate_at_source` and in `koality validate --connect`: `'10'` would be the smallest of `'9'`, `'10'` and `'100'`.
+  Set `cast: DOUBLE` (or a `DECIMAL`) on the check to compare its values as numbers; one that isn't a number is NULL
+  then, which the check leaves out ([#837](https://github.com/ottogroup/koality/issues/837)).

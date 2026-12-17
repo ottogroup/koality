@@ -33,6 +33,7 @@ from koality.models import (
 from koality.utils import (
     DUCKDB_DIALECT,
     TEXT_TIME_ZONE,
+    TEXT_TYPE_NAME,
     SqlDialect,
     column_name_part,
     date_format_problem,
@@ -718,6 +719,9 @@ class DataQualityCheck(abc.ABC):
     #: name and the most values it takes (`max_identifiers`). The executor replaces the check with one per distinct
     #: value of its rows once they're staged (https://github.com/ottogroup/koality/issues/538)
     each_distinct: tuple[str, int] | None = None
+    #: Set by the executor: whether the source computed its value of numbers, but gives it as text (e.g. BigQuery's
+    #: BIGNUMERIC, with the extension's `bq_bignumeric_as_varchar`)
+    number_as_text: bool = False
     #: Whether the executor looked for the values of its `each_distinct` (then, found none, or the check's error)
     each_checked: bool = False
     #: Whether it found none: its day has no rows (`find_empty_table`), also where its window has some
@@ -1348,6 +1352,33 @@ class DataQualityCheck(abc.ABC):
             error = e
         return data, error
 
+    def column_type(self, duckdb_client: duckdb.DuckDBPyConnection, column: str, table_ref: str) -> str | None:
+        """Return the type of `column` (SQL) of `table_ref`, bound without reading rows; None if it doesn't bind.
+
+        Then (e.g. a misspelled column, a missing table) the check's query reports it.
+        """
+        try:
+            # On a line of its own: a trailing comment ends at its line
+            rows = duckdb_client.query(f"DESCRIBE SELECT (\n{column}\n) FROM {table_ref}").fetchall()
+        except duckdb.InterruptException:
+            raise
+        except duckdb.Error:
+            return None
+        return str(rows[0][1])
+
+    def _text_order_error(self, type_: str) -> CheckError:
+        """Return the error of comparing the check column's values, text by its `type_`, as numbers.
+
+        Not cast implicitly: a text that isn't a number would be left out silently
+        (https://github.com/ottogroup/koality/issues/837).
+        """
+        # A `cast` the check has is the type it reads
+        read_as = "cast to" if self.check_column in self.cast else "is"
+        return CheckError(
+            f"{self.check_column} {read_as} {type_}, {_TEXT_ORDER}: set `cast: DOUBLE` on the check to compare its "
+            "values as numbers",
+        )
+
     def _unread(self) -> bool:
         """Return whether what the check reads couldn't be read at its source: a side or a source query's result."""
         return (isinstance(self, TwoTableCheck) and self.remote_error is not None) or (
@@ -1813,6 +1844,9 @@ class ColumnTransformationCheck(DataQualityCheck, abc.ABC):
     takes_window_days: ClassVar[bool] = True
     #: The longest window, ten years (as a DateGapCheck's)
     MAX_WINDOW_DAYS: ClassVar[int] = 3660
+    #: Whether the check's value is one of its column's by their order (a maximum), which isn't a text's numbers'
+    #: (https://github.com/ottogroup/koality/issues/837)
+    orders_values: ClassVar[bool] = False
 
     def __init__(
         self,
@@ -1884,6 +1918,24 @@ class ColumnTransformationCheck(DataQualityCheck, abc.ABC):
     @abc.abstractmethod
     def transformation_statement(self) -> str:
         """Return the SQL transformation statement for this check."""
+
+    def _check(self, duckdb_client: duckdb.DuckDBPyConnection, query: str) -> tuple[list[dict], QueryError]:
+        """Run the query; a check that `orders_values` refuses text, also as the source gave its value.
+
+        Raises:
+            CheckError: If such a check's value is text, naming its type and `cast: DOUBLE`; or a BLOB, whose bytes
+                Python would read as text.
+
+        """
+        data, error = super()._check(duckdb_client, query)
+        if error is None and self.orders_values:
+            type_ = self.column_type(duckdb_client, quote_identifier(self.name), f"({query})")
+            if type_ is not None and _is_text_type(type_) and not self.number_as_text:
+                raise self._text_order_error(type_)
+            if type_ == "BLOB":
+                msg = f"{self.check_column} is a BLOB, whose bytes aren't in the order of the numbers they hold"
+                raise CheckError(msg)
+        return data, error
 
     def source_column(self, dialect: SqlDialect) -> str | None:
         """Return the check column as the source reads it in `dialect`'s SQL (`*` for rows; see `source_name`)."""
@@ -2232,6 +2284,19 @@ class RegexMatchCheck(ColumnTransformationCheck):
                 # E.g. a missing table, which the query reports
                 pass
         return data, error
+
+
+def _is_text_type(type_: str) -> bool:
+    """Return whether DuckDB's `type_` is text, whose values it doesn't order as numbers: also JSON or an ENUM.
+
+    >>> [_is_text_type(type_) for type_ in ("VARCHAR", "ENUM('9', '10')", "DECIMAL(3,1)", "VARCHAR[]")]
+    [True, True, False, False]
+    """
+    return re.search(TEXT_TYPE_NAME, type_) is not None or type_ == "JSON" or type_.startswith("ENUM(")
+
+
+#: Why text isn't compared as the numbers it holds (https://github.com/ottogroup/koality/issues/837)
+_TEXT_ORDER = "text, whose values aren't in the order of the numbers they hold ('9' is above '100')"
 
 
 def _value_text(value: float, lower: float, upper: float) -> str:
@@ -3095,10 +3160,12 @@ class MaxCheck(ColumnTransformationCheck):
     """Compute the maximum (MAX) of a column for the filtered rows.
 
     Takes the arguments of [`ColumnTransformationCheck`][koality.checks.ColumnTransformationCheck] and the options in
-    [`ColumnCheckOptions`][koality.checks.ColumnCheckOptions]. Thresholds apply to the computed maximum.
+    [`ColumnCheckOptions`][koality.checks.ColumnCheckOptions]. Thresholds apply to the computed maximum. Of a text
+    column, the check is an error, unless it has a `cast` to a number.
     """
 
     transformation_name = "max"
+    orders_values = True
 
     def transformation_statement(self) -> str:
         """Return the SQL statement for computing the maximum."""
@@ -3121,10 +3188,12 @@ class MinCheck(ColumnTransformationCheck):
     """Compute the minimum (MIN) of a column for the filtered rows.
 
     Takes the arguments of [`ColumnTransformationCheck`][koality.checks.ColumnTransformationCheck] and the options in
-    [`ColumnCheckOptions`][koality.checks.ColumnCheckOptions]. Thresholds apply to the computed minimum.
+    [`ColumnCheckOptions`][koality.checks.ColumnCheckOptions]. Thresholds apply to the computed minimum. Of a text
+    column, the check is an error, unless it has a `cast` to a number.
     """
 
     transformation_name = "min"
+    orders_values = True
 
     def transformation_statement(self) -> str:
         """Return the SQL statement for computing the minimum."""
@@ -3949,6 +4018,82 @@ class MatchRateCheck(TwoTableCheck):
         """
 
 
+def _skeleton(aggregate: str, *, backslash_escapes: bool) -> str:
+    """Return `aggregate`'s code, of its length: a literal's or placeholder's characters as `x`, a comment's blank."""
+    return "".join(
+        " " * len(text)
+        if kind == "comment"
+        else text
+        if kind == "code" and not text.startswith("{column:")
+        else "x" * len(text)
+        for kind, text in _sql_parts(aggregate, backslash_escapes=backslash_escapes)
+    )
+
+
+def _closing(skeleton: str, opening: int) -> int | None:
+    """Return the position after the parenthesis that closes the one at `opening`, None without one."""
+    depth = 0
+    for position in range(opening, len(skeleton)):
+        depth += {"(": 1, ")": -1}.get(skeleton[position], 0)
+        if depth == 0:
+            return position + 1
+    return None
+
+
+#: A type of numbers, as DuckDB or another source names it, e.g. `DECIMAL(10, 2)` or BigQuery's `FLOAT64`
+_NUMBER_TYPE = (
+    r"(U?(TINY|SMALL|BIG|HUGE)?INT(EGER)?\d*|DOUBLE|FLOAT\d*|REAL|DEC(IMAL)?|(BIG)?NUMERIC|BIGNUM|NUMBER|LONG|SHORT)\b"
+)
+
+
+#: An opening parenthesis, also of a COALESCE, IFNULL or NULLIF, that isn't another function's
+_VALUE_OF = re.compile(r"(\b(?:COALESCE|IFNULL|NULLIF)\s*|(?<!\w)(?<!\w\s))\($", re.IGNORECASE)
+
+
+def _extremes_read_as_numbers(aggregate: str, *, whole: bool = False) -> list[tuple[str, str]]:
+    """Return the function and value (SQL) of each MIN and MAX in `aggregate` that it reads as a number if it's text.
+
+    One that is the `whole` aggregate, whose value the check reads as a number, or cast to a number, also as the first
+    value of a COALESCE, IFNULL or NULLIF; not one that another function or operator takes as text, e.g.
+    `length(MAX(x))`, nor a subquery's, which may read another table (https://github.com/ottogroup/koality/issues/837).
+
+    >>> _extremes_read_as_numbers("max(DISTINCT x) FILTER (WHERE y)"), _extremes_read_as_numbers("length(MAX(x))")
+    ([('MAX', 'x')], [])
+    >>> _extremes_read_as_numbers("CAST(COALESCE(MAX(x), '0') AS INT) - MIN(z)::DOUBLE + epoch(MIN(d)::TIMESTAMP)")
+    [('MAX', 'x'), ('MIN', 'z')]
+    """
+    skeleton = _skeleton(aggregate, backslash_escapes=False)
+    for subquery in re.finditer(r"\(\s*(SELECT|WITH|FROM)\b", skeleton, re.IGNORECASE):
+        end = _closing(skeleton, subquery.start()) or len(skeleton)
+        skeleton = skeleton[: subquery.start()] + "x" * (end - subquery.start()) + skeleton[end:]
+    found = []
+    for call in re.finditer(r"\b(MIN|MAX)\s*\(", skeleton, re.IGNORECASE):
+        start, end = call.start(), _closing(skeleton, call.end() - 1)
+        if end is None:
+            continue
+        value = re.sub(r"^\s*(DISTINCT|ALL)\b", "", aggregate[call.end() : end - 1], flags=re.IGNORECASE).strip()
+        if condition := re.match(r"\s*FILTER\s*\(", skeleton[end:], re.IGNORECASE):
+            end = _closing(skeleton, end + condition.end() - 1) or end
+        # In the parentheses and e.g. COALESCEs it is the (first) value of
+        while (outer := _VALUE_OF.search(skeleton[:start].rstrip())) and re.match(
+            r"\s*[,)]" if outer[1] else r"\s*\)",
+            skeleton[end:],
+        ):
+            start, end = outer.start(), _closing(skeleton, outer.end() - 1) or len(skeleton)
+        before, after = skeleton[:start], skeleton[end:]
+        if (
+            (not before.strip() and not after.strip())
+            or (not whole and re.match(rf"\s*::\s*{_NUMBER_TYPE}", after, re.IGNORECASE))
+            or (
+                not whole
+                and re.search(r"\b(TRY_|SAFE_)?CAST\s*\(\s*$", before, re.IGNORECASE)
+                and re.match(rf"\s*AS\s+{_NUMBER_TYPE}", after, re.IGNORECASE)
+            )
+        ):
+            found.append((call[1].upper(), value))
+    return found
+
+
 class ReconciliationCheck(TwoTableCheck):
     """Check the difference of an aggregate between two tables, e.g. a load's target against its source.
 
@@ -4065,6 +4210,8 @@ class ReconciliationCheck(TwoTableCheck):
         self.difference = difference
         self.columns_left = list(columns_left) if columns_left else None
         self.columns_right = list(columns_right) if columns_right else None
+        #: Set by the executor: a remote side's `text_order_error` at its source, which is then the check's own error
+        self.text_order_errors: dict[str, CheckError] = {}
         super().__init__(
             database_accessor=database_accessor,
             database_provider=database_provider,
@@ -4097,6 +4244,65 @@ class ReconciliationCheck(TwoTableCheck):
                 backslash_escapes=dialect.backslash_escapes,
             ),
         ]
+
+    def text_order_error(
+        self,
+        duckdb_client: duckdb.DuckDBPyConnection,
+        side: Literal["left", "right"],
+        aggregate: str,
+        table_ref: str,
+    ) -> CheckError | None:
+        """Return the error of a side's `aggregate` that reads the MIN or MAX of text as a number; None without one.
+
+        By the types of their values (bound in DuckDB, where the aggregate runs on `table_ref`), e.g. of `MAX(x)` or
+        `CAST(MIN(x) AS DOUBLE)`, not of one used otherwise, e.g. `epoch(MAX(x)::TIMESTAMP)`
+        (https://github.com/ottogroup/koality/issues/837).
+        """
+        for function, value in _extremes_read_as_numbers(aggregate):
+            type_ = self.column_type(duckdb_client, value, table_ref)
+            if type_ is not None and _is_text_type(type_):
+                return self.extreme_error(side, function, value, type_)
+        return None
+
+    def extreme_error(self, side: str, function: str, value: str, type_: str) -> CheckError:
+        """Return the error of reading `function` (MIN or MAX) of a side's text `value` as a number."""
+        table = self.left_table if side == "left" else self.right_table
+        return CheckError(
+            f"{function} of {table} reads {value}, which is {type_}, {_TEXT_ORDER}: cast it in the aggregate to "
+            f"compare its values as numbers, e.g. {function}(CAST({value} AS DOUBLE))",
+        )
+
+    def _check(self, duckdb_client: duckdb.DuckDBPyConnection, query: str) -> tuple[list[dict], QueryError]:
+        """Run the query, but for a side whose aggregate reads the MIN or MAX of text as a number.
+
+        Raises:
+            CheckError: If a side's does, naming the type and the cast (`text_order_error`).
+
+        """
+        sides: tuple[Literal["left", "right"], ...] = ("left", "right")
+        for side in sides if self.remote_error is None else ():
+            if side in self.text_order_errors:
+                raise self.text_order_errors[side]
+            table = self.left_table if side == "left" else self.right_table
+            if self._remote(side):
+                # Read by the executor
+                continue
+            aggregate = self.aggregate if side == "left" else self.aggregate_right or self.aggregate
+            aggregate = self._in_memory_sql(aggregate, table)
+            if error := self.text_order_error(duckdb_client, side, aggregate, self.table_ref(table)):
+                raise error
+        return super()._check(duckdb_client, query)
+
+    def _in_memory_sql(self, sql: str, table: str) -> str:
+        """Return `sql` with its `{column:...}` placeholders replaced with the names of `table`'s columns in memory."""
+        return in_sql_code(
+            sql,
+            lambda code: CustomSqlCheck.COLUMN_PLACEHOLDER.sub(
+                lambda match: self.in_memory_name(match.group(1).strip(), table),
+                code,
+            ),
+            backslash_escapes=False,
+        )
 
     def remote_query(self, side: Literal["left", "right"], dialect: SqlDialect, table_ref: str) -> str:
         """Return the query of a side's rows (`koality_rows`), aggregate (`koality_value`) and `_scale` at its source.
@@ -4138,15 +4344,7 @@ class ReconciliationCheck(TwoTableCheck):
         None of another aggregate, e.g. `COUNT(*)`, `SUM(DISTINCT x)`, `SUM(x) FILTER (...)` or `SUM(a) - SUM(b)`, or
         if `dialect` has no magnitude (https://github.com/ottogroup/koality/issues/676).
         """
-        # Its code, of the same length: a literal's or a placeholder's characters as `x`, a comment's as spaces
-        skeleton = "".join(
-            " " * len(text)
-            if kind == "comment"
-            else text
-            if kind == "code" and not text.startswith("{column:")
-            else "x" * len(text)
-            for kind, text in _sql_parts(aggregate, backslash_escapes=dialect.backslash_escapes)
-        )
+        skeleton = _skeleton(aggregate, backslash_escapes=dialect.backslash_escapes)
         if (call := re.match(r"\s*(SUM|AVG)\s*\(", skeleton, re.IGNORECASE)) is None:
             return None
         depth, end, top = 0, None, []
@@ -4239,15 +4437,7 @@ class ReconciliationCheck(TwoTableCheck):
         aggregate = self.aggregate if side == "left" else self.aggregate_right or self.aggregate
         filters = self.filters_left if side == "left" else self.filters_right
         aggregate, magnitude, summed = (
-            in_sql_code(
-                sql,
-                lambda code: CustomSqlCheck.COLUMN_PLACEHOLDER.sub(
-                    lambda match: self.in_memory_name(match.group(1).strip(), table),
-                    code,
-                ),
-                backslash_escapes=False,
-            )
-            for sql in (aggregate, *self._scale(aggregate, DUCKDB_DIALECT))
+            self._in_memory_sql(sql, table) for sql in (aggregate, *self._scale(aggregate, DUCKDB_DIALECT))
         )
         # On lines of its own: a trailing comment in the aggregate ends at its line. As a scalar subquery: DuckDB
         # rejects more than one row (e.g. of a column that isn't aggregated) instead of comparing an arbitrary one
@@ -4918,6 +5108,19 @@ class RelChangeCheck(DataQualityCheck):
     def _day(self) -> str:
         """Return the checked day as a DATE literal."""
         return f"DATE '{(self.date_filter or {})['value']}'"
+
+    def _check(self, duckdb_client: duckdb.DuckDBPyConnection, query: str) -> tuple[list[dict], QueryError]:
+        """Run the query, but for the smallest or largest value of a text column.
+
+        Raises:
+            CheckError: If it's of a text column, naming its type and `cast: DOUBLE`.
+
+        """
+        if self.aggregate in ("min", "max"):
+            type_ = self.column_type(duckdb_client, self.in_memory_column, self.table_ref(self.table))
+            if type_ is not None and _is_text_type(type_):
+                raise self._text_order_error(type_)
+        return super()._check(duckdb_client, query)
 
     def _days(self) -> str:
         """Return the CTE `days`: the aggregate (`koality_value`) of each day (`koality_day`) of the window."""
@@ -6411,10 +6614,16 @@ class DriftCheck(DataQualityCheck):
 
         Raises:
             CheckError: If `bins` are set for a column without quantiles (e.g. VARCHAR or BOOLEAN), instead of the
-                query's long binder error (https://github.com/ottogroup/koality/issues/231).
+                query's long binder error (https://github.com/ottogroup/koality/issues/231); or for the KS statistic of
+                a text column with numbers in another order as text (https://github.com/ottogroup/koality/issues/837).
 
         """
         data, error = super()._check(duckdb_client, query)
+        # Without rows only to bind the query (`query_error`)
+        if data and error is None and self.method == "ks":
+            type_ = self.column_type(duckdb_client, self.in_memory_column, self.table_ref(self.table))
+            if type_ is not None and _is_text_type(type_) and self._misorders_numbers(duckdb_client):
+                raise self._text_order_error(type_)
         if error and self.bins:
             column, table = self.in_memory_column, self.table_ref(self.table)
             try:
@@ -6440,6 +6649,28 @@ class DriftCheck(DataQualityCheck):
                 # E.g. a missing table, which the query reports
                 pass
         return data, error
+
+    def _misorders_numbers(self, duckdb_client: duckdb.DuckDBPyConnection) -> bool:
+        """Return whether two of the (text) values are numbers in another order than theirs, e.g. '10' and '9'.
+
+        Not e.g. ISO dates or numbers of one length, whose text is in their order.
+        """
+        query = f"""
+        WITH
+        {self._rows()},
+        numbers AS (
+            SELECT
+                TRY_CAST(value AS DOUBLE) AS number,
+                MAX(number) OVER (ORDER BY value ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS largest_before
+            FROM
+                (SELECT DISTINCT value FROM days)
+            WHERE
+                isfinite(TRY_CAST(value AS DOUBLE))
+        )
+        SELECT COALESCE(BOOL_OR(number < largest_before), FALSE) FROM numbers
+        """
+        rows, error = super()._check(duckdb_client, query)
+        return error is None and bool(next(iter(rows[0].values())))
 
     def assemble_query(self) -> str:
         """Assemble the query of the PSI or KS statistic of the checked day against the reference days.

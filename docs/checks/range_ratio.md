@@ -55,5 +55,6 @@ WHERE
 
 - NULLs count as outside the range; to leave them out, add a filter `{column: price, operator: "!=", value: null}`
   (`price IS NOT NULL`), and check them with a [`NullRatioCheck`](null_ratio.md).
-- A bound is compared with the column's values as they are: a text bound with a text column compares
-  alphabetically (`'10' < '9'`).
+- A bound is compared with the column's values as they are: a text bound (e.g. `"9"`, quoted in YAML) with a text column
+  compares alphabetically (`'10' < '9'`), which suits ISO dates or codes of one length. For numbers stored as text,
+  write the bounds as numbers and set `cast: DOUBLE` on the check; without the `cast`, number bounds are an `ERROR`.
