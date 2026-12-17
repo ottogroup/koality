@@ -77,6 +77,10 @@ class _YamlLoader(yaml.SafeLoader):
 
         Here, as this is the first that changes a mapping's node: its merged keys come before its own, and it's
         flattened in place, e.g. as a mapping merged into another one before its own construction.
+
+        `node`'s own keys win, then the first mapping of a merge list that has the key. Not by PyYAML's
+        `flatten_mapping`, whose versions leave the merged keys in different orders
+        (https://github.com/ottogroup/koality/issues/880).
         """
         if id(node) not in self._checked_mappings:
             self._checked_mappings.add(id(node))
@@ -99,25 +103,35 @@ class _YamlLoader(yaml.SafeLoader):
                     context, msg = "while constructing a mapping", f"found duplicate key {key!r}"
                     raise yaml.constructor.ConstructorError(context, node.start_mark, msg, key_node.start_mark)
                 seen.add(key)
-        merges = any(key_node.tag == "tag:yaml.org,2002:merge" for key_node, _ in node.value)
-        super().flatten_mapping(node)
-        if merges:
-            self._drop_overridden(node)
+        merge = next((value for key_node, value in node.value if key_node.tag == "tag:yaml.org,2002:merge"), None)
+        if merge is not None:
+            own = [pair for pair in node.value if pair[0].tag != "tag:yaml.org,2002:merge"]
+            node.value = self._merged([*reversed(self._mappings_to_merge(node, merge)), own])
 
-    def _drop_overridden(self, node: yaml.MappingNode) -> None:
-        """Keep each key of a merged mapping once, where it's first and with its last value, as a dict does.
+    def _mappings_to_merge(self, node: yaml.MappingNode, merge: yaml.Node) -> list[list[tuple[yaml.Node, yaml.Node]]]:
+        """Return the keys and values of each mapping that `node`'s merge key names, their own merges resolved."""
+        mappings: list[Any] = merge.value if isinstance(merge, yaml.SequenceNode) else [merge]
+        for mapping in mappings:
+            if not isinstance(mapping, yaml.MappingNode):
+                context, msg = "while constructing a mapping", f"expected a mapping for merging, but found {mapping.id}"
+                raise yaml.constructor.ConstructorError(context, node.start_mark, msg, mapping.start_mark)
+            self.flatten_mapping(mapping)
+        return [mapping.value for mapping in mappings]
 
-        PyYAML keeps every merged key, so merges of merges (`<<: [*a, *a]`) double them with each level
+    def _merged(self, mappings: list[list[tuple[yaml.Node, yaml.Node]]]) -> list[tuple[yaml.Node, yaml.Node]]:
+        """Return each key of `mappings` once, where it's first and with its last value, as a dict does.
+
+        Kept twice, the keys of merges of merges (`<<: [*a, *a]`) would double with each level
         (https://github.com/ottogroup/koality/issues/814).
         """
         kept: dict[object, tuple[yaml.Node, yaml.Node]] = {}
-        for key_node, value_node in node.value:
+        for key_node, value_node in (pair for mapping in mappings for pair in mapping):
             key: object = self.construct_object(key_node, deep=True)
             if not isinstance(key, Hashable):
                 # Which PyYAML reports
                 key = (id(key_node),)
             kept[key] = (kept[key][0] if key in kept else key_node, value_node)
-        node.value = list(kept.values())
+        return list(kept.values())
 
 
 _YAML_12_INT = re.compile(r"^(?:[-+]?[0-9]+|0o[0-7]+|0x[0-9a-fA-F]+)$")
