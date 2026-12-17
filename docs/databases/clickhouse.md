@@ -87,7 +87,7 @@ reads, so their values are DuckDB's. To see the statements sent to ClickHouse, a
   keeps its NaN and infinity.
 - **Expressions on the extension's rows:** DuckDB evaluates some expressions wrongly on the rows the extension
   returns: in `SELECT x IS NULL FROM ch.events.page_views`, a NULL gives `false`, and an aggregate over `x IN (...)`
-  crashes the connection. Koality's values aren't affected: it computes its checks on the rows it staged in DuckDB
+  crashes the connection ([reported](https://github.com/altertable-ai/duckdb-clickhouse/issues/7)). Koality's values aren't affected: it computes its checks on the rows it staged in DuckDB
   first, also without a `database_accessor` (where a `CustomSqlCheck`'s `columns` then count), and with
   `aggregate_at_source` only what is right on the extension's rows. A check column that is an expression with e.g.
   `IS NULL`, or a `ReconciliationCheck` side's aggregate (`right_accessor`) with an `IS NULL`, an `IN` or an uncommon

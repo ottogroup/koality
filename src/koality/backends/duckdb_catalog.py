@@ -56,7 +56,8 @@ _WITHOUT_INFINITY = frozenset({"mysql", "mssql", "oracle", "oracle_scanner"})
 _COLLATED_LITERALS = frozenset({"mssql"})
 _COLLATED_DISTINCT = frozenset({"mssql", "mysql"})
 # Types of attached databases whose extension returns a scan's vectors without their size, on which DuckDB evaluates
-# some expressions wrongly (`SqlDialect.evaluates_scans`, https://github.com/ottogroup/koality/issues/580)
+# some expressions wrongly (`SqlDialect.evaluates_scans`, https://github.com/ottogroup/koality/issues/580; reported as
+# https://github.com/altertable-ai/duckdb-clickhouse/issues/7)
 _UNSIZED_SCANS = frozenset({"clickhouse"})
 # Types of attached databases whose extension writes a text value into the filter it pushes into its scan without
 # escaping a backslash, which the source may read as an escape: MySQL and MariaDB always, Postgres with
