@@ -439,6 +439,13 @@ Types of changes:
 
 ### Fixed
 
+- A `FreshnessCheck` of a `TIMESTAMPTZ_NS` column (DuckDB 2's timestamp with a time zone and nanoseconds, e.g. an Arrow
+  one's, so likely Snowflake's `TIMESTAMP_LTZ` and `TIMESTAMP_TZ`) isn't an error any more, and it, a `LagCheck`, the
+  diagnostics, `each` with `value: "*"` and a `result_table`'s `INSERT_TIMESTAMP` treat one as a `TIMESTAMPTZ`
+  ([#828](https://github.com/ottogroup/koality/issues/828))
+- Snowflake: a `FreshnessCheck` with `cast: TIMESTAMPTZ` reads text without an offset in the DuckDB session's time
+  zone (UTC by default), not in Snowflake's session's `TIMEZONE`, and cuts text with one at the UTC day's end, not at
+  its offset's, as in DuckDB ([#830](https://github.com/ottogroup/koality/issues/830))
 - Snowflake (not tested against it): the date filter takes the day of a `TIMESTAMP_LTZ` or `TIMESTAMP_TZ` column in the
   DuckDB session's time zone (UTC by default), as DuckDB does, not in Snowflake's session's `TIMEZONE` or the value's
   offset, so a check gets all its day's rows, the same with `aggregate_at_source`; koality looks up a table's column

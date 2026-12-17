@@ -12,6 +12,7 @@ import duckdb
 import pytest
 
 from koality.backends import DuckDBBackend, SnowflakeBackend, backend_for, snowflake_literal
+from koality.backends.snowflake import _TEXT_OFFSET
 from koality.checks import ReconciliationCheck, RegexMatchCheck
 from koality.exceptions import DatabaseError
 from koality.executor import (
@@ -676,6 +677,50 @@ def test_every_day_koality_asks_snowflake_for_is_the_utc_day() -> None:
     assert "CAST(CONVERT_TIMEZONE('UTC', tz) AS DATE) <= DATE '2024-01-10'" in queries[3]
     # The types are looked up once
     assert len(backend.sent) == 1
+
+
+@pytest.mark.parametrize(
+    ("text", "has_offset"),
+    [
+        ("2024-01-10", False),
+        ("2024-01-10 20:00", False),
+        ("2024-01-10T20:00:00.123", False),
+        ("Mon, 08 Jul 2013 18:09:51", False),
+        ("2024-01-10 20", False),
+        ("Thu, 21 Dec 2000 04:01:07 PM", False),
+        ("2024-01-10 20:00+02:00", True),
+        ("2024-01-10 9:05+02:00", True),
+        ("2024-01-10 20:00:00.123 -0500", True),
+        ("2024-01-10T20:00:00-07", True),
+        ("2024-01-10T20:00:00Z", True),
+        ("Thu, 21 Dec 2000 16:01:07 +0200", True),
+        ("Thu, 21 Dec 2000 04:01:07.123 PM +0200", True),
+        ("Mon Jul 08 18:09:51 +0000 2013", True),
+    ],
+)
+def test_a_text_s_offset_is_found(text: str, *, has_offset: bool) -> None:
+    """In the formats Snowflake reads by itself (https://docs.snowflake.com/en/user-guide/date-time-input-output)."""
+    assert (re.search(_TEXT_OFFSET, text) is not None) == has_offset
+
+
+@pytest.mark.parametrize("type_", ["TIMESTAMPTZ", "TIMESTAMP WITH TIME ZONE", "TIMESTAMPTZ_NS"])
+def test_a_cast_to_a_timestamp_with_a_time_zone_is_its_utc_time(type_: str) -> None:
+    """Independent of the session's TIMEZONE (https://github.com/ottogroup/koality/issues/830)."""
+    backend = _Recording()
+
+    assert backend.try_cast("ts", type_) == (
+        "CASE WHEN REGEXP_INSTR(TRIM(COLLATE(ts, '')), "
+        "'[0-9]:[0-9]{2}(:[0-9]{2}([.][0-9]+)?)?( *[AaPp][Mm])? *([+-][0-9:]+( +[0-9]{4})?|[Zz])$') > 0 "
+        "THEN CAST(CONVERT_TIMEZONE('UTC', TRY_CAST(ts AS TIMESTAMP_TZ)) AS TIMESTAMP_NTZ) "
+        "ELSE TRY_CAST(ts AS TIMESTAMP_NTZ) END"
+    )
+    backend.duckdb_client.execute("SET TimeZone = 'Europe/Berlin'")
+    # Read in the DuckDB session's time zone, as DuckDB's cast reads it
+    assert backend.try_cast("ts", type_).endswith(
+        "ELSE CONVERT_TIMEZONE('Europe/Berlin', 'UTC', TRY_CAST(ts AS TIMESTAMP_NTZ)) END",
+    )
+    assert backend.try_cast("ts", "TIMESTAMP") == "TRY_CAST(ts AS TIMESTAMP_NTZ)"
+    assert backend.try_cast("ts", "DATE") == "TRY_CAST(ts AS DATE)"
 
 
 def test_a_failed_type_lookup_warns_about_the_day(caplog: pytest.LogCaptureFixture) -> None:

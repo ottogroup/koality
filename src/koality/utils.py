@@ -498,8 +498,24 @@ def execute_query(
     return backend_for(duckdb_client, database_accessor or "", database_provider).query(query)
 
 
+#: DuckDB's names (`typeof`) of a timestamp with a time zone: of microseconds and, since DuckDB 2, of nanoseconds, e.g.
+#: of an Arrow timestamp with nanoseconds (https://github.com/ottogroup/koality/issues/828)
+ZONED_TYPES = ("TIMESTAMP WITH TIME ZONE", "TIMESTAMPTZ_NS")
+
+
+def is_zoned_sql(column: str) -> str:
+    """Return whether `column` is a timestamp with a time zone (`ZONED_TYPES`), as DuckDB SQL.
+
+    Examples:
+        >>> is_zoned_sql("ts")
+        "typeof(ts) IN ('TIMESTAMP WITH TIME ZONE', 'TIMESTAMPTZ_NS')"
+
+    """
+    return f"typeof({column}) IN ({', '.join(sql_literal(type_) for type_ in ZONED_TYPES)})"
+
+
 def fetch_rows(relation: duckdb.DuckDBPyRelation) -> list[tuple]:
-    """Return the rows of `relation`, a `TIMESTAMP WITH TIME ZONE` value with its offset in the session's time zone.
+    """Return the rows of `relation`, a timestamp with a time zone with its offset in the session's time zone.
 
     Its local time and offset computed in SQL: DuckDB would hand it over through Python's zoneinfo, which has no time
     zone database on Windows without the tzdata package, not even for UTC
@@ -510,14 +526,17 @@ def fetch_rows(relation: duckdb.DuckDBPyRelation) -> list[tuple]:
         return relation.fetchall()
     types = [str(type_) for type_ in relation.types]
     count = len(types)
-    zoned = [index for index, type_ in enumerate(types) if type_ == "TIMESTAMP WITH TIME ZONE"]
+    zoned = [index for index, type_ in enumerate(types) if type_ in ZONED_TYPES]
     # One within a list or struct, as its text
-    nested = {index for index, type_ in enumerate(types) if "TIMESTAMP WITH TIME ZONE" in type_} - set(zoned)
+    nested = {index for index, type_ in enumerate(types) if any(name in type_ for name in ZONED_TYPES)} - set(zoned)
     if not zoned and not nested:
         return relation.fetchall()
     # By position: a result may have two columns of one name; the offsets after the columns
     columns = [
-        f"CAST(#{index + 1} AS TIMESTAMP)"
+        # Cut to microseconds, as DuckDB hands nanoseconds to Python, not rounded
+        f"CAST(date_trunc('microsecond', #{index + 1}) AS TIMESTAMP)"
+        if types[index] == "TIMESTAMPTZ_NS"
+        else f"CAST(#{index + 1} AS TIMESTAMP)"
         if index in zoned
         else f"CAST(#{index + 1} AS VARCHAR)"
         if index in nested
@@ -1430,12 +1449,18 @@ class SqlDialect:
         """
         end_of_day = day_start(dt.date.fromisoformat(day) + dt.timedelta(days=1), time_zone)
         end = f"TIMESTAMPTZ '{end_of_day.isoformat(sep=' ')}+00'"
+        # At most the last second a TIMESTAMPTZ_NS holds, which DuckDB converts the end to as it compares one with it
+        end_ns = (
+            f"TIMESTAMPTZ '{min(end_of_day, dt.datetime.fromisoformat('2262-04-11 23:47:16')).isoformat(sep=' ')}+00'"
+        )
         by_date = f"{self.date_column(column)} <= {self.date_literal(day)}"
         # As text, which binds for any type, though only text takes that branch; upper-cased for a z
         text = f"upper(trim(CAST({column} AS VARCHAR)))"
         # A TIMESTAMPTZ as its instant too, whatever the session's time zone (https://github.com/ottogroup/koality/issues/422)
         return (
             f"CASE WHEN typeof({column}) = 'TIMESTAMP WITH TIME ZONE' THEN TRY_CAST({column} AS TIMESTAMPTZ) < {end} "
+            # Not as a TIMESTAMPTZ, which 23:59:59.999999999 is rounded up to the next day in
+            f"WHEN typeof({column}) = 'TIMESTAMPTZ_NS' THEN TRY_CAST({column} AS TIMESTAMPTZ_NS) < {end_ns} "
             f"WHEN {is_text_sql(column)} AND regexp_matches({text}, '{TEXT_TIME_ZONE}') "
             f"THEN COALESCE({text_timestamptz(text, 'TRY_CAST')} < {end}, {by_date}) ELSE {by_date} END"
         )

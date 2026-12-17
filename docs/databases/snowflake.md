@@ -141,6 +141,10 @@ database (e.g. a DuckDB file) with [`result_accessor`](../results.md#results-in-
   Two cases keep Snowflake's day, with a warning in the log: an expression of such a column as the date filter's column
   (e.g. `CAST(ts AS DATE)`: filter on `ts` itself), and a table whose types can't be looked up, e.g. one without its
   schema that isn't in the session's current one: write it as `SCHEMA.TABLE`.
+- **Text timestamps** a [FreshnessCheck](../checks/freshness.md) reads with `cast: TIMESTAMPTZ` are read by their
+  offset (`+02:00`, `-0500`, `Z`), or without one as UTC (in the time zone of koality's DuckDB session if
+  `database_setup` sets another), not in the Snowflake session's `TIMEZONE`
+  ([#830](https://github.com/ottogroup/koality/issues/830)).
 - **Composite keys** of a `DuplicateCheck` aren't counted in Snowflake with `aggregate_at_source`, but on fetched
   rows: Snowflake's text of a value drops digits (e.g. a timestamp's beyond milliseconds), and a hash may collide
   ([#753](https://github.com/ottogroup/koality/issues/753)).

@@ -151,6 +151,9 @@ _TABLE_NOT_FOUND = re.compile(r"\b(object|table) '.*?' does not exist or not aut
 _MAX_NAME_PARTS = 3
 # Snowflake's types of a timestamp with a time zone, whose day depends on the session's TIMEZONE or the value's offset
 _ZONED_TYPES = frozenset({"TIMESTAMP_LTZ", "TIMESTAMP_TZ"})
+# An offset after a text timestamp's time, as Snowflake reads it, e.g. 10:00+02:00, 10:00:00.5 -0500, 10:00:00Z,
+# 04:01:07 PM +0200 or Mon Jul 08 18:09:51 +0000 2013; without a backslash, which a Snowflake literal escapes
+_TEXT_OFFSET = "[0-9]:[0-9]{2}(:[0-9]{2}([.][0-9]+)?)?( *[AaPp][Mm])? *([+-][0-9:]+( +[0-9]{4})?|[Zz])$"
 # A column's name, also qualified with its table's, not an expression
 _COLUMN_PATH = re.compile(r'(?:[^\W\d][\w$]*|"(?:[^"]|"")+")(?:\s*\.\s*(?:[^\W\d][\w$]*|"(?:[^"]|"")+"))*')
 # A name as Snowflake stores one written without quotes: in upper case
@@ -381,8 +384,7 @@ class SnowflakeBackend(Backend):
         """
         if date_format is None:
             if self._column_type(column) in _ZONED_TYPES:
-                ((zone,),) = self.duckdb_client.execute("SELECT current_setting('TimeZone')").fetchall()
-                return self._day_in(column, zone)
+                return self._day_in(column, self._duckdb_time_zone())
             self._warn_of_zoned_expression(column)
             return super().date_column(column)
         if (scale := EPOCH_FORMATS.get(date_format)) is not None:
@@ -390,6 +392,10 @@ class SnowflakeBackend(Backend):
             return f"CAST(TO_TIMESTAMP_NTZ(CAST(FLOOR({column}) AS NUMBER(38, 0)), {3 if scale > 1 else 0}) AS DATE)"
         elements = self.format_filter_value(datetime_format(date_format, "snowflake"), "=")
         return f"CAST(TO_TIMESTAMP_NTZ(TO_VARCHAR({column}), {elements}) AS DATE)"
+
+    def _duckdb_time_zone(self) -> str:
+        """Return the DuckDB session's time zone, UTC unless e.g. `database_setup` sets another."""
+        return self.duckdb_client.execute("SELECT current_setting('TimeZone')").fetchall()[0][0]
 
     @staticmethod
     def _day_in(column: str, zone: str) -> str:
@@ -425,18 +431,30 @@ class SnowflakeBackend(Backend):
 
         Snowflake's TRY_CAST takes only text: a column of another type is Snowflake's error, not converted through a
         text whose format depends on the session (and would drop a TIMESTAMP_TZ's offset). TIMESTAMP_NTZ for a
-        TIMESTAMP and TIMESTAMP_TZ for a TIMESTAMPTZ; others (e.g. DATE, DECIMAL(18, 2)) as written, which Snowflake
-        names alike.
+        TIMESTAMP; others (e.g. DATE, DECIMAL(18, 2)) as written, which Snowflake names alike.
+
+        A TIMESTAMPTZ as the TIMESTAMP_NTZ of its instant in UTC, as koality reads a timestamp without a time zone: a
+        TIMESTAMP_TZ gives a text without an offset the session's (by default America/Los_Angeles's,
+        https://docs.snowflake.com/en/sql-reference/data-types-datetime), which is the DuckDB session's in DuckDB (UTC
+        unless `database_setup` sets another), and takes the day of one with an offset in that (https://github.com/ottogroup/koality/issues/830).
         """
         try:
             duckdb_type = duckdb.sqltype(type_).id
         except duckdb.Error:
             duckdb_type = ""
-        snowflake_types = {
-            **dict.fromkeys(("timestamp", "timestamp_s", "timestamp_ms", "timestamp_ns"), "TIMESTAMP_NTZ"),
-            "timestamp with time zone": "TIMESTAMP_TZ",
-        }
-        return f"TRY_CAST({value} AS {snowflake_types.get(duckdb_type, type_)})"
+        if duckdb_type in ("timestamp with time zone", "timestamptz_ns"):
+            local = f"TRY_CAST({value} AS TIMESTAMP_NTZ)"
+            if (zone := self._duckdb_time_zone()) not in ("UTC", "Etc/UTC"):
+                local = f"CONVERT_TIMEZONE({snowflake_literal(zone)}, 'UTC', {local})"
+            return (
+                # Without a collation, which Snowflake's regular expressions don't take
+                f"CASE WHEN REGEXP_INSTR(TRIM(COLLATE({value}, '')), {snowflake_literal(_TEXT_OFFSET)}) > 0 "
+                f"THEN CAST(CONVERT_TIMEZONE('UTC', TRY_CAST({value} AS TIMESTAMP_TZ)) AS TIMESTAMP_NTZ) "
+                f"ELSE {local} END"
+            )
+        if duckdb_type in ("timestamp", "timestamp_s", "timestamp_ms", "timestamp_ns"):
+            type_ = "TIMESTAMP_NTZ"
+        return f"TRY_CAST({value} AS {type_})"
 
     def magnitude(self, value: str) -> str:
         """Return the absolute value of the number `value` as a FLOAT, also of an exact one; NULL if it isn't one.

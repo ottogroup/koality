@@ -607,7 +607,7 @@ def test_identifiers_of_other_operators_are_their_own_results(duckdb_client: duc
     ]
 
 
-@pytest.mark.parametrize("column_type", ["TIMESTAMPTZ", "TIMESTAMP"])
+@pytest.mark.parametrize("column_type", ["TIMESTAMPTZ", "TIMESTAMPTZ_NS", "TIMESTAMP"])
 @pytest.mark.parametrize("time_zone", ["America/Los_Angeles", "Asia/Kolkata", "UTC"])
 def test_insert_timestamp_is_the_runs_instant_in_any_session_time_zone(column_type: str, time_zone: str) -> None:
     """Also into a TIMESTAMP WITH TIME ZONE, and read back so (https://github.com/ottogroup/koality/issues/684)."""
@@ -628,7 +628,7 @@ def test_insert_timestamp_is_the_runs_instant_in_any_session_time_zone(column_ty
         # As naive UTC: a TIMESTAMPTZ in Python needs zoneinfo, which Windows has no database of
         written = conn.execute(
             "SELECT DISTINCT timezone('UTC', INSERT_TIMESTAMP) FROM res.results"
-            if column_type == "TIMESTAMPTZ"
+            if column_type != "TIMESTAMP"
             else "SELECT DISTINCT INSERT_TIMESTAMP FROM res.results",
         ).fetchall()
         history = executor.backend.read_results(

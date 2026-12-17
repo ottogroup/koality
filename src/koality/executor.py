@@ -472,7 +472,9 @@ def create_checks(
 _EACH_VALUE_TYPES = (str, bool, int, float, decimal.Decimal, dt.date, dt.time, uuid.UUID)
 #: The DuckDB types (`DuckDBPyType.id`) of such values that don't: Python's values of them are cut to microseconds, or
 #: of the session's time zone, which would name their results by the machine's
-_EACH_REFUSED_TYPES = frozenset({"timestamp_ns", "time_ns", "timestamp with time zone", "time with time zone"})
+_EACH_REFUSED_TYPES = frozenset(
+    {"timestamp_ns", "time_ns", "timestamp with time zone", "timestamptz_ns", "time with time zone"},
+)
 #: The DuckDB types of such values that may be infinite (`infinity`, `-infinity`), which they don't select either
 _INFINITE_TYPES = frozenset({"date", "timestamp", "timestamp_s", "timestamp_ms"})
 
