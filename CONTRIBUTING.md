@@ -341,6 +341,18 @@ concerns is skipped, which counts as passed (e.g. a change to only the README ru
 manual run always run every job, and so do a change to `.github/filters.yml` and a pull request whose `changes` job
 failed. When a job starts reading other files, add them to its filter there.
 
+### Merging
+
+Pull requests into `main` go through GitHub's [merge queue](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue).
+A maintainer clicks *Merge when ready* (or runs `gh pr merge <number>`), and GitHub tests the pull request on top of
+`main` and of those queued before it, then squash-merges it. You don't need to update your branch yourself unless it
+conflicts with `main`.
+
+The queue requires `Tests passed`, `lint`, `docs`, `type` and the three `checks` jobs, on the pull request and again in
+the queue, which runs all of them but macOS. A workflow with a required check therefore needs the `merge_group` trigger,
+and renaming such a job needs the same change in the repository's `main` ruleset. A failed check removes the pull
+request from the queue; queue it again once it's fixed.
+
 ## Project Structure
 
 ```
