@@ -786,13 +786,133 @@ class TestOverwrites:
         config_dict = {"name": "c", "defaults": {}, "check_bundles": [bundle]}
         (bundle if level == "bundle" else config_dict)["defaults"] = {"filters": copy.deepcopy(filters)}
 
-        _apply_overwrites_to_dict(config_dict, [("check_bundles.b.shop", "B")])
+        by_path = copy.deepcopy(config_dict)
 
-        # A global filter by its name alone as before, a key of the bundle's defaults (which the validation reports)
-        assert bundle["defaults"] == (
-            {"filters": {"shop": {"column": "shop", "value": "B"}}} if level == "bundle" else {"shop": "B"}
-        )
+        _apply_overwrites_to_dict(config_dict, [("check_bundles.b.shop", "B")])
+        _apply_overwrites_to_dict(by_path, [("check_bundles.b.filters.shop", "B")])
+
+        # By its name alone as by its path (https://github.com/ottogroup/koality/issues/805)
+        assert config_dict == by_path
+        bundle = config_dict["check_bundles"][0]
+        shop = {"column": "shop", "value": "B"} if level == "bundle" else {"value": "B"}
+        assert bundle["defaults"] == {"filters": {"shop": shop}}
         assert bundle["checks"][0]["filters"]["shop"]["value"] == "A"
+
+    @pytest.mark.parametrize("path", ["check_bundles.b.shop", "check_bundles.b.filters.shop"])
+    def test_apply_overwrites_a_global_filter_the_bundle_drops_is_its_checks(self, path: str) -> None:
+        """As one the defaults don't have (https://github.com/ottogroup/koality/issues/805)."""
+        shop = {"column": "shop", "value": "A"}
+        checks = [
+            {"check_type": "CountCheck", "filters": {"shop": dict(shop)}},
+            {"check_type": "CountCheck"},
+            # Takes the global defaults' filter again
+            {"check_type": "CountCheck", "drop_filters": []},
+            {"check_type": "CountCheck", "drop_filters": ["shop"]},
+        ]
+        for drop_filters in (["shop"], "day, shop"):
+            bundle = {"name": "b", "defaults": {"drop_filters": drop_filters}, "checks": copy.deepcopy(checks)}
+            config_dict = {"name": "c", "defaults": {"filters": {"shop": shop}}, "check_bundles": [bundle]}
+
+            _apply_overwrites_to_dict(config_dict, [(path, "B")])
+
+            bundle = config_dict["check_bundles"][0]
+            assert bundle["defaults"] == {"drop_filters": drop_filters}
+            assert bundle["checks"] == [
+                {"check_type": "CountCheck", "filters": {"shop": {"column": "shop", "value": "B"}}},
+                {"check_type": "CountCheck"},
+                {"check_type": "CountCheck", "drop_filters": [], "filters": {"shop": {"value": "B"}}},
+                {"check_type": "CountCheck", "drop_filters": ["shop"]},
+            ]
+
+    @pytest.mark.parametrize("path", ["check_bundles.b.shop", "check_bundles.b.filters.shop"])
+    def test_apply_overwrites_a_dropped_filter_no_check_has_is_reported(self, path: str) -> None:
+        """Named as dropped, rather than as an unknown key (https://github.com/ottogroup/koality/issues/805)."""
+        check = {"check_type": "CountCheck", "table": "t", "check_column": "*", "lower_threshold": 1}
+        config_dict = {
+            "name": "c",
+            "defaults": {"filters": {"shop": {"column": "shop", "value": "A"}}},
+            "check_bundles": [{"name": "b", "defaults": {"drop_filters": ["shop"]}, "checks": [check]}],
+        }
+
+        _apply_overwrites_to_dict(config_dict, [(path, "B")])
+
+        with pytest.raises(
+            ValidationError,
+            match=r"The defaults of bundle 'b' both set and drop the filters \['shop'\]",
+        ):
+            Config.model_validate(config_dict)
+
+    def test_apply_overwrites_a_filter_named_like_a_setting_stays_the_bundles(self) -> None:
+        """By its path, its global defaults' filter `table`; by its name alone, the setting."""
+        checks = [{"check_type": "CountCheck", "filters": {"table": {"column": "t", "value": "A"}}}]
+        config_dict = {
+            "name": "c",
+            "defaults": {"filters": {"table": {"column": "t", "value": "A"}}},
+            "check_bundles": [{"name": "b", "checks": checks}],
+        }
+
+        _apply_overwrites_to_dict(config_dict, [("check_bundles.b.table", "x"), ("check_bundles.b.filters.table", "B")])
+
+        bundle = config_dict["check_bundles"][0]
+        assert bundle["defaults"] == {"filters": {"table": {"value": "B"}}, "table": "x"}
+        assert bundle["checks"] == checks
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "check_bundles.b.0.shop",
+            "check_bundles.b.0.filters.shop",
+            "check_bundles.b.0.filters.shop.column",
+            "check_bundles.b.0.table",
+            "check_bundles.b.0.filters_left.shop",
+            "check_bundles.b.0.diagnostics.sample_size",
+            "check_bundles.b.0.adaptive_thresholds.window_days",
+            "check_bundles.b.shop",
+            "check_bundles.b.filters.shop",
+            "check_bundles.b.filters.new",
+            "check_bundles.b.table",
+            "check_bundles.b.diagnostics.sample_size",
+            "filters.shop",
+            "shop",
+            "defaults.filters.shop.column",
+            "diagnostics.sample_size",
+        ],
+    )
+    def test_apply_overwrites_changes_only_the_level_its_path_names(self, path: str) -> None:
+        """Not the others sharing it by a YAML alias or merge (https://github.com/ottogroup/koality/issues/797).
+
+        As if each were written out.
+        """
+        text = dedent("""
+            name: c
+            defaults: &defaults
+              filters: &filters {shop: &shop {column: shop, value: A}}
+              diagnostics: &diagnostics {sample_size: 1}
+            check_bundles:
+              - &b
+                name: b
+                defaults: *defaults
+                checks: &checks
+                  - &check
+                    check_type: CountCheck
+                    table: t
+                    filters: *filters
+                    filters_left: {shop: *shop}
+                    diagnostics: *diagnostics
+                    adaptive_thresholds: &adaptive {window_days: 1}
+                  - *check
+                  - {check_type: CountCheck, filters: {shop: *shop}, adaptive_thresholds: *adaptive}
+              - {<<: *b, name: c}
+              - {name: d, defaults: {filters: *filters, diagnostics: *diagnostics}, checks: *checks}
+        """)
+        shared, written_out = yaml.safe_load(text), json.loads(json.dumps(yaml.safe_load(text)))
+        original = copy.deepcopy(written_out)
+
+        for config_dict in (shared, written_out):
+            _apply_overwrites_to_dict(config_dict, [(path, "7")])
+
+        assert written_out != original
+        assert shared == written_out
 
     def test_apply_overwrites_a_default_filter_named_like_a_setting_is_the_filter(self) -> None:
         """As before -o set the configuration's settings."""
@@ -2200,7 +2320,10 @@ def test_a_defaults_filter_named_like_the_next_part_isnt_a_reading() -> None:
 
 
 def test_a_global_defaults_filter_isnt_a_bundles_field() -> None:
-    """Bundles v1 (3 checks) and v1.2, a filter shop in the global defaults: only v1's check 2 can take v1.2.shop."""
+    """Bundles v1 (3 checks) and v1.2, a filter shop in the global defaults: v1.2.shop is v1's check 2's.
+
+    Not ambiguous, though v1.2 takes it without such a check (https://github.com/ottogroup/koality/issues/805).
+    """
     config = {
         "defaults": {"filters": {"shop": {"column": "s"}}},
         "check_bundles": [{"name": "v1", "checks": [{}, {}, {}]}, {"name": "v1.2", "checks": [{}]}],
@@ -2209,6 +2332,11 @@ def test_a_global_defaults_filter_isnt_a_bundles_field() -> None:
     _apply_overwrites_to_dict(config, [("check_bundles.v1.2.shop", "X")])
 
     assert config["check_bundles"][0]["checks"][2] == {"filters": {"shop": {"value": "X"}}}
+
+    config["check_bundles"][0]["checks"] = [{}]
+    _apply_overwrites_to_dict(config, [("check_bundles.v1.2.shop", "X")])
+
+    assert config["check_bundles"][1]["defaults"] == {"filters": {"shop": {"value": "X"}}}
 
 
 def test_a_bundle_path_without_a_settable_reading_leaves_something_to_set() -> None:
