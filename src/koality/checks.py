@@ -709,6 +709,9 @@ class DataQualityCheck(abc.ABC):
     #: Set by the executor: per table, the part of its fetch the check's rows are staged in, where it's fetched in parts
     #: (see `koality.executor.fetch_parts`, https://github.com/ottogroup/koality/issues/669)
     staged_parts: Mapping[str, int] = MappingProxyType({})
+    #: Set by the executor: whether its rows were fetched without its diagnostics' key columns, as the table's can't be
+    #: fetched together (https://github.com/ottogroup/koality/issues/819)
+    keys_unfetched: bool = False
     #: Whether its tables' fetches may be split into parts (`fetch_in_parts`, set by `koality.executor.create_checks`)
     fetch_in_parts: bool = True
     #: Of an identifier filter's `each` with `value: "*"`, set by `koality.executor.create_checks`: the filter's
@@ -1149,7 +1152,10 @@ class DataQualityCheck(abc.ABC):
         keys_query = self.keys_query(max(sample_size, self.keys_limit or 0))
         if keys_query is None:
             return found
-        keys, query_error = DataQualityCheck._check(self, duckdb_client, keys_query)
+        if self.keys_unfetched:
+            keys, query_error = [], "the key columns weren't fetched, as the table's rows can't be fetched together"
+        else:
+            keys, query_error = DataQualityCheck._check(self, duckdb_client, keys_query)
         found = found or {"description": "Failing rows"}
         if query_error is not None:
             return {**found, "keys_error": escaped_error(query_error)}

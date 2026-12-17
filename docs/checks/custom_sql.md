@@ -75,7 +75,8 @@ SELECT
 - **Your own conditions:** `{where}` may be empty, so don't append `AND ...` to it. Filter the filtered rows in a
   subquery instead: `SELECT COUNT(*) FROM (SELECT * FROM {table} {where}) WHERE status = 'cancelled'`.
 - **The filters apply only through `{where}`:** a query without it reads all rows (of the fetched data, with a
-  `database_accessor`: the rows of all checks of the table).
+  `database_accessor`: the rows of all checks of the table; if those can't be fetched together, a query with a
+  `{table}` not filtered by `{where}` alone is an `ERROR`).
 - **`columns`:** a column the query reads but `columns` doesn't list isn't fetched, and the query errors. Nested
   fields are fetched with underscores (`info.shop` as `info_shop`, or `info_shop_1` next to a column `info_shop`),
   so read them as `{column:info.shop}`: a query that writes `info_shop` reads the column of that name if the table
