@@ -3118,6 +3118,12 @@ def test_a_run_whose_keys_oracle_refuses_persists_no_results(oracle_service: Ser
     result = {"DATE": day, "METRIC_NAME": "row_count", "TABLE": "t", "IDENTIFIER": "ALL", "RESULT": "FAIL"}
     key = {"DATE": day, "METRIC_NAME": "row_count", "TABLE": "t", "IDENTIFIER": "ALL", "KEYS": "{}"}
     now = dt.datetime(2024, 1, 10, tzinfo=dt.UTC)
+    # Before connecting: the extension lists a schema's tables once
+    _oracle_admin(
+        oracle_service,
+        'CREATE TABLE "tx_clob" ("DATE" DATE, "METRIC_NAME" VARCHAR2(4000), "TABLE" VARCHAR2(4000), '
+        '"IDENTIFIER" VARCHAR2(4000), "COLUMN" VARCHAR2(4000), "KEYS" CLOB, "INSERT_TIMESTAMP" TIMESTAMP(6))',
+    )
     conn = _connect(oracle_service.database_setup)
     try:
         backend = DuckDBBackend(conn, "src", None)
@@ -3131,11 +3137,6 @@ def test_a_run_whose_keys_oracle_refuses_persists_no_results(oracle_service: Ser
             )
         counts = [conn.execute(f"SELECT COUNT(*) FROM src.{t}").fetchall() for t in ("tx_results", "tx_keys")]  # noqa: S608
         # A table made with a CLOB takes them
-        _oracle_admin(
-            oracle_service,
-            'CREATE TABLE "tx_clob" ("DATE" DATE, "METRIC_NAME" VARCHAR2(4000), "TABLE" VARCHAR2(4000), '
-            '"IDENTIFIER" VARCHAR2(4000), "COLUMN" VARCHAR2(4000), "KEYS" CLOB, "INSERT_TIMESTAMP" TIMESTAMP(6))',
-        )
         backend.write_keys("tx_clob", [{**key, "KEYS": "x" * 4001}], "IDENTIFIER", now)
         lengths = conn.execute('SELECT LENGTH("KEYS") FROM src.tx_clob').fetchall()
     finally:
