@@ -373,25 +373,137 @@ def extreme(function: Literal["MIN", "MAX"], column: str, type_: str | None, cas
     return f"{function}_BY({column}, {f'CASE WHEN ({where}) THEN {number} END' if where else number})"
 
 
-def _exact_number(column: str) -> str:
-    """Return what orders the numbers of the VARIANT `column` (SQL): as DOUBLEs, then those (e.g. long ids) alike."""
-    # A DECIMAL has no digits for the largest HUGEINTs. A BIGNUM, which DuckDB doesn't convert in a VARIANT, from its
-    # text; not a DOUBLE, whose text is shorter than its value
-    exact = ", ".join(
-        f"COALESCE(TRY_CAST({column} AS {type_}), TRY_CAST(CAST({column} AS VARCHAR) AS {type_}))"
-        for type_ in ("DECIMAL(38, 9)", "HUGEINT")
+def double_of(column: str, cast: str) -> str:
+    """Return the VARIANT `column` (SQL) as a DOUBLE to calculate with, as DuckDB reads its value, but not rounded.
+
+    Also text that is a number, and TRUE as 1. Another value is an error, which says to `cast` it.
+    """
+    return (
+        f"CASE WHEN {column} IS NOT NULL THEN COALESCE(TRY_CAST({column} AS DOUBLE), {_not_a_number(column, cast)}) END"
     )
-    return f"ROW(CAST({column} AS DOUBLE), {exact})"
+
+
+def total_of(function: Literal["SUM", "AVG"], column: str, cast: str, where: str = "") -> str:
+    """Return the SUM or AVG of the numbers of the VARIANT `column` (SQL), in a FILTER of the rows `where` is true.
+
+    Of DOUBLEs (`double_of`); of integers only, exactly, so that a large one doesn't depend on the rows' order.
+    """
+    over = f" FILTER (WHERE {where})" if where else ""
+    number = double_of(column, cast)
+    # DuckDB computes the arguments of an aggregate before its FILTER
+    number = f"CASE WHEN ({where}) THEN {number} END" if where else number
+    exact = f"{function}(CASE WHEN {_is_summed_integer(column)} THEN CAST({column} AS HUGEINT) END){over}"
+    return f"CASE WHEN {integers_only(column, where)} THEN {exact} ELSE {function}({number}){over} END"
+
+
+def integers_only(column: str, where: str = "") -> str:
+    """Return the aggregate (SQL) of whether `total_of` the VARIANT `column` is of integers only, so exact."""
+    over = f" FILTER (WHERE {where})" if where else ""
+    return f"BOOL_AND({column} IS NULL OR ({_is_summed_integer(column)})){over}"
+
+
+def _is_summed_integer(column: str) -> str:
+    """Return whether the VARIANT `column` (SQL) has an integer small enough for a HUGEINT to hold any sum of them.
+
+    DuckDB computes the sum whether it's taken or not.
+    """
+    return f"regexp_matches(variant_typeof({column}), '^U?INT[0-9]') AND ABS(TRY_CAST({column} AS DOUBLE)) < 1e19"
+
+
+def farthest_of(
+    function: Literal["GREATEST", "LEAST"],
+    variants: Sequence[str],
+    cast: str | None,
+    *,
+    numbers: bool = False,
+) -> str:
+    """Return the GREATEST or LEAST of the `variants` (SQL) that aren't NULL, by their numbers.
+
+    With `cast`, one that isn't a number is an error, which says to `cast` it; without, it's ordered after the numbers,
+    or if only `numbers` are wanted, the result is NULL.
+    """
+    keyed = ", ".join(
+        f"CASE WHEN {variant} IS NOT NULL THEN struct_pack("
+        f"koality_key := {distinct_key(variant) if cast is None else variant_number(variant, cast)}, "
+        f"koality_value := {variant}) END"
+        for variant in variants
+    )
+    farthest = f"({function}({keyed})).koality_value"
+    if cast is not None or not numbers:
+        return farthest
+    others = " OR ".join(f"({variant} IS NOT NULL AND NOT {_is_variant_number(variant)})" for variant in variants)
+    return f"CASE WHEN {others} THEN NULL ELSE {farthest} END"
+
+
+def compared_variants(left: str, operator: str, right: str, cast: str | None) -> str:
+    """Return the condition that the VARIANT `left` (SQL) is `operator` `right`, another one, by their numbers.
+
+    By `=` and the like, a number equals no other value. A number's order with one is an error, which says to `cast` it;
+    NULL without `cast`.
+    """
+    if operator not in ("<", "<=", ">", ">="):
+        return f"{distinct_key(left)} {operator} {distinct_key(right)}"
+    numbers = [_is_variant_number(side) for side in (left, right)]
+    others = (
+        "NULL"
+        if cast is None
+        else f"CASE WHEN {numbers[0]} THEN {_not_a_number(right, cast)} ELSE {_not_a_number(left, cast)} END"
+    )
+    return (
+        f"CASE WHEN {left} IS NULL OR {right} IS NULL THEN NULL "
+        f"WHEN {numbers[0]} AND {numbers[1]} THEN {_exact_number(left)} {operator} {_exact_number(right)} "
+        f"WHEN NOT {numbers[0]} AND NOT {numbers[1]} THEN {left} {operator} {right} ELSE {others} END"
+    )
+
+
+def distinct_key(column: str) -> str:
+    """Return what is equal for equal values of the VARIANT `column` (SQL), for its numbers whatever their types."""
+    return f"CASE WHEN {column} IS NOT NULL THEN {numbers_first(column)} END"
+
+
+def is_number_type(type_: str | None) -> bool:
+    """Return whether the DuckDB type `type_` is one of numbers.
+
+    Examples:
+        >>> [is_number_type(type_) for type_ in ("BIGINT", "DECIMAL(4,1)", "DOUBLE", "VARIANT", "DATE", None)]
+        [True, True, True, False, False, False]
+
+    """
+    return type_ is not None and (type_ in ("DOUBLE", "FLOAT") or _pair_number_type(type_) is not None)
+
+
+def _by_number(column: str, number: str, other: str) -> str:
+    """Return `number` (SQL) of the VARIANT `column`, or `other` of a value that isn't one; NULL of a NULL."""
+    return f"CASE WHEN {column} IS NULL THEN NULL WHEN {_is_variant_number(column)} THEN {number} ELSE {other} END"
+
+
+def _not_a_number(column: str, cast: str) -> str:
+    """Return the error (SQL) of a value of the VARIANT `column` that isn't a number, which says to `cast` it."""
+    message = sql_literal(f"{NOT_COMPARABLE}{column} is a VARIANT with a value of type ")
+    advice = sql_literal(f", which isn't a number: {cast} to compare its values as numbers")
+    return f"error({message} || variant_typeof({column}) || {advice})"
+
+
+def _exact_number(column: str) -> str:
+    """Return what orders the numbers of the VARIANT `column` (SQL): as DOUBLEs, then those alike by their digits.
+
+    A DOUBLE's or FLOAT's are those of its shortest text, so that 1234567890.11 is the DECIMAL, but of an integer that a
+    DOUBLE doesn't tell from the next all its own.
+    """
+    text, number = f"CAST({column} AS VARCHAR)", f"CAST({column} AS DOUBLE)"
+    long = f"regexp_matches(variant_typeof({column}), '^(DOUBLE|FLOAT)$') AND ABS({number}) >= {_DOUBLE_INTEGERS_END}"
+    whole = f"CASE WHEN {long} THEN TRY_CAST({column} AS HUGEINT) END"
+    # The digits of a DECIMAL with 18 decimals, and the integers beyond
+    beyond = f"ABS({number}) >= 1e19"
+    # A long DOUBLE as an integer, as DuckDB's cast to a DECIMAL adds other digits
+    decimal = f"COALESCE(TRY_CAST({whole} AS DECIMAL(38, 18)), TRY_CAST({text} AS DECIMAL(38, 18)))"
+    integer = f"COALESCE({whole}, TRY_CAST({text} AS HUGEINT))"
+    return f"ROW({number}, CASE WHEN {beyond} THEN NULL ELSE {decimal} END, CASE WHEN {beyond} THEN {integer} END)"
 
 
 def variant_number(column: str, cast: str) -> str:
     """Return what orders the numbers of the VARIANT `column` (SQL): an error, which says to `cast` it, if it's none."""
-    message = sql_literal(f"{NOT_COMPARABLE}{column} is a VARIANT with a value of type ")
-    advice = sql_literal(f", which isn't a number: {cast} to compare its values as numbers")
-    return (
-        f"CASE WHEN {column} IS NULL THEN NULL WHEN {_is_variant_number(column)} THEN {_exact_number(column)} "
-        f"ELSE error({message} || variant_typeof({column}) || {advice}) END"
-    )
+    return _by_number(column, _exact_number(column), _not_a_number(column, cast))
 
 
 def numbers_first(column: str) -> str:

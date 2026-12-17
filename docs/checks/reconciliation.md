@@ -210,9 +210,10 @@ Its aggregate then runs in DuckDB, so write it in SQL DuckDB runs too (e.g. `SUM
   ([#676](https://github.com/ottogroup/koality/issues/676)).
 - **All columns are fetched without `columns_left`/`columns_right`:** with a `database_accessor`, a table is fetched
   once for all its checks, so name the columns the aggregates read.
-- **`VARIANT` columns:** `MIN(x)` or `MAX(x)` of one is that of its numbers, whatever their types, if the check reads it
-  as a number (the whole aggregate, or cast to a number). A value that isn't a number is an error; cast it in the
-  aggregate, e.g. `MAX(CAST(x AS DOUBLE))` ([#850](https://github.com/ottogroup/koality/issues/850)).
+- **`VARIANT` columns:** the aggregate calculates and compares with a `VARIANT`'s numbers as `DOUBLE`s, whatever their
+  types, see [`VARIANT` columns](../configuration.md#variant-columns). A value that isn't a number is an error; cast it
+  in the aggregate, e.g. `MAX(CAST(x AS DOUBLE))` ([#850](https://github.com/ottogroup/koality/issues/850),
+  [#851](https://github.com/ottogroup/koality/issues/851)).
 - **Numbers stored as text:** `MIN(x)` or `MAX(x)` of a text column picks by the order of the text (`'9'` is above
   `'100'`), so reading it as a number, also by `CAST(MAX(x) AS DOUBLE)`, is the check's `ERROR`: cast the column in the
   aggregate, e.g. `MAX(CAST(x AS DOUBLE))`. Of a table whose source computes the aggregate in its own SQL (BigQuery,
