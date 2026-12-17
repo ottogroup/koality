@@ -466,7 +466,7 @@ def test_run_and_validate_warn_about_a_deprecated_check(tmp_path: Path, caplog: 
     # The same value as the ValueSetCheck's: they may share its metric name
     config = _config("", SET, {"check_type": "ValuesInSetCheck", "value_set": SET["value_set"]})
     expected = (
-        "Deprecated: bundle 'b', check 1: ValuesInSetCheck is deprecated and removed in koality 2.0; use ValueSetCheck "
+        "Deprecated: bundle 'b', check 1: ValuesInSetCheck is deprecated and removed in koality 3.0; use ValueSetCheck "
         "with `direction: values_in_set`"
     )
     conn = duckdb.connect()

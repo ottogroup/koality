@@ -1,0 +1,26 @@
+name: upgrade
+database_setup: ATTACH 'warehouse.duckdb' AS warehouse;
+database_accessor: warehouse
+defaults:
+  result_table: dqm_results
+  adaptive_thresholds: {method: iqr}
+  filters:
+    day: {column: day, value: 2024-01-01, type: date}
+check_bundles:
+  - name: orders
+    defaults: {table: orders}
+    checks:
+      - {check_type: NullRatioCheck, check_column: email}
+      - {check_type: NullRatioCheck, check_column: phone}
+      - {check_type: RelCountChangeCheck, check_column: "*", rolling_days: 3}
+      - {check_type: FreshnessCheck, check_column: updated_at, unit: hours}
+      - {check_type: DriftCheck, check_column: qty, method: psi, reference_days: 3}
+      - {check_type: DriftCheck, check_column: qty, method: ks, reference_days: 3}
+      - {check_type: CountCheck, check_column: "*"}
+  - name: join
+    checks:
+      - check_type: MatchRateCheck
+        left_table: orders
+        right_table: customers
+        check_column: customer_id
+        join_columns: [customer_id]

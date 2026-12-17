@@ -12,7 +12,7 @@ from pydantic import ValidationError
 from koality.adaptive import adaptive_bounds, apply_adaptive_thresholds, check_date
 from koality.backends import DuckDBBackend
 from koality.backends.base import result_key_conditions
-from koality.checks import CountCheck, NullRatioCheck
+from koality.checks import CountCheck, DataQualityCheck, DriftCheck, FreshnessCheck, NullRatioCheck, RelCountChangeCheck
 from koality.models import AdaptiveThresholdsConfig
 
 pytestmark = pytest.mark.unit
@@ -403,3 +403,92 @@ def test_period_s_min_history_counts_its_days_only(caplog: pytest.LogCaptureFixt
 
     assert (check.lower_threshold, check.upper_threshold) == (-math.inf, math.inf)
     assert "2 of the 4 values its adaptive thresholds need (of every 7th day before)" in caplog.text
+
+
+# INSERT_TIMESTAMPs (naive UTC, as in result_table): koality 1's have microseconds, koality 2's whole milliseconds
+KOALITY_1 = dt.datetime(2026, 1, 5, 6, 0, 0, 123456)  # noqa: DTZ001
+KOALITY_2 = dt.datetime(2026, 3, 5, 6, 0, 0, 123000)  # noqa: DTZ001
+
+
+def _learned(check: DataQualityCheck, history: list[tuple[float, dt.datetime]]) -> tuple[float, float]:
+    """Return the thresholds `check` learns from `history`: a value and its INSERT_TIMESTAMP per day before DAY."""
+    rows = [
+        {
+            "DATE": DAY - dt.timedelta(days=offset),
+            "METRIC_NAME": check.name,
+            "TABLE": check.table,
+            "COLUMN": check.check_column,
+            "IDENTIFIER": "ALL",
+            "VALUE": value,
+            "RESULT": "SUCCESS",
+            "INSERT_TIMESTAMP": inserted,
+        }
+        for offset, (value, inserted) in enumerate(history, start=1)
+    ]
+    apply_adaptive_thresholds([check], _History(rows), "results")
+    return check.lower_threshold, check.upper_threshold
+
+
+def _common(**adaptive: object) -> dict:
+    return {
+        "database_accessor": "",
+        "database_provider": None,
+        "table": "orders",
+        "check_column": "x",
+        "filters": {"d": {"column": "d", "type": "date", "value": DAY.isoformat()}},
+        "adaptive_thresholds": {"min_history": 5, **adaptive},
+    }
+
+
+@pytest.mark.parametrize(
+    ("history", "expected"),
+    [
+        # Any ratio below 0.0005 passed, and still does
+        ([(0.0, KOALITY_1)] * 7, (-0.0005, 0.0005)),
+        ([(0.894, KOALITY_1)] * 7, (0.8935, 0.8945)),
+        # Until the last of koality 1's values has left the window
+        ([(0.0, KOALITY_2)] * 27 + [(0.0, KOALITY_1)], (-0.0005, 0.0005)),
+        ([(0.0, KOALITY_2)] * 28 + [(0.0, KOALITY_1)], (0.0, 0.0)),
+        # Only koality 2's: a column that never had a NULL fails with the first one
+        ([(0.0, KOALITY_2)] * 7, (0.0, 0.0)),
+        # koality 2's milliseconds in a SQL Server DATETIME, which keeps 1/300 seconds
+        ([(0.0, KOALITY_2.replace(microsecond=us)) for us in (123333, 126666, 126667, 130000)] * 2, (0.0, 0.0)),
+        # 0.893 as a 32-bit float
+        ([(0.8930000066757202, KOALITY_1)] * 7, (0.8925, 0.893501)),
+        # Not rounded, so not koality 1's
+        ([(0.8939, KOALITY_1)] * 7, (0.8939, 0.8939)),
+    ],
+)
+def test_koality_1_s_rounded_values_widen_the_thresholds(
+    history: list[tuple[float, dt.datetime]],
+    expected: tuple[float, float],
+) -> None:
+    """By half a unit of their last decimal (https://github.com/ottogroup/koality/issues/862)."""
+    assert _learned(NullRatioCheck(**_common()), history) == expected
+
+
+def test_widened_thresholds_don_t_touch_configured_ones_the_history_lies_outside_of() -> None:
+    """The configured ones apply then, as without the widening: not 0.0005 to 0.0005, which fails 0 NULLs."""
+    check = NullRatioCheck(upper_threshold=0.0005, **_common())
+
+    assert _learned(check, [(0.001, KOALITY_1)] * 7) == (-math.inf, 0.0005)
+
+
+@pytest.mark.parametrize("method", ["iqr", "zscore", "pct_change"])
+def test_every_method_s_thresholds_are_widened_on_the_learned_side(method: str) -> None:
+    """The side that isn't learned stays open."""
+    history = [(0.0, KOALITY_1)] * 7
+
+    assert _learned(NullRatioCheck(**_common(method=method)), history) == (-0.0005, 0.0005)
+    assert _learned(NullRatioCheck(**_common(method=method, how="upper")), history) == (-math.inf, 0.0005)
+    assert _learned(NullRatioCheck(**_common(method=method, how="lower")), history) == (-0.0005, math.inf)
+
+
+def test_the_widening_is_that_of_the_check_s_decimals() -> None:
+    """Koality 1 kept 4 decimals of a DriftCheck's value, 3 of others', and all of a CountCheck's."""
+    history = [(1.0, KOALITY_1)] * 7
+
+    assert _learned(DriftCheck(method="psi", reference_days=3, **_common()), history) == (0.99995, 1.00005)
+    assert _learned(FreshnessCheck(unit="hours", **_common()), history) == (0.9995, 1.0005)
+    assert _learned(RelCountChangeCheck(rolling_days=3, **_common()), history) == (0.9995, 1.0005)
+    assert _learned(CountCheck(**_common()), history) == (1.0, 1.0)

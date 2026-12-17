@@ -117,6 +117,16 @@ log = logging.getLogger(__name__)
 _MISSING_DATA_MESSAGE = re.compile(r"(No data in .+? on .+?|Table .+? not found) for: (.*)", re.DOTALL)
 
 
+def insert_timestamp() -> dt.datetime:
+    """Return the time now as a run's INSERT_TIMESTAMP: in whole milliseconds, which koality 1's weren't.
+
+    That's how `koality.adaptive` tells koality 1's rows in `result_table`, whose values were rounded, from later ones
+    (https://github.com/ottogroup/koality/issues/862); `result_table` has no column of the version.
+    """
+    now = dt.datetime.now(tz=dt.UTC)
+    return now.replace(microsecond=now.microsecond // 1000 * 1000)
+
+
 def _log_header(config: Config, status: str) -> str:
     """Return a log_path block's first line: when, which configuration, and the run's result (`status`)."""
     now = dt.datetime.now(tz=dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -4949,7 +4959,7 @@ class CheckExecutor:
             return
         result_table, rows = results
         # The run's: keys_table's rows get the same INSERT_TIMESTAMP, so they can be joined to their results
-        now = self.insert_timestamp or dt.datetime.now(tz=dt.UTC)
+        now = self.insert_timestamp or insert_timestamp()
         target = self.result_backend.write_results(result_table, rows, self._identifier_column(), now)
         self.written_insert_timestamp = now
         log.info("%d entries were persisted to %s", len(rows), target)
@@ -4982,7 +4992,7 @@ class CheckExecutor:
         rows = self._keys_to_write()
         if rows is None:
             return
-        now = self.insert_timestamp or dt.datetime.now(tz=dt.UTC)
+        now = self.insert_timestamp or insert_timestamp()
         target = self.result_backend.write_keys(self.keys_table, rows, self._identifier_column(), now)
         self.written_insert_timestamp = now
         log.info("%d failing rows' keys were persisted to %s", len(rows), target)
@@ -5067,7 +5077,7 @@ class CheckExecutor:
 
         # One INSERT_TIMESTAMP for the run's results and keys; each day's was set as it was written
         if not days:
-            self.insert_timestamp = dt.datetime.now(tz=dt.UTC)
+            self.insert_timestamp = insert_timestamp()
         try:
             # The days' results were persisted as they ran
             self._persist_and_write_log(persist=not days)
@@ -5179,7 +5189,7 @@ class CheckExecutor:
                 # With the checks, so that the lists stay alike, then the day's once written
                 day_checks = len(self.checks)
                 timestamps += [None] * day_checks
-                self.insert_timestamp = dt.datetime.now(tz=dt.UTC)
+                self.insert_timestamp = insert_timestamp()
                 try:
                     self._persist()
                 finally:
@@ -5205,7 +5215,7 @@ class CheckExecutor:
         self._persist_results_and_keys()
         # After them, so that a change whose result couldn't be written isn't taken as the columns to compare with
         if self.schema_table is not None and (schema_rows := self._schema_rows()):
-            now = self.insert_timestamp or dt.datetime.now(tz=dt.UTC)
+            now = self.insert_timestamp or insert_timestamp()
             try:
                 target = self.result_backend.write_keys(self.schema_table, schema_rows, self._identifier_column(), now)
             except DatabaseError as e:
@@ -5231,7 +5241,7 @@ class CheckExecutor:
         if results is None and keys is None:
             return
         # The run's, both tables': the keys can be joined to their results
-        now = self.insert_timestamp or dt.datetime.now(tz=dt.UTC)
+        now = self.insert_timestamp or insert_timestamp()
         results_target, keys_target = self.result_backend.write_run(
             results,
             None if keys is None else (self.keys_table, keys),

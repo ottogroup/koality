@@ -3,7 +3,7 @@
 !!! warning "Deprecated"
     Use the [`ValueSetCheck`](value_set.md) with `direction: values_in_set` instead: the same value under the same
     name (`<column>_values_in_set_ratio`), so a check's history in `result_table` (e.g. of its `adaptive_thresholds`)
-    carries over. `koality validate` and `koality run` warn about a `ValuesInSetCheck`; koality 2.0 removes it
+    carries over. `koality validate` and `koality run` warn about a `ValuesInSetCheck`; koality 3.0 removes it
     ([#452](https://github.com/ottogroup/koality/issues/452)). The example below as a `ValueSetCheck`:
 
     ```yaml

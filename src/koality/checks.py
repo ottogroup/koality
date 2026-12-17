@@ -2956,7 +2956,7 @@ class ValuesInSetCheck(ValueSetCheck):
     """Deprecated: a [`ValueSetCheck`][koality.checks.ValueSetCheck] with `direction="values_in_set"`.
 
     The share of values that match any value of a value set in a column, named `<column>_values_in_set_ratio` as the
-    ValueSetCheck's, so that its results' history carries over. Removed in koality 2.0
+    ValueSetCheck's, so that its results' history carries over. Removed in koality 3.0
     (https://github.com/ottogroup/koality/issues/452).
 
     Example:
