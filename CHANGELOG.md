@@ -1153,6 +1153,12 @@ Types of changes:
     and a `VARIANT`'s value equals the same one of another type. A `RowDiffCheck`'s join column of text and of another
     type was an `ERROR`, and one of two `DECIMAL`s, one of 38 digits, merged keys
     ([#842](https://github.com/ottogroup/koality/issues/842))
+- The largest or smallest value of a `VARIANT` column is that of its numbers, whatever their types: DuckDB orders the
+  values by type, so a `DOUBLE` 9.5 was above an `INTEGER` 100. It applies to `MaxCheck`, `MinCheck`, `RelChangeCheck`
+  with `aggregate: min` or `max`, `ReconciliationCheck` with a `MIN` or `MAX` read or cast to a number, and the order
+  of a `DriftCheck` with `method: ks` or `bins`. A column whose numbers are of one type keeps its result. A value that
+  isn't a number (e.g. a date, or text) is an `ERROR` that names the `cast`, but not in a `DriftCheck`
+  ([#850](https://github.com/ottogroup/koality/issues/850))
 
 ### Security
 

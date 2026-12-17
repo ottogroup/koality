@@ -15,6 +15,7 @@ import math
 import re
 from collections.abc import Callable, Iterable, Sequence
 from decimal import ROUND_FLOOR, Context, Decimal, InvalidOperation
+from typing import Literal
 
 from koality.utils import (
     TEXT_TIME_ZONE,
@@ -353,6 +354,55 @@ def _variant_condition(column: str, operator: str, values: Sequence[object]) -> 
     if quoted:
         branches.append(f"WHEN variant_typeof({column}) = 'VARCHAR' THEN {text} {operator} {sql_literal(quoted[0])}")
     return f"CASE {' '.join(branches)} ELSE error({message} || variant_typeof({column}) || {advice}) END"
+
+
+def extreme(function: Literal["MIN", "MAX"], column: str, type_: str | None, cast: str, where: str = "") -> str:
+    """Return the smallest or largest value of `column` (SQL) of `type_`, a VARIANT's by its numbers, not their types.
+
+    It stays the VARIANT's value. One that isn't a number is an error, which says to `cast` it; not of a row left out by
+    `where`, the condition of the aggregate's FILTER, before which DuckDB computes its arguments.
+
+    Examples:
+        >>> extreme("MAX", "x", "INTEGER", "set `cast: DOUBLE`")
+        'MAX(x)'
+
+    """
+    if type_ != "VARIANT":
+        return f"{function}({column})"
+    number = variant_number(column, cast)
+    return f"{function}_BY({column}, {f'CASE WHEN ({where}) THEN {number} END' if where else number})"
+
+
+def _exact_number(column: str) -> str:
+    """Return what orders the numbers of the VARIANT `column` (SQL): as DOUBLEs, then those (e.g. long ids) alike."""
+    # A DECIMAL has no digits for the largest HUGEINTs. A BIGNUM, which DuckDB doesn't convert in a VARIANT, from its
+    # text; not a DOUBLE, whose text is shorter than its value
+    exact = ", ".join(
+        f"COALESCE(TRY_CAST({column} AS {type_}), TRY_CAST(CAST({column} AS VARCHAR) AS {type_}))"
+        for type_ in ("DECIMAL(38, 9)", "HUGEINT")
+    )
+    return f"ROW(CAST({column} AS DOUBLE), {exact})"
+
+
+def variant_number(column: str, cast: str) -> str:
+    """Return what orders the numbers of the VARIANT `column` (SQL): an error, which says to `cast` it, if it's none."""
+    message = sql_literal(f"{NOT_COMPARABLE}{column} is a VARIANT with a value of type ")
+    advice = sql_literal(f", which isn't a number: {cast} to compare its values as numbers")
+    return (
+        f"CASE WHEN {column} IS NULL THEN NULL WHEN {_is_variant_number(column)} THEN {_exact_number(column)} "
+        f"ELSE error({message} || variant_typeof({column}) || {advice}) END"
+    )
+
+
+def numbers_first(column: str) -> str:
+    """Return what orders the VARIANT `column` (SQL) by its numbers, then its other values as DuckDB does."""
+    is_number = _is_variant_number(column)
+    return f"ROW(CASE WHEN {is_number} THEN {_exact_number(column)} END, CASE WHEN NOT {is_number} THEN {column} END)"
+
+
+def same_kind_of_number(column: str) -> str:
+    """Return the VARIANT `column` (SQL) with its numbers as DOUBLEs, which DuckDB then orders by value."""
+    return f"IF({_is_variant_number(column)}, CAST(CAST({column} AS DOUBLE) AS VARIANT), {column})"
 
 
 def _variant_number_type(numbers: Sequence[float], read: Sequence[Decimal]) -> str:

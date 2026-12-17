@@ -2701,7 +2701,7 @@ class CheckExecutor:
         if backend is None or backend.parses_like_duckdb:
             error = check.text_order_error(self.duckdb_client, side, aggregate, table_ref)
         elif extremes := _extremes_read_as_numbers(aggregate, whole=True):
-            ((function, value),) = extremes
+            ((function, value, *_),) = extremes
             type_ = check.column_type(self.duckdb_client, "koality_value", staged)
             table = check.left_table if side == "left" else check.right_table
             if type_ is not None and _is_text_type(type_) and not self._is_number_at_source(backend, table, value):

@@ -16,7 +16,17 @@ from typing import Any, ClassVar, Literal, NamedTuple, TypedDict, Unpack
 import duckdb
 from pydantic import ValidationError
 
-from koality.comparison import NOT_COMPARABLE, aligned, condition, converts_first, needs_type
+from koality.comparison import (
+    NOT_COMPARABLE,
+    aligned,
+    condition,
+    converts_first,
+    extreme,
+    needs_type,
+    numbers_first,
+    same_kind_of_number,
+    variant_number,
+)
 from koality.exceptions import CheckError, DatabaseError, KoalityError
 from koality.models import (
     CAST_TYPE_PATTERN,
@@ -1420,7 +1430,10 @@ class DataQualityCheck(abc.ABC):
             return None
 
     def compares(self) -> list[tuple[str, object]]:
-        """Return the operators and values the check compares its column with, e.g. a RangeRatioCheck's bounds."""
+        """Return the operators and values the check compares its column with, e.g. a RangeRatioCheck's bounds.
+
+        Also of a check that only orders its values, e.g. a MaxCheck: a threshold.
+        """
         return []
 
     def read_column_types(
@@ -2027,6 +2040,22 @@ class ColumnTransformationCheck(DataQualityCheck, abc.ABC):
     @abc.abstractmethod
     def transformation_statement(self) -> str:
         """Return the SQL transformation statement for this check."""
+
+    @staticmethod
+    def _extreme(function: Literal["MIN", "MAX"], column: str, dialect: SqlDialect) -> str:
+        """Return the smallest or largest value of `column`, in `dialect`'s SQL (`comparison.extreme`)."""
+        return extreme(function, column, dialect.type_of(column), "set `cast: DOUBLE` on the check")
+
+    def _values_beyond(self, operator: Literal["<", ">"], threshold: float) -> str:
+        """Return the query of the values beyond a `threshold`, the farthest first."""
+        column, dialect = self.in_memory_column, self.in_memory_dialect()
+        # A VARIANT's values as they are, ordered by their numbers
+        is_variant = dialect.type_of(column) == "VARIANT"
+        ordered = variant_number(column, "set `cast: DOUBLE` on the check") if is_variant else "value"
+        return self.values_query(
+            condition(dialect, column, operator, threshold),
+            order=f"{ordered} {'DESC' if operator == '>' else 'ASC'}",
+        )
 
     def _check(self, duckdb_client: duckdb.DuckDBPyConnection, query: str) -> tuple[list[dict], QueryError]:
         """Run the query; a check that `orders_values` refuses text, also as the source gave its value.
@@ -3289,21 +3318,24 @@ class MaxCheck(ColumnTransformationCheck):
     transformation_name = "max"
     orders_values = True
 
+    def compares(self) -> list[tuple[str, object]]:
+        """Return the upper threshold."""
+        return [(">", self.upper_threshold)]
+
     def transformation_statement(self) -> str:
         """Return the SQL statement for computing the maximum."""
-        return f"MAX({self.in_memory_column}) AS {self.name}"
+        return f"{self._extreme('MAX', self.in_memory_column, self.in_memory_dialect())} AS {self.name}"
 
     def source_aggregate(self, dialect: SqlDialect) -> str | None:
         """Return the MAX in `dialect`'s SQL (NaN if any value is NaN, also where NaN isn't the largest value)."""
         column = self.source_column(dialect)
-        return None if column is None else f"MAX({column})"
+        return None if column is None else self._extreme("MAX", column, dialect)
 
     def diagnostics_query(self) -> tuple[str, str] | None:
         """Return the largest values above the upper threshold."""
         if not math.isfinite(self.upper_threshold):
             return None
-        condition = f"{self.in_memory_column} > {self.upper_threshold}"
-        return "Values above the upper threshold", self.values_query(condition, order="value DESC")
+        return "Values above the upper threshold", self._values_beyond(">", self.upper_threshold)
 
 
 class MinCheck(ColumnTransformationCheck):
@@ -3317,21 +3349,24 @@ class MinCheck(ColumnTransformationCheck):
     transformation_name = "min"
     orders_values = True
 
+    def compares(self) -> list[tuple[str, object]]:
+        """Return the lower threshold."""
+        return [("<", self.lower_threshold)]
+
     def transformation_statement(self) -> str:
         """Return the SQL statement for computing the minimum."""
-        return f"MIN({self.in_memory_column}) AS {self.name}"
+        return f"{self._extreme('MIN', self.in_memory_column, self.in_memory_dialect())} AS {self.name}"
 
     def source_aggregate(self, dialect: SqlDialect) -> str | None:
         """Return the MIN in `dialect`'s SQL; None where NaN orders otherwise than in DuckDB (`nan_is_largest`)."""
         column = self.source_column(dialect)
-        return f"MIN({column})" if dialect.nan_is_largest and column is not None else None
+        return self._extreme("MIN", column, dialect) if dialect.nan_is_largest and column is not None else None
 
     def diagnostics_query(self) -> tuple[str, str] | None:
         """Return the smallest values below the lower threshold."""
         if not math.isfinite(self.lower_threshold):
             return None
-        condition = f"{self.in_memory_column} < {self.lower_threshold}"
-        return "Values below the lower threshold", self.values_query(condition, order="value ASC")
+        return "Values below the lower threshold", self._values_beyond("<", self.lower_threshold)
 
 
 class SumCheck(ColumnTransformationCheck):
@@ -4220,17 +4255,30 @@ _NUMBER_TYPE = (
 _VALUE_OF = re.compile(r"(\b(?:COALESCE|IFNULL|NULLIF)\s*|(?<!\w)(?<!\w\s))\($", re.IGNORECASE)
 
 
-def _extremes_read_as_numbers(aggregate: str, *, whole: bool = False) -> list[tuple[str, str]]:
+class _Extreme(NamedTuple):
+    """A MIN or MAX call in an aggregate: its `function`, `value` (SQL), position and FILTER's condition (or "")."""
+
+    function: Literal["MIN", "MAX"]
+    value: str
+    start: int
+    end: int
+    where: str
+
+
+def _extremes_read_as_numbers(aggregate: str, *, whole: bool = False) -> list[_Extreme]:
     """Return the function and value (SQL) of each MIN and MAX in `aggregate` that it reads as a number if it's text.
 
     One that is the `whole` aggregate, whose value the check reads as a number, or cast to a number, also as the first
     value of a COALESCE, IFNULL or NULLIF; not one that another function or operator takes as text, e.g.
     `length(MAX(x))`, nor a subquery's, which may read another table (https://github.com/ottogroup/koality/issues/837).
 
-    >>> _extremes_read_as_numbers("max(DISTINCT x) FILTER (WHERE y)"), _extremes_read_as_numbers("length(MAX(x))")
-    ([('MAX', 'x')], [])
-    >>> _extremes_read_as_numbers("CAST(COALESCE(MAX(x), '0') AS INT) - MIN(z)::DOUBLE + epoch(MIN(d)::TIMESTAMP)")
-    [('MAX', 'x'), ('MIN', 'z')]
+    >>> [extreme[:2] for extreme in _extremes_read_as_numbers("max(DISTINCT x) FILTER (WHERE y)")]
+    [('MAX', 'x')]
+    >>> _extremes_read_as_numbers("length(MAX(x))")
+    []
+    >>> aggregate = "CAST(COALESCE(MAX(x), '0') AS INT) - MIN(z)::DOUBLE + epoch(MIN(d)::TIMESTAMP)"
+    >>> [(extreme.value, aggregate[extreme.start : extreme.end]) for extreme in _extremes_read_as_numbers(aggregate)]
+    [('x', 'MAX(x)'), ('z', 'MIN(z)')]
     """
     skeleton = _skeleton(aggregate, backslash_escapes=False)
     for subquery in re.finditer(r"\(\s*(SELECT|WITH|FROM)\b", skeleton, re.IGNORECASE):
@@ -4241,9 +4289,13 @@ def _extremes_read_as_numbers(aggregate: str, *, whole: bool = False) -> list[tu
         start, end = call.start(), _closing(skeleton, call.end() - 1)
         if end is None:
             continue
-        value = re.sub(r"^\s*(DISTINCT|ALL)\b", "", aggregate[call.end() : end - 1], flags=re.IGNORECASE).strip()
-        if condition := re.match(r"\s*FILTER\s*\(", skeleton[end:], re.IGNORECASE):
-            end = _closing(skeleton, end + condition.end() - 1) or end
+        call_end = end
+        value = _without_keyword(aggregate[call.end() : end - 1], "DISTINCT|ALL")
+        where = ""
+        if filtered := re.match(r"\s*FILTER\s*\(", skeleton[end:], re.IGNORECASE):
+            opening = end + filtered.end()
+            end = _closing(skeleton, opening - 1) or end
+            where = _without_keyword(aggregate[opening : end - 1], "WHERE")
         # In the parentheses and e.g. COALESCEs it is the (first) value of
         while (outer := _VALUE_OF.search(skeleton[:start].rstrip())) and re.match(
             r"\s*[,)]" if outer[1] else r"\s*\)",
@@ -4260,8 +4312,35 @@ def _extremes_read_as_numbers(aggregate: str, *, whole: bool = False) -> list[tu
                 and re.match(rf"\s*AS\s+{_NUMBER_TYPE}", after, re.IGNORECASE)
             )
         ):
-            found.append((call[1].upper(), value))
+            function = "MIN" if call[1].upper() == "MIN" else "MAX"
+            found.append(_Extreme(function, value, call.start(), call_end, where))
     return found
+
+
+def _without_keyword(sql: str, keyword: str) -> str:
+    """Return `sql` without its comments, which end at their line, and the `keyword` (a pattern) it starts with."""
+    parts = _sql_parts(sql, backslash_escapes=False)
+    code = "".join(" " if kind == "comment" else text for kind, text in parts)
+    return re.sub(rf"^\s*({keyword})\b", "", code, flags=re.IGNORECASE).strip()
+
+
+def _with_numeric_extremes(aggregate: str, type_of: Callable[[str], str | None]) -> str:
+    """Return `aggregate` with each MIN and MAX of a VARIANT it reads as a number by its numbers (`extreme`).
+
+    By the type of its value (`type_of`), which DuckDB would order by its values' types
+    (https://github.com/ottogroup/koality/issues/850).
+
+    >>> _with_numeric_extremes("MAX(x) FILTER (WHERE y)", {"x": "INTEGER"}.get)
+    'MAX(x) FILTER (WHERE y)'
+    >>> _with_numeric_extremes("MAX(v /* all */) FILTER (WHERE y)", {"v": "VARIANT"}.get)[:40]
+    'MAX_BY(v, CASE WHEN (y) THEN CASE WHEN v'
+    """
+    for found in reversed(_extremes_read_as_numbers(aggregate)):
+        if type_of(found.value) == "VARIANT":
+            cast = f"cast it in the aggregate, e.g. {found.function}(CAST({found.value} AS DOUBLE)),"
+            by_number = extreme(found.function, found.value, "VARIANT", cast, found.where)
+            aggregate = f"{aggregate[: found.start]}{by_number}{aggregate[found.end :]}"
+    return aggregate
 
 
 class ReconciliationCheck(TwoTableCheck):
@@ -4428,10 +4507,10 @@ class ReconciliationCheck(TwoTableCheck):
         `CAST(MIN(x) AS DOUBLE)`, not of one used otherwise, e.g. `epoch(MAX(x)::TIMESTAMP)`
         (https://github.com/ottogroup/koality/issues/837).
         """
-        for function, value in _extremes_read_as_numbers(aggregate):
-            type_ = self.column_type(duckdb_client, value, table_ref)
+        for found in _extremes_read_as_numbers(aggregate):
+            type_ = self.column_type(duckdb_client, found.value, table_ref)
             if type_ is not None and _is_text_type(type_):
-                return self.extreme_error(side, function, value, type_)
+                return self.extreme_error(side, found.function, found.value, type_)
         return None
 
     def extreme_error(self, side: str, function: str, value: str, type_: str) -> CheckError:
@@ -4463,6 +4542,32 @@ class ReconciliationCheck(TwoTableCheck):
                 raise error
         return super()._check(duckdb_client, query)
 
+    def read_column_types(
+        self,
+        duckdb_client: duckdb.DuckDBPyConnection,
+        type_of: Callable[[str, str], str | None] | None = None,
+    ) -> None:
+        """Look up the types also of the values whose MIN or MAX an aggregate reads as a number."""
+        super().read_column_types(duckdb_client, type_of)
+        types = {table: dict(columns) for table, columns in self._column_types.items()}
+        for side, table, aggregate in (
+            ("left", self.left_table, self.aggregate),
+            ("right", self.right_table, self.aggregate_right or self.aggregate),
+        ):
+            # Computed at its source, by the types there (`remote_query`)
+            if side in self.remote_sides:
+                continue
+            read = _extremes_read_as_numbers(self._in_memory_sql(aggregate, table))
+            configured = _extremes_read_as_numbers(CustomSqlCheck.COLUMN_PLACEHOLDER.sub(r"\1", aggregate))
+            for found, named in zip(read, configured, strict=False):
+                type_ = (
+                    bound_type(duckdb_client, found.value, self.table_ref(table))
+                    if type_of is None
+                    else type_of(table, named.value.strip())
+                )
+                types.setdefault(table, {}).setdefault(found.value, type_)
+        self._column_types = types
+
     def _in_memory_sql(self, sql: str, table: str) -> str:
         """Return `sql` with its `{column:...}` placeholders replaced with the names of `table`'s columns in memory."""
         return in_sql_code(
@@ -4485,6 +4590,7 @@ class ReconciliationCheck(TwoTableCheck):
         filters = self.filters_left if side == "left" else self.filters_right
         where = self.assemble_where_statement(filters, strip_dotted_columns=False, dialect=dialect)
         scale, summed = self._scale(aggregate, dialect)
+        aggregate = _with_numeric_extremes(aggregate, dialect.type_of)
         # The aggregate on lines of its own: a trailing comment in it ends at its line
         return f"""
         SELECT
@@ -4609,6 +4715,7 @@ class ReconciliationCheck(TwoTableCheck):
         aggregate, magnitude, summed = (
             self._in_memory_sql(sql, table) for sql in (aggregate, *self._scale(aggregate, DUCKDB_DIALECT))
         )
+        aggregate = _with_numeric_extremes(aggregate, self.in_memory_dialect(table).type_of)
         # On lines of its own: a trailing comment in the aggregate ends at its line. As a scalar subquery: DuckDB
         # rejects more than one row (e.g. of a column that isn't aggregated) instead of comparing an arbitrary one
         return f"""
@@ -5326,6 +5433,10 @@ class RelChangeCheck(DataQualityCheck):
         """Return the CTE `days`: the aggregate (`koality_value`) of each day (`koality_day`) of the window."""
         column = "*" if self.check_column == "*" else self.in_memory_column
         aggregate = self.AGGREGATES[self.aggregate].format(column)
+        if self.aggregate in ("min", "max"):
+            type_ = self.in_memory_dialect().type_of(column)
+            function: Literal["MIN", "MAX"] = "MIN" if self.aggregate == "min" else "MAX"
+            aggregate = extreme(function, column, type_, "set `cast: DOUBLE` on the check")
         date_column = f"{self.in_memory_day}"
         where = self._where(self.filters)
         where = "AND\n" + where.removeprefix("WHERE\n") if where else ""
@@ -5343,6 +5454,10 @@ class RelChangeCheck(DataQualityCheck):
                 GROUP BY
                     {date_column}
             )"""
+
+    def compares(self) -> list[tuple[str, object]]:
+        """Return a number, as the smallest or largest value of a day is one."""
+        return [(">", 0)] if self.aggregate in ("min", "max") else []
 
     def _compared(self, day: str = "koality_day") -> str:
         """Return whether `day` is one the checked day is compared with: before it, every `period`th day."""
@@ -6686,17 +6801,25 @@ class DriftCheck(DataQualityCheck):
         """Return the date filter's column cast to a date, flattened as fetched (see `in_memory_date_column`)."""
         return f"{self.in_memory_day}"
 
+    def compares(self) -> list[tuple[str, object]]:
+        """Return a number, as the KS statistic and bins order the values."""
+        return [(">", 0)] if self.method == "ks" or self.bins else []
+
     def _rows(self) -> str:
         """Return the CTEs `days` (the rows: `is_current` and `value`) and `counts` (each side's number of rows)."""
         date_column = self._date_column()
         day = self._day()
+        value = self.in_memory_column
+        if self.compares() and self.in_memory_dialect().type_of(value) == "VARIANT":
+            # Bins are of DOUBLEs
+            value = same_kind_of_number(value) if self.bins else numbers_first(value)
         where = self._where(self.filters)
         where = "AND " + where.removeprefix("WHERE\n") if where else ""
         return f"""
         days AS (
             SELECT
                 {date_column} = {day} AS is_current,
-                {self.in_memory_column} AS value
+                {value} AS value
             FROM
                 {self.table_ref(self.table)}
             WHERE

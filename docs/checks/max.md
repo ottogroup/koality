@@ -48,6 +48,8 @@ WHERE
 - The value is compared as a number, so the column must be numeric: a date column is the check's error (`ERROR`:
   `the value ... is not a number`), and the other checks run
   ([#200](https://github.com/ottogroup/koality/issues/200)).
+- **`VARIANT` columns:** the largest of its numbers, whatever their types. A value that isn't a number, e.g. a date or
+  text, is the check's error, which names `cast: DOUBLE` ([#850](https://github.com/ottogroup/koality/issues/850)).
 - **Numbers stored as text:** a text column (also an ENUM or JSON) is the check's error too, also with
   `aggregate_at_source` and in `koality validate --connect`: `'9'` would be the largest of `'9'`, `'10'` and `'100'`.
   Set `cast: DOUBLE` (or a `DECIMAL`) on the check to compare its values as numbers; one that isn't a number is NULL
