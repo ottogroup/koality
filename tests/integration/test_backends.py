@@ -525,7 +525,15 @@ class _FlakyConnection:
         pytest.param(1, "Exceeded rate limits: too many table update operations", 2, True, id="rate limit"),
         pytest.param(1, "Not found: Table p:ds.t was not found in location US", 1, False, id="not transient"),
         pytest.param(1, "Not found: Table p:ds.ratelimit_log was not found in location US", 1, False, id="name"),
-        pytest.param(1, "Binder Error: Access Denied\n\nLINE 1: SELECT 'rate limit'", 1, False, id="statement"),
+        pytest.param(
+            1,
+            "Binder Error: Access Denied\n\nLINE 1: SELECT 'rate limit'\n               ^",
+            1,
+            False,
+            id="statement",
+        ),
+        # https://github.com/ottogroup/koality/issues/791
+        pytest.param(1, f"Binder Error: 'a\nLINE 2: b': {TRANSIENT}", 2, True, id="after a quoted line break"),
     ],
 )
 def test_bigquery_retries_a_read_that_failed_transiently(

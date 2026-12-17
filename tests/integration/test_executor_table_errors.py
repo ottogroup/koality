@@ -406,6 +406,59 @@ def test_a_mixed_case_tables_columns_can_be_qualified_by_its_name() -> None:
     assert [(result["RESULT"], result["VALUE"]) for result in results] == [("SUCCESS", 2.0)]
 
 
+@pytest.mark.parametrize("accessor", ["src", ""])
+def test_an_error_quoting_a_line_break_is_shown_whole(accessor: str) -> None:
+    """Not cut at a value's line break (https://github.com/ottogroup/koality/issues/791)."""
+    conn = duckdb.connect()
+    conn.execute("ATTACH ':memory:' AS src; CREATE TABLE src.orders AS SELECT e'x\nLINE 9: y' AS day_text")
+    conn.execute("CREATE TABLE orders AS FROM src.orders")
+    day = {"d": {"column": "day_text", "value": "2024-01-10", "type": "date"}}
+    (result,) = _run(
+        conn,
+        accessor,
+        {"check_type": "CountCheck", "table": "orders", "check_column": "*", "filters": day},
+    )
+    error = result["DIAGNOSTICS"]["error"]
+    # The value as its diagnostics would show it, its line break escaped
+    assert '"x\\nLINE 9: y"' in error
+    assert "expected format is (YYYY-MM-DD)" in error
+
+
+def test_a_check_made_in_python_with_a_semicolon_errors() -> None:
+    """A configuration rejects it; its second statement's result isn't the check's.
+
+    https://github.com/ottogroup/koality/issues/792
+    """
+    from koality.checks import FreshnessCheck, NullRatioCheck  # noqa: PLC0415
+
+    conn = duckdb.connect()
+    conn.execute("CREATE TABLE orders AS SELECT 1 AS amount, DATE '2024-01-10' AS day")
+    column = "amount; CREATE TABLE made AS SELECT 1 AS amount_null_ratio, 2"
+    checks = [
+        NullRatioCheck(
+            database_accessor="",
+            database_provider=None,
+            table="orders",
+            check_column="amount",
+            upper_threshold=1,
+            filters={"x": {"column": column, "value": 1}},
+        ),
+        FreshnessCheck(
+            database_accessor="",
+            database_provider=None,
+            table="orders",
+            check_column="day",
+            unit="days",
+            filters={"x": {"column": f"amount = 1 ) ); CREATE TABLE made AS SELECT 1 AS {column}", "value": 1}},
+        ),
+    ]
+
+    for check in checks:
+        assert check(conn)["RESULT"] == "ERROR"
+
+    assert conn.execute("SELECT table_name FROM duckdb_tables()").fetchall() == [("orders",)]
+
+
 @pytest.mark.parametrize("bindable", [True, False], ids=["bound", "not bindable"])
 def test_a_sources_plain_error_in_a_shared_fetch_stops_the_run(bindable: bool) -> None:  # noqa: FBT001
     """At a source in its own SQL, whose extension raises e.g. Snowflake's SQL error as a plain duckdb.Error.
