@@ -769,13 +769,14 @@ def _required_columns(check: DataQualityCheck, *, fetched: bool = True, keys: bo
 def _key_columns(check: DataQualityCheck) -> set[str]:
     """Return the key columns of the failing rows `check`'s diagnostics list (https://github.com/ottogroup/koality/issues/236).
 
-    Only of a check whose rows fail one by one (see `DataQualityCheck.failing_row_condition`).
+    Only of a check whose rows fail one by one (see `DataQualityCheck.failing_row_condition`); of an expression (a call
+    or a cast), its columns.
     """
     # A monitor_only check never fails, so it never lists keys; nor a check whose rows don't fail one by one (e.g. a
     # ValueSetCheck with set_in_values)
     if check.monitor_only or check.failing_row_condition() is None:
         return set()
-    return set(check.diagnostics_key_columns)
+    return _with_expression_columns(check.diagnostics_key_columns)
 
 
 def _staged_check_columns(check: SourceQueryCheck | SchemaCheck) -> set[str]:
@@ -1827,18 +1828,24 @@ def _name_key(name: str) -> str:
         return name.lower()
 
 
+def _names_in(column: str) -> list[str]:
+    """Return every name `column` (e.g. an expression) may read, e.g. `a_b` of `a_b + 0`; also other words of it."""
+    return re.findall(r'"(?:[^"]|"")+"|[\w$]+', column)
+
+
 def fetched_names(columns: Iterable[str], table_columns: Iterable[str] = ()) -> dict[str, str]:
     """Return the name each struct field (`a.b`) of `columns` is fetched under, as `fetch_query` fetches it.
 
     Its flattened name (`a_b`, see `flat_column`), with a suffix (`a_b_1`) if another fetched column, or with all
     columns fetched (`*`) one of `table_columns`, already has it, compared unquoted and ignoring case as DuckDB does:
     a check then reads its own column, not another of the same name
-    (https://github.com/ottogroup/koality/issues/225). Other columns keep their names, and the same field written
-    twice (`x.y`, `"x".y`) has one.
+    (https://github.com/ottogroup/koality/issues/225). Nor does it have a name that an expression among `columns` (e.g.
+    `a_b + 0`) reads (https://github.com/ottogroup/koality/issues/829). Other columns keep their names, and the same
+    field written twice (`x.y`, `"x".y`) has one.
     """
     columns = sorted(column for column in set(columns) if column != "*")
     taken = {_name_key(column) for column in table_columns} | {
-        _name_key(column) for column in columns if "." not in column
+        _name_key(name) for column in columns if "." not in column for name in (column, *_names_in(column))
     }
     names: dict[str, str] = {}
     by_key: dict[str, str] = {}
@@ -1879,6 +1886,13 @@ def _with_expression_columns(columns: Iterable[str]) -> set[str]:
 def fetched_columns(requirements: Mapping[str, set]) -> set[str]:
     """Return the columns a table's `data_requirements` fetch: the checks' and their diagnostics' key columns."""
     return set(requirements["columns"]) | set(requirements.get("key_columns", ()))
+
+
+def _not_fetched(key_columns: Iterable[str], requirements: Mapping[str, set]) -> set[str]:
+    """Return those of the `key_columns` a table has that a fetch of its `requirements` without them doesn't fetch."""
+    columns = fetched_columns(requirements)
+    fetched = {_name_key(column) for column in columns}
+    return {key for key in key_columns if _name_key(key) not in fetched and ("*" not in columns or "." in key)}
 
 
 class FetchPart(NamedTuple):
@@ -2310,6 +2324,8 @@ class CheckExecutor:
         # The staged tables of each table's fetch (see `_fetch_table`), and the one of each filter group
         self._staged_parts: dict[str, int] = {}
         self._staged_groups: dict[str, dict[frozenset, int]] = {}
+        # Why each of a table's diagnostics' key columns that weren't fetched wasn't (see `_keys_error_of`)
+        self._unfetched_keys: dict[str, dict[str, str]] = {}
         # Of each result's key, the first check's (see `_key_conflict`): of the checks created, then of those per value
         # of an `each` with `value: "*"` (https://github.com/ottogroup/koality/issues/538)
         self._seen: _Seen = {}
@@ -2871,7 +2887,7 @@ class CheckExecutor:
             # The names its struct fields were fetched under (https://github.com/ottogroup/koality/issues/225)
             check.fetched_names = {table: names_by_table.get(table, {}) for table in check.source_tables()}
             check.staged_parts = self._staged_parts_of(check)
-            check.keys_unfetched = (id(check), check.table) in apart and bool(_key_columns(check))
+            check.keys_error = self._keys_error_of(check, apart=(id(check), check.table) in apart)
             for table in check.source_tables():
                 if (staged := apart.get((id(check), table))) is not None:
                     check.fetched_names[table] = staged[0]
@@ -3099,6 +3115,8 @@ class CheckExecutor:
     def _fetch_rows(self, table: str, all_requirements: Mapping[str, set], backend: Backend) -> dict[str, str]:
         """Fetch `table`'s required rows (see `_fetch_table`), without the diagnostics' key columns if they fail it."""
         requirements = self._with_existing_key_columns(table, all_requirements, backend)
+        missing = set(all_requirements.get("key_columns", ())) - set(requirements.get("key_columns", ()))
+        self._unfetched_keys[table] = dict.fromkeys(missing, f"{table} doesn't have it")
         try:
             return self._fetch_table(table, requirements, backend)
         except (duckdb.Error, DatabaseError) as e:
@@ -3117,7 +3135,34 @@ class CheckExecutor:
                 table,
                 self._error_text(e),
             )
-            return self._fetch_table(table, {**requirements, "key_columns": set()}, backend)
+            without = {**requirements, "key_columns": set()}
+            self._unfetched_keys[table].update(
+                dict.fromkeys(_not_fetched(requirements["key_columns"], without), self._error_text(e)),
+            )
+            return self._fetch_table(table, without, backend)
+
+    def _keys_error_of(self, check: DataQualityCheck, *, apart: bool = False) -> str | None:
+        """Return why one of `check`'s diagnostics' key columns wasn't fetched with its rows; None if they were.
+
+        Its keys aren't queried then: another column fetched may have its name, e.g. the field `info.shop` fetched as
+        `info_shop` that of a key `info_shop` (https://github.com/ottogroup/koality/issues/829). An expression (e.g.
+        `id || '-' || line`), which isn't fetched, is queried unless it may read such a field. `apart`: as its rows were
+        fetched without them (see `_own_data_errors`).
+        """
+        keys = sorted(_key_columns(check))
+        if apart and keys:
+            return "the key columns weren't fetched, as the rows of the table's checks can't be fetched together"
+        unfetched = self._unfetched_keys.get(check.table, {})
+        fields = {_name_key(name) for name in check.fetched_names.get(check.table, {}).values()}
+        return next(
+            (
+                f"the key column {key} wasn't fetched: {unfetched[key]}"
+                for key in keys
+                if key in unfetched
+                and (_is_column_reference(key) or not fields.isdisjoint(_name_key(name) for name in _names_in(key)))
+            ),
+            None,
+        )
 
     def _diagnose_aggregated(self, results: list[dict]) -> list[dict]:
         """Add diagnostics, from their fetched rows, to the checks computed at the source that failed or warned.
@@ -3165,6 +3210,7 @@ class CheckExecutor:
         for position, check, (table, column) in zip(positions, checks, aggregated, strict=True):
             check.fetched_names = {source: names.get(source, {}) for source in check.source_tables()}
             check.staged_parts = self._staged_parts_of(check)
+            check.keys_error = self._keys_error_of(check)
             # On the side of the threshold the source's value crossed (`crossed`, set by its check)
             check.diagnostics = check.diagnose(self.duckdb_client)
             check.aggregate_table, check.aggregate_column = table, column
@@ -4399,7 +4445,7 @@ class CheckExecutor:
             )
         segment.staging_catalog, segment.fetched_names = check.staging_catalog, check.fetched_names
         segment.staged_parts, segment.keys_limit = check.staged_parts, check.keys_limit
-        segment.staged_copies, segment.keys_unfetched = check.staged_copies, check.keys_unfetched
+        segment.staged_copies, segment.keys_error = check.staged_copies, check.keys_error
         key = (segment.name, segment.table, segment.check_column, segment.identifier, str(segment.result_date))
         if isinstance(value, str) and value == "*":
             # A filter of "*" names every value and selects none: its check is this error, not one of every row
