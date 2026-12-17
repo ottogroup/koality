@@ -1,7 +1,9 @@
 # Copyright (c) 2026 koality maintainers
 """Bundles in files of their own, which a configuration's `include` adds (https://github.com/ottogroup/koality/issues/541)."""
 
+import glob
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -9,7 +11,7 @@ from click.testing import CliRunner
 
 from koality.cli import EXIT_ERROR, cli
 from koality.exceptions import ConfigError
-from koality.models import Config, config_json_schema, include_bundles, load_yaml
+from koality.models import CHECKS_URL, Config, _matches, config_json_schema, include_bundles, load_yaml
 
 pytestmark = pytest.mark.unit
 
@@ -246,7 +248,7 @@ def test_a_bundle_without_checks_is_an_error(tmp_path: Path) -> None:
     config_path = _write(tmp_path, {"dqm/bundles/x.yaml": "name: x\ndefaults: {table: orders}\n"})
     result = CliRunner().invoke(cli, ["validate", "--config_path", str(config_path)])
     assert result.exit_code == EXIT_ERROR
-    assert "check_bundles.1.checks\n  Field required" in result.output
+    assert "holds no bundle: its checks are missing, or aren't a list" in result.output
 
 
 OUTSIDE = "names a path outside"
@@ -366,6 +368,8 @@ def test_an_included_files_hint_is_kept(tmp_path: Path) -> None:
         ("x: !!int <abc123secret>\n", "found '...' (line 1, column 4)"),
         ("k: abc123secret\x07\n", "it has a character YAML doesn't allow (position 15)"),
         ("x: !!int abc123secret\n", "found '...' (line 1, column 4)"),
+        ("x: !!float abc123secret\n", "found '...' (line 1, column 4)"),
+        ("x: !!timestamp abc123secret\n", "found '...' (line 1, column 4)"),
     ],
 )
 def test_an_included_files_error_doesnt_quote_its_text(tmp_path: Path, text: str, error: str) -> None:
@@ -478,3 +482,194 @@ def test_the_configurations_variables_reach_an_included_bundle(tmp_path: Path, i
     assert result.exit_code == 0, result.output
     tables = [bundle["checks"][0]["table"] for bundle in json.loads(result.output)["check_bundles"]]
     assert tables[1:] == ["prod.orders"]
+
+
+@pytest.mark.parametrize(
+    ("content", "error"),
+    [
+        (
+            '{"name": "SECRET", "checks": [{"check_type": "SECRET"}]}',
+            f"none of its checks has a known check_type. (All check types: {CHECKS_URL})",
+        ),
+        (
+            "{name: SECRET, checks: [{check_type: CountChek, SECRET: SECRET}]}",
+            "none of its checks has a known check_type. Did you mean 'CountCheck'?",
+        ),
+        ("{name: SECRET, defaults: {check_type: SECRET}, checks: []}", "none of its checks has a known check_type."),
+        ("{SECRET: SECRET}", "a bundle has only the keys name, defaults and checks."),
+        ("{name: SECRET, cheks: []}", "a bundle has only the keys name, defaults and checks. Did you mean 'checks'?"),
+        ("{name: {SECRET: SECRET}, checks: []}", "its name is missing, or isn't text"),
+        ("{name: SECRET}", "its checks are missing, or aren't a list"),
+        ("{name: SECRET, checks: {SECRET: SECRET}}", "its checks are missing, or aren't a list"),
+        ("{name: SECRET, checks: [SECRET]}", "its defaults or a check isn't a mapping"),
+        ("{name: SECRET, checks: [{SECRET: SECRET}]}", "it has no check_type, and an option koality doesn't know."),
+        (
+            "{name: SECRET, defaults: {tabel: SECRET}, checks: []}",
+            "it has no check_type, and an option koality doesn't know. Did you mean 'table'?",
+        ),
+        ("[SECRET]", "expected a bundle (a mapping) or a list of bundles"),
+    ],
+)
+def test_an_included_file_that_isnt_a_bundle_is_reported_without_its_values(
+    tmp_path: Path,
+    content: str,
+    error: str,
+) -> None:
+    """Nor its keys: it may be a file with a secret (https://github.com/ottogroup/koality/issues/794)."""
+    config_path = _write(tmp_path, {"dqm/bundles/a.yaml": content})
+    # With a check_type in the global defaults, which its checks would take
+    config_path.write_text(config_path.read_text().replace("defaults:", "defaults:\n  check_type: CountCheck"))
+
+    with pytest.raises(ConfigError) as raised:
+        Config.from_yaml(config_path.read_text(), path=config_path)
+    result = CliRunner().invoke(cli, ["validate", "--config_path", str(config_path)])
+
+    item = " 0" if content.startswith("[") else ""
+    assert f"a.yaml' holds no bundle{item}: {error}" in str(raised.value)
+    assert ".." not in str(raised.value)
+    assert result.exit_code == EXIT_ERROR
+    assert "holds no bundle" in result.output
+    assert "SECRET" not in result.output
+
+
+def test_the_bundle_of_a_list_that_is_none_is_named(tmp_path: Path) -> None:
+    """By its index in the file (https://github.com/ottogroup/koality/issues/794)."""
+    config_path = _write(tmp_path, {"dqm/bundles/a.yaml": "- {name: a, checks: []}\n- {name: b}"})
+    with pytest.raises(ConfigError, match=r"a\.yaml' holds no bundle 1: its checks are missing"):
+        Config.from_yaml(config_path.read_text(), path=config_path)
+
+
+def test_a_mistake_in_an_included_bundle_is_still_quoted(tmp_path: Path) -> None:
+    """With a check of a known type, it's a bundle (https://github.com/ottogroup/koality/issues/794)."""
+    checks = "[{check_type: CountCheck, table: t, check_column: '*', lower_treshold: 1}, {check_type: CountChek}]"
+    config_path = _write(tmp_path, {"dqm/bundles/a.yaml": f"name: orders\nchecks: {checks}"})
+    result = CliRunner().invoke(cli, ["validate", "--config_path", str(config_path)])
+    assert result.exit_code == EXIT_ERROR
+    assert "Bundle 'orders', check 0 (CountCheck): unknown option 'lower_treshold'" in result.output
+    assert "Bundle 'orders', check 1: unknown check_type 'CountChek'" in result.output
+
+
+def test_an_included_bundles_checks_may_take_the_defaults_check_type(tmp_path: Path) -> None:
+    """The global ones' (https://github.com/ottogroup/koality/issues/794)."""
+    config_path = _write(tmp_path, {"dqm/bundles/a.yaml": "name: a\nchecks: [{table: t, check_column: '*'}]"})
+    config_path.write_text(config_path.read_text().replace("defaults:", "defaults:\n  check_type: CountCheck"))
+    assert _names(Config.from_yaml(config_path.read_text(), path=config_path)) == ["own", "a"]
+
+
+PATTERNS = [
+    "**",
+    "**/*.yaml",
+    "**/**/x.yaml",
+    "*",
+    "*/*",
+    "*/x.yaml",
+    "a/**",
+    "a/**/x.yaml",
+    "**/b/*.yaml",
+    "**/b/**/x.yaml",
+    "[ab]/*.y?ml",
+    ".hidden/*.yaml",
+    "**/.hidden/*.yaml",
+    ".*",
+    "nope/**",
+    "a/x.yaml/**",
+    "a**/x.yaml",
+]
+
+
+@pytest.mark.parametrize("pattern", PATTERNS)
+def test_a_pattern_matches_the_files_glob_matches(tmp_path: Path, pattern: str) -> None:
+    """Python's own, without symlinks (https://github.com/ottogroup/koality/issues/795)."""
+    for name in ("x.yaml", "a/x.yaml", "a/y.yml", "a/b/x.yaml", "a/b/c/x.yaml", "b/x.yaml", ".hidden/x.yaml", "a/.h/x"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("")
+    expected = {tmp_path / name for name in glob.glob(pattern, root_dir=tmp_path, recursive=True)}  # noqa: PTH207
+
+    found = _matches(tmp_path, Path(pattern).parts, lambda _: True)
+
+    assert len(found) == len(set(found))
+    assert {path for path in found if path.is_file()} == {path for path in expected if path.is_file()}
+
+
+@pytest.mark.parametrize("pattern", ["**/*.yaml", "/".join(["*"] * 20) + "/*.yaml"], ids=["**", "*/*/..."])
+@pytest.mark.parametrize("include_outside", [False, True], ids=["contained", "--include-outside"])
+def test_a_symlink_cycle_is_followed_once(tmp_path: Path, pattern: str, include_outside: bool) -> None:  # noqa: FBT001
+    """Instead of along all paths through it, which takes forever (https://github.com/ottogroup/koality/issues/795)."""
+    config_path = _write(tmp_path, {"dqm/teams/a/a.yaml": _bundle("a"), "dqm/b.yaml": _bundle("b")}, f"'{pattern}'")
+    try:
+        for link in ("l1", "l2", "l3"):
+            (config_path.parent / link).symlink_to(".", target_is_directory=True)
+    except OSError:
+        pytest.skip("no symlinks")
+    names = _names(Config.from_yaml(config_path.read_text(), path=config_path, include_outside=include_outside))
+    assert sorted(names) == ["a", "b", "own"]
+
+
+def test_a_symlinked_directory_in_the_tree_is_searched_and_one_outside_isnt_listed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One to / would have the whole file system walked (https://github.com/ottogroup/koality/issues/795)."""
+    files = {"dqm/shared/s.yaml": _bundle("s"), "dqm/teams/a/a.yaml": _bundle("a"), "secret/deep/x.yaml": _bundle("x")}
+    config_path = _write(tmp_path, files, "'teams/**/*.yaml'")
+    teams = config_path.parent / "teams"
+    try:
+        (teams / "out").symlink_to(tmp_path / "secret", target_is_directory=True)
+        (teams / "in").symlink_to(config_path.parent / "shared", target_is_directory=True)
+        (teams / "loop").symlink_to("loop", target_is_directory=True)
+    except OSError:
+        pytest.skip("no symlinks")
+    listed = []
+    scandir = os.scandir
+
+    def recording(path: str | Path = ".") -> object:
+        listed.append(Path(path).resolve())
+        return scandir(path)
+
+    monkeypatch.setattr(os, "scandir", recording)
+    for pattern in ("teams/**/*.yaml", "teams/*/*.yaml", "teams/*/**/*.yaml"):
+        text = config_path.read_text().replace("teams/**/*.yaml", pattern)
+        assert _names(Config.from_yaml(text, path=config_path)) == ["own", "a", "s"]
+    assert (config_path.parent / "shared").resolve() in listed
+    assert not [path for path in listed if path.is_relative_to((tmp_path / "secret").resolve())]
+    assert _names(Config.from_yaml(config_path.read_text(), path=config_path, include_outside=True)) == [
+        "own",
+        "a",
+        "s",
+        "x",
+    ]
+
+
+@pytest.mark.parametrize("included", [False, True], ids=["own file", "included"])
+@pytest.mark.parametrize(
+    ("value", "error"),
+    [
+        ("!!timestamp abc", "expected a date or timestamp, found 'abc'"),
+        ("!!float ''", "expected a number, found ''"),
+        ("[" * 3000 + "x", "it's nested too deeply"),
+    ],
+    ids=["timestamp", "float", "nested"],
+)
+def test_yaml_pyyaml_crashes_on_is_a_configuration_error(
+    tmp_path: Path,
+    value: str,
+    error: str,
+    included: bool,  # noqa: FBT001
+) -> None:
+    """With the file's name (https://github.com/ottogroup/koality/issues/796)."""
+    config_path = _write(tmp_path, {"dqm/bundles/a.yaml": f"name: a\nday: {value}\n"})
+    if not included:
+        config_path.write_text(f"name: x\nday: {value}\ncheck_bundles: []\n")
+
+    with pytest.raises(ConfigError) as raised:
+        Config.from_yaml(config_path.read_text(), path=config_path)
+
+    error = error.replace("'abc'", "'...'").replace("''", "'...'") if included else error
+    assert error in str(raised.value)
+    assert ("a.yaml" if included else "checks.yaml") in str(raised.value)
+    for command in ("validate", "run"):
+        result = CliRunner().invoke(cli, [command, "--config_path", str(config_path)])
+        assert result.exit_code == EXIT_ERROR
+        assert f"Configuration '{config_path}' is invalid" in result.output
+        assert error in result.output
+        assert "Traceback" not in result.output

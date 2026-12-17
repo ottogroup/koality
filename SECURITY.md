@@ -34,9 +34,9 @@ runs it. In short:
   over http(s) only without following redirects, and bounds a webhook's answer and time.
 - **On an untrusted configuration:** only plain `koality validate` (without `--connect`), which reads and validates
   it without running any of it, without `--include-outside`, and only where no secrets can be read: its `include`
-  reads only files in its own directory tree ([#777](https://github.com/ottogroup/koality/issues/777)), but a
-  validation error may name what an included file there holds
-  ([#794](https://github.com/ottogroup/koality/issues/794)).
+  reads only files in its own directory tree ([#777](https://github.com/ottogroup/koality/issues/777)), and the error
+  of a file there that isn't a bundle doesn't quote it ([#794](https://github.com/ottogroup/koality/issues/794)), but
+  the files are still read.
   `koality run`, `validate --connect` and `explain --connect` run its SQL and extensions, and `setup` installs and
   loads the extensions it names; never run them, or any other command, on a configuration from someone else (e.g. a
   pull request from a fork) where credentials are available.

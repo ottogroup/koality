@@ -1005,7 +1005,8 @@ Types of changes:
   `identifier_placeholder` names only naming-only identifier filters' results, which need those formats, and its
   example is a valid configuration ([#750](https://github.com/ottogroup/koality/issues/750)); the docs test validates
   the YAML blocks without check bundles (e.g. only `defaults`) and runs the pages' `koality` commands through
-  `koality explain`
+  `koality explain` ([#750](https://github.com/ottogroup/koality/issues/750),
+  [#751](https://github.com/ottogroup/koality/issues/751))
 - Docs: missing data's result (four keys in Python, one `data_exists` row per table, date and result with the
   identifiers joined) ([#743](https://github.com/ottogroup/koality/issues/743)); the adaptive thresholds' example of
   checks with the same history ([#741](https://github.com/ottogroup/koality/issues/741)); `aggregate_at_source`'s cost,
@@ -1042,6 +1043,16 @@ Types of changes:
 - `koality run` closes its executor, so a second run in the same process (e.g. Click's `CliRunner`) can attach the
   same files again; a failure to close an executor at the end of its `with` block (also of `validate --connect` and
   `explain --connect`) is logged, not raised ([#736](https://github.com/ottogroup/koality/issues/736))
+- A `!!timestamp` or `!!float` that isn't one (e.g. `!!timestamp abc`), or YAML nested too deeply, is a configuration
+  error with the file, line and column, also in an included file, instead of a traceback
+  ([#796](https://github.com/ottogroup/koality/issues/796))
+- `-o` into a mapping that a YAML alias shares (`&shop`, `*shop`) changes only the bundle or check its path names, not
+  every one sharing it, as if each were written out. So too for the global defaults: a bundle whose own `filters` are
+  an alias of the defaults' keeps their value with `-o shop=B`, which it took before
+  ([#797](https://github.com/ottogroup/koality/issues/797))
+- `-o check_bundles.<bundle>.<filter>=...` of a filter of the global defaults sets the bundle's value of it, as
+  `.filters.<filter>` does, instead of failing with "Unknown key(s)"; of one that the bundle drops (`drop_filters`),
+  that of its checks' own filters, by either path ([#805](https://github.com/ottogroup/koality/issues/805))
 - A check made in Python (not from a configuration, which rejects it) whose column or filter has a semicolon ending its
   query is an `ERROR`, instead of running the statement after it and reading its result: a check's query is one
   statement ([#792](https://github.com/ottogroup/koality/issues/792))
@@ -1058,6 +1069,17 @@ Types of changes:
   `setup`; `include_outside=True` in Python) allows them. An included file's YAML error names its line and column
   without quoting its text, which may be a secret's, e.g. of `.git/config`
   ([#777](https://github.com/ottogroup/koality/issues/777))
+- `include` patterns search a directory once, however many symlinks lead to it, and none outside the configuration's
+  directory: with a symlink cycle in the tree, or a symlink to `/`, `include: "**/*.yaml"` made `koality validate` hang
+  or walk the whole file system ([#795](https://github.com/ottogroup/koality/issues/795))
+- The error of an included file that isn't recognizably a bundle (e.g. JSON credentials in the configuration's tree)
+  doesn't quote its keys and values, but suggests the closest valid name; a file with a bundle's keys alone and a check
+  of a known `check_type` (or none, with only known options) is quoted as the configuration's own bundles are
+  ([#794](https://github.com/ottogroup/koality/issues/794))
+- Nested YAML aliases (`&l1 [*l0, *l0]`, `&l2 [*l1, *l1]`, ...) as a `check_type`, a bundle's name or a filter's value,
+  or as merges (`<<: [*l1, *l1]`), no longer take twice the time and memory, or more, with each level, so a few lines
+  can't hang `koality validate`; an alias inside what it names (`&a [*a]`) is a configuration error with its line and
+  column, not a traceback ([#814](https://github.com/ottogroup/koality/issues/814))
 - A query's error quoting a value of the data (e.g. a cast's `Could not convert string '...'`), and a webhook's answer
   to a failed alert, are logged and reported with their control characters escaped as a failed check's diagnostics
   show values (e.g. `\x1b`, `\n`): in the log, the `log_path` file, the Markdown report and the error of

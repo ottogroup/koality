@@ -717,9 +717,11 @@ checks:
   outside, or a symlink out of the directory) is an error, and a file a glob matches through a symlink out of it is
   left out, as if it didn't exist. For a configuration you trust,
   `--include-outside` (of `run`, `validate`, `explain`, `print` and `setup`; `include_outside=True` of
-  `Config.from_yaml` and `include_bundles`) reads such files too. An included file's YAML error names its line and
-  column where YAML gives them, but quotes neither the line nor what the error would quote of it (e.g. a key written
-  twice).
+  `Config.from_yaml` and `include_bundles`) reads such files too. A directory that several symlinks lead to (e.g. a
+  symlink cycle's) is searched once. An included file's YAML error names its line and column where YAML gives them, but
+  quotes neither the line nor what the error would quote of it (e.g. a key written twice). Nor does the error of a file that isn't recognizably a bundle: one with other keys than `name`, `defaults`
+  and `checks`, without a name or checks, or without a known `check_type`, unless it has none (its checks may take the
+  global defaults') and only known options. It suggests the closest valid name instead.
 - The included bundles follow the file's own `check_bundles` (which are optional then), in the order of the
   patterns, each pattern's files sorted by path. A file matched twice is read once, and the including file itself,
   which a pattern such as `*.yaml` matches, isn't read as a bundle, however their paths spell them (e.g. in another
@@ -1226,9 +1228,16 @@ Overwrites can target different levels of the configuration hierarchy:
 A filter of the defaults named like one of the configuration's settings (e.g. `name`) is the filter that
 `-o name=...` sets.
 
-A bundle-level filter that neither the bundle's defaults nor the global ones have, but some of the bundle's checks
-do, is set on each of those checks: `-o check_bundles.orders.shop_id=EC0601` (or `.filters.shop_id=...`)
-([#786](https://github.com/ottogroup/koality/issues/786)).
+A bundle-level filter (`-o check_bundles.orders.shop_id=EC0601`, or `.filters.shop_id=...`) of the global or the
+bundle's defaults is set in the bundle's defaults, so a check that sets its own value of it keeps that
+([#805](https://github.com/ottogroup/koality/issues/805)). One that neither have (or that the bundle drops with
+`drop_filters`), but some of the bundle's checks do, is set on each of those checks
+([#786](https://github.com/ottogroup/koality/issues/786)). Next to a bundle `v1` of three or more checks, a bundle
+`v1.2` isn't reached so: `check_bundles.v1.2.shop_id` is the filter of `v1`'s check 2.
+
+An overwrite changes only the level its path names, also where a YAML alias (`*name`) shares a mapping with another:
+that one keeps its values, as if both were written out
+([#797](https://github.com/ottogroup/koality/issues/797)).
 
 Global overwrites apply first, then bundles', then checks', whatever their order on the command line; overwrites of
 the same level apply in their order (the last of a path wins). So a bundle- or check-level overwrite of a key of a

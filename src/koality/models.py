@@ -1,13 +1,14 @@
 # Copyright (c) 2026 koality maintainers
 """Pydantic models for koality configuration validation."""
 
+import contextlib
 import difflib
 import glob
 import json
 import math
 import os
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Hashable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
@@ -54,6 +55,22 @@ class _YamlLoader(yaml.SafeLoader):
         super().__init__(stream)
         # The mappings whose keys were checked, by their node's id
         self._checked_mappings: set[int] = set()
+        # The nodes read to their end, by their id
+        self._composed: set[int] = set()
+
+    def compose_node(self, parent: yaml.Node | None, index: int) -> yaml.Node | None:
+        """Return the next node, after checking that an alias isn't inside the node it names.
+
+        Such a node has no end, so no configuration holds one, and reading it recursively doesn't end
+        (https://github.com/ottogroup/koality/issues/814).
+        """
+        event = self.peek_event()
+        node = super().compose_node(parent, index)
+        if isinstance(event, yaml.AliasEvent) and id(node) not in self._composed:
+            msg = f"found the alias {event.anchor!r} inside what it names"
+            raise yaml.MarkedYAMLError(problem=msg, problem_mark=event.start_mark)
+        self._composed.add(id(node))
+        return node
 
     def flatten_mapping(self, node: yaml.MappingNode) -> None:
         """Merge the mappings of `node`'s merge keys into it, after checking that no key of its own is written twice.
@@ -82,7 +99,25 @@ class _YamlLoader(yaml.SafeLoader):
                     context, msg = "while constructing a mapping", f"found duplicate key {key!r}"
                     raise yaml.constructor.ConstructorError(context, node.start_mark, msg, key_node.start_mark)
                 seen.add(key)
+        merges = any(key_node.tag == "tag:yaml.org,2002:merge" for key_node, _ in node.value)
         super().flatten_mapping(node)
+        if merges:
+            self._drop_overridden(node)
+
+    def _drop_overridden(self, node: yaml.MappingNode) -> None:
+        """Keep each key of a merged mapping once, where it's first and with its last value, as a dict does.
+
+        PyYAML keeps every merged key, so merges of merges (`<<: [*a, *a]`) double them with each level
+        (https://github.com/ottogroup/koality/issues/814).
+        """
+        kept: dict[object, tuple[yaml.Node, yaml.Node]] = {}
+        for key_node, value_node in node.value:
+            key: object = self.construct_object(key_node, deep=True)
+            if not isinstance(key, Hashable):
+                # Which PyYAML reports
+                key = (id(key_node),)
+            kept[key] = (kept[key][0] if key in kept else key_node, value_node)
+        node.value = list(kept.values())
 
 
 _YAML_12_INT = re.compile(r"^(?:[-+]?[0-9]+|0o[0-7]+|0x[0-9a-fA-F]+)$")
@@ -100,6 +135,15 @@ def _construct_int(loader: _YamlLoader, node: yaml.ScalarNode) -> int:
     if value.startswith(("0o", "0x")):
         return int(value[2:], 8 if value[1] == "o" else 16)
     return int(value)
+
+
+def _construct_float(loader: _YamlLoader, node: yaml.ScalarNode) -> float:
+    # Only an explicit !!float can be no number (e.g. !!float ''), which PyYAML fails with an IndexError or ValueError
+    try:
+        return loader.construct_yaml_float(node)
+    except (ValueError, IndexError) as e:
+        msg = f"expected a number, found {loader.construct_scalar(node)!r}"
+        raise yaml.constructor.ConstructorError(None, None, msg, node.start_mark) from e
 
 
 def _construct_bool(loader: _YamlLoader, node: yaml.ScalarNode) -> bool:
@@ -123,7 +167,14 @@ def _construct_timestamp(loader: _YamlLoader, node: yaml.ScalarNode) -> date | s
     (e.g. `2024-3-5 1:00:00` or `2024-03-20 12:00:00 +01:00`) is still Python's text, which DuckDB reads.
     """
     value = loader.construct_scalar(node)
-    return value if _ISO_TIMESTAMP.match(value) else loader.construct_yaml_timestamp(node)
+    if _ISO_TIMESTAMP.match(value):
+        return value
+    if not loader.timestamp_regexp.match(value):
+        # Only an explicit !!timestamp can be none (e.g. !!timestamp abc), which PyYAML fails with an AttributeError
+        # (https://github.com/ottogroup/koality/issues/796)
+        msg = f"expected a date or timestamp, found {value!r}"
+        raise yaml.constructor.ConstructorError(None, None, msg, node.start_mark)
+    return loader.construct_yaml_timestamp(node)
 
 
 _YAML_11_TAGS = frozenset({"tag:yaml.org,2002:bool", "tag:yaml.org,2002:int", "tag:yaml.org,2002:float"})
@@ -149,6 +200,7 @@ _YamlLoader.add_implicit_resolver(
     list("-+.0123456789"),
 )
 _YamlLoader.add_constructor("tag:yaml.org,2002:int", _construct_int)
+_YamlLoader.add_constructor("tag:yaml.org,2002:float", _construct_float)
 _YamlLoader.add_constructor("tag:yaml.org,2002:bool", _construct_bool)
 _YamlLoader.add_constructor("tag:yaml.org,2002:timestamp", _construct_timestamp)
 
@@ -165,7 +217,7 @@ def yaml_list_of_scalars(text: str) -> list[str] | None:
     """
     try:
         node = yaml.compose(text, Loader=_YamlLoader)
-    except yaml.YAMLError:
+    except (yaml.YAMLError, RecursionError):
         return None
     if isinstance(node, yaml.SequenceNode) and all(isinstance(item, yaml.ScalarNode) for item in node.value):
         return [item.value for item in node.value]
@@ -202,6 +254,9 @@ def load_yaml(text: str, path: Path | str | None = None) -> Any:  # noqa: ANN401
             # E.g. a CountCheck's check_column: * without its quotes
             e.note = 'Hint: YAML reads an unquoted * as an alias (*name); quote it, e.g. check_column: "*"'
         raise
+    except RecursionError:
+        # PyYAML reads nested YAML recursively (https://github.com/ottogroup/koality/issues/796)
+        raise yaml.MarkedYAMLError(problem="it's nested too deeply", problem_mark=loader.get_mark()) from None
     finally:
         loader.dispose()
 
@@ -220,9 +275,9 @@ def include_bundles(data: object, path: Path | str | None = None, *, include_out
     An included file must be in that directory or a subdirectory of it, also once symlinks are resolved, unless
     `include_outside` (`--include-outside`): a path elsewhere is an error, a glob's match through a symlink out of it
     left out, whether or not its file exists. So validating a configuration someone else wrote (e.g. a pull request's)
-    reads only its own tree, not a file such as a credential the runner can read; and an included file's YAML error
-    doesn't quote its text, which may be such a file's in that tree, e.g. `.git/config`
-    (https://github.com/ottogroup/koality/issues/777).
+    reads only its own tree, not a file such as a credential the runner can read; and an error of an included file
+    that isn't YAML or doesn't look like bundles (see `_no_bundle`) doesn't quote its text, which may be such a file's
+    in that tree, e.g. `.git/config` (https://github.com/ottogroup/koality/issues/777).
 
     Returns:
         The file of each included bundle, by its index in `check_bundles`.
@@ -256,11 +311,56 @@ def include_bundles(data: object, path: Path | str | None = None, *, include_out
         if not (isinstance(content, dict) and content) and not (isinstance(content, list) and content):
             msg = f"Included file '{file}' holds no bundle: expected a bundle (a mapping) or a list of bundles"
             raise ConfigError(msg)
-        for bundle in content if isinstance(content, list) else [content]:
+        for index, bundle in enumerate(content if isinstance(content, list) else [content]):
+            if problem := _no_bundle(bundle):
+                item = f" {index}" if isinstance(content, list) else ""
+                msg = (
+                    f"Included file '{file}' holds no bundle{item}: {problem} (What the file says isn't quoted, as "
+                    "it may be no file of koality's.)"
+                )
+                raise ConfigError(msg)
             sources[len(bundles)] = file
             bundles.append(bundle)
     data["check_bundles"] = bundles
     return sources
+
+
+def _no_bundle(bundle: object) -> str | None:  # noqa: PLR0911 - a return per reason
+    """Return why an included file's `bundle` isn't recognizably one, without quoting it; None if it is.
+
+    It is with a bundle's keys alone, a name and a check of a known check_type, or else (its checks may take the
+    global defaults' check_type, or it has none) with known options alone. The validation's errors quote a bundle's
+    names and keys, which a file that isn't koality's (e.g. JSON credentials in the configuration's tree) mustn't get
+    to (https://github.com/ottogroup/koality/issues/794).
+    """
+    if not isinstance(bundle, dict):
+        return "expected a bundle (a mapping) or a list of bundles."
+    if unknown := [str(key) for key in bundle if key not in _CheckBundle.model_fields]:
+        return f"a bundle has only the keys name, defaults and checks.{_any_close(unknown, _CheckBundle.model_fields)}"
+    if not isinstance(bundle.get("name"), str):
+        return "its name is missing, or isn't text."
+    checks, defaults = bundle.get("checks"), bundle.get("defaults")
+    if not isinstance(checks, list):
+        return "its checks are missing, or aren't a list."
+    levels = [level for level in (defaults, *checks) if isinstance(level, dict)]
+    types = [level["check_type"] for level in levels if level.get("check_type") is not None]
+    if any(isinstance(check_type, str) and check_type in _CHECK_MODELS_BY_TYPE for check_type in types):
+        return None
+    if types:
+        names = [name for name in _CHECK_MODELS_BY_TYPE if name not in DEPRECATED_CHECK_TYPES]
+        close = _any_close([check_type for check_type in types if isinstance(check_type, str)], names)
+        return f"none of its checks has a known check_type.{close} (All check types: {CHECKS_URL})"
+    if len(levels) < len(checks) + (defaults is not None):
+        return "its defaults or a check isn't a mapping."
+    options = {"alerts"}.union(*(model.model_fields for model in _CHECK_MODELS_BY_TYPE.values()))
+    if unknown := [str(key) for level in levels for key in level if key not in options]:
+        return f"it has no check_type, and an option koality doesn't know.{_any_close(unknown, options)}"
+    return None
+
+
+def _any_close(names: list[str], valid: Iterable[str]) -> str:
+    """Return " Did you mean '<valid name>'?" for the first of `names` close to a `valid` one, "" if none is."""
+    return next((hint for name in names if (hint := _did_you_mean(name, valid))), "")
 
 
 def _included_files(patterns: object, path: Path | str | None, *, include_outside: bool) -> list[Path]:
@@ -302,11 +402,8 @@ def _included_files(patterns: object, path: Path | str | None, *, include_outsid
             or _detours(directory, parts[:fixed], (absolute, root))
         ):
             _refuse_outside(pattern, directory)
-        matched = [
-            directory / name
-            for name in sorted(glob.glob(pattern, root_dir=directory, recursive=True))  # noqa: PTH207 (root_dir)
-            if is_file(directory / name)
-        ]
+        found = _matches(directory.joinpath(*parts[:fixed]), parts[fixed:], inside) if fixed < len(parts) else []
+        matched = [file for file in sorted(found, key=str) if is_file(file)]
         if not matched and is_file(literal):
             # A path with glob's special characters, e.g. bundles/[eu].yaml
             matched = [literal]
@@ -320,6 +417,66 @@ def _included_files(patterns: object, path: Path | str | None, *, include_outsid
                 seen.add(identity)
                 files.append(file)
     return files
+
+
+def _matches(start: Path, parts: tuple[str, ...], inside: Callable[[Path], bool]) -> list[Path]:
+    """Return what a glob pattern's `parts` match below the directory `start`, as `glob.glob(recursive=True)` does.
+
+    But each directory once per part, however many symlinks lead to it, and only those `inside`: `glob.glob` follows a
+    symlink cycle until its paths get too long, and a symlink to / through the whole file system
+    (https://github.com/ottogroup/koality/issues/795).
+    """
+    if parts[-1] == "**":
+        # As glob: the files at any depth
+        parts = (*parts, "*")
+    directories = [start] if _is_directory(start) else []
+    for part in parts[:-1]:
+        if part == "**":
+            directories = _with_subdirectories(directories, inside)
+            continue
+        found: dict[object, Path] = {}
+        for directory in directories:
+            for name in sorted(glob.glob(part, root_dir=directory)):  # noqa: PTH207 (root_dir)
+                if inside(path := directory / name) and _is_directory(path):
+                    found.setdefault(_file_identity(path), path)
+        directories = list(found.values())
+    return [
+        directory / name
+        for directory in directories
+        for name in glob.glob(parts[-1], root_dir=directory)  # noqa: PTH207 (root_dir)
+    ]
+
+
+def _is_directory(path: Path) -> bool:
+    """Return whether `path` is a directory; not an error where it can't be told (as `Path.is_dir` before 3.14)."""
+    return os.path.isdir(path)  # noqa: PTH112
+
+
+def _with_subdirectories(directories: list[Path], inside: Callable[[Path], bool]) -> list[Path]:
+    """Return `directories` and all directories below them, hidden ones but for `directories` left out (as glob's **).
+
+    Each once, and a symlink's only if `inside` (see `_matches`).
+    """
+    found: dict[object, Path] = {}
+    # In the order of their paths, so that a directory is found by the first of the paths to it
+    left = directories[::-1]
+    while left:
+        directory = left.pop()
+        if (identity := _file_identity(directory)) in found:
+            continue
+        found[identity] = directory
+        below: list[Path] = []
+        # Without one that can't be read, as glob
+        with contextlib.suppress(OSError), os.scandir(directory) as entries:
+            for entry in entries:
+                if entry.name.startswith("."):
+                    continue
+                path = directory / entry.name
+                linked = entry.is_symlink() or entry.is_junction()
+                if (inside(path) and _is_directory(path)) if linked else entry.is_dir():
+                    below.append(path)
+        left += sorted(below, reverse=True)
+    return list(found.values())
 
 
 def _detours(directory: Path, parts: tuple[str, ...], bases: tuple[Path, ...]) -> bool:
@@ -1072,6 +1229,17 @@ def _reject_unknown_check_type(value: str | None) -> None:
         names = [name for name in _CHECK_FIELDS_BY_TYPE if name not in DEPRECATED_CHECK_TYPES]
         msg = f"Unknown check_type {value!r}.{_did_you_mean(value, names)} (All check types: {CHECKS_URL})"
         raise ValueError(msg)
+
+
+def _reject_check_type_container(check_type: object, where: str) -> None:
+    """Raise a ValueError if the `check_type` of the check `where` is a list or a mapping.
+
+    Pydantic would write all of it into its error, which nested YAML aliases may make endless
+    (https://github.com/ottogroup/koality/issues/814).
+    """
+    if isinstance(check_type, list | tuple | dict | set):
+        msg = f"The check_type of {where} is a {type(check_type).__name__}, not a check type's name"
+        raise ValueError(msg)  # noqa: TRY004 - a validator's error
 
 
 class _LocalDefaults(_CheckDefaults):
@@ -2615,7 +2783,12 @@ def _filter_value_with(value: object, variables: dict[str, Any], where: str) -> 
     column, which a number would make DuckDB cast to a number (and fail on another code).
     """
     if isinstance(value, list | tuple):
-        return [_filter_value_with(item, variables, f"{where}[{index}]") for index, item in enumerate(value)]
+        # Not a list in it, which is no value: nested YAML aliases may make it endless to read
+        # (https://github.com/ottogroup/koality/issues/814)
+        return [
+            _substituted(item, variables, f"{where}[{index}]") if isinstance(item, str) else item
+            for index, item in enumerate(value)
+        ]
     return _substituted(value, variables, where) if isinstance(value, str) else value
 
 
@@ -2869,7 +3042,7 @@ class Config(BaseModel):
             return data
 
         updated_bundles = []
-        for bundle in check_bundles:
+        for index, bundle in enumerate(check_bundles):
             if not isinstance(bundle, dict):
                 updated_bundles.append(bundle)
                 continue
@@ -2880,6 +3053,10 @@ class Config(BaseModel):
                 updated_bundles.append(bundle)
                 continue
 
+            # Only a text is quoted: nested YAML aliases may make another value's endless to write
+            # (https://github.com/ottogroup/koality/issues/814)
+            name = bundle.get("name")
+            label = f"bundle {name!r}" if isinstance(name, str) else f"bundle {index}"
             bundle_defaults = _defaults_dict(bundle.get("defaults"))
             inherited = {**global_check_defaults, **_check_defaults(bundle_defaults)}
             bundle_filters = _valid_default_filters(bundle_defaults.get("filters"))
@@ -2889,7 +3066,7 @@ class Config(BaseModel):
             bundle_dropped = _dropped_filters(
                 bundle_defaults.get("drop_filters"),
                 defaults_filters,
-                f"the defaults of bundle {bundle.get('name')!r}",
+                f"the defaults of {label}",
                 of_bundle=True,
             )
 
@@ -2898,6 +3075,7 @@ class Config(BaseModel):
                 if isinstance(check, dict):
                     # A default only applies to check types with that argument (e.g. `table` not to MatchRateCheck)
                     check_type = check.get("check_type", inherited.get("check_type"))
+                    _reject_check_type_container(check_type, f"check {len(merged_checks)} of {label}")
                     accepted = (
                         _CHECK_FIELDS_BY_TYPE.get(check_type, _CHECK_FIELDS)
                         if isinstance(check_type, str)
@@ -2912,7 +3090,7 @@ class Config(BaseModel):
                         _dropped_filters(
                             check["drop_filters"],
                             defaults_filters,
-                            f"check {len(merged_checks)} of bundle {bundle.get('name')!r}",
+                            f"check {len(merged_checks)} of {label}",
                         )
                         if "drop_filters" in check
                         else bundle_dropped
