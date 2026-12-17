@@ -155,8 +155,9 @@ Identity Federation rather than a static service account key. Pull requests from
 forks, and Dependabot's, get no repository secrets, so both workflows skip the
 live tests there (with a notice in the log); the rest of the suite still runs, and
 its coverage alone stays above the threshold. Codecov's patch check can then count
-lines only the live tests reach (e.g. in the BigQuery backend) as uncovered. A push
-or manual run always runs the live tests, so a missing secret fails it.
+lines only the live tests reach (e.g. in the BigQuery backend) as uncovered. The merge
+queue always runs the live tests, and so does a manual run, so a missing secret fails
+it. Its push to `main` skips them: they passed on the same commit in the queue.
 
 #### Live Amazon Athena tests
 

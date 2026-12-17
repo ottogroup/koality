@@ -62,10 +62,13 @@ jobs:
           || '[{"os":"macos-latest","python-version":"3.15"},{"os":"windows-latest","python-version":"3.15"}]') }}
     name: Python ${{ matrix.python-version }} on OS ${{ matrix.os }}
     env:
-      # Pull requests from forks, and Dependabot's, get no secrets: there the live BigQuery tests are skipped. A push or
-      # manual run always runs them, so a missing secret fails it (at the authentication) rather than going unnoticed
-      LIVE_CREDENTIALS: ${{ github.event_name != 'pull_request' || (secrets.BIGQUERY_WIF_PROVIDER != ''
-        && secrets.BIGQUERY_WIF_SERVICE_ACCOUNT != '') }}
+      # Pull requests from forks, and Dependabot's, get no secrets: there the live BigQuery tests are skipped. So they are
+      # on the merge queue's push to main, whose bot Google Cloud refuses: they passed in the queue, on the same commit.
+      # Another push, the queue and a manual run always run them, so a missing secret fails it (at the authentication)
+      # rather than going unnoticed
+      LIVE_CREDENTIALS: ${{ github.event_name == 'pull_request' && secrets.BIGQUERY_WIF_PROVIDER != ''
+        && secrets.BIGQUERY_WIF_SERVICE_ACCOUNT != '' || github.event_name != 'pull_request'
+        && !(github.event_name == 'push' && github.actor == 'github-merge-queue[bot]') }}
     steps:
       - name: Acquire sources
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -96,7 +99,7 @@ jobs:
 
       - name: Skip the live BigQuery tests
         if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.15' && env.LIVE_CREDENTIALS != 'true'
-        run: echo "::notice::No BigQuery credentials (a pull request from a fork, or Dependabot's), so the live BigQuery tests are skipped"
+        run: echo "::notice::No BigQuery credentials (a pull request from a fork, Dependabot's, or the merge queue's push), so the live BigQuery tests are skipped"
 
       - name: Run live BigQuery tests
         if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.15' && env.LIVE_CREDENTIALS == 'true'
@@ -210,8 +213,13 @@ jobs:
           JOBS: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs?filter=latest&per_page=100
           NEEDS_OK: ${{ !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
         run: |
-          jobs=$(gh api --paginate "$JOBS" --jq '.jobs[] | select(.name != "Tests passed") |
-            "\(if .conclusion == "cancelled" and .runner_name == "" then "no-runner" else .conclusion end) \(.name)"')
+          # A job that has just finished may still be listed without a conclusion, as running
+          for _ in $(seq 12); do
+            jobs=$(gh api --paginate "$JOBS" --jq '.jobs[] | select(.name != "Tests passed") |
+              "\(if .conclusion == "cancelled" and .runner_name == "" then "no-runner" else .conclusion end) \(.name)"')
+            grep -q "^null " <<< "$jobs" || break
+            sleep 10
+          done
           echo "$jobs"
           ok=$NEEDS_OK
           while read -r conclusion name; do

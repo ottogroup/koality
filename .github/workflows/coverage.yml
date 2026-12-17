@@ -52,10 +52,13 @@ jobs:
       contents: read
       id-token: write
     env:
-      # Pull requests from forks, and Dependabot's, get no secrets: there the live BigQuery tests are skipped. A push or
-      # manual run always runs them, so a missing secret fails it (at the authentication) rather than going unnoticed
-      LIVE_CREDENTIALS: ${{ github.event_name != 'pull_request' || (secrets.BIGQUERY_WIF_PROVIDER != ''
-        && secrets.BIGQUERY_WIF_SERVICE_ACCOUNT != '') }}
+      # Pull requests from forks, and Dependabot's, get no secrets: there the live BigQuery tests are skipped. So they are
+      # on the merge queue's push to main, whose bot Google Cloud refuses: they passed in the queue, on the same commit.
+      # Another push, the queue and a manual run always run them, so a missing secret fails it (at the authentication)
+      # rather than going unnoticed
+      LIVE_CREDENTIALS: ${{ github.event_name == 'pull_request' && secrets.BIGQUERY_WIF_PROVIDER != ''
+        && secrets.BIGQUERY_WIF_SERVICE_ACCOUNT != '' || github.event_name != 'pull_request'
+        && !(github.event_name == 'push' && github.actor == 'github-merge-queue[bot]') }}
     steps:
       - name: Acquire sources
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
