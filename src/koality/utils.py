@@ -476,8 +476,17 @@ def execute_query(
 
     Delegates to the database's backend (see `koality.backends`), e.g. BigQuery runs it through
     `bigquery_query` / `bigquery_execute`.
+
+    Raises:
+        duckdb.ParserException: If `query` has several statements, on the connection: DuckDB would run each and return
+            the last one's result, e.g. of a check made in Python with a semicolon in a column, which a configuration
+            rejects (https://github.com/ottogroup/koality/issues/792).
+
     """
     if database_provider is None:
+        if ";" in query and len(duckdb_client.extract_statements(query)) > 1:
+            msg = "Parser Error: a semicolon (e.g. in a column) ends the query, followed by another statement"
+            raise duckdb.ParserException(msg)
         return duckdb_client.query(query)
     from koality.backends import backend_for  # noqa: PLC0415 - backends import this module
 

@@ -1759,3 +1759,53 @@ def test_a_problem_keeps_a_quoted_value_with_a_line_starting_with_line(minimal_c
     assert executor._problem_text(wrapped) == (  # noqa: SLF001
         "Could not stage orders: Conversion Error: Could not convert string 'x LINE 9: ok' to INT32"
     )
+
+
+@pytest.mark.unit
+def test_a_problem_masks_a_value_of_several_lines(minimal_config: Config) -> None:
+    """Before its lines are joined, where the value is no longer found (https://github.com/ottogroup/koality/issues/790)."""
+    value = "line-one-secret\r\nline-two-secret"
+    executor = CheckExecutor(minimal_config, duckdb_client=duckdb.connect(), masked_values=(value,))
+    error = duckdb.ConversionException(f"Conversion Error: Could not convert string '{value}' to INT32")
+    wrapped = DatabaseError("Could not stage orders")
+    wrapped.__cause__ = error
+
+    assert executor._problem_text(error) == "Conversion Error: Could not convert string '***' to INT32"  # noqa: SLF001
+    assert executor._problem_text(wrapped) == (  # noqa: SLF001
+        "Could not stage orders: Conversion Error: Could not convert string '***' to INT32"
+    )
+
+
+@pytest.mark.unit
+def test_a_table_that_can_t_be_looked_up_is_reported_masked_and_whole() -> None:
+    """Not only its error's first line, which a value of several lines isn't found in.
+
+    https://github.com/ottogroup/koality/issues/790, https://github.com/ottogroup/koality/issues/791
+    """
+    value = "line-one-secret\nline-two-secret"
+    conn = duckdb.connect()
+    conn.execute("ATTACH ':memory:' AS src; CREATE TABLE src.orders AS SELECT 1 AS id")
+    config = Config.model_validate(
+        {
+            "name": "lookup",
+            "database_setup": "",
+            "database_accessor": "src",
+            "defaults": {"table": "orders", "lower_threshold": 0},
+            "check_bundles": [{"name": "b", "checks": [{"check_type": "CountCheck", "check_column": "id"}]}],
+        },
+    )
+    executor = CheckExecutor(config, duckdb_client=conn, masked_values=(value,), send_alerts=False)
+
+    def unbindable(sql: str) -> None:
+        raise NotImplementedError(sql)
+
+    def refused(table: str) -> list[str]:
+        msg = f"IO Error: {table}: login with key '{value}' refused: try again"
+        raise duckdb.IOException(msg)
+
+    executor.backend.bind = unbindable  # ty: ignore[invalid-assignment]
+    executor.backend.columns = refused  # ty: ignore[invalid-assignment]
+
+    (problem,) = executor.find_missing_columns()
+
+    assert problem.endswith("can't be read: IO Error: orders: login with key '***' refused: try again")

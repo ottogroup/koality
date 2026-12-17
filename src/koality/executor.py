@@ -2659,14 +2659,15 @@ class CheckExecutor:
     def _problem_text(self, error: object) -> str:
         """Return `error` (with a DatabaseError's cause) on one line, masked, without DuckDB's quote of the query.
 
-        With its cause's text unless it repeats it, as a message ending in `: <cause>`.
+        With its cause's text unless it repeats it, as a message ending in `: <cause>`. Masked before its lines are
+        joined, which would hide a value of several lines (https://github.com/ottogroup/koality/issues/790).
         """
         text = without_query_context(error)
         if isinstance(error, DatabaseError) and error.__cause__:
             cause = without_query_context(error.__cause__)
             text += "" if text == cause or text.endswith(f": {cause}") else f": {cause}"
-        one_line = " ".join(line.strip() for line in text.splitlines() if line.strip())
-        return escape_control(mask_values(one_line, self.masked_values))
+        masked = mask_values(text, self.masked_values)
+        return escape_control(" ".join(line.strip() for line in masked.splitlines() if line.strip()))
 
     def _remote_side_failed(self, check: TwoTableCheck, table: str, accessor: str, error: Exception) -> None:
         """Log that a two-table check's side couldn't be computed at `accessor`, the check's own error."""
@@ -3663,8 +3664,7 @@ class CheckExecutor:
                 # An interruption, also one a backend wraps, stops the validation
                 if _is_interruption(e):
                     raise
-                cause = f": {e.__cause__}" if isinstance(e, DatabaseError) and e.__cause__ else ""
-                tables[accessor, table] = escape_control((f"{e}{cause}".splitlines() or [type(e).__name__])[0])
+                tables[accessor, table] = self._problem_text(e) or type(e).__name__
         available = tables[accessor, table]
         if isinstance(available, str):
             # Bound, its binding reported it
