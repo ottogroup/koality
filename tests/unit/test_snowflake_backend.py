@@ -469,6 +469,12 @@ TYPES = (
         ({"column": "items[1]", "value": 1}, "none"),
         ({"column": "status || '/[1]'", "value": "ok/[1]"}, "exact"),
         ({"column": "payload['a']", "value": 1}, "exact"),
+        # A comparison of its own, maybe of text (https://github.com/ottogroup/koality/issues/871)
+        ({"column": "status != 'ok'", "value": True}, "none"),
+        ({"column": "status IN ('ok')", "value": False}, "none"),
+        ({"column": "amount > 0", "value": True}, "exact"),
+        # Snowflake's own SQL, which DuckDB can't run
+        ({"column": "IFF(status = 'ok', 1, 0)", "value": 1}, "exact"),
     ],
 )
 def test_a_text_filter_selecting_fewer_rows_by_a_collation_is_applied_in_duckdb(

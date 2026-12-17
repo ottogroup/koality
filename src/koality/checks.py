@@ -50,11 +50,11 @@ from koality.models import (
 )
 from koality.utils import (
     DUCKDB_DIALECT,
-    QUOTED,
     TEXT_TIME_ZONE,
     TEXT_TYPE_NAME,
     SqlDialect,
     TypedDialect,
+    as_operand,
     bound_type,
     column_name_part,
     date_format_problem,
@@ -69,6 +69,7 @@ from koality.utils import (
     format_sql,
     identifier_name,
     identifier_selects,
+    is_column_path,
     is_text_sql,
     is_zoned_sql,
     parse_date,
@@ -726,12 +727,25 @@ class ColumnCheckOptions(CheckOptions, total=False):
     window_days: int | None
 
 
-def _as_operand(column: str) -> str:
-    """Return a filter's column (SQL) as compared with its value: in parentheses if it has an AND or OR.
+def _with_columns(sql: str, name_of: Callable[[str], str], *, backslash_escapes: bool) -> str:
+    """Return `sql` with each `{column:...}` of its code (see `in_sql_code`) as `name_of` names its column.
 
-    `a OR b = 1` is `a OR (b = 1)`, and true whatever the other filters (https://github.com/ottogroup/koality/issues/860).
+    Without the parentheses of an expression (`as_operand`) after a dot: `x.{column:id::TEXT}` of a table's alias `x`.
     """
-    return f"({column})" if re.search(r"\b(?:AND|OR)\b", QUOTED.sub("", column), re.IGNORECASE) else column
+    written, code = "", ""
+    for kind, text in _sql_parts(sql, backslash_escapes=backslash_escapes):
+        end = 0
+        for match in CustomSqlCheck.COLUMN_PLACEHOLDER.finditer(text) if kind == "code" else ():
+            column = match[1].strip()
+            name = name_of(column)
+            # By the code before it (or a quoted name, `"x".`), not a comment's text (`-- ids.`)
+            code += text[end : match.start()]
+            after_dot = code.rstrip().endswith(".") and as_operand(column) != column and name.startswith("(")
+            written += text[end : match.start()] + (name[1:-1] if after_dot else name)
+            code, end = name, match.end()
+        written += text[end:]
+        code += "" if kind == "comment" else text[end:]
+    return written
 
 
 class DataQualityCheck(abc.ABC):
@@ -963,7 +977,7 @@ class DataQualityCheck(abc.ABC):
         https://github.com/ottogroup/koality/issues/883): its check is then computed in DuckDB on fetched rows, not at
         the source.
         """
-        name = dialect.column(column)
+        name = dialect.operand(column)
         if exact and (not dialect.evaluates(name) or not dialect.computes(column, self.table)):
             return None
         if column not in self.cast:
@@ -1002,11 +1016,12 @@ class DataQualityCheck(abc.ABC):
         A struct field (`a.b`) fetched with a database_accessor is read under the name the executor fetched it under
         (`fetched_names`, `a_b` unless another column had it, https://github.com/ottogroup/koality/issues/225,
         see `fetched_name`);
-        DuckDB's own tables keep the dotted notation (see `in_memory_column`).
+        DuckDB's own tables keep the dotted notation (see `in_memory_column`). An expression with an operator is in
+        parentheses (`as_operand`), so that it can be written next to another.
         """
         if not self.database_accessor:
-            return quote_reserved(column)
-        return quote_reserved(fetched_name(column, self._fetched(table)))
+            return DUCKDB_DIALECT.operand(column)
+        return DUCKDB_DIALECT.operand(fetched_name(column, self._fetched(table)))
 
     def _where(self, filters: dict[str, dict[str, Any]], table: str | None = None) -> str:
         """Return the WHERE statement of `filters` on `table` (by default the check's), as named in memory."""
@@ -1564,9 +1579,6 @@ class DataQualityCheck(abc.ABC):
                 elif read == self.in_memory_name(column, table):
                     # Not with a `cast`
                     types[read] = type_of(table, column)
-                if read in types:
-                    # Also as a filter writes it
-                    types[_as_operand(read)] = types[read]
         self._column_types = column_types
 
     @contextlib.contextmanager
@@ -2077,7 +2089,7 @@ class DataQualityCheck(abc.ABC):
                 # The name it was fetched under (see `fetched_names`)
                 column = fetched_name(column, names)
                 # else: keep dotted notation for native DuckDB struct support
-            column = _as_operand(dialect.column(column))
+            column = dialect.operand(column, strict=True)
 
             operator = filter_dict.get("operator", "=")
 
@@ -2907,7 +2919,7 @@ class ValueSetCheck(ColumnTransformationCheck):
             if self._known or not dialect.counts_distinct_exactly:
                 return None
             date_column = str((self.date_filter or {}).get("column"))
-            day = day_of(dialect, dialect.column(date_column), self.date_format)
+            day = day_of(dialect, dialect.operand(date_column, strict=True), self.date_format)
             column = self._distinct(column, dialect)
             return self._history_share(column, day, dialect.date_literal(self.date_filter_value), dialect)
         # A set with a number or boolean is compared as text with a text column (see `_matches`)
@@ -4407,10 +4419,18 @@ class MatchRateCheck(TwoTableCheck):
         # (a struct field fetched flattened, `meta_shop`, else as written, `meta.shop`), whatever their names
         # (https://github.com/ottogroup/koality/issues/293)
         pairs = []
+        # An expression of the left table's columns, computed in `lefty`, whose columns may have the names of `righty`'s
+        computed = []
         for index, columns in enumerate(zip(self.join_columns_left, self.join_columns_right, strict=True)):
-            left = f"lefty.{self.in_memory_name(columns[0], self.left_table)}"
+            left = self.in_memory_name(columns[0], self.left_table)
+            path = is_column_path(left)
+            left = f"lefty.{left}" if path else left
             right = self.in_memory_name(columns[1], self.right_table)
-            pairs.append(self._aligned(index, left, right) or (left, right))
+            left, right = self._aligned(index, left, right) or (left, right)
+            if not path:
+                computed.append(f",\n                    {left} AS koality_left_{index}")
+                left = f"lefty.koality_left_{index}"
+            pairs.append((left, right))
         right_column_statement = ",\n    ".join(
             f"{right} AS koality_join_{index}" for index, (_, right) in enumerate(pairs)
         )
@@ -4430,7 +4450,7 @@ class MatchRateCheck(TwoTableCheck):
             ),
             lefty AS (
                 SELECT
-                    *
+                    *{"".join(computed)}
                 FROM
                     {self.table_ref(self.left_table)}
                 {self._where(self.filters_left, self.left_table)}
@@ -4736,14 +4756,7 @@ class ReconciliationCheck(TwoTableCheck):
         # (https://github.com/ottogroup/koality/issues/472)
         aggregate = strip_trailing_semicolons(aggregate, backslash_escapes=dialect.backslash_escapes)
         return [
-            in_sql_code(
-                aggregate,
-                lambda code: CustomSqlCheck.COLUMN_PLACEHOLDER.sub(
-                    lambda match: dialect.column(match.group(1).strip()),
-                    code,
-                ),
-                backslash_escapes=dialect.backslash_escapes,
-            ),
+            _with_columns(aggregate, dialect.operand, backslash_escapes=dialect.backslash_escapes),
         ]
 
     def text_order_error(
@@ -4818,14 +4831,7 @@ class ReconciliationCheck(TwoTableCheck):
 
     def _in_memory_sql(self, sql: str, table: str) -> str:
         """Return `sql` with its `{column:...}` placeholders replaced with the names of `table`'s columns in memory."""
-        return in_sql_code(
-            sql,
-            lambda code: CustomSqlCheck.COLUMN_PLACEHOLDER.sub(
-                lambda match: self.in_memory_name(match.group(1).strip(), table),
-                code,
-            ),
-            backslash_escapes=False,
-        )
+        return _with_columns(sql, lambda column: self.in_memory_name(column, table), backslash_escapes=False)
 
     def remote_query(self, side: Literal["left", "right"], dialect: SqlDialect, table_ref: str) -> str:
         """Return the query of a side's rows (`koality_rows`), aggregate (`koality_value`) and `_scale` at its source.
@@ -6300,7 +6306,7 @@ class FreshnessCheck(SourceQueryCheck):
         `table_ref` is how the source names the table (by default as in DuckDB itself).
         """
         latest = str(self.source_name(self.check_column, dialect, exact=False))
-        raw = dialect.column(self.check_column)
+        raw = dialect.operand(self.check_column)
         # With a cast, also its values as they are: values that can't be converted are its failure, not missing data
         values = f",\n            COUNT({raw}) AS koality_values" if latest != raw else ""
         return f"""
@@ -6322,7 +6328,7 @@ class FreshnessCheck(SourceQueryCheck):
         # Cast with the source's own safe cast, which may parse some text otherwise than DuckDB's: there are no rows
         # to compute it from in DuckDB (https://github.com/ottogroup/koality/issues/455)
         latest = str(self.source_name(self.check_column, dialect, exact=False))
-        raw = dialect.column(self.check_column)
+        raw = dialect.operand(self.check_column)
         if self.last_day is not None:
             day = self.last_day.isoformat()
             other_date_column = self.date_column is not None and _column_key(self.date_column) != _column_key(
@@ -6337,7 +6343,7 @@ class FreshnessCheck(SourceQueryCheck):
             if other_date_column:
                 # Also on the date filter's column: rows of later days don't count, and a partitioned source (e.g.
                 # BigQuery with require_partition_filter) gets a filter on its partition column; not cast
-                date_column = dialect.column(str(self.date_column))
+                date_column = dialect.operand(str(self.date_column), strict=True)
                 conditions.append(
                     self._through_day(dialect, date_column, day)
                     if self.date_format is None
@@ -6659,7 +6665,7 @@ class DateGapCheck(SourceQueryCheck):
         It applies the check's filters, with the window's days instead of the date filter's day (`source_where`).
         `table_ref` is how the source names the table (by default as in DuckDB itself).
         """
-        day = day_of(dialect, dialect.column(self.check_column), self.date_format)
+        day = day_of(dialect, dialect.operand(self.check_column), self.date_format)
         return f"""
         SELECT
             {day} AS koality_day,
@@ -6679,7 +6685,7 @@ class DateGapCheck(SourceQueryCheck):
             self.table,
         )
         where = self.assemble_where_statement(filters, strip_dotted_columns=False, dialect=dialect)
-        day = day_of(dialect, dialect.column(self.check_column), self.date_format)
+        day = day_of(dialect, dialect.operand(self.check_column), self.date_format)
         first, last = (dialect.date_literal(date.isoformat()) for date in (self.first_day, self.last_day))
         window = f"{day} BETWEEN {first} AND {last}"
         return f"{where}\n    AND {window}" if where else f"WHERE\n    {window}"
@@ -6874,11 +6880,11 @@ class CustomSqlCheck(DataQualityCheck):
         """Return `sql` with `{column:...}` (the column as read, see `read_name`), `{table}` and `{where}` replaced."""
 
         def replace(code: str) -> str:
-            code = self.COLUMN_PLACEHOLDER.sub(lambda match: self.read_name(match.group(1).strip()), code)
             # str.replace, not str.format: the SQL may contain other braces, e.g. a struct literal
             return code.replace("{table}", self.table_ref(self.table)).replace("{where}", self.where_statement())
 
         # Not in a string literal or a comment (https://github.com/ottogroup/koality/issues/426)
+        sql = _with_columns(sql, self.read_name, backslash_escapes=False)
         return in_sql_code(sql, replace, backslash_escapes=False)
 
     def assemble_query(self) -> str:

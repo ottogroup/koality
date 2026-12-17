@@ -425,6 +425,9 @@ koality print --config_path checks.yaml -o partition_date=2023-06-15
 ```
 
 Using `print` with overwrites is useful for verifying your overrides are applied correctly before running checks.
+`print` shows `database_setup` with its `-dsv` placeholders, so a variable that isn't given is only a warning; with
+`--show-secrets`, which fills them in, it's an error. Likewise for `explain`, which runs `database_setup` only with
+`--connect` ([#916](https://github.com/ottogroup/koality/issues/916)).
 
 ### 6. Explain Checks and Their SQL
 

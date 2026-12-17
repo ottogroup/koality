@@ -16,7 +16,9 @@ from koality.backends import BigQueryBackend, bigquery_literal
 from koality.models import DatabaseProvider
 from koality.utils import (
     EscapingFormatter,
+    as_operand,
     bound_type,
+    column_name_part,
     escape_control,
     escaped_error,
     escaped_traceback,
@@ -946,3 +948,72 @@ def test_kept_types_describe_each_table_once_as_binding_them_would() -> None:
     ]
     assert bound_type(client, "amount", "t") == "DECIMAL(10,2)"  # ty: ignore[invalid-argument-type]
     assert len(statements) == 8
+
+
+@pytest.mark.parametrize(
+    ("column", "written"),
+    [
+        ("a OR b -- why, or not\n", "(a OR b -- why, or not\n)"),
+        ("a /* , */ OR b", "(a /* , */ OR b)"),
+        ("a -- why\n", "a -- why\n"),
+        # An open comment hides the closing parenthesis, so that the query fails
+        ("a -- why", "(a -- why)"),
+        ("'(' || a", "('(' || a)"),
+        ("(a) + (b)", "((a) + (b))"),
+        ("{'a': a, 'b': 1}.a", "{'a': a, 'b': 1}.a"),
+        ("info.desc", "info.desc"),
+        # A row is never NULL: `a, b IS NULL` fails
+        ("a, b", "a, b"),
+        ("DISTINCT a || b", "DISTINCT a || b"),
+        ("* EXCLUDE (a)", "* EXCLUDE (a)"),
+        ("a + 1 AS b", "a + 1 AS b"),
+        ("a + 1 DESC NULLS LAST", "a + 1 DESC NULLS LAST"),
+        ("a) FILTER (WHERE b", "a) FILTER (WHERE b"),
+        ("amount NULLS FIRST", "amount NULLS FIRST"),
+        ("id ORDER BY amount", "id ORDER BY amount"),
+        # A keyword next to a quoted part
+        ('NOT"flag"', '(NOT"flag")'),
+        ('"a"OR"b"', '("a"OR"b")'),
+        ("\"s\"LIKE'x%'", "(\"s\"LIKE'x%')"),
+        ('"a".b."c"', '"a".b."c"'),
+    ],
+)
+def test_a_column_is_in_parentheses_if_it_has_an_operator(column: str, written: str) -> None:
+    """But not what isn't one value, which only some SQL takes (https://github.com/ottogroup/koality/issues/871).
+
+    A filter's (`strict`) is, so that it's an error there.
+    """
+    assert as_operand(column) == written
+    plain = column in ("a -- why\n", "info.desc", "{'a': a, 'b': 1}.a", '"a".b."c"')
+    assert as_operand(column, strict=True) == (column if plain else f"({column})")
+
+
+def test_the_operand_of_a_source_is_by_the_configured_column() -> None:
+    """In parentheses by the configured column's doubled quotes (https://github.com/ottogroup/koality/issues/871)."""
+    column = "length(replace(a, '''', '')) * length(replace(b, '''', ''))"
+
+    written = BigQueryBackend(duckdb.connect(), "bq", None).operand(column)
+
+    assert written == f"({column})"
+
+
+@pytest.mark.parametrize(
+    ("column", "part"),
+    [
+        # As before: a name's last part, also with `$` or a combining mark, or of an expression ending in a name
+        ("a$b", "a$b"),
+        ("e\u0301tat", "e\u0301tat"),
+        ("amount_€", "amount_€"),
+        ('meta."my.x"', "my_x"),
+        ("items[1].x", "x"),
+        ("*", "*"),
+        # An expression's words, which was a parser error (https://github.com/ottogroup/koality/issues/916)
+        ("upper(code)", "upper_code"),
+        ("id::VARCHAR", "id_VARCHAR"),
+        ("1 + a", "_1_a"),
+        ("amount * 1.5", "amount_1_5"),
+    ],
+)
+def test_a_metric_name_s_column_part(column: str, part: str) -> None:
+    """Is a name, so that the check's query takes it as its alias."""
+    assert column_name_part(column) == part

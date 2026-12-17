@@ -70,9 +70,18 @@ def test_print_show_secrets(config_path: Path) -> None:
     assert SECRET in result.output
 
 
-def test_print_still_requires_variables(config_path: Path) -> None:
-    """Test that undefined variables are still reported, although their values are not printed."""
-    result = CliRunner().invoke(cli, ["print", "--config_path", str(config_path)], env={"DATABASE_SETUP_VARIABLES": ""})
+def test_print_still_reports_undefined_variables(config_path: Path) -> None:
+    """Undefined variables are a warning, the placeholders printed; an error where they'd be filled in.
+
+    https://github.com/ottogroup/koality/issues/916
+    """
+    env = {"DATABASE_SETUP_VARIABLES": ""}
+    result = CliRunner().invoke(cli, ["print", "--config_path", str(config_path)], env=env)
+
+    assert result.exit_code == 0
+    assert "Warning: database_setup's ${TOKEN} isn't given" in result.output
+
+    result = CliRunner().invoke(cli, ["print", "--config_path", str(config_path), "--show-secrets"], env=env)
 
     assert result.exit_code != 0
     assert "TOKEN" in result.output

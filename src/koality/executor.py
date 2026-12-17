@@ -85,6 +85,7 @@ from koality.utils import (
     DUCKDB_DIALECT,
     SqlDialect,
     TypedDialect,
+    as_operand,
     attached_databases,
     bound_type,
     day_of,
@@ -849,19 +850,13 @@ def _is_plain_name(column: str) -> bool:
     return all(_PLAIN_NAME.fullmatch(part) for part in column.split("."))
 
 
-#: Problems of a filter column (see `_parsed_condition`) whose query may still bind, reading it otherwise than meant
-_MORE_THAN_ONE_EXPRESSION = "more than one expression"
-_HIDDEN_BY_COMMENT = "a line comment hides the rest of the run's line"
-
-
 @functools.lru_cache(maxsize=1024)
 def _parsed_condition(column: str) -> dict[str, Any] | str | None:
     """Return a filter's condition on `column` as DuckDB parses it (JSON); why the run can't read it; or None.
 
-    Not `"amount" x` (an alias in a select list), `amount > 0` (a chained comparison with the value), more
-    than one expression (e.g. `d LIMIT 1`), a parameter (`$1`), a semicolon, an aggregate or a window function, or a
-    line comment, which hides the rest of the run's line. None if DuckDB can't take the text at all (e.g. a lone
-    surrogate).
+    Not `"amount" x` (an alias in a select list), more than one expression (e.g. `d LIMIT 1`), a parameter (`$1`), a
+    semicolon, an aggregate or a window function, or a line comment, which hides the rest of the run's line. None if
+    DuckDB can't take the text at all (e.g. a lone surrogate).
     """
     try:
         with duckdb.connect() as connection:
@@ -870,17 +865,22 @@ def _parsed_condition(column: str) -> dict[str, Any] | str | None:
                 (serialized,) = connection.execute("SELECT json_serialize_sql($sql)", {"sql": sql}).fetchone()  # ty:ignore[not-iterable]
                 return json.loads(serialized)
 
+            # At byte offsets
+            encoded = column.encode()
+            tokens = [encoded[position:].decode(errors="replace") for position, _ in duckdb.tokenize(column)]
+            if any(token.startswith(";") for token in tokens):
+                return "a semicolon, which ends the run's statement"
+            # Not one ending at a line break in the column, e.g. of a YAML block
+            if any(token.startswith("--") and not any(end in token for end in "\r\n") for token in tokens):
+                return "a line comment hides the rest of the run's line"
             # As a filter compares it with its value
-            parsed = parse(f"SELECT 1 WHERE {column} = 1")
+            parsed = parse(f"SELECT 1 WHERE {as_operand(column, strict=True)} = 1")
             if parsed["error"]:
                 return str(parsed.get("error_message") or parsed.get("error_type"))
             node = parsed["statements"][0]["node"]
             condition = node.pop("where_clause", None)
             bare = parse("SELECT 1 WHERE 1 = 1")["statements"][0]["node"]
             bare.pop("where_clause", None)
-            # At byte offsets
-            encoded = column.encode()
-            tokens = [encoded[position:].decode(errors="replace") for position, _ in duckdb.tokenize(column)]
             # Of DuckDB's own: not one also a scalar function's or a macro's name
             aggregates = {"unnest", "grouping", "grouping_id"} | {
                 name
@@ -891,11 +891,10 @@ def _parsed_condition(column: str) -> dict[str, Any] | str | None:
                 ).fetchall()
             }
             problems = {
-                _MORE_THAN_ONE_EXPRESSION: len(parsed["statements"]) != 1 or node != bare,
+                "more than one expression": len(parsed["statements"]) != 1 or node != bare,
                 "a parameter, which the run doesn't set": any(
                     expression.get("class") == "PARAMETER" for expression in _json_objects(condition)
                 ),
-                "a semicolon, which ends the run's statement": any(token.startswith(";") for token in tokens),
                 # Not in a subquery, whose own SELECT may aggregate
                 "an aggregate or a window function, which a filter (WHERE) can't take": not any(
                     expression.get("class") == "SUBQUERY" for expression in _json_objects(condition)
@@ -905,15 +904,11 @@ def _parsed_condition(column: str) -> dict[str, Any] | str | None:
                     or (expression.get("class") == "FUNCTION" and expression.get("function_name") in aggregates)
                     for expression in _json_objects(condition)
                 ),
-                # Not one ending at a line break in the column, e.g. of a YAML block
-                _HIDDEN_BY_COMMENT: any(
-                    token.startswith("--") and not any(end in token for end in "\r\n") for token in tokens
-                ),
             }
             if problem := next((problem for problem, found in problems.items() if found), None):
                 return problem
             return condition
-    except duckdb.Error:
+    except (duckdb.Error, UnicodeError):
         return None
 
 
@@ -984,9 +979,6 @@ def _expression_columns(column: str) -> list[str]:
     if _is_plain_name(column):
         return []
     parsed = _parsed_condition(column)
-    if isinstance(parsed, str):
-        # A comparison (e.g. `id > 3`, a key column), which a filter can't compare with its value
-        parsed = _parsed_condition(f"({column})")
     if not isinstance(parsed, dict):
         return []
     is_name = (parsed.get("left") or {}).get("class") == "COLUMN_REF" and not column.lstrip().startswith("(")
@@ -1480,8 +1472,9 @@ def _values_query(
     (`koality_rows`) and aggregates, at most `limit` rows; without, how many values there are (`koality_values`).
     """
     condition, _ = _group_condition(filter_group, backend, table)
-    identifier = key = backend.column(column)
-    if backend.for_table(table).type_of(identifier) == "VARIANT":
+    dialect = backend.for_table(table)
+    identifier = key = dialect.operand(column)
+    if dialect.type_of(identifier) == "VARIANT":
         # One of its equal numbers, whose filter selects them all
         identifier, key = f"MIN({identifier})", distinct_key(identifier)
     where = f"WHERE {condition}" if condition else ""
@@ -1855,7 +1848,7 @@ def _group_condition(
         if name != "__date_range__":
             filters[name] = cfg
             continue
-        column = day_of(dialect, dialect.column(str(cfg["column"])), cfg.get("format"))
+        column = day_of(dialect, dialect.operand(str(cfg["column"]), strict=True), cfg.get("format"))
         start, end = cfg["value"]
         if start:
             ranges.append(f"{column} BETWEEN {backend.date_literal(start)} AND {backend.date_literal(end)}")
@@ -4206,8 +4199,7 @@ class CheckExecutor:
         """Return the problems of `columns` of `table` at `accessor` that `check` reads, looked up by name.
 
         All of them where the source can't bind a query (see `find_missing_columns`); otherwise only the diagnostics'
-        key columns, and a filter column read as written whose query binds, but reads it otherwise (more than one
-        expression, or a line comment). `tables` caches each table's lower-cased columns, or why it can't be read.
+        key columns. `tables` caches each table's lower-cased columns, or why it can't be read.
         """
         where = "" if accessor.lower() == self.config.database_accessor.lower() else f" (in '{accessor or 'DuckDB'}')"
         try:
@@ -4215,18 +4207,12 @@ class CheckExecutor:
         except DatabaseError:
             # A database that isn't attached, which its table's lookup (or binding) reports
             as_written = set()
-        problems = []
         # Not where the source can't bind, nor a check not bound in DuckDB as a source of it can't tell its query's
         # columns (e.g. BigQuery's dry run), at its other sources
         bound = accessor.lower() not in self._unbindable and (
             id(check) not in self._unbound_checks or accessor.lower() in self._untyped
         )
         if bound:
-            problems = [
-                f"{label}: column '{column}' of table '{table}'{where} isn't valid SQL here: {problem}"
-                for column in sorted(as_written & columns)
-                if (problem := _parsed_condition(column)) in (_MORE_THAN_ONE_EXPRESSION, _HIDDEN_BY_COMMENT)
-            ]
             # Read by its diagnostics (key columns, a CustomSqlCheck's `columns` its query needn't read), which a run
             # lists in them without failing; fetched with a database_accessor
             columns = (
@@ -4237,7 +4223,7 @@ class CheckExecutor:
             )
             as_written = set()
             if not columns:
-                return problems
+                return []
         if (accessor, table) not in tables:
             try:
                 found = self.backend_of(accessor).columns(table)
@@ -4250,9 +4236,8 @@ class CheckExecutor:
         available = tables[accessor, table]
         if isinstance(available, str):
             # Bound, its binding reported it
-            return problems if bound else [f"{label}: table '{table}'{where} can't be read: {available}"]
-        problems.extend(self._column_problems(label, table, where, columns, available, as_written=as_written))
-        return problems
+            return [] if bound else [f"{label}: table '{table}'{where} can't be read: {available}"]
+        return self._column_problems(label, table, where, columns, available, as_written=as_written)
 
     @staticmethod
     def _column_problems(
@@ -4405,18 +4390,9 @@ class CheckExecutor:
         filters' columns and its own (e.g. a ReconciliationCheck's aggregate's `{column:...}` columns) there.
         """
         accessor = self.config.database_accessor
-        # Filter columns the run can't compare with a value (e.g. `amount > 0`), reported as they are
-        unreadable = {
-            column
-            for filters in (check.filters, getattr(check, "filters_left", {}), getattr(check, "filters_right", {}))
-            for column in _filter_columns(filters, fetched=fetched)
-            if fetched and isinstance(_parsed_condition(column), str)
-        }
         read = {
             # Of an expression, the columns fetched for it (`data_requirements`)
-            (accessor, table): _with_expression_columns(columns - unreadable) | (columns & unreadable)
-            if fetched
-            else columns
+            (accessor, table): _with_expression_columns(columns) if fetched else columns
             for table, columns in _required_columns(check, fetched=fetched).items()
         }
         if isinstance(check, TwoTableCheck):

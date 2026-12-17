@@ -37,6 +37,7 @@ from koality.utils import (
     SqlDialect,
     column_names,
     filter_values,
+    has_comparison,
     identifier_selects,
     qualify_table_name,
     quote_identifier,
@@ -397,6 +398,10 @@ class DuckDBBackend(Backend):
         (https://github.com/ottogroup/koality/issues/885, https://github.com/ottogroup/koality/issues/898,
         https://github.com/ottogroup/koality/issues/902), and with a value that isn't text on a MySQL text column of a
         binary collation, which a query sent whole compares as MySQL does (https://github.com/ottogroup/koality/issues/917).
+
+        A column that's a comparison of its own (`ci != 'ok'`, `value: true`) is "none" for MySQL, MariaDB and
+        Postgres: DuckDB pushes the comparison, whose literals and columns these checks don't see as the filter's
+        value and operator (https://github.com/ottogroup/koality/issues/871).
         """
         at_source = SqlDialect.filter_at_source(self.for_table(table), config, table)
         values = filter_values(config)
@@ -405,7 +410,12 @@ class DuckDBBackend(Backend):
         if at_source == "none" or config.get("type") == "date" or names_only or all(v is None for v in values):
             return at_source
         types = self._catalog_types_of(table)
-        if types & _BACKSLASH_ESCAPES and any(isinstance(value, str) and "\\" in value for value in values):
+        column = config.get("column")
+        compared = (
+            types & (_BACKSLASH_ESCAPES | _FLOAT_IN_DOUBLE) and isinstance(column, str) and has_comparison(column)
+        )
+        escaped = types & _BACKSLASH_ESCAPES and any(isinstance(value, str) and "\\" in value for value in values)
+        if compared or escaped:
             return "none"
         # MySQL compares a column with TRUE as a number (`'true' = TRUE` is false), DuckDB casts the column to a
         # BOOLEAN; its BOOLEANs are TINYINT(1)s and BIT(1)s, compared there as numbers too
@@ -413,7 +423,6 @@ class DuckDBBackend(Backend):
             "mysql" in types and any(isinstance(value, bool) for value in values)
         ):
             return "none"
-        column = config.get("column")
         if table is None or not types & _TYPED_SOURCES or not isinstance(column, str):
             return at_source
         kinds = self._column_kinds_of(table, types)

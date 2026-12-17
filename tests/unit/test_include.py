@@ -320,6 +320,32 @@ def test_a_symlink_out_of_the_configurations_directory_is_read_only_if_allowed(
     assert read("[bundles/*.yaml]", include_outside=True) == ["own", "a", "x"]
 
 
+def test_a_directory_symlinked_out_of_the_configurations_directory_that_double_star_finds_is_warned_of(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """As one the pattern's other parts match, its bundles left out (https://github.com/ottogroup/koality/issues/916)."""
+    config_path = _write(tmp_path, {"secret/x.yaml": _bundle("x"), "dqm/bundles/a.yaml": _bundle("a")})
+    link = config_path.parent / "bundles" / "outdir"
+    try:
+        link.symlink_to(tmp_path / "secret", target_is_directory=True)
+        (config_path.parent / "bundles" / "outfile").symlink_to(tmp_path / "secret" / "x.yaml")
+    except OSError:
+        pytest.skip("no symlinks")
+    config_path.write_text(MAIN.replace("INCLUDE", "['**/*.yaml']"))
+
+    for _ in range(2):
+        caplog.clear()
+        assert _names(Config.from_yaml(config_path.read_text(), path=config_path)) == ["own", "a"]
+        # Once each, whatever it points to, which isn't read: a directory, a file
+        assert sorted(message.split(",")[0] for message in caplog.messages) == [
+            f"include leaves out {str(link)!r}",
+            f"include leaves out {str(link.with_name('outfile'))!r}",
+        ]
+    included = Config.from_yaml(config_path.read_text(), path=config_path, include_outside=True)
+    assert _names(included) == ["own", "a", "x"]
+
+
 def test_a_configuration_that_is_a_symlink_out_of_its_directory_includes_its_neighbours(tmp_path: Path) -> None:
     """Its own file isn't read (https://github.com/ottogroup/koality/issues/777)."""
     config_path = _write(tmp_path, {"dqm/a.yaml": _bundle("a")}, "'*.yaml'")
