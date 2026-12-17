@@ -419,3 +419,113 @@ def test_bin_edges_brute_force() -> None:
             if checked:
                 psi = _binned_psi(conn, n, bins, checked, "CAST({} AS DOUBLE)")
                 assert psi == pytest.approx(_exact_binned_psi(n, bins, checked)), (bins, n)
+
+
+#: Reference values whose lowest bin of 10 (and of 2) one value fills: a constant, a frequent minimum, a frequent value
+#: above a rare minimum
+FILLED = pytest.mark.parametrize(
+    "reference",
+    [
+        [5] * 20,
+        [0] * 990 + list(range(1, 11)),
+        [0] * 95 + [10] * 5,
+        [0] * 5 + [10] * 95,
+        [0] * 5 + [10] * 94 + [20],
+        # The lowest edge is between the two values
+        [0] * 50 + [10] * 50,
+    ],
+    ids=["constant", "mostly-0", "95-5", "5-95", "5-94-1", "50-50"],
+)
+
+
+def _binned(
+    reference: list[float],
+    checked: list[float],
+    bins: int = 10,
+    as_type: str = "DOUBLE",
+    setup: str = "",
+) -> float:
+    days = (("2024-01-09", reference), ("2024-01-10", checked))
+    rows = " UNION ALL ".join(
+        f"SELECT DATE '{day}' AS d, 'A' AS shop, unnest({values!r}::DOUBLE[]) AS x" for day, values in days
+    )
+    value = {"DATE": "DATE '2024-06-01' + CAST(x AS INTEGER)"}.get(as_type, f"CAST(x AS {as_type})")
+    conn = duckdb.connect()
+    conn.execute(f"{setup}CREATE TABLE events AS SELECT d, shop, {value} AS x FROM ({rows})")  # noqa: S608
+    config = _config("", _drift(check_column="x", bins=bins))
+    (result,) = CheckExecutor(config, duckdb_client=conn, send_alerts=False).run()
+    return result["VALUE"]
+
+
+@FILLED
+@pytest.mark.parametrize("bins", [2, 10])
+@pytest.mark.parametrize("as_type", ["DOUBLE", "DECIMAL(9, 2)", "DATE", "VARIANT"])
+def test_values_beyond_the_reference_days_drift_in_both_directions(
+    reference: list[float],
+    bins: int,
+    as_type: str,
+) -> None:
+    """Values below the smallest one were in its bin: a constant column that dropped had a PSI of 0.
+
+    https://github.com/ottogroup/koality/issues/863
+    """
+    assert _binned(reference, reference, bins, as_type) == 0
+    assert _binned(reference, [-100] * 50, bins, as_type) > 5
+    assert _binned(reference, [100] * 50, bins, as_type) > 2
+
+
+@FILLED
+def test_values_within_the_reference_days_range_keep_their_bins(reference: list[float]) -> None:
+    """Only values below the smallest one have a bin of their own."""
+    checked = [value for value in reference for _ in range(3)] + [max(reference)] * 10
+    # The bins: above the frequent value, or up to it
+    frequent = max(reference, key=reference.count)
+    above, expected = (sum(value > frequent for value in values) / len(values) for values in (checked, reference))
+
+    assert _binned(reference, checked) == pytest.approx(_psi([(1 - above, 1 - expected), (above, expected)]))
+
+
+@pytest.mark.parametrize("bins", [2, 10])
+def test_the_lowest_of_balanced_values_that_drops_drifts(bins: int) -> None:
+    """It has a bin's share, though the lowest edge is between it and the next."""
+    reference = [value for value in range(bins) for _ in range(50)]
+
+    assert _binned(reference, [value or -100 for value in reference], bins) > 0.2
+
+
+def test_a_frequent_minimum_that_drops_drifts_whatever_the_sessions_order() -> None:
+    """The lowest bin is the lowest one also with `default_order` DESC."""
+    reference = [*[0] * 50, *range(50, 100)]
+    checked = [value or -5 for value in reference]
+
+    assert _binned(reference, checked, setup="SET default_order = 'DESC'; ") == _binned(reference, checked) > 5
+
+
+def test_a_single_reference_value_that_changes_drifts() -> None:
+    """One row is a constant too."""
+    assert _binned([5], [1]) > 5
+
+
+@pytest.mark.parametrize("rows", [100, 101])
+@pytest.mark.parametrize("nanoseconds", [123456789, 123456389])
+@pytest.mark.parametrize("seconds", [-300, 300])
+def test_a_constant_timestamp_ns_that_changes_drifts(rows: int, nanoseconds: int, seconds: int) -> None:
+    """QUANTILE_CONT cuts an edge between two of them to the microsecond, beside the value they both have."""
+    conn = duckdb.connect()
+    day = 1_700_000_000_000_000_000 + nanoseconds
+    conn.execute(
+        "CREATE TABLE events AS "  # noqa: S608
+        f"SELECT DATE '2024-01-09' AS d, 'A' AS shop, make_timestamp_ns({day}) AS x FROM range({rows}) "
+        f"UNION ALL SELECT DATE '2024-01-10', 'A', make_timestamp_ns({day + seconds * 10**9}) FROM range(50)",
+    )
+    config = _config("", _drift(check_column="x", bins=10))
+
+    (result,) = CheckExecutor(config, duckdb_client=conn, send_alerts=False).run()
+
+    assert result["VALUE"] > 5
+
+
+@pytest.mark.parametrize("rows", [5, 10, 100])
+def test_a_value_below_a_continuous_columns_smallest_is_in_the_lowest_bin(rows: int) -> None:
+    """Where no value fills the lowest bin, a few values below it aren't a drift, e.g. of a price's rare low ones."""
+    assert _binned(list(range(rows)), [-5, *range(1, rows)]) == 0

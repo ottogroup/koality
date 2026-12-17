@@ -434,6 +434,17 @@ Types of changes:
   `koality validate --connect` reports it. A `DriftCheck` with `method: ks` is an `ERROR` only if the column's text puts
   numbers in another order, which only a run finds. Nothing is cast implicitly
   ([#837](https://github.com/ottogroup/koality/issues/837))
+- **BREAKING:** A `FreshnessCheck` with only an `upper_threshold` and `reference: now` (or no date filter) is an `ERROR`
+  if the column's latest value is more than a day in the future: its negative age is below any `upper_threshold`, so one
+  row of `2099-01-01` passed a table whose loads had stopped. If the column may be in the future, e.g. a planned date,
+  set a `lower_threshold` (or a negative `upper_threshold`), which then judges the age as before; else leave such rows
+  out with a filter. Up to a day ahead, e.g. of a clock that is off, the age is compared as before
+  ([#865](https://github.com/ottogroup/koality/issues/865))
+- A `DriftCheck` with `bins` gives values below the reference days' smallest a bin of their own if one repeated value
+  alone fills the lowest bin (at least `1 / bins` of the reference days' values): they were in its bin, so a constant
+  column that dropped had a PSI of 0. Where the checked day has such values, its PSI rises, e.g. by 0.05 for 1% of them
+  and by 18.4 for 100%, and so does the history of `adaptive_thresholds`; without any, or where no value fills the
+  lowest bin (e.g. of most prices), it's as before ([#863](https://github.com/ottogroup/koality/issues/863))
 
 ### Deprecated
 
@@ -458,6 +469,8 @@ Types of changes:
   widened. To tell the rows apart, an `INSERT_TIMESTAMP` is now in whole milliseconds, 1.x's has microseconds: a
   `result_table` whose column doesn't keep them (one you created or copied; koality creates it with them) gets no
   wider thresholds ([#862](https://github.com/ottogroup/koality/issues/862))
+- A `FreshnessCheck` of a `TIME` or `INTERVAL` column, which has no day, is an `ERROR`, not the hours since 1970
+  ([#868](https://github.com/ottogroup/koality/issues/868))
 - A `FreshnessCheck` of a `TIMESTAMPTZ_NS` column (DuckDB 2's timestamp with a time zone and nanoseconds, e.g. an Arrow
   one's, so likely Snowflake's `TIMESTAMP_LTZ` and `TIMESTAMP_TZ`) isn't an error any more, and it, a `LagCheck`, the
   diagnostics, `each` with `value: "*"` and a `result_table`'s `INSERT_TIMESTAMP` treat one as a `TIMESTAMPTZ`

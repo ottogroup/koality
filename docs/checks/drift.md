@@ -48,6 +48,11 @@ other filters (e.g. an identifier filter) apply to both. The value isn't rounded
   `(n - 1) * i / bins`, is computed in integers: a whole one is the value there exactly, another a number's
   interpolation between the two values around it (a date's or time's, DuckDB's `QUANTILE_CONT`)
   ([#703](https://github.com/ottogroup/koality/issues/703)). 0 means the same shares.
+
+  If one repeated value alone fills the lowest bin (the largest value in it is at least `1 / bins` of the reference
+  days' values, e.g. of a constant or a column that is mostly 0), values below the reference days' smallest are a bin of their own, whose
+  expected share is 0: they would hide in the frequent value's share, so that a constant column that drops had a PSI
+  of 0 ([#863](https://github.com/ottogroup/koality/issues/863)).
 - **`ks`:** the largest difference between the two cumulative distributions, from 0 (the same) to 1 (no overlap), for
   a column whose values are ordered (numbers, dates). It measures how far apart the distributions are, not how
   significant the difference is.
