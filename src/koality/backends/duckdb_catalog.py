@@ -59,6 +59,14 @@ _COLLATED_DISTINCT = frozenset({"mssql", "mysql"})
 # some expressions wrongly (`SqlDialect.evaluates_scans`, https://github.com/ottogroup/koality/issues/580; reported as
 # https://github.com/altertable-ai/duckdb-clickhouse/issues/7)
 _UNSIZED_SCANS = frozenset({"clickhouse"})
+# Types of attached databases whose extension caches their catalog without expiry (`mssql_catalog_cache_ttl` 0), so a
+# table another session created isn't found until it's refreshed (https://github.com/ottogroup/koality/issues/900)
+_CACHED_CATALOGS = frozenset({"mssql"})
+# Types of attached databases whose extension computes a query on its tables otherwise than DuckDB
+# (`SqlDialect.computes_scans`): MySQL's sends it whole to MySQL (also MariaDB's,
+# https://github.com/ottogroup/koality/issues/891), SQL Server's loses a filter of a CTE read twice
+# (https://github.com/ottogroup/koality/issues/901)
+_UNFAITHFUL_SCANS = frozenset({"mysql", "mssql"})
 # Types of attached databases whose extension writes a text value into the filter it pushes into its scan without
 # escaping a backslash, which the source may read as an escape: MySQL and MariaDB always, Postgres with
 # standard_conforming_strings off (https://github.com/ottogroup/koality/issues/701,
@@ -181,8 +189,9 @@ class _Insert(NamedTuple):
     columns: dict[str, str]
     insert_timestamp: dt.datetime
     timestamp: str
-    # The path and type of the attached database `target` is in (see `DuckDBBackend._database_of`)
+    # The path and type of the attached database `target` is in (see `DuckDBBackend._database_of`), and its name
     database: tuple[str | None, str | None]
+    catalog: str | None
 
 
 def _lock_problem(error: duckdb.Error) -> str | None:
@@ -278,6 +287,7 @@ class DuckDBBackend(Backend):
         self.compares_text_exactly = catalog_type not in _COLLATED_LITERALS
         self.counts_distinct_exactly = catalog_type not in _COLLATED_DISTINCT
         self.evaluates_scans = catalog_type not in _UNSIZED_SCANS
+        self.computes_scans = catalog_type not in _UNFAITHFUL_SCANS
         self._catalog_types: dict[str | None, frozenset[str]] = {}
         self._column_kinds: dict[str, dict[str, set[str]] | None] = {}
         # The table it writes SQL on (`for_table`), and the types of its columns compared with a value (`type_of`)
@@ -307,8 +317,8 @@ class DuckDBBackend(Backend):
     def for_table(self, table: str | None) -> "DuckDBBackend":
         """Return this backend as it computes a check's value on `table`, by the type of the database it's in.
 
-        `compares_text_exactly`, `counts_distinct_exactly`, `evaluates_scans`, `is_text` and `magnitude` are the
-        accessor's and those of the type of the database `table` is in, or of a DuckDB view's tables
+        `compares_text_exactly`, `counts_distinct_exactly`, `evaluates_scans`, `computes_scans`, `is_text` and
+        `magnitude` are the accessor's and those of the type of the database `table` is in, or of a DuckDB view's tables
         (`_catalog_types_of`), e.g. SQL Server's collation for a table qualified into an attached SQL Server while the
         accessor is a DuckDB file
         (https://github.com/ottogroup/koality/issues/715). `type_of` tells the types of `table`'s columns.
@@ -317,6 +327,7 @@ class DuckDBBackend(Backend):
         exactly = self.compares_text_exactly and not types & _COLLATED_LITERALS
         distinct = self.counts_distinct_exactly and not types & _COLLATED_DISTINCT
         evaluates = self.evaluates_scans and not types & _UNSIZED_SCANS
+        computes = self.computes_scans and not types & _UNFAITHFUL_SCANS
         dialect = copy.copy(self)
         dialect._table = table  # noqa: SLF001
         dialect.compares_text_exactly, dialect.counts_distinct_exactly, dialect.evaluates_scans = (
@@ -324,6 +335,7 @@ class DuckDBBackend(Backend):
             distinct,
             evaluates,
         )
+        dialect.computes_scans = computes
         return dialect
 
     def forget_types(self) -> None:
@@ -934,7 +946,8 @@ class DuckDBBackend(Backend):
         target = self._target(table, what)
         column_definitions = ", ".join(f"{quote_identifier(name)} {type_}" for name, type_ in columns.items())
         try:
-            database = self._database_of(table)
+            catalog, path, type_, _ = self._attached_database(table)
+            database = (path, type_)
             # A table made otherwise may have a TIMESTAMP WITH TIME ZONE, which DuckDB would read a naive value into in
             # the session's time zone (https://github.com/ottogroup/koality/issues/684)
             with_time_zone = False
@@ -960,6 +973,7 @@ class DuckDBBackend(Backend):
             (now.astimezone(dt.UTC) if now.tzinfo else now).replace(tzinfo=None),
             "timezone('UTC', ?::TIMESTAMP)" if with_time_zone else "?::TIMESTAMP",
             database,
+            catalog,
         )
 
     def _target(self, table: str, what: str) -> str:  # noqa: ARG002
@@ -982,7 +996,16 @@ class DuckDBBackend(Backend):
             return
         try:
             _retrying_locks(lambda: self.duckdb_client.execute(insert.create))
-        except duckdb.Error:
+        except duckdb.Error as create_error:
+            if insert.database[1] in _CACHED_CATALOGS:
+                # Its extension's catalog of the database, read once, doesn't know a table another run created since
+                # (https://github.com/ottogroup/koality/issues/900); if it can't be refreshed, the CREATE's error stands
+                try:
+                    self.duckdb_client.execute("SELECT mssql_refresh_cache(?)", [insert.catalog]).fetchall()
+                except duckdb.InterruptException:
+                    raise
+                except duckdb.Error:
+                    raise create_error from None
             if not self._table_exists(insert.target):
                 raise
             log.info("%s was created by another session meanwhile", insert.target)

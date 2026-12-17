@@ -430,9 +430,9 @@ def _name_copies(
 ) -> dict[str, tuple[list[DataQualityCheck], set[frozenset]]]:
     """Have the checks read the rows a run without a database_accessor stages of their table; return those copies.
 
-    Of a table whose source applies a check's filter otherwise, by table, with the checks reading it and their filter
-    groups (see `CheckExecutor._stage_direct_copies`, https://github.com/ottogroup/koality/issues/713,
-    https://github.com/ottogroup/koality/issues/770).
+    Of a table whose source applies a check's filter or computes its query otherwise, by table, with the checks reading
+    it and their filter groups (see `CheckExecutor._stage_direct_copies`, https://github.com/ottogroup/koality/issues/713,
+    https://github.com/ottogroup/koality/issues/770, https://github.com/ottogroup/koality/issues/891).
     """
     copies = _inexact_readers(checks, backend)
     for index, (table, (readers, _)) in enumerate(copies.items()):
@@ -450,9 +450,7 @@ def _copy_entries(
     """Return the entries of the queries staging `copies` (see `_name_copies`), with the checks reading each."""
     entries = []
     for index, (table, (readers, groups)) in enumerate(copies.items()):
-        label = (
-            f"{table} (rows for the filters its source applies otherwise, as {direct_copy_ref('', index, table)[0]})"
-        )
+        label = f"{table} (rows staged for its checks, as {direct_copy_ref('', index, table)[0]})"
         query = functools.partial(direct_copy_query, table, readers, groups, backend, columns_known=connected)
         entries.append(
             {**_fetch_entry(label, query, backend, connected=connected), "read_by": [check.name for check in readers]},

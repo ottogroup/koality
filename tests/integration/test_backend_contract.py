@@ -238,6 +238,11 @@ SERVICE_BACKENDS = [
     # Read without a database_accessor, where DuckDB evaluates some expressions wrongly on the extension's scan
     # (https://github.com/ottogroup/koality/issues/580)
     Backend("clickhouse_direct", accessor="", has_structs=False, service="clickhouse_service", table_prefix="src."),
+    # Read without a database_accessor, where MySQL's extension sends a whole query to MySQL
+    # (https://github.com/ottogroup/koality/issues/891) and SQL Server's loses a filter of a CTE read twice
+    # (https://github.com/ottogroup/koality/issues/901)
+    Backend("mysql_direct", accessor="", has_structs=False, service="mysql_service", table_prefix="src."),
+    Backend("sqlserver_direct", accessor="", has_structs=False, service="sqlserver_service", table_prefix="src."),
     Backend("oracle", accessor="src", has_structs=False, service="oracle_service"),
     Backend("oracle_oci", accessor="src", has_structs=False, service="oracle_oci_service"),
 ]
@@ -2752,6 +2757,7 @@ RACE_RUNS = 8
         ("postgres_service", "CALL postgres_execute('src', 'DROP TABLE IF EXISTS {table}')"),
         ("mysql_service", "CALL mysql_execute('src', 'DROP TABLE IF EXISTS {table}')"),
         ("mariadb_service", "CALL mysql_execute('src', 'DROP TABLE IF EXISTS {table}')"),
+        ("sqlserver_service", "SELECT mssql_exec('src', 'DROP TABLE IF EXISTS {table}')"),
     ],
 )
 def test_runs_creating_result_and_keys_tables_together_all_persist(
@@ -2763,6 +2769,8 @@ def test_runs_creating_result_and_keys_tables_together_all_persist(
 
     Postgres fails a CREATE TABLE IF NOT EXISTS racing another's (https://github.com/ottogroup/koality/issues/678), and
     MySQL's extension sends it as a DROP TABLE IF EXISTS and a CREATE, which dropped another run's table with its rows.
+    SQL Server's extension caches the catalog, where another run's table isn't found until it's refreshed
+    (https://github.com/ottogroup/koality/issues/900).
     """
     setup = request.getfixturevalue(service).database_setup
     day = dt.date(2024, 1, 10)
@@ -4392,6 +4400,153 @@ def test_a_backslash_value_at_mysql_without_an_accessor_or_through_a_view_select
         "ts_freshness_hours": 15.0,
     }
     assert results == dict.fromkeys(("src.paths", "v", '"v of v"'), expected)
+
+
+@pytest.mark.services
+@pytest.mark.parametrize("service", ["mysql_service", "mariadb_service"])
+def test_a_mysql_table_without_an_accessor_gives_duckdb_s_values(
+    service: str,
+    request: pytest.FixtureRequest,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """Its checks read staged rows, as with an accessor, not MySQL's result of their whole query.
+
+    Which follows its collation, where 'ab1' and 'AB1' are one value, and reads text as a number
+    (https://github.com/ottogroup/koality/issues/891).
+    """
+    setup = request.getfixturevalue(service).database_setup
+    conn = _connect(setup)
+    try:
+        for statement in (
+            "DROP TABLE IF EXISTS codes",
+            "CREATE TABLE codes (d DATE, code VARCHAR(10), shop VARCHAR(5), amount INT, reading VARCHAR(20))",
+            (
+                "INSERT INTO codes VALUES ('2024-01-10', 'ab1', 'DE', 1, '10.5'), "
+                "('2024-01-10', 'AB1', 'DE', 2, 'n/a'), ('2024-01-10', 'Ab1', 'de', NULL, '2024-01-10'), "
+                "('2024-01-10', 'xy2', 'de', NULL, '1'), "
+                "('2024-01-10', 'XY2', 'FR', 5, '2'), ('2024-01-10', 'zz3', 'fr ', NULL, '3')"
+            ),
+        ):
+            conn.execute(f"CALL mysql_execute('src', {sql_literal(statement)})")
+    finally:
+        conn.close()
+    checks = [
+        {"check_type": "DuplicateCheck", "check_column": "code"},
+        {"check_type": "CountCheck", "check_column": "code", "distinct": True},
+        {"check_type": "OccurrenceCheck", "check_column": "code", "max_or_min": "max"},
+        {
+            "check_type": "CustomSqlCheck",
+            "name": "distinct_codes",
+            "sql": "SELECT COUNT(DISTINCT {column:code}) FROM {table} {where}",
+        },
+        {"check_type": "AverageCheck", "check_column": "reading"},
+        {
+            "check_type": "NullRatioCheck",
+            "check_column": "amount",
+            "filters": {"shop": {"column": "shop", "type": "identifier", "each": True, "value": "*"}},
+        },
+    ]
+    results = {}
+    for accessor, table in (("", "src.codes"), ("src", "codes")):
+        config = Config.model_validate(
+            {
+                "name": "collated",
+                "database_setup": setup,
+                "database_accessor": accessor,
+                "defaults": {"table": table, "filters": DATE_FILTER},
+                "check_bundles": [{"name": "b", "checks": [{**check, "lower_threshold": 0} for check in checks]}],
+            },
+        )
+        executor = make_executor(config)
+        executor.run()
+        results[accessor] = {
+            (result["METRIC_NAME"], result["IDENTIFIER"]): (result.get("VALUE"), result["RESULT"])
+            for result in executor.result_dicts
+        }
+
+    # DuckDB's, as with the accessor; an average of text is an error that asks for a cast
+    expected = {
+        ("code_duplicates", "ALL"): (0, "SUCCESS"),
+        ("code_distinct_count", "ALL"): (6, "SUCCESS"),
+        ("code_occurrence_max", "ALL"): (1, "SUCCESS"),
+        ("distinct_codes", "ALL"): (6, "SUCCESS"),
+        ("reading_avg", "ALL"): (None, "ERROR"),
+        **{("amount_null_ratio", f"shop={shop}"): (0, "SUCCESS") for shop in ("DE", "FR")},
+        **{("amount_null_ratio", f"shop={shop}"): (1, "SUCCESS") for shop in ("de", "fr ")},
+    }
+    assert results == {"": expected, "src": expected}
+
+
+@pytest.mark.services
+def test_a_sql_server_table_without_an_accessor_gives_duckdb_s_values(
+    sqlserver_service: Service,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """Its checks read staged rows, as with an accessor.
+
+    The extension loses a filter of a CTE read twice, as RelChangeCheck's days are
+    (https://github.com/ottogroup/koality/issues/901), and sends a whole query to SQL Server, which counts distinct
+    values by its collation, where 'ab1' and 'AB1' are one value (https://github.com/ottogroup/koality/issues/891).
+    """
+    setup = sqlserver_service.database_setup
+    conn = _connect(setup)
+    try:
+        for table in ("sales", "codes"):
+            conn.execute(f"SELECT mssql_exec('src', 'DROP TABLE IF EXISTS {table}')").fetchall()
+        conn.execute(
+            "CREATE TABLE src.sales AS "
+            "SELECT DATE '2024-01-09' AS d, 1 AS shop_id, 100 AS amount FROM range(10) "
+            "UNION ALL SELECT DATE '2024-01-10', 1, 100 FROM range(10) "
+            "UNION ALL SELECT DATE '2024-01-09', 2, 100 FROM range(10) "
+            "UNION ALL SELECT DATE '2024-01-10', 2, 100 FROM range(2)",
+        )
+        conn.execute(
+            "CREATE TABLE src.codes AS SELECT DATE '2024-01-10' AS d, code "
+            "FROM (VALUES ('ab1'), ('AB1'), ('Ab1'), ('xy2'), ('XY2')) t(code)",
+        )
+    finally:
+        conn.close()
+    checks = [
+        {
+            "check_type": "RelChangeCheck",
+            "table": "sales",
+            "check_column": "amount",
+            "aggregate": "sum",
+            "rolling_days": 1,
+            "lower_threshold": -0.5,
+            "upper_threshold": 0.5,
+            "filters": {"shop": {"column": "shop_id", "type": "identifier", "each": True, "value": [1, 2]}},
+        },
+        {"check_type": "DuplicateCheck", "table": "codes", "check_column": "code", "upper_threshold": 0},
+        {"check_type": "CountCheck", "table": "codes", "check_column": "code", "distinct": True, "lower_threshold": 5},
+    ]
+    results = {}
+    for accessor, prefix in (("", "src."), ("src", "")):
+        config = Config.model_validate(
+            {
+                "name": "staged",
+                "database_setup": setup,
+                "database_accessor": accessor,
+                "defaults": {"filters": DATE_FILTER},
+                "check_bundles": [
+                    {"name": "b", "checks": [{**check, "table": prefix + check["table"]} for check in checks]},
+                ],
+            },
+        )
+        executor = make_executor(config)
+        executor.run()
+        results[accessor] = [
+            (r["METRIC_NAME"], r["IDENTIFIER"], r["VALUE"], r["RESULT"]) for r in executor.result_dicts
+        ]
+
+    # Shop 2 sold 200 after 1000; both together 1200 after 2000 (-0.4)
+    expected = [
+        ("amount_sum_rel_change", "shop_id=1", 0, "SUCCESS"),
+        ("amount_sum_rel_change", "shop_id=2", pytest.approx(-0.8), "FAIL"),
+        ("code_duplicates", "ALL", 0, "SUCCESS"),
+        ("code_distinct_count", "ALL", 5, "SUCCESS"),
+    ]
+    assert results == {"": expected, "src": expected}
 
 
 @pytest.mark.services

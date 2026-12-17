@@ -1493,6 +1493,12 @@ class SqlDialect:
     #: (https://github.com/ottogroup/koality/issues/580)
     evaluates_scans: bool = True
 
+    #: Whether DuckDB computes a check's query on the rows it scans from the source as on staged rows. Where it doesn't,
+    #: a check reads its table's rows staged first, as with a database_accessor: MySQL's extension sends a whole query
+    #: to MySQL, which computes it by its collation and coercions (https://github.com/ottogroup/koality/issues/891),
+    #: SQL Server's doesn't apply a filter of a CTE read twice (https://github.com/ottogroup/koality/issues/901)
+    computes_scans: bool = True
+
     #: A float 1 and 0, by which a source aggregate computes a share or an average as a float: `1e0` and `0e0`, but in
     #: Snowflake a number with an exponent is a fixed-point NUMBER, whose division and average have 6 decimals
     #: (https://github.com/ottogroup/koality/issues/752)
