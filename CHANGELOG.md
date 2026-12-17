@@ -1129,6 +1129,13 @@ Types of changes:
   which says why it wasn't fetched. And an expression of a struct field (e.g. a `check_column` `abs(info.amount)`) is
   computed on the field, not on a column `info_amount`; as a key column it's fetched, too
   ([#829](https://github.com/ottogroup/koality/issues/829))
+- A number is compared with a JSON column's numbers as they are: DuckDB rounded them to the number's type, so 10.4 was
+  within a `RangeRatioCheck`'s `max_value: 10`, equal to a filter's or a `ValueSetCheck`'s 10, and 1000 compared with
+  10.5 was an error. A filter's `=`, `!=`, `IN` or `NOT IN` with a number had the same on a text or ENUM column: 10
+  selected `'10.4'` (it still selects `'10'`, `'010'` and `'10.0'`). Also with `aggregate_at_source`, and in the rows
+  DuckDB fetches from a source ([#838](https://github.com/ottogroup/koality/issues/838))
+- A failed `IqrOutlierCheck` of a text column of numbers lists the values outside its bounds, not a binder error; of a
+  JSON column, it compares them without rounding ([#839](https://github.com/ottogroup/koality/issues/839))
 
 ### Security
 

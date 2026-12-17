@@ -27,7 +27,7 @@ from tqdm import tqdm
 
 from koality import checks
 from koality.adaptive import apply_adaptive_thresholds
-from koality.backends import Backend, backend_for
+from koality.backends import Backend, DuckDBBackend, backend_for
 from koality.backends.base import keys_columns, result_columns
 from koality.checks import (
     _NUMBER_TYPE,
@@ -81,7 +81,10 @@ from koality.models import (
 from koality.utils import (
     _PLAIN_NAME,
     DUCKDB_DIALECT,
+    SqlDialect,
+    TypedDialect,
     attached_databases,
+    bound_type,
     day_of,
     escape_control,
     escaped_error,
@@ -1302,7 +1305,13 @@ def source_aggregate(check: DataQualityCheck, backend: Backend) -> str | None:
     if not backend.aggregates_like_duckdb or (aggregate := check.source_aggregate(backend)) is None:
         return None
     dialect = backend.for_table(check.table)
-    if dialect is not backend and (aggregate := check.source_aggregate(dialect)) is None:
+    try:
+        if dialect is not backend and (aggregate := check.source_aggregate(dialect)) is None:
+            return None
+    except (duckdb.Error, DatabaseError) as e:
+        if _is_interruption(e):
+            raise
+        # The table can't be read (`DuckDBBackend.type_of`), which its rows' fetch reports
         return None
     return None if _inexact_filter(_row_group(check), backend, check.table) else aggregate
 
@@ -2735,7 +2744,7 @@ class CheckExecutor:
         try:
             # Named as the source's table, which an aggregate may qualify a column with
             alias = quote_identifier(split_table_name(table)[-1])
-            select_query = check.remote_query(side, DUCKDB_DIALECT, f"{rows} AS {alias}")
+            select_query = check.remote_query(side, self._dialect_of(f"{rows} AS {alias}"), f"{rows} AS {alias}")
             self._find_text_order(check, side, None, f"{rows} AS {alias}")
             if self.verbose:
                 log.debug("Then in DuckDB, on those rows:\n%s", format_sql(select_query))
@@ -2754,6 +2763,10 @@ class CheckExecutor:
         finally:
             self.duckdb_client.sql(f"DROP TABLE IF EXISTS {rows}")
         return True
+
+    def _dialect_of(self, table_ref: str) -> SqlDialect:
+        """Return DuckDB's SQL on `table_ref`, by the types of its columns (`SqlDialect.number_column`)."""
+        return TypedDialect(functools.partial(bound_type, self.duckdb_client, table_ref=table_ref))
 
     @staticmethod
     def _has_table(backend: Backend, table: str) -> bool:
@@ -3224,7 +3237,7 @@ class CheckExecutor:
             None,
         )
 
-    def _diagnose_aggregated(self, results: list[dict]) -> list[dict]:
+    def _diagnose_aggregated(self, results: list[dict]) -> list[dict]:  # noqa: C901
         """Add diagnostics, from their fetched rows, to the checks computed at the source that failed or warned.
 
         Only their rows are fetched, after all checks ran, so a run whose checks pass fetches none. The value and
@@ -3271,8 +3284,14 @@ class CheckExecutor:
             check.fetched_names = {source: names.get(source, {}) for source in check.source_tables()}
             check.staged_parts = self._staged_parts_of(check)
             check.keys_error = self._keys_error_of(check)
-            # On the side of the threshold the source's value crossed (`crossed`, set by its check)
-            check.diagnostics = check.diagnose(self.duckdb_client)
+            try:
+                check.read_number_types(self.duckdb_client)
+                # On the side of the threshold the source's value crossed (`crossed`, set by its check)
+                check.diagnostics = check.diagnose(self.duckdb_client)
+            except duckdb.Error as e:
+                if _is_interruption(e):
+                    raise
+                log.warning("Could not read the diagnostics of %s: %s", check.name, self._error_text(e))
             check.aggregate_table, check.aggregate_column = table, column
             if check.diagnostics is None:
                 continue
@@ -3690,7 +3709,7 @@ class CheckExecutor:
         try:
             # Named as the source's table, which a filter may qualify a column with
             alias = quote_identifier(split_table_name(check.table)[-1])
-            select_query = check.source_query(DUCKDB_DIALECT, f"{rows} AS {alias}")
+            select_query = check.source_query(self._dialect_of(f"{rows} AS {alias}"), f"{rows} AS {alias}")
             self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {self._staged_table(staged)} AS {select_query}")
         except duckdb.Error as e:
             # In DuckDB, whatever the source: by DuckDB's rule (`_is_check_error`), e.g. memory stops the run
@@ -3755,7 +3774,8 @@ class CheckExecutor:
         staged = set()
         for name, check in staging.items():
             try:
-                select_query = check.source_query()
+                check.read_number_types(self.duckdb_client)
+                select_query = check.source_query(check.in_memory_dialect())
                 if self._binding is not None:
                     # Its result's columns without reading rows, see `find_missing_columns`
                     select_query = f"SELECT * FROM ({select_query}\n) LIMIT 0"  # noqa: S608
@@ -4316,6 +4336,9 @@ class CheckExecutor:
         Then a check of an `each` with `value: "*"` is replaced with a check per value (`_expand_each_distinct`): one
         computed at the source before the rows are fetched, so that one that finds no values fetches its rows.
         """
+        for backend in (self._backend, *self._accessor_backends.values()):
+            if isinstance(backend, DuckDBBackend):
+                backend.forget_types()
         self._stage_remote_sides()
         if self.config.database_accessor:
             if self.config.defaults.aggregate_at_source:
@@ -4455,6 +4478,7 @@ class CheckExecutor:
         if check.aggregate_table is not None:
             query = self._staged_values(check.aggregate_table)
         else:
+            check.read_number_types(self.duckdb_client)
             query = check.identifier_values_query(cast("tuple[str, int]", check.each_distinct)[1] + 1)
         relation = self.duckdb_client.sql(query)
         if (type_ := relation.types[0]).id in _EACH_REFUSED_TYPES:

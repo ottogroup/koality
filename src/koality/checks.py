@@ -35,6 +35,8 @@ from koality.utils import (
     TEXT_TIME_ZONE,
     TEXT_TYPE_NAME,
     SqlDialect,
+    TypedDialect,
+    bound_type,
     column_name_part,
     date_format_problem,
     day_of,
@@ -42,6 +44,7 @@ from koality.utils import (
     escaped_error,
     execute_query,
     fetch_rows,
+    filter_numbers,
     flat_column,
     format_filter_value,
     format_sql,
@@ -49,6 +52,7 @@ from koality.utils import (
     identifier_selects,
     is_text_sql,
     is_zoned_sql,
+    numbers_of,
     parse_date,
     qualify_table_name,
     quote_identifier,
@@ -756,6 +760,8 @@ class DataQualityCheck(abc.ABC):
     #: Set by the executor: whether the source computed its value of numbers, but gives it as text (e.g. BigQuery's
     #: BIGNUMERIC, with the extension's `bq_bignumeric_as_varchar`)
     number_as_text: bool = False
+    #: The types of the columns of each table that its queries compare with a number (`read_number_types`)
+    _number_types: Mapping[str, Mapping[str, str | None]] = MappingProxyType({})
     #: Whether the executor looked for the values of its `each_distinct` (then, found none, or the check's error)
     each_checked: bool = False
     #: Whether it found none: its day has no rows (`find_empty_table`), also where its window has some
@@ -963,6 +969,7 @@ class DataQualityCheck(abc.ABC):
         return self.assemble_where_statement(
             filters,
             database_accessor=self.database_accessor,
+            dialect=self.in_memory_dialect(table),
             names=self._fetched(table),
         )
 
@@ -1297,6 +1304,7 @@ class DataQualityCheck(abc.ABC):
             # Its rows weren't fetched, or its values can't each give a result, which is its error (`_query_result`)
             return None
         try:
+            self.read_number_types(duckdb_client)
             rows = execute_query(
                 self.assemble_data_exists_query(),
                 duckdb_client,
@@ -1361,6 +1369,12 @@ class DataQualityCheck(abc.ABC):
             # The same filters' or column's error, which the check's own query may not read (e.g. a CustomSqlCheck
             # without {where})
             return [], self.data_check_error
+        try:
+            self.read_number_types(duckdb_client)
+        except duckdb.InterruptException:
+            raise
+        except duckdb.Error as e:
+            return [], e
         return self._check(duckdb_client, self.query)
 
     def _check(self, duckdb_client: duckdb.DuckDBPyConnection, query: str) -> tuple[list[dict], QueryError]:
@@ -1393,13 +1407,59 @@ class DataQualityCheck(abc.ABC):
         Then (e.g. a misspelled column, a missing table) the check's query reports it.
         """
         try:
-            # On a line of its own: a trailing comment ends at its line
-            rows = duckdb_client.query(f"DESCRIBE SELECT (\n{column}\n) FROM {table_ref}").fetchall()
+            return bound_type(duckdb_client, column, table_ref)
         except duckdb.InterruptException:
             raise
         except duckdb.Error:
             return None
-        return str(rows[0][1])
+
+    def compared_numbers(self) -> list[Decimal]:
+        """Return the numbers the check's query compares the check column's values with, e.g. a RangeRatioCheck's."""
+        return []
+
+    def read_number_types(
+        self,
+        duckdb_client: duckdb.DuckDBPyConnection,
+        type_of: Callable[[str, str], str | None] | None = None,
+    ) -> None:
+        """Look up the types of the columns that filters, or the check (`compared_numbers`), compare with a number.
+
+        Of the tables as its queries read them, before they're assembled, as they convert some of them
+        (`SqlDialect.number_column`, https://github.com/ottogroup/koality/issues/838). Or with `type_of`, the types it
+        returns of a table's column as configured: `koality explain` stages no rows.
+
+        Raises:
+            duckdb.Error: If a table can't be read for another reason than a query's SQL (`bound_type`).
+
+        """
+        number_types: dict[str, dict[str, str | None]] = {}
+        sides = [(self.table, self.filters)]
+        if isinstance(self, TwoTableCheck):
+            # Not one in another database, filtered there: a table of its name here isn't what the check reads
+            left, right = (self.left_table, self.filters_left), (self.right_table, self.filters_right)
+            sides = [side for name, side in (("left", left), ("right", right)) if name not in self.remote_sides]
+        for table, filters in sides:
+            # As configured, by their names in the queries
+            columns = {
+                self.in_memory_name(str(config["column"]), table): str(config["column"])
+                for config in filters.values()
+                if config.get("column") is not None and filter_numbers(config)
+            }
+            if table == self.table and self.compared_numbers():
+                columns[self.in_memory_column] = self.check_column
+            types = number_types.setdefault(table, {})
+            for read, column in sorted(columns.items()):
+                if type_of is None:
+                    types[read] = bound_type(duckdb_client, read, self.table_ref(table))
+                elif read == self.in_memory_name(column, table):
+                    # Not with a `cast`
+                    types[read] = type_of(table, column)
+        self._number_types = number_types
+
+    def in_memory_dialect(self, table: str | None = None) -> SqlDialect:
+        """Return DuckDB's SQL on `table` (by default the check's) as its queries read it (`read_number_types`)."""
+        types = self._number_types.get(table or self.table)
+        return TypedDialect(types.get) if types else DUCKDB_DIALECT
 
     def _text_order_error(self, type_: str) -> CheckError:
         """Return the error of comparing the check column's values, text by its `type_`, as numbers.
@@ -1841,6 +1901,8 @@ class DataQualityCheck(abc.ABC):
                 formatted_value = dialect.date_literal(value)
             else:
                 formatted_value = dialect.format_filter_value(value, operator)
+                equality = operator in ("=", "!=", "IN", "NOT IN")
+                column = dialect.number_column(column, filter_numbers(filter_dict), equality=equality)
             filters_statements.append(f"    {column} {operator} {formatted_value}")
 
         if len(filters_statements) == 0:
@@ -2517,11 +2579,15 @@ class ValueSetCheck(ColumnTransformationCheck):
             day, date = self._day()
             return f"{self._history_share(self.in_memory_column, day, date)} AS {self.name}"
         if self.direction == "set_in_values":
-            return f"{self._set_share(self.in_memory_column, DUCKDB_DIALECT)} AS {self.name}"
-        in_set = self._matches(self.in_memory_column, sorted_values(self.value_set))
+            return f"{self._set_share(self.in_memory_column, self.in_memory_dialect())} AS {self.name}"
+        in_set = self._matches(self.in_memory_column, sorted_values(self.value_set), self.in_memory_dialect())
         return f"""AVG(IF({in_set}, 1, 0)) AS {self.name}"""
 
-    def _matches(self, column: str, values: object, dialect: SqlDialect = DUCKDB_DIALECT) -> str:
+    def compared_numbers(self) -> list[Decimal]:
+        """Return the numbers of the set, which may each be compared on its own (`_occurrences`)."""
+        return [number for value in self.value_set for number in numbers_of([value])]
+
+    def _matches(self, column: str, values: object, dialect: SqlDialect) -> str:
         """Return whether `column` is one of `values` (a list of the set's) or the one value, in `dialect`.
 
         A set with a number or boolean (`compared_as_text`) is compared as text on a text column, also an ENUM's (e.g.
@@ -2529,8 +2595,9 @@ class ValueSetCheck(ColumnTransformationCheck):
         numbers' type, which fails on text that isn't a number and matches "01" with 1
         (https://github.com/ottogroup/koality/issues/484, https://github.com/ottogroup/koality/issues/509,
         https://github.com/ottogroup/koality/issues/546). On another column, as they are, e.g. "1" and 2.5 with an
-        integer column. Only where `dialect` tells text columns by their type (`SqlDialect.is_text`, DuckDB's
-        `typeof`): elsewhere such a set isn't computed at the source (see `source_aggregate`).
+        integer column; a JSON one as numbers, which DuckDB would round to the set's type (`SqlDialect.number_column`).
+        Only where `dialect` tells text columns by their type (`SqlDialect.is_text`, DuckDB's `typeof`): elsewhere such
+        a set isn't computed at the source (see `source_aggregate`).
         """
 
         def compared(value: str, values: object) -> str:
@@ -2538,7 +2605,8 @@ class ValueSetCheck(ColumnTransformationCheck):
                 return dialect.is_in(value, values)
             return f"{value} = {dialect.format_filter_value(values, '=')}"
 
-        typed = compared(column, values)
+        numbers = numbers_of(values if isinstance(values, list) else [values])
+        typed = compared(dialect.number_column(column, numbers, equality=False), values)
         if not self.compared_as_text:
             return typed
         if (is_text := dialect.is_text(column)) is None:
@@ -2690,7 +2758,7 @@ class ValueSetCheck(ColumnTransformationCheck):
         mixed = len({_value_kind(value) for value in values}) > 1
         occurrences = ",\n                ".join(
             f"{occurrence} AS koality_occurs_{ordinal}"
-            for ordinal, occurrence in enumerate(self._occurrences(self.in_memory_column, DUCKDB_DIALECT))
+            for ordinal, occurrence in enumerate(self._occurrences(self.in_memory_column, self.in_memory_dialect()))
         )
         listed = "\n            UNION ALL\n            ".join(
             f"SELECT {ordinal} AS ordinal, {f'CAST({literal} AS VARCHAR)' if mixed else literal} AS value, "
@@ -2731,7 +2799,8 @@ class ValueSetCheck(ColumnTransformationCheck):
             if self.crossed == "upper":
                 return f"{day} = {date} AND {self.in_memory_column} IS NOT NULL AND {first_day} < {date}"
             return f"{day} = {date} AND ({self.in_memory_column} IS NULL OR {first_day} = {date})"
-        in_set = f"COALESCE({self._matches(self.in_memory_column, sorted_values(self.value_set))}, FALSE)"
+        matches = self._matches(self.in_memory_column, sorted_values(self.value_set), self.in_memory_dialect())
+        in_set = f"COALESCE({matches}, FALSE)"
         return in_set if self.crossed == "upper" else f"NOT {in_set}"
 
     def assemble_data_exists_query(self) -> str:
@@ -3504,14 +3573,22 @@ class RangeRatioCheck(ColumnTransformationCheck):
             **options,
         )
 
+    def compared_numbers(self) -> list[Decimal]:
+        """Return the bounds that are numbers, each compared on its own."""
+        return [*numbers_of([self.min_value]), *numbers_of([self.max_value])]
+
     def in_range(self) -> str:
         """Return the condition of a value within the range (NULL for a NULL value)."""
-        bounds = [
-            f"{self.in_memory_column} {operator} {sql_literal(bound)}"
+        return self._within(self.in_memory_column, self.in_memory_dialect())
+
+    def _within(self, column: str, dialect: SqlDialect) -> str:
+        """Return the condition of `column` within the range, in `dialect`'s SQL."""
+        return " AND ".join(
+            f"{dialect.number_column(column, numbers_of([bound]), equality=False)} {operator} "
+            f"{dialect.format_filter_value(bound, '=')}"
             for operator, bound in ((">=", self.min_value), ("<=", self.max_value))
             if bound is not None
-        ]
-        return " AND ".join(bounds)
+        )
 
     def transformation_statement(self) -> str:
         """Return the SQL statement for the share of values within the range."""
@@ -3529,12 +3606,8 @@ class RangeRatioCheck(ColumnTransformationCheck):
         column = self.source_column(dialect)
         if column is None or (self.max_value is None and not dialect.nan_is_largest):
             return None
-        bounds = [
-            f"{column} {operator} {dialect.format_filter_value(bound, '=')}"
-            for operator, bound in ((">=", self.min_value), ("<=", self.max_value))
-            if bound is not None
-        ]
-        return f"AVG(CASE WHEN {' AND '.join(bounds)} THEN {dialect.float_one} ELSE {dialect.float_zero} END)"
+        in_range = self._within(column, dialect)
+        return f"AVG(CASE WHEN {in_range} THEN {dialect.float_one} ELSE {dialect.float_zero} END)"
 
     def diagnostics_query(self) -> tuple[str, str]:
         """Return the most frequent values outside the range (NULL included); those in it if too many are."""
@@ -5481,15 +5554,20 @@ class IqrOutlierCheck(ColumnTransformationCheck):
         return result, error
 
     def diagnostics_query(self) -> tuple[str, str] | None:
-        """Return the checked day's values outside the bounds computed from the days before."""
+        """Return the checked day's values outside the bounds computed from the days before.
+
+        Compared and ordered as the check's query does, as numbers, also of a text column
+        (https://github.com/ottogroup/koality/issues/839).
+        """
+        number = f"CAST({self.in_memory_column} AS DOUBLE)"
         bounds = [
-            f"{self.in_memory_column} {operator} {threshold}"
+            f"{number} {operator} {threshold}"
             for operator, threshold in (("<", self.lower_threshold), (">", self.upper_threshold))
             if isinstance(threshold, int | float) and math.isfinite(threshold)
         ]
         if not bounds:
             return None
-        return "The day's values outside the bounds", self.values_query(" OR ".join(bounds), order="value")
+        return "The day's values outside the bounds", self.values_query(" OR ".join(bounds), order=number)
 
     def assemble_data_exists_query(self) -> str:
         """Assemble the query to check if data exists for IQR outlier detection."""
@@ -5780,7 +5858,7 @@ class FreshnessCheck(SourceQueryCheck):
 
     def _latest(self) -> str:
         """Return the relation with the latest value: the staged one, or the source query in DuckDB itself."""
-        return self._staged() or f"({self.source_query()}) AS latest_value"
+        return self._staged() or f"({self.source_query(self.in_memory_dialect())}) AS latest_value"
 
     def assemble_query(self) -> str:
         """Assemble the query of the time from the latest value to the reference time, in `unit`."""
@@ -6079,7 +6157,7 @@ class DateGapCheck(SourceQueryCheck):
 
     def _counts(self) -> str:
         """Return the relation of the rows per day: the staged one, or the source query in DuckDB itself."""
-        return self._staged() or f"({self.source_query()})"
+        return self._staged() or f"({self.source_query(self.in_memory_dialect())})"
 
     def _gaps(self) -> str:
         """Return the relation of the window's days (`day`) with fewer than `min_rows` rows (`count`)."""

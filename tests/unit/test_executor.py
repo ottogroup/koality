@@ -1028,7 +1028,10 @@ def test_a_table_qualified_into_sql_server_is_filtered_and_computed_by_its_colla
     computed_there = {check.name for check in created if check.aggregate_table is not None}
     assert computed_there == {"local_not_ok", "local_ok", "local_distinct"}
     # The accessor's own rules are kept
-    assert backend.for_table("orders") is backend
+    dialect = backend.for_table("orders")
+    assert dialect.compares_text_exactly
+    assert dialect.counts_distinct_exactly
+    assert dialect.evaluates_scans
 
 
 @pytest.mark.unit
