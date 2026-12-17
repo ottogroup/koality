@@ -12,9 +12,17 @@ import duckdb
 import pytest
 
 from koality.backends import DuckDBBackend, SnowflakeBackend, backend_for, snowflake_literal
-from koality.checks import ReconciliationCheck
+from koality.checks import ReconciliationCheck, RegexMatchCheck
 from koality.exceptions import DatabaseError
-from koality.executor import aggregate_staging, create_checks, data_requirements, fetch_query
+from koality.executor import (
+    aggregate_staging,
+    create_checks,
+    data_requirements,
+    fetch_query,
+    remote_fetch,
+    source_aggregate,
+    source_fetch,
+)
 from koality.init import same_tables_once
 from koality.models import Config, DatabaseProvider
 
@@ -49,6 +57,8 @@ class _Recording(SnowflakeBackend):
         errors: list[str | duckdb.Error] | None = None,
     ) -> None:
         super().__init__(duckdb.connect(), "sf", _provider())
+        # As koality's own connection
+        self.duckdb_client.execute("SET TimeZone = 'UTC'")
         self.sent: list[str] = []
         self.answer = answer
         self.errors = errors or []
@@ -216,7 +226,7 @@ def test_aggregates_computed_at_the_source_are_in_snowflake_sql() -> None:
             ],
         },
     )
-    backend = SnowflakeBackend(duckdb.connect(), "sf", None)
+    backend = _Recording("SELECT * FROM (VALUES ('SKU', 'TEXT'), ('AMOUNT', 'NUMBER')) t(column_name, data_type)")
 
     ((make_query, _),) = aggregate_staging(create_checks(config), backend).values()
 
@@ -538,6 +548,167 @@ def test_the_fetch_query_leaves_a_text_filter_on_a_collated_column_to_duckdb() -
     query = fetch_query("orders", data_requirements([check])["orders"], backend)
 
     assert " ".join(query.split()) == "SELECT d, status FROM orders WHERE (CAST(d AS DATE) = DATE '2024-01-10')"
+
+
+ZONED = (
+    "SELECT * FROM (VALUES ('LTZ', 'TIMESTAMP_LTZ'), ('TZ', 'TIMESTAMP_TZ'), ('tz', 'DATE'), ('NTZ', 'TIMESTAMP_NTZ'), "
+    "('D', 'DATE'), ('ORDER', 'TIMESTAMP_TZ'), ('SKU', 'TEXT'), ('N', 'NUMBER'), ('V', 'VARIANT')) "
+    "t(column_name, data_type)"
+)
+
+
+@pytest.mark.parametrize(
+    ("column", "day"),
+    [
+        ("ltz", "CAST(CONVERT_TIMEZONE('UTC', ltz) AS DATE)"),
+        ("orders.tz", "CAST(CONVERT_TIMEZONE('UTC', orders.tz) AS DATE)"),
+        ("order", "CAST(CONVERT_TIMEZONE('UTC', \"ORDER\") AS DATE)"),
+        ('"tz"', 'CAST("tz" AS DATE)'),
+        # CONVERT_TIMEZONE would read them in the session's time zone
+        ("ntz", "CAST(ntz AS DATE)"),
+        ("d", "CAST(d AS DATE)"),
+        ("missing", "CAST(missing AS DATE)"),
+    ],
+)
+def test_the_day_of_a_timestamp_with_a_time_zone_is_duckdb_s(column: str, day: str) -> None:
+    """Not by Snowflake's session's TIMEZONE or the value's offset, where its type has one.
+
+    https://github.com/ottogroup/koality/issues/574
+    """
+    dialect = _Recording(ZONED).for_table("orders")
+
+    assert dialect.date_column(dialect.column(column)) == day
+
+
+def test_the_day_is_the_one_of_duckdb_s_session() -> None:
+    """In which DuckDB filters the fetched rows again; but it cuts a FreshnessCheck's rows at the UTC day's end."""
+    backend = _Recording(ZONED)
+    backend.duckdb_client.execute("SET TimeZone = 'Europe/Berlin'")
+    dialect = backend.for_table("orders")
+
+    assert dialect.date_column("ltz") == "CAST(CONVERT_TIMEZONE('Europe/Berlin', ltz) AS DATE)"
+    assert dialect.through_day("ltz", "2024-01-10") == (
+        "CAST(CONVERT_TIMEZONE('UTC', ltz) AS DATE) <= DATE '2024-01-10'"
+    )
+
+
+@pytest.mark.parametrize("error", [None, "connection reset"])
+def test_a_failed_type_lookup_is_tried_again_later(error: str | None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """After a lost connection, or for a table that was missing; not for every check, nor within a query."""
+    backend = _Recording("SELECT 1 AS n WHERE FALSE", errors=[error] if error else [])
+
+    for _ in range(2):
+        assert backend.for_table("orders").date_column("ltz") == "CAST(ltz AS DATE)"
+        assert backend.filter_at_source({"column": "n", "value": "1", "operator": "!="}, "orders") == "none"
+    assert len(backend.sent) == 1
+    backend.answer = ZONED
+    monkeypatch.setattr(SnowflakeBackend, "TYPES_RETRY_DELAY", 0.0)
+
+    assert backend.for_table("orders").date_column("ltz") == "CAST(CONVERT_TIMEZONE('UTC', ltz) AS DATE)"
+
+
+def test_the_day_of_an_expression_of_such_a_column_is_warned_about_once(caplog: pytest.LogCaptureFixture) -> None:
+    """Its type isn't known: CAST(ltz AS DATE) is a date already, which CONVERT_TIMEZONE would shift."""
+    backend = _Recording(ZONED)
+
+    for _ in range(2):
+        assert backend.for_table("orders").date_column("CAST(ltz AS DATE)") == "CAST(CAST(ltz AS DATE) AS DATE)"
+        assert backend.for_table("orders").date_column("COALESCE(d, ntz)") == "CAST(COALESCE(d, ntz) AS DATE)"
+
+    assert [record.getMessage() for record in caplog.records if record.levelname == "WARNING"] == [
+        (
+            "Snowflake takes the day of CAST(ltz AS DATE) of orders, an expression of a TIMESTAMP_LTZ or TIMESTAMP_TZ "
+            "column, in the session's TIMEZONE or the value's offset, not in DuckDB's time zone: filter on the column "
+            "itself"
+        ),
+    ]
+    assert len(backend.sent) == 1
+
+
+def test_every_day_koality_asks_snowflake_for_is_the_utc_day() -> None:
+    """Of the fetched rows, a rolling window, an aggregate, a latest value, the rows per day and a remote side."""
+    day = {"day": {"column": "ltz", "value": "2024-01-10", "type": "date"}}
+    config = Config.model_validate(
+        {
+            "name": "sf",
+            "database_setup": "",
+            "database_accessor": "sf",
+            "defaults": {"table": "orders", "filters": day, "monitor_only": True},
+            "check_bundles": [
+                {
+                    "name": "b",
+                    "checks": [
+                        {"check_type": "CountCheck", "check_column": "*"},
+                        {"check_type": "RelCountChangeCheck", "check_column": "*", "rolling_days": 7},
+                        {"check_type": "FreshnessCheck", "check_column": "tz", "unit": "hours"},
+                        {"check_type": "DateGapCheck", "window_days": 3},
+                    ],
+                },
+            ],
+        },
+    )
+    count, change, freshness, gaps = create_checks(config)
+    backend = _Recording(ZONED)
+    remote = ReconciliationCheck(
+        database_accessor="",
+        database_provider=None,
+        left_table="orders",
+        right_table="orders",
+        name="rows",
+        aggregate="COUNT(*)",
+        right_accessor="sf",
+        filters_left=day,
+        filters_right=day,
+    )
+    fetched = [fetch_query("orders", data_requirements([check])["orders"], backend) for check in (count, change)]
+    ((aggregate_query, _),) = aggregate_staging([count], backend).values()
+    queries = [
+        *fetched,
+        aggregate_query(),
+        source_fetch(freshness, backend)[0],
+        source_fetch(gaps, backend)[0],
+        remote_fetch(remote, "right", backend)[0],
+    ]
+
+    for query in queries:
+        assert "CONVERT_TIMEZONE('UTC', ltz) AS DATE)" in query
+        assert "CAST(ltz AS DATE)" not in query
+    assert "CAST(CONVERT_TIMEZONE('UTC', tz) AS DATE) <= DATE '2024-01-10'" in queries[3]
+    # The types are looked up once
+    assert len(backend.sent) == 1
+
+
+def test_a_failed_type_lookup_warns_about_the_day(caplog: pytest.LogCaptureFixture) -> None:
+    """Also of a table INFORMATION_SCHEMA lacks, which its fetch may find by the SEARCH_PATH."""
+    dialect = _Recording().for_table("orders")
+
+    assert dialect.date_column("ltz") == "CAST(ltz AS DATE)"
+    assert "the day of a TIMESTAMP_LTZ or TIMESTAMP_TZ column is Snowflake's, which may not be DuckDB's" in caplog.text
+    assert "Table 'orders' not found in Snowflake" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("column", "computed_there"),
+    [
+        ("sku", True),
+        ("d", False),
+        ("ltz", False),
+        ("n", False),
+        ("v", False),
+        ("missing", False),
+        ("LOWER(sku)", False),
+    ],
+)
+def test_only_a_text_column_s_pattern_is_matched_in_snowflake(column: str, *, computed_there: bool) -> None:
+    """Snowflake would match e.g. a date's text, where DuckDB raises an error.
+
+    https://github.com/ottogroup/koality/issues/615
+    """
+    check = RegexMatchCheck("sf", None, "orders", column, regex_to_match="^2024")
+
+    aggregate = source_aggregate(check, _Recording(ZONED))
+
+    assert (aggregate is not None) == computed_there
 
 
 TABLES = "SELECT table_schema, table_name FROM INFORMATION_SCHEMA.TABLES WHERE table_type = 'BASE TABLE'"

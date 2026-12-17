@@ -2203,11 +2203,15 @@ class RegexMatchCheck(ColumnTransformationCheck):
         return f"""AVG(IF(regexp_matches({self.in_memory_column}, {regex}), 1, 0)) AS {self.name}"""
 
     def source_aggregate(self, dialect: SqlDialect) -> str | None:
-        """Return the share of values matching the pattern in `dialect`'s SQL (its regex function and literal)."""
+        """Return the share of values matching the pattern in `dialect`'s SQL (its regex function and literal).
+
+        None where `dialect` doesn't match the column as DuckDB does (`SqlDialect.regex_match`).
+        """
         if (column := self.source_column(dialect)) is None:
             return None
         regex = dialect.format_filter_value(self.regex_to_match, "=")
-        match = dialect.regex_match(column, regex)
+        if (match := dialect.regex_match(column, regex)) is None:
+            return None
         return f"AVG(CASE WHEN {match} THEN {dialect.float_one} ELSE {dialect.float_zero} END)"
 
     def diagnostics_query(self) -> tuple[str, str]:

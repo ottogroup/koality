@@ -116,7 +116,9 @@ database (e.g. a DuckDB file) with [`result_accessor`](../results.md#results-in-
 - **Regular expressions** of a `RegexMatchCheck` computed with `aggregate_at_source` run in Snowflake
   (`REGEXP_INSTR`, POSIX with Perl's `\d`, `\s` and `\w`), not DuckDB's RE2, so a pattern using syntax only RE2 has
   (e.g. the `(?i)` flag) can match differently. Without `aggregate_at_source`, the rows are fetched and the pattern
-  runs in DuckDB.
+  runs in DuckDB. Only a text column's pattern runs in Snowflake, which would also match a date's or number's text in
+  the session's output format; another column's (or an expression's) rows are fetched, so it's the error it is in
+  DuckDB, which names `cast: VARCHAR` ([#615](https://github.com/ottogroup/koality/issues/615)).
 - **Collations:** a column, table, schema or account with a case-insensitive collation (e.g. `COLLATE 'en-ci'`)
   compares and counts its text by it in Snowflake, e.g. `'ok'` and `'OK'` as one value, which koality doesn't detect.
   So for such a column, a value computed in Snowflake follows the collation, where DuckDB compares exactly: a check
@@ -129,18 +131,16 @@ database (e.g. a DuckDB file) with [`result_accessor`](../results.md#results-in-
   to Snowflake on a text column (or one whose type koality can't look up in `INFORMATION_SCHEMA`, which doesn't tell
   the collation): DuckDB applies it to the fetched rows, with or without `aggregate_at_source`
   ([#756](https://github.com/ottogroup/koality/issues/756)).
-- **The day of a `TIMESTAMP_LTZ` or `TIMESTAMP_TZ` column** (not verified against Snowflake,
-  [#574](https://github.com/ottogroup/koality/issues/574)): the date filter is sent to Snowflake as
-  `CAST(column AS DATE) = DATE '...'`, which takes a `TIMESTAMP_LTZ`'s date in the session's `TIMEZONE` (Snowflake's
-  default is `America/Los_Angeles`) and a `TIMESTAMP_TZ`'s in its own offset. DuckDB, where the checks run, filters the
-  fetched rows again by their day as they arrive, which for a timestamp with a time zone is its UTC day (koality's
-  DuckDB session is in UTC, unless `database_setup` sets another `TimeZone`). Where the two days differ, a check gets only the rows that are on the day in both, and a
-  check computed with `aggregate_at_source` counts Snowflake's day instead. `DATE` and `TIMESTAMP_NTZ` columns aren't
-  affected. Until this is verified (the opt-in live tests have a test for it), make the days agree:
-    - for a `TIMESTAMP_LTZ` column, set the time zone of the user koality connects as to UTC
-      (`ALTER USER koality SET TIMEZONE = 'UTC'`), so that Snowflake's day is the UTC day too;
-    - for a `TIMESTAMP_TZ` column with offsets other than UTC's, filter on a `DATE` column, e.g. of a view
-      (`CONVERT_TIMEZONE('UTC', ts)::DATE AS ts_day`).
+- **The day of a `TIMESTAMP_LTZ` or `TIMESTAMP_TZ` column** is its day in koality's DuckDB session, where the checks
+  run: the UTC day, unless `database_setup` sets another `TimeZone`, by its
+  IANA name (e.g. `Europe/Berlin`), as Snowflake takes it
+  ([#574](https://github.com/ottogroup/koality/issues/574)). Snowflake itself would take it in its session's `TIMEZONE`
+  (by default `America/Los_Angeles`) or the value's own offset, so koality looks up the table's column types in
+  `INFORMATION_SCHEMA` (one query per table and run) and filters such a column by
+  `CAST(CONVERT_TIMEZONE('UTC', column) AS DATE)`, others, e.g. a `DATE` or `TIMESTAMP_NTZ`, by `CAST(column AS DATE)`.
+  Two cases keep Snowflake's day, with a warning in the log: an expression of such a column as the date filter's column
+  (e.g. `CAST(ts AS DATE)`: filter on `ts` itself), and a table whose types can't be looked up, e.g. one without its
+  schema that isn't in the session's current one: write it as `SCHEMA.TABLE`.
 - **Composite keys** of a `DuplicateCheck` aren't counted in Snowflake with `aggregate_at_source`, but on fetched
   rows: Snowflake's text of a value drops digits (e.g. a timestamp's beyond milliseconds), and a hash may collide
   ([#753](https://github.com/ottogroup/koality/issues/753)).

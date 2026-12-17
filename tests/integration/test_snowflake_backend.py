@@ -37,18 +37,37 @@ CHECKS = [
 def client() -> duckdb.DuckDBPyConnection:
     """Return a connection whose `snowflake_query` runs the SQL in DuckDB, which holds the table `orders`."""
     client = duckdb.connect()
+    # As koality's own connection
+    client.execute("SET TimeZone = 'UTC'")
     client.execute("ATTACH ':memory:' AS sf")
     client.execute(
         "CREATE TABLE orders AS SELECT * FROM (VALUES "
         "(DATE '2024-01-10', 'A1', NULL, 'x'), (DATE '2024-01-10', 'B2', 3, 'y'), (DATE '2024-01-10', 'B2', 3, 'y'), "
         "(DATE '2024-01-10', 'b-3', NULL, 'x'), (DATE '2024-01-09', 'C', 1, 'z')) t(d, sku, amount, shop)",
     )
-    # DuckDB's `query` runs only a SELECT: an EXPLAIN (the backend's `plan`) binds its query and gives no rows
+    # Five instants in the session's time zone below: two on 2024-01-10 UTC, three on 2024-01-10 there, one on both
     client.execute(
-        "CREATE MACRO snowflake_query(sql, profile) AS TABLE SELECT * FROM query("
-        "CASE WHEN starts_with(sql, 'EXPLAIN USING TEXT ') "
-        "THEN 'SELECT 1 AS plan FROM (' || sql[20:] || chr(10) || ') LIMIT 0' ELSE sql END)",
+        "CREATE TABLE events AS SELECT ts::TIMESTAMPTZ AS ts, id FROM (VALUES ('2024-01-09 16:30:00-08', 'a'), "
+        "('2024-01-10 15:30:00-08', 'b'), ('2024-01-10 16:30:00-08', 'c'), ('2024-01-09 15:30:00-08', 'd'), "
+        "('2024-01-10 23:00:00-08', 'e')) t(ts, id)",
     )
+    # What Snowflake's INFORMATION_SCHEMA.COLUMNS has
+    client.execute(
+        "CREATE VIEW snowflake_columns AS SELECT table_schema, upper(table_name) AS table_name, "
+        "upper(column_name) AS column_name, ordinal_position, CASE data_type WHEN 'VARCHAR' THEN 'TEXT' "
+        "WHEN 'TIMESTAMP WITH TIME ZONE' THEN 'TIMESTAMP_LTZ' WHEN 'INTEGER' THEN 'NUMBER' ELSE data_type END "
+        "AS data_type FROM information_schema.columns",
+    )
+    # DuckDB's `query` runs only a SELECT: an EXPLAIN (the backend's `plan`) binds its query and gives no rows. A
+    # TIMESTAMP_LTZ's day is the session's, by default America/Los_Angeles
+    client.execute(
+        "CREATE MACRO snowflake_query(sql, profile) AS TABLE SELECT * FROM query(replace(replace("
+        "CASE WHEN starts_with(sql, 'EXPLAIN USING TEXT ') "
+        "THEN 'SELECT 1 AS plan FROM (' || sql[20:] || chr(10) || ') LIMIT 0' ELSE sql END, "
+        "'INFORMATION_SCHEMA.COLUMNS', 'snowflake_columns'), "
+        "'CAST(ts AS DATE)', 'CAST(timezone(''America/Los_Angeles'', ts) AS DATE)'))",
+    )
+    client.execute("CREATE MACRO CONVERT_TIMEZONE(tz, ts) AS timezone(tz, ts)")
     client.execute("CREATE MACRO TO_VARCHAR(x) AS CAST(x AS VARCHAR)")
     client.execute("CREATE MACRO REGEXP_INSTR(v, p) AS CASE WHEN regexp_matches(v, p) THEN 1 ELSE 0 END")
     return client
@@ -58,6 +77,7 @@ def _run(
     client: duckdb.DuckDBPyConnection,
     day: str = "2024-01-10",
     backend: type[SnowflakeBackend] = SnowflakeBackend,
+    checks: list[dict[str, Any]] = CHECKS,
     **defaults: Any,  # noqa: ANN401
 ) -> CheckExecutor:
     config = Config.model_validate(
@@ -70,7 +90,7 @@ def _run(
                 "filters": {"day": {"column": "d", "value": day, "type": "date"}},
                 **defaults,
             },
-            "check_bundles": [{"name": "orders", "checks": CHECKS}],
+            "check_bundles": [{"name": "orders", "checks": checks}],
         },
     )
     executor = CheckExecutor(config, duckdb_client=client)
@@ -109,6 +129,68 @@ def test_aggregates_computed_at_the_source_equal_those_of_fetched_rows(client: d
     assert not executor.check_errored, executor.result_dicts
     assert [result["VALUE"] for result in executor.result_dicts] == pytest.approx(fetched)
     assert [check.aggregate_table is not None for check in executor.checks] == [True, True, False, True, True]
+
+
+@pytest.mark.parametrize("aggregate_at_source", [False, True])
+@pytest.mark.parametrize(("zone", "values"), [("UTC", [2, 1, 30, 2]), ("America/Los_Angeles", [3, 1 / 3, 30, 1])])
+def test_a_timestamp_with_a_time_zone_belongs_to_its_day_in_duckdb(
+    client: duckdb.DuckDBPyConnection,
+    zone: str,
+    values: list[float],
+    *,
+    aggregate_at_source: bool,
+) -> None:
+    """In UTC the day's two rows, not the one (fetched) or three (computed there) of the session's TIMEZONE.
+
+    And those of another time zone the DuckDB session has.
+
+    https://github.com/ottogroup/koality/issues/574
+    """
+    client.execute(f"SET TimeZone = '{zone}'")
+    checks = [
+        {"check_type": "CountCheck", "check_column": "*"},
+        {"check_type": "RegexMatchCheck", "check_column": "id", "regex_to_match": "[ab]"},
+        {"check_type": "FreshnessCheck", "check_column": "ts", "unit": "minutes"},
+        {"check_type": "DateGapCheck", "window_days": 3, "min_rows": 2},
+    ]
+
+    executor = _run(
+        client,
+        checks=checks,
+        table="events",
+        filters={"day": {"column": "ts", "value": "2024-01-10", "type": "date"}},
+        aggregate_at_source=aggregate_at_source,
+        monitor_only=True,
+    )
+
+    assert not executor.check_errored, executor.result_dicts
+    assert [check.aggregate_table is not None for check in executor.checks[:2]] == [aggregate_at_source] * 2
+    # The latest by the end of the UTC day is at 23:30 UTC; 2024-01-08 has no rows and 2024-01-09 one (in UTC)
+    assert [result["VALUE"] for result in executor.result_dicts] == pytest.approx(values)
+
+
+@pytest.mark.parametrize("aggregate_at_source", [False, True])
+def test_a_pattern_of_a_column_that_is_not_text_is_an_error(
+    client: duckdb.DuckDBPyConnection,
+    *,
+    aggregate_at_source: bool,
+) -> None:
+    """Also with aggregate_at_source, where Snowflake would match the date's text.
+
+    https://github.com/ottogroup/koality/issues/615
+    """
+    # As Snowflake coerces it
+    client.execute(
+        "CREATE OR REPLACE MACRO REGEXP_INSTR(v, p) AS "
+        "CASE WHEN regexp_matches(CAST(v AS VARCHAR), p) THEN 1 ELSE 0 END",
+    )
+    checks = [{"check_type": "RegexMatchCheck", "check_column": "d", "regex_to_match": "^2024", "lower_threshold": 1}]
+
+    executor = _run(client, checks=checks, aggregate_at_source=aggregate_at_source)
+
+    (result,) = executor.result_dicts
+    assert result["RESULT"] == "ERROR"
+    assert "cast: VARCHAR" in str(executor.checks[0].message)
 
 
 def test_result_accessor_keeps_results_keys_and_history_in_another_database(
