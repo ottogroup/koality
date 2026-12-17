@@ -3,6 +3,7 @@
 
 import contextlib
 import datetime as dt
+import fnmatch
 import logging
 import re
 import time
@@ -190,6 +191,11 @@ _TRANSIENT = re.compile(
 )
 
 
+# A table's name that needs no quotes in a check's `table`, which `table_ref` puts in backticks as a whole; not e.g.
+# one with a space
+_PLAIN_TABLE = re.compile(r"[\w-]+")
+
+
 def _is_quoted(table: str) -> bool:
     """Return whether `table` has a quoted part (double quotes or backticks), so it's resolved part by part."""
     return any(quote in table for quote in '"`')
@@ -346,6 +352,52 @@ class BigQueryBackend(Backend):
         if wildcard:
             types["_TABLE_SUFFIX"] = "STRING"
         return types
+
+    def stored_name(self, table: str) -> tuple[str, ...]:
+        """Return the parts of `table` in their case, which BigQuery's datasets and tables are told apart by.
+
+        A quoted part with dots (`` `sales.orders` ``) split at them, as BigQuery does.
+        """
+        return tuple(piece for part in split_table_name(table) for piece in part.split("."))
+
+    def tables(self, patterns: Sequence[str] = ()) -> list[str]:
+        """Return the tables of the datasets `patterns` name, from each dataset's INFORMATION_SCHEMA.TABLES.
+
+        BigQuery lists the tables of a dataset (or of a region, which a pattern doesn't say), so each pattern is
+        `dataset.<glob>` or `project.dataset.<glob>` with the dataset written out, in its case, and only the tables
+        matching its glob (in any case) are listed: standard tables and clones, not views, external tables or
+        snapshots (https://cloud.google.com/bigquery/docs/information-schema-tables,
+        https://github.com/ottogroup/koality/issues/761). A table of a pattern with a project is named with it.
+
+        Raises:
+            DatabaseError: If a pattern names no dataset, e.g. `*`, `orders` or `sales_*.orders`.
+
+        """
+        globs: dict[tuple[str, ...], list[str]] = {}
+        for pattern in patterns:
+            # From the end, as a project's ID may have a dot (`example.com:shop`), but no dataset's or table's name
+            *dataset, name = pattern.rsplit(".", 2)
+            if not all(dataset) or not dataset or re.search(r"[*?\[]", "".join(dataset)):
+                msg = (
+                    f"BigQuery lists the tables of a dataset, which the pattern {pattern!r} doesn't name: write it "
+                    "out, e.g. 'my_dataset.*' or 'my-project.my_dataset.*', and give a pattern per dataset"
+                )
+                raise DatabaseError(msg)
+            globs.setdefault(tuple(dataset), []).append(name.lower())
+        found = []
+        for dataset, names in globs.items():
+            rows = self.query(
+                f"SELECT table_name FROM {self._qualified(list(dataset))}.INFORMATION_SCHEMA.TABLES "  # noqa: S608
+                "WHERE table_type IN ('BASE TABLE', 'CLONE') ORDER BY table_name",
+            ).fetchall()
+            # A project's ID with a dot is one part of the table's name only in backticks
+            parents = [_backtick(part) if "." in part else part for part in dataset]
+            found += [
+                ".".join([*parents, table if _PLAIN_TABLE.fullmatch(table) else _backtick(table)])
+                for (table,) in rows
+                if any(fnmatch.fnmatchcase(table.lower(), glob) for glob in names)
+            ]
+        return found
 
     def _information_schema_of(self, table: str, *, every_shard: bool = False) -> tuple[str, str]:
         """Return the dataset of `table`, whose INFORMATION_SCHEMA describes it, and the condition selecting its rows.

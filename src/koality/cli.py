@@ -68,7 +68,15 @@ from koality.executor import (
 from koality.explain import explain as explain_config
 from koality.explain import failed_plans, to_json, to_text
 from koality.extensions import SETUP_INSTALL_HINT, ExtensionError, connect, interrupt_connections, load_extensions
-from koality.init import TEMPLATE, combine_configs, default_schema, matching_tables, propose_config, same_tables_once
+from koality.init import (
+    TEMPLATE,
+    combine_configs,
+    default_schema,
+    matching_tables,
+    propose_config,
+    same_tables_once,
+    stored_name,
+)
 from koality.models import (
     _BOOL,
     _CHECK_FIELDS,
@@ -2042,8 +2050,9 @@ def init(  # noqa: C901, PLR0912, PLR0915
     With several tables (--table more than once, or --tables), the configuration has a bundle per table, named as
     the table (with its schema if two tables share a name, e.g. sales_orders), each with its own date filter in the
     bundle's defaults (or none). --tables takes the tables of the database (database_accessor's, DuckDB's without)
-    from DuckDB's catalog; BigQuery, Snowflake and Redshift can't list theirs yet. A table that can't be profiled is
-    left out, named in the configuration's header and on stderr, and doesn't stop the others.
+    from DuckDB's catalog, or BigQuery's, Snowflake's or Redshift's own; a pattern for BigQuery names its dataset, in
+    its case (e.g. 'sales.*' or 'my-project.sales.*'). A table that can't be profiled is left out, named in the
+    configuration's header and on stderr, and doesn't stop the others.
 
     With --template, a commented example configuration is written, without connecting to a database.
 
@@ -2120,7 +2129,12 @@ def init(  # noqa: C901, PLR0912, PLR0915
             if table_patterns:
                 names += _matching_tables(duckdb_client, database_accessor, table_patterns, excluded)
             # Each once, in the order given (https://github.com/ottogroup/koality/issues/632)
-            tables = same_tables_once(names, database_accessor, default_schema(duckdb_client, database_accessor))
+            tables = same_tables_once(
+                names,
+                database_accessor,
+                default_schema(duckdb_client, database_accessor),
+                stored_name(duckdb_client, database_accessor),
+            )
             notes: list[str] = []
 
             def propose(table: str, notes: list[str]) -> tuple[dict[str, Any], str | None]:

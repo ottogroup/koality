@@ -16,6 +16,7 @@ import pytest
 from koality.backends import RedshiftBackend, redshift_literal
 from koality.executor import CheckExecutor
 from koality.models import Config
+from koality.utils import split_table_name
 from tests.live_redshift.conftest import Redshift
 
 pytestmark = pytest.mark.redshift_live
@@ -102,3 +103,13 @@ def test_columns_come_from_svv_all_columns(redshift: Redshift) -> None:
     assert executor.find_missing_columns() == []
     types = executor.backend.column_types(redshift.table)
     assert redshift.column.lower() in {column.lower() for column in types}
+
+
+def test_the_tables_are_listed_for_init(redshift: Redshift) -> None:
+    """`koality init --tables` finds the configured table (https://github.com/ottogroup/koality/issues/761)."""
+    executor = CheckExecutor(_config(redshift), writes_log=False)
+
+    tables = executor.backend.tables(["*"])
+
+    name = split_table_name(redshift.table)[-1].lower()
+    assert name in {split_table_name(table)[-1].lower() for table in tables}

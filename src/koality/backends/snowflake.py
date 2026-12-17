@@ -9,7 +9,7 @@ import datetime as dt
 import logging
 import math
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any, ClassVar
 
 import duckdb
@@ -147,6 +147,8 @@ _NAME_TOKEN = re.compile(r'"(?:[^"]|"")*"|`(?:[^`]|``)*`|\.|[^."`]+')
 # "Table '...' ..." when inserted into
 _TABLE_NOT_FOUND = re.compile(r"\b(object|table) '.*?' does not exist or not authorized", re.IGNORECASE)
 _MAX_NAME_PARTS = 3
+# A name as Snowflake stores one written without quotes: in upper case
+_PLAIN_STORED_NAME = re.compile(r"[A-Z_][A-Z0-9_]*")
 
 
 def _snowflake_quote(text: str) -> str:
@@ -166,8 +168,10 @@ def snowflake_literal(value: object) -> str:
     return literal_with(value, _snowflake_quote, "FLOAT")
 
 
-def _stored_parts(name: str) -> list[str]:
+def _stored_parts(name: str, fold: Callable[[str], str] = str.upper) -> list[str]:
     """Return the parts of a dotted name as Snowflake stores them: a plain part upper-cased, a quoted one as written.
+
+    Or with another `fold` as another database does (`str.lower`: Redshift).
 
     Raises:
         ValueError: If `name` isn't a valid dotted name.
@@ -183,7 +187,17 @@ def _stored_parts(name: str) -> list[str]:
         elif piece[0] in '"`':
             current = True
     quoted.append(current)
-    return [part if is_quoted else part.upper() for part, is_quoted in zip(parts, quoted, strict=True)]
+    return [part if is_quoted else fold(part) for part, is_quoted in zip(parts, quoted, strict=True)]
+
+
+def _named_schema(pattern: str) -> str | None:
+    """Return the schema a glob of `schema.table` names, None if it has none, a glob, or another dot (of either name).
+
+    >>> _named_schema("sales.*"), _named_schema("*"), _named_schema("sales_*.orders"), _named_schema("a.b.*")
+    ('sales', None, None, None)
+    """
+    schema, _, name = pattern.partition(".")
+    return schema if schema and name and "." not in name and not re.search(r"[*?\[]", schema) else None
 
 
 def _double_quoted(name: str) -> str:
@@ -450,6 +464,40 @@ class SnowflakeBackend(Backend):
         (https://github.com/ottogroup/koality/issues/650).
         """
         return "\n".join(str(row[0]) for row in self.query(f"EXPLAIN USING TEXT {sql}").fetchall())
+
+    def stored_name(self, table: str) -> tuple[str, ...]:
+        """Return the parts of `table` as Snowflake stores them: a plain one in upper case, a quoted one as written."""
+        return tuple(_stored_parts(table))
+
+    def tables(self, patterns: Sequence[str] = ()) -> list[str]:
+        """Return the tables the role may see in the session's database, the secret's, as `schema.table`.
+
+        From INFORMATION_SCHEMA.TABLES, whose `BASE TABLE`s aren't views, external or temporary tables
+        (https://docs.snowflake.com/en/sql-reference/info-schema/tables,
+        https://github.com/ottogroup/koality/issues/761). If all `patterns` name their schema (`sales.*`), only those
+        schemas', in any case: Snowflake refuses a query of INFORMATION_SCHEMA that would return too much. A name
+        Snowflake wouldn't resolve unquoted (a lower-case one, or a keyword) is quoted.
+        """
+        schemas = [_named_schema(pattern) for pattern in patterns]
+        condition = ""
+        if schemas and None not in schemas:
+            # The column without a function around it, for Snowflake to look the schemas up by; an _ in a name, which
+            # ILIKE takes for any character, may list another schema's too
+            names = " OR ".join(f"table_schema ILIKE {snowflake_literal(schema)}" for schema in dict.fromkeys(schemas))
+            condition = f" AND ({names})"
+        rows = self.query(
+            "SELECT table_schema, table_name FROM INFORMATION_SCHEMA.TABLES "  # noqa: S608
+            f"WHERE table_type = 'BASE TABLE'{condition} ORDER BY table_schema, table_name",
+        ).fetchall()
+        return [
+            ".".join(
+                part
+                if _PLAIN_STORED_NAME.fullmatch(part) and part.lower() not in _RESERVED_KEYWORDS
+                else quote_identifier(part)
+                for part in row
+            )
+            for row in rows
+        ]
 
     def columns(self, table: str) -> list[str]:
         """Return the column names of `table` from INFORMATION_SCHEMA, as `column_types` finds them."""

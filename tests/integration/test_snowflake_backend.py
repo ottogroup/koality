@@ -7,15 +7,19 @@ the backend's way through the executor (the secret, the staged results, aggregat
 SQL; `tests/live_snowflake/` does that against a real account.
 """
 
+import dataclasses
+from pathlib import Path
 from typing import Any
 
 import duckdb
 import pytest
+from click.testing import CliRunner
 
 from koality.backends import SnowflakeBackend
+from koality.cli import cli
 from koality.exceptions import DatabaseError
 from koality.executor import CheckExecutor
-from koality.models import Config
+from koality.models import Config, DatabaseProvider
 from koality.utils import identify_database_provider
 
 pytestmark = pytest.mark.integration
@@ -160,3 +164,35 @@ def test_result_accessor_not_attached_stops_the_run_before_the_checks(client: du
     ):
         _run(client, backend=Recording, result_accessor="results", result_table="main.dqm_results")
     assert queries == []
+
+
+def test_init_proposes_checks_of_the_tables_of_a_pattern(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`koality init --tables` lists the tables through `snowflake_query` and profiles each.
+
+    https://github.com/ottogroup/koality/issues/761.
+    """
+    setup = (
+        'ATTACH \':memory:\' AS sf; CREATE SCHEMA "SALES"; CREATE VIEW "SALES"."V" AS SELECT 1 AS x; '
+        'CREATE TABLE "SALES"."ORDERS" AS SELECT i AS "ID" FROM range(5) t(i); '
+        'CREATE TABLE "SALES"."my orders" AS SELECT i AS "ID" FROM range(5) t(i); '
+        'CREATE TABLE "SALES"."TMP" AS SELECT 1 AS x; CREATE TABLE other AS SELECT 1 AS x; '
+        "CREATE MACRO snowflake_query(sql, profile) AS TABLE SELECT * FROM query(sql)"
+    )
+
+    def provider(client: duckdb.DuckDBPyConnection, accessor: str) -> DatabaseProvider:
+        real = identify_database_provider(client, accessor)
+        return dataclasses.replace(real, type="snowflake", options={"secret": "my_secret"})
+
+    for module in ("init", "executor"):
+        monkeypatch.setattr(f"koality.{module}.identify_database_provider", provider)
+    output = tmp_path / "checks.yaml"
+    arguments = ["--tables", "sales.*", "--exclude", "*.tmp", "--database_setup", setup, "--database_accessor", "sf"]
+
+    result = CliRunner().invoke(cli, ["init", *arguments, "--output", str(output)])
+
+    assert result.exit_code == 0, result.output
+    bundles = Config.from_yaml(output.read_text()).check_bundles
+    assert {bundle.name: bundle.checks[0].table for bundle in bundles} == {
+        "ORDERS": "SALES.ORDERS",
+        "my_orders": 'SALES."my orders"',
+    }

@@ -4,7 +4,7 @@
 import duckdb
 import pytest
 
-from koality.backends import BigQueryBackend, DuckDBBackend, RedshiftBackend, SnowflakeBackend
+from koality.backends import DuckDBBackend
 from koality.exceptions import KoalityError
 from koality.init import (
     _check_column,
@@ -189,11 +189,26 @@ def test_a_name_that_isnt_a_tables_is_kept_for_profiling_to_fail() -> None:
     assert same_tables_once(["sales.", "orders"]) == ["sales.", "orders"]
 
 
-@pytest.mark.parametrize("backend", [BigQueryBackend, SnowflakeBackend, RedshiftBackend])
-def test_backends_that_cant_list_their_tables_say_so(backend: type) -> None:
-    """With the issue that would (https://github.com/ottogroup/koality/issues/761)."""
-    with pytest.raises(NotImplementedError, match=r"can't list its tables yet .*issues/761.*name them with --table"):
-        backend(duckdb.connect(), "db", None).tables()
+def test_a_backend_that_cant_list_its_tables_says_so() -> None:
+    """E.g. a third party's that reads another way than through DuckDB's catalog."""
+
+    class _Api(DuckDBBackend):
+        def query(self, sql: str) -> duckdb.DuckDBPyRelation:
+            return super().query(sql)
+
+    with pytest.raises(NotImplementedError, match="_Api can't list its tables: name them with --table"):
+        _Api(duckdb.connect(), "db", None).tables(["*"])
+
+
+def test_a_pattern_with_two_dots_is_also_of_the_tables_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    """As BigQuery's of another project (https://github.com/ottogroup/koality/issues/761); one with a dot isn't."""
+    tables = ["sales.orders", "my-project.sales.orders", "my-project.sales.tmp"]
+    monkeypatch.setattr(DuckDBBackend, "tables", lambda *_: tables)
+    conn = duckdb.connect()
+
+    assert matching_tables(conn, "", ["My-Project.sales.*"], ["*.tmp"]) == ["my-project.sales.orders"]
+    assert matching_tables(conn, "", ["my-project.*"]) == []
+    assert matching_tables(conn, "", ["sales.*"], ["my-project.sales.*"]) == ["sales.orders"]
 
 
 def test_configs_are_combined_into_a_bundle_each_with_its_date_filter() -> None:
