@@ -1096,6 +1096,12 @@ Types of changes:
 - Without a `database_accessor`, an error of one check (e.g. a misspelled column) in the copy staged for a filter its
   source applies otherwise than DuckDB (e.g. a backslash at MySQL) is that check's `ERROR`, not that of every check
   reading the copy ([#799](https://github.com/ottogroup/koality/issues/799))
+- A column that can't be read on the rows of another check of its table (e.g. a view's cast) no longer makes all the
+  table's checks an `ERROR` if each check's own rows can be read: after the shared fetch (with a `database_accessor`)
+  or copy failed, the checks read the rows as they were fetched for fewer checks at a time, within the same 16 fetches.
+  Not at BigQuery, Snowflake and Redshift; `key_columns` aren't fetched then, which the diagnostics say, and a
+  `CustomSqlCheck` with a `{table}` not filtered by `{where}` alone stays an `ERROR`, as it reads other checks' rows
+  ([#819](https://github.com/ottogroup/koality/issues/819))
 
 ### Security
 
