@@ -862,8 +862,15 @@ def test_iqr_outlier_check_value_error(option: dict[str, object], match: str) ->
         IqrOutlierCheck(**kwargs)
 
 
-def test_iqr_outlier_check_data_exists_error(duckdb_client_iqr_latest_value_missing: duckdb.DuckDBPyConnection) -> None:
-    """Test IqrOutlierCheck returns data_exists failure when no data for date."""
+@pytest.mark.parametrize("missing_data", ["fail", "pass"])
+def test_iqr_outlier_check_a_day_of_only_nulls_fails(
+    duckdb_client_iqr_latest_value_missing: duckdb.DuckDBPyConnection,
+    missing_data: str,
+) -> None:
+    """A day whose rows are all NULL has rows: its value is NULL, not missing data that may pass.
+
+    https://github.com/ottogroup/koality/issues/886.
+    """
     check = IqrOutlierCheck(
         database_accessor="",
         database_provider=None,
@@ -876,9 +883,10 @@ def test_iqr_outlier_check_data_exists_error(duckdb_client_iqr_latest_value_miss
         how="upper",
         iqr_factor=1.5,
         min_history=1,
+        missing_data=missing_data,
     )
     result = check(duckdb_client_iqr_latest_value_missing)
-    assert result["METRIC_NAME"] == "data_exists"
+    assert (result["METRIC_NAME"], result["VALUE"], result["RESULT"]) == ("VALUE_outlier_iqr_upper_1_5", None, "FAIL")
 
 
 @pytest.mark.parametrize("how", ["both", "upper", "lower"])

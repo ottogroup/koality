@@ -37,7 +37,7 @@ which koality ignores for this check.
 
 ## Value
 
-The day's value, or with several rows on the day, its most extreme one: the largest for `how: upper`, the smallest for `lower`, the one farthest from the middle of the quartiles for `both`, and NaN before any (so any row that is an outlier fails the check). The thresholds aren't configured but computed from the days before: `q25 − iqr_factor × (q75 − q25)` and `q75 + iqr_factor × (q75 − q25)`. Named `<column>_outlier_iqr_<how>_<factor>`. The check passes if `lower_threshold <= value <= upper_threshold`.
+The day's value, or with several rows on the day, its most extreme one: the largest for `how: upper`, the smallest for `lower`, the one farthest from the middle of the quartiles for `both`, and NaN before any (so any row that is an outlier fails the check). A day whose rows are all NULL has the value NULL, which fails, also with `missing_data: pass`: a day with rows isn't missing data ([#886](https://github.com/ottogroup/koality/issues/886)). The thresholds aren't configured but computed from the days before: `q25 − iqr_factor × (q75 − q25)` and `q75 + iqr_factor × (q75 − q25)`. Named `<column>_outlier_iqr_<how>_<factor>`. The check passes if `lower_threshold <= value <= upper_threshold`.
 
 ## Generated SQL
 

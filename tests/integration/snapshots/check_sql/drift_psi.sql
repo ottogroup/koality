@@ -36,7 +36,7 @@ WITH
 
 -- data exists query
 SELECT
-            IF(COUNT(shop) > 0, '', 'ShopOrders') AS empty_table
+            IF(COUNT(*) > 0, '', 'ShopOrders') AS empty_table
         FROM
             "koality_stage"."koality_23c44ce3"."ShopOrders"
         WHERE

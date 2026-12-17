@@ -138,6 +138,21 @@ def test_a_day_without_values_is_missing_data(accessor: str) -> None:
     assert (result["METRIC_NAME"], result["TABLE"]) == ("data_exists", "events")
 
 
+@pytest.mark.parametrize("method", ["psi", "ks"])
+@pytest.mark.parametrize("missing_data", ["fail", "pass"])
+def test_a_day_of_only_nulls_fails(accessor: str, method: str, missing_data: str) -> None:
+    """A day whose rows are all NULL has rows: its value is NULL, not missing data that may pass.
+
+    https://github.com/ottogroup/koality/issues/886.
+    """
+    nulls = "INSERT INTO {p}events VALUES (DATE '2024-01-11', 'A', NULL, NULL), (DATE '2024-01-11', 'A', NULL, NULL);"
+    check = _drift(check_column="x", method=method, missing_data=missing_data)
+
+    (result,) = _run(accessor, check, day="2024-01-11", more_rows=nulls)
+
+    assert (result["METRIC_NAME"], result["VALUE"], result["RESULT"]) == (f"x_{method}", None, "FAIL")
+
+
 def test_fetches_the_reference_days_too() -> None:
     """With an accessor, the rows of the checked day and the reference days are fetched."""
     (fetch,) = explain(_config("src", _drift()))["fetch_queries"]

@@ -36,7 +36,9 @@ Plus the [options every check has](index.md#options-of-every-check).
 ## Value
 
 The checked day's values are compared with those of the `reference_days` days before it; NULLs don't count, and the
-other filters (e.g. an identifier filter) apply to both. The value isn't rounded, so a drift just above an
+other filters (e.g. an identifier filter) apply to both. Without values on the reference days, or on the checked day
+(its rows all NULL), the value is NULL and the check fails, also with `missing_data: pass`: a day with rows isn't
+missing data ([#886](https://github.com/ottogroup/koality/issues/886)). The value isn't rounded, so a drift just above an
 `upper_threshold` fails it ([#643](https://github.com/ottogroup/koality/issues/643)). Named `<column>_psi`,
 `<column>_psi_<bins>_bins` or `<column>_ks`. The check passes if `lower_threshold <= value <= upper_threshold`.
 
