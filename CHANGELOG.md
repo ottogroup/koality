@@ -1038,6 +1038,12 @@ Types of changes:
 - `koality run` closes its executor, so a second run in the same process (e.g. Click's `CliRunner`) can attach the
   same files again; a failure to close an executor at the end of its `with` block (also of `validate --connect` and
   `explain --connect`) is logged, not raised ([#736](https://github.com/ottogroup/koality/issues/736))
+- A check made in Python (not from a configuration, which rejects it) whose column or filter has a semicolon ending its
+  query is an `ERROR`, instead of running the statement after it and reading its result: a check's query is one
+  statement ([#792](https://github.com/ottogroup/koality/issues/792))
+- An error quoting a value with a line break isn't cut at it: a table's that `koality validate --connect` can't look up
+  is shown whole, and a transient BigQuery error is retried, wherever it says so
+  ([#791](https://github.com/ottogroup/koality/issues/791))
 
 ### Security
 
@@ -1144,6 +1150,9 @@ Types of changes:
 - A `database_setup` variable's value of several lines (e.g. a key passed with `-dsv`) is masked in the traceback of an
   exception group, too, where Python starts each of its lines with the group's margin (`    | `)
   ([#772](https://github.com/ottogroup/koality/issues/772))
+- `koality validate --connect` masks a `database_setup` variable's value of several lines in the problems it lists,
+  and in the error of a table it can't look up, which showed the value's lines joined, or its first one
+  ([#790](https://github.com/ottogroup/koality/issues/790))
 
 ## [1.1.0] - 2026-12-08
 
