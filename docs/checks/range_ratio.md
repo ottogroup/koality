@@ -55,8 +55,9 @@ WHERE
 
 - NULLs count as outside the range; to leave them out, add a filter `{column: price, operator: "!=", value: null}`
   (`price IS NOT NULL`), and check them with a [`NullRatioCheck`](null_ratio.md).
-- A bound is compared with the column's values as they are: a text bound (e.g. `"9"`, quoted in YAML) with a text column
-  compares alphabetically (`'10' < '9'`), which suits ISO dates or codes of one length. For numbers stored as text,
-  write the bounds as numbers and set `cast: DOUBLE` on the check; without the `cast`, number bounds are an `ERROR`.
-- A JSON column's numbers are compared with number bounds as they are, without a `cast`
-  ([#838](https://github.com/ottogroup/koality/issues/838)).
+- A text bound (e.g. `"9"`, quoted in YAML) with a text column compares alphabetically (`'10' < '9'`), which suits ISO
+  dates or codes of one length. For numbers stored as text, write the bounds as numbers and set `cast: DOUBLE` on the
+  check; without the `cast`, number bounds are an `ERROR`.
+- A bound of another type than the column's isn't rounded to it: 11 is above `max_value: "10.6"`, and a day before
+  `min_value: "2024-01-01T12:00:00"`, see
+  [comparing a value with a column of another type](../configuration.md#comparing-a-value-with-a-column-of-another-type).

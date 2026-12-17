@@ -1136,6 +1136,23 @@ Types of changes:
   DuckDB fetches from a source ([#838](https://github.com/ottogroup/koality/issues/838))
 - A failed `IqrOutlierCheck` of a text column of numbers lists the values outside its bounds, not a binder error; of a
   JSON column, it compares them without rounding ([#839](https://github.com/ottogroup/koality/issues/839))
+- A filter's value, a `RangeRatioCheck`'s bound, a `ValueSetCheck`'s set and the columns of a `RowDiffCheck` and a
+  `MatchRateCheck` are compared with a column of another type by one rule, without rounding or cutting either side
+  (`koality.comparison`). DuckDB rounded or cut one to the other's type, without an error. Results that change:
+  - quoted numbers with an integer or `DECIMAL` column: `"10.6"` no longer equals 11, and 11 is above it
+    ([#843](https://github.com/ottogroup/koality/issues/843))
+  - timestamps with a `DATE` column: `"2024-01-01T12:00:00"` no longer equals the day, which is before it; and a
+    timestamp's time zone with a `DATE` or `TIMESTAMP` column is no longer dropped. With a `TIME` column, a timestamp
+    is an `ERROR` ([#843](https://github.com/ottogroup/koality/issues/843))
+  - quoted numbers as a bound of a JSON column, which order its numbers, not their text; and `true`, which selects no
+    number but 1 ([#843](https://github.com/ottogroup/koality/issues/843))
+  - a `VARIANT` column, whose numbers are compared as numbers whatever their types: 10.4 was above 10.5. Ordering a
+    value with one of another kind (e.g. a date with a number) is an `ERROR` that names the `cast`
+    ([#841](https://github.com/ottogroup/koality/issues/841))
+  - two tables' columns of different types: text or JSON `'10.4'` no longer equals 10, nor text with a time a `DATE`,
+    and a `VARIANT`'s value equals the same one of another type. A `RowDiffCheck`'s join column of text and of another
+    type was an `ERROR`, and one of two `DECIMAL`s, one of 38 digits, merged keys
+    ([#842](https://github.com/ottogroup/koality/issues/842))
 
 ### Security
 

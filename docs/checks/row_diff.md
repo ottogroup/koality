@@ -169,6 +169,8 @@ Snowflake or Redshift, whose errors don't tell) stops the run
   only one table, so it's only counted with `count_missing`.
 - **The same names in both tables:** `join_columns` and `compare_columns` name the columns of both tables; to compare
   differently named or typed columns, compare a view that renames or casts them.
-- **Types:** values are compared as DuckDB compares their types: a `DOUBLE` and a `DECIMAL` by value, text and a
-  number after converting the text (an error, `ERROR`, for text that isn't a number). A `DOUBLE` that differs in its
-  last digit differs.
+- **Types:** columns of different types are compared by value, by the rule for
+  [a value and a column of another type](../configuration.md#comparing-a-value-with-a-column-of-another-type): text and a
+  number as numbers (an error, `ERROR`, for text that isn't a number), so `'10.4'` differs from 10, and text and a day or
+  timestamp as points in time. A join column of two such types is listed as text in the diagnostics and `keys_table`. A
+  `DOUBLE` that differs in its last digit differs.

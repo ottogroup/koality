@@ -473,7 +473,7 @@ def test_diagnostics_whose_types_cant_be_looked_up_are_left_out(
     """Of a check computed at the source, which has its value: the run goes on."""
     check = {"check_type": "RangeRatioCheck", "table": "t", "check_column": "j", "max_value": 10, "lower_threshold": 1}
     executor = _executor("src", check, at_source=True)
-    read = RangeRatioCheck.read_number_types
+    read = RangeRatioCheck.read_column_types
 
     def lost(check: RangeRatioCheck, client: duckdb.DuckDBPyConnection) -> None:
         if check.value_known:  # ty: ignore[unresolved-attribute]
@@ -481,7 +481,7 @@ def test_diagnostics_whose_types_cant_be_looked_up_are_left_out(
             raise duckdb.IOException(msg)
         read(check, client)
 
-    monkeypatch.setattr(RangeRatioCheck, "read_number_types", lost)
+    monkeypatch.setattr(RangeRatioCheck, "read_column_types", lost)
     monkeypatch.setattr(RangeRatioCheck, "value_known", property(lambda check: check.status == "FAIL"), raising=False)
 
     (result,) = executor.run()

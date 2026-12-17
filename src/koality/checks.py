@@ -7,7 +7,7 @@ import datetime as dt
 import hashlib
 import math
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from decimal import Decimal
 from numbers import Integral, Real
 from types import MappingProxyType
@@ -16,6 +16,7 @@ from typing import Any, ClassVar, Literal, NamedTuple, TypedDict, Unpack
 import duckdb
 from pydantic import ValidationError
 
+from koality.comparison import NOT_COMPARABLE, aligned, condition, converts_first, needs_type
 from koality.exceptions import CheckError, DatabaseError, KoalityError
 from koality.models import (
     CAST_TYPE_PATTERN,
@@ -44,7 +45,6 @@ from koality.utils import (
     escaped_error,
     execute_query,
     fetch_rows,
-    filter_numbers,
     flat_column,
     format_filter_value,
     format_sql,
@@ -52,7 +52,6 @@ from koality.utils import (
     identifier_selects,
     is_text_sql,
     is_zoned_sql,
-    numbers_of,
     parse_date,
     qualify_table_name,
     quote_identifier,
@@ -387,6 +386,8 @@ QueryError = duckdb.Error | str | None
 # The start of strptime's error for a text that doesn't match a date filter's `format`, a value of the data; DuckDB
 # raises other invalid input (e.g. a truncated Parquet file) as the same type
 _STRPTIME_ERROR = "Invalid Input Error: Could not parse string "
+# And koality's own, of a value of a type that has no order with a bound's or filter's (`koality.comparison`)
+_NOT_COMPARABLE = f"Invalid Input Error: {NOT_COMPARABLE}"
 # DuckDB's catalog error of a function or type an expression names that doesn't exist
 _MISSING_FUNCTION_OR_TYPE = re.compile(
     r"\b(scalar function|aggregate function|type) with name \S+ does not exist",
@@ -449,7 +450,7 @@ def _is_check_error(error: object, *, sql_errors: bool = True) -> bool:
 
     """
     if isinstance(error, duckdb.DataError) or (
-        isinstance(error, duckdb.InvalidInputException) and str(error).startswith(_STRPTIME_ERROR)
+        isinstance(error, duckdb.InvalidInputException) and str(error).startswith((_STRPTIME_ERROR, _NOT_COMPARABLE))
     ):
         return True
     if not sql_errors:
@@ -489,6 +490,11 @@ def _is_missing_table(error: object) -> bool:
             is not None
         )
     return False
+
+
+def _filter_needs_type(config: Mapping[str, Any]) -> bool:
+    """Return whether the filter `config` compares its column by its type (`koality.comparison`)."""
+    return config.get("value") is not None and needs_type(str(config.get("operator", "=")), config["value"])
 
 
 def source_filters(
@@ -760,8 +766,8 @@ class DataQualityCheck(abc.ABC):
     #: Set by the executor: whether the source computed its value of numbers, but gives it as text (e.g. BigQuery's
     #: BIGNUMERIC, with the extension's `bq_bignumeric_as_varchar`)
     number_as_text: bool = False
-    #: The types of the columns of each table that its queries compare with a number (`read_number_types`)
-    _number_types: Mapping[str, Mapping[str, str | None]] = MappingProxyType({})
+    #: The types of the columns of each table that its queries compare with a value (`read_column_types`)
+    _column_types: Mapping[str, Mapping[str, str | None]] = MappingProxyType({})
     #: Whether the executor looked for the values of its `each_distinct` (then, found none, or the check's error)
     each_checked: bool = False
     #: Whether it found none: its day has no rows (`find_empty_table`), also where its window has some
@@ -1304,7 +1310,7 @@ class DataQualityCheck(abc.ABC):
             # Its rows weren't fetched, or its values can't each give a result, which is its error (`_query_result`)
             return None
         try:
-            self.read_number_types(duckdb_client)
+            self.read_column_types(duckdb_client)
             rows = execute_query(
                 self.assemble_data_exists_query(),
                 duckdb_client,
@@ -1370,7 +1376,7 @@ class DataQualityCheck(abc.ABC):
             # without {where})
             return [], self.data_check_error
         try:
-            self.read_number_types(duckdb_client)
+            self.read_column_types(duckdb_client)
         except duckdb.InterruptException:
             raise
         except duckdb.Error as e:
@@ -1413,26 +1419,26 @@ class DataQualityCheck(abc.ABC):
         except duckdb.Error:
             return None
 
-    def compared_numbers(self) -> list[Decimal]:
-        """Return the numbers the check's query compares the check column's values with, e.g. a RangeRatioCheck's."""
+    def compares(self) -> list[tuple[str, object]]:
+        """Return the operators and values the check compares its column with, e.g. a RangeRatioCheck's bounds."""
         return []
 
-    def read_number_types(
+    def read_column_types(
         self,
         duckdb_client: duckdb.DuckDBPyConnection,
         type_of: Callable[[str, str], str | None] | None = None,
     ) -> None:
-        """Look up the types of the columns that filters, or the check (`compared_numbers`), compare with a number.
+        """Look up the types of the columns that filters, or the check (`compares`), compare with a value.
 
-        Of the tables as its queries read them, before they're assembled, as they convert some of them
-        (`SqlDialect.number_column`, https://github.com/ottogroup/koality/issues/838). Or with `type_of`, the types it
+        Of the tables as its queries read them, before they're assembled, as they compare them by their types
+        (`koality.comparison`). Or with `type_of`, the types it
         returns of a table's column as configured: `koality explain` stages no rows.
 
         Raises:
             duckdb.Error: If a table can't be read for another reason than a query's SQL (`bound_type`).
 
         """
-        number_types: dict[str, dict[str, str | None]] = {}
+        column_types: dict[str, dict[str, str | None]] = {}
         sides = [(self.table, self.filters)]
         if isinstance(self, TwoTableCheck):
             # Not one in another database, filtered there: a table of its name here isn't what the check reads
@@ -1443,22 +1449,22 @@ class DataQualityCheck(abc.ABC):
             columns = {
                 self.in_memory_name(str(config["column"]), table): str(config["column"])
                 for config in filters.values()
-                if config.get("column") is not None and filter_numbers(config)
+                if config.get("column") is not None and config.get("type") != "date" and _filter_needs_type(config)
             }
-            if table == self.table and self.compared_numbers():
+            if table == self.table and any(needs_type(*compared) for compared in self.compares()):
                 columns[self.in_memory_column] = self.check_column
-            types = number_types.setdefault(table, {})
+            types = column_types.setdefault(table, {})
             for read, column in sorted(columns.items()):
                 if type_of is None:
                     types[read] = bound_type(duckdb_client, read, self.table_ref(table))
                 elif read == self.in_memory_name(column, table):
                     # Not with a `cast`
                     types[read] = type_of(table, column)
-        self._number_types = number_types
+        self._column_types = column_types
 
     def in_memory_dialect(self, table: str | None = None) -> SqlDialect:
-        """Return DuckDB's SQL on `table` (by default the check's) as its queries read it (`read_number_types`)."""
-        types = self._number_types.get(table or self.table)
+        """Return DuckDB's SQL on `table` (by default the check's) as its queries read it (`read_column_types`)."""
+        types = self._column_types.get(table or self.table)
         return TypedDialect(types.get) if types else DUCKDB_DIALECT
 
     def _text_order_error(self, type_: str) -> CheckError:
@@ -1497,6 +1503,13 @@ class DataQualityCheck(abc.ABC):
         """
         # Before reading the connection's same-named table
         self._require_staged_data()
+        try:
+            # The queries of columns of other types differ, so may their errors
+            self.read_column_types(duckdb_client)
+        except duckdb.InterruptException:
+            raise
+        except duckdb.Error as e:
+            return e
         self.read_types(duckdb_client)
         try:
             # The data-exists query as a run sends it (`find_empty_table`), its own through the check's `_check`; not
@@ -1900,9 +1913,8 @@ class DataQualityCheck(abc.ABC):
             if is_date_filter and operator not in ("BETWEEN", "IN", "NOT IN"):
                 formatted_value = dialect.date_literal(value)
             else:
-                formatted_value = dialect.format_filter_value(value, operator)
-                equality = operator in ("=", "!=", "IN", "NOT IN")
-                column = dialect.number_column(column, filter_numbers(filter_dict), equality=equality)
+                filters_statements.append(f"    {condition(dialect, column, operator, value)}")
+                continue
             filters_statements.append(f"    {column} {operator} {formatted_value}")
 
         if len(filters_statements) == 0:
@@ -2583,9 +2595,9 @@ class ValueSetCheck(ColumnTransformationCheck):
         in_set = self._matches(self.in_memory_column, sorted_values(self.value_set), self.in_memory_dialect())
         return f"""AVG(IF({in_set}, 1, 0)) AS {self.name}"""
 
-    def compared_numbers(self) -> list[Decimal]:
-        """Return the numbers of the set, which may each be compared on its own (`_occurrences`)."""
-        return [number for value in self.value_set for number in numbers_of([value])]
+    def compares(self) -> list[tuple[str, object]]:
+        """Return the set's values."""
+        return [("=", value) for value in self.value_set]
 
     def _matches(self, column: str, values: object, dialect: SqlDialect) -> str:
         """Return whether `column` is one of `values` (a list of the set's) or the one value, in `dialect`.
@@ -2595,7 +2607,7 @@ class ValueSetCheck(ColumnTransformationCheck):
         numbers' type, which fails on text that isn't a number and matches "01" with 1
         (https://github.com/ottogroup/koality/issues/484, https://github.com/ottogroup/koality/issues/509,
         https://github.com/ottogroup/koality/issues/546). On another column, as they are, e.g. "1" and 2.5 with an
-        integer column; a JSON one as numbers, which DuckDB would round to the set's type (`SqlDialect.number_column`).
+        integer column (see `koality.comparison`).
         Only where `dialect` tells text columns by their type (`SqlDialect.is_text`, DuckDB's `typeof`): elsewhere such
         a set isn't computed at the source (see `source_aggregate`).
         """
@@ -2605,8 +2617,14 @@ class ValueSetCheck(ColumnTransformationCheck):
                 return dialect.is_in(value, values)
             return f"{value} = {dialect.format_filter_value(values, '=')}"
 
-        numbers = numbers_of(values if isinstance(values, list) else [values])
-        typed = compared(dialect.number_column(column, numbers, equality=False), values)
+        typed = condition(
+            dialect,
+            column,
+            "IN" if isinstance(values, list) else "=",
+            values,
+            text_as_numbers=False,
+            without_in=isinstance(values, list) and not dialect.evaluates_scans,
+        )
         if not self.compared_as_text:
             return typed
         if (is_text := dialect.is_text(column)) is None:
@@ -3573,9 +3591,9 @@ class RangeRatioCheck(ColumnTransformationCheck):
             **options,
         )
 
-    def compared_numbers(self) -> list[Decimal]:
-        """Return the bounds that are numbers, each compared on its own."""
-        return [*numbers_of([self.min_value]), *numbers_of([self.max_value])]
+    def compares(self) -> list[tuple[str, object]]:
+        """Return the bounds, each compared on its own."""
+        return [(operator, v) for operator, v in ((">=", self.min_value), ("<=", self.max_value)) if v is not None]
 
     def in_range(self) -> str:
         """Return the condition of a value within the range (NULL for a NULL value)."""
@@ -3583,12 +3601,7 @@ class RangeRatioCheck(ColumnTransformationCheck):
 
     def _within(self, column: str, dialect: SqlDialect) -> str:
         """Return the condition of `column` within the range, in `dialect`'s SQL."""
-        return " AND ".join(
-            f"{dialect.number_column(column, numbers_of([bound]), equality=False)} {operator} "
-            f"{dialect.format_filter_value(bound, '=')}"
-            for operator, bound in ((">=", self.min_value), ("<=", self.max_value))
-            if bound is not None
-        )
+        return " AND ".join(condition(dialect, column, operator, bound) for operator, bound in self.compares())
 
     def transformation_statement(self) -> str:
         """Return the SQL statement for the share of values within the range."""
@@ -3735,6 +3748,8 @@ class TwoTableCheck(DataQualityCheck, abc.ABC):
     remote_action: ClassVar[str] = "read the rows of"
     remote_result: ClassVar[str] = "rows"
     remote_failure: ClassVar[str] = "a table's rows couldn't be read at its source"
+    #: The types of each pair of `compared_columns`, None if not known (`read_column_types`)
+    _pair_types: Sequence[tuple[str | None, str | None]] = ()
 
     def __init__(
         self,
@@ -3864,6 +3879,46 @@ class TwoTableCheck(DataQualityCheck, abc.ABC):
         if side in self.remote_staged and self.remote_catalog:
             return staged_table_ref(self.remote_catalog, self.remote_staged[side])
         return None
+
+    def compared_columns(self) -> tuple[list[str], list[str]]:
+        """Return the columns of each table that the check's query compares with one another, in their order."""
+        return [], []
+
+    def staged_names(self) -> list[str]:
+        """Return the names of `compared_columns` in the staged rows of a table in another database."""
+        return []
+
+    def _aligned(self, index: int, left: str, right: str) -> tuple[str, str] | None:
+        """Return the pair `index` of `compared_columns` (SQL) to compare exactly, None as they are (`aligned`)."""
+        return (
+            aligned(left, self._pair_types[index][0], right, self._pair_types[index][1]) if self._pair_types else None
+        )
+
+    def read_column_types(
+        self,
+        duckdb_client: duckdb.DuckDBPyConnection,
+        type_of: Callable[[str, str], str | None] | None = None,
+    ) -> None:
+        """Look up the types also of the columns compared with one another (`compared_columns`)."""
+        super().read_column_types(duckdb_client, type_of)
+        sides = []
+        for side, table, columns in zip(
+            ("left", "right"),
+            (self.left_table, self.right_table),
+            self.compared_columns(),
+            strict=True,
+        ):
+            remote = self._remote(side)
+            if type_of is not None:
+                # Staged by a run only, if in another database
+                types = [None if side in self.remote_sides else type_of(table, column) for column in columns]
+            elif remote is not None:
+                types = [bound_type(duckdb_client, name, remote) for name in self.staged_names()]
+            else:
+                ref = self.table_ref(table)
+                types = [bound_type(duckdb_client, self.in_memory_name(column, table), ref) for column in columns]
+            sides.append(types)
+        self._pair_types = list(zip(*sides, strict=True))
 
     def _remote_rows(self, remote: str) -> str:
         """Return the number of rows of a remote side's table, from its staged `remote_query` (`remote`)."""
@@ -4076,6 +4131,10 @@ class MatchRateCheck(TwoTableCheck):
             left.append(self.check_column)
         return left, list(self.join_columns_right)
 
+    def compared_columns(self) -> tuple[list[str], list[str]]:
+        """Return the join columns."""
+        return self.join_columns_left, self.join_columns_right
+
     def assemble_name(self) -> str:
         """Return the check name for match rate."""
         return f"{column_name_part(self.check_column)}_matchrate"
@@ -4085,13 +4144,16 @@ class MatchRateCheck(TwoTableCheck):
         # The right table's join columns under fixed names, joined to the left table's by their names in memory
         # (a struct field fetched flattened, `meta_shop`, else as written, `meta.shop`), whatever their names
         # (https://github.com/ottogroup/koality/issues/293)
+        pairs = []
+        for index, columns in enumerate(zip(self.join_columns_left, self.join_columns_right, strict=True)):
+            left = f"lefty.{self.in_memory_name(columns[0], self.left_table)}"
+            right = self.in_memory_name(columns[1], self.right_table)
+            pairs.append(self._aligned(index, left, right) or (left, right))
         right_column_statement = ",\n    ".join(
-            f"{self.in_memory_name(column, self.right_table)} AS koality_join_{index}"
-            for index, column in enumerate(self.join_columns_right)
+            f"{right} AS koality_join_{index}" for index, (_, right) in enumerate(pairs)
         )
         join_on_statement = "\n    AND\n    ".join(
-            f"lefty.{self.in_memory_name(column, self.left_table)} = righty.koality_join_{index}"
-            for index, column in enumerate(self.join_columns_left)
+            f"{left} = righty.koality_join_{index}" for index, (left, _) in enumerate(pairs)
         )
 
         return f"""
@@ -4745,6 +4807,26 @@ class RowDiffCheck(TwoTableCheck):
         columns = [*self.join_columns, *self.compare_columns]
         return columns, list(columns)
 
+    def compared_columns(self) -> tuple[list[str], list[str]]:
+        """Return the join and compared columns."""
+        return self.side_columns(fetched=False)
+
+    def staged_names(self) -> list[str]:
+        """Return the names `_selected` gives the join and compared columns."""
+        keys = [f"koality_key_{index}" for index in range(len(self.join_columns))]
+        return [*keys, *(f"koality_value_{index}" for index in range(len(self.compare_columns)))]
+
+    def _converted_key(self, index: int) -> str | None:
+        """Return how the key column `index` of `pairs` is shown, if its two columns are converted to compare them.
+
+        As the table has it whose column isn't text, JSON or a VARIANT, as text.
+        """
+        left, right = f"lefty.koality_key_{index}", f"righty.koality_key_{index}"
+        if self._aligned(index, left, right) is None:
+            return None
+        ordered = (right, left) if converts_first(*self._pair_types[index]) else (left, right)
+        return f"COALESCE({', '.join(f'CAST({key} AS VARCHAR)' for key in ordered)})"
+
     def _selected(self, name: Callable[[str], str], indent: int) -> str:
         """Return the join and compared columns, each named by `name`, as `koality_key_<i>` and `koality_value_<i>`."""
         return (",\n" + " " * indent).join(
@@ -4792,13 +4874,20 @@ class RowDiffCheck(TwoTableCheck):
         """Return the CTEs up to `keys`: each key with whether it's in each table, in both, and differs per column."""
         keys = [f"koality_key_{index}" for index in range(len(self.join_columns))]
         values = range(len(self.compare_columns))
-        on = "\n                    AND ".join(f"lefty.{key} = righty.{key}" for key in keys)
+        names = [(f"lefty.{name}", f"righty.{name}") for name in self.staged_names()]
+        # Of columns of two types, converted to compare them exactly (`koality.comparison`)
+        compared = [self._aligned(index, *pair) or pair for index, pair in enumerate(names)]
+        compared_keys, compared_values = compared[: len(keys)], compared[len(keys) :]
+        shown = {index: key for index in range(len(keys)) if (key := self._converted_key(index)) is not None}
+        on = "\n                    AND ".join(f"{left} = {right}" for left, right in compared_keys)
+        key_values = [f"COALESCE({left}, {right})" for left, right in compared_keys]
         pairs = ",\n                    ".join(
             [
-                *(f"COALESCE(lefty.{key}, righty.{key}) AS {key}" for key in keys),
+                *(f"{value} AS {key}" for key, value in zip(keys, key_values, strict=True)),
+                *(f"{key} AS koality_shown_{index}" for index, key in shown.items()),
                 # A row whose key has a NULL is a key of its own (the left table's rows numbered up, the right's down)
                 (
-                    f"IF({' OR '.join(f'COALESCE(lefty.{key}, righty.{key}) IS NULL' for key in keys)}, "
+                    f"IF({' OR '.join(f'{value} IS NULL' for value in key_values)}, "
                     "COALESCE(lefty.koality_row, -righty.koality_row), NULL) AS koality_null_key"
                 ),
                 "lefty.koality_in_left IS NOT NULL AS koality_in_left",
@@ -4806,15 +4895,15 @@ class RowDiffCheck(TwoTableCheck):
                 # A pair of rows, one of each table; a key with a NULL matches none
                 "lefty.koality_in_left IS NOT NULL AND righty.koality_in_right IS NOT NULL AS koality_matched",
                 *(
-                    f"koality_matched AND lefty.koality_value_{index} IS DISTINCT FROM righty.koality_value_{index} "
-                    f"AS koality_differs_{index}"
-                    for index in values
+                    f"koality_matched AND {left} IS DISTINCT FROM {right} AS koality_differs_{index}"
+                    for index, (left, right) in enumerate(compared_values)
                 ),
             ],
         )
         per_key = ",\n                    ".join(
             [
                 *keys,
+                *(f"MIN(koality_shown_{index}) AS koality_shown_{index}" for index in shown),
                 "koality_null_key",
                 "BOOL_OR(koality_in_left) AS koality_in_left",
                 "BOOL_OR(koality_in_right) AS koality_in_right",
@@ -4886,7 +4975,10 @@ class RowDiffCheck(TwoTableCheck):
     def _key_names(self) -> list[str]:
         """Return the join columns as named in the diagnostics' rows and keys: as configured, a `count` suffixed."""
         names = _diagnostics_names(self.join_columns)
-        return [f"koality_key_{index} AS {quote_identifier(name)}" for index, name in enumerate(names)]
+        return [
+            f"koality_{'key' if self._converted_key(index) is None else 'shown'}_{index} AS {quote_identifier(name)}"
+            for index, name in enumerate(names)
+        ]
 
     def diagnostics_query(self) -> tuple[str, str] | None:
         """Return the first failing keys with the compared columns that differ (or the table a key is missing in).

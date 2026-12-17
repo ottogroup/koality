@@ -15,9 +15,7 @@ import pytest
 from koality.backends import BigQueryBackend, bigquery_literal
 from koality.models import DatabaseProvider
 from koality.utils import (
-    DUCKDB_DIALECT,
     EscapingFormatter,
-    TypedDialect,
     escape_control,
     escaped_error,
     escaped_traceback,
@@ -26,7 +24,6 @@ from koality.utils import (
     format_filter_value,
     identify_database_provider,
     mask_values,
-    numbers_of,
     parse_date,
     qualify_table_name,
     quote_identifier,
@@ -39,8 +36,6 @@ from koality.utils import (
 )
 
 pytestmark = pytest.mark.unit
-
-TEXT_AS_DOUBLE = "COALESCE(TRY_CAST(x AS DOUBLE), CAST(x AS BIGINT))"
 
 
 @pytest.mark.parametrize(
@@ -897,43 +892,3 @@ def test_the_escaping_formatter_escapes_a_records_message_and_exception() -> Non
     assert text.startswith("Failed:\na\\x1b[0m\n"), text
     assert text.endswith("ValueError: bad\\x1b[2J\\n::error::x"), text
     assert "\x1b" not in text
-
-
-@pytest.mark.parametrize(
-    ("type_", "numbers", "equality", "expected"),
-    [
-        ("JSON", [10], False, TEXT_AS_DOUBLE),
-        ("VARCHAR", [10, 10.5], True, TEXT_AS_DOUBLE),
-        ("ENUM('10')", [10], True, TEXT_AS_DOUBLE),
-        ("MSSQL_NVARCHAR(10)", [10], True, TEXT_AS_DOUBLE),
-        # DuckDB refuses to order text with a number
-        ("VARCHAR", [10], False, "x"),
-        # A DOUBLE doesn't tell 2**53 from the next number
-        ("VARCHAR", [2**53 - 1], True, TEXT_AS_DOUBLE),
-        ("VARCHAR", [10, -(2**53)], True, TEXT_AS_DOUBLE.replace("DOUBLE", "DECIMAL(38, 9)")),
-        ("VARCHAR", [2**53, 0.30000000000000004], True, "x"),
-        ("VARCHAR", [2**63], True, "x"),
-        # Text next to a number is compared as one, too
-        ("VARCHAR", [10, str(2**53 + 1)], True, TEXT_AS_DOUBLE.replace("DOUBLE", "DECIMAL(38, 9)")),
-        # With an exponent, DuckDB compares the column as a DOUBLE already
-        ("JSON", [1e18], False, "x"),
-        ("JSON", [10, float("inf")], True, "x"),
-        # Text far beyond a DOUBLE
-        ("VARCHAR", [5, "12e4567890"], True, TEXT_AS_DOUBLE),
-        ("JSON", [float(2**53)], False, TEXT_AS_DOUBLE.replace("DOUBLE", "DECIMAL(38, 9)")),
-        ("VARCHAR", ["10"], True, "x"),
-        ("JSON", [], True, "x"),
-        ("INTEGER", [10], True, "x"),
-        ("VARCHAR[]", [10], True, "x"),
-        (None, [10], True, "x"),
-    ],
-)
-def test_only_a_column_duckdb_would_round_is_converted_to_compare_it_with_numbers(
-    type_: str | None,
-    numbers: list[float | str],
-    equality: bool,  # noqa: FBT001
-    expected: str,
-) -> None:
-    """To a type that tells the numbers apart (https://github.com/ottogroup/koality/issues/838)."""
-    assert TypedDialect({"x": type_}.get).number_column("x", numbers_of(numbers), equality=equality) == expected
-    assert DUCKDB_DIALECT.number_column("x", numbers_of(numbers), equality=equality) == "x"

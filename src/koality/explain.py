@@ -292,7 +292,7 @@ def _explain(  # noqa: C901
                 if group in parts_of.get(table, {})
             }
         if connected:
-            _read_number_types(check, backend)
+            _read_column_types(check, backend)
         check_tables = list(_required_columns(check, fetched=fetched))
         if isinstance(check, SourceQueryCheck):
             staged.add(check.staged_table)
@@ -476,13 +476,13 @@ def _source_query(check: SourceQueryCheck, backend: Backend, *, connected: bool)
     return source_fetch(check, backend, columns_known=connected)[0]
 
 
-def _read_number_types(check: DataQualityCheck, backend: Backend) -> None:
-    """Look up the types, at `backend`, of the columns `check`'s queries compare with a number, as a run compares them.
+def _read_column_types(check: DataQualityCheck, backend: Backend) -> None:
+    """Look up the types, at `backend`, of the columns `check`'s queries compare with a value, as a run compares them.
 
     Not if a table can't be read, which its plan says.
     """
     try:
-        check.read_number_types(
+        check.read_column_types(
             backend.duckdb_client,
             lambda table, column: backend.for_table(table).type_of(backend.column(column)),
         )

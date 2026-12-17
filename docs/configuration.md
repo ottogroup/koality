@@ -1007,10 +1007,29 @@ filters:
     operator: "!="        # generates: email IS NOT NULL
 ```
 
-A number also selects text by `=`, `!=`, `IN` and `NOT IN`, if the column's text are numbers (another text is an
-`ERROR`): `value: 10` selects `'10'`, `'010'` and `'10.0'`, not `'10.4'`. Quote it (`value: "10"`) to select only that
-text. On a text column, `<`, `<=`, `>` and `>=` with a number are an `ERROR`; on a JSON column, they compare its numbers
-([#838](https://github.com/ottogroup/koality/issues/838)).
+### Comparing a Value with a Column of Another Type
+
+A filter's value, a [`RangeRatioCheck`](checks/range_ratio.md)'s bound and a [`ValueSetCheck`](checks/value_set.md)'s set
+are compared with the column by one rule, as are the two tables' columns of a [`MatchRateCheck`](checks/matchrate.md)
+and a [`RowDiffCheck`](checks/row_diff.md): a number as a number, a point in time as one, text as text, and neither
+side is rounded or cut to the other's type.
+
+| Column | Value | Compared |
+|---|---|---|
+| a number | `10.6` or `"10.6"` | as numbers, so 11 isn't `"10.6"` |
+| `DATE` or a timestamp | `"2024-01-01T12:00:00"` | as points in time: a day is its midnight, before its noon |
+| `DATE` or a timestamp | `"2024-01-01T12:00:00+02:00"` | as points in time, the column's in DuckDB's session time zone (UTC, or the configuration's `time_zone`) |
+| text | `"10"` | as text: `'10.0'` isn't `"10"`, and `'10'` is before `"9"` |
+| text | `10` | as numbers by `=`, `!=`, `IN` and `NOT IN`: `'10'` and `'010'` are 10, `'10.4'` isn't. By `<` etc. an `ERROR`; in a `ValueSetCheck`, as text |
+| JSON | `10` | as numbers |
+| JSON | `"10"` | by `<` etc. as numbers, by `=` etc. as JSON text (text is `'"DE"'`) |
+| `VARIANT` | `10` or `"10"` | a number as a number, whatever its type; text as text. A value that has no order with it (a number with `"DE"`, text with `10`) is an `ERROR` by `<` etc. |
+| `TIME` | `"2024-01-01T12:00:00"` | an `ERROR`: a time has no day |
+
+Where it's an `ERROR`, or to compare otherwise, cast the column: with `cast` for a check's column, or in a filter's
+`column`, e.g. `CAST(x AS DOUBLE)`. The rule holds for a source DuckDB reads (e.g. a DuckDB file, Postgres, MySQL or
+Parquet) and for the fetched rows; a filter sent to BigQuery, Snowflake or Redshift is first applied by that
+database's own rules ([#843](https://github.com/ottogroup/koality/issues/843)).
 
 ### Default Filters
 
