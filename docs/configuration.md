@@ -175,7 +175,7 @@ the session's current database (e.g. `database_accessor: memory`, or after `USE 
 and reads a `TEMP` table of that name instead. It never reads a table from any other catalog.
 
 For BigQuery, `table` (e.g. `dataset.table` or `project.dataset.table`) is put in backticks, part by part if a part
-is quoted.
+is quoted. Quote the ID of a domain-scoped project, which has a dot: `` `example.com:shop`.sales.orders ``.
 
 ### time_zone
 

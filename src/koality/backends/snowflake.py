@@ -5,10 +5,12 @@ Not tested against Snowflake yet: there's no Snowflake emulator, and the opt-in 
 (`tests/live_snowflake/test_snowflake_live.py`) need a Snowflake account.
 """
 
+import copy
 import datetime as dt
 import logging
 import math
 import re
+import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any, ClassVar
 
@@ -147,6 +149,10 @@ _NAME_TOKEN = re.compile(r'"(?:[^"]|"")*"|`(?:[^`]|``)*`|\.|[^."`]+')
 # "Table '...' ..." when inserted into
 _TABLE_NOT_FOUND = re.compile(r"\b(object|table) '.*?' does not exist or not authorized", re.IGNORECASE)
 _MAX_NAME_PARTS = 3
+# Snowflake's types of a timestamp with a time zone, whose day depends on the session's TIMEZONE or the value's offset
+_ZONED_TYPES = frozenset({"TIMESTAMP_LTZ", "TIMESTAMP_TZ"})
+# A column's name, also qualified with its table's, not an expression
+_COLUMN_PATH = re.compile(r'(?:[^\W\d][\w$]*|"(?:[^"]|"")+")(?:\s*\.\s*(?:[^\W\d][\w$]*|"(?:[^"]|"")+"))*')
 # A name as Snowflake stores one written without quotes: in upper case
 _PLAIN_STORED_NAME = re.compile(r"[A-Z_][A-Z0-9_]*")
 
@@ -295,6 +301,10 @@ class SnowflakeBackend(Backend):
     # DOUBLE is a synonym of FLOAT (https://github.com/ottogroup/koality/issues/752)
     float_one = "CAST(1 AS DOUBLE)"
     float_zero = "CAST(0 AS DOUBLE)"
+    #: Seconds after which a failed lookup of a table's column types is tried again
+    TYPES_RETRY_DELAY: ClassVar[float] = 60.0
+    # The table it writes SQL on, see `for_table`
+    _table: str | None = None
 
     def __init__(
         self,
@@ -304,9 +314,22 @@ class SnowflakeBackend(Backend):
         *,
         owns_connection: bool = False,
     ) -> None:
-        """Bind the backend as `Backend` does, with no column types looked up yet (see `_column_kinds`)."""
+        """Bind the backend as `Backend` does, with no column types looked up yet (see `_types_of`)."""
         super().__init__(duckdb_client, database_accessor, database_provider, owns_connection=owns_connection)
-        self._kinds: dict[str, dict[str, set[str]] | None] = {}
+        self._types: dict[str, dict[str, str]] = {}
+        # The tables whose types couldn't be looked up, with the time (`time.monotonic`)
+        self._failed: dict[str, float] = {}
+        # The expressions warned about in `date_column`, by table
+        self._warned: set[tuple[str, str]] = set()
+
+    def for_table(self, table: str | None) -> "SnowflakeBackend":
+        """Return this backend as it writes SQL on `table`, by its columns' types (`date_column`, `regex_match`).
+
+        The types are looked up when one of them needs them, once per table (`_types_of`).
+        """
+        dialect = copy.copy(self)
+        dialect._table = table  # noqa: SLF001
+        return dialect
 
     @property
     def secret(self) -> str:
@@ -347,9 +370,20 @@ class SnowflakeBackend(Backend):
     def date_column(self, column: str, date_format: str | None = None) -> str:
         """Return `column` converted to a date, as Snowflake's SQL writes `SqlDialect.date_column`.
 
-        An epoch's day in UTC, as in koality's DuckDB session.
+        An epoch's day in UTC, as in koality's DuckDB session. The day of a `TIMESTAMP_LTZ` or `TIMESTAMP_TZ` column of
+        the table (`for_table`) in the DuckDB session's time zone (UTC unless `database_setup` sets another), in which
+        DuckDB filters the fetched rows again: Snowflake would take it in its own session's `TIMEZONE` or the value's
+        offset (https://docs.snowflake.com/en/sql-reference/data-types-datetime), so select other rows
+        (https://github.com/ottogroup/koality/issues/574). Only of these types: CONVERT_TIMEZONE with two arguments
+        reads a `TIMESTAMP_NTZ` or a `DATE` in the session's time zone, which would shift it
+        (https://docs.snowflake.com/en/sql-reference/functions/convert_timezone). An expression's type isn't known,
+        so one of such a column stays as it is (logged).
         """
         if date_format is None:
+            if self._column_type(column) in _ZONED_TYPES:
+                ((zone,),) = self.duckdb_client.execute("SELECT current_setting('TimeZone')").fetchall()
+                return self._day_in(column, zone)
+            self._warn_of_zoned_expression(column)
             return super().date_column(column)
         if (scale := EPOCH_FORMATS.get(date_format)) is not None:
             # Floored, as DuckDB reads a fraction: a cast to a NUMBER would round to the next day
@@ -357,8 +391,29 @@ class SnowflakeBackend(Backend):
         elements = self.format_filter_value(datetime_format(date_format, "snowflake"), "=")
         return f"CAST(TO_TIMESTAMP_NTZ(TO_VARCHAR({column}), {elements}) AS DATE)"
 
-    def regex_match(self, value: str, pattern: str) -> str:
-        """Return a match anywhere in `value`, as DuckDB's `regexp_matches` (Snowflake's REGEXP_LIKE matches whole)."""
+    @staticmethod
+    def _day_in(column: str, zone: str) -> str:
+        """Return the day of the timestamp with a time zone `column` in `zone`."""
+        return f"CAST(CONVERT_TIMEZONE({snowflake_literal(zone)}, {column}) AS DATE)"
+
+    def through_day(self, column: str, day: str, time_zone: str | None = None) -> str:
+        """Return whether `column` is on or before `day`, a `TIMESTAMP_LTZ` or `TIMESTAMP_TZ` column by its UTC day.
+
+        Not the DuckDB session's (as `date_column`), as `SqlDialect.through_day` cuts them.
+        """
+        if self._column_type(column) in _ZONED_TYPES:
+            return f"{self._day_in(column, 'UTC')} <= {self.date_literal(day)}"
+        return super().through_day(column, day, time_zone)
+
+    def regex_match(self, value: str, pattern: str) -> str | None:
+        """Return a match anywhere in `value`, as DuckDB's `regexp_matches` (Snowflake's REGEXP_LIKE matches whole).
+
+        None for anything but a text column of the table (`for_table`): Snowflake coerces e.g. a DATE or NUMBER to text
+        by the session's output formats (https://docs.snowflake.com/en/sql-reference/data-type-conversion), where
+        DuckDB, which then matches the fetched rows, raises an error (https://github.com/ottogroup/koality/issues/615).
+        """
+        if self._table is not None and self._column_type(value) != "TEXT":
+            return None
         return f"REGEXP_INSTR({value}, {pattern}) > 0"
 
     # Snowflake's TRY_CAST parses text otherwise than DuckDB's, so a check with a `cast` isn't computed at the source;
@@ -419,31 +474,63 @@ class SnowflakeBackend(Backend):
         return "exact" if referenced and "TEXT" not in referenced and "collate" not in names else "none"
 
     def _column_kinds(self, table: str) -> dict[str, set[str]] | None:
-        """Return `table`'s lower-cased columns with their `column_types`; None if they can't be read (logged).
+        """Return `table`'s lower-cased columns with their `column_types`; None if they can't be read (`_types_of`).
 
         A set, for columns whose names differ only in case (`STATUS` and `"status"`).
         """
-        if table not in self._kinds:
+        if (types := self._types_of(table)) is None:
+            return None
+        kinds: dict[str, set[str]] = {}
+        for name, type_ in types.items():
+            kinds.setdefault(name.lower(), set()).add(type_)
+        return kinds
+
+    def _column_type(self, column: str) -> str | None:
+        """Return the type of the table's (`for_table`) `column`, None if it isn't one or its type isn't known."""
+        if self._table is None or not _COLUMN_PATH.fullmatch(column):
+            return None
+        return (self._types_of(self._table) or {}).get(_stored_parts(column)[-1])
+
+    def _warn_of_zoned_expression(self, column: str) -> None:
+        """Log, once, that the day of `column`, if an expression of a `_ZONED_TYPES` column, may differ."""
+        if self._table is None or (self._table, column) in self._warned or _COLUMN_PATH.fullmatch(column):
+            return
+        kinds = self._column_kinds(self._table) or {}
+        if any(kinds.get(name, set()) & _ZONED_TYPES for name in column_names(column)):
+            self._warned.add((self._table, column))
+            log.warning(
+                "Snowflake takes the day of %s of %s, an expression of a TIMESTAMP_LTZ or TIMESTAMP_TZ column, in the "
+                "session's TIMEZONE or the value's offset, not in DuckDB's time zone: filter on the column itself",
+                column,
+                self._table,
+            )
+
+    def _types_of(self, table: str) -> dict[str, str] | None:
+        """Return `table`'s `column_types`, looked up once; None if they can't be read (logged).
+
+        They're then looked up again only after `TYPES_RETRY_DELAY`, not for every check, but for later queries: the
+        connection may have been lost, or the table created before the executor's next run.
+        """
+        failed = self._failed.get(table)
+        if failed is not None and time.monotonic() - failed < self.TYPES_RETRY_DELAY:
+            return None
+        if table not in self._types:
             try:
-                kinds: dict[str, set[str]] = {}
-                for name, type_ in self.column_types(table).items():
-                    kinds.setdefault(name.lower(), set()).add(type_)
-                self._kinds[table] = kinds
+                self._types[table] = self.column_types(table)
             except duckdb.InterruptException:
                 raise
-            except DatabaseError as e:
-                # Not found (or a name Snowflake can't resolve), which its fetch reports
-                log.debug("Could not look up the column types of %s in Snowflake: %s", table, self.masked(e))
-                self._kinds[table] = None
-            except duckdb.Error as e:
+            except (duckdb.Error, DatabaseError) as e:
+                self._failed[table] = time.monotonic()
+                # Also of a table not found, which its fetch may find, e.g. in another schema of the SEARCH_PATH
                 log.warning(
                     "Could not look up the column types of %s in Snowflake; its text filters with !=, NOT IN, "
-                    "NOT LIKE, <, <=, > or >= are applied in DuckDB only: %s",
+                    "NOT LIKE, <, <=, > or >= and its RegexMatchChecks are applied in DuckDB only, and the day of a "
+                    "TIMESTAMP_LTZ or TIMESTAMP_TZ column is Snowflake's, which may not be DuckDB's: %s",
                     table,
                     self.masked(e),
                 )
-                self._kinds[table] = None
-        return self._kinds[table]
+                return None
+        return self._types[table]
 
     def query(self, sql: str) -> duckdb.DuckDBPyRelation:
         """Run `sql` in Snowflake through `snowflake_query`, once, and return its result.

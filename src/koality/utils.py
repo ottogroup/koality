@@ -1319,10 +1319,12 @@ class SqlDialect:
         return format_filter_value(value, operator)
 
     def for_table(self, table: str | None) -> Self:  # noqa: ARG002
-        """Return this dialect as it computes a check's value on `table`, e.g. `compares_text_exactly` of its database.
+        """Return this dialect as it writes SQL on `table`, e.g. a check's value or its date filter.
 
         This one; a backend reading tables of databases of other types (e.g. DuckDB's attached ones) returns one with
-        that database's (https://github.com/ottogroup/koality/issues/715).
+        that database's `compares_text_exactly` (https://github.com/ottogroup/koality/issues/715), one whose SQL
+        depends on the types of `table`'s columns (e.g. Snowflake's) one that knows the table
+        (https://github.com/ottogroup/koality/issues/574).
         """
         return self
 
@@ -1390,8 +1392,12 @@ class SqlDialect:
             f"THEN COALESCE({text_timestamptz(text, 'TRY_CAST')} < {end}, {by_date}) ELSE {by_date} END"
         )
 
-    def regex_match(self, value: str, pattern: str) -> str:
-        """Return whether `value` matches the regular expression `pattern` (a literal) anywhere, NULL for NULL."""
+    def regex_match(self, value: str, pattern: str) -> str | None:
+        """Return whether `value` matches the regular expression `pattern` (a literal) anywhere, NULL for NULL.
+
+        None where the source may match a `value` that isn't text, an error in DuckDB, which then matches the fetched
+        rows (https://github.com/ottogroup/koality/issues/615).
+        """
         return f"regexp_matches({value}, {pattern})"
 
     def is_text(self, column: str) -> str | None:
