@@ -1063,6 +1063,10 @@ Types of changes:
   doesn't quote its keys and values, but suggests the closest valid name; a file with a bundle's keys alone and a check
   of a known `check_type` (or none, with only known options) is quoted as the configuration's own bundles are
   ([#794](https://github.com/ottogroup/koality/issues/794))
+- Nested YAML aliases (`&l1 [*l0, *l0]`, `&l2 [*l1, *l1]`, ...) as a `check_type`, a bundle's name or a filter's value,
+  or as merges (`<<: [*l1, *l1]`), no longer take twice the time and memory, or more, with each level, so a few lines
+  can't hang `koality validate`; an alias inside what it names (`&a [*a]`) is a configuration error with its line and
+  column, not a traceback ([#814](https://github.com/ottogroup/koality/issues/814))
 - A query's error quoting a value of the data (e.g. a cast's `Could not convert string '...'`), and a webhook's answer
   to a failed alert, are logged and reported with their control characters escaped as a failed check's diagnostics
   show values (e.g. `\x1b`, `\n`): in the log, the `log_path` file, the Markdown report and the error of
