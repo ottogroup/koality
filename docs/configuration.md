@@ -175,7 +175,7 @@ the session's current database (e.g. `database_accessor: memory`, or after `USE 
 and reads a `TEMP` table of that name instead. It never reads a table from any other catalog.
 
 For BigQuery, `table` (e.g. `dataset.table` or `project.dataset.table`) is put in backticks, part by part if a part
-is quoted.
+is quoted. Quote the ID of a domain-scoped project, which has a dot: `` `example.com:shop`.sales.orders ``.
 
 ### time_zone
 
@@ -220,7 +220,7 @@ defaults:
 It applies to `CountCheck`, `NullRatioCheck`, `AverageCheck`, `MinCheck`, `MaxCheck`, `SumCheck`, `StddevCheck`,
 `StringLengthCheck`, `ValueSetCheck` (but not with `reference_days` and `values_in_set`, nor with a `value_set` with a
 number or boolean, compared as text with a text column, where DuckDB doesn't compute the aggregate, e.g. in BigQuery,
-Snowflake, SQL Server, ClickHouse, Oracle or Athena; also the deprecated `ValuesInSetCheck`),
+Snowflake, SQL Server, Oracle or Athena; also the deprecated `ValuesInSetCheck`),
 `RollingValuesInSetCheck` (with a query of its own over its window's days), `RangeRatioCheck`,
 `RegexMatchCheck`, `DistinctRatioCheck` and `DuplicateCheck` (but not with composite keys, `check_columns`, in BigQuery
 or Snowflake, whose texts of the values may differ where DuckDB's values don't, e.g. `0` and `-0`,

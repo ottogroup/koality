@@ -304,9 +304,8 @@ Types of changes:
 - With `aggregate_at_source`, a `ValueSetCheck` (and `ValuesInSetCheck`, `RollingValuesInSetCheck`) whose `value_set`
   has a number or boolean is computed at a source DuckDB reads (e.g. a DuckDB file, Postgres or MySQL) again, its
   text comparison with a text column included; its rows are fetched where the source's SQL can't tell a text column
-  by its type (e.g. BigQuery, Snowflake, Redshift), compares text by a collation (SQL Server), crashes on the
-  aggregate (ClickHouse, [#580](https://github.com/ottogroup/koality/issues/580)) or computes it itself (Oracle), and
-  in Athena, where it's untested
+  by its type (e.g. BigQuery, Snowflake, Redshift), compares text by a collation (SQL Server) or computes it itself
+  (Oracle), and in Athena, where it's untested
   ([#585](https://github.com/ottogroup/koality/issues/585))
 - A `ValueSetCheck` (and `ValuesInSetCheck`, `RollingValuesInSetCheck`) whose `value_set` has a number or boolean
   (e.g. `[1, 2]`) compares it as text with a text or ENUM column, as a set mixing text and numbers: DuckDB cast the
@@ -440,6 +439,30 @@ Types of changes:
 
 ### Fixed
 
+- Snowflake (not tested against it): the date filter takes the day of a `TIMESTAMP_LTZ` or `TIMESTAMP_TZ` column in the
+  DuckDB session's time zone (UTC by default), as DuckDB does, not in Snowflake's session's `TIMEZONE` or the value's
+  offset, so a check gets all its day's rows, the same with `aggregate_at_source`; koality looks up a table's column
+  types once per run. An expression of such a
+  column as the date filter's column, and a table whose types can't be looked up, are warned about
+  ([#574](https://github.com/ottogroup/koality/issues/574))
+- Snowflake: with `aggregate_at_source`, a `RegexMatchCheck` of a column that isn't text (or of an expression) is
+  computed on fetched rows, so it's the error it is without, not the share of matches of the text Snowflake makes of
+  e.g. a date ([#615](https://github.com/ottogroup/koality/issues/615))
+- Redshift: a table's columns are looked up in `SVV_ALL_COLUMNS` by its names as Redshift stores them, not with
+  `LOWER()` in the filters, which AWS advises against; ignoring case only if that finds none. A quoted name with
+  upper-case letters is looked up as written first, then in lower case
+  ([#817](https://github.com/ottogroup/koality/issues/817))
+- BigQuery: the columns of a table of a domain-scoped project, written `` `example.com:shop`.sales.orders ``, are looked
+  up in its dataset, not in one that doesn't exist ([#820](https://github.com/ottogroup/koality/issues/820))
+- Of a ClickHouse table read without a `database_accessor` (e.g. `ch.events.orders`), a `NullRatioCheck` gave 0
+  whatever the NULLs, and a `ValueSetCheck` with `values_in_set` crashed the connection; so did the latter with
+  `aggregate_at_source`, and a `ReconciliationCheck` aggregate with an `IN` at a ClickHouse side, where one with an
+  `IS NULL` was wrong. DuckDB evaluates such expressions wrongly on the `clickhouse_scanner` extension's rows: koality
+  now stages the rows first, or computes the value without them. A `value_set` with a number is now computed there too
+  with `aggregate_at_source` ([#580](https://github.com/ottogroup/koality/issues/580))
+- Without a `database_accessor`, a `CustomSqlCheck` without `{where}` read only some rows of a table whose source
+  applies the check's filter otherwise (e.g. MySQL a value with a backslash), not all
+  ([#580](https://github.com/ottogroup/koality/issues/580))
 - The MySQL page warns that `CREATE TABLE IF NOT EXISTS` in `database_setup` empties an existing MySQL or MariaDB table
   (a bug of DuckDB 2.0.1's `mysql` extension; koality's own tables aren't affected), and the MySQL and Postgres pages
   link the extensions' issues koality works around ([#812](https://github.com/ottogroup/koality/issues/812))

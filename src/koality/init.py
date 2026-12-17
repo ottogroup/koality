@@ -293,7 +293,8 @@ def _choose_date(
     ahead = (dt.datetime.now(tz=dt.UTC).date() + dt.timedelta(days=_MAX_DAYS_AHEAD)).isoformat()
     for candidate in dates:
         # Quoted if named like a keyword (https://github.com/ottogroup/koality/issues/306)
-        date_expression = backend.date_column(backend.column(_check_column(candidate)))
+        dialect = backend.for_table(table)
+        date_expression = dialect.date_column(dialect.column(_check_column(candidate)))
         # Not DuckDB's (or Postgres') infinite dates, which Python reads as 0001-01-01 and 9999-12-31, a date no
         # row has then (https://github.com/ottogroup/koality/issues/717)
         dated = f"{date_expression} BETWEEN {backend.date_literal('0001-01-01')} AND"

@@ -199,28 +199,77 @@ def test_no_aggregate_is_computed_in_redshift() -> None:
 
 
 def test_column_types_come_from_svv_all_columns() -> None:
-    """Of any database of the warehouse; names compared ignoring case, as Redshift folds them (quoted ones too)."""
+    """Of any database of the warehouse, by the names as Redshift stores them: a plain one in lower case.
+
+    Without a function in the filters, which AWS advises against (https://github.com/ottogroup/koality/issues/817).
+    """
     backend = _Recording("SELECT 'id' AS column_name, 'integer' AS data_type")
 
-    assert backend.column_types('Other.Sales."Orders"') == {"id": "integer"}
+    assert backend.column_types("Other.Sales.orders") == {"id": "integer"}
     assert backend.sent == [
         (
-            "SELECT column_name, data_type FROM svv_all_columns WHERE LOWER(database_name) = 'other' "
-            "AND LOWER(schema_name) = 'sales' AND LOWER(table_name) = 'orders' ORDER BY ordinal_position"
+            "SELECT column_name, data_type FROM svv_all_columns WHERE database_name = 'other' "
+            "AND schema_name = 'sales' AND table_name = 'orders' ORDER BY ordinal_position"
         ),
     ]
+
+
+def _stored(*tables: str) -> RedshiftBackend:
+    """Return a backend that finds only `tables` of the schema `sales` of `dev`, and records what it sends."""
+
+    class Stored(_Recording):
+        def query(self, sql: str) -> duckdb.DuckDBPyRelation:
+            self.sent.append(sql)
+            return self.duckdb_client.query(sql)
+
+    backend = Stored()
+    values = ", ".join(f"('dev', 'sales', '{table}', 'of_{table}', 'integer', 1)" for table in tables)
+    backend.duckdb_client.execute(
+        f"CREATE TABLE svv_all_columns AS SELECT * FROM (VALUES {values}) "  # noqa: S608
+        "t(database_name, schema_name, table_name, column_name, data_type, ordinal_position)",
+    )
+    return backend
+
+
+@pytest.mark.parametrize(
+    ("stored", "table", "found", "ignoring_case"),
+    [
+        (["orders"], "dev.sales.Orders", "of_orders", [False]),
+        # A quoted name is stored as written with enable_case_sensitive_identifier on, else in lower case
+        (["orders", "Orders"], 'dev.sales."Orders"', "of_Orders", [False]),
+        (["orders", "Orders"], "dev.sales.Orders", "of_orders", [False]),
+        (["orders"], 'dev.sales."Orders"', "of_orders", [False, False]),
+        # Only then ignoring case
+        (["Orders"], "dev.sales.orders", "of_Orders", [False, True]),
+        (["ORDERS"], 'dev.sales."Orders"', "of_ORDERS", [False, False, True]),
+    ],
+)
+def test_a_name_is_looked_up_as_stored_first(
+    stored: list[str],
+    table: str,
+    found: str,
+    ignoring_case: list[bool],
+) -> None:
+    """Then in lower case, and with LOWER() only if neither finds it."""
+    backend = _stored(*stored)
+
+    assert backend.columns(table) == [found]
+    assert ["LOWER(" in sql for sql in backend.sent] == ignoring_case
 
 
 @pytest.mark.parametrize(
     ("table", "condition"),
     [
-        ("sales.orders", "LOWER(database_name) = 'dev' AND LOWER(schema_name) = 'sales'"),
-        ("orders", "LOWER(database_name) = 'dev' AND LOWER(schema_name) = 'public' AND LOWER(table_name) = 'orders'"),
+        ("sales.orders", "database_name = 'Dev' AND schema_name = 'sales' AND table_name = 'orders'"),
+        ("orders", "database_name = 'Dev' AND schema_name = 'public' AND table_name = 'orders'"),
     ],
 )
 def test_the_current_database_and_schema_are_asked_for_first(table: str, condition: str) -> None:
-    """In a query of their own: CURRENT_SCHEMA() runs only on the leader node, a query of SVV_ALL_COLUMNS doesn't."""
-    backend = _Recording("SELECT 'dev', 'public'")
+    """In a query of their own: CURRENT_SCHEMA() runs only on the leader node, a query of SVV_ALL_COLUMNS doesn't.
+
+    Looked up in the case Redshift returns them.
+    """
+    backend = _Recording("SELECT 'Dev', 'public'")
 
     backend.column_types(table)
 

@@ -34,7 +34,6 @@ from koality.utils import (
     literal_with,
     quote_identifier,
     quote_reserved,
-    split_table_name,
     sql_literal,
 )
 
@@ -431,13 +430,19 @@ class RedshiftBackend(Backend):
 
         SVV_ALL_COLUMNS lists the tables and views of every database of the warehouse and external ones alike, so no
         `SELECT *` is sent, whose columns of a type the extension can't read (e.g. GEOMETRY) would fail. The types are
-        its `data_type`, e.g. `integer`, `character varying` or `timestamp without time zone`. Names are compared
-        ignoring case, as Redshift folds them (quoted ones too, unless `enable_case_sensitive_identifier` is on). A
-        table without a database is looked up in the handle's, one without a schema in the session's current schema
-        (the first of its search path that exists).
+        its `data_type`, e.g. `integer`, `character varying` or `timestamp without time zone`. A table without a
+        database is looked up in the handle's, one without a schema in the session's current schema (the first of its
+        search path that exists).
+
+        Names are compared with `=`, as AWS advises against functions such as LOWER() in a metadata query's filters
+        (https://docs.aws.amazon.com/redshift/latest/mgmt/discovering-metadata-system-tables.html,
+        https://github.com/ottogroup/koality/issues/817): as Redshift stores them, a plain name in lower case and a
+        quoted one as written, with `enable_case_sensitive_identifier` on, or in lower case too
+        (https://docs.aws.amazon.com/redshift/latest/dg/r_enable_case_sensitive_identifier.html). Only if that finds
+        nothing, ignoring case.
         """
         try:
-            parts = split_table_name(table)
+            parts = _stored_parts(table, str.lower)
         except ValueError:
             parts = []
         if not 1 <= len(parts) <= _MAX_NAME_PARTS:
@@ -452,18 +457,21 @@ class RedshiftBackend(Backend):
                 msg = f"Redshift table {table!r} has no schema, and the session's search path none that exists"
                 raise DatabaseError(msg)
             defaults = [str(current_database), str(current_schema)][: _MAX_NAME_PARTS - len(parts)]
-        database, schema, name = (redshift_literal(part.lower()) for part in [*defaults, *parts])
-        conditions = (
-            f"LOWER(database_name) = {database} AND LOWER(schema_name) = {schema} AND LOWER(table_name) = {name}"
-        )
-        rows = self.query(
-            f"SELECT column_name, data_type FROM svv_all_columns WHERE {conditions} "  # noqa: S608
-            "ORDER BY ordinal_position",
-        ).fetchall()
-        if not rows:
-            msg = f"Table {table!r} not found in Redshift"
-            raise DatabaseError(msg)
-        return dict(rows)
+        names = ("database_name", "schema_name", "table_name")
+        as_stored = [*defaults, *parts]
+        folded = [*defaults, *(part.lower() for part in parts)]
+        lookups = [dict(zip(names, values, strict=True)) for values in dict.fromkeys([tuple(as_stored), tuple(folded)])]
+        lookups.append({f"LOWER({name})": value.lower() for name, value in zip(names, as_stored, strict=True)})
+        for lookup in lookups:
+            conditions = " AND ".join(f"{name} = {redshift_literal(value)}" for name, value in lookup.items())
+            rows = self.query(
+                f"SELECT column_name, data_type FROM svv_all_columns WHERE {conditions} "  # noqa: S608
+                "ORDER BY ordinal_position",
+            ).fetchall()
+            if rows:
+                return dict(rows)
+        msg = f"Table {table!r} not found in Redshift"
+        raise DatabaseError(msg)
 
     def read_results(
         self,

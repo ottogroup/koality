@@ -468,6 +468,9 @@ def test_bigquery_columns_rejects_names_it_cannot_look_up(table: str) -> None:
         # As BigQuery's own SQL writes it
         ("`my-project.sales.orders`", "`my-project.sales.orders`", "`my-project`.`sales`"),
         ("my-project.`sales.orders`", "`my-project`.`sales.orders`", "`my-project`.`sales`"),
+        # A domain-scoped project's ID has a dot (https://github.com/ottogroup/koality/issues/820)
+        ("`example.com:shop`.sales.orders", "`example.com:shop`.`sales`.`orders`", "`example.com:shop`.`sales`"),
+        ("`example.com:shop.sales.orders`", "`example.com:shop.sales.orders`", "`example.com:shop`.`sales`"),
     ],
 )
 def test_bigquery_resolves_a_table_with_quoted_parts_part_by_part(

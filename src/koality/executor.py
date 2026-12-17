@@ -1159,8 +1159,8 @@ def _row_group(check: DataQualityCheck) -> frozenset:
 def _direct_row_groups(check: DataQualityCheck) -> list[tuple[str, frozenset]]:
     """Return each table `check` reads in DuckDB without a database_accessor, with the filter group of its rows there.
 
-    Its own rows (`_row_group`, a DateGapCheck's of its window, a CustomSqlCheck's as with a database_accessor, also
-    for `{table}` without `{where}`); a FreshnessCheck's of every day (its query bounds them); each side of a two-table
+    Its own rows (`_row_group`, a DateGapCheck's of its window), and all rows for a CustomSqlCheck whose `{table}` is
+    read without `{where}`; a FreshnessCheck's of every day (its query bounds them); each side of a two-table
     check that isn't in another database, by its filters. None of a SchemaCheck, which reads column types.
     """
     if isinstance(check, SchemaCheck):
@@ -1189,6 +1189,8 @@ def _direct_row_groups(check: DataQualityCheck) -> list[tuple[str, frozenset]]:
                 window["format"] = check.date_filter["format"]
             group["__date_range__"] = window
         return [(check.table, _filter_key(group))]
+    if isinstance(check, CustomSqlCheck) and "{where}" not in sql_code(check.sql):
+        return [(check.table, _row_group(check)), (check.table, frozenset())]
     return [(check.table, _row_group(check))]
 
 
@@ -1198,7 +1200,9 @@ def _inexact_readers(
 ) -> dict[str, tuple[list[DataQualityCheck], set[frozenset]]]:
     """Return each table with a filter of a check that `backend` applies otherwise than DuckDB (`_inexact_filter`).
 
-    With the checks reading it with one (`_direct_row_groups`), and all their filter groups of it.
+    With the checks reading it with one (`_direct_row_groups`), and all their filter groups of it. Of a table whose
+    scanned rows DuckDB may evaluate wrongly (`SqlDialect.evaluates_scans`, ClickHouse's), all checks reading it, but
+    one whose source query of every day (e.g. a FreshnessCheck's) is right on them.
     """
     readers: dict[str, tuple[list[DataQualityCheck], set[frozenset]]] = {}
     for check in checks:
@@ -1206,7 +1210,11 @@ def _inexact_readers(
         for table, group in _direct_row_groups(check):
             groups_by_table.setdefault(table, []).append(group)
         for table, groups in groups_by_table.items():
-            if any(_inexact_filter(group, backend, table) for group in groups):
+            dialect = backend.for_table(table)
+            misread = not dialect.evaluates_scans and not (
+                isinstance(check, SourceQueryCheck) and dialect.evaluates(check.check_column)
+            )
+            if misread or any(_inexact_filter(group, backend, table) for group in groups):
                 table_readers, table_groups = readers.setdefault(table, ([], set()))
                 table_readers.append(check)
                 table_groups.update(groups)
@@ -1254,7 +1262,8 @@ def _copied_columns(
     """Return the select list of the columns of `table` that `readers` read, for its copy (`_stage_direct_copies`).
 
     As a fetch with a database_accessor selects them (`_required_columns`), but each by its own name, which the checks
-    read without one: a struct field's column, an expression's columns (`_fetched_select`); `*` if a check reads all.
+    read without one: a struct field's column, an expression's columns (`_fetched_select`); `*` if a check reads all, or
+    none reads any (a CountCheck of rows).
     A diagnostics' key column the table lacks isn't selected: it's the check's `keys_error`, not the copy's.
     """
     columns: set[str] = set()
@@ -1266,7 +1275,7 @@ def _copied_columns(
         return "*"
     if columns_known and (table_columns := _table_columns(table, backend)) is not None:
         columns -= {key for key in keys if _top_level_column(key) not in table_columns}
-    return _fetched_select(columns, backend, table, columns_known=columns_known)
+    return _fetched_select(columns, backend, table, columns_known=columns_known) or "*"
 
 
 def source_aggregate(check: DataQualityCheck, backend: Backend) -> str | None:
@@ -1512,7 +1521,9 @@ freshness_staging = source_query_staging
 
 def fetches_source_rows(check: SourceQueryCheck, backend: Backend) -> bool:
     """Return whether a run fetches the rows of `check`'s source query from `backend` (see `source_fetch`)."""
-    return _inexact_filter(_filter_key(check.filters), backend, check.table) and check.source_where(backend) is not None
+    evaluates = backend.for_table(check.table).evaluates(backend.column(check.check_column))
+    inexact = not evaluates or _inexact_filter(_filter_key(check.filters), backend, check.table)
+    return inexact and check.source_where(backend) is not None
 
 
 def source_fetch(check: SourceQueryCheck, backend: Backend, *, columns_known: bool = True) -> tuple[str, bool]:
@@ -1526,8 +1537,9 @@ def source_fetch(check: SourceQueryCheck, backend: Backend, *, columns_known: bo
     `columns_known`, the table's columns aren't looked up (see `_fetched_select`).
     """
     table_ref = backend.table_ref(check.table)
-    if not fetches_source_rows(check, backend) or (where := check.source_where(backend)) is None:
-        return check.source_query(backend, table_ref), False
+    dialect = backend.for_table(check.table)
+    if not fetches_source_rows(check, backend) or (where := check.source_where(dialect)) is None:
+        return check.source_query(dialect, table_ref), False
     select = _fetched_select(_staged_check_columns(check), backend, check.table, columns_known=columns_known)
     return f"SELECT {select} FROM {table_ref} {where}", True  # noqa: S608
 
@@ -1693,14 +1705,18 @@ def remote_staging(
 def fetches_remote_rows(check: TwoTableCheck, side: Literal["left", "right"], backend: Backend) -> bool:
     """Return whether a run fetches the rows of a two-table check's side from `backend` (see `remote_fetch`).
 
-    Also at a source that computes aggregates otherwise than DuckDB (`Backend.aggregates_like_duckdb`).
+    Also at a source that computes aggregates otherwise than DuckDB (`Backend.aggregates_like_duckdb`), and for an
+    aggregate (or column) that its scanned rows may give another value (`SqlDialect.evaluates`).
     """
     if not backend.aggregates_like_duckdb:
         return True
     filters, table = (
         (check.filters_left, check.left_table) if side == "left" else (check.filters_right, check.right_table)
     )
-    return _inexact_filter(_filter_key(filters), backend, table)
+    dialect = backend.for_table(table)
+    return _inexact_filter(_filter_key(filters), backend, table) or not all(
+        dialect.evaluates(expression) for expression in check.remote_expressions(side, dialect)
+    )
 
 
 def remote_fetch(
@@ -1721,8 +1737,9 @@ def remote_fetch(
     """
     table = check.left_table if side == "left" else check.right_table
     table_ref = backend.table_ref(table)
+    dialect = backend.for_table(table)
     if not fetches_remote_rows(check, side, backend):
-        return check.remote_query(side, backend, table_ref), False
+        return check.remote_query(side, dialect, table_ref), False
     filters = check.filters_left if side == "left" else check.filters_right
     read = check.side_columns(fetched=True)[0 if side == "left" else 1]
     columns = [*read, *sorted(_filter_columns(filters, fetched=False))]
@@ -1730,7 +1747,7 @@ def remote_fetch(
     where = DataQualityCheck.assemble_where_statement(
         source_filters(filters, backend, table),
         strip_dotted_columns=False,
-        dialect=backend,
+        dialect=dialect,
     )
     return f"SELECT {select} FROM {table_ref} {where}", True  # noqa: S608
 
@@ -1747,6 +1764,7 @@ def _group_condition(
     Either is "" without conditions; a group without any selects all rows. With `fetched`, of rows DuckDB filters
     again, without the filters the source doesn't apply to the rows of `table` as DuckDB does (see `source_filters`).
     """
+    dialect = backend.for_table(table)
     filters: dict[str, dict[str, Any]] = {}
     ranges = []
     # By name, so that the query doesn't depend on the set's order
@@ -1756,7 +1774,7 @@ def _group_condition(
         if name != "__date_range__":
             filters[name] = cfg
             continue
-        column = day_of(backend, backend.column(str(cfg["column"])), cfg.get("format"))
+        column = day_of(dialect, dialect.column(str(cfg["column"])), cfg.get("format"))
         start, end = cfg["value"]
         if start:
             ranges.append(f"{column} BETWEEN {backend.date_literal(start)} AND {backend.date_literal(end)}")
@@ -1765,7 +1783,7 @@ def _group_condition(
 
     def where(selected: dict[str, dict[str, Any]]) -> list[str]:
         # Dotted columns (e.g. "value.shopId") stay as they are, as the source names them
-        statement = DataQualityCheck.assemble_where_statement(selected, strip_dotted_columns=False, dialect=backend)
+        statement = DataQualityCheck.assemble_where_statement(selected, strip_dotted_columns=False, dialect=dialect)
         return [condition] if (condition := statement.strip().removeprefix("WHERE").strip()) else []
 
     dates = where({name: cfg for name, cfg in filters.items() if cfg.get("type") == "date"})
