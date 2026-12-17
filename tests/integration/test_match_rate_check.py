@@ -672,3 +672,29 @@ def test_the_match_rate_isn_t_rounded(accessor: str) -> None:
     (result,) = CheckExecutor(config, duckdb_client=conn, send_alerts=False).run()
 
     assert (result["VALUE"], result["RESULT"]) == (0.9996, "FAIL")
+
+
+@pytest.mark.parametrize("accessor", ["", "src"], ids=["direct", "fetched"])
+def test_the_check_column_only_names_the_result(accessor: str) -> None:
+    """So it needn't be a column of the left table, fetched or not (https://github.com/ottogroup/koality/issues/870)."""
+    conn = duckdb.connect()
+    conn.execute("ATTACH ':memory:' AS src")
+    conn.execute("CREATE TABLE src.orders AS SELECT i AS customer_id FROM range(4) r(i)")
+    conn.execute("CREATE TABLE src.customers AS SELECT i AS customer_id, 'x' AS name FROM range(3) r(i)")
+    if not accessor:
+        conn.execute("USE src")
+    check = {
+        "check_type": "MatchRateCheck",
+        "left_table": "orders",
+        "right_table": "customers",
+        "check_column": "name",
+        "join_columns": ["customer_id"],
+        "lower_threshold": 0.5,
+    }
+    config = Config.model_validate(
+        {"name": "m", "database_accessor": accessor, "check_bundles": [{"name": "b", "checks": [check]}]},
+    )
+
+    (result,) = CheckExecutor(config, duckdb_client=conn, send_alerts=False).run()
+
+    assert (result["METRIC_NAME"], result["VALUE"], result["RESULT"]) == ("name_matchrate", 0.75, "SUCCESS")

@@ -101,6 +101,7 @@ from koality.models import (
 from koality.report import REPORT_FORMATS, ReportFormat, render
 from koality.utils import (
     EscapingFormatter,
+    escape_control,
     escaped_error,
     escaped_traceback,
     fixed_time_zone,
@@ -714,6 +715,13 @@ def _error_text(error: BaseException) -> str:
     """
     own = ValidationError | yaml.YAMLError | ExtensionError
     return str(error) if isinstance(error, own) else escaped_error(error)
+
+
+def _echo_warnings(config: Config) -> None:
+    """Write what's valid but likely not meant in `config` (`Config.warnings`) to standard error."""
+    for warning in config.warnings():
+        # It names e.g. a bundle of a configuration that may be someone else's
+        click.echo(f"Warning: {escape_control(warning)}", err=True)
 
 
 def _write_report(check_executor: CheckExecutor, report_format: ReportFormat, output: Path | None) -> None:
@@ -1712,9 +1720,10 @@ def validate(  # noqa: C901, PLR0912, PLR0915
         raise SystemExit(EXIT_ERROR) from e
     # A valid configuration that uses e.g. a deprecated check type (https://github.com/ottogroup/koality/issues/452)
     for deprecation in config.deprecations():
-        click.echo(f"Deprecated: {deprecation}", err=True)
+        click.echo(f"Deprecated: {escape_control(deprecation)}", err=True)
+    _echo_warnings(config)
     for warning in url_warnings(config):
-        click.echo(f"Warning: {warning}", err=True)
+        click.echo(f"Warning: {escape_control(warning)}", err=True)
     if not any(bundle.checks for bundle in config.check_bundles):
         # Valid, but its run checks nothing (https://github.com/ottogroup/koality/issues/635)
         click.echo("Warning: The configuration has no checks, so its run checks nothing.", err=True)
@@ -1937,6 +1946,7 @@ def explain(  # noqa: C901, PLR0912
         # Keep the traceback, but exit with 2 like `koality run` instead of Click's 1
         click.echo(_mask_variables(escaped_traceback(e), variables), err=True)
         raise SystemExit(EXIT_ERROR) from e
+    _echo_warnings(config)
     _echo_escaped(to_json(explanation) if output_format == "json" else to_text(explanation))
     if (price_per_tib is not None or compare_aggregate_at_source) and explanation["cost"] is None:
         entries = [*explanation["checks"], *explanation["fetch_queries"]]

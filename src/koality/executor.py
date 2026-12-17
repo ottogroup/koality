@@ -3719,7 +3719,7 @@ class CheckExecutor:
                     self._stop(msg, e, readers)
                     continue
                 # With the value of an identifier filter's `each` its query has
-                log.warning("%s (%s): %s", msg, check.identifier, self._error_text(e))
+                log.warning("%s (%s): %s", msg, check.shown_identifier, self._error_text(e))
                 for other in self.checks:
                     if isinstance(other, SourceQueryCheck) and other.staged_table == staged:
                         other.source_error = e
@@ -5056,10 +5056,12 @@ class CheckExecutor:
         """Run the checks: the same as `run()`, which reads better; kept so that existing code keeps working."""
         return self.run()
 
-    def _warn_deprecations(self) -> None:
-        """Log what the config uses that is deprecated, e.g. a ValuesInSetCheck (see `Config.deprecations`)."""
+    def _log_config_warnings(self) -> None:
+        """Log what the config uses that is deprecated or likely not meant (`Config.deprecations` and `warnings`)."""
         for deprecation in self.config.deprecations():
-            log.warning("Deprecated: %s", deprecation)
+            log.warning("Deprecated: %s", escape_control(deprecation))
+        for warning in self.config.warnings():
+            log.warning("%s", escape_control(warning))
 
     def run(self, days: Sequence[dt.date] = ()) -> list[dict]:
         """Execute all checks, persist the results, write the log and send the config's alerts; return the results.
@@ -5089,7 +5091,7 @@ class CheckExecutor:
         self.check_failed = self.check_errored = True
         self.check_warned = False
         self._check_open()
-        self._warn_deprecations()
+        self._log_config_warnings()
         # Also one set after creating the executor
         self._check_selection()
         if not any(bundle.checks for bundle in self.config.check_bundles):

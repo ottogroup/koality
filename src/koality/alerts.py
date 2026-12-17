@@ -152,7 +152,7 @@ def last_results(
         log.warning(
             "Checks of the run have the same metric, table, column and identifier (%s), so their last results in "
             "result_table can't be told apart: alerts take their results as changed",
-            "; ".join(f"{identifier}: {name} on {table}" for name, table, _, identifier in shared),
+            "; ".join(f"{escape_control(str(identifier))}: {name} on {table}" for name, table, _, identifier in shared),
         )
     metric_names = sorted({check.name for check in checks} | set(_MISSING_DATA_METRICS))
     tables = sorted({table for check in checks for table in [check.table, *check.source_tables()] if table})
@@ -441,9 +441,8 @@ def message(
         if missing_data:
             missing.setdefault((missing_data[0], record["result"]), []).append(missing_data[1])
         else:
-            text = f"{record['bundle']}, check {record['index']} ({record['check_type']}): "
             reason = (record if include_values else without_values(record))["message"]
-            items.append((text + _shorten(reason or record["result"]), 1))
+            items.append((_of_check(record) + _shorten(reason or record["result"]), 1))
     items[:0] = [
         (
             _shorten(subject + (f" for: {CheckExecutor.aggregate_values(identifiers)}" if include_values else ""))
@@ -455,10 +454,14 @@ def message(
     ]
     items += [
         (
-            (
-                f"{record['bundle']}, check {record['index']} ({record['check_type']}): passes again "
-                f"(last result: {record['previous_result']})"
-            ),
+            _of_check(record)
+            + _shorten(
+                # As a failure's message: which of its results, one per identifier and day
+                # (https://github.com/ottogroup/koality/issues/870)
+                (f"{escape_control(str(record['identifier']))}: " if include_values else "")
+                + f"Metric {record['metric']}",
+            )
+            + f" passes again on {record['date']} (last result: {record['previous_result']})",
             1,
         )
         for record in recovered
@@ -477,6 +480,11 @@ def message(
     else:
         icon = "⚠️" if listed and all(record["result"] == "WARN" for record in listed) else "❌"
     return f"{icon} koality: {name}", lines
+
+
+def _of_check(record: dict[str, Any]) -> str:
+    """Return the start of an alert's line about the check of `record`."""
+    return f"{record['bundle']}, check {record['index']} ({record['check_type']}): "
 
 
 def payload(

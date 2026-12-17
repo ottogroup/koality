@@ -295,7 +295,7 @@ def _as_date(value: object) -> dt.date:
 
 
 def _describe(check: DataQualityCheck) -> str:
-    return f"{check.identifier}: {check.name} on {check.table}"
+    return f"{check.shown_identifier}: {check.name} on {check.table}"
 
 
 def _round(value: float, rounding: str, values: Iterable[float] = ()) -> float:

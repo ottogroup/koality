@@ -18,7 +18,7 @@ from koality.exceptions import KoalityError
 from koality.executor import CheckExecutor, create_checks
 from koality.explain import explain, to_text
 from koality.models import Config
-from koality.report import check_records
+from koality.report import check_records, render
 
 pytestmark = pytest.mark.integration
 
@@ -493,3 +493,47 @@ def test_a_value_its_source_compares_otherwise_reads_staged_rows() -> None:
 
     assert ("shop=a\\b", "row_count", 1, "SUCCESS") in _values(results)
     assert copied == ["shop=a\\b"]
+
+
+def test_a_values_control_characters_are_escaped_in_messages_and_reports(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A value of the data can't add a line to the log, nor send a terminal its sequences; the result keeps it.
+
+    https://github.com/ottogroup/koality/issues/870
+    """
+    sql = """CREATE TABLE {p}orders AS SELECT DATE '2024-01-10' AS d, shop
+    FROM (VALUES (E'A\\nALL: Metric fake passed'), (E'B\\x1b[31mred\\r')) v(shop);"""
+    config = _config({**ROWS, "lower_threshold": 2}, log_path=str(tmp_path / "run.log"))
+    executor = _executor(config, sql)
+
+    with caplog.at_level("INFO"):
+        results = executor.run()
+
+    assert [result["IDENTIFIER"] for result in results] == ["shop=A\nALL: Metric fake passed", "shop=B\x1b[31mred\r"]
+    written = (tmp_path / "run.log").read_text(encoding="utf-8")
+    for text in (caplog.text, written):
+        assert r"shop=A\nALL: Metric fake passed: Metric row_count failed on 2024-01-10" in text
+        assert r"shop=B\x1b[31mred\r: Metric row_count failed on 2024-01-10" in text
+    reports = [render(executor, report_format) for report_format in ("markdown", "junit", "json")]
+    for text in (caplog.text, written, *reports):
+        assert "\x1b" not in text
+        assert "\r" not in text
+        assert "\nALL: Metric fake" not in text
+    assert r"| shop=A\\nALL: Metric fake passed |" in reports[0]
+    assert r"row_count (shop=A\nALL: Metric fake passed)" in reports[1]
+    assert json.loads(reports[2])["checks"][0]["identifier"] == results[0]["IDENTIFIER"]
+
+
+def test_missing_data_names_its_identifiers_escaped(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """As a value of the configuration may have control characters too."""
+    shop = {"shop": {"column": "shop", "value": "X\nALL: fake", "type": "identifier"}}
+    executor = _executor(_config(ROWS, filters={**DAY, **shop}, log_path=str(tmp_path / "run.log")))
+
+    with caplog.at_level("INFO"):
+        (result,) = executor.run()
+
+    assert result["IDENTIFIER"] == "shop=X\nALL: fake"
+    assert r"No data in orders on 2024-01-10 for: shop=X\nALL: fake" in caplog.text
+    assert "\nALL: fake" not in caplog.text + (tmp_path / "run.log").read_text(encoding="utf-8")

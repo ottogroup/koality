@@ -174,7 +174,11 @@ scheduled run fails then, though it passed the days before, so give one of them 
 A check needs a `lower_threshold`, an `upper_threshold` or both (except an `IqrOutlierCheck`, which computes them):
 without, it would pass on every non-NULL value, so the configuration is rejected
 ([#409](https://github.com/ottogroup/koality/issues/409)); `monitor_only: true` records the value on purpose, and
-[`adaptive_thresholds`](#adaptive-thresholds) set them from the check's history.
+[`adaptive_thresholds`](#adaptive-thresholds) set them from the check's history. Thresholds that include every value a
+check can have, such as a share's `upper_threshold: 1` (likely meant: `lower_threshold: 1`) or a count's
+`lower_threshold: 0`, let it pass whatever the data's values: `koality validate`, `explain` and `run` warn of them,
+for the checks whose value is always in a known range (not those whose value may be NULL, which fails, e.g. a
+`DistinctRatioCheck` of a column of NULLs) ([#866](https://github.com/ottogroup/koality/issues/866)).
 
 ## A window of days
 

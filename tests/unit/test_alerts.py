@@ -1154,7 +1154,11 @@ def test_an_error_whose_body_drips_is_tried_again_without_waiting_for_it(
 def _changed(index: int, result: str, previous: str | None) -> dict[str, Any]:
     return {
         **_record(index, result, None if result == "SUCCESS" else "ALL: Metric failed"),
+        "metric": "m",
+        "identifier": "ALL",
+        "date": "2024-01-10",
         "previous_result": previous,
+        "previous_metric": None if previous is None else "m",
     }
 
 
@@ -1211,9 +1215,22 @@ def test_recovered_are_the_checks_that_pass_after_failing_or_erroring(on: list[s
 
 
 def test_a_message_of_recoveries_only_is_titled_with_a_check_mark() -> None:
-    """A check that passes again is a line of its own, after the failures; only recoveries: ✅."""
-    title, (_, item) = alerts.message("shop", [_changed(0, "SUCCESS", "ERROR")], ["error", "recovered"])
-    assert (title, item) == ("✅ koality: shop", "orders, check 0 (CountCheck): passes again (last result: ERROR)")
+    """A check that passes again is a line of its own, after the failures; only recoveries: ✅.
+
+    Which of its results it is, by identifier and day (https://github.com/ottogroup/koality/issues/870).
+    """
+    record = {**_changed(0, "SUCCESS", "ERROR"), "identifier": "shop=A\nB"}
+    title, (_, item) = alerts.message("shop", [record], ["error", "recovered"])
+    again = f"Metric {record['metric']} passes again on {record['date']} (last result: ERROR)"
+    assert (title, item) == ("✅ koality: shop", f"orders, check 0 (CountCheck): shop=A\\nB: {again}")
+
+    _, (_, item) = alerts.message("shop", [record], ["error", "recovered"], include_values=False)
+    assert item == f"orders, check 0 (CountCheck): {again}"
+
+    # A long one is cut, not that it passes again
+    record["identifier"] = "shop IN (" + ", ".join(f"A{i:03}" for i in range(200)) + ")"
+    _, (_, item) = alerts.message("shop", [record], ["error", "recovered"])
+    assert item.endswith("… passes again on 2024-01-10 (last result: ERROR)")
 
     title, (_, *items) = alerts.message(
         "shop",
@@ -1221,7 +1238,7 @@ def test_a_message_of_recoveries_only_is_titled_with_a_check_mark() -> None:
         ["fail", "error", "recovered"],
     )
     assert title == "❌ koality: shop"
-    assert [item.split(": ")[1] for item in items] == ["ALL", "passes again (last result"]
+    assert [item.split(": ", 2)[2].split(" on ")[0] for item in items] == ["Metric failed", "Metric m passes again"]
 
 
 def test_alerts_with_and_without_changes_are_two_messages() -> None:
@@ -1454,7 +1471,7 @@ def test_include_values_false_sends_the_listed_fields_alone(type_: str) -> None:
             f"- customers, check 0 (RegexMatchCheck): {metric} failed on 2024-01-10 for customers. {crossed}",
             f"- customers, check 1 (RegexMatchCheck): {metric} errored on 2024-01-10 for customers (see the run's log)",
             f"- customers, check 2 (RegexMatchCheck): {metric} warned on 2024-01-10 for customers. {crossed}",
-            "- customers, check 3 (RegexMatchCheck): passes again (last result: FAIL)",
+            f"- customers, check 3 (RegexMatchCheck): {metric} passes again on 2024-01-10 (last result: FAIL)",
         ]
         # The report's fields stay, those that may have a value empty
         first = body["checks"][0]

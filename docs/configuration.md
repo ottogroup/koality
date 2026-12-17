@@ -579,6 +579,8 @@ it: write such a number in the filter itself.
 - A variable written as `NAME:` (null) has no default: `--var NAME=...` must give it.
 - A `${NAME}` that `variables` doesn't declare, a `--var` of a name it doesn't declare (e.g. a typo), and a value with
   a `${...}` placeholder are configuration errors (exit code 2).
+- A declared variable's `${NAME}` in a key that doesn't take the variables (e.g. a `value_set`) stays as it is, with a
+  warning of `koality validate`, `explain` and `run`; not in an alert's `url`, which takes environment variables.
 - A variable's value isn't secret: `koality print`, `explain` and `validate` show the substituted values (and `print`
   no `variables`, as their values are in place, so that a `--var` for its output is refused rather than changing
   nothing), and `result_table` and the reports have the substituted table names. A secret,
@@ -716,8 +718,8 @@ checks:
 - An included file must be in that directory or below it, also once symlinks are resolved, so that
   `koality validate` of a configuration someone else wrote reads only its own tree (see the
   [Security model](security.md)): a pattern naming a path elsewhere (e.g. `../shared/*.yaml`, an absolute path
-  outside, or a symlink out of the directory) is an error, and a file a glob matches through a symlink out of it is
-  left out, as if it didn't exist. For a configuration you trust,
+  outside, or a symlink out of the directory) is an error, and a file or directory a glob matches that is a symlink
+  out of it is left out, with a warning (but not a directory that only `**` would search). For a configuration you trust,
   `--include-outside` (of `run`, `validate`, `explain`, `print` and `setup`; `include_outside=True` of
   `Config.from_yaml` and `include_bundles`) reads such files too. A directory that several symlinks lead to (e.g. a
   symlink cycle's) is searched once. An included file's YAML error names its line and column where YAML gives them, but

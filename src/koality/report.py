@@ -39,6 +39,7 @@ import xml.etree.ElementTree as ET
 from typing import Any, Literal, cast
 
 from koality.executor import CheckExecutor
+from koality.utils import escape_control
 
 ReportFormat = Literal["json", "junit", "markdown"]
 #: The formats `render` writes
@@ -110,7 +111,7 @@ def check_records(executor: CheckExecutor) -> list[dict[str, Any]]:
         if missing_data and message is None:
             # E.g. a check run without the executor, whose message was reset
             message = (
-                f"Table {result['TABLE']} not found for: {check.identifier}"
+                f"Table {result['TABLE']} not found for: {check.shown_identifier}"
                 if result.get("METRIC_NAME") == "table_exists"
                 else check.missing_data_message(result["TABLE"], str(result["DATE"]))
             )
@@ -317,8 +318,8 @@ def _junit(name: str, records: list[dict[str, Any]], run: dict[str, Any] | None 
             case = ET.SubElement(
                 suite,
                 "testcase",
-                name=f"{record['index']}: {record['check_type']} {record['metric']} ({record['identifier']})"
-                + (f" on {record['date']}" if repeated else ""),
+                name=f"{record['index']}: {record['check_type']} {record['metric']} "
+                f"({escape_control(str(record['identifier']))})" + (f" on {record['date']}" if repeated else ""),
                 classname=f"{name}.{bundle}",
             )
             _set_time(case, record["duration_seconds"])
@@ -397,7 +398,7 @@ def _markdown(name: str, records: list[dict[str, Any]], run: dict[str, Any] | No
     lines += [
         f"| {_MARKDOWN_ICONS.get(record['result'], '')} | {_cell(record['bundle'])} | {record['index']}: "
         f"{record['check_type']} | {_cell(record['metric'])} | {_cell(record['table'])} | "
-        f"{_cell(record['identifier'])} | {_cell(record['date'])} | {_cell(record['value'])} | "
+        f"{_cell(escape_control(str(record['identifier'])))} | {_cell(record['date'])} | {_cell(record['value'])} | "
         f"{_cell(_thresholds(record))} |"
         for record in records
     ]
