@@ -81,6 +81,14 @@ FROM
   `database_setup`, or a connection of your own passed to `CheckExecutor`, changes it.
 - **Partitioned sources:** the rows are bounded by the date filter's column, which a partitioned table (e.g. BigQuery
   with `require_partition_filter`) needs; all earlier partitions are still read. `reference: now` has no such bound.
+- **Rows from the future:** with `reference: now` or without a date filter, a latest value more than a day in the future
+  (a placeholder like `2099-01-01`) is an `ERROR`: its negative age is below any `upper_threshold`, however old the
+  other rows are ([#865](https://github.com/ottogroup/koality/issues/865)). Leave such rows out with a filter, e.g.
+  `loaded: {column: loaded_at, operator: "<=", value: tomorrow, parse_as_date: true}`, or if the column may be in the
+  future (e.g. a planned date), say so with a `lower_threshold` or a negative `upper_threshold`, which then judge the
+  age. Up to a day ahead is a negative age that passes, as of a clock a little off, or a local time read as UTC, and
+  so is a later time of the day with a date filter of today; with `lower_threshold: 0`, it fails.
+- **Times of day:** a `TIME` or `INTERVAL` column has no day, so no age: an `ERROR`.
 - **Dates:** a `DATE` counts from the start of its day, so data of the checked day is 24 hours old at its end; use
   `unit: days` and e.g. `upper_threshold: 1`.
 - **No data at all:** a table without any value up to the checked day fails as missing data (`data_exists`), not with

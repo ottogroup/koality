@@ -826,3 +826,136 @@ def test_a_plain_error_at_a_source_in_its_own_sql_is_the_checks() -> None:
     (result,) = executor.run()
     assert result["RESULT"] == "ERROR"
     assert "its latest value couldn't be fetched" in result["DIAGNOSTICS"]["error"]
+
+
+def _undated(values: list[str], accessor: str = "", **options: Any) -> dict:  # noqa: ANN401
+    """Return the result of a FreshnessCheck without a date filter of a column with `values` (SQL)."""
+    conn = duckdb.connect()
+    if accessor:
+        conn.execute(f"ATTACH ':memory:' AS {accessor}")
+    table = f"{accessor}.events" if accessor else "events"
+    conn.execute(f"CREATE TABLE {table} AS SELECT unnest([{', '.join(values)}]) AS ts")
+    check = {"check_type": "FreshnessCheck", "table": "events", "check_column": "ts", "unit": "hours", **options}
+    config = Config.model_validate(
+        {
+            "name": "freshness",
+            "database_setup": "",
+            "database_accessor": accessor,
+            "defaults": {},
+            "check_bundles": [{"name": "b", "checks": [check]}],
+        },
+    )
+    (result,) = CheckExecutor(config, duckdb_client=conn, send_alerts=False).run()
+    return result
+
+
+def _ahead(hours: float, accessor: str = "", **options: Any) -> dict:  # noqa: ANN401
+    """Return the result of a FreshnessCheck of rows ten days old and one `hours` in the future."""
+    now = dt.datetime.now(tz=dt.UTC).replace(tzinfo=None)
+    values = [f"TIMESTAMP '{now + dt.timedelta(hours=age)}'" for age in (-240, hours)]
+    return _undated(values, accessor, **options)
+
+
+@pytest.mark.parametrize("options", [{}, {"unit": "days", "upper_threshold": 1}, {"severity": "warning"}])
+def test_a_row_from_the_future_doesnt_pass_a_stale_table(accessor: str, options: dict[str, Any]) -> None:
+    """Its negative age was below any `upper_threshold` (https://github.com/ottogroup/koality/issues/865)."""
+    result = _ahead(24 * 365, accessor, **{"upper_threshold": 24, **options})
+
+    assert (result["RESULT"], result["VALUE"]) == ("ERROR", None)
+    assert "in the future" in result["DIAGNOSTICS"]["error"]
+
+
+@pytest.mark.parametrize(
+    ("hours", "options", "status"),
+    [
+        # A clock that is off, or a local time read as UTC
+        (0.1, {"upper_threshold": 24}, "SUCCESS"),
+        (14, {"upper_threshold": 24}, "SUCCESS"),
+        # Its thresholds judge a negative age, or nothing does
+        (48, {"lower_threshold": 0, "upper_threshold": 24}, "FAIL"),
+        (48, {"lower_threshold": -72, "upper_threshold": 24}, "SUCCESS"),
+        (48, {"upper_threshold": -24}, "SUCCESS"),
+        (48, {"lower_threshold": -72}, "SUCCESS"),
+        (48, {"monitor_only": True}, "MONITOR_ONLY"),
+    ],
+)
+def test_a_negative_age_that_is_small_or_allowed_is_a_value(
+    hours: float,
+    options: dict[str, Any],
+    status: str,
+) -> None:
+    """Up to a day ahead, or with a threshold that says what a negative age means."""
+    result = _ahead(hours, **options)
+
+    assert (result["RESULT"], result["VALUE"]) == (status, pytest.approx(-hours, abs=0.1))
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["TIME '08:00:00'", "TIMETZ '08:00:00+02'", "CAST('08:00:00' AS TIME_NS)", "INTERVAL 1 HOUR"],
+)
+def test_a_time_without_a_day_has_no_age(value: str, accessor: str) -> None:
+    """DuckDB's epoch_us counted it from 1970 (https://github.com/ottogroup/koality/issues/868)."""
+    result = _undated([value], accessor, lower_threshold=0)
+
+    assert (result["RESULT"], result["VALUE"]) == ("ERROR", None)
+    assert "which has no day" in result["DIAGNOSTICS"]["error"]
+
+
+@pytest.mark.parametrize(
+    ("ages", "adaptive", "thresholds", "status"),
+    [
+        # A future row in the history, whose lower threshold it learns: not the user's leave
+        ([1.0, 1.5, 1.2, 0.9, 1.1, 1.3, 1.0, -500000.0], {"method": "zscore"}, {"upper_threshold": 24}, "ERROR"),
+        # Ages that are negative as a rule, with learned thresholds only
+        ([-40.0, -20.0, 10.0, -30.0, -50.0, 5.0, -45.0], {"method": "iqr", "how": "upper"}, {}, "SUCCESS"),
+    ],
+)
+def test_learned_thresholds_dont_say_whether_an_age_may_be_negative(
+    ages: list[float],
+    adaptive: dict[str, Any],
+    thresholds: dict[str, Any],
+    status: str,
+) -> None:
+    """Only the configured ones do, which those of `adaptive_thresholds` replace."""
+    conn = duckdb.connect()
+    ahead = "(now() AT TIME ZONE 'UTC') + INTERVAL 40 HOUR"
+    conn.execute(f"CREATE TABLE events AS SELECT {ahead} AS ts")
+    check = {"check_type": "FreshnessCheck", "table": "events", "check_column": "ts", "unit": "hours"}
+
+    def run(**options: object) -> dict:
+        config = Config.model_validate(
+            {
+                "name": "freshness",
+                "database_setup": "",
+                "database_accessor": "",
+                "defaults": {"result_table": "results"},
+                "check_bundles": [{"name": "b", "checks": [{**check, **options}]}],
+            },
+        )
+        (result,) = CheckExecutor(config, duckdb_client=conn, send_alerts=False).run()
+        return result
+
+    run(lower_threshold=-1000)
+    conn.execute("CREATE TABLE first AS FROM results; DELETE FROM results")
+    for days, age in enumerate(ages, start=1):
+        conn.execute(
+            "INSERT INTO results SELECT * REPLACE "  # noqa: S608
+            f"(CAST(CAST(DATE AS DATE) - {days} AS VARCHAR) AS DATE, {age} AS VALUE) FROM first",
+        )
+
+    assert run(adaptive_thresholds=adaptive, **thresholds)["RESULT"] == status
+
+
+def test_a_row_of_a_later_checked_day_is_a_value() -> None:
+    """With a date filter of a day to come, e.g. of rows loaded ahead, its rows may be as far in the future."""
+    tomorrow = dt.datetime.now(tz=dt.UTC).date() + dt.timedelta(days=1)
+    conn = duckdb.connect()
+    conn.execute(f"CREATE TABLE events AS SELECT DATE '{tomorrow}' AS d, TIMESTAMP '{tomorrow} 23:59:59' AS ts")
+    check = {"check_type": "FreshnessCheck", "check_column": "ts", "unit": "hours", "upper_threshold": 24}
+    config = _config("", {**check, "lower_threshold": float("-inf")}, day="tomorrow")
+
+    (result,) = CheckExecutor(config, duckdb_client=conn, send_alerts=False).run()
+
+    assert result["RESULT"] == "SUCCESS"
+    assert -48 <= result["VALUE"] < -23

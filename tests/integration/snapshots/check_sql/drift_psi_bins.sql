@@ -40,7 +40,7 @@ WITH
             SELECT
                 value,
                 TRY_CAST(value AS DOUBLE) AS number,
-                ROW_NUMBER() OVER (ORDER BY value) - 1 AS position
+                ROW_NUMBER() OVER (ORDER BY value ASC) - 1 AS position
             FROM
                 days
             WHERE
@@ -48,7 +48,8 @@ WITH
         ),
         edges AS (
             SELECT DISTINCT
-                IF(remainder = 0, below.value, positions.edge) AS edge,
+                -- Also between two equal values: QUANTILE_CONT's of a TIMESTAMP_NS has no nanoseconds
+                IF(remainder = 0 OR below.value = above.value, below.value, positions.edge) AS edge,
                 CASE
                     WHEN remainder = 0 THEN below.number
                     WHEN isfinite(below.number) AND isfinite(above.number)
@@ -67,11 +68,39 @@ WITH
             ON
                 remainder > 0 AND above.position = positions.position + 1
         ),
+        lowest_bin AS (
+            SELECT
+                value,
+                number,
+                COUNT(*) AS value_rows,
+                MIN(position) AS position
+            FROM
+                ranked,
+                (SELECT edge, number_edge FROM edges ORDER BY number_edge ASC, edge ASC LIMIT 1) AS lowest_edge
+            WHERE
+                NOT COALESCE(number_edge < number, edge < value)
+            GROUP BY
+                value, number
+        ),
+        -- The smallest value, if the lowest bin's largest one alone has a bin's share, not as one of a few rows
+        lowest AS (
+            SELECT
+                ARG_MIN(value, position) AS value,
+                ARG_MIN(number, position) AS number
+            FROM
+                lowest_bin
+            HAVING
+                ARG_MAX(value_rows, position) * 2 >= (SELECT COUNT(*) FROM ranked)
+                AND (ARG_MAX(value_rows, position) > 1 OR (SELECT COUNT(*) FROM ranked) = 1)
+        ),
         binned AS (
             SELECT
                 is_current,
                 (
                     SELECT COUNT(*) FROM edges WHERE COALESCE(number_edge < TRY_CAST(value AS DOUBLE), edge < value)
+                ) - (
+                    SELECT COUNT(*) FROM lowest
+                    WHERE COALESCE(TRY_CAST(days.value AS DOUBLE) < lowest.number, days.value < lowest.value)
                 ) AS value
             FROM
                 days

@@ -6001,6 +6001,10 @@ class FreshnessCheck(SourceQueryCheck):
     through DuckDB, text (e.g. from SQLite) with a time zone after its time (an offset or a name) is read in that zone,
     as a LagCheck reads it.
 
+    Where rows of any day count, a latest value more than a day in the future is an error, as its negative age is below
+    any `upper_threshold`, however old the other rows are; unless a `lower_threshold` or a negative `upper_threshold`
+    says that it may be (https://github.com/ottogroup/koality/issues/865).
+
     Args:
         table: The table to check (e.g. "orders", or "dataset.orders" in BigQuery).
         check_column: The timestamp or date column whose latest value is checked (e.g. "updated_at").
@@ -6033,6 +6037,8 @@ class FreshnessCheck(SourceQueryCheck):
 
     #: Seconds per unit
     UNITS: ClassVar[dict[str, int]] = {"minutes": 60, "hours": 3600, "days": 86400}
+    #: How many seconds in the future a latest value may be, e.g. of a clock that is off or a local time read as UTC
+    MAX_SECONDS_AHEAD: ClassVar[int] = 86400
     staged_name = "freshness"
     staged_description = "its latest value"
 
@@ -6063,6 +6069,8 @@ class FreshnessCheck(SourceQueryCheck):
         self.reference = reference
         self._latest_is_text = False
         self._latest_is_ns_instant = False
+        #: The type of a latest value that is a time of day or an interval, which has no age
+        self._dayless_type: str | None = None
         #: Whether a text latest value with a time zone is read as its instant, as DuckDB cuts the rows; the executor
         #: sets it from the backend that fetches the value (`Backend.reads_text_offsets`)
         self.text_as_instant = True
@@ -6084,7 +6092,12 @@ class FreshnessCheck(SourceQueryCheck):
                 f"({self.date_format!r}): its values aren't timestamps; check a timestamp column of the table"
             )
             raise KoalityError(msg)
-        #: The last day whose rows count, None for all
+        #: Whether only an `upper_threshold` judges the age, as configured: not those of `adaptive_thresholds`, which
+        #: replace them and may have learned negative ages
+        self._refuses_future = (
+            not self.monitor_only and self.lower_threshold == -math.inf and 0 <= self.upper_threshold < math.inf
+        )
+        #: The last day whose rows count, None for all: a row can't be further in the future than its end
         self.last_day: dt.date | None = None
         if reference == "date" and self.date_filter and self.date_filter.get("value") is not None:
             self.last_day = dt.date.fromisoformat(parse_date(str(self.date_filter["value"])))
@@ -6244,6 +6257,31 @@ class FreshnessCheck(SourceQueryCheck):
         # (https://github.com/ottogroup/koality/issues/477)
         self._latest_is_text = bool(types) and types[0].id == "varchar" and str(types[0]) != "JSON"
         self._latest_is_ns_instant = bool(types) and str(types[0]) == "TIMESTAMPTZ_NS"
+        # DuckDB's epoch_us counts those from 1970 (https://github.com/ottogroup/koality/issues/868)
+        dayless = bool(types) and re.match(r"(TIME|TIME_NS|INTERVAL)\b", str(types[0])) is not None
+        self._dayless_type = str(types[0]) if dayless else None
+
+    def _check(self, duckdb_client: duckdb.DuckDBPyConnection, query: str) -> tuple[list[dict], QueryError]:
+        """Run the query, but for a latest value without a day, and refuse one in the future that would pass.
+
+        Raises:
+            CheckError: If the column is a time of day or an interval; or if the latest value is more than
+                `MAX_SECONDS_AHEAD` after the reference time, and only an `upper_threshold` judges its negative age.
+
+        """
+        if self.source_error is None and self._dayless_type is not None:
+            msg = f"{self.check_column} is {self._dayless_type}, which has no day, so no age: check a timestamp or date"
+            raise CheckError(msg)
+        data, error = super()._check(duckdb_client, query)
+        age = data[0].get(self.name) if data and error is None else None
+        ahead = age is not None and self.last_day is None and self._refuses_future
+        if ahead and age * self.UNITS[self.unit] < -self.MAX_SECONDS_AHEAD:
+            msg = (
+                f"the latest {self.check_column} is {-age:.1f} {self.unit} in the future, which doesn't tell how old "
+                "the data is: leave such rows out with a filter, or set a lower_threshold to allow them"
+            )
+            raise CheckError(msg)
+        return data, error
 
     def assemble_data_exists_query(self) -> str:
         """Assemble the query that finds a table without any value of the column (up to the date filter's day).
@@ -6853,6 +6891,7 @@ class DriftCheck(DataQualityCheck):
     - `method="psi"`: the Population Stability Index, `SUM((actual - expected) * LN(actual / expected))` over the
       shares of each value (a category), or with `bins`, of each of `bins` quantile bins of the reference days'
       values (for a numeric, date or time column). A share below `PSI_EPSILON` (e.g. 0) counts as `PSI_EPSILON`.
+      If one value alone fills the lowest bin, values below the reference days' smallest are a bin of their own.
       Below 0.1 is commonly read as stable, above 0.25 as a significant shift.
     - `method="ks"`: the Kolmogorov-Smirnov statistic, the largest difference of the two cumulative distributions
       (between 0 and 1), for a column whose values are ordered (e.g. numbers or dates).
@@ -7003,7 +7042,9 @@ class DriftCheck(DataQualityCheck):
             # integers: whole, the value there; else a number's is interpolated between the values around it by the
             # remainder, a date's or time's by QUANTILE_CONT. QUANTILE_CONT computes the position in floating point,
             # e.g. 62.99999999999999 for 0.7 of 91 values, an edge just below the value (and so it in the bin above)
-            # (https://github.com/ottogroup/koality/issues/703)
+            # (https://github.com/ottogroup/koality/issues/703). Below a value that fills the lowest bin, others would
+            # hide in its share: those under the smallest reference value are the bin -1
+            # (https://github.com/ottogroup/koality/issues/863)
             groups = "binned"
             binning = f"""
         quantiles AS (
@@ -7027,7 +7068,7 @@ class DriftCheck(DataQualityCheck):
             SELECT
                 value,
                 TRY_CAST(value AS DOUBLE) AS number,
-                ROW_NUMBER() OVER (ORDER BY value) - 1 AS position
+                ROW_NUMBER() OVER (ORDER BY value ASC) - 1 AS position
             FROM
                 days
             WHERE
@@ -7035,7 +7076,8 @@ class DriftCheck(DataQualityCheck):
         ),
         edges AS (
             SELECT DISTINCT
-                IF(remainder = 0, below.value, positions.edge) AS edge,
+                -- Also between two equal values: QUANTILE_CONT's of a TIMESTAMP_NS has no nanoseconds
+                IF(remainder = 0 OR below.value = above.value, below.value, positions.edge) AS edge,
                 CASE
                     WHEN remainder = 0 THEN below.number
                     WHEN isfinite(below.number) AND isfinite(above.number)
@@ -7054,11 +7096,39 @@ class DriftCheck(DataQualityCheck):
             ON
                 remainder > 0 AND above.position = positions.position + 1
         ),
+        lowest_bin AS (
+            SELECT
+                value,
+                number,
+                COUNT(*) AS value_rows,
+                MIN(position) AS position
+            FROM
+                ranked,
+                (SELECT edge, number_edge FROM edges ORDER BY number_edge ASC, edge ASC LIMIT 1) AS lowest_edge
+            WHERE
+                NOT COALESCE(number_edge < number, edge < value)
+            GROUP BY
+                value, number
+        ),
+        -- The smallest value, if the lowest bin's largest one alone has a bin's share, not as one of a few rows
+        lowest AS (
+            SELECT
+                ARG_MIN(value, position) AS value,
+                ARG_MIN(number, position) AS number
+            FROM
+                lowest_bin
+            HAVING
+                ARG_MAX(value_rows, position) * {self.bins} >= (SELECT COUNT(*) FROM ranked)
+                AND (ARG_MAX(value_rows, position) > 1 OR (SELECT COUNT(*) FROM ranked) = 1)
+        ),
         binned AS (
             SELECT
                 is_current,
                 (
                     SELECT COUNT(*) FROM edges WHERE COALESCE(number_edge < TRY_CAST(value AS DOUBLE), edge < value)
+                ) - (
+                    SELECT COUNT(*) FROM lowest
+                    WHERE COALESCE(TRY_CAST(days.value AS DOUBLE) < lowest.number, days.value < lowest.value)
                 ) AS value
             FROM
                 days
