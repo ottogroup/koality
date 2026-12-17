@@ -199,8 +199,26 @@ jobs:
     needs: [tests, tests-services, tests-lowest]
     if: ${{ always() }}
     runs-on: ubuntu-latest
-    permissions: {}
+    permissions:
+      actions: read # this run's jobs
     steps:
-      - name: Fail if a test job failed or was cancelled
-        if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
-        run: exit 1
+      - name: Check every test job
+        # Not only `needs.*.result`: a matrix job whose entry never got a runner, which GitHub cancels after 15 minutes,
+        # counts as successful there. Only macOS, whose runners are often missing, may go without
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOBS: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs?filter=latest&per_page=100
+          NEEDS_OK: ${{ !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
+        run: |
+          jobs=$(gh api --paginate "$JOBS" --jq '.jobs[] | select(.name != "Tests passed") |
+            "\(if .conclusion == "cancelled" and .runner_name == "" then "no-runner" else .conclusion end) \(.name)"')
+          echo "$jobs"
+          ok=$NEEDS_OK
+          while read -r conclusion name; do
+            case "$conclusion $name" in
+              success\ * | skipped\ *) ;;
+              no-runner\ *macos*) echo "::warning::$name never ran (no macOS runner), so macOS is untested" ;;
+              *) echo "::error::$name: $conclusion"; ok=false ;;
+            esac
+          done <<< "$jobs"
+          [ "$ok" = true ]

@@ -349,9 +349,10 @@ A maintainer clicks *Merge when ready* (or runs `gh pr merge <number>`), and Git
 conflicts with `main`.
 
 The queue requires `Tests passed`, `lint`, `docs`, `type` and the three `checks` jobs, on the pull request and again in
-the queue, which runs all of them but macOS. A workflow with a required check therefore needs the `merge_group` trigger,
-and renaming such a job needs the same change in the repository's `main` ruleset. A failed check removes the pull
-request from the queue; queue it again once it's fixed.
+the queue, which runs all of them but macOS. `Tests passed` also passes, with a warning, if the macOS job got no runner.
+A workflow with a required check therefore needs the `merge_group` trigger, and renaming such a job needs the same
+change in the repository's `main` ruleset. A failed check removes the pull request from the queue; queue it again once
+it's fixed.
 
 ## Project Structure
 
