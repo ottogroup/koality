@@ -1300,6 +1300,8 @@ Types of changes:
   for `result_accessor`, `result_table` and `keys_table`, in the plans and their errors `koality.explain.explain()`
   returns, and in the logged error of a table whose columns can't be looked up
   ([#811](https://github.com/ottogroup/koality/issues/811))
+- Docs: give a CI job that validates configurations from others a time limit (the GitHub Actions recipe has one): a
+  small file can list millions of checks through YAML aliases ([#824](https://github.com/ottogroup/koality/issues/824))
 
 ## [1.1.0] - 2026-12-08
 

@@ -60,10 +60,31 @@ jobs:
 ## Notes
 
 - **Pull requests:** a configuration is code ([Security model](../security.md)): this workflow runs only the
-  default branch's. To check the configurations of pull requests (also from forks), run plain
-  `koality validate --config_path checks.yaml` there, without `--connect`, `setup`, `run` or `--include-outside`,
-  and in a job without secrets (an `include` reads only the checkout's files, but a validation error may name what an
-  included file holds).
+  default branch's. To check the configurations of pull requests (also from forks), run plain `koality validate`
+  there, without `--connect`, `setup`, `run` or `--include-outside`, and in a job without secrets (an `include` reads
+  only the checkout's files, but a validation error may name what an included file holds). Give that job a time limit:
+  a small file can list millions of checks through YAML aliases
+  ([#824](https://github.com/ottogroup/koality/issues/824)).
+
+    ```yaml
+    on:
+      pull_request:
+
+    permissions:
+      contents: read
+
+    jobs:
+      validate:
+        runs-on: ubuntu-latest
+        timeout-minutes: 5
+        steps:
+          - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+            with:
+              persist-credentials: false
+          - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+          - run: uvx koality validate --config_path checks.yaml
+    ```
+
 - **Secrets:** pass passwords and tokens as [variables](../configuration.md#database-setup-variables) through
   `DATABASE_SETUP_VARIABLES`, from the repository's secrets, which GitHub masks in the logs. The variables are
   separated by commas, so a value can't contain one. For BigQuery, prefer
