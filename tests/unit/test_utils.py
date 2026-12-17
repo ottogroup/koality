@@ -4,6 +4,7 @@
 import datetime as dt
 import logging
 import re
+import time
 import traceback
 from collections.abc import Mapping
 from typing import ClassVar
@@ -389,6 +390,19 @@ def test_bigquery_query_dollar_tag_does_not_occur_in_query(query: str, expected_
     assert client.bigquery == [f"SELECT * FROM bigquery_query('o''x', {expected_tag}{query}{expected_tag})"]  # noqa: S608
 
 
+def test_a_query_of_several_statements_isn_t_run() -> None:
+    """DuckDB would run each and return the last one's result (https://github.com/ottogroup/koality/issues/792)."""
+    conn = duckdb.connect()
+
+    with pytest.raises(duckdb.ParserException, match="another statement"):
+        execute_query("SELECT 1; CREATE TABLE made AS SELECT 2", conn, None, None)
+
+    assert conn.execute("SELECT COUNT(*) FROM duckdb_tables()").fetchall() == [(0,)]
+    # One statement: a semicolon in a string, at the end, or in a comment
+    for query in ("SELECT ';'", "SELECT ';';", "SELECT ';' -- a; b"):
+        assert execute_query(query, conn, None, None).fetchall() == [(";",)]
+
+
 def test_bigquery_query_options_are_passed_to_reads_only() -> None:
     """Test that a BigQuery backend's query_options are appended to bigquery_query calls, not bigquery_execute."""
 
@@ -656,6 +670,163 @@ def test_a_value_ending_in_a_line_break_keeps_the_next_lines_margin() -> None:
     text = "    | ValueError: abcd\n    | efgh\n    | next line\n"
 
     assert mask_values(text, ["\nabcd\nefgh\n"]) == "    | ValueError: ***\n    | next line\n"
+
+
+LONG_VALUE = "".join(f"k{number:03d}" for number in range(80))
+
+
+@pytest.mark.parametrize(
+    ("sql", "value"),
+    [
+        pytest.param(
+            "CREATE SECRET s (TYPE s3, KEY_ID '{}' SECRET 'x')",
+            "one-aaaa\ntwo-bbbb\nthree-cccc",
+            id="last line",
+        ),
+        pytest.param("CREATE SECRET s (TYPE s3 KEY_ID '{}')", "one-aaaa\r\ntwo-bbbb", id="first line"),
+        pytest.param("SELECT '{}' 1", f"aaaa\n{LONG_VALUE}", id="line cut at its start"),
+        pytest.param("SELECT '{}', 1", f"{LONG_VALUE}' bbbb cccc dddd' {LONG_VALUE}", id="line cut at both ends"),
+        pytest.param("SELECT '{}' AS a", "aaaa' bbbb cccc'dddd", id="word after a quote"),
+    ],
+)
+def test_the_part_of_a_value_a_parser_error_quotes_is_masked(sql: str, value: str) -> None:
+    """Its line of the query and the word it couldn't read (https://github.com/ottogroup/koality/issues/810)."""
+    with pytest.raises(duckdb.ParserException) as raised:
+        duckdb.connect().execute(sql.format(value))
+    error = str(raised.value)
+    parts = re.findall(r"[a-z]*-?([a-d]{4}|k\d{3})", value)
+
+    assert any(part in error for part in parts)
+    for text in (mask_values(error, [value]), mask_values(escaped_error(error), [value])):
+        assert not any(part in text for part in parts), text
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param("one-aaaa\ntwo-bbbb", id="lines"),
+        pytest.param("aaaa" + "bbbb" * 200, id="cut"),
+        pytest.param("aaaa " + "bbbb " * 300, id="wrapped"),
+    ],
+)
+def test_the_parts_of_a_value_in_a_plan_are_masked(value: str) -> None:
+    """The plan's box cuts a long word and wraps a long text (https://github.com/ottogroup/koality/issues/810)."""
+    conn = duckdb.connect()
+    conn.execute("CREATE TABLE t AS SELECT range::VARCHAR AS a, range AS b FROM range(9)")
+    ((_, plan),) = conn.execute(f"EXPLAIN SELECT * FROM t WHERE a || b <> '{value}'").fetchall()  # noqa: S608
+
+    assert "aaaa" in plan
+    masked = mask_values(plan, [value])
+    assert "aaaa" not in masked
+    assert "bbbb" not in masked
+
+
+@pytest.mark.parametrize(
+    ("text", "value", "masked"),
+    [
+        pytest.param('missing "=" after "wordy" in', "abc wordy", 'missing "=" after "***" in', id="connection string"),
+        pytest.param('near "SECRET"', "Pa55word", 'near "SECRET"', id="not the value's word"),
+        pytest.param('Table "orders" of orders', "/data/orders.duckdb", 'Table "orders" of orders', id="a name"),
+        pytest.param("read 'ab...cdef...gh'", "ab...cdef...gh", "read '***'", id="dots of its own"),
+        pytest.param("a...bcde...f", "wxyz", "a...bcde...f", id="another line cut"),
+        pytest.param(repr("back\\slash"), "back\\slash", "'***'", id="repr"),
+        pytest.param('host name "sswd@localhost" to', "pa@sswd", 'host name "***@localhost" to', id="word's start"),
+        pytest.param("""near "'bbbb'\"""", "aaaa' 'bbbb", """near "'***'\"""", id="word's end"),
+        pytest.param('near ""cccc""', 'aaaa\' "cccc" 1', 'near ""***""', id="quoted word"),
+        pytest.param(
+            'server at "db.x.com", port 5432 failed: password authentication failed for user "koality"',
+            "host=db.x.com port=5432 user=koality password=s3cr3t",
+            'server at "***", port 5432 failed: password authentication failed for user "***"',
+            id="two words",
+        ),
+        pytest.param(
+            "denied for user 'koality'@'10.0.0.1'",
+            "user=koality",
+            "denied for user '***'@'10.0.0.1'",
+            id="one quote",
+        ),
+        pytest.param('near "$$bbbb\ncccc\'"', "aaaa' $$bbbb\ncccc", 'near "***\'"', id="word of two lines"),
+        pytest.param("'https://t-4711.s3.x/o.csv'", "s3://t-4711", "'https:***s3.x/o.csv'", id="bucket only"),
+        pytest.param("?x=1&prefix=a%2Fb", "s3://t-4711/a/b*.csv", "?x=1&***", id="glob"),
+        pytest.param("?sig=ab%2Fcd%2Bef&x", "ab/cd+ef", "?sig=***&x", id="URL parameter"),
+        pytest.param("read caf\udce9-secret", "caf\udce9-secret", "read ***", id="not UTF-8"),
+        pytest.param('configuration parameter "word" -', "Pa55 word=2", 'configuration parameter "***" -', id="option"),
+        pytest.param(
+            "to 'https://t-4711.s3.x/a%20b/c.csv'",
+            "s3://t-4711/a b/c.csv",
+            "to 'https:***s3.x***'",
+            id="bucket",
+        ),
+        pytest.param(
+            """database '/data/shop.duckdb' of database 'shop' or "shop\"""",
+            "/data/shop.duckdb",
+            """database '***' of database 'shop' or "shop\"""",
+            id="a database's name",
+        ),
+        pytest.param(
+            'role "reporting_user" does',
+            "port=5432 user=etl",
+            'role "reporting_user" does',
+            id="within a word",
+        ),
+        pytest.param(
+            'invalid connection option "pasword"',
+            "host=db pasword=s3cr3t",
+            'invalid connection option "pasword"',
+            id="a connection string's option",
+        ),
+        pytest.param(
+            'invalid connection option "word"',
+            "host=db password=Pa55 word=2",
+            'invalid connection option "***"',
+            id="a password's part like an option",
+        ),
+        *(
+            pytest.param(text, value, text, id=f"an option in {value[:12]}")
+            for text, value in (
+                ('invalid connection option "sslmod"', "host=db user=keycloak password=s3cr3t sslmod=require"),
+                ('invalid connection option "sslmod"', "postgres:host=db user=u sslmod=require"),
+                ('invalid URI query parameter: "sslmod"', "postgres://u:s3cr3t@db/shop?sslmod=require"),
+                ('configuration parameter "databse" -', "host=db password=s3cr3t databse=shop"),
+            )
+        ),
+        pytest.param('at or near "orders"', "/data/orders.duckdb", 'at or near "orders"', id="a word of the SQL"),
+        pytest.param('at "host=db password=x"', "postgres:host=db password=x", 'at "***"', id="without its type"),
+        pytest.param('option "YWJj" x', "host= YWJj==", 'option "YWJj" x', id="not after these words"),
+        pytest.param('after "word_ro" in', "Pa55 word", 'after "***_ro" in', id="continued by the configuration"),
+        pytest.param('after "ro_Pa55" in', "Pa55 word", 'after "ro_***" in', id="started by the configuration"),
+        pytest.param(
+            'database "tenant_acme" does',
+            "host=db dbname=tenant_acme",
+            'database "***" does',
+            id="a connection string's database",
+        ),
+        pytest.param("x: } and ab", "long\n}\nab\n", "x: } and ab", id="short lines"),
+    ],
+)
+def test_only_the_parts_of_a_value_are_masked(text: str, value: str, masked: str) -> None:
+    """Not other text, nor a name that's also in a path (https://github.com/ottogroup/koality/issues/810)."""
+    assert mask_values(text, [value]) == masked
+
+
+def test_masking_a_long_text_takes_linear_time() -> None:
+    """With many spaces, words or cuts, e.g. of a padded value an error quotes (https://github.com/ottogroup/koality/issues/810)."""
+    texts = [f"x{' ' * 1_000_000}y", f'near "{"a b " * 250_000}"', "." * 1_000_000, "ab… " * 250_000]
+    started = time.perf_counter()
+
+    for text in texts:
+        assert mask_values(text, ["secret", "host=db user=a b"]) == text
+    # A quadratic search takes about an hour
+    assert time.perf_counter() - started < 10
+
+
+def test_a_value_within_another_doesn_t_unmask_its_part() -> None:
+    """Each is looked for in the text as it is (https://github.com/ottogroup/koality/issues/810)."""
+    key = f"{LONG_VALUE}-acme-9f8e7d6c5b4a"
+
+    for values in (["acme", key], [key, "acme"]):
+        assert mask_values("LINE 1: ...k079-acme-9f8e7d6c5b4a' 1", values) == "LINE 1: ...***' 1"
+        assert mask_values("line-acme-x", [*values, "other\nline-acme-x"]) == "***"
 
 
 def test_without_query_context_drops_only_duckdb_s_quote_of_the_query_at_the_end() -> None:

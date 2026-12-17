@@ -10,6 +10,7 @@ from click.testing import CliRunner
 from pydantic import ValidationError
 
 from koality.cli import EXIT_ERROR, _apply_overwrites_to_dict, cli
+from koality.exceptions import ConfigSyntaxError
 from koality.executor import create_checks
 from koality.models import Config, _LocalDefaults, load_yaml
 
@@ -861,3 +862,87 @@ def test_load_yaml_names_the_path() -> None:
         load_yaml("a: \x07b\n", "checks.yaml")
     with pytest.raises(yaml.YAMLError, match=r'in "<unicode string>"'):
         load_yaml("name: [a")
+
+
+def _nested_aliases(levels: int) -> str:
+    """Return a list of aliases of aliases, whose last, `*l<levels - 1>`, is 4 ** (levels - 1) lists written out."""
+    return "[&l0 [a], " + ", ".join(f"&l{i} [{', '.join([f'*l{i - 1}'] * 4)}]" for i in range(1, levels)) + "]"
+
+
+@pytest.mark.parametrize("variables", ["{}", "{A: b}"], ids=["no variables", "variables"])
+@pytest.mark.parametrize(
+    ("defaults", "bundle"),
+    [
+        ("{}", "{name: b, checks: [{check_type: NEST}]}"),
+        ("{}", "{name: b, checks: [{check_type: {a: NEST}}]}"),
+        ("{check_type: NEST}", "{name: b, checks: [{table: t}]}"),
+        ("{}", "{name: NEST, checks: [CHECK]}"),
+        ("{}", "{name: NEST, defaults: {drop_filters: [x]}, checks: [CHECK]}"),
+        ("{filters: {s: NEST}}", "{name: b, checks: [CHECK]}"),
+        ("{filters: {s: {column: s, operator: IN, value: NEST}}}", "{name: b, checks: [CHECK]}"),
+        ("{filters: {d: {column: d, type: date, value: NEST}}}", "{name: b, checks: [CHECK]}"),
+    ],
+)
+def test_nested_aliases_arent_written_out(defaults: str, bundle: str, variables: str) -> None:
+    """Which takes four times as long with each level, here forever (https://github.com/ottogroup/koality/issues/814)."""
+    levels = 40
+    check = "{check_type: CountCheck, table: t, check_column: '*', lower_threshold: 1}"
+    text = (
+        f"name: x\nextensions: {_nested_aliases(levels)}\nvariables: {variables}\ndefaults: {defaults}\n"
+        f"check_bundles: [{bundle.replace('CHECK', check)}]\n"
+    ).replace("NEST", f"*l{levels - 1}")
+    data = load_yaml(text)
+    # Only there to define the aliases
+    del data["extensions"]
+
+    with pytest.raises(ValidationError) as raised:
+        Config.model_validate(data)
+
+    assert len(str(raised.value)) < 20_000
+
+
+def test_a_check_type_that_isnt_text_is_named() -> None:
+    """With its check and bundle, by its index if it has no name (https://github.com/ottogroup/koality/issues/814)."""
+    for name, label in (("orders", "bundle 'orders'"), ([], "bundle 0")):
+        bundle = {"name": name, "checks": [{"check_type": "CountCheck"}, {"check_type": ["CountCheck"]}]}
+        with pytest.raises(
+            ValidationError,
+            match=f"The check_type of check 1 of {label} is a list, not a check type's",
+        ):
+            Config.model_validate({"name": "x", "check_bundles": [bundle]})
+
+
+def test_merges_of_merges_dont_double_their_keys() -> None:
+    """Each level did, here forever (https://github.com/ottogroup/koality/issues/814)."""
+    levels = 60
+    merges = "".join(f"l{i}: &l{i} {{<<: [*l{i - 1}, *l{i - 1}], k{i}: {i}}}\n" for i in range(1, levels))
+
+    data = load_yaml(f"l0: &l0 {{k0: 0}}\n{merges}")
+
+    assert data[f"l{levels - 1}"] == {f"k{i}": i for i in range(levels)}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "a: &a {x: 1, y: 2}\nb: {<<: *a, y: 3, z: 4}",
+        "a: &a {x: 1, y: 2}\nb: &b {y: 5, w: 6}\nc: {z: 0, <<: [*a, *b], w: 7}",
+        "a: &a {x: 1, y: 2}\nb: &b {<<: *a, y: 5}\nc: {<<: [*a, *b, *a]}\nd: {<<: [*b, *a], x: 9}",
+        "a: &a {1: x, two: y}\nb: {true: z, <<: *a}",
+        "a: &a [1, 2]\nb: {c: *a, d: [*a, *a]}",
+    ],
+)
+def test_aliases_and_merges_read_as_pyyaml_reads_them(text: str) -> None:
+    """Their keys in its order, with its values (https://github.com/ottogroup/koality/issues/814)."""
+    assert str(load_yaml(text)) == str(yaml.safe_load(text))
+
+
+@pytest.mark.parametrize(
+    ("text", "position"),
+    [("value: &a [1, *a]", "line 1, column 15"), ("a: &a\n  <<: *a", "line 2, column 7"), ("&a {x: [*a]}", "column 9")],
+)
+def test_an_alias_inside_what_it_names_is_an_error(text: str, position: str) -> None:
+    """Such a value has no end (https://github.com/ottogroup/koality/issues/814)."""
+    with pytest.raises(ConfigSyntaxError, match="found the alias 'a' inside what it names") as raised:
+        Config.from_yaml(text, path="checks.yaml")
+    assert position in str(raised.value)

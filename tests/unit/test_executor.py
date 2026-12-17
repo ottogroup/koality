@@ -34,6 +34,7 @@ from koality.executor import (
     remote_fetch,
     source_fetch,
 )
+from koality.explain import explain
 from koality.models import Config, DatabaseProvider
 from koality.utils import fixed_run_day
 
@@ -1049,18 +1050,41 @@ def test_a_check_without_an_accessor_reads_rows_staged_without_a_filter_its_sour
 
 
 @pytest.mark.unit
-def test_a_copy_that_can_t_be_staged_is_its_readers_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Not a read of the table with the filter pushed into its scan (https://github.com/ottogroup/koality/issues/713)."""
+@pytest.mark.parametrize(
+    ("failing", "validated"),
+    [
+        # A column the table lacks, which the copy fails to bind on
+        ({"check_type": "NullRatioCheck", "check_column": "nope"}, 1),
+        # A column whose text doesn't have the format, which only reading the rows finds
+        (
+            {
+                "check_type": "NullRatioCheck",
+                "check_column": "s",
+                "filters": {"day": {"column": "day_text", "format": "%Y%m%d"}},
+            },
+            0,
+        ),
+    ],
+    ids=["sql", "data"],
+)
+def test_a_copy_that_can_t_be_staged_is_the_error_of_the_check_failing_it(
+    monkeypatch: pytest.MonkeyPatch,
+    failing: dict,
+    validated: int,
+) -> None:
+    """Not a read of the table with the filter pushed into its scan (https://github.com/ottogroup/koality/issues/713).
+
+    Nor the error of the others reading the copy (https://github.com/ottogroup/koality/issues/799).
+    """
     conn = duckdb.connect()
     conn.execute("ATTACH ':memory:' AS src")
-    conn.execute("CREATE TABLE src.paths AS SELECT DATE '2024-01-10' AS d, 'a\\b' AS s")
+    conn.execute(
+        "CREATE TABLE src.paths AS SELECT d, '2024-01-10' AS day_text, 'a\\b' AS s "
+        "FROM (VALUES (DATE '2024-01-10'), (DATE '2024-01-09')) AS v(d)",
+    )
     monkeypatch.setattr(DuckDBBackend, "_database_of", lambda _self, table: (None, "mysql" if "src" in table else None))
     filters = {"day": {"column": "d", "value": "2024-01-10", "type": "date"}, "s": {"column": "s", "value": "a\\b"}}
-    checks = [
-        {"check_type": "CountCheck", "check_column": "*"},
-        # A column the table lacks, which the copy fails on
-        {"check_type": "NullRatioCheck", "check_column": "nope"},
-    ]
+    checks = [{"check_type": "CountCheck", "check_column": "*"}, failing]
     config = Config.model_validate(
         {
             "name": "copy-failed",
@@ -1072,10 +1096,90 @@ def test_a_copy_that_can_t_be_staged_is_its_readers_error(monkeypatch: pytest.Mo
     )
     executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
 
+    problems = executor.find_missing_columns()
+    results = executor.run()
+
+    assert len(problems) == validated
+    assert [check.status for check in executor.checks] == ["SUCCESS", "ERROR"]
+    assert results[0]["VALUE"] == 1
+    assert "couldn't be staged for its filters" in executor.checks[1].message
+
+
+@pytest.mark.unit
+def test_a_copy_with_an_sql_and_a_data_error_errors_only_their_checks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The data's shows once the copy binds without the other's check (https://github.com/ottogroup/koality/issues/799)."""
+    conn = duckdb.connect()
+    conn.execute("ATTACH ':memory:' AS src; CREATE TABLE src.raw AS SELECT 'a\\b' AS s, 1 AS n, 'x' AS t")
+    conn.execute("CREATE VIEW src.paths AS SELECT s, n, CAST(t AS INT) AS amount FROM src.raw")
+    monkeypatch.setattr(DuckDBBackend, "_database_of", lambda _self, table: (None, "mysql" if "src" in table else None))
+    checks = [{"check_type": "NullRatioCheck", "check_column": column} for column in ("n", "nope", "amount", "s")]
+    config = Config.model_validate(
+        {
+            "name": "copy-failed",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {
+                "table": "src.paths",
+                "filters": {"s": {"column": "s", "value": "a\\b"}},
+                "upper_threshold": 1,
+            },
+            "check_bundles": [{"name": "b", "checks": checks}],
+        },
+    )
+    executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
+
+    executor.run()
+
+    assert [check.status for check in executor.checks] == ["SUCCESS", "ERROR", "ERROR", "SUCCESS"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("bindable", [True, False], ids=["bound", "not bindable"])
+def test_a_copy_failing_for_no_check_alone_is_all_its_readers_error(
+    monkeypatch: pytest.MonkeyPatch,
+    bindable: bool,  # noqa: FBT001
+) -> None:
+    """If each of them binds without the others, or can't be bound without running it.
+
+    https://github.com/ottogroup/koality/issues/799
+    """
+    conn = duckdb.connect()
+    conn.execute("ATTACH ':memory:' AS src; CREATE TABLE src.paths AS SELECT 'a\\b' AS s, 1 AS n")
+    monkeypatch.setattr(DuckDBBackend, "_database_of", lambda _self, table: (None, "mysql" if "src" in table else None))
+    checks = [{"check_type": "NullRatioCheck", "check_column": column} for column in ("s", "n")]
+    config = Config.model_validate(
+        {
+            "name": "copy-failed",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {
+                "table": "src.paths",
+                "filters": {"s": {"column": "s", "value": "a\\b"}},
+                "upper_threshold": 1,
+            },
+            "check_bundles": [{"name": "b", "checks": checks}],
+        },
+    )
+    executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
+    copied = executor_module._copied_columns  # noqa: SLF001
+
+    def together(table: str, readers: list, backend: DuckDBBackend, **options: bool) -> str:
+        if len(readers) > 1:
+            msg = "Binder Error: too many columns"
+            raise duckdb.BinderException(msg)
+        return copied(table, readers, backend, **options)
+
+    monkeypatch.setattr(executor_module, "_copied_columns", together)
+
+    def unbindable(_self: DuckDBBackend, sql: str) -> None:
+        raise NotImplementedError(sql)
+
+    if not bindable:
+        monkeypatch.setattr(DuckDBBackend, "bind", unbindable)
+
     executor.run()
 
     assert [check.status for check in executor.checks] == ["ERROR", "ERROR"]
-    assert "couldn't be staged for its filters" in executor.checks[0].message
 
 
 @pytest.mark.unit
@@ -1759,3 +1863,98 @@ def test_a_problem_keeps_a_quoted_value_with_a_line_starting_with_line(minimal_c
     assert executor._problem_text(wrapped) == (  # noqa: SLF001
         "Could not stage orders: Conversion Error: Could not convert string 'x LINE 9: ok' to INT32"
     )
+
+
+@pytest.mark.unit
+def test_a_problem_masks_a_value_of_several_lines(minimal_config: Config) -> None:
+    """Before its lines are joined, where the value is no longer found (https://github.com/ottogroup/koality/issues/790)."""
+    value = "line-one-secret\r\nline-two-secret"
+    executor = CheckExecutor(minimal_config, duckdb_client=duckdb.connect(), masked_values=(value,))
+    error = duckdb.ConversionException(f"Conversion Error: Could not convert string '{value}' to INT32")
+    wrapped = DatabaseError("Could not stage orders")
+    wrapped.__cause__ = error
+
+    assert executor._problem_text(error) == "Conversion Error: Could not convert string '***' to INT32"  # noqa: SLF001
+    assert executor._problem_text(wrapped) == (  # noqa: SLF001
+        "Could not stage orders: Conversion Error: Could not convert string '***' to INT32"
+    )
+
+
+@pytest.mark.unit
+def test_a_table_that_can_t_be_looked_up_is_reported_masked_and_whole() -> None:
+    """Not only its error's first line, which a value of several lines isn't found in.
+
+    https://github.com/ottogroup/koality/issues/790, https://github.com/ottogroup/koality/issues/791
+    """
+    value = "line-one-secret\nline-two-secret"
+    conn = duckdb.connect()
+    conn.execute("ATTACH ':memory:' AS src; CREATE TABLE src.orders AS SELECT 1 AS id")
+    config = Config.model_validate(
+        {
+            "name": "lookup",
+            "database_setup": "",
+            "database_accessor": "src",
+            "defaults": {"table": "orders", "lower_threshold": 0},
+            "check_bundles": [{"name": "b", "checks": [{"check_type": "CountCheck", "check_column": "id"}]}],
+        },
+    )
+    executor = CheckExecutor(config, duckdb_client=conn, masked_values=(value,), send_alerts=False)
+
+    def unbindable(sql: str) -> None:
+        raise NotImplementedError(sql)
+
+    def refused(table: str) -> list[str]:
+        msg = f"IO Error: {table}: login with key '{value}' refused: try again"
+        raise duckdb.IOException(msg)
+
+    executor.backend.bind = unbindable  # ty: ignore[invalid-assignment]
+    executor.backend.columns = refused  # ty: ignore[invalid-assignment]
+
+    (problem,) = executor.find_missing_columns()
+
+    assert problem.endswith("can't be read: IO Error: orders: login with key '***' refused: try again")
+
+
+@pytest.mark.unit
+def test_masked_values_are_masked_for_python_callers(caplog: pytest.LogCaptureFixture) -> None:
+    """In the problems, the plans and the log (https://github.com/ottogroup/koality/issues/811)."""
+    value = "tenant-4711-key"
+    conn = duckdb.connect()
+    conn.execute(f"ATTACH ':memory:' AS \"{value}\"")
+    conn.execute("CREATE TABLE orders AS SELECT range::VARCHAR AS id, range AS other FROM range(9)")
+    conn.execute(f"CREATE VIEW v AS SELECT * FROM orders WHERE id || other <> '{value}'")  # noqa: S608 - the test's own value
+    config = Config.model_validate(
+        {
+            "name": "masked",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {
+                "table": "v",
+                "lower_threshold": 0,
+                "persist_results": True,
+                "result_accessor": "nope",
+                "result_table": "results",
+            },
+            "check_bundles": [{"name": "b", "checks": [{"check_type": "CountCheck", "check_column": "id"}]}],
+        },
+    )
+    executor = CheckExecutor(config, duckdb_client=conn, masked_values=(value,), send_alerts=False)
+
+    problems = executor.find_missing_columns()
+    explanation = explain(config, executor)
+
+    assert problems == [
+        "result_accessor: Database accessor 'nope' isn't an attached database; attached databases: ***.",
+    ]
+    assert "***" in explanation["checks"][0]["plan"]
+    assert value not in str(explanation)
+
+    def refused(table: str) -> list[str]:
+        msg = f"IO Error: {table}: key '{value}' refused"
+        raise duckdb.IOException(msg)
+
+    executor.backend.columns = refused  # ty: ignore[invalid-assignment]
+    with caplog.at_level("DEBUG", logger="koality.executor"):
+        assert executor_module._table_columns("v", executor.backend) is None  # noqa: SLF001
+    assert "key '***' refused" in caplog.text
+    assert value not in caplog.text

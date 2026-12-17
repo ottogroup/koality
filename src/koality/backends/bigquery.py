@@ -39,6 +39,7 @@ from koality.utils import (
     quote_reserved,
     split_table_name,
     sql_literal,
+    without_query_context,
 )
 
 log = logging.getLogger(__name__)
@@ -633,7 +634,7 @@ class BigQueryBackend(Backend):
                 return self.duckdb_client.query(f"SELECT * FROM {table}")  # noqa: S608
             except duckdb.Error as e:
                 # Not DuckDB's context after the message ("LINE 1: ..."), which quotes the statement
-                if attempt == retries or not _TRANSIENT.search(str(e).split("\nLINE ", 1)[0]):
+                if attempt == retries or not _TRANSIENT.search(without_query_context(e)):
                     raise
                 log.warning(
                     "BigQuery failed transiently, retrying (%d of %d): %s",

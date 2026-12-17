@@ -369,12 +369,13 @@ def _is_check_error(error: object, *, sql_errors: bool = True) -> bool:
     `duckdb.Error`), stop the run (https://github.com/ottogroup/koality/issues/428,
     https://github.com/ottogroup/koality/issues/747, https://github.com/ottogroup/koality/issues/749).
 
-    A table's fetch, which its checks share, asks first without `sql_errors`, as its data's error is all of theirs;
-    one of its SQL is then the error of the checks whose own fetch fails with it, bound one by one
-    (https://github.com/ottogroup/koality/issues/766). A source in its own SQL (e.g. BigQuery, Snowflake) raises its
-    errors as types that don't tell what failed (e.g. a denied permission as a binder error): there, any error of a
-    check's own query but a missing table is the check's (`koality.executor._is_checks_own`); a table's fetch takes
-    only DuckDB's types of SQL errors for some checks', and the run stops if every check of the table fails.
+    A table's fetch, which its checks share, asks first without `sql_errors`: its data's error is that of the checks
+    whose rows fail with it fetched without the others' (https://github.com/ottogroup/koality/issues/804), or of all
+    of them if that can't be told; one of its SQL is then the error of the checks whose own fetch fails with it, bound
+    one by one (https://github.com/ottogroup/koality/issues/766). A source in its own SQL (e.g. BigQuery, Snowflake)
+    raises its errors as types that don't tell what failed (e.g. a denied permission as a binder error): there, any
+    error of a check's own query but a missing table is the check's (`koality.executor._is_checks_own`); a table's fetch
+    takes only DuckDB's types of SQL errors for some checks', and the run stops if every check of the table fails.
 
     Examples:
         >>> _is_check_error(duckdb.ParserException("Parser Error: syntax error at or near ';'"))
@@ -5557,7 +5558,7 @@ class FreshnessCheck(SourceQueryCheck):
         types = []
         if self.source_error is None:
             try:
-                types = duckdb_client.sql(f"SELECT latest FROM {self._latest()} LIMIT 0").types
+                types = execute_query(f"SELECT latest FROM {self._latest()} LIMIT 0", duckdb_client, None, None).types
             except duckdb.InterruptException:
                 raise
             except duckdb.Error:
@@ -6389,7 +6390,7 @@ class DriftCheck(DataQualityCheck):
             column, table = self.in_memory_column, self.table_ref(self.table)
             try:
                 # DESCRIBE binds the query without running it
-                duckdb_client.query(f"DESCRIBE SELECT QUANTILE_CONT({column}, 0.5) FROM {table}")
+                execute_query(f"DESCRIBE SELECT QUANTILE_CONT({column}, 0.5) FROM {table}", duckdb_client, None, None)
             except duckdb.BinderException as e:
                 try:
                     rows = duckdb_client.query(f"DESCRIBE SELECT {column} FROM {table}").fetchall()
