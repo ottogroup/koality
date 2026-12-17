@@ -532,8 +532,12 @@ def _provider(catalog_type: str) -> DatabaseProvider:
         # Each value of the set compared, as its extension crashes on an aggregate over IN
         # (https://github.com/ottogroup/koality/issues/580)
         ("clickhouse", ["count", "shop_count", "values", "range", "duplicates", "number_values", "number_duplicates"]),
-        # The extension computes the aggregate in Oracle
-        ("oracle", ["count", "shop_count", "values", "range", "duplicates", "number_duplicates"]),
+        # The extensions send Oracle only comparisons it answers as DuckDB does
+        ("oracle", ["count", "shop_count", "values", "range", "duplicates", "number_values", "number_duplicates"]),
+        (
+            "oracle_scanner",
+            ["count", "shop_count", "values", "range", "duplicates", "number_values", "number_duplicates"],
+        ),
         # Neither: only checks without a text filter, text values or distinct values
         ("mssql", ["count"]),
     ],

@@ -45,17 +45,14 @@ from koality.utils import (
 log = logging.getLogger(__name__)
 
 _CATALOG_TABLE_PARTS = 2
-# Types of attached databases whose floating-point columns can't store infinity or NaN
-_WITHOUT_INFINITY = frozenset({"mysql", "mssql"})
+# Types of attached databases whose floating-point columns can't store infinity or NaN, or whose extension can't write
+# it to every column (Oracle's, https://github.com/ottogroup/koality/issues/571)
+_WITHOUT_INFINITY = frozenset({"mysql", "mssql", "oracle", "oracle_scanner"})
 # Types of attached databases that compare text by a collation, by default case-insensitively: their extension sends
 # a comparison with a literal as it is (mssql) or with a binary collation (mysql, also MariaDB), and COUNT(DISTINCT) as
 # it is (https://github.com/ottogroup/koality/issues/476)
 _COLLATED_LITERALS = frozenset({"mssql"})
 _COLLATED_DISTINCT = frozenset({"mssql", "mysql"})
-# Types of attached databases where a set with numbers isn't computed at the source by DuckDB's `typeof`
-# (https://github.com/ottogroup/koality/issues/585): Oracle's extension sends the aggregate to Oracle, whose comparisons
-# differ
-_NO_TYPEOF_AGGREGATES = frozenset({"oracle"})
 # Types of attached databases whose extension returns a scan's vectors without their size, on which DuckDB evaluates
 # some expressions wrongly (`SqlDialect.evaluates_scans`, https://github.com/ottogroup/koality/issues/580)
 _UNSIZED_SCANS = frozenset({"clickhouse"})
@@ -156,7 +153,7 @@ def _negative_infinity(value: object) -> bool:
 
 # Types of attached databases whose writes to two tables DuckDB commits in one transaction of theirs
 # (https://github.com/ottogroup/koality/issues/679); the tables are created before it, as MySQL commits a CREATE at once
-_TRANSACTIONAL = frozenset({"duckdb", "ducklake", "mysql", "postgres", "sqlite"})
+_TRANSACTIONAL = frozenset({"duckdb", "ducklake", "mysql", "oracle_scanner", "postgres", "sqlite"})
 # Types of attached databases whose extension drops a table it creates IF NOT EXISTS before creating it
 # (https://github.com/duckdb/duckdb-mysql/issues/393)
 _DROPS_ON_CREATE = frozenset({"mysql"})
@@ -236,7 +233,16 @@ def _finite(value: object) -> object:
 
 
 #: The schema a table name without one is in, per type of attached database (`duckdb_databases().type`)
-_DEFAULT_SCHEMAS = {"duckdb": "main", "sqlite": "main", "ducklake": "main", "postgres": "public", "mssql": "dbo"}
+_DEFAULT_SCHEMAS = {
+    "duckdb": "main",
+    "sqlite": "main",
+    "ducklake": "main",
+    "postgres": "public",
+    "mssql": "dbo",
+    # The user's own, or the schema named in ATTACH
+    "oracle": "main",
+    "oracle_scanner": "main",
+}
 #: A table's name or schema written without quotes in `DuckDBBackend.tables`
 _PLAIN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
@@ -269,7 +275,6 @@ class DuckDBBackend(Backend):
         self.compares_text_exactly = catalog_type not in _COLLATED_LITERALS
         self.counts_distinct_exactly = catalog_type not in _COLLATED_DISTINCT
         self.evaluates_scans = catalog_type not in _UNSIZED_SCANS
-        self._tells_text = self.compares_text_exactly and catalog_type not in _NO_TYPEOF_AGGREGATES
         self._catalog_types: dict[str | None, frozenset[str]] = {}
         self._column_kinds: dict[str, dict[str, set[str]] | None] = {}
 
@@ -281,14 +286,14 @@ class DuckDBBackend(Backend):
         """Return whether `column` is text by DuckDB's `typeof`, which DuckDB evaluates on the catalog's rows.
 
         None for a catalog comparing text by a collation (`compares_text_exactly`), whose comparisons the extension
-        sends to the source (https://github.com/ottogroup/koality/issues/585), and for Oracle (`_NO_TYPEOF_AGGREGATES`):
-        a set with numbers is computed on fetched rows there.
+        sends to the source (https://github.com/ottogroup/koality/issues/585): a set with numbers is computed on
+        fetched rows there.
         """
-        return SqlDialect.is_text(self, column) if self._tells_text else None
+        return SqlDialect.is_text(self, column) if self.compares_text_exactly else None
 
     def magnitude(self, value: str) -> str | None:
         """Return `SqlDialect.magnitude` by DuckDB's `typeof`, None where DuckDB may not evaluate it (see `is_text`)."""
-        return SqlDialect.magnitude(self, value) if self._tells_text else None
+        return SqlDialect.magnitude(self, value) if self.compares_text_exactly else None
 
     def for_table(self, table: str | None) -> "DuckDBBackend":
         """Return this backend as it computes a check's value on `table`, by the type of the database it's in.
@@ -302,18 +307,16 @@ class DuckDBBackend(Backend):
         types = self._catalog_types_of(table)
         exactly = self.compares_text_exactly and not types & _COLLATED_LITERALS
         distinct = self.counts_distinct_exactly and not types & _COLLATED_DISTINCT
-        tells = self._tells_text and exactly and not types & _NO_TYPEOF_AGGREGATES
         evaluates = self.evaluates_scans and not types & _UNSIZED_SCANS
-        if (exactly, distinct, tells, evaluates) == (
-            self.compares_text_exactly,
-            self.counts_distinct_exactly,
-            self._tells_text,
-            self.evaluates_scans,
-        ):
+        own = (self.compares_text_exactly, self.counts_distinct_exactly, self.evaluates_scans)
+        if (exactly, distinct, evaluates) == own:
             return self
         dialect = copy.copy(self)
-        dialect.compares_text_exactly, dialect.counts_distinct_exactly, dialect._tells_text = exactly, distinct, tells  # noqa: SLF001
-        dialect.evaluates_scans = evaluates
+        dialect.compares_text_exactly, dialect.counts_distinct_exactly, dialect.evaluates_scans = (
+            exactly,
+            distinct,
+            evaluates,
+        )
         return dialect
 
     def filter_at_source(self, config: Mapping[str, Any], table: str | None = None) -> FilterAtSource:
@@ -959,7 +962,7 @@ class DuckDBBackend(Backend):
         """
         target, columns = insert.target, insert.columns
         column_list = ", ".join(quote_identifier(name) for name in columns)
-        # A database without infinity (MySQL's DOUBLE, SQL Server's FLOAT) stores an open threshold as NULL
+        # A database without infinity (e.g. MySQL's DOUBLE, SQL Server's FLOAT) stores an open threshold as NULL
         # (https://github.com/ottogroup/koality/issues/447, https://github.com/ottogroup/koality/issues/450)
         finite_only = insert.database[1] in _WITHOUT_INFINITY
         row_columns = {name: type_ for name, type_ in columns.items() if name != "INSERT_TIMESTAMP"}
