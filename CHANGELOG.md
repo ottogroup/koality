@@ -105,9 +105,11 @@ Types of changes:
   tables, how NULLs, times and `FixedString` arrive) and tested: the contract suite against emulated services runs
   every check type against ClickHouse 25.8 and writes `result_table` and `keys_table` to it. It works through the
   default backend ([#568](https://github.com/ottogroup/koality/issues/568))
-- Oracle, through the community `oracle_scanner` or `oracle` extension, has a docs page: the configuration and where
-  Oracle could give other values than DuckDB (empty strings as NULL, linguistic comparisons, aggregate pushdown, a
-  `NUMBER` without precision as text). It isn't tested yet ([#571](https://github.com/ottogroup/koality/issues/571))
+- Oracle, through the community `oracle_scanner` or `oracle` extension, is documented and tested: the contract suite
+  against emulated services runs every check type with both against Oracle Free 26ai and writes `result_table` and
+  `keys_table` to it, an open threshold as NULL. CI also checks values where Oracle differs from DuckDB: empty strings
+  as NULL, padded `CHAR`, a session comparing text linguistically, a `NUMBER` without precision
+  ([#571](https://github.com/ottogroup/koality/issues/571))
 - Amazon Redshift, through AWS's `redshift` extension: a `RedshiftBackend` for a handle it attaches, which isn't a
   catalog, so koality sends its queries to Redshift through `redshift_query`, in Redshift's SQL (a `?` in a literal as
   `CHR(63)`, which the driver would read as a parameter marker): only the needed rows and columns are fetched,
@@ -304,8 +306,8 @@ Types of changes:
 - With `aggregate_at_source`, a `ValueSetCheck` (and `ValuesInSetCheck`, `RollingValuesInSetCheck`) whose `value_set`
   has a number or boolean is computed at a source DuckDB reads (e.g. a DuckDB file, Postgres or MySQL) again, its
   text comparison with a text column included; its rows are fetched where the source's SQL can't tell a text column
-  by its type (e.g. BigQuery, Snowflake, Redshift), compares text by a collation (SQL Server) or computes it itself
-  (Oracle), and in Athena, where it's untested
+  by its type (e.g. BigQuery, Snowflake, Redshift) or compares text by a collation (SQL Server), and in Athena, where
+  it's untested
   ([#585](https://github.com/ottogroup/koality/issues/585))
 - A `ValueSetCheck` (and `ValuesInSetCheck`, `RollingValuesInSetCheck`) whose `value_set` has a number or boolean
   (e.g. `[1, 2]`) compares it as text with a text or ENUM column, as a set mixing text and numbers: DuckDB cast the
@@ -439,12 +441,13 @@ Types of changes:
 
 ### Fixed
 
-- Of a ClickHouse table read without a `database_accessor` (e.g. `ch.events.orders`), a `NullRatioCheck` gave 0
-  whatever the NULLs, and a `ValueSetCheck` with `values_in_set` crashed the connection; so did the latter with
-  `aggregate_at_source`, and a `ReconciliationCheck` aggregate with an `IN` at a ClickHouse side, where one with an
-  `IS NULL` was wrong. DuckDB evaluates such expressions wrongly on the `clickhouse_scanner` extension's rows: koality
-  now stages the rows first, or computes the value without them. A `value_set` with a number is now computed there too
-  with `aggregate_at_source` ([#580](https://github.com/ottogroup/koality/issues/580))
+- Checks of a ClickHouse table gave wrong values without an error: a `NullRatioCheck` 0 whatever the NULLs, without a
+  `database_accessor` (e.g. `table: ch.events.orders`) or with `aggregate_at_source`, and without a `database_accessor`
+  also a `ConditionCheck`, `CustomSqlCheck` or `ReconciliationCheck` with an `IS NULL` or `IS NOT NULL`. A
+  `ValueSetCheck` with `values_in_set` crashed the connection there. DuckDB evaluates such expressions wrongly on the
+  rows of the `clickhouse_scanner` extension for DuckDB 2.0: koality now stages the rows first, or computes the value
+  without them. A `value_set` with a number is now computed there too with `aggregate_at_source`
+  ([#580](https://github.com/ottogroup/koality/issues/580))
 - Without a `database_accessor`, a `CustomSqlCheck` without `{where}` read only some rows of a table whose source
   applies the check's filter otherwise (e.g. MySQL a value with a backslash), not all
   ([#580](https://github.com/ottogroup/koality/issues/580))

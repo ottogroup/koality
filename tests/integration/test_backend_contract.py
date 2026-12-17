@@ -1,10 +1,10 @@
 # Copyright (c) 2026 koality maintainers
 """Contract suite: every check type gives the same results on every backend.
 
-The same fixture data and check configs run through `CheckExecutor` once per backend: the session's in-memory
-DuckDB database, an attached DuckDB file, an attached SQLite file, a DuckLake and Delta tables in a directory, and
-(marked `services`, opt-in with KOALITY_SERVICES=1) emulated services started with testcontainers: Postgres, MySQL,
-MariaDB, SQL Server, ClickHouse, Parquet and CSV files on S3 (moto), Parquet files on Azure Blob Storage (Azurite) and
+The same fixture data and check configs run through `CheckExecutor` once per backend: the session's in-memory DuckDB
+database, an attached DuckDB file, an attached SQLite file, a DuckLake and Delta tables in a directory, and (marked
+`services`, opt-in with KOALITY_SERVICES=1) emulated services started with testcontainers: Postgres, MySQL, MariaDB,
+SQL Server, ClickHouse, Oracle, Parquet and CSV files on S3 (moto), Parquet files on Azure Blob Storage (Azurite) and
 Google Cloud Storage (fake-gcs-server), Iceberg through a REST catalog, BigQuery (goccy/bigquery-emulator) and Delta
 tables in Unity Catalog OSS. The data is adversarial on purpose: quotes in values and filter values, NULLs, a
 mixed-case table and column, an empty table and (where the backend has structs) a dotted struct column.
@@ -217,6 +217,9 @@ ICEBERG_REST_IMAGE = "apache/iceberg-rest-fixture:1.10.1"
 BIGQUERY_EMULATOR_IMAGE = "ghcr.io/goccy/bigquery-emulator:0.8.1"
 UNITY_CATALOG_IMAGE = "unitycatalog/unitycatalog:v0.7.0"
 CLICKHOUSE_IMAGE = "clickhouse/clickhouse-server:25.8-alpine"
+ORACLE_IMAGE = "gvenzl/oracle-free:23.26.4-slim-faststart"
+# Oracle Free takes about 1.6 GB for itself, so it's killed during its start in a Docker VM with less than this
+ORACLE_MEMORY = 3 * 1024**3
 S3_KEY = "koality"
 
 SERVICE_BACKENDS = [
@@ -235,6 +238,8 @@ SERVICE_BACKENDS = [
     # Read without a database_accessor, where DuckDB evaluates some expressions wrongly on the extension's scan
     # (https://github.com/ottogroup/koality/issues/580)
     Backend("clickhouse_direct", accessor="", has_structs=False, service="clickhouse_service", table_prefix="src."),
+    Backend("oracle", accessor="src", has_structs=False, service="oracle_service"),
+    Backend("oracle_oci", accessor="src", has_structs=False, service="oracle_oci_service"),
 ]
 
 
@@ -455,6 +460,63 @@ def clickhouse_service(services_enabled: None) -> Iterator[Service]:  # noqa: AR
         finally:
             conn.close()
         yield Service(setup)
+
+
+@pytest.fixture(scope="session")
+def oracle_address(services_enabled: None) -> Iterator[tuple[str, int]]:  # noqa: ARG001
+    """Start Oracle Free with the fixture tables; return its host and port.
+
+    https://github.com/ottogroup/koality/issues/571
+    """
+    from testcontainers.core.container import DockerContainer  # noqa: PLC0415
+    from testcontainers.core.docker_client import DockerClient  # noqa: PLC0415
+    from testcontainers.core.wait_strategies import LogMessageWaitStrategy  # noqa: PLC0415
+
+    if (memory := DockerClient().client.info()["MemTotal"]) < ORACLE_MEMORY:
+        pytest.skip(f"Oracle Free needs about 3 GB of memory, Docker has {memory / 1024**3:.1f} GB")
+    container = (
+        DockerContainer(ORACLE_IMAGE)
+        .with_envs(**dict.fromkeys(("ORACLE_PASSWORD", "APP_USER", "APP_USER_PASSWORD"), "koality"))
+        .with_exposed_ports(1521)
+        .waiting_for(LogMessageWaitStrategy("DATABASE IS READY TO USE!").with_startup_timeout(300))
+    )
+    with container:
+        address = container.get_container_host_ip(), container.get_exposed_port(1521)
+        conn = _connect(_oracle_scanner_setup(*address))
+        try:
+            conn.execute("SET TimeZone = 'UTC'")
+            _execute_each(conn, _fixture_sql("src.", structs=False))
+        finally:
+            conn.close()
+        yield address
+
+
+def _oracle_scanner_setup(host: str, port: int) -> str:
+    """Return the setup attaching Oracle through the community oracle_scanner extension."""
+    return (
+        "INSTALL oracle_scanner FROM community; LOAD oracle_scanner; "
+        f"CREATE SECRET ora (TYPE oracle, HOST '{host}', PORT {port}, SERVICE_NAME 'FREEPDB1', USER 'koality', "
+        "PASSWORD 'koality'); ATTACH 'ora' AS src (TYPE oracle_scanner)"
+    )
+
+
+@pytest.fixture(scope="session")
+def oracle_service(oracle_address: tuple[str, int]) -> Service:
+    """Oracle, attached through the community oracle_scanner extension."""
+    return Service(_oracle_scanner_setup(*oracle_address))
+
+
+@pytest.fixture(scope="session")
+def oracle_oci_service(oracle_address: tuple[str, int]) -> Service:
+    """Oracle, attached through the community oracle extension, which needs Oracle Instant Client."""
+    if not os.environ.get("OCI_LIB_DIR"):
+        pytest.skip("Set OCI_LIB_DIR to the directory of Oracle Instant Client to test the oracle extension.")
+    host, port = oracle_address
+    return Service(
+        "INSTALL oracle FROM community; LOAD oracle; "
+        f"CREATE SECRET ora (TYPE oracle, HOST '{host}', PORT {port}, SERVICE 'FREEPDB1', USER 'koality', "
+        "PASSWORD 'koality'); ATTACH '' AS src (TYPE oracle, SECRET ora)",
+    )
 
 
 @pytest.fixture(scope="session")
@@ -2938,6 +3000,241 @@ def test_results_and_keys_persist_to_sqlserver(
     assert keys == [("amount_null_ratio", '{"skuCode": "X 1"}')] * 2
     assert [(row["DATE"], row["VALUE"]) for row in history] == [(dt.date(2024, 1, 10), 4.0)] * 2
     assert (types["DATE"], types["VALUE"], types["INSERT_TIMESTAMP"]) == ("date", "float", "datetime2")
+
+
+ORACLE_SERVICES = ["oracle_service", "oracle_oci_service"]
+
+
+def _oracle_admin(service: Service, *statements: str) -> None:
+    """Run DDL `statements` in Oracle itself, through oracle_scanner."""
+    conn = _connect(service.database_setup)
+    try:
+        for statement in statements:
+            # As PL/SQL: a block of its own, also around a trigger's
+            block = f"BEGIN EXECUTE IMMEDIATE {sql_literal(statement)}; END;"
+            conn.execute("SELECT * FROM oracle_plsql('ora', ?)", [block]).fetchall()
+    finally:
+        conn.close()
+
+
+@pytest.mark.services
+@pytest.mark.parametrize("extension", ORACLE_SERVICES)
+def test_results_and_keys_persist_to_oracle(
+    extension: str,
+    oracle_service: Service,
+    request: pytest.FixtureRequest,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """Results and failing keys are written to Oracle, appended, and read back as adaptive thresholds' history.
+
+    The tables are created by the oracle_scanner extension; the oracle extension only writes into existing ones
+    (https://github.com/ottogroup/koality/issues/571).
+    """
+    service = request.getfixturevalue(extension)
+    conn = _connect(oracle_service.database_setup)
+    try:
+        for table in ("results", "failing_keys"):
+            conn.execute(f"DROP TABLE IF EXISTS src.{table}")
+    finally:
+        conn.close()
+
+    def run(setup: str) -> CheckExecutor:
+        config = Config.model_validate(
+            {
+                "name": "oracle-results",
+                "database_setup": setup,
+                "database_accessor": "src",
+                "defaults": {"result_table": "results", "keys_table": "failing_keys", "filters": DATE_FILTER},
+                "check_bundles": [
+                    {
+                        "name": "bundle",
+                        "defaults": {"table": "ShopOrders"},
+                        "checks": [
+                            {"check_type": "CountCheck", "check_column": "*", "lower_threshold": 1},
+                            # Its open lower threshold is -inf; it fails, writing its failing row's key
+                            {
+                                "check_type": "NullRatioCheck",
+                                "check_column": "amount",
+                                "upper_threshold": 0,
+                                "diagnostics": {"key_columns": ["skuCode"]},
+                            },
+                        ],
+                    },
+                ],
+            },
+        )
+        executor = make_executor(config)
+        executor.run()
+        assert not executor.check_errored, executor.result_dicts
+        return executor
+
+    # The first creates the tables
+    run(oracle_service.database_setup)
+    executor = run(service.database_setup)
+    days = (dt.date(2024, 1, 1), dt.date(2024, 1, 11))
+    history = executor.backend.read_results("results", "IDENTIFIER", ["row_count"], days)
+    latest = executor.backend.read_latest("results", "IDENTIFIER", ["row_count"], ["ShopOrders"])
+    conn = _connect(service.database_setup)
+    try:
+        rows = conn.execute(
+            'SELECT "METRIC_NAME", "VALUE", "LOWER_THRESHOLD", "UPPER_THRESHOLD", "RESULT" FROM src.results',
+        ).fetchall()
+        inserted = conn.execute('SELECT MAX("INSERT_TIMESTAMP") FROM src.results').fetchall()
+        keys = conn.execute('SELECT "METRIC_NAME", "KEYS" FROM src.failing_keys').fetchall()
+    finally:
+        conn.close()
+    conn = _connect(oracle_service.database_setup)
+    try:
+        types = dict(
+            conn.execute(
+                "SELECT * FROM oracle_query('ora', "
+                "'SELECT column_name, data_type FROM user_tab_columns WHERE table_name = :1', ['results'])",
+            ).fetchall(),
+        )
+    finally:
+        conn.close()
+
+    # Neither extension writes infinity to every column: an open threshold is stored as NULL
+    assert sorted(rows) == [
+        ("amount_null_ratio", 0.25, None, 0.0, "FAIL"),
+        ("amount_null_ratio", 0.25, None, 0.0, "FAIL"),
+        ("row_count", 4.0, 1.0, None, "SUCCESS"),
+        ("row_count", 4.0, 1.0, None, "SUCCESS"),
+    ]
+    assert inserted == [(executor.insert_timestamp.replace(tzinfo=None),)]
+    assert keys == [("amount_null_ratio", '{"skuCode": "X 1"}')] * 2
+    assert [(row["DATE"], row["VALUE"]) for row in history] == [(dt.date(2024, 1, 10), 4.0)] * 2
+    assert [(row["DATE"], row["RESULT"]) for row in latest] == [(dt.date(2024, 1, 10), "SUCCESS")]
+    assert (types["DATE"], types["VALUE"], types["INSERT_TIMESTAMP"]) == ("DATE", "BINARY_DOUBLE", "TIMESTAMP(6)")
+
+
+@pytest.mark.services
+def test_a_run_whose_keys_oracle_refuses_persists_no_results(oracle_service: Service) -> None:
+    """Both are written in one transaction of Oracle's, e.g. also with keys longer than a VARCHAR2's 4000 bytes.
+
+    https://github.com/ottogroup/koality/issues/571
+    """
+    day = dt.date(2024, 1, 10)
+    result = {"DATE": day, "METRIC_NAME": "row_count", "TABLE": "t", "IDENTIFIER": "ALL", "RESULT": "FAIL"}
+    key = {"DATE": day, "METRIC_NAME": "row_count", "TABLE": "t", "IDENTIFIER": "ALL", "KEYS": "{}"}
+    now = dt.datetime(2024, 1, 10, tzinfo=dt.UTC)
+    conn = _connect(oracle_service.database_setup)
+    try:
+        backend = DuckDBBackend(conn, "src", None)
+        backend.write_run(("tx_results", [result]), ("tx_keys", [key]), "IDENTIFIER", now)
+        with pytest.raises(DatabaseError, match="Could not persist keys"):
+            backend.write_run(
+                ("tx_results", [result]),
+                ("tx_keys", [{**key, "KEYS": "x" * 4001}]),
+                "IDENTIFIER",
+                now,
+            )
+        counts = [conn.execute(f"SELECT COUNT(*) FROM src.{t}").fetchall() for t in ("tx_results", "tx_keys")]  # noqa: S608
+        # A table made with a CLOB takes them
+        _oracle_admin(
+            oracle_service,
+            'CREATE TABLE "tx_clob" ("DATE" DATE, "METRIC_NAME" VARCHAR2(4000), "TABLE" VARCHAR2(4000), '
+            '"IDENTIFIER" VARCHAR2(4000), "COLUMN" VARCHAR2(4000), "KEYS" CLOB, "INSERT_TIMESTAMP" TIMESTAMP(6))',
+        )
+        backend.write_keys("tx_clob", [{**key, "KEYS": "x" * 4001}], "IDENTIFIER", now)
+        lengths = conn.execute('SELECT LENGTH("KEYS") FROM src.tx_clob').fetchall()
+    finally:
+        for table in ("tx_results", "tx_keys", "tx_clob"):
+            conn.execute(f"DROP TABLE IF EXISTS src.{table}")
+        conn.close()
+
+    assert counts == [[(1,)], [(1,)]]
+    assert lengths == [(4001,)]
+
+
+@pytest.mark.services
+@pytest.mark.parametrize("extension", ORACLE_SERVICES)
+def test_oracle_s_text_and_numbers_give_duckdb_s_values(
+    extension: str,
+    oracle_service: Service,
+    request: pytest.FixtureRequest,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """Of an empty text (NULL in Oracle), a padded CHAR, a plain NUMBER and a FLOAT.
+
+    Fetched and computed at the source, also in sessions comparing linguistically: no extension sends Oracle a
+    comparison it would answer otherwise (https://github.com/ottogroup/koality/issues/571).
+    """
+    setup = request.getfixturevalue(extension).database_setup
+    rows = [
+        "DATE '2024-01-10', 'ok', 'a', 'ok', 9, 9",
+        "TO_DATE('2024-01-10 15:30', 'YYYY-MM-DD HH24:MI'), 'OK', 'A', 'OK', 100, 100",
+        "DATE '2024-01-10', 'ok ', 'b', 'x', 1.5, 1.5",
+        "DATE '2024-01-10', '', '', '', NULL, NULL",
+    ]
+    _oracle_admin(
+        oracle_service,
+        "CREATE TABLE coll (d DATE, s VARCHAR2(20), v VARCHAR2(20), c CHAR(5), n NUMBER, f FLOAT)",
+        *(f"INSERT INTO coll VALUES ({row})" for row in rows),  # noqa: S608
+        # As an application's logon trigger may: 'ok' = 'OK' then
+        "CREATE TRIGGER linguistic AFTER LOGON ON SCHEMA BEGIN "
+        "EXECUTE IMMEDIATE 'ALTER SESSION SET NLS_COMP = LINGUISTIC'; "
+        "EXECUTE IMMEDIATE 'ALTER SESSION SET NLS_SORT = BINARY_CI'; END;",
+    )
+
+    def filtered(column: str, operator: str, value: object) -> dict[str, dict]:
+        return {**DATE_FILTER, column: {"column": column, "operator": operator, "value": value}}
+
+    cast = {"cast": {"n": "DECIMAL(38, 10)"}}
+    count = {"check_type": "CountCheck", "check_column": "*"}
+    checks: dict[str, tuple[dict, float]] = {
+        "ok": ({**count, "filters": filtered("s", "=", "ok")}, 1),
+        "not_ok": ({**count, "filters": filtered("s", "!=", "ok")}, 2),
+        "not_empty": ({**count, "filters": filtered("s", "!=", "")}, 3),
+        "from_a": ({**count, "filters": filtered("v", ">=", "a")}, 2),
+        "like": ({**count, "filters": filtered("s", "LIKE", "o%")}, 2),
+        # A CHAR(5) is padded with blanks
+        "char": ({**count, "filters": filtered("c", "=", "ok")}, 0),
+        "char_padded": ({**count, "filters": filtered("c", "=", "ok   ")}, 1),
+        "distinct": ({"check_type": "CountCheck", "check_column": "s", "distinct": True}, 3),
+        "duplicates": ({"check_type": "DuplicateCheck", "check_column": "v"}, 1),
+        "nulls": ({"check_type": "NullRatioCheck", "check_column": "s"}, 0.25),
+        "in_set": (
+            {"check_type": "ValueSetCheck", "check_column": "v", "value_set": ["a"], "direction": "values_in_set"},
+            0.25,
+        ),
+        "range": ({"check_type": "RangeRatioCheck", "check_column": "v", "min_value": "A", "max_value": "M"}, 0.25),
+        "max": ({"check_type": "MaxCheck", "check_column": "n", **cast}, 100),
+        "sum": ({"check_type": "SumCheck", "check_column": "n", **cast}, 110.5),
+        "float_max": ({"check_type": "MaxCheck", "check_column": "f", "cast": {"f": "DOUBLE"}}, 100),
+    }
+    values = []
+    try:
+        for at_source in (False, True):
+            config = Config.model_validate(
+                {
+                    "name": "oracle-values",
+                    "database_setup": setup,
+                    "database_accessor": "src",
+                    "defaults": {"table": "coll", "filters": DATE_FILTER, "aggregate_at_source": at_source},
+                    "check_bundles": [
+                        {
+                            "name": "bundle",
+                            "checks": [
+                                {**check, "metric_name": name, "lower_threshold": 0}
+                                for name, (check, _) in checks.items()
+                            ],
+                        },
+                    ],
+                },
+            )
+            executor = make_executor(config)
+            results = executor.run()
+            assert not executor.check_errored, executor.result_dicts
+            values.append({result["METRIC_NAME"]: result.get("VALUE") for result in results})
+    finally:
+        _oracle_admin(oracle_service, "DROP TRIGGER linguistic", "DROP TABLE coll")
+
+    # A count of no rows is missing data
+    expected = {name: value for name, (_, value) in checks.items() if name != "char"}
+    for found in values:
+        assert found.pop("data_exists") is None
+        assert found == pytest.approx(expected)
 
 
 def _clickhouse_query(conn: duckdb.DuckDBPyConnection, sql: str) -> list[tuple]:

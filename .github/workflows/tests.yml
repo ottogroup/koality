@@ -109,8 +109,8 @@ jobs:
         run: uv run poe test_bigquery_live
 
   tests-services:
-    # The contract suite against emulated services (Postgres, MySQL, MariaDB, SQL Server, ClickHouse, S3, Azure Blob
-    # Storage, GCS, Iceberg REST, BigQuery, Unity Catalog), started by testcontainers on the runner's Docker
+    # The contract suite against emulated services (Postgres, MySQL, MariaDB, SQL Server, ClickHouse, Oracle, S3, Azure
+    # Blob Storage, GCS, Iceberg REST, BigQuery, Unity Catalog), started by testcontainers on the runner's Docker
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.tests == 'true') }}
     runs-on: ubuntu-latest
@@ -128,6 +128,23 @@ jobs:
 
       - name: Install project
         run: uv sync --group services
+
+      - name: Install Oracle Instant Client
+        # Needed by the community oracle extension (not by oracle_scanner), whose tests are skipped without OCI_LIB_DIR.
+        # Another version's URL and checksum: https://www.oracle.com/database/technologies/instant-client/
+        env:
+          URL: https://download.oracle.com/otn_software/linux/instantclient/2326400/instantclient-basiclite-linux.x64-23.26.4.0.0.zip
+          SHA256: d049e593bba0041feb15c14ea894e2f1a437377462b99d9bdb6b7ab30b2dd660
+        run: |
+          curl --silent --show-error --fail --retry 3 --output "$RUNNER_TEMP/instantclient.zip" "$URL"
+          echo "$SHA256  $RUNNER_TEMP/instantclient.zip" | sha256sum --check
+          unzip -q "$RUNNER_TEMP/instantclient.zip" "instantclient_*" -d "$RUNNER_TEMP/oracle"
+          directory=$(echo "$RUNNER_TEMP"/oracle/instantclient_*)
+          # Ubuntu 24.04's libaio has another name than the client loads
+          sudo apt-get install --yes --no-install-recommends libaio1t64
+          ln -s /usr/lib/x86_64-linux-gnu/libaio.so.1t64 "$directory/libaio.so.1"
+          echo "OCI_LIB_DIR=$directory" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$directory" >> "$GITHUB_ENV"
 
       - name: Run service tests
         env:
