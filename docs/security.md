@@ -25,13 +25,13 @@ Only plain `koality validate --config_path <file>` (without `--connect`) may be 
 trust: it reads and validates it without running any of it. It does read the files the configuration
 [`include`](configuration.md#bundles-in-files-of-their-own)s, but only in the configuration's directory or below
 (symlinks resolved; an absolute path, `..` or a symlink out of it is an error or left out), unless
-`--include-outside` is given, which is only for configurations you trust; and an included file's YAML error doesn't
-quote its text ([#777](https://github.com/ottogroup/koality/issues/777)). Still, files in that tree can be read:
-a validation error may name an included file's keys and a bundle's `name` or `check_type`
-([#794](https://github.com/ottogroup/koality/issues/794)), and a recursive pattern (`**`) follows symlinks to
-directories ([#795](https://github.com/ottogroup/koality/issues/795)), so run it only where no secrets can be read,
-e.g. in a job without secrets on a fresh checkout. The commands that
-connect run its SQL and extensions (`koality run`, `validate --connect`, `explain --connect`), and `koality setup`
+`--include-outside` is given, which is only for configurations you trust; a glob follows a symlink in the tree only
+within it, and to each directory once ([#795](https://github.com/ottogroup/koality/issues/795)). Neither the error of
+an included file that isn't YAML nor that of one that isn't recognizably a bundle (e.g. JSON credentials) quotes its
+text ([#777](https://github.com/ottogroup/koality/issues/777),
+[#794](https://github.com/ottogroup/koality/issues/794)); a file with a bundle's keys alone and a check of a
+known `check_type` (or none, with only known options) has its names and values quoted, as the configuration's own are. The files in that tree are still read,
+so run it where no secrets can be read, e.g. in a job without secrets on a fresh checkout. The commands that connect run its SQL and extensions (`koality run`, `validate --connect`, `explain --connect`), and `koality setup`
 installs and loads the extensions it names, from the repositories it names. In particular, a CI job that checks the
 configurations of pull requests from forks must not run those, nor run anything with the warehouse's credentials, on
 the pull request's files; run plain `koality validate` there, and the checks themselves only on reviewed
