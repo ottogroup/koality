@@ -415,6 +415,7 @@ def test_redshift_s_missing_table_stops_the_run_as_a_missing_table(caplog: pytes
     [
         ("TIMESTAMP_MS", "TIMESTAMP"),
         ("TIMESTAMPTZ", "TIMESTAMPTZ"),
+        ("TIMESTAMPTZ_NS", "TIMESTAMPTZ"),
         ("DOUBLE", "DOUBLE PRECISION"),
         ("DECIMAL(18, 2)", "DECIMAL(18, 2)"),
         ("DATE", "DATE"),

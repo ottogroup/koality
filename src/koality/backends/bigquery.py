@@ -169,7 +169,7 @@ _BIGQUERY_TYPES = {
     # TIMESTAMP, not DATETIME, which rejects text with a time zone (e.g. ...Z) that DuckDB reads: text without one is
     # read as UTC, as DuckDB's TIMESTAMP is read
     **dict.fromkeys(
-        ("timestamp", "timestamp_s", "timestamp_ms", "timestamp_ns", "timestamp with time zone"),
+        ("timestamp", "timestamp_s", "timestamp_ms", "timestamp_ns", "timestamp with time zone", "timestamptz_ns"),
         "TIMESTAMP",
     ),
 }

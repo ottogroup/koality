@@ -48,6 +48,7 @@ from koality.utils import (
     identifier_name,
     identifier_selects,
     is_text_sql,
+    is_zoned_sql,
     parse_date,
     qualify_table_name,
     quote_identifier,
@@ -322,7 +323,7 @@ def _epoch_us_utc(column: str, time_zone: str | None = None) -> str:
     text = f"upper(trim(CAST({column} AS VARCHAR)))"
     has_zone = f"{is_text_sql(column)} AND regexp_matches({text}, '{TEXT_TIME_ZONE}')"
     branches = [
-        f"WHEN typeof({column}) = 'TIMESTAMP WITH TIME ZONE' THEN epoch_us(CAST({column} AS TIMESTAMPTZ))",
+        f"WHEN {is_zoned_sql(column)} THEN epoch_us(CAST({column} AS TIMESTAMPTZ))",
         f"WHEN {has_zone} THEN epoch_us({text_timestamptz(text)})",
         f"ELSE {_epoch_us_of_local(column, time_zone)}",
     ]
@@ -5654,6 +5655,7 @@ class FreshnessCheck(SourceQueryCheck):
         self.unit = unit
         self.reference = reference
         self._latest_is_text = False
+        self._latest_is_ns_instant = False
         #: Whether a text latest value with a time zone is read as its instant, as DuckDB cuts the rows; the executor
         #: sets it from the backend that fetches the value (`Backend.reads_text_offsets`)
         self.text_as_instant = True
@@ -5795,10 +5797,11 @@ class FreshnessCheck(SourceQueryCheck):
             if self._latest_is_text and self.text_as_instant
             else local
             if self._latest_is_text
-            else "epoch_us(latest)"
+            # DuckDB's epoch_us doesn't take a TIMESTAMPTZ_NS (https://github.com/ottogroup/koality/issues/828)
+            else f"epoch_us({'CAST(latest AS TIMESTAMPTZ)' if self._latest_is_ns_instant else 'latest'})"
             if self.time_zone is None
             # A date or timestamp without a time zone in the config's (https://github.com/ottogroup/koality/issues/687)
-            else f"CASE WHEN typeof(latest) = 'TIMESTAMP WITH TIME ZONE' THEN epoch_us(latest) ELSE {local} END"
+            else f"CASE WHEN {is_zoned_sql('latest')} THEN epoch_us(CAST(latest AS TIMESTAMPTZ)) ELSE {local} END"
         )
         # Unrounded, so that a second over a threshold fails in any unit: whole microseconds (as HUGEINTs, which
         # DuckDB's extreme timestamps don't overflow), divided once (`* 1e0`: also under `SET integer_division = true`)
@@ -5820,7 +5823,7 @@ class FreshnessCheck(SourceQueryCheck):
         return super().check(duckdb_client)
 
     def read_types(self, duckdb_client: duckdb.DuckDBPyConnection) -> None:
-        """Look up whether the latest value is text (a source without date types, e.g. SQLite, gives text)."""
+        """Look up whether the latest value is text (a source without date types, e.g. SQLite) or a TIMESTAMPTZ_NS."""
         types = []
         if self.source_error is None:
             try:
@@ -5833,6 +5836,7 @@ class FreshnessCheck(SourceQueryCheck):
         # By the type's id, as an alias of VARCHAR is text too, e.g. the mssql extension's MSSQL_VARCHAR(30)
         # (https://github.com/ottogroup/koality/issues/477)
         self._latest_is_text = bool(types) and types[0].id == "varchar" and str(types[0]) != "JSON"
+        self._latest_is_ns_instant = bool(types) and str(types[0]) == "TIMESTAMPTZ_NS"
 
     def assemble_data_exists_query(self) -> str:
         """Assemble the query that finds a table without any value of the column (up to the date filter's day).

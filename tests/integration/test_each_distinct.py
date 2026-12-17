@@ -366,10 +366,11 @@ def test_a_value_star_is_an_error_not_every_row(accessor: str, at_source: bool) 
         ("INTERVAL 1 DAY", "values of type timedelta"),
         ("TIMESTAMP_NS '2024-01-10 10:00:00.123456789'", "values of type TIMESTAMP_NS"),
         ("TIMESTAMPTZ '2024-01-10 10:00:00+00'", "values of type TIMESTAMP WITH TIME ZONE"),
+        ("TIMESTAMPTZ_NS '2024-01-10 10:00:00+00'", "values of type TIMESTAMPTZ_NS"),
         ("DATE 'infinity'", "an infinite value"),
         ("TIMESTAMP '-infinity'", "an infinite value"),
     ],
-    ids=["blob", "interval", "timestamp_ns", "timestamptz", "date_infinity", "timestamp_infinity"],
+    ids=["blob", "interval", "timestamp_ns", "timestamptz", "timestamptz_ns", "date_infinity", "timestamp_infinity"],
 )
 @pytest.mark.parametrize(("accessor", "at_source"), MODES, ids=MODE_IDS)
 def test_values_whose_text_doesn_t_select_them_are_an_error(
