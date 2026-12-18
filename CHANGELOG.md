@@ -493,6 +493,10 @@ Types of changes:
 
 ### Fixed
 
+- A list in a filter or a check's column on BigQuery or Snowflake (`country IN UNNEST(['DE', 'AT'])`) was taken for
+  an array's element by an index, whose first is the 0th there, so its filter was applied in DuckDB only and its check
+  computed on fetched rows; DuckDB's parse now tells a subscript (`items[1]`) from a list
+  ([#930](https://github.com/ottogroup/koality/issues/930))
 - `poe type` passes with ty 1.x as with the locked 0.0.x, so the dev dependency can go up: the alert's HTTP handlers
   make their connections with a method of `do_open`'s signature, and `RangeRatioCheck`'s timestamp bounds are compared
   as instants of one kind; nothing else changes ([#889](https://github.com/ottogroup/koality/issues/889))
