@@ -1305,6 +1305,12 @@ what's new in this release is part of its entry, by its link.
   Redshift reads as an escape and DuckDB as itself, is applied in DuckDB only, on the rows fetched without it; it was
   sent to Redshift too, selecting the rows of both readings. So is one with an `E'...'` text with a backslash; not
   `$$...$$` or SQL DuckDB can't run ([#949](https://github.com/ottogroup/koality/issues/949))
+- A row of a `TIMESTAMP_NS` (e.g. a Parquet file's or Delta table's nanoseconds, SQL Server's `DATETIME2`) from
+  23:59:59.9999995 on counts on its own day, not the next: DuckDB rounds one to microseconds to cast it to `DATE`. A
+  date filter on it is a range of the column, as on a `TIMESTAMP` (a day beyond its 1677 to 2262 compared as its first
+  instant or infinity), and a day it's grouped by (a window's, a `DateGapCheck`'s, a `FreshnessCheck`'s bound) is that
+  of its text, `CAST(strftime(ts, '%Y-%m-%d') AS DATE)`; an `IqrOutlierCheck` casts its date filter's column as the
+  other checks do, `CAST(d AS DATE)` instead of `DATE(d)` ([#951](https://github.com/ottogroup/koality/issues/951))
 
 ### Security
 

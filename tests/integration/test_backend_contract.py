@@ -4626,6 +4626,70 @@ def test_a_mysql_table_without_an_accessor_gives_duckdb_s_values(
 
 
 @pytest.mark.services
+@pytest.mark.parametrize("aggregate_at_source", [False, True])
+def test_a_date_filter_on_a_sql_server_datetime2_selects_the_rows_of_its_days(
+    sqlserver_service: Service,
+    make_executor: Callable[[Config], CheckExecutor],
+    *,
+    aggregate_at_source: bool,
+) -> None:
+    """A DATETIME2's (read as TIMESTAMP_NS) day is a range of it, its last 100 ns of a day included, at any day.
+
+    Also beyond the TIMESTAMP_NS's 1677 to 2262, compared as its first instant or infinity
+    (https://github.com/ottogroup/koality/issues/951).
+    """
+    setup = sqlserver_service.database_setup
+    conn = _connect(setup)
+    try:
+        for statement in (
+            "DROP TABLE IF EXISTS dbo.stamps",
+            "CREATE TABLE dbo.stamps (ts DATETIME2, n INT)",
+            (
+                "INSERT INTO dbo.stamps VALUES ('2024-01-09 23:59:59.9999999', 1), ('2024-01-10 12:00', 2), "
+                "('2024-01-10 23:59:59.9999996', 3), ('2024-01-11 00:00', 4), ('2024-01-12 10:00', 5)"
+            ),
+        ):
+            conn.execute("SELECT mssql_exec('src', ?)", [statement]).fetchall()
+    finally:
+        conn.close()
+    days = [("=", "2024-01-10"), ("<=", "2024-01-10"), (">", "2024-01-10"), ("<=", "9999-12-31"), (">=", "1600-01-01")]
+    checks = [
+        {
+            "check_type": "CountCheck",
+            "check_column": "*",
+            "filters": {"day": {"column": "ts", "value": value, "operator": operator, "type": "date"}},
+            "metric_name": f"rows_{index}",
+        }
+        for index, (operator, value) in enumerate(days)
+    ]
+    checks.append({"check_type": "DateGapCheck", "window_days": 3})
+    results = {}
+    for accessor, table in (("", "src.stamps"), ("src", "stamps")):
+        config = Config.model_validate(
+            {
+                "name": "datetime2",
+                "database_setup": setup,
+                "database_accessor": accessor,
+                "defaults": {
+                    "table": table,
+                    "filters": {"day": {"column": "ts", "value": "2024-01-11", "type": "date"}},
+                    "aggregate_at_source": aggregate_at_source,
+                    "monitor_only": True,
+                },
+                "check_bundles": [{"name": "b", "checks": checks}],
+            },
+        )
+        executor = make_executor(config)
+        executor.run()
+        assert not executor.check_errored, executor.result_dicts
+        results[accessor] = [result["VALUE"] for result in executor.result_dicts]
+
+    # A day from 2024-01-09 to 2024-01-11 has rows, 23:59:59.9999996 of 2024-01-10's, not the next
+    expected = [2, 3, 2, 5, 5, 0]
+    assert results == {"": expected, "src": expected}
+
+
+@pytest.mark.services
 def test_a_sql_server_table_without_an_accessor_gives_duckdb_s_values(
     sqlserver_service: Service,
     make_executor: Callable[[Config], CheckExecutor],

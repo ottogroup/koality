@@ -1071,8 +1071,12 @@ class DataQualityCheck(abc.ABC):
 
     @property
     def in_memory_day(self) -> str:
-        """Return the day of the date filter's column in in-memory queries, as a DuckDB date (see `date_column`)."""
-        return day_of(DUCKDB_DIALECT, self.in_memory_date_column, self.date_format)
+        """Return the day of the date filter's column in in-memory queries, as a DuckDB date (see `date_column`).
+
+        By its type, as the queries read it (`in_memory_dialect`): a TIMESTAMP_NS's isn't its cast, which DuckDB rounds
+        (https://github.com/ottogroup/koality/issues/951).
+        """
+        return day_of(self.in_memory_dialect(), self.in_memory_date_column, self.date_format)
 
     def _validate_table_names(self) -> None:
         """Fail at construction on malformed table names instead of when a query is assembled."""
@@ -1596,6 +1600,9 @@ class DataQualityCheck(abc.ABC):
             }
             if table == self.table:
                 columns |= {self.read_name(column): column for column in self.typed_columns()}
+                # Also of a check that applies its date filter itself, by its day (`in_memory_day`), e.g. a window's
+                if self.date_filter and self.date_filter.get("column") is not None and self.date_format is None:
+                    columns[self.in_memory_date_column] = str(self.date_filter["column"])
             if self.each_distinct is not None and self.each_distinct[0] in filters:
                 identifier = str(filters[self.each_distinct[0]]["column"])
                 columns[self.in_memory_name(identifier, table)] = identifier
@@ -5966,8 +5973,7 @@ class IqrOutlierCheck(ColumnTransformationCheck):
             msg = "IqrOutlierCheck requires a date filter for the IQR calculation."
             raise KoalityError(msg)
 
-        # As before a date filter's format (https://github.com/ottogroup/koality/issues/686), DATE() of its column
-        day = f"DATE({self.in_memory_date_column})" if self.date_format is None else self.in_memory_day
+        day = self.in_memory_day
         date_val = self.date_filter["value"]
 
         filters = {k: v for k, v in self.filters.items() if v["type"] != "date"}
@@ -6338,6 +6344,10 @@ class FreshnessCheck(SourceQueryCheck):
     def assemble_name(self) -> str:
         """Return the check name, e.g. `updated_at_freshness_hours`."""
         return f"{self.name_part(self.check_column)}_freshness_{self.unit}"
+
+    def typed_columns(self) -> list[str]:
+        """Return the check column, whose day bounds the rows (a TIMESTAMP_NS's isn't its rounded cast's)."""
+        return self._own_column()
 
     def source_query(self, dialect: SqlDialect = DUCKDB_DIALECT, table_ref: str | None = None) -> str:
         """Return the query of the latest value (`latest`) in the source table, in `dialect`'s SQL.

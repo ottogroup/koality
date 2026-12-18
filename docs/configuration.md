@@ -942,7 +942,10 @@ The column is converted to a date (`CAST(column AS DATE)`): a `DATE`, `TIMESTAMP
 value of the column that DuckDB can't convert (e.g. an empty text) is an `ERROR` of the checks filtering on it; the
 other checks run, also those of the same table. A `DATE` column is compared as it is, and a `TIMESTAMP` column as the
 range of its day (`ts >= TIMESTAMP '2024-01-10' AND ts < TIMESTAMP '2024-01-11'`), the same rows, which a database can
-use an index on the column for ([#937](https://github.com/ottogroup/koality/issues/937)).
+use an index on the column for ([#937](https://github.com/ottogroup/koality/issues/937)). So is a `TIMESTAMP_NS`
+(e.g. a Parquet file's nanoseconds, SQL Server's `DATETIME2`), and its day is that of its text, not of its cast,
+which DuckDB rounds to microseconds first, so that 23:59:59.9999995 would be the next day's
+([#951](https://github.com/ottogroup/koality/issues/951)).
 
 A column that holds its day otherwise takes a `format` ([#686](https://github.com/ottogroup/koality/issues/686)):
 
