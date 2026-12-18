@@ -889,15 +889,20 @@ def _columns(node: object) -> list[Mapping[str, Any]]:
 
 def _mapped(node: Mapping[str, Any], function: Callable[[Any], Any]) -> dict[str, Any]:
     """Return `node` with each expression it's directly made of, in their order, replaced by its `function`."""
+    return {key: _mapped_value(value, function) for key, value in node.items()}
 
-    def mapped(value: Any) -> Any:  # noqa: ANN401 - JSON
-        if isinstance(value, list):
-            return [mapped(item) for item in value]
-        if not isinstance(value, Mapping):
-            return value
-        return function(value) if "class" in value else {key: mapped(item) for key, item in value.items()}
 
-    return {key: mapped(value) for key, value in node.items()}
+def _mapped_value(value: Any, function: Callable[[Any], Any]) -> Any:  # noqa: ANN401 - JSON
+    """Return `value` of `_mapped`'s node, its expressions replaced by their `function`.
+
+    Not a closure calling itself, a reference cycle that would keep `function`, e.g. a check's reading its rows, until a
+    garbage collection (https://github.com/ottogroup/koality/issues/943).
+    """
+    if isinstance(value, list):
+        return [_mapped_value(item, function) for item in value]
+    if not isinstance(value, Mapping):
+        return value
+    return function(value) if "class" in value else {key: _mapped_value(item, function) for key, item in value.items()}
 
 
 def _read_as_it_is(node: Mapping[str, Any]) -> list[Any] | None:

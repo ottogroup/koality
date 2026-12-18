@@ -85,6 +85,26 @@ def _rebuilt(
     return error
 
 
+def detached[T](error: T) -> T:
+    """Return `error`, an exception kept after it was handled (else as it is), without its and its causes' tracebacks.
+
+    Their frames, and those they were called from, would keep their locals alive, e.g. the executor and its DuckDB
+    connection's threads, in a reference cycle with `error` that only a full garbage collection frees
+    (https://github.com/ottogroup/koality/issues/943). The error each was raised while handling (its `__context__`,
+    unless that's its cause) is unlinked, not cleared: a handler may still have it, with its traceback to log. Their
+    types, texts and causes stay: call it after logging its traceback, and not on an error that is raised on.
+    """
+    current: object = error
+    seen: set[int] = set()
+    while isinstance(current, BaseException) and id(current) not in seen:
+        seen.add(id(current))
+        current.__traceback__ = None
+        if current.__context__ is not current.__cause__:
+            current.__context__ = None
+        current = current.__cause__
+    return error
+
+
 class CheckError(KoalityError):
     """A check's own error, not its query's (e.g. its value isn't a number), raised from its `_check`.
 

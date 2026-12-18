@@ -16,6 +16,7 @@ import re
 import threading
 import time
 import uuid
+import weakref
 from collections import defaultdict
 from collections.abc import Callable, Collection, Generator, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
@@ -68,6 +69,7 @@ from koality.exceptions import (
     DatabaseError,
     DatabaseSetupError,
     KoalityError,
+    detached,
     wrapped_error,
 )
 from koality.extensions import connect, load_extensions
@@ -2508,16 +2510,20 @@ class CheckExecutor:
             # Before closing, so that a failing close() doesn't leave an earlier run's log file
             if isinstance(e, Exception | KeyboardInterrupt):
                 # Also to the alerts, but not from an executor that doesn't run the checks (e.g. validate --connect);
-                # DuckDB's error, whose type they name, not its wrapper's
-                reported = e.__cause__ if isinstance(e, DatabaseSetupError) and e.__cause__ else e
-                self._report_run_error(reported, alert=writes_log)
+                # DuckDB's error, whose type they name, not its wrapper's; not kept in a local, whose frame its
+                # traceback keeps (https://github.com/ottogroup/koality/issues/943)
+                self._report_run_error(
+                    e.__cause__ if isinstance(e, DatabaseSetupError) and e.__cause__ else e,
+                    alert=writes_log,
+                )
             # Nobody gets the executor, so its own connection would stay open
             if self._owns_connection:
                 self.duckdb_client.close()
             raise
         self._backend: Backend | None = None
-        # The error `_stop` raised last, which a staging path's handler of its query's errors passes on
-        self._stopped: DatabaseError | None = None
+        # The error `_stop` raised last, which a staging path's handler of its query's errors passes on (`_is_stop`);
+        # weakly, as its traceback keeps the executor (https://github.com/ottogroup/koality/issues/943)
+        self._stopped: weakref.ref[DatabaseError] | None = None
         # The staged tables of each table's fetch (see `_fetch_table`), and the one of each filter group
         self._staged_parts: dict[str, int] = {}
         # The tables `_stage_direct_copies` found missing, whose checks report it (and aren't staged again)
@@ -2849,7 +2855,7 @@ class CheckExecutor:
             except (duckdb.Error, DatabaseError) as e:
                 # An interruption, also one a backend wraps, stops the run, not only this check; so does an error of
                 # DuckDB's own step (`_stage_on_rows`)
-                if _is_interruption(e) or e is self._stopped:
+                if _is_interruption(e) or self._is_stop(e):
                     raise
                 # A backend may raise a DatabaseError too, a missing table's then its cause
                 # (https://github.com/ottogroup/koality/issues/533)
@@ -2989,8 +2995,16 @@ class CheckExecutor:
             self._binding.extend((check, f"{msg}: {self._problem_text(error)}") for check in checks)
             return
         self._log_fatal(msg, error)
-        self._stopped = DatabaseError(msg)
-        raise self._stopped from error
+        raise self._stopping(DatabaseError(msg)) from error
+
+    def _stopping(self, error: DatabaseError) -> DatabaseError:
+        """Return `error`, which `_stop` raises: the one it raised last (`_is_stop`), not kept in its frame's locals."""
+        self._stopped = weakref.ref(error)
+        return error
+
+    def _is_stop(self, error: BaseException) -> bool:
+        """Return whether `error` is the one `_stop` raised last."""
+        return self._stopped is not None and error is self._stopped()
 
     def _problem_text(self, error: object) -> str:
         """Return `error` (with a DatabaseError's cause) on one line, masked, without DuckDB's quote of the query.
@@ -3014,7 +3028,7 @@ class CheckExecutor:
             accessor or "DuckDB",
             self._error_text(error),
         )
-        check.remote_error = error
+        check.remote_error = detached(error)
         if self._binding is not None:
             # As its check's own error says (`TwoTableCheck._check`)
             self._binding.append((check, f"errored: {check.remote_failure}: {self._problem_text(error)}"))
@@ -3197,8 +3211,11 @@ class CheckExecutor:
                 # of those it's caused by, if that can be told (https://github.com/ottogroup/koality/issues/804)
                 if check_error := _data_error(e):
                     error_text = self._rows_error_text(check_error)
+                    # Not kept past the handler: this frame, which its traceback has, would keep it, and the executor
+                    # with it (https://github.com/ottogroup/koality/issues/943)
+                    del check_error
                     log.warning("%s: %s", msg, error_text)
-                    errors, halves, fetches = self._own_data_errors(table, readers, backend, check_error, left)
+                    errors, halves, fetches = self._own_data_errors(table, readers, backend, e, left)
                     left -= fetches
                     if halves and not errors:
                         log.warning("The rows of %s its checks read can't be fetched together: fetched apart", table)
@@ -3314,7 +3331,7 @@ class CheckExecutor:
                     if not (isinstance(e, ValueError) or _is_checks_own(e)):
                         self._stop(msg, e, checks)
                         continue
-                    failing.append((half, e))
+                    failing.append((half, detached(e)))
         return found
 
     def _own_sql_errors(
@@ -3350,7 +3367,9 @@ class CheckExecutor:
             key = tuple(frozenset(requirements[part]) for part in ("columns", "filters", "column_groups", "one_part"))
             units.setdefault(key, []).append(check)
 
-        bind = self._fetch_binder(table, backend, table_columns)
+        # Each query's error, None if it binds; emptied after, as the error a run stops with keeps the binder's frame
+        bound: dict[str, BaseException | None] = {}
+        bind = self._fetch_binder(table, backend, table_columns, bound)
         msg = f"Failed to load data for table {table}"
         groups = list(units.values())
         try:
@@ -3364,6 +3383,8 @@ class CheckExecutor:
                 failing = self._failing_apart(groups, error, bind, msg)
         except NotImplementedError:
             return None
+        finally:
+            bound.clear()
         errors: dict[int, str] = {}
         for failed, own_error in failing:
             error_text = self._problem_text(own_error)
@@ -3390,7 +3411,7 @@ class CheckExecutor:
                 raise
             if not _is_checks_own(e):
                 self._stop(msg, e, checks)
-            return [(checks, e)]
+            return [(checks, detached(e))]
         return []
 
     @staticmethod
@@ -3398,18 +3419,17 @@ class CheckExecutor:
         table: str,
         backend: Backend,
         table_columns: list[str],
+        bound: dict[str, BaseException | None],
     ) -> Callable[[list[DataQualityCheck]], None]:
         """Return a function binding the queries fetching `table`'s rows of checks (see `fetch_query`, `Backend.bind`).
 
-        It binds each query once, raising its error again: checks of other fetches may fetch the same rows together
-        (e.g. with one of all rows) (https://github.com/ottogroup/koality/issues/895).
+        It binds each query once, raising its error (kept in `bound`) again: checks of other fetches may fetch the same
+        rows together (e.g. with one of all rows) (https://github.com/ottogroup/koality/issues/895).
 
         Raises:
             NotImplementedError: If `backend` can't bind a query without running it (the function, when called).
 
         """
-        # Each query's error, None if it binds
-        bound: dict[str, BaseException | None] = {}
 
         def bind(checks: list[DataQualityCheck]) -> None:
             # Without the key columns, which didn't fail it (see `_fetch_rows`)
@@ -3423,8 +3443,9 @@ class CheckExecutor:
                         bound[query] = e
                     else:
                         bound[query] = None
-                if (error := bound[query]) is not None:
-                    raise error
+                # Not kept in a local: this frame, which its traceback has, would keep it
+                if bound[query] is not None:
+                    raise cast("BaseException", bound[query])
 
         return bind
 
@@ -3791,7 +3812,7 @@ class CheckExecutor:
         except (duckdb.Error, DatabaseError) as e:
             if _is_interruption(e):
                 raise
-            return e
+            return detached(e)
         return None
 
     def _staged_parts_of(self, check: DataQualityCheck) -> dict[str, int]:
@@ -3920,7 +3941,7 @@ class CheckExecutor:
             except (duckdb.Error, DatabaseError) as e:
                 # Not the checks' error: an interruption, also one a backend wraps, stops the run
                 # (https://github.com/ottogroup/koality/issues/393); so does an error of DuckDB's own step
-                if _is_interruption(e) or e is self._stopped:
+                if _is_interruption(e) or self._is_stop(e):
                     raise
                 # A backend may raise a DatabaseError too (see `Backend`), a missing table's then its cause
                 # (https://github.com/ottogroup/koality/issues/396)
@@ -3937,7 +3958,7 @@ class CheckExecutor:
                 log.warning("%s (%s): %s", msg, check.shown_identifier, self._error_text(e))
                 for other in self.checks:
                     if isinstance(other, SourceQueryCheck) and other.staged_table == staged:
-                        other.source_error = e
+                        other.source_error = detached(e)
                         if self._binding is not None:
                             # As its check's own error says (`SourceQueryCheck._check`)
                             problem = f"{other.staged_description} couldn't be fetched: {self._problem_text(e)}"
@@ -4185,7 +4206,7 @@ class CheckExecutor:
             except (duckdb.Error, DatabaseError) as e:
                 if _is_interruption(e):
                     raise
-                failing[id(check)] = (check, e)
+                failing[id(check)] = (check, detached(e))
         for check, check_error in failing.values() or [(check, error) for check in readers]:
             self._stop(msg, check_error, [check])
         others = [check for check in readers if id(check) not in failing]
