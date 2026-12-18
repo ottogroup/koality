@@ -60,7 +60,11 @@ With `result_table` set, koality creates the table in the database if it doesn't
 check. MySQL's `DOUBLE` has no infinity or NaN, so an open threshold (`lower_threshold` or `upper_threshold` not set)
 is stored as `NULL`, as is a NaN value (which adaptive thresholds then leave out of the history); a missing-data row's
 thresholds are `NULL` too. The user needs `SELECT` on the checked tables and, for results, `SELECT` and `INSERT` on
-the result table (and `CREATE` on its database, to create the table on the first run). To check without writing,
+the result table (and `CREATE` on its database, to create the table on the first run). Koality creates its
+`INSERT_TIMESTAMP` as `datetime(6)`; a table you created with a `DATETIME` without fractions drops the microseconds by
+which [adaptive thresholds](../checks/index.md#adaptive-thresholds) recognize koality 1.x's rounded values: run
+`ALTER TABLE ... MODIFY INSERT_TIMESTAMP datetime(6)` before upgrading
+([#905](https://github.com/ottogroup/koality/issues/905)). To check without writing,
 leave `result_table` out and attach the database read-only: `ATTACH '' AS shop (TYPE mysql, SECRET shop_db, READ_ONLY)`.
 
 **Don't create a table in MySQL or MariaDB with `CREATE TABLE IF NOT EXISTS` in `database_setup`:** on DuckDB 2.0.1, the
@@ -99,7 +103,12 @@ the source with `aggregate_at_source` ([#701](https://github.com/ottogroup/koali
 `FLOAT` column, which the extension compares in double precision, where the stored `0.1` isn't `0.1`
 ([#702](https://github.com/ottogroup/koality/issues/702),
 [duckdb-mysql#394](https://github.com/duckdb/duckdb-mysql/issues/394)); for that, koality reads the column types of each
-table with a filter other than a date filter once per run (a `SELECT * ... LIMIT 0`). These rules also hold without a
+table with a filter other than a date filter once per run (a `SELECT * ... LIMIT 0`). So is a filter on a `JSON` or
+`TIME` column, which the extension reads as `VARCHAR`, a `TINYINT(1)`, which it reads as `BOOLEAN` (a stored 2 is
+`true`), or a `BIT`, which it reads as `BLOB`: MySQL would compare the value as JSON (no string equals a JSON value), as
+a time (`'100:00:00'` is after `'10:00:00'`) or as a number (`= true` is `= 1`). Koality looks these columns up in
+`information_schema.columns` with `mysql_query` ([#898](https://github.com/ottogroup/koality/issues/898),
+[#911](https://github.com/ottogroup/koality/issues/911)). These rules also hold without a
 `database_accessor` (a table qualified with its catalog, e.g. `src.paths`) and for a DuckDB view over a MySQL table,
 into whose scan DuckDB pushes a filter on the view
 ([#713](https://github.com/ottogroup/koality/issues/713)). The history of `adaptive_thresholds` in a MySQL

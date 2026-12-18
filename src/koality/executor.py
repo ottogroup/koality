@@ -1265,6 +1265,12 @@ def _inexact_readers(
             # A count of rows is right there too, as it reads no column (but an `each` "*"'s values)
             counts_rows = isinstance(check, CountCheck) and check.check_column == "*" and check.each_distinct is None
             misread = misread or not (dialect.computes_scans or isinstance(check, SourceQueryCheck) or counts_rows)
+            # A two-table check's columns the source compares as their own type, in the join it's sent
+            # (https://github.com/ottogroup/koality/issues/885)
+            misread = misread or (
+                isinstance(check, TwoTableCheck)
+                and backend.compares_otherwise(table, _required_columns(check, fetched=False).get(table, set()))
+            )
             if misread or any(_inexact_filter(group, backend, table) for group in groups):
                 table_readers, table_groups = readers.setdefault(table, ([], set()))
                 table_readers.append(check)

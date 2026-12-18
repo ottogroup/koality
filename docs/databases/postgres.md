@@ -124,3 +124,11 @@ fetched rows again, the others are applied in DuckDB only, and a check with it i
 looks these columns up in `pg_attribute` with `postgres_query`
 ([#706](https://github.com/ottogroup/koality/issues/706),
 [duckdb-postgres#689](https://github.com/duckdb/duckdb-postgres/issues/689)).
+
+The extension reads more of Postgres's types as `VARCHAR`, e.g. `json`, `jsonb`, `xml`, `inet`, `cidr`, `macaddr`,
+`money`, `tsvector`, range types and `pg_lsn`, which Postgres compares as their type, or can't compare with text at all
+(`operator does not exist: json = unknown`). A filter on such a column, found in the same lookup (any type but `text`,
+`varchar`, `name` and `char`), is applied in DuckDB only, to the text DuckDB reads (e.g. `'$2.00'`, `'10.0.0.1/32'`),
+and a check with it isn't computed at the source. Without a `database_accessor`, a `MatchRateCheck` or `RowDiffCheck`
+reading such a column reads its rows staged in DuckDB, which joins them as text
+([#885](https://github.com/ottogroup/koality/issues/885)).

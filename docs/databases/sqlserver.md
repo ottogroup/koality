@@ -77,6 +77,20 @@ before the `ATTACH` makes them plain `VARCHAR`. A `SchemaCheck` compares the typ
 `MSSQL_VARCHAR(30)` (`VARCHAR` with that setting, and for a `VARCHAR(MAX)` anyway), `INTEGER`, `DECIMAL(18,3)`,
 `TIMESTAMP_NS` for a `DATETIME2` and `BOOLEAN` for a `BIT`. The contract suite runs with the extension's own types.
 
+The extension reads a `text`, `ntext`, `xml` or `sql_variant` column as `VARCHAR`, which SQL Server can't compare with
+a value (`The data types text and varchar(max) are incompatible`). A filter on such a column is applied in DuckDB only,
+and a check with it isn't computed at the source; koality looks these columns up in `INFORMATION_SCHEMA.COLUMNS` with
+`mssql_scan` ([#902](https://github.com/ottogroup/koality/issues/902)).
+
+**A `datetime2` after 2262 is read as NULL.** The extension reads a `datetime2` of 7 digits (the default) as
+`TIMESTAMP_NS`, which ends on 2262-04-11, and a later value, e.g. the `9999-12-31 23:59:59.9999999` that marks a row
+valid until further notice, as NULL, without an error: a `NullRatioCheck` counts it as NULL, a filter on it selects it
+in SQL Server but not in DuckDB, and a `MaxCheck` or `FreshnessCheck` misses it; koality can't tell it from a NULL
+stored. Read such a column through a view in SQL Server that casts it to `datetime2(6)` (read as `TIMESTAMP`, up to
+9999), e.g.
+`CREATE VIEW dbo.contracts_v AS SELECT ..., CAST(valid_to AS datetime2(6)) AS valid_to FROM dbo.contracts`, and check
+the view ([#907](https://github.com/ottogroup/koality/issues/907)).
+
 ## What SQL Server runs
 
 Koality reads each table once per run, with one query for all checks on it (or a query per part of the fetch

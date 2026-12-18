@@ -46,7 +46,10 @@ every column, store them and a NaN value as `NULL`), `DATE` is a `DATE`, `INSERT
 UTC `TIMESTAMP` (SQLite, which has neither type, stores both as text; an existing table's `TIMESTAMP WITH TIME ZONE`
 gets the run's instant, also with `SET TimeZone`), and the other fields are `VARCHAR`. An `INSERT_TIMESTAMP` is in whole
 milliseconds; koality 1.x wrote microseconds, by which
-[adaptive thresholds](checks/index.md#adaptive-thresholds) recognize the values it rounded. The
+[adaptive thresholds](checks/index.md#adaptive-thresholds) recognize the values it rounded. So it doesn't identify a
+run: runs that start in the same millisecond write the same one, and their checks' latest results (for adaptive
+thresholds and alerts with `changes`) and keys can't be told apart
+([#905](https://github.com/ottogroup/koality/issues/905)). The
 identifier column is named as in the result dictionary (`IDENTIFIER`, or per `identifier_format`).
 
 For BigQuery, `result_table` (`dataset.table` or `project.dataset.table`) is put in backticks as a check's `table` is,

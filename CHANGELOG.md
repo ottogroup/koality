@@ -510,6 +510,15 @@ Types of changes:
 - Runs that create the same `result_table` or `keys_table` in SQL Server at once all keep their results: the
   extension's cached catalog didn't know the table another run created, so all runs but the first failed to persist
   ([#900](https://github.com/ottogroup/koality/issues/900))
+- A filter on a column of a type of the source's own that DuckDB reads as text or a boolean is applied in DuckDB, to
+  the value DuckDB reads: Postgres's `json`, `inet`, `money`, … (it compared the value as the type, or stopped the
+  run with `operator does not exist: json = unknown`), MySQL's `JSON`, `TIME`, `TINYINT(1)` and `BIT` (no text
+  equalled a JSON value, `'100:00:00'` was after `'10:00:00'`, a stored 2 wasn't `true`; without an accessor, a row
+  count's filter on a `BIT` was MySQL's) and SQL Server's `text`, `ntext`, `xml` and `sql_variant` (it stopped the
+  run). Without a `database_accessor`, a `MatchRateCheck` or `RowDiffCheck` joining on such a Postgres column reads
+  its rows staged in DuckDB, instead of failing with `operator does not exist: inet = text`
+  ([#885](https://github.com/ottogroup/koality/issues/885), [#898](https://github.com/ottogroup/koality/issues/898),
+  [#902](https://github.com/ottogroup/koality/issues/902), [#911](https://github.com/ottogroup/koality/issues/911))
 - Upgrading from 1.x: the `adaptive_thresholds` of a `NullRatioCheck`, `MatchRateCheck`, `RelCountChangeCheck`,
   `FreshnessCheck` or `DriftCheck` don't fail unchanged data because 1.x wrote these checks' values rounded into
   `result_table` (e.g. a NULL ratio of 0.0002 as `0.0`, which made both thresholds 0). While a check's window (28 days
@@ -517,7 +526,10 @@ Types of changes:
   by 0.00005. After that they're those of the unrounded values alone. Nothing to do, but fixed thresholds aren't
   widened. To tell the rows apart, an `INSERT_TIMESTAMP` is now in whole milliseconds, 1.x's has microseconds: a
   `result_table` whose column doesn't keep them (one you created or copied; koality creates it with them) gets no
-  wider thresholds ([#862](https://github.com/ottogroup/koality/issues/862))
+  wider thresholds ([#862](https://github.com/ottogroup/koality/issues/862)), e.g. a MySQL `DATETIME` without
+  fractions: `ALTER TABLE ... MODIFY INSERT_TIMESTAMP datetime(6)` while 1.x still writes. In MySQL, 1.x couldn't
+  write a result with an open threshold, so such checks start without history
+  ([#905](https://github.com/ottogroup/koality/issues/905))
 - A `DOUBLE` or `FLOAT` column isn't equal to an integer it can't hold, which DuckDB rounds to it: the filter `id =
   9007199254740993` selected the row with 9007199254740992, and a `MatchRateCheck` or `RowDiffCheck` of a `BIGINT` or
   `DECIMAL` ID or amount migrated to a `DOUBLE` (or an `INTEGER` to a `FLOAT`, from 16777217) found the two equal. A
