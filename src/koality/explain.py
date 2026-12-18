@@ -18,11 +18,13 @@ from koality.executor import (
     CheckExecutor,
     Selection,
     _date_window_days,
+    _groups_of,
     _inexact_readers,
     _required_columns,
     aggregate_staging,
     check_groups,
     configured_check,
+    copy_parts,
     create_checks,
     data_requirements,
     direct_copy_query,
@@ -435,9 +437,11 @@ def _name_copies(
     https://github.com/ottogroup/koality/issues/770, https://github.com/ottogroup/koality/issues/891).
     """
     copies = _inexact_readers(checks, backend)
-    for index, (table, (readers, _)) in enumerate(copies.items()):
-        for check in readers:
-            check.staged_copies = {**check.staged_copies, table: direct_copy_ref(STAGING_CATALOG, index, table)[1]}
+    for position, (table, (table_readers, _)) in enumerate(copies.items()):
+        for part, readers in copy_parts(table_readers):
+            ref = direct_copy_ref(STAGING_CATALOG, f"{position}{part}" if part else position, table)[1]
+            for check in readers:
+                check.staged_copies = {**check.staged_copies, table: ref}
     return copies
 
 
@@ -449,12 +453,15 @@ def _copy_entries(
 ) -> list[dict[str, Any]]:
     """Return the entries of the queries staging `copies` (see `_name_copies`), with the checks reading each."""
     entries = []
-    for index, (table, (readers, groups)) in enumerate(copies.items()):
-        label = f"{table} (rows staged for its checks, as {direct_copy_ref('', index, table)[0]})"
-        query = functools.partial(direct_copy_query, table, readers, groups, backend, columns_known=connected)
-        entries.append(
-            {**_fetch_entry(label, query, backend, connected=connected), "read_by": [check.name for check in readers]},
-        )
+    for position, (table, (table_readers, _)) in enumerate(copies.items()):
+        for part, readers in copy_parts(table_readers):
+            index = f"{position}{part}" if part else position
+            label = f"{table} (rows staged for its checks, as {direct_copy_ref('', index, table)[0]})"
+            groups = _groups_of(table, readers)
+            query = functools.partial(direct_copy_query, table, readers, groups, backend, columns_known=connected)
+            entries.append(
+                {**_fetch_entry(label, query, backend, connected=connected), "read_by": [c.name for c in readers]},
+            )
     return entries
 
 

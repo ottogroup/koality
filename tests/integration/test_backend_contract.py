@@ -4926,6 +4926,118 @@ def test_a_filter_on_a_mysql_column_of_its_own_type_selects_duckdb_s_rows(
     assert values == {name: value for name, (_, value) in MYSQL_OWN_TYPE_FILTERS.items()}
 
 
+@pytest.mark.services
+@pytest.mark.parametrize("service", ["mysql_service", "mariadb_service"])
+@pytest.mark.parametrize("accessor", ["src", ""])
+def test_a_mysql_text_column_of_a_binary_collation_gives_duckdb_s_values(
+    service: str,
+    accessor: str,
+    request: pytest.FixtureRequest,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """Its rows staged without an accessor are text, not BLOBs, also its keys; a boolean filter is DuckDB's.
+
+    MySQL's result of the staging query, sent whole, gives the column as a BLOB
+    (https://github.com/ottogroup/koality/issues/917); MySQL compares a text with TRUE as a number
+    (https://github.com/ottogroup/koality/issues/918). A FreshnessCheck's rows, of every day, are staged apart
+    (https://github.com/ottogroup/koality/issues/919).
+    """
+    setup = request.getfixturevalue(service).database_setup
+    statements = (
+        "DROP TABLE IF EXISTS binary_text",
+        "DROP TABLE IF EXISTS binary_keys",
+        "DROP TABLE IF EXISTS binary_results",
+        (
+            "CREATE TABLE binary_text (id INT, d DATE, code VARCHAR(10) COLLATE utf8mb4_bin, "
+            "latin VARCHAR(10) CHARACTER SET latin1 COLLATE latin1_bin, flag VARCHAR(10), payload JSON)"
+        ),
+        (
+            "INSERT INTO binary_text VALUES (1, '2024-01-10', 'é', 'é', 'true', '{\"a\": \"é\"}'), "
+            "(2, '2024-01-10', 'abc', 'abc', 'false', '[1]'), (3, '2024-01-10', 'ABC', 'ABC', 'true', '[1]'), "
+            "(4, '2024-01-10', 'x', 'x', '1', '[1]'), (5, '2024-01-10', 'é', 'é', 't', '[1]'), "
+            "(6, '2024-01-09', 'zz', 'zz', 'true', '[1]')"
+        ),
+    )
+    conn = _connect(setup)
+    try:
+        for statement in statements:
+            conn.execute(f"CALL mysql_execute('src', {sql_literal(statement)})")
+    finally:
+        conn.close()
+    flag = {"flag": {"column": "flag", "value": True}}
+    checks = [
+        {"check_type": "StringLengthCheck", "check_column": "code", "aggregate": "max"},
+        {"check_type": "RegexMatchCheck", "check_column": "latin", "regex_to_match": "^[a-zé]+$"},
+        # MariaDB's JSON is a LONGTEXT of a binary collation
+        {"check_type": "StringLengthCheck", "check_column": "payload", "aggregate": "min"},
+        {
+            "check_type": "ValueSetCheck",
+            "check_column": "code",
+            "direction": "values_in_set",
+            "value_set": ["é", "abc", "ABC", "x"],
+        },
+        {
+            "check_type": "CountCheck",
+            "check_column": "*",
+            "metric_name": "accented",
+            "filters": {"accented": {"column": "code", "operator": "LIKE", "value": "é%"}},
+        },
+        # Failing, with its keys
+        {
+            "check_type": "DuplicateCheck",
+            "check_column": "code",
+            "upper_threshold": 0,
+            "diagnostics": {"key_columns": ["code"]},
+        },
+        {
+            "check_type": "CountCheck",
+            "check_column": "*",
+            "filters": {"code": {"column": "code", "type": "identifier", "each": True, "value": "*"}},
+        },
+        {"check_type": "CountCheck", "check_column": "*", "metric_name": "flagged", "filters": flag},
+        {"check_type": "FreshnessCheck", "check_column": "d", "unit": "days", "filters": flag},
+    ]
+    prefix = "" if accessor else "src."
+    config = Config.model_validate(
+        {
+            "name": "binary",
+            "database_setup": setup,
+            "database_accessor": accessor,
+            "defaults": {
+                "table": f"{prefix}binary_text",
+                "filters": DATE_FILTER,
+                "result_table": f"{prefix}binary_results",
+                "keys_table": f"{prefix}binary_keys",
+            },
+            "check_bundles": [{"name": "b", "checks": [{**c, "lower_threshold": -1} for c in checks]}],
+        },
+    )
+    executor = make_executor(config)
+    executor.run()
+
+    assert not executor.check_errored, executor.result_dicts
+    values = {(r["METRIC_NAME"], r["IDENTIFIER"]): r["VALUE"] for r in executor.result_dicts}
+    assert {key: value for key, value in values.items() if key[0] != "d_freshness_days"} == {
+        ("code_max_length", "ALL"): 3.0,
+        ("latin_regex_match_ratio", "ALL"): 0.8,
+        ("payload_min_length", "ALL"): 3.0,
+        ("code_values_in_set_ratio", "ALL"): 1.0,
+        ("accented", "ALL"): 2.0,
+        ("code_duplicates", "ALL"): 1.0,
+        ("row_count", "code=ABC"): 1.0,
+        ("row_count", "code=abc"): 1.0,
+        ("row_count", "code=x"): 1.0,
+        ("row_count", "code=é"): 2.0,
+        ("flagged", "ALL"): 4.0,
+    }
+    conn = _connect(setup)
+    try:
+        keys = conn.execute("SELECT KEYS FROM src.binary_keys").fetchall()
+    finally:
+        conn.close()
+    assert keys == [('{"code": "é"}',), ('{"code": "é"}',)]
+
+
 # Filters on SQL Server's text, ntext and xml columns, which it can't compare with a value
 # (https://github.com/ottogroup/koality/issues/902); the rows are of the kinds order, refund and order, the labels
 # order, Refund and x, and the docs <a/>, <b/> and <a/>

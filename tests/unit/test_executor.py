@@ -1008,6 +1008,57 @@ def test_a_text_filter_is_applied_in_duckdb_only_if_postgres_s_text_types_can_t_
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("catalog_type", ["mysql", "postgres"])
+def test_a_mysql_filter_with_a_boolean_value_is_applied_in_duckdb_only(
+    catalog_type: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """MySQL compares a column with TRUE as a number (https://github.com/ottogroup/koality/issues/918).
+
+    So it does a number with a text column of a binary collation, in a query sent whole; text exactly
+    (https://github.com/ottogroup/koality/issues/917).
+    """
+    kinds = {"f": {"binary text"}} if catalog_type == "mysql" else {}
+    monkeypatch.setattr(DuckDBBackend, "_column_kinds_of", lambda _self, _table, _types: kinds)
+    backend = DuckDBBackend(duckdb.connect(), "src", _provider(catalog_type))
+    flag = {"column": "g", "value": True}
+
+    assert backend.filter_at_source(flag, "t") == ("none" if catalog_type == "mysql" else "exact")
+    assert backend.filter_at_source({**flag, "operator": "IN", "value": [False, None]}, "t") == (
+        "none" if catalog_type == "mysql" else "exact"
+    )
+    assert backend.filter_at_source({"column": "g", "value": "true"}, "t") == "exact"
+    if catalog_type == "mysql":
+        assert backend.filter_at_source({"column": "f", "value": 12}, "t") == "none"
+        assert backend.filter_at_source({"column": "f", "operator": "IN", "value": ["é", None]}, "t") == "exact"
+
+
+@pytest.mark.unit
+def test_a_mysql_text_column_staged_as_a_blob_is_staged_as_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    """MySQL's result gives a text column of a binary collation as a BLOB, which a scan reads as VARCHAR.
+
+    https://github.com/ottogroup/koality/issues/917
+    """
+    conn = duckdb.connect()
+    conn.execute("ATTACH ':memory:' AS src")
+    conn.execute("CREATE TABLE src.t (Name VARCHAR, raw BLOB, n INTEGER)")
+    conn.execute("CREATE TABLE copy AS SELECT encode('é') AS name, 'x'::BLOB AS raw, 1 AS n")
+    backend = DuckDBBackend(conn, "", _provider("mysql"))
+    monkeypatch.setattr(backend, "_catalog_types_of", lambda _table: frozenset({"mysql"}))
+
+    backend.retype_copy("src.t", "copy")
+
+    assert conn.execute("SELECT name, typeof(name), typeof(raw), typeof(n) FROM copy").fetchall() == [
+        ("é", "VARCHAR", "BLOB", "INTEGER"),
+    ]
+    # Not of another source
+    conn.execute("CREATE OR REPLACE TABLE copy AS SELECT encode('é') AS name")
+    monkeypatch.setattr(backend, "_catalog_types_of", lambda _table: frozenset({"postgres"}))
+    backend.retype_copy("src.t", "copy")
+    assert conn.execute("SELECT typeof(name) FROM copy").fetchall() == [("BLOB",)]
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize(
     ("catalog_type", "lookup", "own_types"),
     [
@@ -1243,8 +1294,9 @@ def test_a_check_without_an_accessor_reads_rows_staged_without_a_filter_its_sour
     results = {result["METRIC_NAME"]: result["VALUE"] for result in executor.run()}
 
     assert results == {"backslash": 1.0, "day": 2.0, "d_freshness_days": 1.0, "qualified": 1.0, "every_row": 4.0}
-    # One copy, of the rows of all its readers; not the plain count's
-    assert copies == [{"src.paths": 4}, {}, {"src.paths": 4}, {"src.paths": 4}, {"src.paths": 4}]
+    # One copy, of the rows of all its readers; not the plain count's; the FreshnessCheck's rows up to its day apart
+    # (https://github.com/ottogroup/koality/issues/919)
+    assert copies == [{"src.paths": 4}, {}, {"src.paths": 3}, {"src.paths": 4}, {"src.paths": 4}]
     assert all(not check.staged_copies for check in executor.checks)
 
 

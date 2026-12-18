@@ -1302,6 +1302,17 @@ def direct_copy_query(
     return f"SELECT {columns} FROM {backend.table_ref(table)} {_fetch_where(groups, backend, table)}"  # noqa: S608
 
 
+def copy_parts(readers: list[DataQualityCheck]) -> list[tuple[str, list[DataQualityCheck]]]:
+    """Return the checks reading a table's staged rows (see `_inexact_readers`) by copy, with its index's suffix.
+
+    A source-query check's (e.g. a FreshnessCheck's, of every day up to its) in a copy apart, with only its columns,
+    so that the others' columns are copied for their days only (https://github.com/ottogroup/koality/issues/919).
+    """
+    sources: list[DataQualityCheck] = [check for check in readers if isinstance(check, SourceQueryCheck)]
+    others = [check for check in readers if not isinstance(check, SourceQueryCheck)]
+    return [("", others), ("_sources", sources)] if sources and others else [("", readers)]
+
+
 def direct_copy_ref(catalog: str, index: int | str, table: str) -> tuple[str, str]:
     """Return the quoted schema and table of the copy of `table` at the position `index` of `_inexact_readers`.
 
@@ -4848,14 +4859,19 @@ class CheckExecutor:
             self._missing_copies = set()
             for check in self.checks:
                 check.staged_copies, check.fetch_error = {}, None
-        for position, (table, (table_readers, _)) in enumerate(_inexact_readers(self.checks, backend).items()):
-            index: int | str = position
-            readers = table_readers
+        copies = [
+            (f"{position}{part}" if part else position, table, part_readers)
+            for position, (table, (table_readers, _)) in enumerate(_inexact_readers(self.checks, backend).items())
+            for part, part_readers in copy_parts(table_readers)
+        ]
+        for copy_index, table, part_readers in copies:
+            index: int | str = copy_index
+            readers = part_readers
             if again:
                 readers = [c for c in readers if table not in c.staged_copies and c.fetch_error is None]
                 if not readers or table in self._missing_copies:
                     continue
-                index = f"{position}_again"
+                index = f"{copy_index}_again"
             # Whether an error of the SQL was already attributed to some checks
             attributed = False
             # The further copies left to tell apart errors of the data
@@ -4924,6 +4940,7 @@ class CheckExecutor:
         schema, staged = direct_copy_ref(self.staging_catalog, index, table)
         self.duckdb_client.sql(f"CREATE SCHEMA IF NOT EXISTS {quote_identifier(self.staging_catalog)}.{schema}")
         self.duckdb_client.sql(f"CREATE OR REPLACE TABLE {staged} AS {select}")
+        backend.retype_copy(table, staged)
         return staged
 
     def _own_copy_errors(
