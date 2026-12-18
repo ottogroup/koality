@@ -240,8 +240,11 @@ comparison with NaN is false, while koality's values follow DuckDB, where NaN is
 `SAFE_CAST(x AS FLOAT64)`), or with a NaN value, isn't sent to BigQuery, which would
 drop the NaN rows DuckDB selects: DuckDB applies it to the fetched rows, with or without `aggregate_at_source`
 ([#754](https://github.com/ottogroup/koality/issues/754)). So is a filter on an expression that BigQuery computes
-otherwise: with `%`, an array's element (`items[1]`, whose first is the 0th there) or a column in double quotes, a text
-there ([#860](https://github.com/ottogroup/koality/issues/860)). Neither is a check with a
+otherwise: with `%`, `^` (an exclusive or there), an array's element (`items[1]`, whose first is the 0th there; but
+by `OFFSET()` or `ORDINAL()`) or a column in double quotes, a text there
+([#860](https://github.com/ottogroup/koality/issues/860)); a check of such an expression isn't computed at the source
+either, but on its fetched rows, which costs reading them
+([#883](https://github.com/ottogroup/koality/issues/883)). Neither is a check with a
 [`cast`](#reading-columns-as-another-type), as BigQuery's `SAFE_CAST` converts some text otherwise than DuckDB's
 `TRY_CAST`. Likewise where a source compares text by a collation, by default case-insensitively, where DuckDB compares
 exactly: in SQL Server, a check with a filter on a text value, a `ValueSetCheck` with text values or a

@@ -958,11 +958,13 @@ class DataQualityCheck(abc.ABC):
         """Return `column` as the source reads it in `dialect`'s SQL, cast with its `try_cast` if `cast` names it.
 
         None for a cast column if `exact` and the dialect doesn't cast as DuckDB does (`casts_like_duckdb`), and for an
-        expression its scanned rows may give another value (`SqlDialect.evaluates`): its check is then computed in
-        DuckDB on fetched rows, not at the source.
+        expression its scanned rows may give another value (`SqlDialect.evaluates`) or its SQL computes otherwise (e.g.
+        `items[1]`, the second element in BigQuery; `SqlDialect.computes`,
+        https://github.com/ottogroup/koality/issues/883): its check is then computed in DuckDB on fetched rows, not at
+        the source.
         """
         name = dialect.column(column)
-        if exact and not dialect.evaluates(name):
+        if exact and (not dialect.evaluates(name) or not dialect.computes(column, self.table)):
             return None
         if column not in self.cast:
             return name

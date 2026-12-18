@@ -153,7 +153,9 @@ database (e.g. a DuckDB file) with [`result_accessor`](../results.md#results-in-
   ([#752](https://github.com/ottogroup/koality/issues/752)).
 - **Filters on an expression** with a division (`clicks / 3`, to 6 decimals in Snowflake) or an array's element
   (`items[1]`, whose first is the 0th in Snowflake) are applied in DuckDB only, on the rows fetched without them, and
-  a check with one isn't computed in Snowflake ([#860](https://github.com/ottogroup/koality/issues/860)).
+  a check with one isn't computed in Snowflake ([#860](https://github.com/ottogroup/koality/issues/860)). Nor is a
+  check of such an expression, with `aggregate_at_source` too: DuckDB computes it on its fetched rows, which costs
+  reading them ([#883](https://github.com/ottogroup/koality/issues/883)).
 - **Types** a `SchemaCheck` compares are `INFORMATION_SCHEMA.COLUMNS.DATA_TYPE`'s, without precision or length:
   `NUMBER`, `FLOAT`, `TEXT`, `BOOLEAN`, `DATE`, `TIMESTAMP_NTZ`, `VARIANT`, ... The rows koality fetches arrive in
   DuckDB with the extension's types (e.g. `NUMBER` as `DECIMAL(38,0)`, `VARIANT` as `JSON`).
