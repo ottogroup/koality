@@ -12,7 +12,16 @@ from typing import Any
 import duckdb
 import pytest
 
-from koality.checks import AverageCheck, ConditionCheck, CountCheck, DuplicateCheck, ReconciliationCheck, SumCheck
+from koality.checks import (
+    AverageCheck,
+    ConditionCheck,
+    CountCheck,
+    DuplicateCheck,
+    MaxCheck,
+    MinCheck,
+    ReconciliationCheck,
+    SumCheck,
+)
 from koality.comparison import Numbers, _connection, _variant_condition, distinct_key, numbers_query
 from koality.executor import CHECK_MAP, CheckExecutor
 from koality.explain import explain
@@ -66,6 +75,7 @@ AGGREGATES = [
     "SUM(GREATEST({}, 4) - LEAST({}, 1.5, g))",
     "AVG(NULLIF({}, 9.5) / 2)",
     "SUM(GREATEST({}, ROUND({} + 0.25, 1)))",
+    "SUM(GREATEST(LEAST({}, 9), GREATEST(LEAST({}, 4), 1)))",
     "CASE WHEN MEDIAN({}) > 1.5 THEN MEDIAN(ABS({})) / MEDIAN({}) ELSE 0 END",
     "SUM(IF({} > g, {}, POW(g, 2))) % 7",
 ]
@@ -268,6 +278,45 @@ def test_each_of_a_variant_s_values_is_one_result(accessor: str, at_source: bool
     )
 
     assert sorted(row["VALUE"] for row in executor.run()) == [1, 1, 2]
+
+
+@READS
+def test_each_of_a_variant_s_values_selects_its_rows_alone(accessor: str, at_source: bool) -> None:  # noqa: FBT001
+    """A DOUBLE's value isn't a DECIMAL of a fraction more, which it equals as a DOUBLE.
+
+    https://github.com/ottogroup/koality/issues/928
+    """
+    conn = duckdb.connect()
+    conn.execute("ATTACH ':memory:' AS src")
+    numbers = [
+        "1e20::DOUBLE",
+        "100000000000000000000.25::DECIMAL(38, 2)",
+        "100000000000000000000.25::DECIMAL(38, 2)",
+        "1.2345678901234568e16::DOUBLE",
+        "12345678901234567.9::DECIMAL(38, 1)",
+        "1e-05::DOUBLE",
+        "0.00001::DECIMAL(10, 5)",
+    ]
+    rows = f"unnest([{', '.join(f'{number}::VARIANT' for number in numbers)}])"
+    conn.execute(f"CREATE TABLE {'src.' if accessor else ''}t AS SELECT DATE '2024-01-10' AS d, {rows} AS v")
+    each = {"shop": {"column": "v", "type": "identifier", "value": "*", "each": True}}
+    check = {"check_type": "CountCheck", "table": "t", "check_column": "*", "upper_threshold": 9, "filters": each}
+    config = {"name": "v", "database_setup": "", "database_accessor": accessor}
+    config |= {"defaults": {"aggregate_at_source": at_source, "filters": DAY}}
+    executor = CheckExecutor(
+        Config.model_validate({**config, "check_bundles": [{"name": "b", "checks": [check]}]}),
+        duckdb_client=conn,
+    )
+
+    found = {row["IDENTIFIER"]: row["VALUE"] for row in executor.run()}
+
+    assert found == {
+        "v=100000000000000000000": 1,
+        "v=100000000000000000000.25": 2,
+        "v=12345678901234568": 1,
+        "v=12345678901234567.9": 1,
+        "v=1e-05": 2,
+    }
 
 
 def test_a_value_that_is_no_number_is_an_error_where_one_is_needed() -> None:
@@ -833,6 +882,23 @@ def test_a_float_is_the_double_of_its_text() -> None:
     assert CountCheck("", None, "u", "v", distinct=True)(conn)["VALUE"] == 1
 
 
+def test_the_largest_and_smallest_float_are_the_doubles_of_their_text() -> None:
+    """As they're compared, also in a FLOAT column: 29.62, not 29.6200008392334.
+
+    https://github.com/ottogroup/koality/issues/924
+    """
+    conn = duckdb.connect()
+    conn.execute("CREATE TABLE t AS SELECT x::VARIANT AS v, x AS f FROM (SELECT unnest([29.62, -0.1]::FLOAT[]) AS x)")
+    thresholds = {"lower_threshold": -0.1, "upper_threshold": 29.62}
+
+    for column in ("v", "f"):
+        largest, smallest = MaxCheck("", None, "t", column, **thresholds), MinCheck("", None, "t", column, **thresholds)
+        assert [(r["VALUE"], r["RESULT"]) for r in (largest(conn), smallest(conn))] == [
+            (29.62, "SUCCESS"),
+            (-0.1, "SUCCESS"),
+        ]
+
+
 def test_a_sum_of_decimals_is_exact() -> None:
     """As that of a DECIMAL column, also of long ones and next to integers."""
     conn = duckdb.connect()
@@ -1009,6 +1075,17 @@ def test_a_value_added_since_its_type_was_looked_up_is_an_error(numbers: str, ad
         conn.execute(check.query)
 
 
+@pytest.mark.parametrize("sql", ["v > 2", "isnan(v)"])
+def test_a_nan_next_to_a_long_id_is_an_error_that_names_it(sql: str) -> None:
+    """Which no type of the long id holds (https://github.com/ottogroup/koality/issues/924)."""
+    conn = duckdb.connect()
+    conn.execute("CREATE TABLE t AS SELECT unnest([9007199254740993::VARIANT, 3::VARIANT, 'nan'::DOUBLE::VARIANT]) v")
+    check = ConditionCheck("", None, "t", "c", sql)
+
+    assert check(conn)["RESULT"] == "ERROR"
+    assert "v is a VARIANT with a value of type DOUBLE, nan, which HUGEINT doesn't hold" in str(check.message)
+
+
 @pytest.mark.parametrize(
     ("sql", "expected"),
     [
@@ -1171,6 +1248,33 @@ def test_a_set_s_numbers_are_constants() -> None:
 def test_a_number_s_key_mentions_its_column_a_few_times() -> None:
     """Which a nested GREATEST or LEAST repeats (https://github.com/ottogroup/koality/issues/899)."""
     assert distinct_key("qq").count("qq") <= 24
+
+
+@pytest.mark.parametrize("column", ["v", "w"])
+def test_a_nested_greatest_or_least_is_written_once_per_argument(column: str) -> None:
+    """Its SQL grows with its depth, not exponentially, and is the numbers' (https://github.com/ottogroup/koality/issues/899)."""
+    numbers = "CASE WHEN i % 3 = 0 THEN (i * 1.5)::DOUBLE::VARIANT ELSE i::VARIANT END"
+    columns = f"{numbers} AS v, IF(i % 4 = 0, 'x'::VARIANT, {numbers}) AS w, i * IF(i % 3 = 0, 1.5, 1) AS n"
+    nested = "GREATEST(LEAST(GREATEST(LEAST(GREATEST(LEAST({}, 50), 0), 40), 1), 30), 2)"
+    condition = f"i % 4 <> 0 AND {nested} > 3"
+    started = time.monotonic()
+
+    of_variant, of_double = _values(columns, [_condition(condition.format(column)), _condition(condition.format("n"))])
+
+    assert time.monotonic() - started < 20
+    assert of_variant == of_double == pytest.approx(0.7)
+    conn = duckdb.connect()
+    conn.execute(f"CREATE TABLE t AS SELECT {columns} FROM range(40) r(i)")  # noqa: S608
+
+    def type_of(sql: str) -> str | None:
+        try:
+            return str(conn.execute(f"DESCRIBE SELECT {sql} FROM t").fetchall()[0][1])  # noqa: S608
+        except duckdb.Error:
+            return None
+
+    shallow = len(reads_numbers(f"GREATEST(LEAST({column}, 50), 0) > 3", type_of, "cast it"))
+    # 3 times as deep
+    assert len(reads_numbers(f"{nested.format(column)} > 3", type_of, "cast it")) < 4 * shallow
 
 
 @pytest.mark.parametrize(

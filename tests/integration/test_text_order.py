@@ -427,3 +427,48 @@ def test_a_union_isnt_ordered_with_a_value(accessor: str, at_source: bool, check
 
     assert result["RESULT"] == "ERROR"
     assert "in the order of its members" in str(executor.checks[0].message)
+
+
+@READS
+@pytest.mark.parametrize(
+    "check",
+    [
+        {"check_type": "RangeRatioCheck", "check_column": "b", "min_value": 10},
+        {"check_type": "ValueSetCheck", "check_column": "b", "value_set": [128], "direction": "values_in_set"},
+        *(
+            {"check_type": "CountCheck", "check_column": "*", "filters": {"b": {"column": "b", **condition}}}
+            for condition in (
+                {"value": 128},
+                {"operator": "IN", "value": [128, 1]},
+                {"operator": ">", "value": 10},
+                {"value": True},
+            )
+        ),
+    ],
+)
+def test_a_bit_column_isnt_compared_with_a_number(accessor: str, at_source: bool, check: dict[str, Any]) -> None:  # noqa: FBT001
+    """DuckDB compares it with the number's 32 bits (a boolean's 8): `=` found none, `>` was a Binder Error.
+
+    https://github.com/ottogroup/koality/issues/924
+    """
+    options = {"table": "odd", "lower_threshold": 0, "filters": DAY}
+    executor = _odd(accessor, {**options, **check, "filters": {**DAY, **check.get("filters", {})}}, at_source=at_source)
+
+    (result,) = executor.run()
+
+    assert result["RESULT"] == "ERROR"
+    message = "b is BIT, whose bits aren't compared with a number or a boolean: write them as text"
+    assert message in str(executor.checks[0].message)
+
+
+@READS
+def test_a_bit_column_is_compared_with_its_bits_as_text(accessor: str, at_source: bool) -> None:  # noqa: FBT001
+    """As before."""
+    count = {"check_type": "CountCheck", "check_column": "*", "table": "odd", "lower_threshold": 0}
+    executor = _odd(
+        accessor,
+        {**count, "filters": {**DAY, "b": {"column": "b", "value": "10000000"}}},
+        at_source=at_source,
+    )
+
+    assert [result["VALUE"] for result in executor.run()] == [1]

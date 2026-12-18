@@ -255,8 +255,9 @@ def test_explain_shows_the_extreme_by_number(accessor: str) -> None:
 
     queries = [entry["query"] for entry in explain(executor.config, executor)["checks"]]
 
-    assert "MAX_BY(v, CASE" in queries[0]
-    assert queries[1].count("MIN_BY(v, CASE") == 2
+    # A FLOAT as the DOUBLE of its text (https://github.com/ottogroup/koality/issues/924)
+    assert "MAX_BY(IF(variant_typeof(v) = 'FLOAT'" in queries[0]
+    assert queries[1].count("MIN_BY(IF(variant_typeof(v) = 'FLOAT'") == 2
     assert "MAX(n) AS n_max" in queries[2]
 
 
@@ -274,6 +275,6 @@ def test_explain_shows_the_extreme_of_a_struct_s_field(accessor: str) -> None:
     (entry,) = explain(executor.config, executor)["checks"]
 
     name = "s_v" if accessor else "s.v"
-    assert entry["query"].count(f"MAX_BY({name}, CASE") == 2
+    assert entry["query"].count(f"MAX_BY(IF(variant_typeof({name}) = 'FLOAT'") == 2
     assert entry["query"].count(f"variant_typeof({name})") > 4
     assert f"{name} > 10" not in entry["query"].replace(f"CAST({name} AS", "")

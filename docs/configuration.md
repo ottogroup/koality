@@ -1025,7 +1025,8 @@ side is rounded or cut to the other's type.
 | Column | Value | Compared |
 |---|---|---|
 | a number | `10.6` or `"10.6"` | as numbers, so 11 isn't `"10.6"`; one beyond the column's type (`"3000000000"` for an `INTEGER`) equals none |
-| `DOUBLE` or `FLOAT` | `9007199254740993` | as numbers: an integer the type can't hold equals none. A number as DuckDB writes the column's value (`0.1`, the `FLOAT` `123456790`) equals it |
+| `DOUBLE` or `FLOAT` | `9007199254740993` | as numbers: an integer the type can't hold equals none. A number as DuckDB writes the column's value (`0.1`, the `FLOAT` `123456790`) equals it. Below 2<sup>53</sup> (a `FLOAT`: 2<sup>24</sup>) a value of more digits than the type tells is rounded to it, as DuckDB does: `"-9007199254740991.25"` is the `DOUBLE` -9007199254740991, `16777215.75` the `FLOAT` 16777216 ([#924](https://github.com/ottogroup/koality/issues/924)) |
+| `BIT` | `5` or `true` | an `ERROR`: DuckDB would compare its bits with the 32 of the number (8 of a boolean). Write the bits as text, e.g. `"101"`, or cast the column |
 | `UNION` | `10` by `<` etc. | an `ERROR`: DuckDB orders it by its members first, e.g. any text above any number |
 | `DATE` or a timestamp | `"2024-01-01T12:00:00"` | as points in time: a day is its midnight, before its noon |
 | `DATE` or a timestamp | `"2024-01-01T12:00:00+02:00"` | as points in time, the column's in DuckDB's session time zone (UTC, or the configuration's `time_zone`) |
@@ -1070,8 +1071,12 @@ query per table, which reads the column):
   and 0.1 as a `FLOAT` and a `DOUBLE` as one number; text that is a number counts too. If there's none, e.g. of 19
   digits and 1e-30, calculating with a number that a `DOUBLE` would round is an `ERROR` that names the `cast`; so is one
   that isn't whole where DuckDB takes only integers, e.g. `chr(65 + x)` of 0.5, and a number that the type can't hold,
-  e.g. one added since it was looked up. A `//` stays a whole division, as DuckDB divides the integers it reads a
-  `VARIANT` as
+  e.g. one added since it was looked up, or a NaN next to a long id. A `//` stays a whole division, as DuckDB divides
+  the integers it reads a `VARIANT` as. So a row's value depends on the other rows the check reads: the `DOUBLE` 0.1
+  next to a long id is the `DECIMAL` 0.1, for which `x * 3 = 0.3` holds, but not next to `DOUBLE`s and small integers
+  only, e.g. in the check of its `each` value, so those checks' results needn't add up to the table's; and integers
+  next to `DOUBLE`s are `DOUBLE`s, so `format('{}', x)` of 1 is `'1.0'`
+  ([#924](https://github.com/ottogroup/koality/issues/924))
 - **next to other values**, e.g. text, leave those out: in conditions joined by `AND` or `OR`, a value that isn't a
   number meets no comparison with one, so that another condition can do so, e.g.
   `variant_typeof(x) <> 'VARCHAR' AND x > 4`; in an aggregate with a `FILTER` or a `CASE`. It's an `ERROR` where the
@@ -1080,13 +1085,15 @@ query per table, which reads the column):
   the column there
 
 `koality explain` and `koality validate --connect` read no rows, so the SQL they show or bind is that of
-`DOUBLE`s. A [`CustomSqlCheck`](checks/custom_sql.md) runs its SQL as you wrote it: cast the column there, e.g.
+`DOUBLE`s. A `ReconciliationCheck` compares its aggregates' results as `DOUBLE`s, so two `SUM`s of long ids that
+differ by 1 may be equal (see its [pitfalls](checks/reconciliation.md#pitfalls)). A
+[`CustomSqlCheck`](checks/custom_sql.md) runs its SQL as you wrote it: cast the column there, e.g.
 `SUM(CAST(x AS DOUBLE))` ([#851](https://github.com/ottogroup/koality/issues/851)).
 
 Known limits: reading a `VARIANT`'s numbers takes time, about 1 s per check on 3 million rows, against 0.01 s for a
-`DECIMAL` column; cast the column in your source where that matters. A nested `GREATEST` or `LEAST` of a `VARIANT`,
-e.g. `GREATEST(LEAST(x, 100), 0)`, takes time to assemble that grows exponentially with its depth: seconds, or about a
-minute for a deeper one ([#899](https://github.com/ottogroup/koality/issues/899)).
+`DECIMAL` column, and assembling a long condition of one, e.g. of 30 comparisons, about 1 s; cast the column in your
+source where that matters. `bitstring_agg(x)` of a `VARIANT` is DuckDB's Binder Error, as it needs the statistics
+of a column, not of a cast one: give its smallest and largest value, e.g. `bitstring_agg(x, 1, 100)`.
 
 ### Default Filters
 

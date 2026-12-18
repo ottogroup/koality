@@ -172,18 +172,37 @@ def condition(
         return _variant_condition(column, operator, values)
     if type_ == "JSON":
         return _json_condition(column, operator, values, compared) or plain
-    if type_.startswith("UNION(") and operator in _ORDER:
-        # Which DuckDB orders by its members first (https://github.com/ottogroup/koality/issues/864)
-        message = sql_literal(
-            f"{NOT_COMPARABLE}{column} is {type_}, whose values are in the order of its members, not of their numbers: "
-            "compare one of them",
-        )
-        return f"CASE WHEN {column} IS NOT NULL THEN error({message}) END"
+    if (unlike := _incomparable(column, type_, operator, values)) is not None:
+        return f"CASE WHEN {column} IS NOT NULL THEN error({sql_literal(NOT_COMPARABLE + unlike)}) END"
     literals = [sql_literal(item) for item in values]
     if _is_text(type_):
         numbers = numbers_of(values) if operator in _EQUALITY and text_as_numbers else []
         return compared(_as_number(column, numbers), literals) if numbers else plain
     return _stepped_condition(column, type_, operator, values, compared) or plain
+
+
+def _incomparable(column: str, type_: str, operator: str, values: Sequence[object]) -> str | None:
+    """Return why `column` (SQL) of `type_` isn't compared by `operator` with `values`, as DuckDB errs; or None.
+
+    Examples:
+        >>> _incomparable("b", "BIT", "=", [5])[:50], _incomparable("b", "BIT", "=", ["101"])
+        ("b is BIT, whose bits aren't compared with a number", None)
+
+    """
+    if type_.startswith("UNION(") and operator in _ORDER:
+        # Which DuckDB orders by its members first (https://github.com/ottogroup/koality/issues/864)
+        return (
+            f"{column} is {type_}, whose values are in the order of its members, not of their numbers: compare one of "
+            "them"
+        )
+    if type_ == "BIT" and any(isinstance(item, int | float) for item in values):
+        # Which DuckDB converts to its 32 or 64 bits (a boolean to 8), so that `=` finds none and `<` is a Binder Error
+        # (https://github.com/ottogroup/koality/issues/924)
+        return (
+            f"{column} is BIT, whose bits aren't compared with a number or a boolean: write them as text, e.g. "
+            "'101', or cast the column to a number, e.g. HUGEINT"
+        )
+    return None
 
 
 def _stepped_condition(
@@ -466,6 +485,22 @@ def _variant_condition(column: str, operator: str, values: Sequence[object]) -> 
     return f"CASE {' '.join(branches)} ELSE error({message} || variant_typeof({column}) || {advice}) END"
 
 
+def told_apart(value: object) -> object:
+    """Return a filter's value that selects the values of a VARIANT told apart as its `value` is (`distinct_key`).
+
+    A whole float written with an exponent as the integer it is, which `_variant_condition` compares so, not as a
+    DOUBLE, to which a DECIMAL of a fraction more is equal (https://github.com/ottogroup/koality/issues/928).
+
+    Examples:
+        >>> told_apart(1e20), told_apart(1.5), told_apart(1e-05), told_apart("1e20")
+        (100000000000000000000, 1.5, 1e-05, '1e20')
+
+    """
+    if isinstance(value, float) and math.isfinite(value) and _as_doubles([value]) and value == math.trunc(value):
+        return math.trunc(value)
+    return value
+
+
 def _variant_equal(column: str, exact: str, literals: Sequence[tuple[str, str, tuple[str, str] | None]]) -> str:
     """Return the condition that the number of the VARIANT `column` (SQL; `exact`: `_plain_number`) is in `literals`.
 
@@ -543,18 +578,25 @@ def _literal_keys(numbers: tuple[str | None, ...]) -> tuple[tuple[str, str] | No
 def extreme(function: Literal["MIN", "MAX"], column: str, type_: str | None, cast: str, where: str = "") -> str:
     """Return the smallest or largest value of `column` (SQL) of `type_`, a VARIANT's by its numbers, not their types.
 
-    It stays the VARIANT's value. One that isn't a number is an error, which says to `cast` it; not of a row left out by
-    `where`, the condition of the aggregate's FILTER, before which DuckDB computes its arguments.
+    It stays the VARIANT's value, but a FLOAT's is the DOUBLE of its text, as it's compared (`float_as_double`). One
+    that isn't a number is an error, which says to `cast` it; not of a row left out by `where`, the condition of the
+    aggregate's FILTER, before which DuckDB computes its arguments.
 
     Examples:
         >>> extreme("MAX", "x", "INTEGER", "set `cast: DOUBLE`")
         'MAX(x)'
 
     """
+    if type_ == "FLOAT":
+        # As it's compared, 0.1 not 0.10000000149011612 (https://github.com/ottogroup/koality/issues/924)
+        found = f"{function}({column})"
+        return float_as_double(f"CAST({found} AS DOUBLE)", f"CAST({found} AS VARCHAR)")
     if type_ != "VARIANT":
         return f"{function}({column})"
     number = variant_number(column, cast)
-    return f"{function}_BY({column}, {f'CASE WHEN ({where}) THEN {number} END' if where else number})"
+    double = float_as_double(f"CAST({column} AS DOUBLE)", f"CAST({column} AS VARCHAR)")
+    value = f"IF(variant_typeof({column}) = 'FLOAT', CAST({double} AS VARIANT), {column})"
+    return f"{function}_BY({value}, {f'CASE WHEN ({where}) THEN {number} END' if where else number})"
 
 
 def double_of(column: str, cast: str) -> str:
@@ -649,23 +691,43 @@ def farthest_of(
     cast: str | None,
     *,
     numbers: bool = False,
+    names: Sequence[str] | None = None,
 ) -> str:
     """Return the GREATEST or LEAST of the `variants` (SQL) that aren't NULL, by their numbers.
 
-    With `cast`, one that isn't a number is an error, which says to `cast` it; without, it's ordered after the numbers,
-    or if only `numbers` are wanted, the result is NULL.
+    With `cast`, one that isn't a number is an error, which says to `cast` it and names it by its SQL, or its `names`;
+    without, it's ordered after the numbers, or if only `numbers` are wanted, the result is NULL. Each of `variants` is
+    written once, so that a nested one's SQL grows with its depth, not exponentially
+    (https://github.com/ottogroup/koality/issues/899).
     """
-    keyed = ", ".join(
-        f"CASE WHEN {variant} IS NOT NULL THEN struct_pack("
-        f"koality_key := {distinct_key(variant) if cast is None else variant_number(variant, cast)}, "
-        f"koality_value := {variant}) END"
-        for variant in variants
-    )
-    farthest = f"({function}({keyed})).koality_value"
+
+    def keyed(variant: str, name: str) -> str:
+        def pair(value: str) -> str:
+            key = distinct_key(value) if cast is None else variant_number(value, cast, name=name)
+            other = f", koality_other := NOT {_is_variant_number(value)}" if numbers and cast is None else ""
+            packed = f"struct_pack(koality_key := {key}, koality_value := {value}{other})"
+            return f"CASE WHEN {value} IS NOT NULL THEN {packed} END"
+
+        return _once(variant, pair)
+
+    keys = [keyed(variant, name) for variant, name in zip(variants, names or variants, strict=True)]
     if cast is not None or not numbers:
-        return farthest
-    others = " OR ".join(f"({variant} IS NOT NULL AND NOT {_is_variant_number(variant)})" for variant in variants)
-    return f"CASE WHEN {others} THEN NULL ELSE {farthest} END"
+        return f"({function}({', '.join(keys)})).koality_value"
+
+    def chosen(listed: str) -> str:
+        others = f"list_bool_or(list_transform({listed}, lambda koality_keyed: koality_keyed.koality_other))"
+        farthest = f"({function}({', '.join(f'{listed}[{index}]' for index in range(1, len(keys) + 1))}))"
+        return f"CASE WHEN {others} THEN NULL ELSE {farthest}.koality_value END"
+
+    return _once(f"[{', '.join(keys)}]", chosen)
+
+
+def _once(value: str, body: Callable[[str], str]) -> str:
+    """Return the SQL `body` makes of the SQL that stands for `value` (SQL), which is computed once: written once.
+
+    E.g. of a VARIANT, whose `distinct_key` repeats it, so that a nested one's SQL doesn't grow exponentially.
+    """
+    return f"list_transform([{value}], lambda koality_once: {body('koality_once')})[1]"
 
 
 def compared_variants(left: str, operator: str, right: str, cast: str | None) -> str:
@@ -705,6 +767,11 @@ def number_as(column: str, type_: str, cast: str, *, checked: bool = False) -> s
     kind, number = number_kind(column), f"TRY_CAST({column} AS DOUBLE)"
     message = sql_literal(f"{NOT_COMPARABLE}{column} is a VARIANT with a value of type ")
     advice = sql_literal(f" that isn't exact as {type_}, as which it's read here: {cast} to say how it's rounded")
+    # NaN or an infinity, which only a DOUBLE holds (https://github.com/ottogroup/koality/issues/924)
+    infinite = sql_literal(f", which {type_} doesn't hold, as which it's read here: {cast} to read it as a DOUBLE")
+    advice = (
+        f"CASE WHEN isfinite({number}) IS FALSE THEN ', ' || CAST({column} AS VARCHAR) || {infinite} ELSE {advice} END"
+    )
     inexact = f"error({message} || variant_typeof({column}) || {advice})"
     if type_ == "DOUBLE":
         lost = f"{kind} IN ('INTEGER', 'DECIMAL') AND NOT ({_is_exact_double(f'CAST({column} AS VARCHAR)')})"
@@ -868,9 +935,12 @@ def _by_number(column: str, number: str, other: str) -> str:
     return f"CASE WHEN {column} IS NULL THEN NULL WHEN {_is_variant_number(column)} THEN {number} ELSE {other} END"
 
 
-def _not_a_number(column: str, cast: str) -> str:
-    """Return the error (SQL) of a value of the VARIANT `column` that isn't a number, which says to `cast` it."""
-    message = sql_literal(f"{NOT_COMPARABLE}{column} is a VARIANT with a value of type ")
+def _not_a_number(column: str, cast: str, *, name: str | None = None) -> str:
+    """Return the error (SQL) of a value of the VARIANT `column` that isn't a number, which says to `cast` it.
+
+    It names `column` by its SQL, or `name`.
+    """
+    message = sql_literal(f"{NOT_COMPARABLE}{name or column} is a VARIANT with a value of type ")
     advice = sql_literal(f", which isn't a number: {cast} to compare its values as numbers")
     return f"error({message} || variant_typeof({column}) || {advice})"
 
@@ -907,9 +977,12 @@ def float_as_double(number: str, text: str) -> str:
     return f"IF(ABS({number}) < {_FLOAT_FRACTIONS_END}, CAST({text} AS DOUBLE), {number})"
 
 
-def variant_number(column: str, cast: str) -> str:
-    """Return what orders the numbers of the VARIANT `column` (SQL): an error, which says to `cast` it, if it's none."""
-    return _by_number(column, _exact_number(column), _not_a_number(column, cast))
+def variant_number(column: str, cast: str, *, name: str | None = None) -> str:
+    """Return what orders the numbers of the VARIANT `column` (SQL): an error, which says to `cast` it, if it's none.
+
+    The error names it by its SQL, or `name`.
+    """
+    return _by_number(column, _exact_number(column), _not_a_number(column, cast, name=name))
 
 
 def numbers_first(column: str) -> str:

@@ -692,13 +692,26 @@ class _Rewriter:
         # An IN's, unlike a BETWEEN's
         return (" OR " if len(sides) > 1 and sides[1][0] == "=" else " AND ").join(conditions)
 
-    def _chosen(self, name: str, sides: list[str], variants: list[str], *, joined: bool, number: bool) -> str:
-        """Return the one of `sides` (SQL; as `variants`) that the function `name` of `_CHOOSING` gives."""
+    def _chosen(
+        self,
+        name: str,
+        sides: list[str],
+        variants: list[str],
+        names: list[str],
+        *,
+        joined: bool,
+        number: bool,
+    ) -> str:
+        """Return the one of `sides` (SQL; as `variants`, written as `names`) that the function `name` gives.
+
+        One of `_CHOOSING`.
+        """
         if name == "nullif":
             equal = compared_variants(variants[0], "=", variants[1], None)
             return f"CASE WHEN {equal} THEN NULL ELSE {sides[0]} END"
         function: Literal["GREATEST", "LEAST"] = "GREATEST" if name == "greatest" else "LEAST"
-        return farthest_of(function, variants, self.cast if number and not joined else None, numbers=number)
+        cast = self.cast if number and not joined else None
+        return farthest_of(function, variants, cast, numbers=number, names=names)
 
     def _function(  # noqa: C901, PLR0912 - one per kind of function
         self,
@@ -734,7 +747,8 @@ class _Rewriter:
         single = len(columns) == 1 and bool(columns[0])
         if name in _CHOOSING and "VARIANT" in types and _are_numbers(types):
             sides = [self.sql(value) for value in rewritten]
-            return self.slot(self._chosen(name, sides, self._variants(sides, types), joined=joined, number=number))
+            variants, names = self._variants(sides, types), [self.sql(value) for value in values]
+            return self.slot(self._chosen(name, sides, variants, names, joined=joined, number=number))
         # Of numbers that are all exact, as one type of them
         one_type = self.kinds is not None and self.number != "DOUBLE"
         if single and self.exact and not distinct and not one_type and name in ("sum", "avg", "mean"):

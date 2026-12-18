@@ -61,7 +61,7 @@ from koality.checks import (
     staged_table_ref,
     validate_table_name,
 )
-from koality.comparison import distinct_key
+from koality.comparison import distinct_key, told_apart
 from koality.exceptions import (
     CheckError,
     ConfigError,
@@ -4739,7 +4739,9 @@ class CheckExecutor:
             if self.duckdb_client.execute(infinite).fetchall()[0][0]:
                 msg = "has an infinite value (e.g. 'infinity')"
                 raise CheckError(msg)
-        return [row[0] for row in relation.fetchall()]
+        values = [row[0] for row in relation.fetchall()]
+        # As its values are told apart, so that each row is of one value's check
+        return [told_apart(value) for value in values] if type_.id == "variant" else values
 
     def _staged_values(self, table: str) -> str:
         """Return the query of the identifier values of the staged aggregates `table` of an `each` with `value: "*"`.
