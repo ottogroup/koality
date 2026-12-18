@@ -338,6 +338,8 @@ def test_a_check_with_a_text_filter_on_a_collated_column_is_computed_in_duckdb()
         ("COUNTIF(REGEXP_CONTAINS(status, r'^o'))", False, False),
         ('SUM(CASE WHEN status = "ok" THEN 1 ELSE 0 END)', False, True),
         ("MAX(DATE_DIFF(d, d, DAY) + LENGTH(status))", False, True),
+        # A tab in BigQuery, a backslash and a t in DuckDB
+        (r"SUM(CASE WHEN status = 'a\tb' THEN 1 ELSE 0 END)", False, False),
     ],
 )
 def test_a_reconciliation_side_reading_a_collated_column_is_computed_in_duckdb(
@@ -396,7 +398,14 @@ def test_a_reconciliation_side_reading_a_collated_column_is_computed_in_duckdb(
     assert fetches_remote_rows(reconciliation, "right", _Recording(errors=["Access Denied"])) is unknown
 
 
-def test_a_reconciliation_side_s_rows_fetched_with_all_columns_keep_a_filter_s_pseudo_column() -> None:
+@pytest.mark.parametrize(
+    ("column", "selected"),
+    [("_PARTITIONDATE", "*, _PARTITIONDATE"), ("DATE(_PARTITIONTIME)", "*, _PARTITIONTIME"), ("d", "*")],
+)
+def test_a_reconciliation_side_s_rows_fetched_with_all_columns_keep_a_filter_s_pseudo_column(
+    column: str,
+    selected: str,
+) -> None:
     """`*` leaves out `_PARTITIONDATE`, which DuckDB filters the fetched rows by again."""
     from koality.executor import remote_fetch  # noqa: PLC0415
 
@@ -418,7 +427,7 @@ def test_a_reconciliation_side_s_rows_fetched_with_all_columns_keep_a_filter_s_p
                             "name": "n",
                             "aggregate": "COUNT(DISTINCT status)",
                             "filters_right": {
-                                "day": {"column": "_PARTITIONDATE", "value": "2024-01-10", "type": "date"},
+                                "day": {"column": column, "value": "2024-01-10", "type": "date"},
                             },
                             "upper_threshold": 0,
                         },
@@ -432,7 +441,7 @@ def test_a_reconciliation_side_s_rows_fetched_with_all_columns_keep_a_filter_s_p
     query, of_rows = remote_fetch(reconciliation, "right", _Recording())
 
     assert of_rows
-    assert query.startswith("SELECT *, _PARTITIONDATE FROM `ds.orders`")
+    assert query.startswith(f"SELECT {selected} FROM `ds.orders`")  # noqa: S608
 
 
 @pytest.mark.parametrize("operator", ["!=", "NOT IN", "<", "=", "LIKE"])

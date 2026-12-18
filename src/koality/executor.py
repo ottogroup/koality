@@ -104,6 +104,8 @@ from koality.utils import (
     mask_values,
     parse_date,
     quote_identifier,
+    reads_texts_otherwise,
+    referenced_names,
     run_day,
     split_table_name,
     sql_literal,
@@ -1803,9 +1805,20 @@ def fetches_remote_rows(check: TwoTableCheck, side: Literal["left", "right"], ba
             isinstance(check, ReconciliationCheck)
             and not backend.parses_like_duckdb
             and any(dialect.collates(expression) for expression in expressions)
-            and all(is_duckdb_sql(expression) for expression in expressions)
+            and all(_reads_alike(expression, dialect) for expression in expressions)
         )
     )
+
+
+def _reads_alike(expression: str, dialect: SqlDialect) -> bool:
+    r"""Return whether DuckDB can run `expression`, SQL of `dialect`'s source, and reads its texts as the source does.
+
+    Not e.g. BigQuery's `REGEXP_CONTAINS` (`is_duckdb_sql`), nor `'a\tb'`, a tab in BigQuery and Snowflake
+    (`reads_texts_otherwise`).
+    """
+    if not is_duckdb_sql(expression):
+        return False
+    return not (dialect.backslash_escapes and reads_texts_otherwise(expression, dialect.sql_lexer))
 
 
 def remote_fetch(
@@ -1833,10 +1846,13 @@ def remote_fetch(
     read = check.side_columns(fetched=True)[0 if side == "left" else 1]
     columns = [*read, *sorted(_filter_columns(filters, fetched=False))]
     if "*" in columns:
-        # With a pseudo-column a filter reads (e.g. BigQuery's _PARTITIONDATE), which `*` leaves out and DuckDB filters
-        # the rows by again
-        pseudo = sorted({column for column in columns if column.upper() in backend.pseudo_columns})
-        select = ", ".join(["*", *(backend.column(column) for column in pseudo)])
+        # With a pseudo-column the filters or the aggregate read (e.g. BigQuery's _PARTITIONDATE, also in
+        # `DATE(_PARTITIONTIME)`), which `*` leaves out and DuckDB reads on the fetched rows
+        read_names: set[str] = set()
+        for sql in [*columns, *check.remote_expressions(side, dialect)]:
+            read_names |= {sql.lower()} if sql != "*" and _is_plain_name(sql) else referenced_names(sql) or set()
+        pseudo = sorted(name for name in backend.pseudo_columns if name.lower() in read_names)
+        select = ", ".join(["*", *pseudo])
     else:
         select = _fetched_select(columns, backend, table, columns_known=columns_known)
     where = DataQualityCheck.assemble_where_statement(
