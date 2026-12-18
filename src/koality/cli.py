@@ -2402,7 +2402,8 @@ def setup(config_path: Path, force: bool, config_variables: tuple[str, ...], inc
     """Install the DuckDB extensions a configuration declares, without running checks.
 
     Installs each extension in `extensions` that isn't installed yet into `extension_directory` (DuckDB's
-    default if not set), and loads it to check that it works with this DuckDB version. Run it while building
+    default if not set), or is installed from another repository than its `repository`, and loads it to check that it
+    works with this DuckDB version. Run it while building
     a Docker image or in a cached CI step: `koality run` then loads the extensions without network access.
 
     Exit codes:
@@ -2478,6 +2479,7 @@ def _install_extensions(
                 extensions,
                 force_install=force,
                 install_hint=SETUP_INSTALL_HINT,
+                reinstall_required=True,
             )
         finally:
             duckdb_client.close()
@@ -2550,8 +2552,9 @@ def _extension(spec: str) -> ExtensionConfig:
 def extensions_install(names: tuple[str, ...], extension_directory: str | None, force: bool) -> None:  # noqa: FBT001
     """Install DuckDB extensions by name, without a configuration.
 
-    Installs each extension that isn't installed yet, from its repository after an `@` (`core` by default,
-    `community`, a repository host such as `aws.amazon.com`, or a URL or path), and loads it to check that it works
+    Installs each extension that isn't installed yet, or is installed from another repository than the one after its
+    `@`, from that repository (`core` by default, `community`, a repository host such as `aws.amazon.com`, or a URL or
+    path), and loads it to check that it works
     with this DuckDB version, as `koality setup` does for a configuration's extensions. Run it while building a Docker
     image that runs many configurations: `koality run` then loads the extensions without network access
     (https://github.com/ottogroup/koality/issues/384).

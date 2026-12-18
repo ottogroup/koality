@@ -35,7 +35,7 @@ Purpose: Guide Copilot to produce accurate, minimal, and maintainable changes fo
 - src/koality/adaptive.py
   - A check's `adaptive_thresholds` are set from its earlier results in `result_table` before it runs (`apply_adaptive_thresholds`, called by the executor); `Backend.read_results` reads that history; values koality 1 rounded widen them by the rounding, its rows told by their `INSERT_TIMESTAMP`'s microseconds (`executor.insert_timestamp` gives whole milliseconds: keep it so)
 - src/koality/extensions.py
-  - Installs (if missing) and loads the config's `extensions` before `database_setup`; `koality setup` installs them ahead of a run
+  - Installs (if missing, or installed from another repository than the one it names) and loads the config's `extensions` before `database_setup`; `koality setup` installs them ahead of a run
 - src/koality/utils.py
   - `identify_database_provider()` inspects attached DBs (used to pick the backend); `mask_values()` masks `database_setup` variable values (`-dsv`) in errors and logs; `substitute_variables()` fills them into `database_setup`
 

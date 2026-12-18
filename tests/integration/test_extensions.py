@@ -8,6 +8,9 @@ impossible. The error tests use an unreachable repository and run offline.
 
 import functools
 import http.server
+import re
+import shutil
+import sys
 import threading
 from collections.abc import Iterator
 from pathlib import Path
@@ -37,6 +40,34 @@ def _install_sqlite(extension_directory: Path) -> None:
         pytest.skip(f"DuckDB's sqlite extension can't be downloaded: {e}")
     finally:
         duckdb_client.close()
+
+
+def _local_repository(tmp_path: Path) -> Path:
+    """Return a repository directory with the sqlite extension from core, or skip the test if it can't be downloaded.
+
+    An extension installed from it can't be installed again once it's removed: a run that loads it after shows that
+    the repository wasn't contacted.
+    """
+    downloads = tmp_path / "downloads"
+    _install_sqlite(downloads)
+    (extension,) = downloads.rglob("sqlite_scanner.duckdb_extension")
+    # <version>/<platform>/, as DuckDB looks it up
+    directory = tmp_path / "repository" / extension.parent.relative_to(downloads)
+    directory.mkdir(parents=True)
+    shutil.copy(extension, directory)
+    return tmp_path / "repository"
+
+
+def _installed_from(extension_directory: Path, name: str) -> str:
+    duckdb_client = connect(str(extension_directory))
+    try:
+        ((installed_from,),) = duckdb_client.execute(
+            "SELECT installed_from FROM duckdb_extensions() WHERE extension_name = ?",
+            [name],
+        ).fetchall()
+    finally:
+        duckdb_client.close()
+    return installed_from
 
 
 def _loaded(duckdb_client: duckdb.DuckDBPyConnection, name: str) -> bool:
@@ -81,15 +112,76 @@ def test_executor_loads_extensions_before_database_setup(tmp_path: Path) -> None
 def test_installed_extensions_are_loaded_without_network(tmp_path: Path) -> None:
     """An extension already in extension_directory is only loaded: its repository is never contacted."""
     extension_directory = tmp_path / "extensions"
-    _install_sqlite(extension_directory)
+    repository = _local_repository(tmp_path)
+    extensions = [{"name": "sqlite", "repository": str(repository)}]
+    CheckExecutor(_config(extensions, extension_directory)).duckdb_client.close()
+    shutil.rmtree(repository)
 
-    # Installing from this repository would fail, so the run must not try to
-    executor = CheckExecutor(
-        _config([{"name": "sqlite", "repository": UNREACHABLE_REPOSITORY}], extension_directory),
-    )
+    # Installing from the removed repository would fail, so the run must not try to
+    executor = CheckExecutor(_config(extensions, extension_directory))
 
     assert _loaded(executor.duckdb_client, "sqlite_scanner")
     executor.duckdb_client.close()
+
+
+def test_a_run_loads_the_installed_copy_if_it_cannot_reinstall_it(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """As before koality reinstalled from another repository: offline, a run loads the copy it has; setup fails."""
+    extension_directory = tmp_path / "extensions"
+    _install_sqlite(extension_directory)
+    extensions = [{"name": "sqlite", "repository": UNREACHABLE_REPOSITORY}]
+
+    with caplog.at_level("WARNING", logger="koality.extensions"):
+        executor = CheckExecutor(_config(extensions, extension_directory))
+    setup = CliRunner().invoke(cli, ["setup", "--config_path", str(_setup_config(tmp_path, extensions))])
+
+    assert _loaded(executor.duckdb_client, "sqlite_scanner")
+    assert "Loading DuckDB extension 'sqlite' installed from core instead: Could not install" in caplog.text
+    assert _installed_from(extension_directory, "sqlite_scanner") == "core"
+    assert setup.exit_code == EXIT_ERROR
+    assert f"Could not install DuckDB extension 'sqlite' from {UNREACHABLE_REPOSITORY}" in setup.output
+    executor.duckdb_client.close()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows doesn't replace an extension the process has loaded")
+def test_extension_installed_from_another_repository_is_reinstalled(tmp_path: Path) -> None:
+    """One installed from core (e.g. by DuckDB on first use) is reinstalled from the config's core_nightly, once.
+
+    Downloads the sqlite extension from both; skipped when impossible.
+    """
+    extension_directory = tmp_path / "extensions"
+    _install_sqlite(extension_directory)
+    nightly = ExtensionConfig(name="sqlite", repository="core_nightly")
+
+    for run in ("reinstalls", "loads"):
+        duckdb_client = connect(str(extension_directory))
+        try:
+            (status,) = load_extensions(duckdb_client, [nightly])
+        except ExtensionError as e:
+            if str(e).startswith("Could not install"):
+                pytest.skip(f"DuckDB's nightly sqlite extension can't be downloaded: {e}")
+            raise
+        finally:
+            duckdb_client.close()
+        assert status.installed == (run == "reinstalls")
+        assert _installed_from(extension_directory, "sqlite_scanner") == "core_nightly"
+
+    # Kept without a repository in the config; back to core when one names it, as `koality extensions install` does
+    duckdb_client = connect(str(extension_directory))
+    try:
+        (status,) = load_extensions(duckdb_client, [ExtensionConfig(name="sqlite")])
+    finally:
+        duckdb_client.close()
+    result = CliRunner().invoke(
+        cli,
+        ["extensions", "install", "sqlite@core", "--extension_directory", str(extension_directory)],
+    )
+
+    assert not status.installed
+    assert result.output.startswith("sqlite: Installed from core, loads with DuckDB"), result.output
+    assert _installed_from(extension_directory, "sqlite_scanner") == "core"
 
 
 def test_extension_from_a_user_provided_repository(tmp_path: Path) -> None:
@@ -243,20 +335,21 @@ def _setup_config(tmp_path: Path, extensions: list, database_setup: str = "") ->
 def test_setup_then_offline_run(tmp_path: Path) -> None:
     """`koality setup` installs the extensions; `koality run` then loads them without network access."""
     runner = CliRunner()
-    setup_config = _setup_config(tmp_path, ["sqlite"])
+    repository = _local_repository(tmp_path)
+    extensions = [{"name": "sqlite", "repository": str(repository)}]
+    setup_config = _setup_config(tmp_path, extensions)
 
     first = runner.invoke(cli, ["setup", "--config_path", str(setup_config)])
-    if first.exit_code != EXIT_OK:
-        pytest.skip(f"DuckDB's sqlite extension can't be downloaded: {first.output}")
     second = runner.invoke(cli, ["setup", "--config_path", str(setup_config)])
 
-    assert first.output.startswith("sqlite: Installed, loads with DuckDB")
+    assert first.output.startswith(f"sqlite: Installed from {repository}, loads with DuckDB"), first.output
     assert (second.exit_code, second.output.split(",")[0]) == (EXIT_OK, "sqlite: Already installed")
 
     source = tmp_path / "source.db"
     database_setup = f"ATTACH '{source}' AS src (TYPE sqlite); CREATE TABLE src.orders AS SELECT DATE '2024-01-01' AS d"
-    # The run can't reach this repository, so it works only because the extension is already installed
-    run_config = _setup_config(tmp_path, [{"name": "sqlite", "repository": UNREACHABLE_REPOSITORY}], database_setup)
+    shutil.rmtree(repository)
+    # The repository is gone, so the run works only because the extension is already installed
+    run_config = _setup_config(tmp_path, extensions, database_setup)
     result = runner.invoke(cli, ["run", "--config_path", str(run_config)])
 
     assert result.exit_code == EXIT_OK, result.output
@@ -300,20 +393,21 @@ def test_extensions_install_then_offline_run(tmp_path: Path) -> None:
     """
     runner = CliRunner()
     directory = tmp_path / "extensions"
-    install = ["extensions", "install", "sqlite@core", "json", "--extension_directory", str(directory)]
+    repository = _local_repository(tmp_path)
+    install = ["extensions", "install", f"sqlite@{repository}", "json", "--extension_directory", str(directory)]
 
     first = runner.invoke(cli, install)
-    if first.exit_code == EXIT_ERROR and "Could not install DuckDB extension 'sqlite'" in first.output:
-        pytest.skip(f"DuckDB's sqlite extension can't be downloaded: {first.output}")
     assert first.exit_code == EXIT_OK, first.output
     listed = runner.invoke(cli, ["extensions", "list", "--extension_directory", str(directory)])
 
-    assert first.output.splitlines()[0].startswith("sqlite: Installed from core, loads with DuckDB")
+    assert first.output.splitlines()[0].startswith(f"sqlite: Installed from {repository}, loads with DuckDB")
     assert first.output.splitlines()[1].startswith("json: Already installed")
     assert listed.exit_code == EXIT_OK
     assert "json: " in listed.output
     assert "built in" in listed.output
-    assert any(line.startswith("sqlite_scanner: ") and line.endswith(", core") for line in listed.output.splitlines())
+    sqlite_line = f"sqlite_scanner: .+, {re.escape(str(repository))}"
+    assert any(re.fullmatch(sqlite_line, line) for line in listed.output.splitlines()), listed.output
+    shutil.rmtree(repository)
 
     source = tmp_path / "source.db"
     database_setup = f"ATTACH '{source}' AS src (TYPE sqlite); CREATE TABLE src.orders AS SELECT DATE '2024-01-01' AS d"
@@ -322,8 +416,8 @@ def test_extensions_install_then_offline_run(tmp_path: Path) -> None:
         yaml.safe_dump(
             {
                 "name": "extensions",
-                # Unreachable: the run works only because the extension is already installed
-                "extensions": [{"name": "sqlite", "repository": UNREACHABLE_REPOSITORY}],
+                # Removed: the run works only because the extension is already installed
+                "extensions": [{"name": "sqlite", "repository": str(repository)}],
                 "extension_directory": str(directory),
                 "database_setup": database_setup,
                 "database_accessor": "",

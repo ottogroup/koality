@@ -69,8 +69,11 @@ the rows of a window after it: rows written before keep no microseconds
 leave `result_table` out and attach the database read-only: `ATTACH '' AS shop (TYPE mysql, SECRET shop_db, READ_ONLY)`.
 
 **Don't create a table in MySQL or MariaDB with `CREATE TABLE IF NOT EXISTS` in `database_setup`:** on DuckDB 2.0.1, the
-extension drops the table first if it exists, with its rows, so every run would empty it
+extension from `core` drops the table first if it exists, with its rows, so every run would empty it
 ([duckdb-mysql#393](https://github.com/duckdb/duckdb-mysql/issues/393)). Create the table outside koality instead.
+It's fixed upstream ([duckdb-mysql#395](https://github.com/duckdb/duckdb-mysql/pull/395)): not yet in the `core`
+build for DuckDB 2.0.1, but in the [nightly build](../configuration.md#nightly-extension-builds) (`core_nightly`), with
+which the table keeps its rows.
 Koality's own tables aren't affected: it creates `result_table`, `keys_table` and `schema_table` only if they don't
 exist, with a plain `CREATE TABLE`.
 
@@ -109,7 +112,9 @@ other rows, fail, or change the statement. DuckDB applies it to the fetched rows
 the source with `aggregate_at_source` ([#701](https://github.com/ottogroup/koality/issues/701)). So is a filter on a
 `FLOAT` column, which the extension compares in double precision, where the stored `0.1` isn't `0.1`
 ([#702](https://github.com/ottogroup/koality/issues/702),
-[duckdb-mysql#394](https://github.com/duckdb/duckdb-mysql/issues/394)); for that, koality reads the column types of each
+[duckdb-mysql#394](https://github.com/duckdb/duckdb-mysql/issues/394), fixed upstream by
+[duckdb-mysql#396](https://github.com/duckdb/duckdb-mysql/pull/396): not yet in the `core` build for DuckDB 2.0.1, in
+the [nightly build](../configuration.md#nightly-extension-builds)); for that, koality reads the column types of each
 table with a filter other than a date filter once per run (a `SELECT * ... LIMIT 0`). So is a filter on a `JSON` or
 `TIME` column, which the extension reads as `VARCHAR`, a `TINYINT(1)`, which it reads as `BOOLEAN` (a stored 2 is
 `true`), or a `BIT`, which it reads as `BLOB`: MySQL would compare the value as JSON (no string equals a JSON value), as

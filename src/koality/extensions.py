@@ -1,8 +1,9 @@
 # Copyright (c) 2026 koality maintainers
 """DuckDB extensions declared in a config's `extensions`: installed once, loaded for every run.
 
-An extension is only downloaded if it isn't installed in the extension directory yet, so a run needs no network
-access once `koality setup` installed the extensions, e.g. while building a Docker image.
+An extension is only downloaded if it isn't installed in the extension directory yet, or is installed from another
+repository than the one the config names, so a run needs no network access once `koality setup` installed the
+extensions, e.g. while building a Docker image.
 """
 
 import contextlib
@@ -87,22 +88,49 @@ def load_extensions(
     *,
     force_install: bool = False,
     install_hint: str = _RUN_INSTALL_HINT,
+    reinstall_required: bool = False,
 ) -> list[ExtensionStatus]:
     """Install each extension that isn't installed yet (or each one, with `force_install`), then load it.
 
-    `install_hint` is appended to the error when an extension can't be installed.
+    One installed from another repository than the one `extension.repository` names is reinstalled from that; if that
+    fails (e.g. offline, or on Windows over a copy the process loaded), the installed copy is loaded, with a warning,
+    unless `reinstall_required` (`koality setup`'s). `install_hint` is appended to the error when an extension can't
+    be installed.
 
     Raises:
         ExtensionError: If an extension can't be downloaded (e.g. offline) or doesn't load with this DuckDB version.
 
     """
+    extensions = _merged(duckdb_client, extensions)
     statuses = []
     for extension in extensions:
-        install_mode = _install_mode(duckdb_client, extension.name)
+        installs = _installs(duckdb_client, extension.name)
         # Extensions built into DuckDB (e.g. parquet) can't be reinstalled
-        install = install_mode is None or (force_install and install_mode != "STATICALLY_LINKED")
-        if install:
-            _install(duckdb_client, extension, force_install=force_install, install_hint=install_hint)
+        built_in = any(install_mode == "STATICALLY_LINKED" for install_mode, _ in installs)
+        other = None if force_install or built_in else _other_repository(duckdb_client, extension, installs)
+        if other is not None:
+            log.info(
+                "Reinstalling DuckDB extension '%s' from %s, as configured: it was installed from %s",
+                extension.name,
+                extension.repository,
+                other,
+            )
+        install = not installs or (force_install and not built_in) or other is not None
+        try:
+            if install:
+                _install(
+                    duckdb_client,
+                    extension,
+                    force_install=force_install or other is not None,
+                    install_hint=install_hint,
+                )
+        except ExtensionError as e:
+            # Not if it was interrupted, e.g. by a stop signal (`interrupt_connections`)
+            if other is None or reinstall_required or isinstance(e.__cause__, duckdb.InterruptException):
+                raise
+            # As before koality reinstalled it: a run that loaded the installed copy keeps working
+            log.warning("Loading DuckDB extension '%s' installed from %s instead: %s", extension.name, other, e)
+            install = False
         try:
             _load(duckdb_client, extension)
         except duckdb.Error as e:
@@ -118,19 +146,89 @@ def load_extensions(
     return statuses
 
 
-def _install_mode(duckdb_client: duckdb.DuckDBPyConnection, name: str) -> str | None:
-    """Return how `name` (or the extension it is an alias of, e.g. sqlite_scanner for sqlite) is installed, or None.
+def _merged(duckdb_client: duckdb.DuckDBPyConnection, extensions: Iterable[ExtensionConfig]) -> list[ExtensionConfig]:
+    """Return `extensions` with each declared once, by DuckDB's name of it (e.g. sqlite_scanner for sqlite).
 
-    The install mode is e.g. REPOSITORY for a downloaded extension, or STATICALLY_LINKED for one built into DuckDB.
+    An extension declared with a repository and without is installed from the repository (and loaded once, its build);
+    with two repositories, each would reinstall it over the other's on every run, which is refused.
+
+    Raises:
+        ExtensionError: If an extension is declared with two repositories.
+
+    """
+    names = {
+        alias.lower(): extension_name.lower()
+        for extension_name, aliases in duckdb_client.execute(
+            "SELECT extension_name, aliases FROM duckdb_extensions()",
+        ).fetchall()
+        for alias in (extension_name, *aliases)
+    }
+    merged: dict[str, ExtensionConfig] = {}
+    for extension in extensions:
+        name = names.get(extension.name.lower(), extension.name.lower())
+        first = merged.setdefault(name, extension)
+        if extension.repository is None or first is extension:
+            continue
+        if first.repository is None:
+            merged[name] = extension
+        elif first.repository.lower() != extension.repository.lower():
+            msg = (
+                f"DuckDB extension '{extension.name}' is declared with two repositories, {first.repository} and "
+                f"{extension.repository}: declare it once."
+            )
+            raise ExtensionError(msg)
+    return list(merged.values())
+
+
+def _installs(duckdb_client: duckdb.DuckDBPyConnection, name: str) -> list[tuple[str, str]]:
+    """Return how and where from `name` (or the extension it is an alias of, e.g. sqlite_scanner) is installed.
+
+    One (install mode, repository) per installed copy, none if it isn't installed. The install mode is e.g. REPOSITORY
+    for a downloaded extension, or STATICALLY_LINKED for one built into DuckDB; the repository is DuckDB's
+    `installed_from`, e.g. core, or the URL or path it was installed from ('' if not known).
     """
     name = name.lower()
     rows = duckdb_client.execute(
-        "SELECT extension_name, aliases, install_mode FROM duckdb_extensions() WHERE installed",
+        "SELECT extension_name, aliases, install_mode, installed_from FROM duckdb_extensions() WHERE installed",
     ).fetchall()
-    for extension_name, aliases, install_mode in rows:
-        if name in {extension_name.lower(), *(alias.lower() for alias in aliases)}:
-            return install_mode or ""
-    return None
+    return [
+        (install_mode or "", installed_from or "")
+        for extension_name, aliases, install_mode, installed_from in rows
+        if name in {extension_name.lower(), *(alias.lower() for alias in aliases)}
+    ]
+
+
+def _other_repository(
+    duckdb_client: duckdb.DuckDBPyConnection,
+    extension: ExtensionConfig,
+    installs: list[tuple[str, str]],
+) -> str | None:
+    """Return the repository `extension` is installed from if the config names another one, None otherwise.
+
+    DuckDB keeps an installed extension, e.g. one it installed from core when it was first used (an `ATTACH` of
+    `TYPE mysql`), so a config's repository (e.g. core_nightly, for a fix not released yet) would be left unused.
+    A repository DuckDB knows is compared by its URL, as DuckDB records an install from its URL by its name; a copy
+    whose repository isn't known is kept.
+    """
+    repositories = [repository for _, repository in installs]
+    if extension.repository is None or not installs or not all(repositories):
+        return None
+    urls = {
+        name.lower(): url
+        for name, url in duckdb_client.execute(
+            "SELECT repository_name, prefix FROM duckdb_extension_repositories()",
+        ).fetchall()
+    }
+
+    def url(repository: str) -> str:
+        url = urls.get(repository.lower(), repository).rstrip("/")
+        # e.g. https://extensions.duckdb.org for core's http://extensions.duckdb.org
+        web = re.match(r"(?i)https?://([^/]*)(.*)", url)
+        return f"//{web[1].lower()}{web[2]}" if web else url
+
+    if url(extension.repository) in {url(repository) for repository in repositories}:
+        return None
+    return repositories[0]
 
 
 def _load(duckdb_client: duckdb.DuckDBPyConnection, extension: ExtensionConfig) -> None:

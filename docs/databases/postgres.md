@@ -94,11 +94,13 @@ to `database_setup`. Other settings of the extension, e.g. its connection pool, 
 A filter with negative infinity (e.g. `x > -inf`, to leave out non-finite values) isn't sent to Postgres: the extension
 sends it as `'inf'`. DuckDB applies it to the fetched rows, and a check with it isn't computed at the source with
 `aggregate_at_source` ([#704](https://github.com/ottogroup/koality/issues/704),
-[duckdb-postgres#687](https://github.com/duckdb/duckdb-postgres/issues/687)). So is a text value with a backslash, which
+[duckdb-postgres#687](https://github.com/duckdb/duckdb-postgres/issues/687), fixed upstream by
+[duckdb-postgres#692](https://github.com/duckdb/duckdb-postgres/pull/692)). So is a text value with a backslash, which
 the extension doesn't escape, and which Postgres reads as an escape with `standard_conforming_strings` off
 ([#716](https://github.com/ottogroup/koality/issues/716)); a filter on a `real` column, which the extension compares in
 double precision, where the stored `0.1` isn't `0.1` ([#702](https://github.com/ottogroup/koality/issues/702),
-[duckdb-postgres#688](https://github.com/duckdb/duckdb-postgres/issues/688)); and one on an ENUM column, whose `=`, `!=`
+[duckdb-postgres#688](https://github.com/duckdb/duckdb-postgres/issues/688), fixed upstream by
+[duckdb-postgres#693](https://github.com/duckdb/duckdb-postgres/pull/693)); and one on an ENUM column, whose `=`, `!=`
 or one-value `IN` the extension can't push down ([#705](https://github.com/ottogroup/koality/issues/705),
 [duckdb-postgres#628](https://github.com/duckdb/duckdb-postgres/issues/628)); and one on a `numeric` without precision
 (or of more than 38 digits), which the extension reads as `DOUBLE` and Postgres compares as the exact number, where
@@ -132,7 +134,11 @@ a domain over one, is handled as on SQL Server: an `=`, `IN` or (on `citext`) `L
 fetched rows again, the others are applied in DuckDB only, and a check with it isn't computed at the source; koality
 looks these columns up in `pg_attribute` with `postgres_query`
 ([#706](https://github.com/ottogroup/koality/issues/706),
-[duckdb-postgres#689](https://github.com/duckdb/duckdb-postgres/issues/689)).
+[duckdb-postgres#689](https://github.com/duckdb/duckdb-postgres/issues/689), fixed upstream by
+[duckdb-postgres#694](https://github.com/duckdb/duckdb-postgres/pull/694)). The three fixes upstream aren't in the
+`core` build for DuckDB 2.0.1 yet; they were merged into the extension's `main` on 2026-12-18, so a
+[nightly build](../configuration.md#nightly-extension-builds) (`core_nightly`) made after that has them. Koality's
+workarounds are right with either build.
 
 The extension reads more of Postgres's types as `VARCHAR`, e.g. `json`, `jsonb`, `xml`, `inet`, `cidr`, `macaddr`,
 `money`, `tsvector`, range types and `pg_lsn`, which Postgres compares as their type, or can't compare with text at all
