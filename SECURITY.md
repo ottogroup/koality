@@ -17,7 +17,9 @@ advisory and the changelog unless you'd rather not be named.
 ## Supported versions
 
 koality follows [Semantic Versioning](https://semver.org/). Security fixes go into the latest release of the current
-major version (1.x), published to PyPI; earlier releases get no backports, so upgrade to the latest 1.x release.
+major version (2.x), published to PyPI; earlier releases get no backports, so upgrade to the latest 2.x release. 1.x
+gets no more releases, security fixes included, since 2.0.0:
+[Upgrading from 1.x](https://ottogroup.github.io/koality/upgrading/) lists what to change.
 
 ## Trust model
 

@@ -16,10 +16,19 @@ Types of changes:
 
 ## [Unreleased]
 
-koality 2.0 is the first major release since 1.0. **Upgrading from 1.1.0:** the [upgrade
-guide](https://ottogroup.github.io/koality/upgrading/) lists what changes for a 1.1.0 setup and what to do. The entries
-marked **BREAKING**, each first in its section, are those that need you to act. Fixed lists the fixes of 1.1.0; a fix of
-what's new in this release is part of its entry, by its link.
+## [2.0.0] - 2026-12-19
+
+koality 2.0 is the first major release since 1.0. It has 6 new check types (29 in all): `ValueSetCheck`, which replaces
+the removed `ValuesInSetCheck`, `DistinctRatioCheck`, `DateGapCheck`, `RowDiffCheck`, `RelChangeCheck` and `LagCheck`.
+It adds backends for Snowflake and Amazon Redshift, tested support for MySQL, MariaDB, SQL Server, ClickHouse, Oracle,
+DuckLake and Delta tables, a configuration's `variables`, `include` and `time_zone`, a result per identifier value
+(`each`), runs over a range of days (`--from`/`--to`), selecting the checks to run, and alerts on changes only.
+
+**Upgrading from 1.1.0:** replace each `ValuesInSetCheck`, which every configuration of 1.x's `koality init` has, with
+a `ValueSetCheck` with `direction: values_in_set`. The [upgrade guide](https://ottogroup.github.io/koality/upgrading/)
+lists what else changes for a 1.1.0 setup and what to do. The entries marked **BREAKING**, each first in its section,
+are those that need you to act. Fixed lists the fixes of 1.1.0; a fix of what's new in this release is part of its
+entry, by its link.
 
 ### Added
 
@@ -2408,7 +2417,8 @@ koality needs DuckDB 2 (`duckdb>=2.0.1,<3`).
 - GitHub Actions workflows for CI/CD and releases
 - Use common `defaults` key instead of `global_defaults` and `default_args`
 
-[Unreleased]: https://github.com/ottogroup/koality/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/ottogroup/koality/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/ottogroup/koality/compare/v1.1.0...v2.0.0
 [1.1.0]: https://github.com/ottogroup/koality/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/ottogroup/koality/compare/v0.14.0...v1.0.0
 [0.14.0]: https://github.com/ottogroup/koality/compare/v0.13.3...v0.14.0

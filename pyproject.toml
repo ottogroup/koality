@@ -1,52 +1,57 @@
 [project]
 name = "koality"
-version = "1.1.0"
+version = "2.0.0"
 authors = [
     { name = "Team PiT @ Otto Group data.works GmbH" },
     { name = "Norbert Maager" },
     { name = "Benjamin Gutzmann", email = "benjamin.gutzmann@pm.me" },
     { name = "Michel Lentzler" }
 ]
-description = "Library for data checks and data quality monitoring based on duckdb."
+description = "Data quality monitoring: checks in YAML, run by DuckDB on BigQuery, Snowflake, PostgreSQL, S3 and more."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE.md"]
 keywords = [
     "data-quality",
     "data-validation",
-    "duckdb",
-    "data-checks",
-    "data-monitoring",
-    "etl",
-    "data-pipeline",
-    "data-engineering",
-    "data-testing",
-    "data-profiling",
     "data-observability",
+    "data-monitoring",
+    "data-testing",
+    "data-engineering",
+    "data-pipeline",
+    "duckdb",
     "sql",
-    "analytics",
-    "data-warehouse",
-    "cli",
     "yaml",
-    "pydantic",
+    "cli",
+    "bigquery",
+    "snowflake",
+    "postgresql",
+    "mysql",
+    "sql-server",
+    "clickhouse",
+    "redshift",
+    "iceberg",
+    "parquet",
 ]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Environment :: Console",
     "Intended Audience :: Developers",
-    "Intended Audience :: Science/Research",
+    "Intended Audience :: Information Technology",
     "Operating System :: OS Independent",
     "Programming Language :: Python",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
     "Programming Language :: Python :: 3.15",
+    "Programming Language :: Python :: Implementation :: CPython",
     "Programming Language :: SQL",
     "Topic :: Database",
-    "Topic :: Scientific/Engineering",
     "Topic :: Software Development :: Quality Assurance",
     "Topic :: Software Development :: Testing",
+    "Topic :: System :: Monitoring",
     "Typing :: Typed",
 ]
 requires-python = ">=3.12"
@@ -59,8 +64,10 @@ dependencies = [
 ]
 
 [project.urls]
-Repository = "https://github.com/ottogroup/koality/"
 Documentation = "https://ottogroup.github.io/koality/"
+Changelog = "https://github.com/ottogroup/koality/blob/main/CHANGELOG.md"
+"Upgrade guide" = "https://ottogroup.github.io/koality/upgrading/"
+Repository = "https://github.com/ottogroup/koality"
 Issues = "https://github.com/ottogroup/koality/issues"
 Releases = "https://github.com/ottogroup/koality/releases"
 

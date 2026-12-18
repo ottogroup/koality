@@ -18,7 +18,7 @@ uv add koality
 
 ### Verifying a release
 
-Releases after 1.1.0 come with attestations that their wheel and sdist were built from
+Releases from 2.0.0 on come with attestations that their wheel and sdist were built from
 [ottogroup/koality](https://github.com/ottogroup/koality) by its `Release` workflow (`.github/workflows/release.yml`).
 A file's details on PyPI (Download files → view details) show its provenance; to verify a file's
 [PEP 740](https://peps.python.org/pep-0740/) attestation on PyPI, pass its name after `pypi:` (or a downloaded file's
