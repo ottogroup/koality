@@ -491,6 +491,10 @@ what's new in this release is part of its entry, by its link.
   value that fills the lowest bin (e.g. of most prices), it's as before
   ([#863](https://github.com/ottogroup/koality/issues/863), [#872](https://github.com/ottogroup/koality/issues/872))
 
+- `poe test`, `poe test_unit` and `poe test_integration` run on a worker per CPU (pytest-xdist's `-n auto`), as does
+  CI's test job; `-n 0` runs them serially, e.g. to debug (`poe test -n 0 --pdb`). `poe test_services` and the live
+  tests stay serial ([#942](https://github.com/ottogroup/koality/issues/942))
+
 ### Deprecated
 
 - `ValuesInSetCheck`, removed in koality 3.0: use `ValueSetCheck` with `direction: values_in_set`, whose metric name
