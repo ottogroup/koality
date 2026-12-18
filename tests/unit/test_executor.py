@@ -1788,6 +1788,7 @@ def test_a_fetched_malformed_column_is_kept_as_written() -> None:
     ],
 )
 def test_a_two_table_check_s_side_at_a_source_comparing_text_by_a_collation_fetches_its_rows(
+    monkeypatch: pytest.MonkeyPatch,
     check: dict[str, Any],
     selected: str,
 ) -> None:
@@ -1821,6 +1822,9 @@ def test_a_two_table_check_s_side_at_a_source_comparing_text_by_a_collation_fetc
     )
     (two_table_check,) = create_checks(config)
     collated = DuckDBBackend(duckdb.connect(), "mart", _provider("mssql"))
+    if check["check_type"] == "ReconciliationCheck":
+        # Looked up for its aggregate's columns
+        monkeypatch.setattr(collated, "columns", lambda _table: ["d", "shop", "status"])
     exact = DuckDBBackend(duckdb.connect(), "mart", _provider("postgres"))
 
     query, of_rows = remote_fetch(two_table_check, "right", collated)
@@ -1865,6 +1869,9 @@ ORDERS_COLUMNS = ["d", "status", "Amount", "my col", "group", "info", "x", "sum"
         # The row itself, or no column of the table
         ("COUNT(DISTINCT orders)", None),
         ("SUM(nope)", None),
+        # SQL DuckDB can't run as it is, e.g. a macro of database_setup, whose columns its parse doesn't show
+        ("net()", None),
+        ("COUNTIF(REGEXP_CONTAINS(status, 'a'))", None),
     ],
 )
 def test_the_columns_an_aggregate_references_are_those_duckdb_binds(
@@ -1877,6 +1884,17 @@ def test_the_columns_an_aggregate_references_are_those_duckdb_binds(
     monkeypatch.setattr(backend, "columns", lambda _table: ORDERS_COLUMNS)
 
     assert _aggregate_columns(aggregate, "sales.orders", backend) == columns
+
+
+@pytest.mark.unit
+def test_a_column_named_as_a_session_value_is_fetched_if_the_table_has_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """DuckDB binds the column `current_date` of a table that has one, else the session's date."""
+    backend = DuckDBBackend(duckdb.connect(), "mart", _provider("mssql"))
+    monkeypatch.setattr(backend, "columns", lambda _table: ["d", "current_date"])
+
+    assert _aggregate_columns("MAX(current_date - d)", "orders", backend) == ["current_date", "d"]
+    monkeypatch.setattr(backend, "columns", lambda _table: ["d"])
+    assert _aggregate_columns("MAX(current_date - d)", "orders", backend) == ["d"]
 
 
 @pytest.mark.unit
@@ -1901,6 +1919,8 @@ def test_the_columns_an_aggregate_references_are_fetched_as_stored(monkeypatch: 
 
     monkeypatch.setattr(backend, "columns", missing)
     assert _aggregate_columns("SUM(a)", "orders", backend) is None
+    # Nor without columns: a filter's expression would be fetched as written
+    assert _aggregate_columns("COUNT(*)", "orders", backend) is None
     known = functools.partial(_aggregate_columns, table="sales.orders", backend=backend, columns_known=False)
     assert known('SUM("Amount") + SUM(orders.x) + MAX(info.shop)') == ['"Amount"', "info", "x"]
     assert known("COUNT(DISTINCT orders)") is None

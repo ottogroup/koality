@@ -1904,40 +1904,43 @@ def _aggregate_columns(
 
     By DuckDB's parse, each as DuckDB binds it on the fetched rows, named as the table (`_stage_on_rows`): a struct
     field's column (`info` of `info.shop`), the table's column `x` of `orders.x` (else the struct `orders`'s field); not
-    a lambda's parameter or a name DuckDB reads without a table (e.g. `current_date`). Each is one of the table's
-    columns (`Backend.columns`), ignoring case as DuckDB does, written as stored, quoted unless the source reads it
-    unquoted so (`Backend.stored_name`, e.g. Snowflake's `"Amount"`). [] of an aggregate without columns, e.g.
-    `COUNT(*)`; None of SQL DuckDB can't parse, with a subquery, a star (`COLUMNS(*)`) or a position (`#2`), or one of
-    a reference that isn't one column of the table (e.g. `orders`, the row itself, or of columns told apart by case),
-    or if the columns can't be looked up. Without `columns_known` (`koality explain` without a connection), each as
-    the aggregate writes it.
+    a lambda's parameter, nor a name DuckDB reads without a table (e.g. `current_date`) unless the table has such a
+    column. Each is one of the table's columns (`Backend.columns`), ignoring case as DuckDB does, written as stored,
+    quoted unless the source reads it unquoted so (`Backend.stored_name`, e.g. Snowflake's `"Amount"`). [] of an
+    aggregate without columns, e.g. `COUNT(*)`. None of SQL DuckDB can't run as it is (`is_duckdb_sql`, e.g. a macro of
+    `database_setup`, whose columns its parse doesn't show), with a subquery, a star (`COLUMNS(*)`) or a position
+    (`#2`), or of a reference that isn't one column of the table (e.g. `orders`, the row itself, or of columns told
+    apart by case), or if the table's columns can't be looked up. Without `columns_known` (`koality explain` without a
+    connection), each as the aggregate writes it.
     """
-    parsed = _parsed_value(aggregate)
+    parsed = _parsed_value(aggregate) if is_duckdb_sql(aggregate) else None
     if parsed is None or any(
         expression.get("class") in {"SUBQUERY", "STAR", "POSITIONAL_REFERENCE"} for expression in _json_objects(parsed)
     ):
         return None
-    references = [names for names in _column_references(parsed, frozenset()) if not _is_session_value(names, aggregate)]
     alias = _table_qualifiers(table, direct=False)
-    # A reference qualified with the table's name: its column first, as DuckDB binds it
-    candidates = [
-        [names[1], names[0]] if len(names) > 1 and (names[0].lower(),) == alias else [names[0]] for names in references
+    # Each with the names it may read: of one qualified with the table's name, its column first, as DuckDB binds it
+    references = [
+        ([names[1], names[0]] if len(names) > 1 and (names[0].lower(),) == alias else [names[0]])
+        for names in _column_references(parsed, frozenset())
     ]
+    # Whether DuckDB reads it without a table, unless the table has such a column
+    session = [len(names) == 1 and _is_session_value(names, aggregate) for names in references]
     if not columns_known:
         if any(len(names) == 1 and (names[0].lower(),) == alias for names in references):
             return None
-        return sorted({_written_name(names[0], aggregate) for names in candidates})
-    return _stored_columns(candidates, table, backend)
+        written = (names[0] for names, of_session in zip(references, session, strict=True) if not of_session)
+        return sorted({_written_name(name, aggregate) for name in written})
+    return _stored_columns(list(zip(references, session, strict=True)), table, backend)
 
 
-def _stored_columns(candidates: list[list[str]], table: str, backend: Backend) -> list[str] | None:
-    """Return the column of `table` at `backend` of each of `candidates`, the first of its names it has.
+def _stored_columns(references: list[tuple[list[str], bool]], table: str, backend: Backend) -> list[str] | None:
+    """Return the column of `table` at `backend` of each of `references`, the first of its names it has.
 
-    Found ignoring case, as DuckDB does, and written as `_fetched_name` writes it; None if one has none or more than one
-    (told apart by case) or if the columns can't be looked up. [] without candidates, without a lookup.
+    Found ignoring case, as DuckDB does, and written as `_fetched_name` writes it; none of one DuckDB reads without a
+    table (its second) that the table hasn't. None if another has none or more than one (told apart by case), or if the
+    columns can't be looked up, also without references: a filter's expression would be fetched as written.
     """
-    if not candidates:
-        return []
     try:
         listed = backend.columns(table)
     except (duckdb.Error, DatabaseError) as e:
@@ -1949,8 +1952,10 @@ def _stored_columns(candidates: list[list[str]], table: str, backend: Backend) -
     for column in listed:
         stored.setdefault(column.lower(), []).append(column)
     columns = set()
-    for names in candidates:
+    for names, of_session in references:
         found = next((stored[name.lower()] for name in names if name.lower() in stored), [])
+        if not found and of_session:
+            continue
         if len(found) != 1:
             return None
         columns.add(_fetched_name(found[0], backend))

@@ -185,12 +185,14 @@ translates. Where it compares text by a collation (SQL Server, see its
 [page](../databases/sqlserver.md#what-sql-server-runs)), a side with a filter on a text value is computed in DuckDB
 instead, on its rows fetched from there: its `columns_left` or `columns_right` and the filters' columns; without them,
 the table's columns its aggregate references, as DuckDB binds them (ignoring case), and all columns only if they can't
-be told: SQL DuckDB can't parse, a subquery, a star (`COLUMNS(*)`) or a position (`#2`), a name that isn't one column of
-the table (e.g. the row itself, `COUNT(DISTINCT orders)`), or if the table's columns can't be looked up
-([#968](https://github.com/ottogroup/koality/issues/968)). Its aggregate may then qualify a column with the table's name (`orders.amount`), not with its schema
-([#528](https://github.com/ottogroup/koality/issues/528)). So too a side in BigQuery or Snowflake with a filter those
-apply otherwise than DuckDB: a text filter on a collated column, in Snowflake also one with `!=`, `NOT IN`,
-`NOT LIKE`, `<`, `<=`, `>` or `>=` on any text column, or in BigQuery `>`/`>=` a number on a `FLOAT64` column
+be told: SQL DuckDB can't run as it is (e.g. a macro of `database_setup`, whose columns it doesn't show), a subquery, a
+star (`COLUMNS(*)`) or a position (`#2`), a name that isn't one column of the table (e.g. the row itself,
+`COUNT(DISTINCT orders)`), or if the table's columns can't be looked up
+([#968](https://github.com/ottogroup/koality/issues/968)). Its aggregate may then qualify a column with the table's
+name (`orders.amount`), not with its schema ([#528](https://github.com/ottogroup/koality/issues/528)). So too a side
+in BigQuery or Snowflake with a filter those apply otherwise than DuckDB: a text filter on a collated column, in
+Snowflake also one with `!=`, `NOT IN`, `NOT LIKE`, `<`, `<=`, `>` or `>=` on any text column, or in BigQuery
+`>`/`>=` a number on a `FLOAT64` column
 ([#754](https://github.com/ottogroup/koality/issues/754), [#756](https://github.com/ottogroup/koality/issues/756),
 [#963](https://github.com/ottogroup/koality/issues/963)).
 So too a side in BigQuery or Snowflake whose aggregate reads a column of a collation (e.g. `COUNT(DISTINCT status)` or
