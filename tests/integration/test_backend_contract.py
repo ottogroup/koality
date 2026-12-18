@@ -4692,10 +4692,18 @@ def test_a_filter_value_with_a_backslash_at_clickhouse_selects_duckdb_s_rows(
     assert values == {"equal": 2.0, "not_equal": 3.0, "trailing": 1.0, "like": 3.0, "injected": 1.0}
 
 
-def _values_per_filter(setup: str, table: str, filters: dict, make_executor: Callable, *, at_source: bool) -> dict:
+def _values_per_filter(
+    setup: str,
+    table: str,
+    filters: dict,
+    make_executor: Callable,
+    *,
+    at_source: bool,
+    accessor: str = "src",
+) -> dict:
     """Return a CountCheck's value of `table` per filter, a run each (several checks' filters are fetched ORed).
 
-    "no rows" for a filter selecting none (its result is `data_exists`).
+    "no rows" for a filter selecting none (its result is `data_exists`). Without an `accessor`, of `src.<table>`.
     """
     values = {}
     for name, single_filter in filters.items():
@@ -4704,8 +4712,12 @@ def _values_per_filter(setup: str, table: str, filters: dict, make_executor: Cal
             {
                 "name": "pushed-filters",
                 "database_setup": setup,
-                "database_accessor": "src",
-                "defaults": {"table": table, "filters": DATE_FILTER, "aggregate_at_source": at_source},
+                "database_accessor": accessor,
+                "defaults": {
+                    "table": table if accessor else f"src.{table}",
+                    "filters": DATE_FILTER,
+                    "aggregate_at_source": at_source,
+                },
                 "check_bundles": [{"name": "b", "checks": [{**check, "lower_threshold": 0}]}],
             },
         )
@@ -4715,6 +4727,185 @@ def _values_per_filter(setup: str, table: str, filters: dict, make_executor: Cal
         (result,) = executor.result_dicts
         values[name] = "no rows" if result["METRIC_NAME"] == "data_exists" else result["VALUE"]
     return values
+
+
+# Filters on columns of Postgres's own types that DuckDB reads as VARCHAR, compared as text there
+# (https://github.com/ottogroup/koality/issues/885); the rows are ('{"type": "order"}', '9.0.0.1', -1),
+# ('{"type": "refund"}', '10.0.0.1', 2) and ('{"type": "order"}', '192.168.0.1', 10), read as text with `/32` and `$`
+POSTGRES_OWN_TYPE_FILTERS = {
+    "json_like": ({"column": "payload", "operator": "LIKE", "value": '{"type": "order"%'}, 2.0),
+    "json_equal": ({"column": "payload", "value": '{"type": "refund"}'}, 1.0),
+    "inet_at_least": ({"column": "client", "operator": ">=", "value": "10.0.0.1/32"}, 3.0),
+    "inet_like": ({"column": "client", "operator": "LIKE", "value": "1%"}, 2.0),
+    "money_below": ({"column": "price", "operator": "<", "value": "$2.00"}, 1.0),
+    "money_like": ({"column": "price", "operator": "LIKE", "value": "$%"}, 2.0),
+}
+
+
+@pytest.mark.services
+@pytest.mark.parametrize("accessor", ["src", ""])
+@pytest.mark.parametrize("at_source", [False, True])
+def test_a_filter_on_a_postgres_column_of_its_own_type_selects_duckdb_s_rows(
+    at_source: bool,  # noqa: FBT001
+    accessor: str,
+    postgres_service: Service,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """A json, inet or money column, read as VARCHAR, is filtered as text, and a join on one doesn't fail.
+
+    Postgres would compare the value as the column's type, or fail (https://github.com/ottogroup/koality/issues/885).
+    """
+    setup = postgres_service.database_setup
+    statements = (
+        "DROP TABLE IF EXISTS typed",
+        "DROP TABLE IF EXISTS clients",
+        "CREATE TABLE typed (d DATE, payload jsonb, client inet, price money)",
+        (
+            "INSERT INTO typed VALUES ('2024-01-10', '{\"type\": \"order\"}', '9.0.0.1', -1), "
+            "('2024-01-10', '{\"type\": \"refund\"}', '10.0.0.1', 2), "
+            "('2024-01-10', '{\"type\": \"order\"}', '192.168.0.1', 10)"
+        ),
+        "CREATE TABLE clients (client inet)",
+        "INSERT INTO clients VALUES ('10.0.0.1')",
+    )
+    conn = _connect(setup)
+    try:
+        for statement in statements:
+            conn.execute(f"CALL postgres_execute('src', {sql_literal(statement)})")
+    finally:
+        conn.close()
+    filters = {name: single for name, (single, _) in POSTGRES_OWN_TYPE_FILTERS.items()}
+
+    values = _values_per_filter(setup, "typed", filters, make_executor, at_source=at_source, accessor=accessor)
+
+    assert values == {name: value for name, (_, value) in POSTGRES_OWN_TYPE_FILTERS.items()}
+    prefix = "" if accessor else "src."
+    config = Config.model_validate(
+        {
+            "name": "joined",
+            "database_setup": setup,
+            "database_accessor": accessor,
+            "defaults": {"aggregate_at_source": at_source},
+            "check_bundles": [
+                {
+                    "name": "b",
+                    "checks": [
+                        {
+                            "check_type": "MatchRateCheck",
+                            "left_table": f"{prefix}typed",
+                            "right_table": f"{prefix}clients",
+                            "join_columns": ["client"],
+                            "check_column": "client",
+                            "filters_left": DATE_FILTER,
+                            "lower_threshold": 0,
+                        },
+                    ],
+                },
+            ],
+        },
+    )
+    executor = make_executor(config)
+    executor.run()
+    assert [(r["METRIC_NAME"], r.get("VALUE")) for r in executor.result_dicts] == [("client_matchrate", 1 / 3)]
+
+
+# Filters on MySQL's JSON and TIME columns, read as VARCHAR, a TINYINT(1), read as BOOLEAN, and a BIT, read as BLOB
+# (https://github.com/ottogroup/koality/issues/898, https://github.com/ottogroup/koality/issues/911); the rows are of
+# the orders and the refund at 00:30, 09:00 and 100:00 hours, with the states 0, 1 and 2 and the flags 1, 65 ('A') and
+# 200
+MYSQL_OWN_TYPE_FILTERS = {
+    "json_like": ({"column": "payload", "operator": "LIKE", "value": '{"type": "order"%'}, 2.0),
+    "json_equal": ({"column": "payload", "value": '{"type": "refund"}'}, 1.0),
+    # As text, '100:00:00' is before '10:00:00'
+    "time_below": ({"column": "duration", "operator": "<", "value": "10:00:00"}, 3.0),
+    "time_like": ({"column": "duration", "operator": "LIKE", "value": "1%"}, 1.0),
+    "active": ({"column": "state", "value": True}, 2.0),
+    "states": ({"column": "state", "operator": "IN", "value": [True, False]}, 3.0),
+    "bit_equal": ({"column": "flags", "value": "A"}, 1.0),
+    "bit_below": ({"column": "flags", "operator": "<", "value": "A"}, 1.0),
+}
+
+
+@pytest.mark.services
+@pytest.mark.parametrize("service", ["mysql_service", "mariadb_service"])
+@pytest.mark.parametrize("accessor", ["src", ""])
+@pytest.mark.parametrize("at_source", [False, True])
+def test_a_filter_on_a_mysql_column_of_its_own_type_selects_duckdb_s_rows(
+    service: str,
+    at_source: bool,  # noqa: FBT001
+    accessor: str,
+    request: pytest.FixtureRequest,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """A JSON, TIME, TINYINT(1) or BIT column is filtered as DuckDB reads it, not as MySQL's type.
+
+    Also by a count of rows without an accessor, which otherwise runs at the source
+    (https://github.com/ottogroup/koality/issues/898, https://github.com/ottogroup/koality/issues/911).
+    """
+    setup = request.getfixturevalue(service).database_setup
+    statements = (
+        "DROP TABLE IF EXISTS typed",
+        "CREATE TABLE typed (d DATE, payload JSON, duration TIME, state TINYINT(1), flags BIT(8))",
+        (
+            "INSERT INTO typed VALUES ('2024-01-10', '{\"type\": \"order\"}', '00:30:00', 0, 1), "
+            "('2024-01-10', '{\"type\": \"refund\"}', '09:00:00', 1, 65), "
+            "('2024-01-10', '{\"type\": \"order\"}', '100:00:00', 2, 200)"
+        ),
+    )
+    conn = _connect(setup)
+    try:
+        for statement in statements:
+            conn.execute(f"CALL mysql_execute('src', {sql_literal(statement)})")
+    finally:
+        conn.close()
+    filters = {name: single for name, (single, _) in MYSQL_OWN_TYPE_FILTERS.items()}
+
+    values = _values_per_filter(setup, "typed", filters, make_executor, at_source=at_source, accessor=accessor)
+
+    assert values == {name: value for name, (_, value) in MYSQL_OWN_TYPE_FILTERS.items()}
+
+
+# Filters on SQL Server's text, ntext and xml columns, which it can't compare with a value
+# (https://github.com/ottogroup/koality/issues/902); the rows are of the kinds order, refund and order, the labels
+# order, Refund and x, and the docs <a/>, <b/> and <a/>
+SQLSERVER_OWN_TYPE_FILTERS = {
+    "text_equal": ({"column": "kind", "value": "order"}, 2.0),
+    "ntext_in": ({"column": "label", "operator": "IN", "value": ["order", "x"]}, 2.0),
+    "xml_equal": ({"column": "doc", "value": "<b/>"}, 1.0),
+    "xml_like": ({"column": "doc", "operator": "LIKE", "value": "<a%"}, 2.0),
+}
+
+
+@pytest.mark.services
+@pytest.mark.parametrize("accessor", ["src", ""])
+@pytest.mark.parametrize("at_source", [False, True])
+def test_a_filter_on_a_sql_server_text_ntext_or_xml_column_selects_duckdb_s_rows(
+    at_source: bool,  # noqa: FBT001
+    accessor: str,
+    sqlserver_service: Service,
+    make_executor: Callable[[Config], CheckExecutor],
+) -> None:
+    """It doesn't stop the run (https://github.com/ottogroup/koality/issues/902)."""
+    setup = sqlserver_service.database_setup
+    statements = (
+        "DROP TABLE IF EXISTS notes",
+        "CREATE TABLE notes (d date, kind text, label ntext, doc xml)",
+        (
+            "INSERT INTO notes VALUES ('2024-01-10', 'order', 'order', '<a/>'), "
+            "('2024-01-10', 'refund', 'Refund', '<b/>'), ('2024-01-10', 'order', 'x', '<a/>')"
+        ),
+    )
+    conn = _connect(setup)
+    try:
+        for statement in statements:
+            conn.execute("SELECT mssql_exec('src', ?)", [statement]).fetchall()
+    finally:
+        conn.close()
+    filters = {name: single for name, (single, _) in SQLSERVER_OWN_TYPE_FILTERS.items()}
+
+    values = _values_per_filter(setup, "notes", filters, make_executor, at_source=at_source, accessor=accessor)
+
+    assert values == {name: value for name, (_, value) in SQLSERVER_OWN_TYPE_FILTERS.items()}
 
 
 # Filters with negative infinity, which the postgres extension sends as 'inf'; the rows are -inf, inf twice, 1.5, 2.5

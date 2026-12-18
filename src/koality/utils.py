@@ -1556,6 +1556,14 @@ class SqlDialect:
             return "exact"
         return "wider" if config.get("operator", "=") in ("=", "IN", "LIKE") else "none"
 
+    def compares_otherwise(self, table: str, columns: Iterable[str]) -> bool:  # noqa: ARG002
+        """Return whether the source compares one of `columns` of `table` as another type than DuckDB reads it.
+
+        Then a check reading it doesn't run its query on the table as scanned, which a source may compute as a whole
+        (see `computes_scans`), but on its rows staged first. False by default.
+        """
+        return False
+
     def column(self, column: str) -> str:
         """Return a configured column as this SQL names it: a DuckDB keyword quoted (see `quote_reserved`).
 

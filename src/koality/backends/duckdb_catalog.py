@@ -80,6 +80,20 @@ _FLOAT_IN_DOUBLE = frozenset({"mysql", "postgres"})
 # case-insensitively, character(n) (bpchar) without trailing blanks (https://github.com/ottogroup/koality/issues/706,
 # https://github.com/duckdb/duckdb-postgres/issues/689)
 _POSTGRES_LOOSE_TEXT = ("citext", "bpchar")
+# Postgres's types that compare as DuckDB's VARCHAR does; a column DuckDB reads as VARCHAR of any other type (e.g. json,
+# inet, money) is compared there as its own type, or not at all (https://github.com/ottogroup/koality/issues/885)
+_POSTGRES_PLAIN_TEXT = ("text", "varchar", "name", "char")
+# Types of attached databases whose columns' own types (`_source_column_kinds`) tell a filter the source would apply
+# otherwise: the extension reads e.g. MySQL's JSON or TIME as VARCHAR, its TINYINT(1) as BOOLEAN, its BIT as BLOB
+# (https://github.com/ottogroup/koality/issues/898, https://github.com/ottogroup/koality/issues/911), SQL Server's
+# text, ntext or xml as VARCHAR (https://github.com/ottogroup/koality/issues/902)
+_TYPED_SOURCES = frozenset({"mysql", "postgres", "mssql"})
+# Of each, the DuckDB types of its columns whose own types are looked up
+_LOOKED_UP_TYPES = {"mysql": ("VARCHAR", "BOOLEAN", "BLOB"), "postgres": ("VARCHAR",), "mssql": ("VARCHAR",)}
+# MySQL's (`information_schema.columns.data_type`, or `column_type` for TINYINT(1)) and SQL Server's
+# (`INFORMATION_SCHEMA.COLUMNS.DATA_TYPE`) types read as such, compared there otherwise than DuckDB compares the value
+_MYSQL_OWN_TYPES = ("json", "time", "tinyint(1)", "bit")
+_MSSQL_OWN_TYPES = ("text", "ntext", "xml", "sql_variant")
 
 
 # Table functions of the extensions whose scans take filters, by prefix, with their database's type
@@ -374,7 +388,10 @@ class DuckDBBackend(Backend):
         (https://github.com/ottogroup/koality/issues/705, https://github.com/duckdb/duckdb-postgres/issues/628). On a
         Postgres `citext` or `character(n)` column, compared there case-insensitively or without trailing blanks, as SQL
         Server's collation (`compares_text_exactly`): `=`, `IN` and (but on `character(n)`) `LIKE` "wider", the others
-        "none" (https://github.com/ottogroup/koality/issues/706).
+        "none" (https://github.com/ottogroup/koality/issues/706). "none" on a column the extension reads as another type
+        than the source compares, e.g. Postgres's json or inet, MySQL's JSON, TIME or TINYINT(1), SQL Server's text
+        (https://github.com/ottogroup/koality/issues/885, https://github.com/ottogroup/koality/issues/898,
+        https://github.com/ottogroup/koality/issues/902).
         """
         at_source = SqlDialect.filter_at_source(self.for_table(table), config, table)
         values = filter_values(config)
@@ -388,7 +405,7 @@ class DuckDBBackend(Backend):
         if "postgres" in types and any(_negative_infinity(value) for value in values):
             return "none"
         column = config.get("column")
-        if table is None or not types & _FLOAT_IN_DOUBLE or not isinstance(column, str):
+        if table is None or not types & _TYPED_SOURCES or not isinstance(column, str):
             return at_source
         kinds = self._column_kinds_of(table, types)
         # Not sent if the types aren't known
@@ -399,14 +416,30 @@ class DuckDBBackend(Backend):
             return "wider" if config.get("operator", "=") in wider else "none"
         return "none" if referenced else at_source
 
+    def compares_otherwise(self, table: str, columns: Iterable[str]) -> bool:
+        """Return whether the source compares one of `columns` of `table` as another type than DuckDB reads it.
+
+        A column of a type the source's catalog tells (`_column_kinds_of`), e.g. Postgres's inet or citext, which
+        Postgres compares in a query DuckDB sends it whole (https://github.com/ottogroup/koality/issues/885); `*` stands
+        for all. Not a FLOAT's or ENUM's, compared otherwise only with a filter's value; nor if the table's types
+        can't be read, which its checks report.
+        """
+        types = self._catalog_types_of(table)
+        names = {name for column in columns for name in ({"*"} if column == "*" else column_names(column))}
+        if not types & _TYPED_SOURCES or not names or (kinds := self._column_kinds_of(table, types)) is None:
+            return False
+        read = kinds.values() if "*" in names else [kinds.get(name, set()) for name in names]
+        return any(kind - {"float", "enum"} for kind in read)
+
     def _column_kinds_of(self, table: str, catalog_types: frozenset[str]) -> dict[str, set[str]] | None:
         """Return the lower-cased columns of `table` whose filters its catalog's extension may push wrongly, by kinds.
 
-        "float" for a `FLOAT` (by `column_types`), "enum" for an ENUM of Postgres, and "citext" or "bpchar" for a
-        Postgres `citext` or `character(n)` column (also of a domain over one), which DuckDB reads as VARCHAR, so
-        they're looked up in Postgres's catalog (`postgres_query`); a set, for columns whose names differ only in case.
-        If that lookup fails, or `table` is a DuckDB view over a Postgres table (`catalog_types`, see
-        `_catalog_types_of`), "unknown" for each text column. None if the table's types can't be read (e.g. `table`
+        "float" for a `FLOAT` of MySQL or Postgres (by `column_types`), "enum" for an ENUM of Postgres, and for a column
+        DuckDB reads as VARCHAR (or a MySQL one as BOOLEAN) its own type in the source's catalog
+        (`_source_column_kinds`) if that compares otherwise: "citext" or "bpchar" for a Postgres `citext` or
+        `character(n)` column (also of a domain over one), e.g. "json" or "inet" for others; a set, for columns whose
+        names differ only in case. If that lookup fails, or `table` is a DuckDB view over such a table (`catalog_types`,
+        see `_catalog_types_of`), "unknown" for each such column. None if the table's types can't be read (e.g. `table`
         can't be read, which its fetch reports).
         """
         if table not in self._column_kinds:
@@ -414,19 +447,21 @@ class DuckDBBackend(Backend):
             try:
                 types = self.column_types(table)
                 for column, type_ in types.items():
-                    if type_ == "FLOAT":
+                    if type_ == "FLOAT" and catalog_types & _FLOAT_IN_DOUBLE:
                         kinds.setdefault(column.lower(), set()).add("float")
                     elif "postgres" in catalog_types and type_.startswith("ENUM("):
                         kinds.setdefault(column.lower(), set()).add("enum")
-                if "postgres" in catalog_types:
-                    text_columns = [c for c, t in types.items() if t == "VARCHAR"]
-                    kinds_of_text = (
-                        self._postgres_text_kinds(table, text_columns)
-                        if catalog_types == {"postgres"}
-                        # Of a view, whose columns' Postgres types aren't looked up
-                        else [(column.lower(), "unknown") for column in text_columns]
+                for catalog_type in sorted(catalog_types & _TYPED_SOURCES):
+                    columns = [c for c, t in types.items() if t in _LOOKED_UP_TYPES[catalog_type]]
+                    if not columns:
+                        continue
+                    own_kinds = (
+                        self._source_column_kinds(table, catalog_type, columns)
+                        if catalog_types == {catalog_type}
+                        # Of a view, whose columns' own types aren't looked up
+                        else [(column.lower(), "unknown") for column in columns]
                     )
-                    for column, kind in kinds_of_text:
+                    for column, kind in own_kinds:
                         kinds.setdefault(column, set()).add(kind)
             except duckdb.InterruptException:
                 raise
@@ -436,38 +471,52 @@ class DuckDBBackend(Backend):
             self._column_kinds[table] = kinds
         return self._column_kinds[table]
 
-    def _postgres_text_kinds(self, table: str, text_columns: list[str]) -> list[tuple[str, str]]:
-        """Return the lower-cased `citext` and `character(n)` columns of `table` with "citext" or "bpchar".
+    def _source_column_kinds(self, table: str, catalog_type: str, columns: list[str]) -> list[tuple[str, str]]:
+        """Return those of `columns` (lower-cased) whose type in the source's catalog compares otherwise, and the type.
 
-        Each of `text_columns` (DuckDB's VARCHAR ones) with "unknown" if Postgres's catalog can't be read, whose filters
-        are then applied in DuckDB only.
+        Each with "unknown" if the catalog can't be read, whose filters are then applied in DuckDB only.
         """
+        lookup = {
+            "postgres": self._postgres_text_types,
+            "mysql": self._mysql_own_types,
+            "mssql": self._mssql_own_types,
+        }[catalog_type]
         try:
-            return self._postgres_text_types(table)
+            found = lookup(table)
         except duckdb.InterruptException:
             raise
         except duckdb.Error as e:
             log.warning(
-                "Could not look up the text types of %s in Postgres; its text filters are applied in DuckDB only: %s",
+                "Could not look up the column types of %s in its database; filters on its columns of type %s are "
+                "applied in DuckDB only: %s",
                 table,
+                " or ".join(_LOOKED_UP_TYPES[catalog_type]),
                 self.masked(e),
             )
-            return [(column.lower(), "unknown") for column in text_columns]
+            return [(column.lower(), "unknown") for column in columns]
+        names = {column.lower() for column in columns}
+        return [(column, kind) for column, kind in found if column in names]
 
-    def _postgres_text_types(self, table: str) -> list[tuple[str, str]]:
-        """Return the lower-cased `citext` and `character(n)` columns of the Postgres `table` with their type's name.
-
-        That is `citext` or `bpchar` (`_POSTGRES_LOOSE_TEXT`), also of a column of a domain over one.
-
-        Of every schema's table of that name if `table` names no schema, which then are more columns, never fewer.
-        """
+    def _source_table_name(self, table: str) -> tuple[str, list[str]] | None:
+        """Return the catalog `table` is in and its name's parts there (schema and table, or table), None if none."""
         catalog = self._attached_database(table)[0]
         _, parts = split_catalog(self.database_accessor, table)
         # Without an accessor, `catalog.table`
         if catalog and len(parts) == _CATALOG_TABLE_PARTS and parts[0].lower() == catalog.lower():
             parts = parts[1:]
-        if catalog is None:
+        return None if catalog is None else (catalog, parts)
+
+    def _postgres_text_types(self, table: str) -> list[tuple[str, str]]:
+        """Return the lower-cased columns of the Postgres `table` whose type isn't plain text, with its name.
+
+        Its base type's (`pg_type.typname`), also of a column of a domain over one: e.g. `citext` or `bpchar`
+        (`_POSTGRES_LOOSE_TEXT`), `json` or `inet`; not `text`, `varchar`, `name` or `char` (`_POSTGRES_PLAIN_TEXT`).
+
+        Of every schema's table of that name if `table` names no schema, which then are more columns, never fewer.
+        """
+        if (name := self._source_table_name(table)) is None:
             return []
+        catalog, parts = name
 
         def text(name: str) -> str:
             # An escape string, read alike whatever standard_conforming_strings is
@@ -483,12 +532,58 @@ class DuckDBBackend(Backend):
             "UNION ALL SELECT types.attname, t.typbasetype FROM types "
             "JOIN pg_catalog.pg_type t ON t.oid = types.oid WHERE t.typtype = 'd') "
             "SELECT DISTINCT types.attname, t.typname::text FROM types JOIN pg_catalog.pg_type t ON t.oid = types.oid "
-            f"WHERE t.typname IN ({', '.join(text(name) for name in _POSTGRES_LOOSE_TEXT)})"
+            f"WHERE t.typtype <> 'd' AND t.typname NOT IN ({', '.join(text(name) for name in _POSTGRES_PLAIN_TEXT)})"
         )
         rows = self.duckdb_client.execute(
             f"SELECT * FROM postgres_query({sql_literal(catalog)}, {sql_literal(query)})",  # noqa: S608
         ).fetchall()
         return [(str(name).lower(), str(type_name)) for name, type_name in rows]
+
+    def _mysql_own_types(self, table: str) -> list[tuple[str, str]]:
+        """Return the lower-cased JSON, TIME, TINYINT(1) and BIT columns of the MySQL (or MariaDB) `table`, by type.
+
+        Of the attached database's table if `table` names no schema (MySQL's database).
+        """
+        if (name := self._source_table_name(table)) is None:
+            return []
+        catalog, parts = name
+
+        def text(name: str) -> str:
+            # MySQL reads a backslash as an escape
+            return "'" + name.replace("\\", "\\\\").replace("'", "''") + "'"
+
+        schema = f"lower({text(parts[-2])})" if len(parts) > 1 else "lower(DATABASE())"
+        query = (
+            "SELECT column_name, CASE WHEN lower(data_type) = 'tinyint' THEN lower(column_type) "  # noqa: S608
+            "ELSE lower(data_type) END FROM information_schema.columns "
+            f"WHERE lower(table_schema) = {schema} AND lower(table_name) = lower({text(parts[-1])})"
+        )
+        rows = self.duckdb_client.execute(
+            f"SELECT * FROM mysql_query({sql_literal(catalog)}, {sql_literal(query)})",  # noqa: S608
+        ).fetchall()
+        return [(str(name).lower(), str(type_)) for name, type_ in rows if str(type_) in _MYSQL_OWN_TYPES]
+
+    def _mssql_own_types(self, table: str) -> list[tuple[str, str]]:
+        """Return the lower-cased text, ntext, xml and sql_variant columns of the SQL Server `table`, by type.
+
+        Of every schema's table of that name if `table` names no schema, which then are more columns, never fewer.
+        """
+        if (name := self._source_table_name(table)) is None:
+            return []
+        catalog, parts = name
+
+        def text(name: str) -> str:
+            return "N'" + name.replace("'", "''") + "'"
+
+        schema = f" AND lower(TABLE_SCHEMA) = lower({text(parts[-2])})" if len(parts) > 1 else ""
+        query = (
+            "SELECT COLUMN_NAME, lower(DATA_TYPE) FROM INFORMATION_SCHEMA.COLUMNS "  # noqa: S608
+            f"WHERE lower(TABLE_NAME) = lower({text(parts[-1])}){schema}"
+        )
+        rows = self.duckdb_client.execute(
+            f"SELECT * FROM mssql_scan({sql_literal(catalog)}, {sql_literal(query)})",  # noqa: S608
+        ).fetchall()
+        return [(str(name).lower(), str(type_)) for name, type_ in rows if str(type_) in _MSSQL_OWN_TYPES]
 
     def _catalog_types_of(self, table: str | None) -> frozenset[str]:
         """Return the lower-cased types of the attached databases a query of `table` reads (the accessor's without one).

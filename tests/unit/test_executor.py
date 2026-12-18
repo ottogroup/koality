@@ -634,6 +634,44 @@ def test_a_source_whose_scan_misreads_expressions_computes_only_the_others() -> 
 
 
 @pytest.mark.unit
+def test_a_two_table_check_reading_a_column_the_source_compares_as_its_own_type_reads_staged_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without a database_accessor, a join on a Postgres inet column isn't sent to Postgres.
+
+    It would fail with `operator does not exist: inet = text` (https://github.com/ottogroup/koality/issues/885); only
+    the side with such a column is staged, and a single-table check on it isn't.
+    """
+    check_configs = [
+        {
+            "check_type": "MatchRateCheck",
+            "left_table": "pg.events",
+            "right_table": "pg.clients",
+            "join_columns": ["client"],
+            "check_column": "client",
+            "filters_left": {"d": {"column": "d", "value": "2024-01-10", "type": "date"}},
+        },
+        {"check_type": "NullRatioCheck", "table": "pg.events", "check_column": "client"},
+    ]
+    config = Config.model_validate(
+        {
+            "name": "joined",
+            "database_setup": "",
+            "database_accessor": "",
+            "check_bundles": [{"name": "b", "checks": [{**c, "upper_threshold": 1} for c in check_configs]}],
+        },
+    )
+    match_rate, nulls = create_checks(config)
+    backend = DuckDBBackend(duckdb.connect(), "", _provider("postgres"))
+    monkeypatch.setattr(backend, "_catalog_types_of", lambda _table: frozenset({"postgres"}))
+    own = {"pg.events": {"client": {"inet"}}, "pg.clients": {"name": {"citext"}}}
+    monkeypatch.setattr(backend, "_column_kinds_of", lambda table, _types: own[table])
+
+    assert list(_inexact_readers([match_rate, nulls], backend)) == ["pg.events"]
+    assert _inexact_readers([nulls], backend) == {}
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize("catalog_type", ["clickhouse", "mysql", "mssql"])
 def test_the_rows_of_a_source_whose_scan_misreads_expressions_are_staged(catalog_type: str) -> None:
     """Without a database_accessor, the checks of a ClickHouse, MySQL or SQL Server table read a copy of their rows.
@@ -967,6 +1005,54 @@ def test_a_text_filter_is_applied_in_duckdb_only_if_postgres_s_text_types_can_t_
     assert backend.filter_at_source({"column": "s", "value": "ok"}, "t") == "none"
     assert backend.filter_at_source({"column": "x", "value": 0.1}, "t") == "none"
     assert backend.filter_at_source({"column": "n", "value": 42}, "t") == "exact"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("catalog_type", "lookup", "own_types"),
+    [
+        ("mysql", "_mysql_own_types", [("payload", "json"), ("state", "tinyint(1)")]),
+        ("mssql", "_mssql_own_types", [("payload", "xml"), ("state", "ntext")]),
+        ("postgres", "_postgres_text_types", [("payload", "jsonb"), ("state", "inet")]),
+    ],
+)
+def test_a_filter_on_a_column_of_the_source_s_own_type_is_applied_in_duckdb_only(
+    catalog_type: str,
+    lookup: str,
+    own_types: list[tuple[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """MySQL's JSON, TIME or TINYINT(1), SQL Server's text or xml, Postgres's json or inet, read as text or a boolean.
+
+    The source would compare the value as its type, or fail (https://github.com/ottogroup/koality/issues/885,
+    https://github.com/ottogroup/koality/issues/898, https://github.com/ottogroup/koality/issues/902). A two-table check
+    reading one isn't sent to it as a join, but staged (without an accessor); if the types can't be looked up, a filter
+    on a column that may be one is applied in DuckDB only.
+    """
+    monkeypatch.setattr(DuckDBBackend, "_column_kinds_of", _COLUMN_KINDS_OF)
+    backend = DuckDBBackend(duckdb.connect(), "src", _provider(catalog_type))
+    types = {"payload": "VARCHAR", "state": "BOOLEAN" if catalog_type == "mysql" else "VARCHAR", "name": "VARCHAR"}
+    monkeypatch.setattr(backend, "column_types", lambda _table: {**types, "n": "INTEGER"})
+    monkeypatch.setattr(backend, lookup, lambda _table: [*own_types, ("other", own_types[0][1])])
+    wider = "wider" if catalog_type == "mssql" else "exact"
+
+    assert backend.filter_at_source({"column": "payload", "value": "x"}, "t") == "none"
+    assert backend.filter_at_source({"column": "State", "value": True}, "t") == "none"
+    assert backend.filter_at_source({"column": "name", "value": "x"}, "t") == wider
+    assert backend.filter_at_source({"column": "n", "operator": ">", "value": 1}, "t") == "exact"
+    assert backend.compares_otherwise("t", ["payload", "n"])
+    assert backend.compares_otherwise("t", ["*"])
+    assert not backend.compares_otherwise("t", ["name", "n"])
+
+    def unreadable(_table: str) -> None:
+        raise duckdb.CatalogException
+
+    backend = DuckDBBackend(duckdb.connect(), "src", _provider(catalog_type))
+    monkeypatch.setattr(backend, "column_types", lambda _table: {**types, "n": "INTEGER"})
+    monkeypatch.setattr(backend, lookup, unreadable)
+
+    assert backend.filter_at_source({"column": "name", "value": "x"}, "t") == "none"
+    assert backend.filter_at_source({"column": "n", "operator": ">", "value": 1}, "t") == "exact"
 
 
 @pytest.mark.unit
