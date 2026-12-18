@@ -1180,7 +1180,8 @@ CASES = [
     Case(
         "values_in_set",
         {
-            "check_type": "ValuesInSetCheck",
+            "check_type": "ValueSetCheck",
+            "direction": "values_in_set",
             "lower_threshold": 0.5,
             "table": "ShopOrders",
             "check_column": "status",

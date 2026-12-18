@@ -55,7 +55,13 @@ def _run(accessor: str, check: dict[str, Any], filters: dict[str, Any] | None = 
         ({"check_type": "CountCheck", "check_column": "*", "lower_threshold": 1}, "row_count", 2),
         ({"check_type": "NullRatioCheck", "check_column": "group", "upper_threshold": 1}, "group_null_ratio", 0.5),
         (
-            {"check_type": "ValuesInSetCheck", "check_column": "group", "value_set": ["a"], "lower_threshold": 0},
+            {
+                "check_type": "ValueSetCheck",
+                "direction": "values_in_set",
+                "check_column": "group",
+                "value_set": ["a"],
+                "lower_threshold": 0,
+            },
             "group_values_in_set_ratio",
             0.5,
         ),
@@ -70,7 +76,7 @@ def _run(accessor: str, check: dict[str, Any], filters: dict[str, Any] | None = 
             1,
         ),
     ],
-    ids=["CountCheck", "NullRatioCheck", "ValuesInSetCheck", "RelCountChangeCheck", "FreshnessCheck"],
+    ids=["CountCheck", "NullRatioCheck", "ValueSetCheck", "RelCountChangeCheck", "FreshnessCheck"],
 )
 def test_checks_of_columns_named_like_keywords(accessor: str, check: dict, name: str, value: float) -> None:
     """The check, date and identifier columns are named `group`, `select` and `order`, in DuckDB and fetched.

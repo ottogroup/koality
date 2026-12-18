@@ -1352,7 +1352,8 @@ class TestFilterValues:
         """0.0 and 1.0 aren't booleans, 0.5 is accepted (https://github.com/ottogroup/koality/issues/445)."""
         config = _filter_config(
             "{}",
-            "{check_type: ValuesInSetCheck, table: t1, check_column: rate, value_set: [0.0, 1.0, 0.5, 2]}",
+            "{check_type: ValueSetCheck, direction: values_in_set, table: t1, check_column: rate, "
+            "value_set: [0.0, 1.0, 0.5, 2]}",
         )
         value_set = config.check_bundles[0].checks[0].value_set
         assert sorted(value_set) == [0.0, 0.5, 1.0, 2]
@@ -1363,7 +1364,11 @@ class TestFilterValues:
 def test_value_set_rejects_booleans_with_numbers(value_set: str) -> None:
     """A set can't tell true from 1: it kept whichever came first."""
     with pytest.raises(ValueError, match="value_set has a boolean and the number it equals"):
-        _filter_config("{}", f"{{check_type: ValuesInSetCheck, table: t1, check_column: c, value_set: {value_set}}}")
+        _filter_config(
+            "{}",
+            "{check_type: ValueSetCheck, direction: values_in_set, table: t1, check_column: c, "
+            f"value_set: {value_set}}}",
+        )
 
 
 def test_the_date_filter_rejects_an_explicit_null_with_equals() -> None:
@@ -1608,7 +1613,10 @@ check_bundles:
 
 def test_value_set_keeps_an_unquoted_yaml_date() -> None:
     """As a filter's value does, instead of rejecting it."""
-    config = _filter_config("{}", "{check_type: ValuesInSetCheck, table: t1, check_column: d, value_set: [2024-01-10]}")
+    config = _filter_config(
+        "{}",
+        "{check_type: ValueSetCheck, direction: values_in_set, table: t1, check_column: d, value_set: [2024-01-10]}",
+    )
     assert config.check_bundles[0].checks[0].value_set == {dt.date(2024, 1, 10)}
 
 
@@ -1616,7 +1624,7 @@ def test_value_set_keeps_an_unquoted_yaml_timestamp_as_written() -> None:
     """As a filter's value does, not as Python's text of a datetime (https://github.com/ottogroup/koality/issues/682)."""
     config = _filter_config(
         "{}",
-        "{check_type: ValuesInSetCheck, table: t1, check_column: d, "
+        "{check_type: ValueSetCheck, direction: values_in_set, table: t1, check_column: d, "
         "value_set: [2024-01-10 08:00:00, 2024-03-20T08:00:00Z]}",
     )
     assert config.check_bundles[0].checks[0].value_set == {"2024-01-10 08:00:00", "2024-03-20T08:00:00Z"}

@@ -640,8 +640,7 @@
                 "StddevCheck": "#/$defs/_StddevCheck",
                 "StringLengthCheck": "#/$defs/_StringLengthCheck",
                 "SumCheck": "#/$defs/_SumCheck",
-                "ValueSetCheck": "#/$defs/_ValueSetCheck",
-                "ValuesInSetCheck": "#/$defs/_ValuesInSetCheck"
+                "ValueSetCheck": "#/$defs/_ValueSetCheck"
               },
               "propertyName": "check_type"
             },
@@ -651,9 +650,6 @@
               },
               {
                 "$ref": "#/$defs/_RegexMatchCheck"
-              },
-              {
-                "$ref": "#/$defs/_ValuesInSetCheck"
               },
               {
                 "$ref": "#/$defs/_RollingValuesInSetCheck"
@@ -3156,8 +3152,7 @@
                 "StddevCheck",
                 "StringLengthCheck",
                 "SumCheck",
-                "ValueSetCheck",
-                "ValuesInSetCheck"
+                "ValueSetCheck"
               ]
             },
             {
@@ -4480,8 +4475,7 @@
                 "StddevCheck",
                 "StringLengthCheck",
                 "SumCheck",
-                "ValueSetCheck",
-                "ValuesInSetCheck"
+                "ValueSetCheck"
               ]
             },
             {
@@ -10324,294 +10318,6 @@
         "direction"
       ],
       "title": "_ValueSetCheck",
-      "type": "object"
-    },
-    "_ValuesInSetCheck": {
-      "additionalProperties": false,
-      "description": "Config model for ValuesInSetCheck, deprecated: a ValueSetCheck with direction values_in_set and a value_set.",
-      "properties": {
-        "filters": {
-          "anyOf": [
-            {
-              "additionalProperties": {
-                "anyOf": [
-                  {
-                    "$ref": "#/$defs/FilterConfig"
-                  },
-                  {
-                    "anyOf": [
-                      {
-                        "type": "string"
-                      },
-                      {
-                        "type": "boolean"
-                      },
-                      {
-                        "type": "integer"
-                      },
-                      {
-                        "type": "number"
-                      },
-                      {
-                        "format": "date",
-                        "type": "string"
-                      },
-                      {
-                        "format": "date-time",
-                        "type": "string"
-                      },
-                      {
-                        "items": {
-                          "anyOf": [
-                            {
-                              "type": "string"
-                            },
-                            {
-                              "type": "boolean"
-                            },
-                            {
-                              "type": "integer"
-                            },
-                            {
-                              "type": "number"
-                            },
-                            {
-                              "format": "date",
-                              "type": "string"
-                            },
-                            {
-                              "format": "date-time",
-                              "type": "string"
-                            }
-                          ]
-                        },
-                        "type": "array"
-                      },
-                      {
-                        "type": "null"
-                      }
-                    ]
-                  }
-                ]
-              },
-              "title": "Filters",
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "monitor_only": {
-          "default": false,
-          "title": "Monitor Only",
-          "type": "boolean"
-        },
-        "severity": {
-          "default": "error",
-          "enum": [
-            "error",
-            "warning"
-          ],
-          "title": "Severity",
-          "type": "string"
-        },
-        "missing_data": {
-          "default": "fail",
-          "enum": [
-            "fail",
-            "warn",
-            "pass"
-          ],
-          "title": "Missing Data",
-          "type": "string"
-        },
-        "adaptive_thresholds": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/AdaptiveThresholdsConfig"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "diagnostics": {
-          "anyOf": [
-            {
-              "type": "boolean"
-            },
-            {
-              "$ref": "#/$defs/DiagnosticsConfig"
-            }
-          ],
-          "title": "Diagnostics"
-        },
-        "check_column": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Check Column"
-        },
-        "lower_threshold": {
-          "title": "Lower Threshold",
-          "type": "number"
-        },
-        "upper_threshold": {
-          "title": "Upper Threshold",
-          "type": "number"
-        },
-        "extra_info": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Extra Info"
-        },
-        "date_info": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Date Info"
-        },
-        "tags": {
-          "anyOf": [
-            {
-              "items": {
-                "minLength": 1,
-                "type": "string"
-              },
-              "type": "array"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Tags"
-        },
-        "drop_filters": {
-          "anyOf": [
-            {
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Drop Filters"
-        },
-        "fetch_in_parts": {
-          "anyOf": [
-            {
-              "type": "boolean"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Fetch In Parts"
-        },
-        "metric_name": {
-          "anyOf": [
-            {
-              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Metric Name"
-        },
-        "table": {
-          "title": "Table",
-          "type": "string"
-        },
-        "cast": {
-          "anyOf": [
-            {
-              "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
-              "type": "string"
-            },
-            {
-              "patternProperties": {
-                "\\S": {
-                  "pattern": "^[A-Za-z_]\\w*(?: [A-Za-z_]\\w*)*(?: ?\\( ?\\d+(?: ?, ?\\d+)? ?\\))?(?:\\[\\d*\\])*$",
-                  "type": "string"
-                }
-              },
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Cast"
-        },
-        "value_set": {
-          "items": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "integer"
-              },
-              {
-                "type": "number"
-              },
-              {
-                "format": "date",
-                "type": "string"
-              },
-              {
-                "format": "date-time",
-                "type": "string"
-              }
-            ]
-          },
-          "title": "Value Set",
-          "type": "array"
-        },
-        "check_type": {
-          "const": "ValuesInSetCheck",
-          "title": "Check Type",
-          "type": "string"
-        }
-      },
-      "required": [
-        "check_type"
-      ],
-      "title": "_ValuesInSetCheck",
       "type": "object"
     }
   },

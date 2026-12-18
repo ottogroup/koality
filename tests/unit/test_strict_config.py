@@ -207,7 +207,7 @@ def test_validate_names_unknown_key_and_check(tmp_path: Path) -> None:
                 "types: https://ottogroup.github.io/koality/checks/)"
             ),
         ),
-        # Ignoring case and _, and not the deprecated ValuesInSetCheck
+        # Ignoring case and _
         (
             {"check": {"check_type": "value_set"}},
             "check_bundles.0.checks.0",

@@ -9,7 +9,7 @@ import duckdb
 import pytest
 
 from koality.backends import BigQueryBackend
-from koality.checks import DateGapCheck, DistinctRatioCheck, RollingValuesInSetCheck, ValueSetCheck, ValuesInSetCheck
+from koality.checks import DateGapCheck, DistinctRatioCheck, RollingValuesInSetCheck, ValueSetCheck
 from koality.exceptions import KoalityError
 from koality.models import _BaseValuesInSetCheck, _ValueSetCheck, config_json_schema
 
@@ -19,7 +19,7 @@ DAY = {"day": {"column": "d", "value": "2024-01-10", "type": "date"}}
 
 
 def test_value_set_check_takes_the_values_of_values_in_set_check() -> None:
-    """ValueSetCheck's optional value_set takes the same values as ValuesInSetCheck's (e.g. once widened)."""
+    """ValueSetCheck's optional value_set takes the same values as RollingValuesInSetCheck's (e.g. once widened)."""
     base = _BaseValuesInSetCheck.model_fields["value_set"].annotation
     assert _ValueSetCheck.model_fields["value_set"].annotation == base | None
 
@@ -172,12 +172,12 @@ def test_date_gap_rejects_invalid_options(options: dict, message: str) -> None:
 def test_a_subclass_names_its_metric() -> None:
     """A subclass's transformation_name, or one passed, names the metric, as before ValueSetCheck."""
 
-    class AllowedCheck(ValuesInSetCheck):
+    class AllowedCheck(ValueSetCheck):
         transformation_name = "allowed_ratio"
 
     rolling = RollingValuesInSetCheck("", None, "t", "v", ["a"], transformation_name="x", filters=DAY)
 
-    assert AllowedCheck("", None, "t", "v", ["a"]).name == "v_allowed_ratio"
-    assert ValuesInSetCheck("", None, "t", "v", ["a"], transformation_name="x").name == "v_x"
+    assert AllowedCheck("", None, "t", "v", ["a"], direction="values_in_set").name == "v_allowed_ratio"
+    assert ValueSetCheck("", None, "t", "v", ["a"], direction="values_in_set", transformation_name="x").name == "v_x"
     assert rolling.name == "v_x"
     assert RollingValuesInSetCheck("", None, "t", "v", ["a"], filters=DAY).name == "v_rolling_values_in_set_ratio"

@@ -104,7 +104,7 @@ def test_rolling_values_in_set_check_requires_date_and_uses_placeholder() -> Non
 
 
 def test_values_in_set_check_uses_identifier_placeholder() -> None:
-    """ValuesInSetCheck uses identifier_placeholder for naming-only identifier filters."""
+    """RollingValuesInSetCheck uses identifier_placeholder for naming-only identifier filters."""
     chk = RollingValuesInSetCheck(
         database_accessor="",
         database_provider=None,

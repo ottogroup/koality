@@ -84,7 +84,13 @@ def test_only_the_other_checks_rows_are_fetched() -> None:
 
 def test_a_failed_check_gets_its_diagnostics_from_its_rows_fetched_afterwards() -> None:
     """The results and diagnostics equal those from fetched rows; a passing run fetches no rows at all."""
-    failing = {"check_type": "ValuesInSetCheck", "check_column": "status", "value_set": ["x"], "lower_threshold": 1}
+    failing = {
+        "check_type": "ValueSetCheck",
+        "direction": "values_in_set",
+        "check_column": "status",
+        "value_set": ["x"],
+        "lower_threshold": 1,
+    }
     fetched = _executor(_config(failing, ROWS, aggregate_at_source=False)).run()
 
     executor = _executor(_config(failing, ROWS))
@@ -170,7 +176,13 @@ def test_a_failed_check_with_an_expression_filter_column_gets_its_diagnostics(ag
 
 def test_rows_that_can_t_be_fetched_leave_the_result_without_diagnostics(caplog: pytest.LogCaptureFixture) -> None:
     """The check's result stands; a warning says why it has no diagnostics."""
-    failing = {"check_type": "ValuesInSetCheck", "check_column": "status", "value_set": ["x"], "lower_threshold": 1}
+    failing = {
+        "check_type": "ValueSetCheck",
+        "direction": "values_in_set",
+        "check_column": "status",
+        "value_set": ["x"],
+        "lower_threshold": 1,
+    }
     executor = _executor(_config(failing))
     original = executor.backend.query
 
@@ -434,7 +446,13 @@ def test_explain_shows_the_aggregate_queries() -> None:
 
 def test_the_source_s_value_and_result_stand_when_the_rows_differ() -> None:
     """E.g. rows changed between the two queries: the rows only give diagnostics."""
-    failing = {"check_type": "ValuesInSetCheck", "check_column": "status", "value_set": ["x"], "lower_threshold": 1}
+    failing = {
+        "check_type": "ValueSetCheck",
+        "direction": "values_in_set",
+        "check_column": "status",
+        "value_set": ["x"],
+        "lower_threshold": 1,
+    }
     executor = _executor(_config(failing))
     original = executor.backend.query
 
@@ -455,7 +473,8 @@ def test_the_source_s_value_and_result_stand_when_the_rows_differ() -> None:
 def test_the_message_lists_the_diagnostics_before_extra_info() -> None:
     """As for a check on fetched rows."""
     failing = {
-        "check_type": "ValuesInSetCheck",
+        "check_type": "ValueSetCheck",
+        "direction": "values_in_set",
         "check_column": "status",
         "value_set": ["x"],
         "lower_threshold": 1,
@@ -527,7 +546,13 @@ def test_a_rolling_check_with_an_empty_window_is_missing_data(aggregate_at_sourc
 @pytest.mark.parametrize("interrupted", ["aggregates", "diagnostics rows"])
 def test_an_interrupted_query_stops_the_run(interrupted: str) -> None:
     """It isn't a failure to fall back from (https://github.com/ottogroup/koality/issues/393)."""
-    failing = {"check_type": "ValuesInSetCheck", "check_column": "status", "value_set": ["x"], "lower_threshold": 1}
+    failing = {
+        "check_type": "ValueSetCheck",
+        "direction": "values_in_set",
+        "check_column": "status",
+        "value_set": ["x"],
+        "lower_threshold": 1,
+    }
     executor = _executor(_config(failing))
     original = executor.backend.query
 

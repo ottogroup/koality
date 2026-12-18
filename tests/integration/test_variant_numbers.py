@@ -207,8 +207,8 @@ def test_every_check_of_a_variant_s_numbers_is_that_of_the_numbers(
 
 
 def test_every_check_type_is_covered() -> None:
-    """But those that read no numbers of a column: SQL of the user's, a schema, days, and a deprecated alias."""
-    others = {"CustomSqlCheck", "SchemaCheck", "FreshnessCheck", "DateGapCheck", "LagCheck", "ValuesInSetCheck"}
+    """But those that read no numbers of a column: SQL of the user's, a schema and days."""
+    others = {"CustomSqlCheck", "SchemaCheck", "FreshnessCheck", "DateGapCheck", "LagCheck"}
     others |= {"StringLengthCheck"}
 
     assert {check["check_type"] for check in _checks("v")} | others == set(CHECK_MAP)

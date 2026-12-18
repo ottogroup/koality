@@ -28,7 +28,13 @@ CHECKS = [
     {"check_type": "NullRatioCheck", "check_column": "amount", "upper_threshold": 0.5},
     {"check_type": "RegexMatchCheck", "check_column": "sku", "regex_to_match": "^[A-Z][0-9]$", "lower_threshold": 1},
     {"check_type": "DuplicateCheck", "check_columns": ["sku", "amount"], "upper_threshold": 0},
-    {"check_type": "ValuesInSetCheck", "check_column": "shop", "value_set": ["x"], "lower_threshold": 0.5},
+    {
+        "check_type": "ValueSetCheck",
+        "direction": "values_in_set",
+        "check_column": "shop",
+        "value_set": ["x"],
+        "lower_threshold": 0.5,
+    },
     {"check_type": "CountCheck", "check_column": "*", "lower_threshold": 1},
 ]
 

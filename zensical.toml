@@ -46,7 +46,6 @@ nav = [
     { "StringLengthCheck" = "checks/string_length.md" },
     { "SumCheck" = "checks/sum.md" },
     { "ValueSetCheck" = "checks/value_set.md" },
-    { "ValuesInSetCheck (deprecated)" = "checks/values_in_set.md" },
   ] },
   { "Databases" = [
     { "Overview" = "databases/index.md" },

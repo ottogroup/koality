@@ -60,7 +60,13 @@ def _config(tmp_path: Path, checks: list[dict], *, empty_bundle: bool = False) -
 
 CHECKS = [
     {"check_type": "CountCheck", "check_column": "*", "lower_threshold": 1},
-    {"check_type": "ValuesInSetCheck", "check_column": "status", "value_set": ["open"], "lower_threshold": 1},
+    {
+        "check_type": "ValueSetCheck",
+        "direction": "values_in_set",
+        "check_column": "status",
+        "value_set": ["open"],
+        "lower_threshold": 1,
+    },
     {"check_type": "NullRatioCheck", "check_column": "status", "monitor_only": True},
     {"check_type": "AverageCheck", "check_column": "missing_column", "lower_threshold": 0},
 ]

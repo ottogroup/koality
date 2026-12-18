@@ -101,7 +101,13 @@ def test_the_schema_is_a_valid_json_schema() -> None:
         _config(
             defaults={"table": "t"},
             checks=[
-                {"check_type": "ValuesInSetCheck", "check_column": "s", "value_set": ["a", "a"], "lower_threshold": 1},
+                {
+                    "check_type": "ValueSetCheck",
+                    "direction": "values_in_set",
+                    "check_column": "s",
+                    "value_set": ["a", "a"],
+                    "lower_threshold": 1,
+                },
             ],
         ),
     ],

@@ -508,7 +508,7 @@ large to send. The results' `DIAGNOSTICS` (in Python) have them whole.
 
 | Check | Diagnostics |
 |---|---|
-| `ValueSetCheck` (and the deprecated `ValuesInSetCheck`), `RollingValuesInSetCheck` | `values_in_set`: the values not in the set (NULL included), over the check's rows, or with `reference_days` the day's values that didn't occur before (NULL included); `set_in_values`: the set's values that don't occur, or with `reference_days` the days before's values that don't occur on the day, with their rows before. Above `upper_threshold`, the others |
+| `ValueSetCheck`, `RollingValuesInSetCheck` | `values_in_set`: the values not in the set (NULL included), over the check's rows, or with `reference_days` the day's values that didn't occur before (NULL included); `set_in_values`: the set's values that don't occur, or with `reference_days` the days before's values that don't occur on the day, with their rows before. Above `upper_threshold`, the others |
 | `DistinctRatioCheck` | the repeated values; none above `upper_threshold` |
 | `DateGapCheck` | the days without rows (with `min_rows`: with fewer, and their rows), the earliest first |
 | `RegexMatchCheck` | the values not matching the pattern (NULL included); above `upper_threshold`, those matching it |
@@ -541,7 +541,7 @@ With `key_columns` (e.g. `[order_id]`), a failed check whose rows fail one by on
 | Check | Failing rows |
 |---|---|
 | `NullRatioCheck` | the NULL rows; below `lower_threshold`, the non-NULL rows |
-| `RegexMatchCheck`, `ValueSetCheck` (`values_in_set`; also the deprecated `ValuesInSetCheck`), `RangeRatioCheck` | the rows whose value doesn't match, isn't in the set (with `reference_days`: the day's rows whose value didn't occur before) or is outside the range (NULL included); above `upper_threshold`, those whose value does or is |
+| `RegexMatchCheck`, `ValueSetCheck` (`values_in_set`), `RangeRatioCheck` | the rows whose value doesn't match, isn't in the set (with `reference_days`: the day's rows whose value didn't occur before) or is outside the range (NULL included); above `upper_threshold`, those whose value does or is |
 | `RollingValuesInSetCheck` | the same, over its window (the days before included) |
 | `DuplicateCheck` | the rows whose value (or with `check_columns`, combination) is repeated, and with one column the NULL rows; none below `lower_threshold` |
 | `ConditionCheck` | the rows not meeting the condition (a NULL one included); above `upper_threshold`, those meeting it |

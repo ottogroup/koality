@@ -165,9 +165,9 @@ what's new in this release is part of its entry, by its link.
   [#753](https://github.com/ottogroup/koality/issues/753))
 - `ValueSetCheck`: a column against a set of values, with a required `direction` and one of two sets: a fixed
   `value_set` or the column's values of the `reference_days` days before the checked day. `values_in_set` is the share
-  of the day's rows whose value is in the set (with a `value_set`, what `ValuesInSetCheck` checks, under the same metric
-  name; with `reference_days`, the rows whose value isn't new, `<column>_known_values_ratio`); `set_in_values` the share
-  of the set's distinct values that occur on the day (`<column>_expected_values_ratio`; with `reference_days`,
+  of the day's rows whose value is in the set (with a `value_set`, what 1.x's `ValuesInSetCheck` checked, under the same
+  metric name; with `reference_days`, the rows whose value isn't new, `<column>_known_values_ratio`); `set_in_values`
+  the share of the set's distinct values that occur on the day (`<column>_expected_values_ratio`; with `reference_days`,
   `<column>_reference_values_ratio`), so a shop, country or source system that stops arriving fails it, with
   `reference_days` without a list of them. A failed check lists the values that are missing or not in the set. All but
   `reference_days` with `values_in_set` are computed at the source with `aggregate_at_source`. `koality init` proposes a
@@ -326,14 +326,14 @@ what's new in this release is part of its entry, by its link.
 - **BREAKING:** `CheckExecutor` takes only its documented arguments: an unknown keyword raises a `TypeError` instead of
   being accepted and ignored since 0.x (e.g. a misspelled `send_alert=False`, which sent the alerts), and its unused
   `kwargs` attribute is gone. Correct or drop such a keyword ([#695](https://github.com/ottogroup/koality/issues/695))
-- **BREAKING:** A `ValueSetCheck` (and `ValuesInSetCheck`, `RollingValuesInSetCheck`) whose `value_set` has a number or
-  boolean (e.g. `[1, 2]`) compares it as text with a text or ENUM column, as a set mixing text and numbers: DuckDB cast
-  the column to the numbers' type, counting `'01'` as `1` and erroring on text that isn't a number instead of failing. A
-  boolean is the text `'true'` or `'false'` then (not `'True'` or `'t'`). With `aggregate_at_source`, such a set is
-  computed at a source DuckDB reads (e.g. a DuckDB file, Postgres or MySQL), and on fetched rows where the source's SQL
-  can't tell a text column by its type (BigQuery, Snowflake, Redshift), compares text by a collation (SQL Server) or is
-  untested (Athena). Write the set as the column's text (`['9', '01']`) to compare text, or set a `cast` on the check to
-  compare numbers ([#546](https://github.com/ottogroup/koality/issues/546),
+- **BREAKING:** A `ValueSetCheck` (1.x's `ValuesInSetCheck`) or `RollingValuesInSetCheck` whose `value_set` has a number
+  or boolean (e.g. `[1, 2]`) compares it as text with a text or ENUM column, as a set mixing text and numbers: DuckDB
+  cast the column to the numbers' type, counting `'01'` as `1` and erroring on text that isn't a number instead of
+  failing. A boolean is the text `'true'` or `'false'` then (not `'True'` or `'t'`). With `aggregate_at_source`, such a
+  set is computed at a source DuckDB reads (e.g. a DuckDB file, Postgres or MySQL), and on fetched rows where the
+  source's SQL can't tell a text column by its type (BigQuery, Snowflake, Redshift), compares text by a collation (SQL
+  Server) or is untested (Athena). Write the set as the column's text (`['9', '01']`) to compare text, or set a `cast`
+  on the check to compare numbers ([#546](https://github.com/ottogroup/koality/issues/546),
   [#585](https://github.com/ottogroup/koality/issues/585))
 - **BREAKING:** A check that takes a text column's largest or smallest value as a number is an `ERROR`, as text isn't in
   the order of the numbers it holds: a `MaxCheck` found `'9'`, not `'100'`, so `upper_threshold: 50` passed. The error
@@ -372,9 +372,9 @@ what's new in this release is part of its entry, by its link.
   `INSERT_TIMESTAMP` (for `exclude_failed`): a third party's `read_results` that zips its own SELECT with it fails
   (`zip() argument 2 is shorter than argument 1`) until it selects `RESULT` there too
   ([#558](https://github.com/ottogroup/koality/issues/558))
-- **BREAKING:** `RollingValuesInSetCheck` is no longer a subclass of `ValuesInSetCheck`: both are `ValueSetCheck`s, so
-  `isinstance(check, ValueSetCheck)` finds both ([#452](https://github.com/ottogroup/koality/issues/452),
-  [#867](https://github.com/ottogroup/koality/issues/867))
+- **BREAKING:** `RollingValuesInSetCheck` is no longer a subclass of `ValuesInSetCheck` (removed): it is a
+  `ValueSetCheck`, so `isinstance(check, ValueSetCheck)` finds it too
+  ([#452](https://github.com/ottogroup/koality/issues/452), [#867](https://github.com/ottogroup/koality/issues/867))
 - Upgrading from 1.x: the `adaptive_thresholds` of a `NullRatioCheck`, `MatchRateCheck`, `RelCountChangeCheck`,
   `FreshnessCheck` or `DriftCheck` don't fail unchanged data because 1.x wrote these checks' values rounded into
   `result_table` (e.g. a NULL ratio of 0.0002 as `0.0`, which made both thresholds 0). While a check's window (28 days
@@ -508,15 +508,13 @@ what's new in this release is part of its entry, by its link.
   pull request without secrets, or the merge queue's push to main, whose commit ran them in the queue
   ([#953](https://github.com/ottogroup/koality/issues/953))
 
-### Deprecated
-
-- `ValuesInSetCheck`, removed in koality 3.0: use `ValueSetCheck` with `direction: values_in_set`, whose metric name
-  is the same, so a check's history in `result_table` (e.g. of its `adaptive_thresholds`) carries over. `koality
-  validate` shows, `koality run` logs a warning per check of a deprecated type (`Config.deprecations()`)
-  ([#452](https://github.com/ottogroup/koality/issues/452), [#867](https://github.com/ottogroup/koality/issues/867))
-
 ### Removed
 
+- **BREAKING:** `ValuesInSetCheck`, which every configuration of 1.x's `koality init` has: a configuration with one is
+  refused, naming what replaces it. Use `ValueSetCheck` with `direction: values_in_set`, whose metric name is the same,
+  so a check's history in `result_table` (e.g. of its `adaptive_thresholds`) carries over; in Python
+  `ValueSetCheck(..., direction="values_in_set")` ([#452](https://github.com/ottogroup/koality/issues/452),
+  [#964](https://github.com/ottogroup/koality/issues/964))
 - **BREAKING:** `CustomSqlCheck.TRAILING_SEMICOLONS`, a regular expression that also cut at a semicolon in a string
   literal: `koality.checks.strip_trailing_semicolons(sql)` strips the trailing ones
   ([#426](https://github.com/ottogroup/koality/issues/426))
@@ -1194,7 +1192,7 @@ what's new in this release is part of its entry, by its link.
   about 20 KB of memory per row to prepare (about 2 GB for 100,000 keys); it's now one INSERT of a list per column
   of up to 10,000 rows, more batch by batch (see the entry of [#694](https://github.com/ottogroup/koality/issues/694))
   ([#553](https://github.com/ottogroup/koality/issues/553))
-- A `ValueSetCheck`, `ValuesInSetCheck` or `RollingValuesInSetCheck` whose `value_set` mixes text (or dates) with
+- A `ValueSetCheck` (1.x's `ValuesInSetCheck`) or `RollingValuesInSetCheck` whose `value_set` mixes text (or dates) with
   numbers or booleans (e.g. `[x, 5]`) errored on a text column; such a set is compared as text with a text column, as
   before with another one (with `aggregate_at_source`, computed at the source as the entry of
   [#546](https://github.com/ottogroup/koality/issues/546) says)

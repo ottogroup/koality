@@ -364,8 +364,14 @@ def _no_bundle(bundle: object) -> str | None:  # noqa: PLR0911 - a return per re
     if any(isinstance(check_type, str) and check_type in _CHECK_MODELS_BY_TYPE for check_type in types):
         return None
     if types:
-        names = [name for name in _CHECK_MODELS_BY_TYPE if name not in DEPRECATED_CHECK_TYPES]
-        close = _any_close([check_type for check_type in types if isinstance(check_type, str)], names)
+        close = next(
+            (
+                hint
+                for name in types
+                if isinstance(name, str) and (hint := _check_type_hint(name, _CHECK_MODELS_BY_TYPE))
+            ),
+            "",
+        )
         return f"none of its checks has a known check_type.{close} (All check types: {CHECKS_URL})"
     if len(levels) < len(checks) + (defaults is not None):
         return "its defaults or a check isn't a mapping."
@@ -933,7 +939,6 @@ class DatabaseProvider:
 type CHECK = (
     _NullRatioCheck
     | _RegexMatchCheck
-    | _ValuesInSetCheck
     | _RollingValuesInSetCheck
     | _ValueSetCheck
     | _DuplicateCheck
@@ -1317,8 +1322,8 @@ def _reject_unknown_keys(data: object, allowed: frozenset[str]) -> None:
 def _reject_unknown_check_type(value: str | None) -> None:
     """Raise a ValueError unless `value` is None or the check type of a config model in `CHECK`."""
     if value is not None and value not in _CHECK_FIELDS_BY_TYPE:
-        names = [name for name in _CHECK_FIELDS_BY_TYPE if name not in DEPRECATED_CHECK_TYPES]
-        msg = f"Unknown check_type {value!r}.{_did_you_mean(value, names)} (All check types: {CHECKS_URL})"
+        hint = _check_type_hint(value, _CHECK_FIELDS_BY_TYPE)
+        msg = f"Unknown check_type {value!r}.{hint} (All check types: {CHECKS_URL})"
         raise ValueError(msg)
 
 
@@ -1895,12 +1900,6 @@ class _BaseValuesInSetCheck(_SingleTableCheck):
         from koality.utils import sorted_values  # noqa: PLC0415
 
         return sorted_values(value_set)
-
-
-class _ValuesInSetCheck(_BaseValuesInSetCheck):
-    """Config model for ValuesInSetCheck, deprecated: a ValueSetCheck with direction values_in_set and a value_set."""
-
-    check_type: Literal["ValuesInSetCheck"]
 
 
 class _RollingValuesInSetCheck(_BaseValuesInSetCheck):
@@ -2524,7 +2523,6 @@ _VALUE_RANGES: dict[str, tuple[float, float]] = {
             "NullRatioCheck",
             "RegexMatchCheck",
             "ValueSetCheck",
-            "ValuesInSetCheck",
             "RollingValuesInSetCheck",
             "RangeRatioCheck",
             "ConditionCheck",
@@ -3689,21 +3687,6 @@ class Config(BaseModel):
         except ValidationError as e:
             raise _with_suggestions(e, obj) from None
 
-    def deprecations(self) -> list[str]:
-        """Return a warning per check of a deprecated type, naming it and what replaces it.
-
-        `koality validate` shows them and `koality run` logs them; ValuesInSetCheck is removed in koality 3.0
-        (https://github.com/ottogroup/koality/issues/452).
-        """
-        return [
-            f"bundle '{bundle.name}', check {index}: {check.check_type} is deprecated and removed in koality 3.0; use "
-            f"{replacement} with `direction: values_in_set`, whose metric name is the same, so that the check's "
-            "history (e.g. of its adaptive_thresholds) carries over (https://github.com/ottogroup/koality/issues/452)"
-            for bundle in self.check_bundles
-            for index, check in enumerate(bundle.checks)
-            if (replacement := DEPRECATED_CHECK_TYPES.get(check.check_type))
-        ]
-
     def warnings(self) -> list[str]:
         """Return what is valid but likely not meant, which `koality validate` and `explain` show and `run` logs.
 
@@ -3768,8 +3751,14 @@ class Config(BaseModel):
         ]
 
 
-#: Each deprecated check type with the type replacing it
-DEPRECATED_CHECK_TYPES = {"ValuesInSetCheck": "ValueSetCheck"}
+#: Each removed check type with what replaces it, which an error of a configuration still using it names
+_REMOVED_CHECK_TYPES = {
+    "ValuesInSetCheck": (
+        "ValuesInSetCheck was removed in koality 2.0: use ValueSetCheck with `direction: values_in_set`, whose metric "
+        "name is the same, so that the check's history in result_table (e.g. of its adaptive_thresholds) carries over "
+        "(https://github.com/ottogroup/koality/issues/964)."
+    ),
+}
 
 #: Where the docs publish the configuration's JSON Schema (`koality schema` writes it)
 SCHEMA_URL = "https://ottogroup.github.io/koality/schema.json"
@@ -3815,9 +3804,8 @@ def _with_suggestions(error: ValidationError, data: object) -> ValidationError:
         loc = detail["loc"]
         tag = (detail.get("ctx") or {}).get("tag")
         if detail["type"] == "union_tag_invalid" and isinstance(tag, str):
-            names = [name for name in _CHECK_MODELS_BY_TYPE if name not in DEPRECATED_CHECK_TYPES]
             message = (
-                f"{_check_label(data, loc)}unknown check_type {tag!r}.{_did_you_mean(tag, names)} "
+                f"{_check_label(data, loc)}unknown check_type {tag!r}.{_check_type_hint(tag, _CHECK_MODELS_BY_TYPE)} "
                 f"(All check types: {CHECKS_URL})"
             )
         elif detail["type"] == "extra_forbidden" and loc:
@@ -3838,6 +3826,13 @@ def _with_suggestions(error: ValidationError, data: object) -> ValidationError:
     suggesting = _SuggestingValidationError.from_exception_data(error.title, details, hide_input=True)
     suggesting.messages = messages
     return suggesting
+
+
+def _check_type_hint(name: str, names: Iterable[str]) -> str:
+    """Return " <what replaces it>" for a removed check type, else `_did_you_mean(name, names)`."""
+    if (replacement := _REMOVED_CHECK_TYPES.get(name)) is not None:
+        return f" {replacement}"
+    return _did_you_mean(name, names)
 
 
 def _did_you_mean(name: str, names: Iterable[str]) -> str:

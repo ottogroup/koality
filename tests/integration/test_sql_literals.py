@@ -43,7 +43,13 @@ def _config(shop: str, accessor: str) -> Config:
         {"check_type": "MinCheck", "check_column": "amount", "lower_threshold": 0},
         {"check_type": "OccurrenceCheck", "check_column": "id", "max_or_min": "max", "upper_threshold": 1},
         {"check_type": "RegexMatchCheck", "check_column": "name", "regex_to_match": "^O'Brien", "lower_threshold": 0},
-        {"check_type": "ValuesInSetCheck", "check_column": "shop", "value_set": [shop, "x'y"], "lower_threshold": 1},
+        {
+            "check_type": "ValueSetCheck",
+            "direction": "values_in_set",
+            "check_column": "shop",
+            "value_set": [shop, "x'y"],
+            "lower_threshold": 1,
+        },
         {
             "check_type": "RollingValuesInSetCheck",
             "check_column": "shop",

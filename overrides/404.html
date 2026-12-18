@@ -1,9 +1,12 @@
 {% extends "main.html" %}
 {% block extrahead %}
   <script>
-    // The docs used to be versioned (/latest/…, /v0.14.0/…): send those links to the same page of the current docs
+    // The docs used to be versioned (/latest/…, /v0.14.0/…): send those links to the same page of the current docs;
+    // and those of the removed ValuesInSetCheck to the ValueSetCheck that replaces it
     {
-      const path = location.pathname.replace(/^(\/[^/]+)?\/(?:latest|v\d+\.\d+\.\d+)(?=\/|$)/, "$1");
+      const path = location.pathname
+        .replace(/^(\/[^/]+)?\/(?:latest|v\d+\.\d+\.\d+)(?=\/|$)/, "$1")
+        .replace(/\/checks\/values_in_set(?=\/|$)/, "/checks/value_set");
       if (path !== location.pathname) location.replace(path + location.search + location.hash);
     }
   </script>

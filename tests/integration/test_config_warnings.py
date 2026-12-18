@@ -60,7 +60,12 @@ CHECKS: list[tuple[dict[str, Any], float, float, bool]] = [
         1,
         True,
     ),
-    ({"check_type": "ValuesInSetCheck", "check_column": "code", "value_set": ["A"]}, 0, 1, False),
+    (
+        {"check_type": "ValueSetCheck", "direction": "values_in_set", "check_column": "code", "value_set": ["A"]},
+        0,
+        1,
+        False,
+    ),
     ({"check_type": "RollingValuesInSetCheck", "check_column": "good", "value_set": ["A"]}, 0, 1, True),
     ({"check_type": "RangeRatioCheck", "check_column": "id", "min_value": 0}, 0, 1, True),
     ({"check_type": "RangeRatioCheck", "check_column": "id", "min_value": 5}, 0, 1, False),

@@ -31,7 +31,13 @@ CREATE TABLE orders AS SELECT * FROM (VALUES
 """
 
 PASSING = {"check_type": "CountCheck", "check_column": "*", "lower_threshold": 1}
-CROSSING = {"check_type": "ValuesInSetCheck", "check_column": "status", "value_set": ["open"], "lower_threshold": 1}
+CROSSING = {
+    "check_type": "ValueSetCheck",
+    "direction": "values_in_set",
+    "check_column": "status",
+    "value_set": ["open"],
+    "lower_threshold": 1,
+}
 
 
 def _config_dict(checks: list[dict], defaults: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -188,5 +194,5 @@ def test_a_warning_is_alerted_only_with_warn_in_on() -> None:
 
     title, lines = message("severity", records, ["fail", "error", "warn"])
     assert title == "⚠️ koality: severity"
-    assert "orders, check 1 (ValuesInSetCheck): ALL: Metric status_values_in_set_ratio warned" in lines[1]
+    assert "orders, check 1 (ValueSetCheck): ALL: Metric status_values_in_set_ratio warned" in lines[1]
     assert message("severity", records, ["fail", "error"])[1] == [lines[0]]

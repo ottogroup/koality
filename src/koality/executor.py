@@ -76,7 +76,6 @@ from koality.extensions import connect, load_extensions
 from koality.models import (
     _CHECK_FIELDS_BY_TYPE,
     CHECK,
-    DEPRECATED_CHECK_TYPES,
     Config,
     DatabaseProvider,
     FilterConfig,
@@ -701,9 +700,7 @@ def _measured(check_config: CHECK, check: DataQualityCheck) -> dict[str, Any]:
     """Return what a check measures: its options but the thresholds and how it reports.
 
     Compared as a dict, so filters in another order are the same. Checks of another day aren't compared: the result's
-    key has its day. A deprecated check measures what its replacement does with direction values_in_set
-    (https://github.com/ottogroup/koality/issues/452). Its `cast` only of the columns it reads (`check.cast`): the
-    defaults' of others don't count.
+    key has its day. Its `cast` only of the columns it reads (`check.cast`): the defaults' of others don't count.
     """
     # A date as its text, as the SQL writes it, so that an unquoted and a quoted YAML date are the same; a datetime (of
     # the Python API: YAML's ISO timestamp is its text) stays one (its SQL isn't its ISO text's), unless the filter
@@ -721,8 +718,6 @@ def _measured(check_config: CHECK, check: DataQualityCheck) -> dict[str, Any]:
                 config["value"] = (
                     [parse_date(str(item)) for item in value] if isinstance(value, list) else parse_date(str(value))
                 )
-    if replacement := DEPRECATED_CHECK_TYPES.get(check_config.check_type):
-        measured.update(check_type=replacement, direction="values_in_set", reference_days=None, window_days=None)
     if check.cast:
         # Its types as DuckDB names them, as its metric name does: `INT` and `INTEGER` are one
         measured["cast"] = {column: cast_type_name(type_) for column, type_ in check.cast.items()}
@@ -5316,9 +5311,7 @@ class CheckExecutor:
         return self.run()
 
     def _log_config_warnings(self) -> None:
-        """Log what the config uses that is deprecated or likely not meant (`Config.deprecations` and `warnings`)."""
-        for deprecation in self.config.deprecations():
-            log.warning("Deprecated: %s", escape_control(deprecation))
+        """Log what the config uses that is likely not meant (`Config.warnings`)."""
         for warning in self.config.warnings():
             log.warning("%s", escape_control(warning))
 
