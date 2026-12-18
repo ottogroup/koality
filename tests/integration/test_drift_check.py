@@ -4,6 +4,7 @@
 import math
 from collections import Counter
 from fractions import Fraction
+from operator import gt, lt
 from typing import Any
 
 import duckdb
@@ -490,14 +491,31 @@ def test_values_beyond_the_reference_days_drift_in_both_directions(
 
 
 @FILLED
-def test_values_within_the_reference_days_range_keep_their_bins(reference: list[float]) -> None:
-    """Only values below the smallest one have a bin of their own."""
-    checked = [value for value in reference for _ in range(3)] + [max(reference)] * 10
-    # The bins: above the frequent value, or up to it
-    frequent = max(reference, key=reference.count)
-    above, expected = (sum(value > frequent for value in values) / len(values) for values in (checked, reference))
+def test_values_within_the_reference_days_range_are_binned_around_the_frequent_value(reference: list[float]) -> None:
+    """The bins: below the frequent value, the value itself, and above it.
 
-    assert _binned(reference, checked) == pytest.approx(_psi([(1 - above, 1 - expected), (above, expected)]))
+    https://github.com/ottogroup/koality/issues/872
+    """
+    checked = [value for value in reference for _ in range(3)] + [max(reference)] * 10
+    frequent = max(reference, key=reference.count)
+
+    def shares(values: list[float]) -> tuple[float, float, float]:
+        below, above = (sum(compare(value, frequent) for value in values) / len(values) for compare in (lt, gt))
+        return below, 1 - below - above, above
+
+    pairs = list(zip(shares(checked), shares(reference), strict=True))
+
+    assert _binned(reference, checked) == pytest.approx(_psi(pairs))
+
+
+@pytest.mark.parametrize("bins", [2, 10])
+def test_a_day_of_only_the_rare_values_beside_a_frequent_one_drifts(bins: int) -> None:
+    """Those below it were in its bin, a PSI of 0; those above it have had a bin of their own.
+
+    https://github.com/ottogroup/koality/issues/872
+    """
+    assert _binned([0] * 5 + [10] * 95, [0] * 100, bins) > 5
+    assert _binned([10] * 95 + [20] * 5, [20] * 100, bins) > 5
 
 
 @pytest.mark.parametrize("bins", [2, 10])

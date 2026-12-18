@@ -468,6 +468,16 @@ Types of changes:
   column that dropped had a PSI of 0. Where the checked day has such values, its PSI rises, e.g. by 0.05 for 1% of them
   and by 18.4 for 100%, and so does the history of `adaptive_thresholds`; without any, or where no value fills the
   lowest bin (e.g. of most prices), it's as before ([#863](https://github.com/ottogroup/koality/issues/863))
+- A `DriftCheck` with `bins` gives all values below a repeated value that alone fills the lowest bin a bin of their
+  own, not only those below the reference days' smallest, as the values above a frequent largest edge have: a day of
+  only the rare values below a frequent one had a PSI of 0 or almost, now about 11. It changes the PSI of such columns
+  within their range, and so the history of `adaptive_thresholds`: a day missing all values below the frequent one
+  now drifts, by about 0.31 if they're 5% of the reference days' values (0.11 for 2%), which a small day may miss by
+  chance; and with `bins: 2`, a frequent value in the middle is a bin of its own, so a day on which it's spread out
+  drifts (4.9 instead of 0.08 for half the values 10 and the others from 0 to 20, each shifted by up to 5). Values
+  below the reference days' smallest drift less where values below the frequent one were in the reference days, as
+  their bin isn't empty there (6.7 instead of 17.9 in one case)
+  ([#872](https://github.com/ottogroup/koality/issues/872))
 - **BREAKING:** An `IqrOutlierCheck` or `DriftCheck` of a day whose rows are all NULL in its column fails with its own
   metric and the value NULL, as an `AverageCheck` of the column does, not as `data_exists` ("No data in ..."): the day
   has rows, so `missing_data: pass` or `warn` no longer lets a column that went entirely NULL pass. An
