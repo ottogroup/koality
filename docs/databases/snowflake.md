@@ -137,8 +137,10 @@ database (e.g. a DuckDB file) with [`result_accessor`](../results.md#results-in-
   which would select fewer rows under such a collation (`!= 'ok'` drops `'OK'`), isn't sent to Snowflake on a text
   column (or one whose type koality can't look up): DuckDB applies it to the fetched rows, with or without
   `aggregate_at_source` ([#756](https://github.com/ottogroup/koality/issues/756)). A `ReconciliationCheck`'s side in
-  Snowflake without such a filter still computes its aggregate there, by the collation
-  ([#966](https://github.com/ottogroup/koality/issues/966)).
+  Snowflake whose aggregate reads a collated column (e.g. `COUNT(DISTINCT status)`), or any column where the
+  collations can't be read, is computed in DuckDB on its fetched rows, if DuckDB runs its SQL as written; one of other
+  columns (e.g. `SUM(amount)`) still in Snowflake ([#966](https://github.com/ottogroup/koality/issues/966), see
+  [ReconciliationCheck](../checks/reconciliation.md)).
 - **The day of a `TIMESTAMP_LTZ` or `TIMESTAMP_TZ` column** is its day in koality's DuckDB session, where the checks
   run: the UTC day, unless `database_setup` sets another `TimeZone`, by its IANA name (e.g. `Europe/Berlin`), as
   Snowflake takes it ([#574](https://github.com/ottogroup/koality/issues/574)). Snowflake itself would take it in its

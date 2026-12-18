@@ -41,6 +41,7 @@ from koality.utils import (
     literal_with,
     quote_identifier,
     quote_reserved,
+    referenced_names,
     split_table_name,
     sql_literal,
 )
@@ -373,6 +374,21 @@ class SnowflakeBackend(Backend):
     def counts_distinct_exactly(self) -> bool:  # ty: ignore[incompatible-property-override]
         """Whether distinct text values are told apart exactly, as in DuckDB: as `compares_text_exactly`."""
         return self.compares_text_exactly
+
+    def collates(self, expression: str) -> bool:
+        """Return whether `expression` may read a collated column of the table (`for_table`), computed by its collation.
+
+        As BigQuery's (`BigQueryBackend.collates`): by its columns DuckDB reads (`referenced_names`), all of them the
+        table's, or if the collations can't be looked up (`_collated_columns`), an expression reading any column
+        (https://github.com/ottogroup/koality/issues/966).
+        """
+        if self._table is None or self.compares_text_exactly:
+            return False
+        collated, kinds = self._collated_columns(self._table), self._column_kinds(self._table)
+        if collated is None or kinds is None:
+            return super().collates(expression)
+        read = referenced_names(expression)
+        return read is not None and read <= kinds.keys() and bool(read & collated)
 
     @property
     def secret(self) -> str:
