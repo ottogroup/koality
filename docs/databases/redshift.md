@@ -97,13 +97,15 @@ check_bundles:
   fields (`info.shop`) are DuckDB's syntax: on a `SUPER` column, Redshift's path of the same spelling returns JSON
   (e.g. `"x"` with its quotes), so check such a field in a view that extracts it as text.
 - **A `?`** in SQL is a parameter marker to the extension's driver, also inside a string literal. So koality writes a
-  `?` (and a backslash, which Redshift may read as an escape) in a filter value as `CHR(63)` (`CHR(92)`), e.g.
+  `?` (and a backslash, which Redshift reads as an escape) in a filter value as `CHR(63)` (`CHR(92)`), e.g.
   `('a' || CHR(63) || 'b')`, and refuses a query with a `?` elsewhere, such as in a column's name.
 - **Text comparisons:** Redshift ignores trailing blanks when it compares text, and a database or column can be
   `CASE_INSENSITIVE`. So a filter on a text value that could select fewer rows in Redshift than in DuckDB (`!=`,
   `NOT IN`, a range) is applied in DuckDB only, on the rows fetched without it; DuckDB filters all fetched rows again
   exactly, as for SQL Server. So is a filter on an expression with a division (`id / 2`), as Redshift divides integers
-  without a fraction, or an array's element (`items[1]`), whose first is the 0th in Redshift.
+  without a fraction, or an array's element (`items[1]`), whose first is the 0th in Redshift, or a text with a
+  backslash, an escape in Redshift (`'\\d'` is `\d` there, `\\d` in DuckDB; also an `E'...'` text) but not in
+  `$$...$$` ([#949](https://github.com/ottogroup/koality/issues/949)).
 - **`LIKE`** escapes with a backslash in Redshift, but not in DuckDB, where the checks run, so a backslash in a `LIKE`
   filter's pattern is doubled.
 - **Casts:** a `FreshnessCheck` with [`cast`](../configuration.md#reading-columns-as-another-type) reads its latest

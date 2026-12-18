@@ -202,7 +202,7 @@ _RESERVED_KEYWORDS = frozenset(
     ],
 )
 # Characters a string literal writes as CHR(...): the extension's driver reads a ? anywhere in the SQL as a parameter
-# marker, and Redshift may read a backslash in a literal as an escape
+# marker, and Redshift reads a backslash in a literal as an escape
 _CHR_CHARACTERS = re.compile(r"([?\\])")
 # Redshift's error for a table (or its schema) that doesn't exist, e.g. 'relation "dq.results" does not exist'
 # (not a missing column's, 'column "x" of relation "t" does not exist')
@@ -276,6 +276,19 @@ class RedshiftBackend(Backend):
     # Integers are divided without a fraction, and an array's first element is its 0th: any bracket but a key in quotes
     # (`['a']`, without its quoted part), as Redshift has no list in brackets (`[1, 2]`, DuckDB's)
     computes_otherwise = re.compile(r"/|\[(?!\s*\])")
+    # A backslash in a single-quoted text is an escape, '\\d' is \d (AWS's examples of LIKE, POSIX operators and
+    # QUOTE_LITERAL), DuckDB's \\d: a filter on an expression with one is applied in DuckDB only (`SqlDialect.computes`,
+    # https://github.com/ottogroup/koality/issues/949)
+    backslash_escapes = True
+
+    @property
+    def sql_lexer(self) -> str:
+        """Return "redshift": texts, names and comments split as DuckDB's, which differ only by a text's backslash.
+
+        DuckDB's reading finds a single-quoted text with one too (`reads_texts_otherwise`), as both read it alike up to
+        the backslash; with "redshift" also an `E'...'` one, which AWS doesn't document.
+        """
+        return "redshift"
 
     @property
     def handle(self) -> str:

@@ -284,6 +284,10 @@ def test_an_expression_with_a_text_read_otherwise_is_computed_in_duckdb(
         ("snowflake", "IN", r"('a\\b', 'it''s')"),
         # Snowflake's LIKE has no escape character but one given (ESCAPE)
         ("snowflake", "LIKE", r"'a\\b'"),
+        # A backslash as CHR(92), whatever Redshift reads one in a text as; its LIKE escapes with a backslash
+        ("redshift", "=", "('a' || CHR(92) || 'b')"),
+        ("redshift", "IN", "(('a' || CHR(92) || 'b'), 'it''s')"),
+        ("redshift", "LIKE", "('a' || CHR(92) || CHR(92) || 'b')"),
     ],
 )
 def test_a_filter_value_with_a_backslash_is_escaped(backend: str, operator: str, literal: str) -> None:
@@ -291,3 +295,41 @@ def test_a_filter_value_with_a_backslash_is_escaped(backend: str, operator: str,
     value = [r"a\b", "it's"] if operator == "IN" else r"a\b"
 
     assert _backend(backend).format_filter_value(value, operator) == literal
+
+
+@pytest.mark.parametrize(
+    ("column", "computes"),
+    [
+        (r"LENGTH(CONCAT(shop, '\\'))", False),
+        (r"REGEXP_REPLACE(sku, '\\d', '')", False),
+        (r"sku ~ '\\d'", False),
+        # PostgreSQL 8.0's d, an unknown escape's backslash dropped; AWS doesn't say
+        (r"REGEXP_REPLACE(sku, '\d', '')", False),
+        (r"CONCAT(sku, '/* \\ */')", False),
+        # E'...', which AWS doesn't document: maybe an escape there too
+        (r"REGEXP_REPLACE(sku, E'\\d', '')", False),
+        (r"REGEXP_REPLACE(sku, e'\\d', '')", False),
+        # No escapes in $$...$$ and a name in double quotes, nor in a comment
+        (r"REGEXP_REPLACE(sku, $$\d$$, '')", True),
+        (r'CONCAT("my\sku", sku)', True),
+        ("CONCAT(sku, '-') -- \\d\n", True),
+        ("CONCAT(sku, 'it''s')", True),
+        ("CONCAT(sku, E'-')", True),
+        # SQL DuckDB can't parse, which only Redshift computes
+        (r"CONCAT(sku, 'it\'s')", True),
+    ],
+)
+def test_redshift_applies_a_filter_on_a_text_with_a_backslash_in_duckdb(column: str, computes: bool) -> None:  # noqa: FBT001
+    r"""A backslash in a text is an escape in Redshift (`'\\d'` is `\d`), DuckDB reads it as itself.
+
+    So a filter on an expression with one isn't sent to Redshift, with a value it would apply exactly or wider
+    (https://github.com/ottogroup/koality/issues/949).
+    """
+    source = _backend("redshift")
+    expected = ("exact", "wider") if computes else ("none", "none")
+
+    assert source.computes(column, "ds.orders") is computes
+    assert (
+        source.filter_at_source({"column": column, "value": 3}, "ds.orders"),
+        source.filter_at_source({"column": column, "value": "AB"}, "ds.orders"),
+    ) == expected
