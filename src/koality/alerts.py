@@ -104,14 +104,15 @@ _SLACK_MARKUP = re.compile(rf"[*~`]|{_UNDERSCORE}")
 _TEAMS_MARKUP = re.compile(rf"[\\*~`\[\]]|{_UNDERSCORE}")
 
 
-def send_alerts(executor: CheckExecutor) -> None:
+def send_alerts(executor: CheckExecutor) -> bool:
     """Send the config's alerts about `executor`'s run, after it ran: a message per destination with checks to report.
 
-    A destination gets a message if a check of a bundle that sends to it has a result in its `on`.
+    A destination gets a message if a check of a bundle that sends to it has a result in its `on`. Return whether an
+    alert with `required` couldn't be sent (https://github.com/ottogroup/koality/issues/869).
     """
     found = destinations(executor.config)
     if not found:
-        return
+        return False
     records = check_records(executor)
     # Each check's last result before the run, if an alert reads them (aligned with records, which are per check)
     last = executor.last_results
@@ -120,11 +121,14 @@ def send_alerts(executor: CheckExecutor) -> None:
         for record, check in zip(records, executor.checks, strict=True)
         for previous in [last.get(id(check)) or (None, None)]
     ]
+    failed = False
     for alert, bundles in found:
         alert_records = _bundles_records(executor.config, with_last if alert.reads_history else records, bundles)
         listed, recovered, _ = _reported(alert_records, alert.on, changes=alert.changes)
         if listed or recovered:
-            _send(alert, payload(alert, executor.config.name, alert_records, run=run_metadata(executor)))
+            sent = _send(alert, payload(alert, executor.config.name, alert_records, run=run_metadata(executor)))
+            failed |= alert.required and not sent
+    return failed
 
 
 def reads_history(config: Config) -> bool:
@@ -273,8 +277,8 @@ def send_run_error_alerts(
     records: list[dict[str, Any]] | None = None,
     stopped_on: str | None = None,
     run: dict[str, Any] | None = None,
-) -> None:
-    """Send `error`, which stopped a run, to the alerts with `error` in their `on`.
+) -> bool:
+    """Send `error`, which stopped a run, to the alerts with `error` in their `on`; return if a `required` one failed.
 
     It stopped the run before its checks had results (e.g. `database_setup` failed,
     https://github.com/ottogroup/koality/issues/216), or with `checks_ran`, after them, writing their results
@@ -285,10 +289,11 @@ def send_run_error_alerts(
     (https://github.com/ottogroup/koality/issues/539).
     """
     # One message per destination: alerts that differ only in `changes` get the same error
+    failed = False
     for alert, bundles in _urls(config):
         if "error" in alert.on:
             alert_records = [] if records is None else _bundles_records(config, records, bundles)
-            _send(
+            sent = _send(
                 alert,
                 payload(
                     alert,
@@ -300,6 +305,8 @@ def send_run_error_alerts(
                     run=run,
                 ),
             )
+            failed |= alert.required and not sent
+    return failed
 
 
 def _bundles_records(config: Config, records: list[dict[str, Any]], bundles: set[int]) -> list[dict[str, Any]]:
@@ -316,15 +323,21 @@ def destinations(config: Config) -> list[tuple[AlertConfig, set[int]]]:
     """Return each distinct alert of `config` with the positions of the bundles that send it.
 
     A bundle sends its `defaults.alerts`, or, without them, the global `defaults.alerts`. Bundles that send the same
-    alert (type, URL, `on` in any order, `changes` and `include_values`) share its message.
+    alert (type, URL, `on` in any order, `changes` and `include_values`) share its message, `required` if one is.
     """
     found: dict[tuple, tuple[AlertConfig, set[int]]] = {}
     for position, bundle in enumerate(config.check_bundles):
         alerts = config.defaults.alerts if bundle.defaults.alerts is None else bundle.defaults.alerts
         for alert in alerts:
             key = (alert.type, alert.url.strip(), frozenset(alert.on), alert.changes, alert.include_values)
-            found.setdefault(key, (alert, set()))[1].add(position)
+            known, positions = found.get(key, (alert, set()))
+            found[key] = (_required_if(known, alert), positions | {position})
     return list(found.values())
+
+
+def _required_if(alert: AlertConfig, other: AlertConfig) -> AlertConfig:
+    """Return `alert`, `required` if `other` is, as they share a message."""
+    return alert.model_copy(update={"required": True}) if other.required and not alert.required else alert
 
 
 def _urls(config: Config) -> list[tuple[AlertConfig, set[int]]]:
@@ -337,7 +350,8 @@ def _urls(config: Config) -> list[tuple[AlertConfig, set[int]]]:
     for alert, bundles in destinations(config):
         key = (alert.type, alert.url.strip(), frozenset(alert.on))
         known, positions = merged.get(key, (alert, set()))
-        merged[key] = (known if alert.include_values else alert, positions | bundles)
+        shared = _required_if(known, alert) if alert.include_values else _required_if(alert, known)
+        merged[key] = (shared, positions | bundles)
     return list(merged.values())
 
 
@@ -553,8 +567,8 @@ def resolve_url(url: str) -> str:
     return _VARIABLE.sub(replace, url)
 
 
-def _send(alert: AlertConfig, body: dict[str, Any]) -> None:
-    """POST `body` to `alert`'s URL; log, but don't raise, if that fails. The URL, a secret, is never logged.
+def _send(alert: AlertConfig, body: dict[str, Any]) -> bool:
+    """POST `body` to `alert`'s URL; return whether it was sent, log, but don't raise, if not. The URL is never logged.
 
     Within `DEADLINE` seconds in all (https://github.com/ottogroup/koality/issues/677), a `429`, a `5xx` or a
     webhook that can't be reached is tried again, `_ATTEMPTS` times in all, after its `Retry-After` or `_RETRY_WAITS`
@@ -581,7 +595,8 @@ def _send(alert: AlertConfig, body: dict[str, Any]) -> None:
     else:
         if answer is None:
             log.info("Sent the %s alert to %s", alert.type, host)
-        elif isinstance(answer, _Answer):
+            return True
+        if isinstance(answer, _Answer):
             # The reason phrase is the server's too (https://github.com/ottogroup/koality/issues/466), and a server
             # may repeat the requested path (e.g. "Cannot POST /hooks/<secret>") in its body
             detail = _masked(answer.body.decode("utf-8", errors="replace").strip(), url)
@@ -589,6 +604,7 @@ def _send(alert: AlertConfig, body: dict[str, Any]) -> None:
             _log_failure(alert, host, reason + (f": {detail}" if detail else ""))
         else:
             _log_failure(alert, host, _failure_text(answer, url))
+    return False
 
 
 class _Answer(NamedTuple):

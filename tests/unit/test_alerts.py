@@ -1241,6 +1241,30 @@ def test_a_message_of_recoveries_only_is_titled_with_a_check_mark() -> None:
     assert [item.split(": ", 2)[2].split(" on ")[0] for item in items] == ["Metric failed", "Metric m passes again"]
 
 
+@pytest.mark.parametrize("required", [[True, False], [False, True], [False, False]])
+def test_an_alert_shared_with_a_required_one_is_required(required: list[bool], monkeypatch: pytest.MonkeyPatch) -> None:
+    """One message, also for a run's error, which a failure to send fails the run with if one of them is `required`.
+
+    https://github.com/ottogroup/koality/issues/869
+    """
+    alert = {"type": "slack", "url": "https://a"}
+    config = _config(
+        [],
+        [
+            {"name": "first", "defaults": {"alerts": [{**alert, "required": required[0]}]}},
+            {"name": "second", "defaults": {"alerts": [{**alert, "required": required[1], "include_values": False}]}},
+            {"name": "third", "defaults": {"alerts": [{**alert, "include_values": False}]}},
+        ],
+    )
+    sent: list[AlertConfig] = []
+    monkeypatch.setattr(alerts, "_send", lambda alert, _: sent.append(alert) and False)
+
+    assert [found.required for found, _ in alerts.destinations(config)] == [required[0], required[1]]
+    assert alerts.send_run_error_alerts(config, RuntimeError("x")) is any(required)
+    (shared,) = sent
+    assert (shared.required, shared.include_values) == (any(required), False)
+
+
 def test_alerts_with_and_without_changes_are_two_messages() -> None:
     """The same URL and `on`, once with `changes`: two destinations, as they list other checks."""
     config = Config.model_validate(

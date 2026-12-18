@@ -18,7 +18,7 @@ from click.testing import CliRunner
 from pydantic import ValidationError
 
 from koality.backends import DuckDBBackend
-from koality.cli import EXIT_CHECKS_FAILED, EXIT_ERROR, EXIT_INTERRUPTED, EXIT_OK, cli
+from koality.cli import EXIT_ALERT_FAILED, EXIT_CHECKS_FAILED, EXIT_ERROR, EXIT_INTERRUPTED, EXIT_OK, cli
 from koality.exceptions import DatabaseError
 from koality.executor import CheckExecutor
 from koality.models import Config
@@ -209,6 +209,106 @@ def test_a_failure_to_send_is_logged_and_keeps_the_result(
     (record,) = [record for record in caplog.records if record.name == "koality.alerts"]
     assert reason in record.getMessage()
     assert "/broken" not in record.getMessage()
+
+
+@pytest.mark.parametrize(
+    ("checks", "args", "status", "exit_code"),
+    [
+        ([PASSING, FAILING], [], 500, EXIT_ALERT_FAILED),
+        ([PASSING, FAILING], ["--exit-zero"], 500, EXIT_ALERT_FAILED),
+        # A run that errored exits with 2 as before
+        ([FAILING, ERRORING], [], 500, EXIT_ERROR),
+        ([FAILING, ERRORING], ["--exit-zero"], 500, EXIT_ALERT_FAILED),
+        # Nothing to send, or sent
+        ([PASSING], [], 500, EXIT_OK),
+        ([PASSING, FAILING], [], 200, EXIT_CHECKS_FAILED),
+        ([PASSING, FAILING], ["--exit-zero"], 200, EXIT_OK),
+    ],
+)
+def test_a_required_alert_that_cant_be_sent_exits_with_3(
+    tmp_path: Path,
+    webhook: Webhook,
+    monkeypatch: pytest.MonkeyPatch,
+    checks: list[dict],
+    args: list[str],
+    status: int,
+    exit_code: int,
+) -> None:
+    """So that the scheduler reports it, also with --exit-zero.
+
+    https://github.com/ottogroup/koality/issues/869
+    """
+    monkeypatch.setattr("koality.alerts._RETRY_WAITS", (0, 0))
+    webhook.status = status
+    alert = {"type": "slack", "url": f"{webhook.url}/slack", "required": True}
+
+    assert _run(_config(tmp_path, [alert], [{"name": "o", "checks": checks}]), *args) == exit_code
+
+
+def test_a_required_alert_shares_its_message_and_requires_it(tmp_path: Path, webhook: Webhook) -> None:
+    """Bundles with the same alert, but one `required`, get one message, which must be sent.
+
+    https://github.com/ottogroup/koality/issues/869
+    """
+    webhook.status = 400
+    alert = {"type": "slack", "url": f"{webhook.url}/slack"}
+    bundles = [
+        {"name": "first", "checks": [FAILING]},
+        {"name": "second", "defaults": {"alerts": [{**alert, "required": True}]}, "checks": [FAILING]},
+    ]
+
+    assert _run(_config(tmp_path, [alert], bundles)) == EXIT_ALERT_FAILED
+    assert len(webhook.bodies("/slack")) == 1
+
+
+def test_a_required_alert_with_changes_that_cant_be_sent_fails_the_run(
+    tmp_path: Path,
+    webhook: Webhook,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The next run finds the failure unchanged and sends nothing, so the run that couldn't send it says so.
+
+    https://github.com/ottogroup/koality/issues/869
+    """
+    monkeypatch.setattr("koality.alerts._RETRY_WAITS", (0, 0))
+    alerts = [{"type": "slack", "url": f"{webhook.url}/slack", "changes": True, "required": True}]
+    webhook.status = 503
+
+    assert _run(_history_config(tmp_path, alerts, ["open", "lost"], [FAILING])) == EXIT_ALERT_FAILED
+
+    webhook.status = 200
+    assert _run(_history_config(tmp_path, alerts, ["open", "lost"], [FAILING])) == EXIT_CHECKS_FAILED
+    # The first run's three tries, none of the second
+    assert len(webhook.requests) == 3
+
+
+def test_a_required_alert_that_cant_be_sent_sets_alert_failed(webhook: Webhook) -> None:
+    """In Python, `CheckExecutor.alert_failed`; the run's result stays.
+
+    https://github.com/ottogroup/koality/issues/869
+    """
+    webhook.status = 400
+    config = Config.model_validate(
+        {
+            "name": "c",
+            "database_setup": SETUP,
+            "database_accessor": "",
+            "defaults": {
+                "table": "orders",
+                "alerts": [{"type": "webhook", "url": f"{webhook.url}/hook", "required": True}],
+            },
+            "check_bundles": [{"name": "o", "checks": [FAILING]}],
+        },
+    )
+
+    with CheckExecutor(config) as executor:
+        executor.run()
+        assert executor.alert_failed
+        assert executor.check_failed
+        assert not executor.check_errored
+        webhook.status = 200
+        executor.run()
+        assert not executor.alert_failed
 
 
 def test_an_error_answer_that_repeats_the_url_is_not_logged_with_it(
