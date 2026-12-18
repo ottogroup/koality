@@ -62,6 +62,10 @@ _RUN_FIELDS = ("started_at", "duration_seconds", "koality_version", "insert_time
 
 _MARKDOWN_ICONS = {"SUCCESS": "✅", "FAIL": "❌", "ERROR": "💥", "WARN": "⚠️", "MONITOR_ONLY": "👀"}
 
+#: The most characters of a text (or bytes of a BLOB) of the data a record's diagnostics list, cut with "…" beyond
+#: (`check_records`, https://github.com/ottogroup/koality/issues/896)
+MAX_VALUE_LENGTH = 1000
+
 
 def check_records(executor: CheckExecutor) -> list[dict[str, Any]]:
     """Return a record per check of the run: where it is, what it checked, its result and why it failed.
@@ -71,8 +75,8 @@ def check_records(executor: CheckExecutor) -> list[dict[str, Any]]:
     `upper_threshold`, `duration_seconds` (its data-exists query and its own query), `insert_timestamp` (of its rows
     in `result_table` and `keys_table`: a run of several days writes each day's with its own,
     https://github.com/ottogroup/koality/issues/649), `message` (for a failed, errored or warning check) and
-    `diagnostics` (see `DataQualityCheck.diagnose`), None where they don't apply, e.g. a check without data has no
-    value. Open thresholds are None, not infinite.
+    `diagnostics` (see `DataQualityCheck.diagnose`; a value of their `rows` and `keys` cut to `MAX_VALUE_LENGTH`),
+    None where they don't apply, e.g. a check without data has no value. Open thresholds are None, not infinite.
     """
     # Where each check is in the config (`DataQualityCheck.origin`): several checks share one with an identifier
     # filter's `each` (https://github.com/ottogroup/koality/issues/538)
@@ -133,10 +137,34 @@ def check_records(executor: CheckExecutor) -> list[dict[str, Any]]:
                 "duration_seconds": duration,
                 "insert_timestamp": insert_timestamp,
                 "message": message if status in ("FAIL", "ERROR", "WARN") else None,
-                "diagnostics": check.diagnostics,
+                "diagnostics": _cut_values(check.diagnostics),
             },
         )
     return records
+
+
+def _cut_values(diagnostics: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Return `diagnostics` with each text (or BLOB) of their `rows` and `keys` cut to `MAX_VALUE_LENGTH`.
+
+    A value of the data may be large (e.g. a document), which a report or alert needs no more of than a failure message
+    (which cuts it shorter), and a webhook's receiver may refuse a large body (https://github.com/ottogroup/koality/issues/896).
+    """
+    if not diagnostics:
+        return diagnostics
+    return {field: _cut(value) if field in ("rows", "keys") else value for field, value in diagnostics.items()}
+
+
+def _cut(value: object) -> object:
+    """Return `value` (a part of diagnostics' rows) with each text or bytes longer than `MAX_VALUE_LENGTH` cut."""
+    if isinstance(value, dict):
+        return {key: _cut(item) for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return type(value)(_cut(item) for item in value)
+    if isinstance(value, str) and len(value) > MAX_VALUE_LENGTH:
+        return value[: MAX_VALUE_LENGTH - 1] + "…"
+    if isinstance(value, bytes) and len(value) > MAX_VALUE_LENGTH:
+        return value[: MAX_VALUE_LENGTH - 3] + b"..."
+    return value
 
 
 def run_metadata(executor: CheckExecutor) -> dict[str, Any]:

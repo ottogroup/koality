@@ -10,6 +10,7 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+import duckdb
 import pytest
 import yaml
 from click.testing import CliRunner
@@ -415,3 +416,45 @@ def test_a_run_error_keeps_duckdb_s_query_context_on_its_lines(tmp_path: Path) -
 
     assert result.exit_code == EXIT_ERROR
     assert '"SELEC"\n\nLINE 1: SELEC 1\n        ^^^^^' in result.output
+
+
+def test_a_long_value_of_the_data_is_cut_in_the_reports() -> None:
+    """To 1,000 characters, of which a report needs no more, as a failure message cuts it to 40.
+
+    A webhook's receiver may refuse the JSON report of large values (https://github.com/ottogroup/koality/issues/896).
+    """
+    conn = duckdb.connect()
+    conn.execute("CREATE TABLE docs AS SELECT repeat('x', 5000) || i AS body, i AS id FROM range(2) t(i)")
+    config = Config.model_validate(
+        {
+            "name": "long",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {"table": "docs", "diagnostics": {"key_columns": ["body"]}},
+            "check_bundles": [
+                {
+                    "name": "b",
+                    "checks": [
+                        {
+                            "check_type": "ValueSetCheck",
+                            "check_column": "body",
+                            "direction": "values_in_set",
+                            "value_set": ["a"],
+                            "lower_threshold": 1,
+                        },
+                    ],
+                },
+            ],
+        },
+    )
+    executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
+    executor.run()
+
+    (record,) = json.loads(render(executor, "json"))["checks"]
+
+    cut = "x" * 999 + "…"
+    assert [row["value"] for row in record["diagnostics"]["rows"]] == [cut, cut]
+    assert [keys["body"] for keys in record["diagnostics"]["keys"]] == [cut, cut]
+    assert "'" + "x" * 39 + "…'" in record["message"]
+    # The result's own diagnostics stay as they are
+    assert len(executor.result_dicts[0]["DIAGNOSTICS"]["rows"][0]["value"]) == 5001

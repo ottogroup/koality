@@ -224,6 +224,9 @@ def _data_error(error: BaseException) -> BaseException | None:
 #: the checks whose rows fail it, or fetch them apart (see `CheckExecutor._failing_apart`)
 _MOST_FETCHES_APART = 16
 
+#: The most values of one `IN` list of identifier values a query at the source has (see `_values_condition`)
+_MOST_IN_VALUES = 1000
+
 
 def run_error_text(error: BaseException) -> str:
     """Return how reports and alerts name `error`, which stopped a run: `interrupted`, or its type only.
@@ -1548,9 +1551,9 @@ def _aggregate_query(
         condition, _ = _group_condition(filter_groups[0] - {found[0]}, backend, table)
         values = [_group_condition(frozenset({identifier}), backend, table)[0] for identifier in found]
         grouped = "CASE " + " ".join(f"WHEN {value} THEN {index}" for index, value in enumerate(values)) + " END"
-        matches = " + ".join(f"CASE WHEN {value} THEN 1 ELSE 0 END" for value in values)
+        matches = _balanced([f"CASE WHEN {value} THEN 1 ELSE 0 END" for value in values], "+")
         selected[:0] = [f"{grouped} AS koality_segment", f"SUM({matches}) AS koality_matches"]
-        any_value = " OR ".join(values)
+        any_value = _values_condition(found, backend, table) or " OR ".join(values)
         condition = f"{condition} AND ({any_value})" if condition else any_value
         group_by = f"\n            GROUP BY {grouped}"
     columns = ",\n                ".join(selected)
@@ -1868,8 +1871,7 @@ def _fetch_where(filter_groups: Iterable[frozenset], backend: Backend, table: st
     condition at the top, but can't by one only inside the ORed groups.
     """
     groups: set[tuple[str, str]] = set()
-    for filter_group in filter_groups:
-        condition, date_condition = _group_condition(filter_group, backend, table, fetched=True)
+    for condition, date_condition in _group_conditions(filter_groups, backend, table):
         if not condition:
             return ""
         groups.add((condition, date_condition))
@@ -1884,6 +1886,122 @@ def _fetch_where(filter_groups: Iterable[frozenset], backend: Backend, table: st
         return f"WHERE {where}"
     days = " OR ".join(f"({date_condition})" for date_condition in date_conditions)
     return f"WHERE ({days}) AND ({where})"
+
+
+def _group_conditions(
+    filter_groups: Iterable[frozenset],
+    backend: Backend,
+    table: str | None = None,
+) -> Iterator[tuple[str, str]]:
+    """Return the conditions of fetched rows of `filter_groups` (see `_group_condition`), and of their date filters.
+
+    Groups that differ only in their identifier filter's value, e.g. those of an `each`, are one: of their other
+    filters and the values' condition (`_values_condition`), not an OR of a group per value
+    (https://github.com/ottogroup/koality/issues/894).
+    """
+    by_others: dict[frozenset, list[tuple[str, frozenset]]] = {}
+    for filter_group in filter_groups:
+        if (identifier := _identifier_value_filter(filter_group)) is None:
+            yield _group_condition(filter_group, backend, table, fetched=True)
+        else:
+            by_others.setdefault(filter_group - {identifier}, []).append(identifier)
+    for others, identifiers in by_others.items():
+        values = _values_condition(identifiers, backend, table, fetched=True) if len(identifiers) > 1 else None
+        if values is None:
+            for identifier in identifiers:
+                yield _group_condition(others | {identifier}, backend, table, fetched=True)
+            continue
+        condition, date_condition = _group_condition(others, backend, table, fetched=True)
+        yield (f"{condition} AND ({values})" if condition else f"({values})"), date_condition
+
+
+def _values_condition(
+    identifiers: Sequence[tuple[str, frozenset]],
+    backend: Backend,
+    table: str | None = None,
+    *,
+    fetched: bool = False,
+) -> str | None:
+    """Return the condition that a row has one of the values of `identifiers`, identifier filters selecting one each.
+
+    The values whose filter is that a column (or what's compared with them, `koality.comparison`) equals them
+    (`_group_condition`) are `IN` a list of those whose literal is of their type (`_literal_type`), as their common type
+    is what each is compared as; the others' conditions ORed: an OR of a condition per
+    value nests a level per value, which DuckDB's parser and a SQLite source (into which DuckDB pushes it) refuse from
+    about 1,000 values (https://github.com/ottogroup/koality/issues/893, https://github.com/ottogroup/koality/issues/894).
+    Lists of at most `_MOST_IN_VALUES` values, as e.g. Oracle takes them. None if there's no list of several values, the
+    source doesn't evaluate `IN` as DuckDB does (`SqlDialect.evaluates_scans`), or doesn't filter by a value (with
+    `fetched`, see `source_filters`).
+    """
+    dialect = backend.for_table(table)
+    if not dialect.evaluates_scans:
+        return None
+    lists: dict[tuple[str, str], set[str]] = {}
+    others: list[str] = []
+    for identifier in identifiers:
+        condition, _ = _group_condition(frozenset({identifier}), backend, table, fetched=fetched)
+        if not condition:
+            return None
+        value = dict(identifier[1]).get("value")
+        literal = dialect.format_filter_value(value, "=") if (type_ := _literal_type(value)) is not None else None
+        suffix = f" = {literal})"
+        if literal is not None and condition.startswith("(") and condition.endswith(suffix):
+            lists.setdefault((condition[1 : -len(suffix)], str(type_)), set()).add(literal)
+        else:
+            others.append(condition)
+    if all(len(literals) < 2 for literals in lists.values()):  # noqa: PLR2004 - a list of several values
+        return None
+    terms = [
+        # E.g. `x LIKE 'A%' = true`'s operand in parentheses, as IN binds as tightly as LIKE
+        f"{compared if all(_PLAIN_NAME.fullmatch(part) for part in compared.split('.')) else f'({compared})'}"
+        f" IN ({', '.join(chunk)})"
+        for (compared, _), literals in lists.items()
+        for chunk in itertools.batched(sorted(literals), _MOST_IN_VALUES)
+    ]
+    return " OR ".join([*terms, *others])
+
+
+def _literal_type(value: object) -> str | None:
+    """Return the type of `value`'s literal in DuckDB, if it's text or an integer, else None.
+
+    E.g. not of a float, whose literal is a DECIMAL or, with an exponent, a DOUBLE: in one `IN` list, 0.1 would be
+    compared as a DOUBLE with a FLOAT column's 0.1, which it isn't.
+
+    Examples:
+        >>> (
+        ...     _literal_type("a"),
+        ...     _literal_type(2**31 - 1),
+        ...     _literal_type(-(2**31)),
+        ...     _literal_type(2**63),
+        ...     _literal_type(0.1),
+        ... )
+        ('VARCHAR', 'INTEGER', 'BIGINT', None, None)
+
+    """
+    if isinstance(value, str):
+        return "VARCHAR"
+    if isinstance(value, bool):
+        return "BOOLEAN"
+    if isinstance(value, int) and value.bit_length() <= 63:  # noqa: PLR2004 - a BIGINT's
+        return "INTEGER" if value.bit_length() <= 31 else "BIGINT"  # noqa: PLR2004 - an INTEGER's
+    return None
+
+
+def _balanced(terms: Sequence[str], operator: str) -> str:
+    """Return `terms` joined by `operator` in parentheses of pairs, nested a level per halving, not per term.
+
+    DuckDB's parser refuses an expression nested 1,000 levels deep, e.g. a sum of 1,000 terms
+    (https://github.com/ottogroup/koality/issues/893).
+
+    Examples:
+        >>> _balanced(["a", "b", "c"], "+")
+        '(a + (b + c))'
+
+    """
+    if len(terms) == 1:
+        return terms[0]
+    middle = len(terms) // 2
+    return f"({_balanced(terms[:middle], operator)} {operator} {_balanced(terms[middle:], operator)})"
 
 
 def _name_key(name: str) -> str:
@@ -3495,11 +3613,7 @@ class CheckExecutor:
             ((overlapping, segments),) = self.duckdb_client.execute(query).fetchall()
             overlap, found[table] = overlap or bool(overlapping), set(segments or [])
         if overlap:
-            log.info(
-                "Rows of %s match several identifier values: computing each value's aggregates apart",
-                grouped[0].table,
-            )
-            self._stage_values_apart(backend, make_query, staged, grouped)
+            self._stage_values_apart(backend, make_query, staged, grouped, "its rows match several identifier values")
             return
         missing: set[tuple[str, int]] = set()
         for check in grouped:
@@ -3522,13 +3636,23 @@ class CheckExecutor:
         make_query: Callable[..., str],
         staged: str,
         grouped: list[DataQualityCheck],
+        reason: str,
     ) -> None:
         """Stage the aggregates of `grouped` (checks of the staged `staged`) in a query per identifier value.
 
         A value's query that fails is split up as one of a table and filters (`_stage_aggregate_parts`). After about
-        twice the halvings of the values' number of failing values (e.g. each times out), the others fetch rows.
+        twice the halvings of the values' number of failing values (e.g. each times out), the others fetch rows. Logged
+        as a warning with the `reason`, as it may send many queries instead of one
+        (https://github.com/ottogroup/koality/issues/896).
         """
         segments = sorted({cast("int", check.aggregate_segment) for check in grouped})
+        log.warning(
+            "Computing the aggregates at the source for %s in a query per identifier value, %d queries instead of one, "
+            "as %s",
+            grouped[0].table,
+            len(segments),
+            reason,
+        )
         failures_left = 2 * len(segments).bit_length()
         skipped: list[DataQualityCheck] = []
         for segment in segments:
@@ -3601,7 +3725,8 @@ class CheckExecutor:
             if grouped and not self._stage_aggregate_part(backend, f"{staged}_all", without_values, {}):
                 # Rows of several identifier values that can't be counted, though those of all can (e.g. a value the
                 # column can't be compared with): a query per value, so that only a failing value's checks fetch rows
-                self._stage_values_apart(backend, make_query, staged, grouped)
+                reason = f"their rows can't be counted in one: {self._error_text(counting_error)}"
+                self._stage_values_apart(backend, make_query, staged, grouped, reason)
                 return
             failed = dict.fromkeys(aggregates, counting_error)
         else:

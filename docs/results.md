@@ -495,6 +495,10 @@ Values not in the set: 'lost' (8), NULL (6).
 
 (one line in the log). Each value is followed by its number of rows; the most frequent come first (for `MaxCheck` and
 `MinCheck` the most extreme values, for `OccurrenceCheck`'s `min` the rarest; `IqrOutlierCheck` lists them by value).
+A message shows a text of more than 40 characters as its first 39 and `…`; the diagnostics of a [report](#reports) or
+an [alert](#alerts) list a value of the data (`rows`, `keys`) of more than 1,000 characters as its first 999 and `…`
+(a BLOB of more than 1,000 bytes as its first 997 and `...`), so that large values (e.g. documents) don't make it too
+large to send. The results' `DIAGNOSTICS` (in Python) have them whole.
 
 | Check | Diagnostics |
 |---|---|
