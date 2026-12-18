@@ -124,7 +124,7 @@ for a table qualified into an attached SQL Server from another `database_accesso
 ([#715](https://github.com/ottogroup/koality/issues/715)). A
 `ReconciliationCheck`'s or `RowDiffCheck`'s side in SQL Server (`left_accessor` or `right_accessor`) is read there:
 its aggregate, or its rows' compared columns. With a filter on a text value, its rows are fetched instead (the
-columns it reads, all of a `ReconciliationCheck`'s unless it names them in `columns_left` or `columns_right`), and
+columns it reads: a `ReconciliationCheck`'s `columns_left` or `columns_right`, or those its aggregate references), and
 DuckDB filters them again and computes it ([#528](https://github.com/ottogroup/koality/issues/528)). An aggregate
 that counts distinct text or compares it with a value (e.g. `COUNT(DISTINCT status)`, `COUNT_IF(status = 'ok')`) is
 DuckDB's, also without such a filter: koality stages the side's query in its own catalog, and the extension sends

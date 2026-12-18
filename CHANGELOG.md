@@ -500,6 +500,14 @@ what's new in this release is part of its entry, by its link.
   The docs show how to use DuckDB's nightly extension builds for a fix not released yet, and which of the MySQL and
   Postgres extensions' issues they fix
   ([#944](https://github.com/ottogroup/koality/issues/944))
+- A `ReconciliationCheck`'s side in another database (`left_accessor`, `right_accessor`) computed in DuckDB on its
+  fetched rows (e.g. in Redshift, at SQL Server with a text filter, or in BigQuery or Snowflake reading a collated
+  column) fetches only the columns its aggregate references, as DuckDB binds them (each as the source stores it, e.g.
+  Snowflake's `STATUS` of `"status"`), and its filters' columns, without `columns_left` or `columns_right`; it fetched
+  all of them, which BigQuery bills. All of them only if they can't be told: SQL DuckDB can't run as it is (e.g. a
+  macro of `database_setup`), a subquery, a star or a position (`#2`), a name that isn't one column of the table (e.g.
+  the row, `COUNT(DISTINCT orders)`), or if the table's columns can't be looked up
+  ([#968](https://github.com/ottogroup/koality/issues/968))
 
 - `poe test`, `poe test_unit` and `poe test_integration` run on a worker per CPU (pytest-xdist's `-n auto`), as does
   CI's test job; `-n 0` runs them serially, e.g. to debug (`poe test -n 0 --pdb`). `poe test_services` and the live

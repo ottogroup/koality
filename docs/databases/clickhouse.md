@@ -91,7 +91,7 @@ reads, so their values are DuckDB's. To see the statements sent to ClickHouse, a
   first, also without a `database_accessor` (where a `CustomSqlCheck`'s `columns` then count), and with
   `aggregate_at_source` only what is right on the extension's rows. A check column that is an expression with e.g.
   `IS NULL`, or a `ReconciliationCheck` side's aggregate (`right_accessor`) with an `IS NULL`, an `IN` or an uncommon
-  function, is computed on fetched rows, so name that side's columns (`columns_right`). A DuckDB view of yours that
+  function, is computed on the side's fetched rows, the columns the aggregate references. A DuckDB view of yours that
   has such an expression over a ClickHouse table returns the wrong values itself: compute it in ClickHouse, e.g. with
   `clickhouse_query('ch', 'SELECT ...')`
   ([#580](https://github.com/ottogroup/koality/issues/580)).

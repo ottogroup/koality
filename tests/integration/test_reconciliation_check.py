@@ -833,6 +833,11 @@ class _CollatedBigQuery(BigQueryBackend):
                 "SELECT * FROM (VALUES ('d', 'DATE', NULL), ('status', 'STRING', "  # noqa: S608
                 f"{collation}), ('amount', 'INT64', NULL)) t(field_path, data_type, collation_name)",
             )
+        if "INFORMATION_SCHEMA.COLUMNS" in sql:
+            return self.duckdb_client.query(
+                "SELECT column_name, data_type FROM information_schema.columns WHERE table_schema = 'ds' "
+                "AND table_name = 'tickets' ORDER BY ordinal_position",
+            )
         self.sent.append(sql)
         self.duckdb_client.execute(f"CREATE OR REPLACE TEMP TABLE {self.RESULT_TABLE} AS {sql.replace('`', '')}")
         relation = self.duckdb_client.table(self.RESULT_TABLE)
@@ -893,3 +898,49 @@ def test_a_text_aggregate_of_a_side_with_a_collated_column_is_computed_in_duckdb
         # 2, 3 and 0 at the source
         assert values == {"distinct_status": -2.0, "ok_status": 2.0, "below_a": -2.0, "amount": 0.0}
         assert fetched == [False, False, False, False]
+
+
+def test_a_side_s_rows_are_fetched_with_only_the_columns_its_aggregate_and_filters_read() -> None:
+    """Not all of them, which BigQuery bills (https://github.com/ottogroup/koality/issues/968); the values are the same.
+
+    `*` only if the aggregate's columns can't be told, e.g. of a subquery.
+    """
+    conn = duckdb.connect()
+    wide = f"SELECT *, repeat('x', 1000) AS note FROM ({TICKETS})"  # noqa: S608
+    conn.execute(f"ATTACH ':memory:' AS src; CREATE TABLE src.tickets AS {wide}")
+    conn.execute(
+        "CREATE SCHEMA ds; CREATE TABLE ds.tickets AS SELECT d, status::VARCHAR COLLATE NOCASE AS status, amount, "  # noqa: S608
+        f"note FROM ({wide})",
+    )
+    aggregates = {
+        "distinct_status": ("COUNT(DISTINCT status)", "SELECT d, status FROM"),
+        "ok_amount": ("""SUM(CASE WHEN "status" = 'ok' THEN amount ELSE 0 END)""", "SELECT amount, d, status FROM"),
+        "qualified": ("COUNT(DISTINCT tickets.status)", "SELECT d, status FROM"),
+        "unknown": ("COUNT(DISTINCT status) + (SELECT 0)", "SELECT * FROM"),
+    }
+    checks = [
+        {
+            "check_type": "ReconciliationCheck",
+            "left_table": "tickets",
+            "right_table": "ds.tickets",
+            "right_accessor": "bq",
+            "name": name,
+            "aggregate": aggregate,
+            "difference": "absolute",
+            "filters": {"day": {"column": "d", "value": "2024-01-10", "type": "date"}},
+            "monitor_only": True,
+        }
+        for name, (aggregate, _) in aggregates.items()
+    ]
+    executor = CheckExecutor(_config("src", *checks), duckdb_client=conn, send_alerts=False)
+    bigquery = _CollatedBigQuery(conn, reported=True)
+    executor._accessor_backends["bq"] = bigquery  # noqa: SLF001
+
+    results = executor.run()
+
+    assert not executor.check_errored, results
+    assert {result["METRIC_NAME"]: result["VALUE"] for result in results} == dict.fromkeys(aggregates, 0.0)
+    fetches = [sql.lstrip() for sql in bigquery.sent if "INFORMATION_SCHEMA" not in sql]
+    assert [sql[: len(selected)] for sql, (_, selected) in zip(fetches, aggregates.values(), strict=True)] == [
+        selected for _, selected in aggregates.values()
+    ]

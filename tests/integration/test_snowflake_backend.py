@@ -247,6 +247,76 @@ def test_a_table_with_a_collated_column_compares_its_text_in_duckdb(
         assert all(check.aggregate_table is None for check in executor.checks)
 
 
+def test_a_reconciliation_side_s_rows_are_fetched_with_only_the_columns_it_reads(
+    client: duckdb.DuckDBPyConnection,
+) -> None:
+    """Its aggregate's and filters' columns, not all of them (https://github.com/ottogroup/koality/issues/968).
+
+    Each as Snowflake stores it, also one the aggregate quotes in another case; the values are those of all columns.
+    """
+    rows = (
+        "('2024-01-10', 'ok', 1, 'a'), ('2024-01-10', 'OK', 2, 'b'), ('2024-01-10', 'Ok', 3, 'c'), "
+        "('2024-01-10', 'no', 4, 'd'), ('2024-01-09', 'no', 5, 'e')"
+    )
+    client.execute(
+        "CREATE TABLE tickets (d DATE, status VARCHAR COLLATE NOCASE, amount INTEGER, note VARCHAR); "  # noqa: S608
+        f"INSERT INTO tickets VALUES {rows}; ATTACH ':memory:' AS loc; "
+        "CREATE TABLE loc.tickets AS SELECT d::DATE AS d, status, amount, note "
+        f"FROM (VALUES {rows}) v(d, status, amount, note)",
+    )
+    client.execute("INSERT INTO snowflake_collations VALUES ('tickets', 'status', 'en-ci')")
+    aggregates = {
+        "distinct_status": ("COUNT(DISTINCT status)", "SELECT d, STATUS FROM"),
+        # As Snowflake stores them, which DuckDB binds on the fetched rows ignoring case
+        "ok_amount": ("""SUM(CASE WHEN "status" = 'ok' THEN "amount" ELSE 0 END)""", "SELECT AMOUNT, d, STATUS FROM"),
+        "unknown": ("COUNT(DISTINCT status) + (SELECT 0)", "SELECT * FROM"),
+    }
+    checks = [
+        {
+            "check_type": "ReconciliationCheck",
+            "left_table": "tickets",
+            "right_table": "tickets",
+            "right_accessor": "sf",
+            "name": name,
+            "aggregate": aggregate,
+            "difference": "absolute",
+            "filters": {"day": {"column": "d", "value": "2024-01-10", "type": "date"}},
+            "monitor_only": True,
+        }
+        for name, (aggregate, _) in aggregates.items()
+    ]
+    config = Config.model_validate(
+        {
+            "name": "sf",
+            "database_setup": "",
+            "database_accessor": "loc",
+            "defaults": {},
+            "check_bundles": [{"name": "tickets", "checks": checks}],
+        },
+    )
+    executor = CheckExecutor(config, duckdb_client=client)
+    provider = identify_database_provider(client, "sf")
+    provider.type = "snowflake"
+    provider.options = {"secret": "my_secret"}
+    snowflake = _Transferred(client, "sf", provider)
+    sent: list[str] = []
+    original = snowflake.query
+    snowflake.query = lambda sql: sent.append(sql) or original(sql)  # ty: ignore[invalid-assignment]
+    executor._accessor_backends["sf"] = snowflake  # noqa: SLF001
+
+    executor.run()
+
+    assert not executor.check_errored, executor.result_dicts
+    assert {result["METRIC_NAME"]: result["VALUE"] for result in executor.result_dicts} == dict.fromkeys(
+        aggregates,
+        0.0,
+    )
+    fetches = [sql.lstrip() for sql in sent if sql.lstrip().startswith("SELECT") and "INFORMATION_SCHEMA" not in sql]
+    assert [sql[: len(selected)] for sql, (_, selected) in zip(fetches, aggregates.values(), strict=True)] == [
+        selected for _, selected in aggregates.values()
+    ]
+
+
 @pytest.mark.parametrize("collation", ["en-ci", None])
 def test_a_reconciliation_side_reading_a_collated_column_is_computed_in_duckdb(
     client: duckdb.DuckDBPyConnection,
@@ -308,7 +378,10 @@ def test_a_reconciliation_side_reading_a_collated_column_is_computed_in_duckdb(
 
     assert not executor.check_errored, executor.result_dicts
     values = {result["METRIC_NAME"]: result["VALUE"] for result in executor.result_dicts}
-    aggregated = ["koality_rows" in sql for sql in sent if not sql.startswith("DESCRIBE")]
+    # Not the lookups of its types and columns
+    aggregated = [
+        "koality_rows" in sql for sql in sent if not sql.startswith("DESCRIBE") and "INFORMATION_SCHEMA" not in sql
+    ]
     if collation is None:
         # 2 and 3 in the stand-in, by its collation
         assert values == {"distinct_status": -2.0, "ok_status": 2.0, "amount": 0.0}

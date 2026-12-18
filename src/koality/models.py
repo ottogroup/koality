@@ -2384,7 +2384,8 @@ class _ReconciliationCheck(_TwoTableCheck):
     aggregate: str = Field(pattern=r"\S")
     aggregate_right: str | None = Field(default=None, pattern=r"\S")
     difference: Literal["relative", "absolute"] = "relative"
-    # With a database_accessor, the columns each table's aggregate reads, which are fetched (None: all of them)
+    # With a database_accessor, the columns each table's aggregate reads, which are fetched (None: all of them; of a
+    # side in another database, those its aggregate references, https://github.com/ottogroup/koality/issues/968)
     columns_left: list[str] | None = Field(default=None, min_length=1)
     columns_right: list[str] | None = Field(default=None, min_length=1)
     # The attached database each table is read from, if not the config's database_accessor: its aggregate is computed

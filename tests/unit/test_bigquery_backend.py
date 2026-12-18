@@ -399,14 +399,27 @@ def test_a_reconciliation_side_reading_a_collated_column_is_computed_in_duckdb(
 
 
 @pytest.mark.parametrize(
-    ("column", "selected"),
-    [("_PARTITIONDATE", "*, _PARTITIONDATE"), ("DATE(_PARTITIONTIME)", "*, _PARTITIONTIME"), ("d", "*")],
+    ("aggregate", "column", "selected"),
+    [
+        ("COUNT(DISTINCT status)", "_PARTITIONDATE", "_PARTITIONDATE, status"),
+        ("COUNT(DISTINCT status)", "DATE(_PARTITIONTIME)", "_PARTITIONTIME, status"),
+        ("COUNT(DISTINCT status)", "d", "d, status"),
+        # Columns that can't be told: all of them
+        ("COUNT(DISTINCT status) + (SELECT 0)", "_PARTITIONDATE", "*, _PARTITIONDATE"),
+        ("COUNT(DISTINCT status) + (SELECT 0)", "DATE(_PARTITIONTIME)", "*, _PARTITIONTIME"),
+        ("COUNT(DISTINCT status) + (SELECT 0)", "d", "*"),
+    ],
 )
-def test_a_reconciliation_side_s_rows_fetched_with_all_columns_keep_a_filter_s_pseudo_column(
+def test_a_reconciliation_side_s_fetched_rows_keep_a_filter_s_pseudo_column(
+    aggregate: str,
     column: str,
     selected: str,
 ) -> None:
-    """`*` leaves out `_PARTITIONDATE`, which DuckDB filters the fetched rows by again."""
+    """`*` leaves out `_PARTITIONDATE`, which DuckDB filters the fetched rows by again.
+
+    Only the columns the aggregate and the filters read, if DuckDB tells them
+    (https://github.com/ottogroup/koality/issues/968).
+    """
     from koality.executor import remote_fetch  # noqa: PLC0415
 
     config = Config.model_validate(
@@ -425,7 +438,7 @@ def test_a_reconciliation_side_s_rows_fetched_with_all_columns_keep_a_filter_s_p
                             "right_table": "ds.orders",
                             "right_accessor": "bq",
                             "name": "n",
-                            "aggregate": "COUNT(DISTINCT status)",
+                            "aggregate": aggregate,
                             "filters_right": {
                                 "day": {"column": column, "value": "2024-01-10", "type": "date"},
                             },
@@ -438,7 +451,11 @@ def test_a_reconciliation_side_s_rows_fetched_with_all_columns_keep_a_filter_s_p
     )
     (reconciliation,) = create_checks(config)
 
-    query, of_rows = remote_fetch(reconciliation, "right", _Recording())
+    backend = _Recording()
+    # As INFORMATION_SCHEMA.COLUMNS lists them, with the pseudo-columns (`BigQueryBackend.column_types`)
+    backend.columns = lambda _table: ["d", "status", "_PARTITIONTIME", "_PARTITIONDATE"]  # ty: ignore[invalid-assignment]
+
+    query, of_rows = remote_fetch(reconciliation, "right", backend)
 
     assert of_rows
     assert query.startswith(f"SELECT {selected} FROM `ds.orders`")  # noqa: S608

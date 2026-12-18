@@ -4617,7 +4617,8 @@ class ReconciliationCheck(TwoTableCheck):
         aggregate_right: The right table's aggregate, if it differs (e.g. other column names).
         difference: "relative" (default) or "absolute".
         columns_left: With a `database_accessor`, the columns `aggregate` reads from the left table, which are fetched
-            (with the filters' columns); all columns by default.
+            (with the filters' columns); all columns by default, of a side computed on its fetched rows (see
+            `left_accessor`) those `aggregate` references (https://github.com/ottogroup/koality/issues/968).
         columns_right: Likewise for the right table.
         check_column: The column the results show (optional; the aggregates don't use it).
         filters_left: Filters for the left table only, merged into `filters` (the shared ones) by name.
@@ -4919,7 +4920,10 @@ class ReconciliationCheck(TwoTableCheck):
         return list(dict.fromkeys(column.strip() for column in placeholders))
 
     def side_columns(self, *, fetched: bool) -> tuple[list[str], list[str]]:
-        """Return each table's `columns_left`/`columns_right` (fetched without them: all) and its placeholders'."""
+        """Return each table's `columns_left`/`columns_right` (fetched without them: all) and its placeholders'.
+
+        A side in another database fetched without them, those its aggregate references (`executor.remote_fetch`).
+        """
         every = ["*"] if fetched else []
         return (
             [*(self.columns_left or every), *self.placeholder_columns("left")],

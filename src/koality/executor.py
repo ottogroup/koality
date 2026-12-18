@@ -86,6 +86,7 @@ from koality.utils import (
     DUCKDB_DIALECT,
     SqlDialect,
     TypedDialect,
+    _parsed_value,
     as_operand,
     attached_databases,
     bound_type,
@@ -1843,9 +1844,13 @@ def remote_fetch(
     if not fetches_remote_rows(check, side, backend):
         return check.remote_query(side, dialect, table_ref), False
     filters = check.filters_left if side == "left" else check.filters_right
-    read = check.side_columns(fetched=True)[0 if side == "left" else 1]
-    columns = [*read, *sorted(_filter_columns(filters, fetched=False))]
-    if "*" in columns:
+    columns = [
+        *_fetched_side_columns(check, side, backend, columns_known=columns_known),
+        *sorted(_filter_columns(filters, fetched=False)),
+    ]
+    # None at all (e.g. of `COUNT(*)` without filters): all, as a fetch of a table's rows for a CountCheck
+    select = "" if "*" in columns else _fetched_select(columns, backend, table, columns_known=columns_known)
+    if not select:
         # With a pseudo-column the filters or the aggregate read (e.g. BigQuery's _PARTITIONDATE, also in
         # `DATE(_PARTITIONTIME)`), which `*` leaves out and DuckDB reads on the fetched rows
         read_names: set[str] = set()
@@ -1853,14 +1858,131 @@ def remote_fetch(
             read_names |= {sql.lower()} if sql != "*" and _is_plain_name(sql) else referenced_names(sql) or set()
         pseudo = sorted(name for name in backend.pseudo_columns if name.lower() in read_names)
         select = ", ".join(["*", *pseudo])
-    else:
-        select = _fetched_select(columns, backend, table, columns_known=columns_known)
     where = DataQualityCheck.assemble_where_statement(
         source_filters(filters, backend, table),
         strip_dotted_columns=False,
         dialect=dialect,
     )
     return f"SELECT {select} FROM {table_ref} {where}", True  # noqa: S608
+
+
+def _fetched_side_columns(
+    check: TwoTableCheck,
+    side: Literal["left", "right"],
+    backend: Backend,
+    *,
+    columns_known: bool = True,
+) -> list[str]:
+    """Return the columns a run fetches of a two-table check's side whose rows it fetches from `backend`.
+
+    Its `side_columns`, where `*` stands for all; but of a ReconciliationCheck's side without `columns_left`
+    (`columns_right`), the columns its aggregate references (`_aggregate_columns`), all only if they can't be told
+    (https://github.com/ottogroup/koality/issues/968); with `["*"]`, all. See `remote_fetch`.
+    """
+    read = check.side_columns(fetched=True)[0 if side == "left" else 1]
+    if (
+        isinstance(check, ReconciliationCheck)
+        and (check.columns_left if side == "left" else check.columns_right) is None
+    ):
+        table = check.left_table if side == "left" else check.right_table
+        # As DuckDB computes it on the fetched rows (`_stage_on_rows`)
+        (aggregate,) = check.remote_expressions(side, DUCKDB_DIALECT)
+        referenced = _aggregate_columns(aggregate, table, backend, columns_known=columns_known)
+        if referenced is not None:
+            read = [*(column for column in read if column != "*"), *referenced]
+    return read
+
+
+def _aggregate_columns(
+    aggregate: str,
+    table: str,
+    backend: Backend,
+    *,
+    columns_known: bool = True,
+) -> list[str] | None:
+    """Return the columns of `table` at `backend` that the SQL `aggregate` references; None if they can't be told.
+
+    By DuckDB's parse, each as DuckDB binds it on the fetched rows, named as the table (`_stage_on_rows`): a struct
+    field's column (`info` of `info.shop`), the table's column `x` of `orders.x` (else the struct `orders`'s field); not
+    a lambda's parameter, nor a name DuckDB reads without a table (e.g. `current_date`) unless the table has such a
+    column. Each is one of the table's columns (`Backend.columns`), ignoring case as DuckDB does, written as stored,
+    quoted unless the source reads it unquoted so (`Backend.stored_name`, e.g. Snowflake's `"Amount"`). [] of an
+    aggregate without columns, e.g. `COUNT(*)`. None of SQL DuckDB can't run as it is (`is_duckdb_sql`, e.g. a macro of
+    `database_setup`, whose columns its parse doesn't show), with a subquery, a star (`COLUMNS(*)`) or a position
+    (`#2`), or of a reference that isn't one column of the table (e.g. `orders`, the row itself, or of columns told
+    apart by case), or if the table's columns can't be looked up. Without `columns_known` (`koality explain` without a
+    connection), each as the aggregate writes it.
+    """
+    parsed = _parsed_value(aggregate) if is_duckdb_sql(aggregate) else None
+    if parsed is None or any(
+        expression.get("class") in {"SUBQUERY", "STAR", "POSITIONAL_REFERENCE"} for expression in _json_objects(parsed)
+    ):
+        return None
+    alias = _table_qualifiers(table, direct=False)
+    # Each with the names it may read: of one qualified with the table's name, its column first, as DuckDB binds it
+    references = [
+        ([names[1], names[0]] if len(names) > 1 and (names[0].lower(),) == alias else [names[0]])
+        for names in _column_references(parsed, frozenset())
+    ]
+    # Whether DuckDB reads it without a table, unless the table has such a column
+    session = [len(names) == 1 and _is_session_value(names, aggregate) for names in references]
+    if not columns_known:
+        if any(len(names) == 1 and (names[0].lower(),) == alias for names in references):
+            return None
+        written = (names[0] for names, of_session in zip(references, session, strict=True) if not of_session)
+        return sorted({_written_name(name, aggregate) for name in written})
+    return _stored_columns(list(zip(references, session, strict=True)), table, backend)
+
+
+def _stored_columns(references: list[tuple[list[str], bool]], table: str, backend: Backend) -> list[str] | None:
+    """Return the column of `table` at `backend` of each of `references`, the first of its names it has.
+
+    Found ignoring case, as DuckDB does, and written as `_fetched_name` writes it; none of one DuckDB reads without a
+    table (its second) that the table hasn't. None if another has none or more than one (told apart by case), or if the
+    columns can't be looked up, also without references: a filter's expression would be fetched as written.
+    """
+    try:
+        listed = backend.columns(table)
+    except (duckdb.Error, DatabaseError) as e:
+        if _is_interruption(e):
+            raise
+        log.debug("Could not look up the columns of %s: %s", table, backend.masked(e))
+        return None
+    stored: dict[str, list[str]] = {}
+    for column in listed:
+        stored.setdefault(column.lower(), []).append(column)
+    columns = set()
+    for names, of_session in references:
+        found = next((stored[name.lower()] for name in names if name.lower() in stored), [])
+        if not found and of_session:
+            continue
+        if len(found) != 1:
+            return None
+        columns.add(_fetched_name(found[0], backend))
+    return sorted(columns)
+
+
+def _written_name(name: str, sql: str) -> str:
+    """Return the column `name` as the SQL `sql` writes it: quoted if it isn't a plain name or `sql` quotes it."""
+    # At byte offsets
+    encoded, quoted = sql.encode(), quote_identifier(name)
+    if _PLAIN_NAME.fullmatch(name) and not any(
+        encoded.startswith(quoted.encode(), position) for position, _ in duckdb.tokenize(sql)
+    ):
+        return name
+    return quoted
+
+
+def _fetched_name(name: str, backend: Backend) -> str:
+    """Return the column `name`, as `backend`'s source stores it, quoted unless the source reads it unquoted so.
+
+    E.g. Snowflake's `STATUS` unquoted, its `"Amount"` or `"status"` quoted (it folds a plain name to upper case).
+    """
+    try:
+        stored = backend.stored_name(name)
+    except ValueError:
+        return quote_identifier(name)
+    return name if _PLAIN_NAME.fullmatch(name) and stored in (None, (name,)) else quote_identifier(name)
 
 
 def _group_condition(
@@ -4356,6 +4478,8 @@ class CheckExecutor:
         elif isinstance(check, TwoTableCheck):
             backend = self.backend_of(accessor)
             if not backend.parses_like_duckdb or any(
+                # Fetched with its aggregate's columns (`_fetched_side_columns`) as with all: a filter's expression's
+                # columns are fetched too (`_fetched_select`), on which DuckDB reads it as written
                 fetches_remote_rows(check, side, backend)
                 and "*" not in check.side_columns(fetched=True)[0 if side == "left" else 1]
                 for side in check.remote_sides
