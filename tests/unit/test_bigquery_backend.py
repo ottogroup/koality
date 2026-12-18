@@ -9,7 +9,7 @@ import pytest
 
 from koality.backends import BigQueryBackend
 from koality.exceptions import DatabaseError
-from koality.executor import create_checks, data_requirements, fetch_query
+from koality.executor import create_checks, data_requirements, fetch_query, source_aggregate
 from koality.init import same_tables_once
 from koality.models import Config
 from koality.utils import DUCKDB_DIALECT
@@ -171,17 +171,29 @@ def test_the_fetch_query_leaves_a_filter_dropping_nan_to_duckdb() -> None:
         ({"column": "LOWER(`status`)", "value": "ok", "operator": "!="}, "none"),
         ({"column": "COLLATE(shop, 'und:ci')", "value": "ok", "operator": "!="}, "none"),
         ({"column": "nope", "value": "ok", "operator": "!="}, "none"),
+        # Sent, but they select 'OK' for 'ok' too: filtered again in DuckDB, not computed at the source
+        ({"column": "status", "value": "ok"}, "wider"),
+        ({"column": "status", "value": ["ok"], "operator": "IN"}, "wider"),
+        ({"column": "status", "value": "o%", "operator": "LIKE"}, "wider"),
+        ({"column": "COLLATE(shop, 'und:ci')", "value": "ok"}, "wider"),
+        ({"column": "nope", "value": "ok"}, "wider"),
         # No collation, or an empty (binary) one
         ({"column": "shop", "value": "ok", "operator": "!="}, "exact"),
         ({"column": "sku", "value": "ok", "operator": "!="}, "exact"),
         ({"column": "d", "value": "2024-01-10", "operator": ">"}, "exact"),
+        ({"column": "shop", "value": "ok"}, "exact"),
+        ({"column": "sku", "value": ["ok"], "operator": "IN"}, "exact"),
+        ({"column": "shop", "value": "o%", "operator": "LIKE"}, "exact"),
     ],
 )
-def test_a_text_filter_selecting_fewer_rows_by_a_collation_is_applied_in_duckdb(
+def test_a_text_filter_selecting_other_rows_by_a_collation_is_applied_in_duckdb(
     filter_: dict[str, object],
     at_source: str,
 ) -> None:
-    """Under `und:ci`, `!= 'ok'` drops 'OK' (https://github.com/ottogroup/koality/issues/756)."""
+    """Under `und:ci`, `!= 'ok'` drops 'OK', `= 'ok'` selects it (https://github.com/ottogroup/koality/issues/756).
+
+    Live: tests/live/test_bigquery_collation_live.py.
+    """
     backend = _Recording()
 
     assert backend.filter_at_source(filter_, "ds.orders") == at_source
@@ -215,16 +227,13 @@ def test_a_pseudo_column_s_filter_is_exact_without_a_lookup(column: str) -> None
 @pytest.mark.parametrize(
     "filter_",
     [
-        {"column": "status", "value": "ok"},
-        {"column": "status", "value": ["ok"], "operator": "IN"},
-        {"column": "status", "value": "o%", "operator": "LIKE"},
         {"column": "score", "value": 0, "operator": "!="},
         {"column": "status", "value": None, "operator": "!="},
         {"column": "d", "value": "2024-01-10", "type": "date", "operator": ">="},
     ],
 )
 def test_other_filters_are_exact_without_a_lookup(filter_: dict[str, object]) -> None:
-    """`=`, `IN` and `LIKE` select DuckDB's rows and maybe more (https://github.com/ottogroup/koality/issues/508)."""
+    """A number's comparison but `>` or `>=`, `IS NULL`, a date filter."""
     backend = _Recording()
 
     assert backend.filter_at_source(filter_, "ds.orders") == "exact"
@@ -242,6 +251,107 @@ def test_a_failed_lookup_applies_the_filter_in_duckdb(caplog: pytest.LogCaptureF
     # Without a table, or one BigQuery can't name, likewise
     assert backend.filter_at_source({"column": "shop", "value": "a", "operator": "!="}) == "none"
     assert backend.filter_at_source({"column": "shop", "value": "a", "operator": "!="}, "orders") == "none"
+
+
+def _checks_of(checks: list[dict], filters: dict | None = None) -> list:
+    config = Config.model_validate(
+        {
+            "name": "bq",
+            "database_setup": "",
+            "database_accessor": "bq",
+            "defaults": {"table": "ds.orders", "aggregate_at_source": True, "filters": filters or {}},
+            "check_bundles": [{"name": "b", "checks": checks}],
+        },
+    )
+    return create_checks(config)
+
+
+COLLATED_CHECKS = [
+    {"check_type": "DistinctRatioCheck", "check_column": "shop", "lower_threshold": 1},
+    {"check_type": "DuplicateCheck", "check_column": "shop", "upper_threshold": 0},
+    {"check_type": "CountCheck", "check_column": "shop", "distinct": True, "lower_threshold": 1},
+    {
+        "check_type": "ValueSetCheck",
+        "check_column": "shop",
+        "direction": "values_in_set",
+        "value_set": ["a"],
+        "lower_threshold": 1,
+    },
+    {"check_type": "RangeRatioCheck", "check_column": "shop", "min_value": "a", "max_value": "m", "lower_threshold": 1},
+]
+
+
+@pytest.mark.parametrize("collation", ["'und:ci'", "NULL", "error"])
+def test_text_compared_or_counted_by_a_collation_of_the_table_is_computed_in_duckdb(collation: str) -> None:
+    """On a table with a collated column, 'OK' = 'ok' and they're one distinct value there.
+
+    Or whose columns can't be looked up. Live: tests/live/test_bigquery_collation_live.py
+    (https://github.com/ottogroup/koality/issues/508).
+    """
+    errors: list[str | None] = ["Access Denied"] if collation == "error" else []
+    # Another column than the checks' is collated: the table's (or dataset's) default collation sets every new one's
+    sku = f"('sku', 'STRING', {'NULL' if collation == 'error' else collation})"
+    backend = _Recording(COLUMNS.replace("'und:ci'", "NULL").replace("('sku', 'STRING', '')", sku), errors=errors)
+    checks = _checks_of(COLLATED_CHECKS)
+
+    computed = [source_aggregate(check, backend) is not None for check in checks]
+
+    assert computed == [collation == "NULL"] * len(checks)
+    # Looked up once a run, and only for a table
+    assert backend.sent == [LOOKUP]
+    assert backend.compares_text_exactly
+    assert backend.counts_distinct_exactly
+
+
+def test_a_check_with_a_text_filter_on_a_collated_column_is_computed_in_duckdb() -> None:
+    """`= 'ok'` selects 'OK' there too (https://github.com/ottogroup/koality/issues/508)."""
+    backend = _Recording()
+    filters = {"status": {"column": "status", "value": "ok", "type": "identifier"}}
+    (on_status,) = _checks_of([{"check_type": "AverageCheck", "check_column": "amount", "lower_threshold": 0}], filters)
+    (on_shop,) = _checks_of(
+        [{"check_type": "AverageCheck", "check_column": "amount", "lower_threshold": 0}],
+        {"shop": {"column": "shop", "value": "a", "type": "identifier"}},
+    )
+
+    assert source_aggregate(on_status, backend) is None
+    # Sent, and filtered again in DuckDB
+    assert "status = 'ok'" in fetch_query("ds.orders", data_requirements([on_status])["ds.orders"], backend)
+    assert source_aggregate(on_shop, backend) is not None
+
+
+@pytest.mark.parametrize("operator", ["!=", "NOT IN", "<", "=", "LIKE"])
+def test_a_text_filter_on_a_column_without_a_collation_is_kept_in_a_source_query(operator: str) -> None:
+    """Also on a table with a collated column: a FreshnessCheck's filter on another is BigQuery's, as DuckDB's."""
+    from koality.executor import source_fetch  # noqa: PLC0415
+
+    value = ["ok"] if "IN" in operator else "ok"
+    filters = {"shop": {"column": "shop", "value": value, "operator": operator}}
+    freshness_check = {"check_type": "FreshnessCheck", "check_column": "d", "unit": "days", "upper_threshold": 1}
+    (freshness,) = _checks_of([freshness_check], filters)
+    backend = _Recording()
+
+    query, fetched = source_fetch(freshness, backend)
+
+    assert not fetched
+    assert "shop" in query
+    assert backend.for_table("ds.orders").filter_at_source(filters["shop"], "ds.orders") == "exact"
+
+
+def test_a_regex_on_a_table_with_a_collated_column_matches_the_text_without_its_collation() -> None:
+    """BigQuery's REGEXP_CONTAINS refuses a collated text ("Collation is not allowed on argument 1")."""
+    check = {
+        "check_type": "RegexMatchCheck",
+        "check_column": "status",
+        "regex_to_match": "^[a-z]+$",
+        "lower_threshold": 1,
+    }
+    (regex,) = _checks_of([check])
+
+    collated = source_aggregate(regex, _Recording())
+    binary = source_aggregate(regex, _Recording(COLUMNS.replace("'und:ci'", "NULL")))
+
+    assert collated == "AVG(CASE WHEN REGEXP_CONTAINS(COLLATE(status, ''), '^[a-z]+$') THEN 1e0 ELSE 0e0 END)"
+    assert binary == "AVG(CASE WHEN REGEXP_CONTAINS(status, '^[a-z]+$') THEN 1e0 ELSE 0e0 END)"
 
 
 def test_a_table_without_columns_in_information_schema_is_not_known(caplog: pytest.LogCaptureFixture) -> None:
@@ -358,7 +468,8 @@ def test_a_composite_keys_duplicates_are_counted_on_fetched_rows() -> None:
             ],
         },
     )
-    backend = BigQueryBackend(duckdb.connect(), "bq", None)
+    # Without a collation, which would count distinct values by it
+    backend = _Recording(COLUMNS.replace("'und:ci'", "NULL"))
 
     checks = create_checks(config)
     ((make_query, members),) = aggregate_staging(checks, backend).values()

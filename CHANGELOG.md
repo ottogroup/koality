@@ -765,14 +765,15 @@ what's new in this release is part of its entry, by its link.
 - A FreshnessCheck's or DateGapCheck's source query that fails names the check's table ("Failed to load the latest
   value of orders"), not its internal staged table, so `koality validate --connect` lists it once per check, not once
   per value of an identifier filter's `each` ([#759](https://github.com/ottogroup/koality/issues/759))
-- BigQuery (unverified): a filter with `>` or `>=` a number on a `FLOAT64` column, or with a NaN value, is applied in
+- BigQuery: a filter with `>` or `>=` a number on a `FLOAT64` column, or with a NaN value, is applied in
   DuckDB only, as BigQuery dropped the NaN rows DuckDB selects (NaN is its largest number)
   ([#754](https://github.com/ottogroup/koality/issues/754))
-- BigQuery (unverified): a run's results longer than BigQuery's 1 MB query limit (about 4,500) are inserted in several
+- BigQuery: a run's results longer than BigQuery's 1 MB query limit (about 4,500) are inserted in several
   statements; keys' INSERTs are kept below it too ([#755](https://github.com/ottogroup/koality/issues/755))
-- BigQuery and Snowflake (unverified): a text filter with `!=`, `NOT IN`, `NOT LIKE`, `<`, `<=`, `>` or `>=` is applied
-  in DuckDB only on a column a case-insensitive collation may compare (BigQuery: one with a collation; Snowflake: any
-  text column), as it would drop rows such as `'OK'` there ([#756](https://github.com/ottogroup/koality/issues/756))
+- BigQuery and Snowflake (unverified there): a text filter with `!=`, `NOT IN`, `NOT LIKE`, `<`, `<=`, `>` or `>=` is
+  applied in DuckDB only on a column a case-insensitive collation may compare (BigQuery: one with a collation;
+  Snowflake: any text column), as it would drop rows such as `'OK'` there
+  ([#756](https://github.com/ottogroup/koality/issues/756))
 - Postgres `real` and MySQL/MariaDB `FLOAT` columns: a filter selects DuckDB's rows (`x = 0.1` those of 0.1). The
   extensions compared the value they push into their scan in double precision, where the stored `0.1` isn't `0.1`, so `x
   = 0.1` reported missing data. A filter on such a column is applied in DuckDB only, and a check with it isn't computed
@@ -1311,6 +1312,13 @@ what's new in this release is part of its entry, by its link.
   instant or infinity), and a day it's grouped by (a window's, a `DateGapCheck`'s, a `FreshnessCheck`'s bound) is that
   of its text, `CAST(strftime(ts, '%Y-%m-%d') AS DATE)`; an `IqrOutlierCheck` casts its date filter's column as the
   other checks do, `CAST(d AS DATE)` instead of `DATE(d)` ([#951](https://github.com/ottogroup/koality/issues/951))
+- BigQuery with `aggregate_at_source`: a table with a column of a case-insensitive collation (`COLLATE 'und:ci'`, also
+  from the table's or dataset's `DEFAULT COLLATE`, under which `'OK' = 'ok'`) has a check with a `=`, `IN` or `LIKE`
+  text filter on that column, a `ValueSetCheck` with text values, a `RangeRatioCheck` with a text bound and a check
+  counting distinct values computed in DuckDB on its fetched rows; BigQuery computed them by the collation (live: a
+  `= 'ok'` filter counted 3 rows instead of 1, a `DistinctRatioCheck` 0.5 instead of 1). A `RegexMatchCheck` there
+  matches the text without its collation, which `REGEXP_CONTAINS` refused
+  ([#508](https://github.com/ottogroup/koality/issues/508), [#756](https://github.com/ottogroup/koality/issues/756))
 
 ### Security
 

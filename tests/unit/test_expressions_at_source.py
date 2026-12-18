@@ -17,7 +17,8 @@ pytestmark = pytest.mark.unit
 
 # INFORMATION_SCHEMA.COLUMN_FIELD_PATHS of ds.orders, which BigQuery's look-up of a quoted name's column reads
 COLUMNS = (
-    "SELECT * FROM (VALUES ('amount', 'INT64', NULL), ('items', 'ARRAY<INT64>', NULL), ('ts', 'TIMESTAMP', NULL)) "
+    "SELECT * FROM (VALUES ('amount', 'INT64', NULL), ('items', 'ARRAY<INT64>', NULL), ('ts', 'TIMESTAMP', NULL), "
+    "('sku', 'STRING', NULL)) "
     "t(field_path, data_type, collation_name)"
 )
 
