@@ -76,7 +76,7 @@ poe test_integration
 
 # Run all tests with line and branch coverage (fails below the 85% set in pyproject.toml;
 # CI additionally runs the live BigQuery tests, so its coverage is a little higher)
-pytest --cov=koality --cov-report=term-missing tests/
+pytest -n auto --cov=koality --cov-report=term-missing tests/
 ```
 
 Codecov checks pull requests against an 85% project target and an 80% target for
