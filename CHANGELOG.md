@@ -490,6 +490,14 @@ what's new in this release is part of its entry, by its link.
   drifts (4.9 instead of 0.08 for half the values 10 and the others from 0 to 20, each shifted by up to 5). Without a
   value that fills the lowest bin (e.g. of most prices), it's as before
   ([#863](https://github.com/ottogroup/koality/issues/863), [#872](https://github.com/ottogroup/koality/issues/872))
+- An extension whose `repository` in the config isn't the one it's installed from (e.g. `core_nightly`, while DuckDB
+  installed it from `core` on first use) is reinstalled from the config's, logged at INFO, by `koality run`, `setup`
+  and `extensions install NAME@REPOSITORY` alike; it was kept, and the config's repository unused. A run that can't
+  reinstall it (e.g. offline) loads the installed copy with a warning, `setup` fails. Without a `repository`, an
+  installed extension is kept, as before; one declared with two repositories is refused, also by `koality validate`.
+  The docs show how to use DuckDB's nightly extension builds for a fix not released yet, and which of the MySQL and
+  Postgres extensions' issues they fix
+  ([#944](https://github.com/ottogroup/koality/issues/944))
 
 - `poe test`, `poe test_unit` and `poe test_integration` run on a worker per CPU (pytest-xdist's `-n auto`), as does
   CI's test job; `-n 0` runs them serially, e.g. to debug (`poe test -n 0 --pdb`). `poe test_services` and the live

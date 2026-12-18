@@ -328,7 +328,8 @@ check_bundles:
 ### DuckDB extensions
 
 `extensions` lists the DuckDB extensions a config needs. When koality creates its connection, it installs each one
-that is not installed yet, then loads it, before `database_setup` runs. An extension is written as its name, or with
+that is not installed yet, or is installed from another repository than the one it names (e.g. by DuckDB on first use,
+from `core`), then loads it, before `database_setup` runs. An extension is written as its name, or with
 the repository to install it from: `core` (DuckDB's default), `community`, a repository host DuckDB knows (e.g.
 `aws.amazon.com` for AWS's [`athena`](databases/aws.md#amazon-athena)), or the URL or path of a custom repository
 (write a relative path with a slash, e.g. `./repository`, or it is read as a repository name).
@@ -384,13 +385,43 @@ declare every extension a run needs to run it offline. Run `koality setup` where
   [GitHub Actions recipe](recipes/github-actions.md#notes)).
 
 Extensions are installed per DuckDB version: after upgrading DuckDB, run `koality setup` again. If an extension
-fails to load, e.g. because it was built for another DuckDB version, `koality setup --force` reinstalls it. An
-installed extension is kept when its `repository` changes in the config; run `koality setup --force` to reinstall it
-from the new one. Extensions from a custom repository must be signed (e.g. a mirror of `core` or `community`), since
-koality does not enable DuckDB's `allow_unsigned_extensions`.
+fails to load, e.g. because it was built for another DuckDB version, `koality setup --force` reinstalls it. When an
+extension's `repository` changes in the config, koality reinstalls it from the new one (logged at INFO); a run that
+can't (e.g. offline) loads the installed copy with a warning, where `koality setup` fails. Without a `repository`, an
+installed extension is kept, wherever it is from. Configurations that share an `extension_directory` (e.g. in one
+image) must name the same repository for an extension, or each run reinstalls it. Extensions from a custom repository
+must be signed (e.g. a mirror of `core` or `community`), since koality does not enable DuckDB's
+`allow_unsigned_extensions`.
 
 `extensions` and `extension_directory` only apply to connections koality creates; a `CheckExecutor` given its own
 DuckDB client uses it as it is.
+
+#### Nightly extension builds
+
+A fix in a core extension, e.g. one of those the [MySQL](databases/mysql.md) and
+[PostgreSQL](databases/postgres.md) pages name, reaches the extension's `main` branch before a DuckDB release ships it
+in `core`. DuckDB's `core_nightly` repository has builds of `main` for the installed DuckDB version, signed as `core`'s
+are; use it for a fix you need that isn't released yet:
+
+```yaml
+extensions:
+  - name: mysql
+    repository: core_nightly
+extension_directory: /opt/duckdb/koality-extensions   # optional: keeps other DuckDB programs on core's build
+```
+
+A nightly build has everything merged into the extension's `main`, not only the fix: changes not released yet, which
+can have bugs of their own, and it changes from day to day. In DuckDB's default `extension_directory`, it replaces
+the build every other DuckDB program of the user loads; a directory of koality's own keeps them on `core`'s.
+
+`koality setup` (or `koality run`) installs it once and then keeps it, also if DuckDB installed the extension from
+`core` before. For a newer build, run `koality setup --force` (or `koality extensions install --force
+mysql@core_nightly`), or DuckDB's `UPDATE EXTENSIONS` with the same `extension_directory`, which updates each extension
+from the repository it was installed from. A Python process that loaded the extension before keeps the build it
+loaded; a new one loads the new build. Once a DuckDB release has the fix, go back to `core`: write `repository: core`
+(or drop the `repository` and run `koality setup --force`), and koality reinstalls the extension from it. Don't also
+`INSTALL` the extension in `database_setup`: DuckDB refuses to install it from `core` over a copy from `core_nightly`
+(or the other way round) without `FORCE`.
 
 ### Secrets
 

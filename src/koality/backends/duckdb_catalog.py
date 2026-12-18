@@ -77,11 +77,13 @@ _UNFAITHFUL_SCANS = frozenset({"mysql", "mssql"})
 _BACKSLASH_ESCAPES = frozenset({"mysql", "postgres"})
 # Types of attached databases whose extension compares a FLOAT column with a filter's value it pushes into its scan in
 # double precision, where e.g. the stored 0.1 isn't 0.1 (https://github.com/ottogroup/koality/issues/702,
-# https://github.com/duckdb/duckdb-mysql/issues/394, https://github.com/duckdb/duckdb-postgres/issues/688)
+# https://github.com/duckdb/duckdb-mysql/issues/394, https://github.com/duckdb/duckdb-postgres/issues/688; fixed
+# upstream by https://github.com/duckdb/duckdb-mysql/pull/396 and https://github.com/duckdb/duckdb-postgres/pull/693)
 _FLOAT_IN_DOUBLE = frozenset({"mysql", "postgres"})
 # Postgres's text types (by `pg_type.typname`) that compare otherwise than DuckDB, which reads them as VARCHAR: citext
 # case-insensitively, character(n) (bpchar) without trailing blanks (https://github.com/ottogroup/koality/issues/706,
-# https://github.com/duckdb/duckdb-postgres/issues/689)
+# https://github.com/duckdb/duckdb-postgres/issues/689; fixed upstream by
+# https://github.com/duckdb/duckdb-postgres/pull/694)
 _POSTGRES_LOOSE_TEXT = ("citext", "bpchar")
 # Postgres's types that compare as DuckDB's VARCHAR does; a column DuckDB reads as VARCHAR of any other type (e.g. json,
 # inet, money) is compared there as its own type, or not at all (https://github.com/ottogroup/koality/issues/885)
@@ -227,7 +229,7 @@ def _converted_alike(value: object) -> bool:
 # (https://github.com/ottogroup/koality/issues/679); the tables are created before it, as MySQL commits a CREATE at once
 _TRANSACTIONAL = frozenset({"duckdb", "ducklake", "mysql", "oracle_scanner", "postgres", "sqlite"})
 # Types of attached databases whose extension drops a table it creates IF NOT EXISTS before creating it
-# (https://github.com/duckdb/duckdb-mysql/issues/393)
+# (https://github.com/duckdb/duckdb-mysql/issues/393; fixed upstream by https://github.com/duckdb/duckdb-mysql/pull/395)
 _DROPS_ON_CREATE = frozenset({"mysql"})
 # SQLite's errors when another connection holds the lock a statement needs (SQLITE_BUSY, SQLITE_LOCKED)
 _LOCKED = ("database is locked", "database table is locked")
@@ -427,7 +429,8 @@ class DuckDBBackend(Backend):
         as an escape, so another value, an invalid statement or one the value changes
         (https://github.com/ottogroup/koality/issues/701), and for Postgres, which may too (`_BACKSLASH_ESCAPES`);
         negative infinity for Postgres, sent as `'inf'` (https://github.com/ottogroup/koality/issues/704,
-        https://github.com/duckdb/duckdb-postgres/issues/687); a boolean value for MySQL and MariaDB, compared there as
+        https://github.com/duckdb/duckdb-postgres/issues/687, fixed upstream by
+        https://github.com/duckdb/duckdb-postgres/pull/692); a boolean value for MySQL and MariaDB, compared there as
         a number (https://github.com/ottogroup/koality/issues/918).
 
         And by the type of a column the filter references (`_column_kinds_of`): "none" on a `FLOAT` column of MySQL,
@@ -1159,7 +1162,8 @@ class DuckDBBackend(Backend):
             raise DatabaseError(msg) from e
         # MySQL's extension sends any CREATE TABLE IF NOT EXISTS as a DROP TABLE IF EXISTS, then the CREATE, so an
         # existing table, e.g. one another run just created, loses its rows
-        # (https://github.com/duckdb/duckdb-mysql/issues/393, https://github.com/ottogroup/koality/issues/678)
+        # (https://github.com/duckdb/duckdb-mysql/issues/393, https://github.com/ottogroup/koality/issues/678; fixed
+        # upstream by https://github.com/duckdb/duckdb-mysql/pull/395)
         if_not_exists = "" if database[1] in _DROPS_ON_CREATE else "IF NOT EXISTS "
         return _Insert(
             what,

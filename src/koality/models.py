@@ -3203,6 +3203,20 @@ class Config(BaseModel):
             return [{"name": item} if isinstance(item, str) else item for item in value]
         return value
 
+    @field_validator("extensions")
+    @classmethod
+    def extension_declared_with_one_repository(cls, extensions: list[ExtensionConfig]) -> list[ExtensionConfig]:
+        """Refuse an extension declared with two repositories, which would reinstall it over each other's each run."""
+        repositories: dict[str, str] = {}
+        for extension in extensions:
+            if extension.repository is not None:
+                first = repositories.setdefault(extension.name.lower(), extension.repository)
+                if first.lower() != extension.repository.lower():
+                    msg = f"extension '{extension.name}' is declared with two repositories, {first} and "
+                    msg += f"{extension.repository}: declare it once"
+                    raise ValueError(msg)
+        return extensions
+
     @model_validator(mode="before")
     @classmethod
     def propagate_defaults_to_checks(cls, data: dict) -> dict:
