@@ -34,7 +34,7 @@ from koality.comparison import (
     total_of,
     variant_number,
 )
-from koality.exceptions import CheckError, DatabaseError, KoalityError
+from koality.exceptions import CheckError, DatabaseError, KoalityError, detached
 from koality.models import (
     CAST_TYPE_PATTERN,
     SCHEMA_CHANGES,
@@ -1412,8 +1412,8 @@ class DataQualityCheck(abc.ABC):
             if _is_check_error(e):
                 # Of the check's filters or column (e.g. one misspelled, or a value that can't be cast): the check's
                 # error, not the run's; kept, as its own query may not read them (e.g. a CustomSqlCheck without
-                # {where})
-                self.data_check_error = e
+                # {where}); without its traceback, which would keep the executor alive (`detached`)
+                self.data_check_error = detached(e)
                 return None
             msg = f"Error while executing data check query on {self.table}"
             raise DatabaseError(msg) from e
@@ -1470,7 +1470,7 @@ class DataQualityCheck(abc.ABC):
         except duckdb.InterruptException:
             raise
         except duckdb.Error as e:
-            return [], e
+            return [], detached(e)
         finally:
             self.read_rows = None
         return self._check(duckdb_client, self.query)
@@ -1498,7 +1498,7 @@ class DataQualityCheck(abc.ABC):
             raise
         except duckdb.Error as e:
             # The exception, not its text: its type tells a missing table (see `_is_missing_table`)
-            error = e
+            error = detached(e)
         return data, error
 
     def column_type(self, duckdb_client: duckdb.DuckDBPyConnection, column: str, table_ref: str) -> str | None:
@@ -1734,7 +1734,7 @@ class DataQualityCheck(abc.ABC):
         except duckdb.InterruptException:
             raise
         except duckdb.Error as e:
-            return e
+            return detached(e)
         self.read_types(duckdb_client)
         try:
             # The data-exists query as a run sends it (`find_empty_table`), its own through the check's `_check`; not
@@ -1746,7 +1746,7 @@ class DataQualityCheck(abc.ABC):
                 if error is not None:
                     return error
         except (CheckError, KoalityError) as e:
-            return e if isinstance(e, CheckError) else CheckError(str(e))
+            return detached(e) if isinstance(e, CheckError) else CheckError(str(e))
         return None
 
     def check(self, duckdb_client: duckdb.DuckDBPyConnection) -> dict:
@@ -1775,7 +1775,7 @@ class DataQualityCheck(abc.ABC):
         try:
             result, error = ([], None) if skipped else self._query_result(duckdb_client)
         except CheckError as e:
-            result, error = [], e
+            result, error = [], detached(e)
 
         check_value = result[0][self.name] if result else None
         try:

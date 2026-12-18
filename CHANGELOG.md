@@ -1295,6 +1295,12 @@ what's new in this release is part of its entry, by its link.
   for in a query sent whole without a `database_accessor`; `CAST(ts AS DATE) = DATE '2024-01-10'` scanned the table.
   Not with a `format`, nor on a `TIMESTAMPTZ` or `TIMESTAMP_NS`
   ([#937](https://github.com/ottogroup/koality/issues/937))
+- A `CheckExecutor` that isn't closed is freed with its last reference, and its DuckDB connection's dozens of threads
+  with it, also after a check's error or a run that stopped: the errors a run keeps (e.g. a check's, as its message)
+  are kept without their tracebacks, whose frames kept the executor in a reference cycle until a full garbage
+  collection, as did a check reading a `VARIANT`'s numbers with its connection; many runs in one process could reach
+  macOS's 4,096 threads. Nor does the progress bar's thread keep the first run's connection on a free-threaded Python
+  ([#943](https://github.com/ottogroup/koality/issues/943))
 
 ### Security
 

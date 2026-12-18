@@ -1278,8 +1278,10 @@ class BoundTypes:
         return type_
 
 
-#: The types `bound_type` found, while `kept_types` keeps them
-_KEPT_TYPES: ContextVar[BoundTypes | None] = ContextVar("kept_types", default=None)
+#: The types `bound_type` found, while `kept_types` keeps them: in a list it empties after, as a thread started
+#: within (e.g. tqdm's monitor, on a free-threaded Python) has a copy of the context for good, which would keep them
+#: and their connection (https://github.com/ottogroup/koality/issues/943)
+_KEPT_TYPES: ContextVar[list[BoundTypes] | None] = ContextVar("kept_types", default=None)
 
 
 @contextlib.contextmanager
@@ -1290,11 +1292,13 @@ def kept_types(duckdb_client: duckdb.DuckDBPyConnection) -> Generator[None]:
     of its columns before each of its queries, which the checks of a table would otherwise each bind
     (https://github.com/ottogroup/koality/issues/892).
     """
-    token = _KEPT_TYPES.set(BoundTypes(duckdb_client))
+    kept = [BoundTypes(duckdb_client)]
+    token = _KEPT_TYPES.set(kept)
     try:
         yield
     finally:
         _KEPT_TYPES.reset(token)
+        kept.clear()
 
 
 def bound_type(duckdb_client: duckdb.DuckDBPyConnection, column: str, table_ref: str) -> str | None:
@@ -1308,8 +1312,8 @@ def bound_type(duckdb_client: duckdb.DuckDBPyConnection, column: str, table_ref:
             compare the column otherwise (`koality.comparison`).
 
     """
-    if (kept := _KEPT_TYPES.get()) is not None and kept.duckdb_client is duckdb_client:
-        return kept.type_of(column, table_ref)
+    if (kept := _KEPT_TYPES.get()) and kept[0].duckdb_client is duckdb_client:
+        return kept[0].type_of(column, table_ref)
     return _bind_type(duckdb_client, column, table_ref)
 
 
