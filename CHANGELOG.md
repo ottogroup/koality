@@ -504,6 +504,9 @@ what's new in this release is part of its entry, by its link.
 - `poe test`, `poe test_unit` and `poe test_integration` run on a worker per CPU (pytest-xdist's `-n auto`), as does
   CI's test job; `-n 0` runs them serially, e.g. to debug (`poe test -n 0 --pdb`). `poe test_services` and the live
   tests stay serial ([#942](https://github.com/ottogroup/koality/issues/942))
+- CI's coverage job runs its tests on a worker per CPU too, and its notice of skipped live BigQuery tests says why: a
+  pull request without secrets, or the merge queue's push to main, whose commit ran them in the queue
+  ([#953](https://github.com/ottogroup/koality/issues/953))
 
 ### Deprecated
 
