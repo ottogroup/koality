@@ -2648,7 +2648,7 @@ class CheckExecutor:
         # Writing results computes no day of the source's
         return self.backend if accessor is None else self.backend_of(accessor, reads_days=False)
 
-    def _stage_remote_sides(self) -> None:  # noqa: C901
+    def _stage_remote_sides(self) -> None:  # noqa: C901, PLR0912
         """Read what a two-table check reads of a table in another database at that source, and stage it.
 
         A ReconciliationCheck's aggregate, one row per side, or a RowDiffCheck's rows (`TwoTableCheck.remote_query`, at
@@ -2664,6 +2664,7 @@ class CheckExecutor:
         for check, side, _ in staging:
             check.remote_error = None
             check.remote_staged.pop(side, None)
+            check.variant_kinds = {}
         for check, side, name in staging:
             self._attach_staging_catalog()
             check.remote_catalog = self.staging_catalog
@@ -2677,6 +2678,8 @@ class CheckExecutor:
                     raise
                 self._binding.append((check, self._problem_text(e)))
                 continue
+            if self._binding is None:
+                check.read_rows = lambda query: self.duckdb_client.execute(query).fetchall()
             try:
                 query, of_rows = remote_fetch(check, side, backend)
                 if self.verbose:
@@ -2717,6 +2720,8 @@ class CheckExecutor:
                     self._stop(f"Failed to {check.remote_action} {table} at {accessor or 'DuckDB'}", e, [check])
                     continue
                 self._remote_side_failed(check, table, accessor, e)
+            finally:
+                check.read_rows = None
 
     def _find_text_order(
         self,

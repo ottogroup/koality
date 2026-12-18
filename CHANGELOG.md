@@ -1256,14 +1256,27 @@ Types of changes:
   ([#850](https://github.com/ottogroup/koality/issues/850))
 - Every check reads a `VARIANT` column's numbers as numbers, as it reads a `DOUBLE` column's
   ([#851](https://github.com/ottogroup/koality/issues/851)):
-  - `SumCheck`, `RelChangeCheck` with `sum` or `avg` and a `ReconciliationCheck`'s aggregate calculate with them as
-    `DOUBLE`s: DuckDB rounded each to an integer, so three 9.5 summed to 30
-  - equal numbers of two types, e.g. 1 and 1.0, are one value: for `DuplicateCheck`, `DistinctRatioCheck`,
-    `OccurrenceCheck`, `CountCheck`, `RelCountChangeCheck` and `RelChangeCheck` of distinct values, `ValueSetCheck`
-    with `reference_days`, `DriftCheck`, the values diagnostics list, and an identifier filter's `each` with
-    `value: "*"`
+  - `SumCheck`, `RelChangeCheck` with `sum` or `avg` and a `ReconciliationCheck`'s aggregate calculate with them: DuckDB
+    rounded each to an integer, so three 9.5 summed to 30. A sum of integers and `DECIMAL`s is exact, also next to one
+    another ([#859](https://github.com/ottogroup/koality/issues/859))
+  - equal numbers of two types, e.g. 1 and 1.0, or the `FLOAT` and the `DOUBLE` 0.1
+    ([#861](https://github.com/ottogroup/koality/issues/861)), are one value: for `DuplicateCheck`,
+    `DistinctRatioCheck`, `OccurrenceCheck`, `CountCheck`, `RelCountChangeCheck` and `RelChangeCheck` of distinct
+    values, `ValueSetCheck` with `reference_days`, `DriftCheck`, the values diagnostics list, and an identifier
+    filter's `each` with `value: "*"`
   - a `ConditionCheck`'s condition compares and calculates with them, e.g. `x > 4.6`; a `CustomSqlCheck` still runs its
     SQL as you wrote it, so cast there, e.g. `SUM(CAST(x AS DOUBLE))`
+  - the SQL of a `ConditionCheck` and a `ReconciliationCheck` is run as on a column of the type the numbers have, which
+    is looked up in the check's rows: a long id isn't rounded ([#857](https://github.com/ottogroup/koality/issues/857)),
+    `chr(65 + x)` and `CAST(x + 1 AS VARCHAR)` take an integer as one
+    ([#858](https://github.com/ottogroup/koality/issues/858)), and any function and aggregate reads fractions, e.g.
+    `ARG_MIN`, `gcd` or `SUM(DISTINCT x)` ([#859](https://github.com/ottogroup/koality/issues/859)). Numbers of several
+    types are read as the one that holds them all, e.g. ids and 1.5 as `DECIMAL`s; where there's none, a number that a
+    `DOUBLE` would round is an `ERROR` that names the `cast`
+- A `VARIANT`'s whole `DOUBLE` or `FLOAT`, or its integer, is compared exactly with a `DOUBLE` or `FLOAT` column, a
+  filter's value or an integer column, as two such columns are: a `RowDiffCheck` or `MatchRateCheck` found the `BIGINT`
+  1152921504606846976 unequal to the same `DOUBLE`, and the `DOUBLE` of it didn't meet the filter
+  `id = 1152921504606846976` ([#878](https://github.com/ottogroup/koality/issues/878))
 
 ### Security
 

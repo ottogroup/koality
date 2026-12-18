@@ -545,6 +545,60 @@ def test_two_close_values_differ(left: str, right: str) -> None:
     assert _joined(f"SELECT {right}", f"SELECT {left}") == (0, 1, 1)
 
 
+@pytest.mark.parametrize(
+    ("left", "right", "equal"),
+    [
+        ("1152921504606846976::BIGINT", "1152921504606846976::DOUBLE", True),
+        (f"{2**120}::HUGEINT", f"{2**120}::DOUBLE", True),
+        ("9007199254740992.00::DECIMAL(38, 2)", "9007199254740992::DOUBLE", True),
+        ("1152921504606846976::DOUBLE", "1152921504606846976::BIGINT", True),
+        ("1e30::DOUBLE", "1e30::DOUBLE", True),
+        ("12345678848::BIGINT", "1.2345679e10::FLOAT", True),
+        ("1.2345679e10::FLOAT", "12345678848::BIGINT", True),
+        (f"{2**100}::FLOAT", f"{2**100}::HUGEINT", True),
+        ("9007199254740993::BIGINT", "9007199254740992::DOUBLE", False),
+        ("9007199254740992::DOUBLE", "9007199254740993::BIGINT", False),
+        (f"{10**30}::DECIMAL(38, 0)", "1e30::DOUBLE", False),
+        ("1e30::DOUBLE", f"{10**30}::DECIMAL(38, 0)", False),
+        ("16777217::INTEGER", "16777216::FLOAT", False),
+        ("1.2345679e10::FLOAT", "12345679000::BIGINT", False),
+    ],
+)
+def test_a_variant_s_number_is_compared_with_a_float_as_one_of_its_type(left: str, right: str, equal: bool) -> None:  # noqa: FBT001
+    """Exactly from where the float doesn't tell every integer (https://github.com/ottogroup/koality/issues/878)."""
+    expected = (1, 0, 0) if equal else (0, 1, 1)
+
+    assert _joined(f"SELECT {left}::VARIANT", f"SELECT {right}") == expected
+    assert _joined(f"SELECT {right}", f"SELECT {left}::VARIANT") == expected
+    assert _joined(f"SELECT {left}::VARIANT", f"SELECT {right}::VARIANT") == expected
+
+
+@READS
+@pytest.mark.parametrize(
+    ("number", "value"),
+    [
+        ("1152921504606846976::DOUBLE", 1152921504606846976),
+        ("1152921504606846976::DOUBLE", 1152921504606846977),
+        ("1152921504606846976::DOUBLE", 1152921504606846975),
+        ("1.2345679e10::FLOAT", 12345678848),
+        ("1.2345679e10::FLOAT", 12345678849),
+        ("1.2345679e10::FLOAT", 12345679000),
+        ("1e30::DOUBLE", 10**30),
+        ("1e30::DOUBLE", 1000000000000000019884624838657),
+    ],
+)
+def test_a_variant_s_whole_float_is_compared_with_a_value_as_a_column_of_its_type(
+    accessor: str,
+    at_source: bool,  # noqa: FBT001
+    number: str,
+    value: int,
+) -> None:
+    """By its exact digits, or those that DuckDB writes it with (https://github.com/ottogroup/koality/issues/878)."""
+    as_variant = _run(accessor, at_source, f"SELECT {number}::VARIANT", _checks(value))
+
+    assert as_variant == _run(accessor, at_source, f"SELECT {number}", _checks(value))
+
+
 @pytest.mark.parametrize("real", ["DOUBLE", "FLOAT"])
 @pytest.mark.parametrize(
     ("exact", "values"),
