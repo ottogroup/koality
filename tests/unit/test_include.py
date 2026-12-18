@@ -529,6 +529,11 @@ def test_the_configurations_variables_reach_an_included_bundle(tmp_path: Path, i
             "none of its checks has a known check_type. Did you mean 'CountCheck'?",
         ),
         ("{name: SECRET, defaults: {check_type: SECRET}, checks: []}", "none of its checks has a known check_type."),
+        # What replaces a removed check type (https://github.com/ottogroup/koality/issues/964)
+        (
+            "{name: SECRET, checks: [{check_type: ValuesInSetCheck}]}",
+            "none of its checks has a known check_type. ValuesInSetCheck was removed in koality 2.0: use ValueSetCheck",
+        ),
         ("{SECRET: SECRET}", "a bundle has only the keys name, defaults and checks."),
         ("{name: SECRET, cheks: []}", "a bundle has only the keys name, defaults and checks. Did you mean 'checks'?"),
         ("{name: {SECRET: SECRET}, checks: []}", "its name is missing, or isn't text"),

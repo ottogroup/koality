@@ -1,27 +1,54 @@
 # Upgrading from 1.x to 2.0
 
-koality 2.0 runs on the same Python (3.12 or newer) and the same dependencies as 1.1.0 (DuckDB 2). Most
-configurations run unchanged: compared on the same data before the release, about 85% of some 300 configurations that
-1.1.0 accepts (every 1.1.0 check type and option, in DuckDB, an attached DuckDB file and SQLite, with and without
-`aggregate_at_source`) gave the same exit code, values, results and rows in `result_table`. This page lists the rest,
-grouped by what you notice, each with what to do. The
+koality 2.0 runs on the same Python (3.12 or newer) and the same dependencies as 1.1.0 (DuckDB 2). One change needs
+nearly every configuration edited: **`ValuesInSetCheck` is [removed](#removed-valuesinsetcheck)**, and every
+configuration of 1.x's `koality init` has one. Once it's replaced, most configurations run unchanged: compared on the
+same data before the release, about 85% of some 300 configurations that 1.1.0 accepts (every 1.1.0 check type and
+option, in DuckDB, an attached DuckDB file and SQLite, with and without `aggregate_at_source`) gave the same exit code,
+values, results and rows in `result_table`. This page lists the rest, grouped by what you notice, each with what to
+do. The
 [changelog](https://github.com/ottogroup/koality/blob/main/CHANGELOG.md) marks the changes that need you to act
 **BREAKING**; this page also has the fixes that change a value or an output you may rely on
 ([#867](https://github.com/ottogroup/koality/issues/867)).
 
 ## How to upgrade
 
-1. Read the sections below for the check types and options you use.
-2. Run `koality validate --config_path checks.yaml` (and `--connect` where the job can reach the database) with
-   koality 2.0: it reports the [configurations 2.0 refuses](#configurations-that-are-now-refused) and warns of a
-   [deprecated](#deprecated-valuesinsetcheck) `ValuesInSetCheck` and of thresholds that can't fail.
-3. Try a run before the scheduled one, writing next to the 1.x run's tables and log: copy `result_table`
+1. Replace each `ValuesInSetCheck` with a `ValueSetCheck` with `direction: values_in_set`
+   ([below](#removed-valuesinsetcheck)).
+2. Read the sections below for the check types and options you use.
+3. Run `koality validate --config_path checks.yaml` (and `--connect` where the job can reach the database) with
+   koality 2.0: it reports a remaining `ValuesInSetCheck` and the other
+   [configurations 2.0 refuses](#configurations-that-are-now-refused), and warns of thresholds that can't fail.
+4. Try a run before the scheduled one, writing next to the 1.x run's tables and log: copy `result_table`
    (`CREATE TABLE dqm_results_v2 AS SELECT * FROM dqm_results`), so that adaptive thresholds read the history, and run
    `koality run --config_path checks.yaml -o result_table=dqm_results_v2 --no-alerts --format json --output v2.json`,
    with `-o keys_table=dqm_keys_v2` and `-o log_path=v2.log` if the configuration sets them. Compare each check's
    `result` and `value` with the last run of 1.x; the differences should be among those below.
-4. Rename the history of the [identifiers that changed](#identifiers-that-changed), if you have any.
-5. Pin the new major version, e.g. `koality>=2,<3`.
+5. Rename the history of the [identifiers that changed](#identifiers-that-changed), if you have any.
+6. Pin the new major version, e.g. `koality>=2,<3`.
+
+## Removed: `ValuesInSetCheck`
+
+`ValuesInSetCheck` is removed ([#452](https://github.com/ottogroup/koality/issues/452),
+[#964](https://github.com/ottogroup/koality/issues/964)): `koality validate` and `koality run` refuse a configuration
+that has one (exit code `2`), naming what replaces it. **Every configuration of 1.x's `koality init` has one.** Replace
+it with a `ValueSetCheck` with `direction: values_in_set`, which measures the same value under the same metric name
+(`<column>_values_in_set_ratio`), so its history in `result_table` (e.g. of its `adaptive_thresholds`) carries over:
+
+```yaml
+checks:
+  - check_type: ValueSetCheck   # was: ValuesInSetCheck
+    table: orders
+    check_column: status
+    value_set: [open, shipped, cancelled]
+    direction: values_in_set    # new: required
+    lower_threshold: 1.0
+```
+
+A `check_type: ValuesInSetCheck` in a bundle's or the configuration's `defaults` takes the same change, with
+`direction: values_in_set` next to it. In Python, `ValueSetCheck(..., direction="values_in_set")` replaces
+`koality.checks.ValuesInSetCheck(...)`; `--check-type ValuesInSetCheck` of `koality run` and `explain` becomes
+`--check-type ValueSetCheck`.
 
 ## Results that change
 
@@ -74,10 +101,11 @@ configuration has a `time_zone`.
 
 ### A `value_set` with numbers on a text column
 
-A `ValuesInSetCheck` (and `RollingValuesInSetCheck`) whose `value_set` has a number or boolean compares it as text
-with a text or ENUM column: 1.x let DuckDB cast the column to the numbers' type, so `'01'` counted as `1` and a text
-that isn't a number was an error ([#546](https://github.com/ottogroup/koality/issues/546)). `[9, 100, 1]` of the
-values `'9'`, `'100'`, `'5'` and `'01'` was 0.75 and is 0.5. A boolean is the text `'true'` or `'false'`.
+A `ValuesInSetCheck` (a `ValueSetCheck` in 2.0) or `RollingValuesInSetCheck` whose `value_set` has a number or boolean
+compares it as text with a text or ENUM column: 1.x let DuckDB cast the column to the numbers' type, so `'01'` counted
+as `1` and a text that isn't a number was an error ([#546](https://github.com/ottogroup/koality/issues/546)).
+`[9, 100, 1]` of the values `'9'`, `'100'`, `'5'` and `'01'` was 0.75 and is 0.5. A boolean is the text `'true'` or
+`'false'`.
 
 **What to do:** write the set as the column's text (`['9', '100', '01']`), or compare numbers with
 `cast: INTEGER` on the check.
@@ -188,23 +216,6 @@ check's query ([#916](https://github.com/ottogroup/koality/issues/916)), a date 
 ([#547](https://github.com/ottogroup/koality/issues/547)) or a list of dates with `=`
 ([#424](https://github.com/ottogroup/koality/issues/424)).
 
-## Deprecated: `ValuesInSetCheck`
-
-`ValuesInSetCheck` still works; `koality validate` shows and `koality run` logs a warning per such check, and koality
-3.0 removes it ([#452](https://github.com/ottogroup/koality/issues/452)). Every configuration of 1.x's `koality init`
-has one. Replace it with a `ValueSetCheck` with `direction: values_in_set`, whose metric name is the same, so its
-history in `result_table` carries over:
-
-```yaml
-checks:
-  - check_type: ValueSetCheck   # was: ValuesInSetCheck
-    table: orders
-    check_column: status
-    value_set: [open, shipped, cancelled]
-    direction: values_in_set
-    lower_threshold: 1.0
-```
-
 ## Result history
 
 2.0 appends to the `result_table` and `keys_table` that 1.x wrote, in a DuckDB file, SQLite and the other databases:
@@ -313,7 +324,8 @@ The JSON report and `koality print` otherwise only gained keys.
 | `check.check(con)` of a check with a `database_accessor` (or `left_accessor`/`right_accessor`) read the connection's table of that name | a `KoalityError`: run it through `CheckExecutor`, which fetches the accessor's data, or create the check with `database_accessor=""` for a table of the connection | [#689](https://github.com/ottogroup/koality/issues/689) |
 | importing `koality.executor` configured the root logger (`logging.basicConfig`) | only the CLI configures logging: an application sees koality's INFO lines after its own `logging.basicConfig(level=logging.INFO)`; `verbose` queries are logged at DEBUG on `koality.executor` | [#555](https://github.com/ottogroup/koality/issues/555) |
 | `koality.explain.CHECK_MAP` | gone: `koality.executor.CHECK_MAP` | [#867](https://github.com/ottogroup/koality/issues/867) |
-| `RollingValuesInSetCheck` was a `ValuesInSetCheck` | both are `ValueSetCheck`s: `isinstance(check, ValueSetCheck)` finds both | [#452](https://github.com/ottogroup/koality/issues/452) |
+| `koality.checks.ValuesInSetCheck(...)` | gone: `ValueSetCheck(..., direction="values_in_set")`, of the same metric name ([above](#removed-valuesinsetcheck)) | [#452](https://github.com/ottogroup/koality/issues/452), [#964](https://github.com/ottogroup/koality/issues/964) |
+| `RollingValuesInSetCheck` was a `ValuesInSetCheck` | a `ValueSetCheck`: `isinstance(check, ValueSetCheck)` finds both | [#452](https://github.com/ottogroup/koality/issues/452) |
 | `CustomSqlCheck.TRAILING_SEMICOLONS` | gone: `koality.checks.strip_trailing_semicolons(sql)` | [#426](https://github.com/ottogroup/koality/issues/426) |
 | `Config.model_dump_json()` wrote an open threshold as `null` | `"Infinity"` (`"-Infinity"`), so that it reads back; other infinite values as `Infinity` | [#690](https://github.com/ottogroup/koality/issues/690), [#722](https://github.com/ottogroup/koality/issues/722) |
 | a third party's `Backend.read_results` zipping its own SELECT with `koality.backends.base.HISTORY_COLUMNS` | `HISTORY_COLUMNS` has `RESULT` before `INSERT_TIMESTAMP`: select it too | [#558](https://github.com/ottogroup/koality/issues/558) |

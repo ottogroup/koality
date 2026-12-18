@@ -1,16 +1,17 @@
 # Copyright (c) 2026 koality maintainers
 """ValueSetCheck: the values in the set, or whether the set's values occur; the set fixed or the days before's.
 
-It replaces the deprecated ValuesInSetCheck (https://github.com/ottogroup/koality/issues/452).
+It replaced ValuesInSetCheck (https://github.com/ottogroup/koality/issues/452), which koality 2.0 removed
+(https://github.com/ottogroup/koality/issues/964).
 """
 
 import datetime as dt
-import logging
 from pathlib import Path
 from typing import Any
 
 import duckdb
 import pytest
+import yaml
 from click.testing import CliRunner
 from pydantic import ValidationError
 
@@ -123,18 +124,11 @@ def test_a_set_of_several_types_is_listed_as_text() -> None:
     assert result["DIAGNOSTICS"]["rows"] == [{"value": "2"}, {"value": "5"}]
 
 
-@pytest.mark.parametrize("check_type", ["ValueSetCheck", "ValuesInSetCheck"])
-def test_a_set_of_text_and_numbers_is_compared_as_text_on_a_text_column(
-    source: tuple[str, bool],
-    check_type: str,
-) -> None:
+def test_a_set_of_text_and_numbers_is_compared_as_text_on_a_text_column(source: tuple[str, bool]) -> None:
     """DuckDB cast the text column to the numbers' type, which failed (https://github.com/ottogroup/koality/issues/484)."""
     value_set = ["DE", 5, 2.5, True]
-    values_in_set = {"check_type": check_type, "value_set": value_set, "lower_threshold": 0}
-    checks = [values_in_set]
-    if check_type == "ValueSetCheck":
-        values_in_set["direction"] = "values_in_set"
-        checks.append({**values_in_set, "direction": "set_in_values"})
+    values_in_set = {"check_type": "ValueSetCheck", "value_set": value_set, "lower_threshold": 0}
+    checks = [{**values_in_set, "direction": "values_in_set"}, {**values_in_set, "direction": "set_in_values"}]
 
     results = _executor(source, *checks).run()
 
@@ -142,7 +136,7 @@ def test_a_set_of_text_and_numbers_is_compared_as_text_on_a_text_column(
     assert [(result["RESULT"], result["VALUE"]) for result in results] == [
         ("SUCCESS", pytest.approx(1 / 3)),
         ("SUCCESS", 0.25),
-    ][: len(checks)]
+    ]
 
 
 def test_a_set_of_text_and_numbers_is_compared_as_text_on_an_enum_column(source: tuple[str, bool]) -> None:
@@ -439,51 +433,44 @@ def test_an_unknown_direction_is_a_configuration_error() -> None:
         _config("", {**SET, "direction": "both"})
 
 
-def test_a_values_in_set_check_is_a_value_set_check_with_values_in_set() -> None:
-    """Its metric name and query are the ValueSetCheck's with direction values_in_set, so its history carries over."""
-    deprecated = {"check_type": "ValuesInSetCheck", "value_set": ["DE"]}
-    old, new = create_checks(_config("", deprecated, {**SET, "value_set": ["DE"], "monitor_only": True}))
-
-    assert (old.name, old.query) == (new.name, new.query)
-    assert old.name == "shop_values_in_set_ratio"
-    with pytest.raises(ValidationError, match="direction"):
-        _config("", {**deprecated, "direction": "set_in_values"})
+REMOVED = (
+    "ValuesInSetCheck was removed in koality 2.0: use ValueSetCheck with `direction: values_in_set`, whose metric name "
+    "is the same"
+)
 
 
-def test_rolling_values_in_set_is_not_deprecated() -> None:
-    """RollingValuesInSetCheck keeps its own window and name, without a warning."""
-    rolling = {"check_type": "RollingValuesInSetCheck", "value_set": ["DE"], "rolling_days": 3}
-    config = _config("", rolling)
+@pytest.mark.parametrize(
+    ("checks", "defaults"),
+    [
+        ([{"check_type": "ValuesInSetCheck", "value_set": ["DE"]}], {}),
+        # The check type of the bundle's defaults
+        ([{"value_set": ["DE"]}], {"check_type": "ValuesInSetCheck"}),
+    ],
+    ids=["check", "defaults"],
+)
+def test_a_removed_values_in_set_check_names_its_replacement(
+    tmp_path: Path,
+    checks: list[dict[str, Any]],
+    defaults: dict[str, Any],
+) -> None:
+    """Not just an unknown check type: what replaces it (https://github.com/ottogroup/koality/issues/964)."""
+    bundle = {"name": "b", "defaults": defaults, "checks": checks}
+    data = {**_config("", SET).model_dump(mode="json", exclude_defaults=True), "check_bundles": [bundle]}
+    with pytest.raises(ValidationError, match=REMOVED):
+        Config.model_validate(data)
+    config_path = tmp_path / "checks.yaml"
+    config_path.write_text(yaml.safe_dump(data))
 
-    (check,) = create_checks(config)
-
-    assert config.deprecations() == []
-    assert check.name == "shop_rolling_values_in_set_ratio"
-
-
-def test_run_and_validate_warn_about_a_deprecated_check(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
-    """`koality run` logs, `koality validate` shows that a ValuesInSetCheck is deprecated, naming its replacement."""
-    # The same value as the ValueSetCheck's: they may share its metric name
-    config = _config("", SET, {"check_type": "ValuesInSetCheck", "value_set": SET["value_set"]})
-    expected = (
-        "Deprecated: bundle 'b', check 1: ValuesInSetCheck is deprecated and removed in koality 3.0; use ValueSetCheck "
-        "with `direction: values_in_set`"
-    )
-    conn = duckdb.connect()
-    conn.execute(ORDERS.format(p=""))
-
-    with caplog.at_level(logging.WARNING, logger="koality.executor"):
-        CheckExecutor(config, duckdb_client=conn, send_alerts=False).run()
-
-    assert [record.message for record in caplog.records if record.message.startswith(expected)] != []
-    config_path = tmp_path / "checks.json"
-    config_path.write_text(config.model_dump_json(exclude_defaults=True))
     result = CliRunner().invoke(cli, ["validate", "--config_path", str(config_path)])
-    assert result.exit_code == 0, result.output
-    assert expected in result.output
-    assert "is valid" in result.output
+
+    assert result.exit_code == 2, result.output
+    assert REMOVED in " ".join(result.output.split())
 
 
-def test_a_check_of_a_replacing_type_is_not_deprecated() -> None:
-    """Only the deprecated types warn."""
-    assert _config("", SET, REFERENCE).deprecations() == []
+def test_rolling_values_in_set_keeps_its_name() -> None:
+    """RollingValuesInSetCheck keeps its own window and name."""
+    (check,) = create_checks(
+        _config("", {"check_type": "RollingValuesInSetCheck", "value_set": ["DE"], "rolling_days": 3}),
+    )
+
+    assert check.name == "shop_rolling_values_in_set_ratio"

@@ -44,8 +44,8 @@ Plus the [options every check has](index.md#options-of-every-check). `direction`
 
 Each is between 0 and 1; `values_in_set` is a share of **rows**, `set_in_values` of **distinct values**. The check
 passes if `lower_threshold <= value <= upper_threshold`. Each combination has its own name, so several can check one
-column. With a `value_set`, `values_in_set` is the deprecated [`ValuesInSetCheck`](values_in_set.md), under the same
-name: a check moved over keeps its history in `result_table`.
+column. With a `value_set`, `values_in_set` is what 1.x's `ValuesInSetCheck` was, under the same name: a check moved
+over keeps its history in `result_table` ([upgrading](../upgrading.md#removed-valuesinsetcheck)).
 
 A failed check lists what made it fail: the most frequent values not in the set, the set's values that don't occur, the
 day's values that didn't occur before, or the days before's values that don't occur on the day (with their rows

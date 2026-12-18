@@ -19,7 +19,8 @@ def _record(**overrides: object) -> dict[str, Any]:
     record: dict[str, Any] = {
         "bundle": "orders",
         "index": 0,
-        "check_type": "ValuesInSetCheck",
+        "check_type": "ValueSetCheck",
+        "direction": "values_in_set",
         "metric": "status_values_in_set_ratio",
         "table": "orders",
         "column": "status",
@@ -69,7 +70,7 @@ def test_markdown_shows_values_literally(value: str, shown: str) -> None:
     out = report._markdown(value, [_record(bundle=value, message=f"ALL: Values not in the set: '{value}' (1)")])  # noqa: SLF001
 
     assert out.startswith(f"## ❌ koality: {shown}\n")
-    assert f"| ❌ | {shown} | 0: ValuesInSetCheck | status_values_in_set_ratio |" in out
+    assert f"| ❌ | {shown} | 0: ValueSetCheck | status_values_in_set_ratio |" in out
     assert f"- **{shown}, check 0:** ALL: Values not in the set: '{shown}' (1)\n" in out
 
 

@@ -18,7 +18,7 @@ from koality.checks import (
     OccurrenceCheck,
     RegexMatchCheck,
     RollingValuesInSetCheck,
-    ValuesInSetCheck,
+    ValueSetCheck,
 )
 from koality.exceptions import KoalityError
 from koality.executor import CheckExecutor
@@ -360,7 +360,7 @@ def test_regex_match_check_with_unmatched(duckdb_client: duckdb.DuckDBPyConnecti
 
 def test_values_in_set_check_value_given(duckdb_client: duckdb.DuckDBPyConnection) -> None:
     """Simple test case with 3/4 entries where values in value set are given."""
-    check = ValuesInSetCheck(
+    check = ValueSetCheck(
         database_accessor="",
         database_provider=None,
         table="dummy_table",
@@ -370,6 +370,7 @@ def test_values_in_set_check_value_given(duckdb_client: duckdb.DuckDBPyConnectio
             "date": {"column": "DATE", "value": "2023-01-01", "type": "date"},
         },
         value_set='("toys", "furniture")',
+        direction="values_in_set",
     )
     result = check(duckdb_client)
     # toys, toys, furniture, clothing -> 3/4 match
@@ -378,7 +379,7 @@ def test_values_in_set_check_value_given(duckdb_client: duckdb.DuckDBPyConnectio
 
 def test_values_in_set_check_value_not_given(duckdb_client: duckdb.DuckDBPyConnection) -> None:
     """Test case with data for shop/day combination, but no occurrences of values in value set."""
-    check = ValuesInSetCheck(
+    check = ValueSetCheck(
         database_accessor="",
         database_provider=None,
         table="dummy_table",
@@ -388,6 +389,7 @@ def test_values_in_set_check_value_not_given(duckdb_client: duckdb.DuckDBPyConne
             "date": {"column": "DATE", "value": "2023-01-01", "type": "date"},
         },
         value_set='("weird non-existing value", "another weird value")',
+        direction="values_in_set",
     )
     result = check(duckdb_client)
     # No matching values -> 0.0
@@ -405,7 +407,7 @@ def test_values_in_set_check_value_not_given(duckdb_client: duckdb.DuckDBPyConne
 )
 def test_values_in_set_check_no_data(duckdb_client: duckdb.DuckDBPyConnection, day: str, shop: str) -> None:
     """Test check if there is no data for the shop / day combination."""
-    check = ValuesInSetCheck(
+    check = ValueSetCheck(
         database_accessor="",
         database_provider=None,
         table="dummy_table",
@@ -415,6 +417,7 @@ def test_values_in_set_check_no_data(duckdb_client: duckdb.DuckDBPyConnection, d
             "date": {"column": "DATE", "value": day, "type": "date"},
         },
         value_set='("toys", "furniture")',
+        direction="values_in_set",
     )
     result = check(duckdb_client)
     # No data for this shop/day -> data_exists = False
@@ -425,7 +428,7 @@ def test_values_in_set_check_no_data(duckdb_client: duckdb.DuckDBPyConnection, d
 
 def test_values_in_set_check_value_single_value(duckdb_client: duckdb.DuckDBPyConnection) -> None:
     """Simple test case with single value in set."""
-    check = ValuesInSetCheck(
+    check = ValueSetCheck(
         database_accessor="",
         database_provider=None,
         table="dummy_table",
@@ -435,6 +438,7 @@ def test_values_in_set_check_value_single_value(duckdb_client: duckdb.DuckDBPyCo
             "date": {"column": "DATE", "value": "2023-01-01", "type": "date"},
         },
         value_set='"toys"',
+        direction="values_in_set",
     )
     result = check(duckdb_client)
     # toys, toys, furniture, clothing -> 2/4 match

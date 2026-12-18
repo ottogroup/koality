@@ -8,7 +8,6 @@ import pytest
 
 from koality.cli import cli
 from koality.executor import CHECK_MAP
-from koality.models import DEPRECATED_CHECK_TYPES
 
 pytestmark = pytest.mark.unit
 
@@ -77,8 +76,8 @@ def test_the_readme_lists_the_databases_of_the_docs_as_tested_there() -> None:
 
 
 def test_the_readme_counts_the_check_types() -> None:
-    """Without the deprecated ones (https://github.com/ottogroup/koality/issues/660)."""
-    count = len([name for name in CHECK_MAP if name not in DEPRECATED_CHECK_TYPES])
+    """https://github.com/ottogroup/koality/issues/660."""
+    count = len(CHECK_MAP)
 
     assert f"**{count} check types:**" in (ROOT / "README.md").read_text()
 
@@ -86,7 +85,7 @@ def test_the_readme_counts_the_check_types() -> None:
 def test_the_docs_landing_page_counts_the_check_types_and_names_commands_as_they_are() -> None:
     """As the README does, without a bare `koality` command (https://github.com/ottogroup/koality/issues/748)."""
     text = (ROOT / "docs" / "index.md").read_text()
-    count = len([name for name in CHECK_MAP if name not in DEPRECATED_CHECK_TYPES])
+    count = len(CHECK_MAP)
 
     assert f"**{count} check types:**" in text
     assert f"{count} check types:" in text[text.index("## Available Checks") :]

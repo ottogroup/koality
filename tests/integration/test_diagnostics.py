@@ -19,7 +19,7 @@ from koality.checks import (
     RangeRatioCheck,
     RegexMatchCheck,
     RollingValuesInSetCheck,
-    ValuesInSetCheck,
+    ValueSetCheck,
 )
 from koality.exceptions import KoalityError
 from koality.executor import CheckExecutor
@@ -69,7 +69,13 @@ def _check(cls: type, **kwargs: Any) -> Any:  # noqa: ANN401
     ("check", "description", "rows"),
     [
         (
-            _check(ValuesInSetCheck, check_column="status", value_set=["open"], lower_threshold=1),
+            _check(
+                ValueSetCheck,
+                direction="values_in_set",
+                check_column="status",
+                value_set=["open"],
+                lower_threshold=1,
+            ),
             "Values not in the set",
             [("lost", 2), (None, 1), ("gone", 1)],
         ),
@@ -135,7 +141,13 @@ def test_a_failed_check_reports_the_offending_values(
     [
         (
             # At most half may be 'open', but 6 of 10 are
-            _check(ValuesInSetCheck, check_column="status", value_set=["open"], upper_threshold=0.5),
+            _check(
+                ValueSetCheck,
+                direction="values_in_set",
+                check_column="status",
+                value_set=["open"],
+                upper_threshold=0.5,
+            ),
             "Values in the set",
             [("open", 6)],
         ),
@@ -266,13 +278,21 @@ def test_iqr_outlier_reports_the_days_values_outside_the_bounds() -> None:
 def test_sample_size_limits_the_values_and_a_check_can_turn_diagnostics_off(conn: duckdb.DuckDBPyConnection) -> None:
     """`sample_size` caps the listed values; `diagnostics: false` (or enabled: false) runs no extra query."""
     limited = _check(
-        ValuesInSetCheck,
+        ValueSetCheck,
+        direction="values_in_set",
         check_column="status",
         value_set=["open"],
         lower_threshold=1,
         diagnostics={"enabled": True, "sample_size": 1},
     )
-    off = _check(ValuesInSetCheck, check_column="status", value_set=["open"], lower_threshold=1, diagnostics=False)
+    off = _check(
+        ValueSetCheck,
+        direction="values_in_set",
+        check_column="status",
+        value_set=["open"],
+        lower_threshold=1,
+        diagnostics=False,
+    )
 
     assert _run(limited, conn)["DIAGNOSTICS"]["rows"] == [{"value": "lost", "count": 2}]
     assert "DIAGNOSTICS" not in _run(off, conn)
@@ -283,12 +303,24 @@ def test_sample_size_limits_the_values_and_a_check_can_turn_diagnostics_off(conn
 def test_invalid_diagnostics_are_rejected_in_python(diagnostics: dict) -> None:
     """Checks built in Python validate `diagnostics` as the config does, rather than listing nothing or erroring."""
     with pytest.raises(KoalityError, match="Invalid diagnostics"):
-        _check(ValuesInSetCheck, check_column="status", value_set=["open"], diagnostics=diagnostics)
+        _check(
+            ValueSetCheck,
+            direction="values_in_set",
+            check_column="status",
+            value_set=["open"],
+            diagnostics=diagnostics,
+        )
 
 
 def test_a_passing_check_runs_no_diagnostics(conn: duckdb.DuckDBPyConnection) -> None:
     """Diagnostics only run when a check fails, so passing runs cost nothing extra."""
-    check = _check(ValuesInSetCheck, check_column="status", value_set=["open"], lower_threshold=0)
+    check = _check(
+        ValueSetCheck,
+        direction="values_in_set",
+        check_column="status",
+        value_set=["open"],
+        lower_threshold=0,
+    )
 
     result = check(conn)
 
@@ -298,7 +330,13 @@ def test_a_passing_check_runs_no_diagnostics(conn: duckdb.DuckDBPyConnection) ->
 
 def test_a_rerun_check_drops_its_earlier_diagnostics(conn: duckdb.DuckDBPyConnection) -> None:
     """A check that failed and then passes doesn't report the earlier run's diagnostics."""
-    check = _check(ValuesInSetCheck, check_column="status", value_set=["open"], lower_threshold=1)
+    check = _check(
+        ValueSetCheck,
+        direction="values_in_set",
+        check_column="status",
+        value_set=["open"],
+        lower_threshold=1,
+    )
     _run(check, conn)
     check.lower_threshold = 0
 
@@ -346,7 +384,13 @@ def test_a_float_value_is_shown_in_full() -> None:
 
 def test_an_errored_check_reports_its_query_and_error(conn: duckdb.DuckDBPyConnection) -> None:
     """For an error, the diagnostics hold the check's query (formatted) and the error."""
-    check = _check(ValuesInSetCheck, check_column="missing", value_set=["open"], lower_threshold=1)
+    check = _check(
+        ValueSetCheck,
+        direction="values_in_set",
+        check_column="missing",
+        value_set=["open"],
+        lower_threshold=1,
+    )
 
     result = check(conn)
 
@@ -390,7 +434,13 @@ def test_a_failing_diagnostics_query_doesnt_stop_the_check(
     error: str,
 ) -> None:
     """If the diagnostics query errors, the check still fails normally, with the error in its diagnostics."""
-    check = _check(ValuesInSetCheck, check_column="status", value_set=["open"], lower_threshold=1)
+    check = _check(
+        ValueSetCheck,
+        direction="values_in_set",
+        check_column="status",
+        value_set=["open"],
+        lower_threshold=1,
+    )
     monkeypatch.setattr(check, "diagnostics_query", lambda: ("Values not in the set", query))
 
     result = _run(check, conn)
@@ -428,7 +478,8 @@ def test_diagnostics_run_on_the_staged_data_and_stay_out_of_the_result_table(tmp
                     "checks": [
                         {"check_type": "NullRatioCheck", "check_column": "k", "upper_threshold": 0},
                         {
-                            "check_type": "ValuesInSetCheck",
+                            "check_type": "ValueSetCheck",
+                            "direction": "values_in_set",
                             "check_column": "status",
                             "value_set": ["open"],
                             "lower_threshold": 0.5,

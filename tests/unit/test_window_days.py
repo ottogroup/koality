@@ -17,7 +17,6 @@ from koality.checks import (
     RelCountChangeCheck,
     RollingValuesInSetCheck,
     ValueSetCheck,
-    ValuesInSetCheck,
 )
 from koality.exceptions import KoalityError
 from koality.executor import _date_window_days, create_checks
@@ -149,9 +148,8 @@ def test_the_config_rejects_a_window_without_a_date_filter_of_one_day() -> None:
             window_days=7,
         ),
         lambda: RollingValuesInSetCheck("", None, "t", "x", ["a"], filters=DATE_FILTER, window_days=7),
-        lambda: ValuesInSetCheck("", None, "t", "x", ["a"], filters=DATE_FILTER, window_days=7),
     ],
-    ids=["CountCheck", "IqrOutlierCheck", "RollingValuesInSetCheck", "ValuesInSetCheck"],
+    ids=["CountCheck", "IqrOutlierCheck", "RollingValuesInSetCheck"],
 )
 def test_daily_counts_and_checks_with_a_window_of_their_own_take_none(create: Callable[[], DataQualityCheck]) -> None:
     """A CountCheck's daily counts are a RelCountChangeCheck's; the others read days before of their own."""

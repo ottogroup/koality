@@ -57,12 +57,6 @@ generates for the example and the pitfalls to know.
 | [`ConditionCheck`](condition.md) | the share of rows meeting your own condition across their columns, e.g. `delivered_at >= ordered_at` |
 | [`CustomSqlCheck`](custom_sql.md) | the value of your own SQL query |
 
-**Deprecated** (removed in koality 3.0; `koality validate` and `koality run` warn about it)
-
-| Check | Replaced by |
-|---|---|
-| [`ValuesInSetCheck`](values_in_set.md) | `ValueSetCheck` with `direction: values_in_set`, under the same metric name |
-
 ## How a check runs
 
 1. **The rows:** the check's [filters](../configuration.md#filtering) select the rows, typically one day's

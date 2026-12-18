@@ -31,7 +31,6 @@ POSITIONAL_PARAMETERS = {
     "MaxCheck": [*COMMON, "table", "check_column", *THRESHOLDS],
     "MinCheck": [*COMMON, "table", "check_column", *THRESHOLDS],
     "RegexMatchCheck": [*COMMON, "table", "check_column", "regex_to_match", *THRESHOLDS],
-    "ValuesInSetCheck": [*COMMON, "table", "check_column", "value_set", *THRESHOLDS],
     "RollingValuesInSetCheck": [*COMMON, "table", "check_column", "value_set", *THRESHOLDS],
     "ValueSetCheck": [*COMMON, "table", "check_column", "value_set", *THRESHOLDS],
     "OccurrenceCheck": [*COMMON, "max_or_min", "table", "check_column", *THRESHOLDS],

@@ -3116,65 +3116,6 @@ class ValueSetCheck(ColumnTransformationCheck):
         """
 
 
-class ValuesInSetCheck(ValueSetCheck):
-    """Deprecated: a [`ValueSetCheck`][koality.checks.ValueSetCheck] with `direction="values_in_set"`.
-
-    The share of values that match any value of a value set in a column, named `<column>_values_in_set_ratio` as the
-    ValueSetCheck's, so that its results' history carries over. Removed in koality 3.0
-    (https://github.com/ottogroup/koality/issues/452).
-
-    Example:
-        ```python
-        from koality.checks import ValuesInSetCheck
-
-        ValuesInSetCheck(
-            database_accessor="",
-            database_provider=None,
-            table="orders",
-            check_column="category",
-            value_set='("toys", "shoes")',
-            filters={
-                "identifier": {"column": "shop_code", "value": "SHOP01", "type": "identifier"},
-                "date": {"column": "date", "value": "2023-01-01", "type": "date"},
-            },
-            lower_threshold=0.9,
-            upper_threshold=1.0,
-        )
-        ```
-
-    """
-
-    #: Deprecated, as it was: a window is a ValueSetCheck's
-    takes_window_days = False
-
-    def __init__(
-        self,
-        database_accessor: str,
-        database_provider: DatabaseProvider | None,
-        table: str,
-        check_column: str,
-        value_set: str | bytes | Iterable,
-        lower_threshold: float = -math.inf,
-        upper_threshold: float = math.inf,
-        *,
-        transformation_name: str | None = None,
-        **options: Unpack[CheckOptions],
-    ) -> None:
-        """Initialize the values in set check."""
-        super().__init__(
-            database_accessor,
-            database_provider,
-            table,
-            check_column,
-            value_set,
-            lower_threshold,
-            upper_threshold,
-            direction="values_in_set",
-            transformation_name=transformation_name,
-            **options,
-        )
-
-
 class RollingValuesInSetCheck(ValueSetCheck):
     """Check share of values matching a value set over a rolling time period.
 

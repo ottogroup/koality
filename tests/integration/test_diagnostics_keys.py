@@ -76,12 +76,24 @@ def _run(accessor: str, *checks: dict[str, Any], key_columns: list[str] | None =
             [1, 3],
         ),
         (
-            {"check_type": "ValuesInSetCheck", "check_column": "status", "value_set": ["open"], "lower_threshold": 1},
+            {
+                "check_type": "ValueSetCheck",
+                "direction": "values_in_set",
+                "check_column": "status",
+                "value_set": ["open"],
+                "lower_threshold": 1,
+            },
             [1, 3],
         ),
         # Too many in the set: those in it
         (
-            {"check_type": "ValuesInSetCheck", "check_column": "status", "value_set": ["open"], "upper_threshold": 0},
+            {
+                "check_type": "ValueSetCheck",
+                "direction": "values_in_set",
+                "check_column": "status",
+                "value_set": ["open"],
+                "upper_threshold": 0,
+            },
             [2, 4],
         ),
         (

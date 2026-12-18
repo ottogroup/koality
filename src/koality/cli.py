@@ -1757,9 +1757,6 @@ def validate(  # noqa: C901, PLR0912, PLR0915
         # Keep the traceback, but exit with 2 like `koality run` instead of Click's 1
         click.echo(_mask_variables(escaped_traceback(e), variables), err=True)
         raise SystemExit(EXIT_ERROR) from e
-    # A valid configuration that uses e.g. a deprecated check type (https://github.com/ottogroup/koality/issues/452)
-    for deprecation in config.deprecations():
-        click.echo(f"Deprecated: {escape_control(deprecation)}", err=True)
     _echo_warnings(config)
     for warning in url_warnings(config):
         click.echo(f"Warning: {escape_control(warning)}", err=True)

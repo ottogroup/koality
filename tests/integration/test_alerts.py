@@ -33,7 +33,13 @@ CREATE TABLE orders AS SELECT * FROM (VALUES
 """
 
 PASSING = {"check_type": "CountCheck", "check_column": "*", "lower_threshold": 1}
-FAILING = {"check_type": "ValuesInSetCheck", "check_column": "status", "value_set": ["open"], "lower_threshold": 1}
+FAILING = {
+    "check_type": "ValueSetCheck",
+    "direction": "values_in_set",
+    "check_column": "status",
+    "value_set": ["open"],
+    "lower_threshold": 1,
+}
 ERRORING = {"check_type": "AverageCheck", "check_column": "missing_column", "lower_threshold": 0}
 
 
@@ -116,14 +122,14 @@ def test_each_type_gets_one_message_in_its_format(tmp_path: Path, webhook: Webho
 
     (slack,) = webhook.bodies("/slack")
     assert slack["text"].startswith("*❌ koality: shop-checks*\n3 checks: 1 passed, 1 failed, 1 errored.\n")
-    assert "• orders, check 1 (ValuesInSetCheck): ALL: Metric status_values_in_set_ratio failed" in slack["text"]
+    assert "• orders, check 1 (ValueSetCheck): ALL: Metric status_values_in_set_ratio failed" in slack["text"]
     assert "• orders, check 2 (AverageCheck):" in slack["text"]
     (teams,) = webhook.bodies("/teams")
     (attachment,) = teams["attachments"]
     assert attachment["contentType"] == "application/vnd.microsoft.card.adaptive"
     title, counts, items = attachment["content"]["body"]
     assert (title["text"], counts["text"]) == ("❌ koality: shop-checks", "3 checks: 1 passed, 1 failed, 1 errored.")
-    assert items["text"].startswith("- orders, check 1 (ValuesInSetCheck):")
+    assert items["text"].startswith("- orders, check 1 (ValueSetCheck):")
     (hook,) = webhook.bodies("/hook")
     assert hook["summary"] == {"checks": 3, "passed": 1, "failed": 1, "errored": 1, "warned": 0, "monitor_only": 0}
     assert [check["result"] for check in hook["checks"]] == ["SUCCESS", "FAIL", "ERROR"]
@@ -629,7 +635,7 @@ def test_changes_alerts_only_on_a_check_whose_result_changed(tmp_path: Path, web
     assert _run(_history_config(tmp_path, alerts, ["open", "lost"], [FAILING, other])) == EXIT_CHECKS_FAILED
     assert _run(_history_config(tmp_path, alerts, ["open", "lost"], [FAILING, other])) == EXIT_CHECKS_FAILED
     (first,) = webhook.bodies("/slack")
-    assert "check 0 (ValuesInSetCheck)" in first["text"]
+    assert "check 0 (ValueSetCheck)" in first["text"]
     assert "check 1 (CountCheck)" in first["text"]
     assert "same result" not in first["text"]
 
@@ -638,7 +644,7 @@ def test_changes_alerts_only_on_a_check_whose_result_changed(tmp_path: Path, web
     assert len(webhook.bodies("/slack")) == 1
     assert _run(_history_config(tmp_path, alerts, ["open", "lost"], [FAILING, other])) == EXIT_CHECKS_FAILED
     *_, again = webhook.bodies("/slack")
-    assert "check 0 (ValuesInSetCheck)" not in again["text"]
+    assert "check 0 (ValueSetCheck)" not in again["text"]
     assert "• orders, check 1 (CountCheck)" in again["text"]
     assert again["text"].endswith("• 1 more check with the same result as in their last run")
 
@@ -656,7 +662,7 @@ def test_recovered_alerts_on_a_check_that_passes_again(tmp_path: Path, webhook: 
     assert [check["previous_result"] for check in failed["checks"]] == [None, None]
     assert recovered["text"] == (
         "✅ koality: shop-checks\n2 checks: 2 passed, 0 failed, 0 errored.\n"
-        "- orders, check 1 (ValuesInSetCheck): ALL: Metric status_values_in_set_ratio passes again on "
+        "- orders, check 1 (ValueSetCheck): ALL: Metric status_values_in_set_ratio passes again on "
         f"{recovered['checks'][1]['date']} (last result: FAIL)"
     )
     assert [check["previous_result"] for check in recovered["checks"]] == ["SUCCESS", "FAIL"]
@@ -748,7 +754,7 @@ def test_a_run_of_several_days_compares_each_day_with_the_one_before(webhook: We
 
     (body,) = webhook.bodies("/hook")
     assert [check["previous_result"] for check in body["checks"]] == [None, "FAIL"]
-    assert body["text"].count("ValuesInSetCheck") == 1
+    assert body["text"].count("ValueSetCheck") == 1
 
 
 def test_changes_and_recovered_need_a_result_table() -> None:

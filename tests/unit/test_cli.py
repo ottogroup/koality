@@ -250,7 +250,8 @@ class TestPrintCommand:
         config_path.write_text(
             VALID_CONFIG.replace(
                 "check_type: CountCheck",
-                "check_type: ValuesInSetCheck\n        value_set: [open, shipped, cancelled, 3, true]",
+                "check_type: ValueSetCheck\n        direction: values_in_set\n"
+                "        value_set: [open, shipped, cancelled, 3, true]",
             ),
         )
         command = [
@@ -302,7 +303,8 @@ class TestPrintCommand:
         config_path.write_text(
             VALID_CONFIG.replace(
                 "check_type: CountCheck",
-                'check_type: ValuesInSetCheck\n        value_set: ["Größe", "Maß", "\\x07"]',
+                "check_type: ValueSetCheck\n        direction: values_in_set\n"
+                '        value_set: ["Größe", "Maß", "\\x07"]',
             ),
             encoding="utf-8",
         )
@@ -322,7 +324,7 @@ class TestPrintCommand:
         config_path.write_text(
             VALID_CONFIG.replace(
                 "check_type: CountCheck",
-                'check_type: ValuesInSetCheck\n        value_set: ["Größe", "日本"]',
+                'check_type: ValueSetCheck\n        direction: values_in_set\n        value_set: ["Größe", "日本"]',
             ),
             encoding="utf-8",
         )
@@ -361,7 +363,8 @@ class TestPrintCommand:
         config_path.write_text(
             VALID_CONFIG.replace(
                 "check_type: CountCheck",
-                'check_type: ValuesInSetCheck\n        value_set: ["Größe", "日本", "\\uDC80"]',
+                "check_type: ValueSetCheck\n        direction: values_in_set\n"
+                '        value_set: ["Größe", "日本", "\\uDC80"]',
             ),
             encoding="utf-8",
         )
@@ -386,7 +389,7 @@ class TestPrintCommand:
         config_path.write_text(
             VALID_CONFIG.replace(
                 "check_type: CountCheck",
-                'check_type: ValuesInSetCheck\n        value_set: ["日本", "\\uDC80"]',
+                'check_type: ValueSetCheck\n        direction: values_in_set\n        value_set: ["日本", "\\uDC80"]',
             ),
             encoding="utf-8",
         )
