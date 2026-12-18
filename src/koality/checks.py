@@ -7218,8 +7218,8 @@ class DriftCheck(DataQualityCheck):
             # remainder, a date's or time's by QUANTILE_CONT. QUANTILE_CONT computes the position in floating point,
             # e.g. 62.99999999999999 for 0.7 of 91 values, an edge just below the value (and so it in the bin above)
             # (https://github.com/ottogroup/koality/issues/703). Below a value that fills the lowest bin, others would
-            # hide in its share: those under the smallest reference value are the bin -1
-            # (https://github.com/ottogroup/koality/issues/863)
+            # hide in its share: they are the bin -1, as values above a frequent largest edge have a bin of their own
+            # (https://github.com/ottogroup/koality/issues/863, https://github.com/ottogroup/koality/issues/872)
             groups = "binned"
             binning = f"""
         quantiles AS (
@@ -7285,11 +7285,11 @@ class DriftCheck(DataQualityCheck):
             GROUP BY
                 value, number
         ),
-        -- The smallest value, if the lowest bin's largest one alone has a bin's share, not as one of a few rows
+        -- The lowest bin's largest value, if it alone has a bin's share, not as one of a few rows
         lowest AS (
             SELECT
-                ARG_MIN(value, position) AS value,
-                ARG_MIN(number, position) AS number
+                ARG_MAX(value, position) AS value,
+                ARG_MAX(number, position) AS number
             FROM
                 lowest_bin
             HAVING

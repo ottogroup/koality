@@ -82,11 +82,11 @@ WITH
             GROUP BY
                 value, number
         ),
-        -- The smallest value, if the lowest bin's largest one alone has a bin's share, not as one of a few rows
+        -- The lowest bin's largest value, if it alone has a bin's share, not as one of a few rows
         lowest AS (
             SELECT
-                ARG_MIN(value, position) AS value,
-                ARG_MIN(number, position) AS number
+                ARG_MAX(value, position) AS value,
+                ARG_MAX(number, position) AS number
             FROM
                 lowest_bin
             HAVING

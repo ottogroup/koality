@@ -52,9 +52,15 @@ missing data ([#886](https://github.com/ottogroup/koality/issues/886)). The valu
   ([#703](https://github.com/ottogroup/koality/issues/703)). 0 means the same shares.
 
   If one repeated value alone fills the lowest bin (the largest value in it is at least `1 / bins` of the reference
-  days' values, e.g. of a constant or a column that is mostly 0), values below the reference days' smallest are a bin of their own, whose
-  expected share is 0: they would hide in the frequent value's share, so that a constant column that drops had a PSI
-  of 0 ([#863](https://github.com/ottogroup/koality/issues/863)).
+  days' values, e.g. of a constant or a column that is mostly 0), the values below it are a bin of their own, as the
+  values above a frequent largest edge are: they would hide in the frequent value's share, so that a constant column
+  that drops, or a day of only the rare values below a frequent one, had a PSI of 0
+  ([#863](https://github.com/ottogroup/koality/issues/863), [#872](https://github.com/ottogroup/koality/issues/872)).
+  As any bin, theirs drifts when a day has none of them: by about 0.31 if they're 5% of the reference days' values
+  (0.11 for 2%), which a small day may miss by chance. And with `bins: 2`, a frequent value in the middle (e.g. half
+  the values are 10, the others from 0 to 20) is a bin between the values below and above it, so a day on which it's
+  spread out (e.g. each value shifted by up to 5) drifts: 4.9, not 0.08 as when it shared its bin with the values
+  below it.
 - **`ks`:** the largest difference between the two cumulative distributions, from 0 (the same) to 1 (no overlap), for
   a column whose values are ordered (numbers, dates). It measures how far apart the distributions are, not how
   significant the difference is.
