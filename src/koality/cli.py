@@ -44,7 +44,7 @@ import uuid
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from types import UnionType
-from typing import Annotated, Any, Literal, NoReturn, Union, get_args, get_origin
+from typing import Annotated, Any, Literal, NoReturn, Union, cast, get_args, get_origin
 
 import click
 import duckdb
@@ -1431,7 +1431,8 @@ def _list_of_names(value: str) -> list[str] | str:
     is, for the validation to report.
     """
     if not ((text := value.strip()).startswith("[") and text.endswith("]")):
-        return _names(value)  # ty:ignore[invalid-return-type] (a list, of text)
+        # Text's names are a list of text
+        return cast("list[str]", _names(value))
     listed = yaml_list_of_scalars(text)
     return value if listed is None else listed
 

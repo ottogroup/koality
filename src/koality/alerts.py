@@ -774,7 +774,11 @@ class _HTTPHandler(urllib.request.HTTPHandler):
         self._sockets = sockets
 
     def http_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
-        return self.do_open(_HTTPConnection, req, sockets=self._sockets)
+        return self.do_open(self._connection, req)
+
+    def _connection(self, host: str, /, **kwargs: Any) -> http.client.HTTPConnection:  # noqa: ANN401
+        """Return a connection to `host` that adds its socket to the handler's sockets."""
+        return _HTTPConnection(host, sockets=self._sockets, **kwargs)
 
 
 class _HTTPSHandler(urllib.request.HTTPSHandler):
@@ -783,7 +787,11 @@ class _HTTPSHandler(urllib.request.HTTPSHandler):
         self._sockets = sockets
 
     def https_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
-        return self.do_open(_HTTPSConnection, req, sockets=self._sockets)
+        return self.do_open(self._connection, req)
+
+    def _connection(self, host: str, /, **kwargs: Any) -> http.client.HTTPSConnection:  # noqa: ANN401
+        """Return a connection to `host` that adds its sockets to the handler's sockets."""
+        return _HTTPSConnection(host, sockets=self._sockets, **kwargs)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):

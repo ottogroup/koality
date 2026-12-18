@@ -1270,6 +1270,13 @@ class TestFilterValues:
             # An earlier instant, but later text: not inverted on a text column
             ("{min_value: 2024-03-20T23:00:00-05:00, max_value: 2024-03-21T00:00:00Z}", False),
             ("{min_value: b, max_value: a}", False),
+            # Instants of different offsets (https://github.com/ottogroup/koality/issues/889)
+            ("{min_value: 2024-03-20T12:00:00+01:00, max_value: 2024-03-20T09:00:00Z}", True),
+            # Instants a conversion to UTC would take beyond the year 9999 or before the year 1
+            ("{min_value: 9999-12-31T23:00:00-05:00, max_value: 2024-01-01T00:00:00Z}", True),
+            ("{min_value: 2024-01-01T00:00:00Z, max_value: 0001-01-01T01:00:00+05:00}", True),
+            # One with a time zone and one without, which aren't compared
+            ("{min_value: 2024-03-20T12:00:00Z, max_value: 2024-03-20 08:00:00}", False),
         ],
     )
     def test_a_range_of_yaml_timestamps_the_wrong_way_round_is_a_configuration_error(
