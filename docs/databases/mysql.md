@@ -63,7 +63,8 @@ thresholds are `NULL` too. The user needs `SELECT` on the checked tables and, fo
 the result table (and `CREATE` on its database, to create the table on the first run). Koality creates its
 `INSERT_TIMESTAMP` as `datetime(6)`; a table you created with a `DATETIME` without fractions drops the microseconds by
 which [adaptive thresholds](../checks/index.md#adaptive-thresholds) recognize koality 1.x's rounded values: run
-`ALTER TABLE ... MODIFY INSERT_TIMESTAMP datetime(6)` before upgrading
+`ALTER TABLE ... MODIFY INSERT_TIMESTAMP datetime(6)` while koality 1.x still runs, and upgrade once 1.x has written
+the rows of a window after it: rows written before keep no microseconds
 ([#905](https://github.com/ottogroup/koality/issues/905)). To check without writing,
 leave `result_table` out and attach the database read-only: `ATTACH '' AS shop (TYPE mysql, SECRET shop_db, READ_ONLY)`.
 

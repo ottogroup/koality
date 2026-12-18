@@ -33,7 +33,8 @@ DuckDB file and more, without a server to operate.
 [Quickstart](https://ottogroup.github.io/koality/quickstart/) ·
 [Checks](https://ottogroup.github.io/koality/checks/) ·
 [Configuration](https://ottogroup.github.io/koality/configuration/) ·
-[Changelog](https://github.com/ottogroup/koality/blob/main/CHANGELOG.md)
+[Changelog](https://github.com/ottogroup/koality/blob/main/CHANGELOG.md) ·
+[Upgrading from 1.x](https://ottogroup.github.io/koality/upgrading/)
 
 ## Why koality
 
@@ -66,6 +67,7 @@ koality follows [Semantic Versioning](https://semver.org/) since 1.0: the config
 options, exit codes) and the documented Python API change incompatibly only in a new major version, which the
 [changelog](https://github.com/ottogroup/koality/blob/main/CHANGELOG.md) marks **BREAKING**. Pin the major version,
 e.g. `koality>=1,<2`.
+[Upgrading from 1.x](https://ottogroup.github.io/koality/upgrading/) lists what changes with 2.0 and what to do.
 
 ## Example
 
