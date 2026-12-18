@@ -1404,6 +1404,8 @@ def filter_values(config: Mapping[str, Any]) -> list[object]:
 QUOTED = re.compile(r"""'(?:[^']|'')*'|"(?:[^"]|"")*"|`[^`]*`""")
 # The same in SQL whose texts escape a quote with a backslash (`backslash_escapes`, BigQuery's: 'it\'s')
 QUOTED_ESCAPED = re.compile(r"""'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`[^`]*`""")
+# The same in Snowflake's SQL: \' and '' in a text, $$...$$, a name in double quotes without backslash escapes
+QUOTED_SNOWFLAKE = re.compile(r"'(?:[^'\\]|\\.|'')*'|(?<![\w$])\$\$.*?\$\$|" + r'"(?:[^"]|"")*"', re.DOTALL)
 #: `QUOTED`, or a comment: a line comment only if it ends in the column, as an open one hides what follows it
 QUOTED_OR_COMMENT = re.compile(QUOTED.pattern + r"|--[^\r\n]*[\r\n]|/\*.*?\*/", re.DOTALL)
 _BRACKETS = re.compile(r"\([^()\[\]{}]*\)|\[[^()\[\]{}]*\]|\{[^()\[\]{}]*\}")
@@ -1670,6 +1672,15 @@ class SqlDialect:
     #: Whether a backslash escapes a quote in a string literal (e.g. BigQuery's 'it\\'s'), as a user's SQL is read
     backslash_escapes: bool = False
 
+    @property
+    def sql_lexer(self) -> str:
+        """Return how a user's SQL in this dialect is split into code, texts and comments: "duckdb" or "bigquery".
+
+        "bigquery" (triple-quoted texts, `#` comments) with `backslash_escapes`; Snowflake's is "snowflake"
+        (https://github.com/ottogroup/koality/issues/932).
+        """
+        return "bigquery" if self.backslash_escapes else "duckdb"
+
     #: Whether `through_day` reads text with a time zone as its instant (DuckDB's), so a FreshnessCheck reads its
     #: latest value so too; a backend sending SQL to its source compares by date
     reads_text_offsets: bool = True
@@ -1731,14 +1742,15 @@ class SqlDialect:
         applied in DuckDB only (`filter_at_source`, https://github.com/ottogroup/koality/issues/860), and a check of it
         computed in DuckDB on fetched rows (`DataQualityCheck.source_name`, https://github.com/ottogroup/koality/issues/883).
         """
-        quoted = QUOTED_ESCAPED if self.backslash_escapes else QUOTED
+        quoted = {"bigquery": QUOTED_ESCAPED, "snowflake": QUOTED_SNOWFLAKE}.get(self.sql_lexer, QUOTED)
         code = quoted.sub("", expression)
         if self.computes_otherwise is not None and self.computes_otherwise.search(code):
             return False
         if not self.counts_elements_from_zero:
             return True
-        if self.backslash_escapes:  # its texts as DuckDB parses them: only whether one is a key matters
-            expression = quoted.sub(lambda text: text[0] if text[0].startswith("`") else "''", expression)
+        if quoted is not QUOTED:  # its texts as DuckDB parses them: only whether one is a key matters
+            names = ("`", '"') if self.sql_lexer == "snowflake" else ("`",)
+            expression = quoted.sub(lambda text: text[0] if text[0].startswith(names) else "''", expression)
         subscript = has_index_subscript(expression, self.element_positions)
         if subscript is None:  # not DuckDB's SQL: any bracket may be one, but `[]` or one of `element_positions`
             positions = "".join(rf"|\s*{re.escape(name)}\s*\(" for name in sorted(self.element_positions))
@@ -1837,13 +1849,27 @@ class SqlDialect:
         `date_format` is the date filter's `format` (https://github.com/ottogroup/koality/issues/686): a strptime format
         of the column's text or integer, or `epoch_s` / `epoch_ms` for a number of seconds or milliseconds since 1970
         (its day as a TIMESTAMPTZ's, in the session's time zone).
+
+        A column whose type is DATE (`type_of`) as it is: a query an extension sends to its database whole (e.g.
+        MySQL's) would compare `CAST(day AS DATE)` there, which can't use an index on `day`
+        (https://github.com/ottogroup/koality/issues/920).
         """
         if date_format is None:
-            return f"CAST({column} AS DATE)"
+            return column if self._is_date(column) else f"CAST({column} AS DATE)"
         if divisor := EPOCH_FORMATS.get(date_format):
             seconds = f"CAST({column} AS DOUBLE)" + (f" / {divisor}" if divisor > 1 else "")
             return f"CAST(to_timestamp({seconds}) AS DATE)"
         return f"CAST(strptime(CAST({column} AS VARCHAR), {self.format_filter_value(date_format, '=')}) AS DATE)"
+
+    def _is_date(self, column: str) -> bool:
+        """Return whether `column`'s type is DATE; not if it can't be looked up, as a cast is right for any type."""
+        try:
+            return self.type_of(column) == "DATE"
+        except duckdb.InterruptException:
+            raise
+        except duckdb.Error:
+            # The query reading it reports e.g. a lost connection
+            return False
 
     def date_literal(self, value: object) -> str:
         """Return the date `value` (an ISO date string) as a date literal."""

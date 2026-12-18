@@ -306,6 +306,9 @@ class SnowflakeBackend(Backend):
     # DOUBLE is a synonym of FLOAT (https://github.com/ottogroup/koality/issues/752)
     float_one = "CAST(1 AS DOUBLE)"
     float_zero = "CAST(0 AS DOUBLE)"
+    # A backslash escapes a quote in a single-quoted text ('it\'s'), as Snowflake reads a user's SQL (`sql_lexer`,
+    # https://github.com/ottogroup/koality/issues/932)
+    backslash_escapes = True
     # Numbers are divided to 6 decimals
     computes_otherwise = re.compile(r"/")
     # An array's first element is its 0th
@@ -375,6 +378,11 @@ class SnowflakeBackend(Backend):
     def format_filter_value(self, value: object, operator: str) -> str:
         """Format a filter value as a Snowflake literal; LIKE has no default escape character, as in DuckDB."""
         return format_filter_value(value, operator, literal=snowflake_literal)
+
+    @property
+    def sql_lexer(self) -> str:
+        """Return "snowflake": texts with backslash escapes and doubled quotes, `$$...$$`, `//` comments."""
+        return "snowflake"
 
     def date_column(self, column: str, date_format: str | None = None) -> str:
         """Return `column` converted to a date, as Snowflake's SQL writes `SqlDialect.date_column`.

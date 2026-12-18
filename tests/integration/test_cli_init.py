@@ -372,7 +372,7 @@ def test_a_sole_date_columns_far_date_isnt_profiled(caplog: pytest.LogCaptureFix
 
     choice = init._choose_date(DuckDBBackend(conn, "", None), "t", ["d"])  # noqa: SLF001
 
-    assert choice == ("d", "2024-03-05", "WHERE CAST(d AS DATE) = DATE '2024-03-05'")
+    assert choice == ("d", "2024-03-05", "WHERE d = DATE '2024-03-05'")
     assert (
         "The latest date in 'd' is 9999-12-31, far ahead: profiling the rows of 2024-03-05 instead (or name the date "
         "column with --date_column, or profile all rows with --no_date_column)"
@@ -491,7 +491,7 @@ def test_a_date_column_whose_dates_cant_be_read_is_passed_over(caplog: pytest.Lo
 
     date, day, where = init._choose_date(backend, "t", ["bad", "d"])  # noqa: SLF001
 
-    assert (date, day, where) == ("d", "2024-01-02", "WHERE CAST(d AS DATE) = DATE '2024-01-02'")
+    assert (date, day, where) == ("d", "2024-01-02", "WHERE d = DATE '2024-01-02'")
     assert "Could not read the dates of t.bad, passing it over" in caplog.text
     with pytest.raises(duckdb.Error):
         init._choose_date(backend, "t", ["bad"])  # noqa: SLF001

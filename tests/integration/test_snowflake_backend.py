@@ -62,8 +62,10 @@ def client() -> duckdb.DuckDBPyConnection:
     # TIMESTAMP_LTZ's day is the session's, by default America/Los_Angeles
     client.execute(
         "CREATE MACRO snowflake_query(sql, profile) AS TABLE SELECT * FROM query(replace(replace(replace(replace("
-        "CASE WHEN starts_with(sql, 'EXPLAIN USING TEXT ') "
+        "replace(CASE WHEN starts_with(sql, 'EXPLAIN USING TEXT ') "
         "THEN 'SELECT 1 AS plan FROM (' || sql[20:] || chr(10) || ') LIMIT 0' ELSE sql END, "
+        # Snowflake's escaped quote in a text, as DuckDB writes it (no other escape)
+        r"'\''', ''''''), "
         "'INFORMATION_SCHEMA.COLUMNS', 'snowflake_columns'), "
         "'CAST(ts AS DATE)', 'CAST(timezone(''America/Los_Angeles'', ts) AS DATE)'), "
         # A keyword in DuckDB, so no macro's name
@@ -156,6 +158,69 @@ def test_a_check_of_a_division_is_computed_on_fetched_rows(client: duckdb.DuckDB
 
     assert [result["VALUE"] for result in executor.result_dicts] == pytest.approx(fetched)
     assert [check.aggregate_table is not None for check in executor.checks] == [False, True]
+
+
+def test_the_latest_value_of_a_division_is_computed_on_fetched_rows(
+    client: duckdb.DuckDBPyConnection,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A FreshnessCheck's maximum of it isn't Snowflake's, which divides to 6 decimals.
+
+    Its rows up to the day are fetched, bounded by the date filter's column, and DuckDB computes the latest value
+    (https://github.com/ottogroup/koality/issues/912); without a date filter all rows, with a warning.
+    """
+    client.execute(
+        "CREATE TABLE loads AS SELECT * FROM (VALUES (DATE '2024-01-10', 1704888000000), "
+        "(DATE '2024-01-09', 1704801600000), (DATE '2024-01-11', 1704974400000)) t(d, ms)",
+    )
+    queries: list[str] = []
+
+    class Recording(SnowflakeBackend):
+        def query(self, sql: str) -> duckdb.DuckDBPyRelation:
+            queries.append(sql)
+            return super().query(sql)
+
+    check = {"check_type": "FreshnessCheck", "check_column": "to_timestamp(ms / 1000)", "unit": "hours"}
+    executor = _run(client, backend=Recording, checks=[{**check, "table": "loads", "upper_threshold": 24}])
+
+    # From 2024-01-10 12:00 UTC to the day's end
+    assert [result["VALUE"] for result in executor.result_dicts] == [12]
+    (fetch,) = [sql for sql in queries if "loads" in sql]
+    assert "MAX(" not in fetch
+    assert "/" not in fetch
+    assert "on all its rows" not in caplog.text
+
+    executor = _run(client, checks=[{**check, "table": "loads", "drop_filters": ["day"], "monitor_only": True}])
+
+    assert not executor.check_errored, executor.result_dicts
+    assert "The latest to_timestamp(ms / 1000) of loads is computed in DuckDB on all its rows" in caplog.text
+
+
+def test_a_text_with_an_escaped_quote_is_read_as_snowflake_reads_it(client: duckdb.DuckDBPyConnection) -> None:
+    r"""`payload['it\'s']` is a key, which Snowflake computes as DuckDB (https://github.com/ottogroup/koality/issues/932).
+
+    Read as DuckDB reads it, its text would end at the backslash, and the rest look like an array's index: the check
+    would be computed in DuckDB, which can't parse it.
+    """
+    client.execute(
+        "CREATE TABLE tags AS SELECT * FROM (VALUES (DATE '2024-01-10', MAP {'it''s': 1}), "
+        "(DATE '2024-01-10', MAP {'it''s': NULL}), (DATE '2024-01-10', MAP {'it''s': 1})) t(d, payload)",
+    )
+    column = r"payload['it\'s']"
+    checks = [
+        {"check_type": "NullRatioCheck", "check_column": column, "upper_threshold": 1},
+        {
+            "check_type": "CountCheck",
+            "check_column": "*",
+            "lower_threshold": 0,
+            "filters": {"tag": {"column": column, "value": 1}},
+        },
+    ]
+
+    executor = _run(client, checks=[{**check, "table": "tags"} for check in checks], aggregate_at_source=True)
+
+    assert [result["VALUE"] for result in executor.result_dicts] == pytest.approx([1 / 3, 2])
+    assert [check.aggregate_table is not None for check in executor.checks] == [True, True]
 
 
 @pytest.mark.parametrize("aggregate_at_source", [False, True])

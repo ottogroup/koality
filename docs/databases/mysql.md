@@ -115,14 +115,25 @@ table with a filter other than a date filter once per run (a `SELECT * ... LIMIT
 `true`), or a `BIT`, which it reads as `BLOB`: MySQL would compare the value as JSON (no string equals a JSON value), as
 a time (`'100:00:00'` is after `'10:00:00'`) or as a number (`= true` is `= 1`). Koality looks these columns up in
 `information_schema.columns` with `mysql_query` ([#898](https://github.com/ottogroup/koality/issues/898),
-[#911](https://github.com/ottogroup/koality/issues/911)). So is a filter with a boolean value (`value: true`), which
-MySQL compares as a number (`'true' = TRUE` is false), where DuckDB reads a text `'true'`, `'t'` or `'1'` as true
-([#918](https://github.com/ottogroup/koality/issues/918)). These rules also hold without a
+[#911](https://github.com/ottogroup/koality/issues/911)). So is a filter on a `DECIMAL` of more than 38 digits, which
+the extension reads as `DOUBLE` and MySQL compares as the exact number
+([#905](https://github.com/ottogroup/koality/issues/905)); one with a boolean value (`value: true`), which MySQL
+compares as a number (`'true' = TRUE` is false), where DuckDB reads a text `'true'`, `'t'` or `'1'` as true
+([#918](https://github.com/ottogroup/koality/issues/918)); and one with a text value on a number column that MySQL
+converts otherwise than DuckDB (`'inf'` and `'nan'` are 0 there, a number of more than 15 digits may be rounded to a
+double) or that the extension sends wrongly (`'-0.0'` as `'-0.0'::DOUBLE`, an error there); a plain number as text
+(`value: "17"`) is sent ([#905](https://github.com/ottogroup/koality/issues/905)). These rules also hold without a
 `database_accessor` (a table qualified with its catalog, e.g. `src.paths`) and for a DuckDB view over a MySQL table,
 into whose scan DuckDB pushes a filter on the view
 ([#713](https://github.com/ottogroup/koality/issues/713)). The history of `adaptive_thresholds` in a MySQL
 `result_table` is read so too: a check's key with a backslash isn't sent
 ([#737](https://github.com/ottogroup/koality/issues/737)).
+
+A date filter on a `DATE` column is written as the column's comparison with the date (`day = DATE '2024-01-10'`),
+which MySQL can use an index on the column for, also in a query sent whole without a `database_accessor`; on a
+`DATETIME` or `TIMESTAMP` column it's `CAST(ts AS DATE) = DATE '2024-01-10'`, which DuckDB sends to MySQL as a range of
+the column with a `database_accessor`, but as it is in a query sent whole without one, which can't use an index then
+([#920](https://github.com/ottogroup/koality/issues/920), [#937](https://github.com/ottogroup/koality/issues/937)).
 
 MySQL and MariaDB compare text by a collation, by default case-insensitively (e.g. MySQL's `utf8mb4_0900_ai_ci`). The
 extension compares a filter's value with a binary collation, as exactly as DuckDB, but would count distinct values by

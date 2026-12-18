@@ -10,7 +10,7 @@ import duckdb
 import pytest
 
 from koality.backends import Backend, BigQueryBackend, RedshiftBackend, SnowflakeBackend
-from koality.executor import create_checks, source_aggregate
+from koality.executor import create_checks, source_aggregate, source_fetch
 from koality.models import Config
 
 pytestmark = pytest.mark.unit
@@ -139,3 +139,78 @@ def test_redshift_computes_no_bracket_but_a_key(column: str, subscript: bool) ->
 
     assert source.computes(column, "ds.orders") is at_source
     assert source.filter_at_source({"column": column, "value": True}, "ds.orders") == ("exact" if at_source else "none")
+
+
+DAY = {"day": {"column": "d", "value": "2024-01-10", "type": "date"}}
+DAY_OF_LIST = {"day": {"column": "days[1]", "value": "2024-01-10", "type": "date"}}
+
+
+@pytest.mark.parametrize(
+    ("backend", "check", "fetched"),
+    [
+        ("bigquery", {"check_type": "FreshnessCheck", "check_column": "times[1]", "filters": DAY}, True),
+        ("bigquery", {"check_type": "FreshnessCheck", "check_column": "times[OFFSET(0)]", "filters": DAY}, False),
+        ("bigquery", {"check_type": "FreshnessCheck", "check_column": "ts", "filters": DAY}, False),
+        (
+            "snowflake",
+            {"check_type": "FreshnessCheck", "check_column": "TO_TIMESTAMP(ms / 1000)", "filters": DAY},
+            True,
+        ),
+        ("redshift", {"check_type": "FreshnessCheck", "check_column": "times[1]"}, True),
+        # The date filter's column, which every check sends to the source as it is
+        ("bigquery", {"check_type": "FreshnessCheck", "check_column": "days[1]", "filters": DAY_OF_LIST}, False),
+        ("bigquery", {"check_type": "DateGapCheck", "window_days": 3, "filters": DAY_OF_LIST}, False),
+    ],
+)
+def test_a_source_query_of_an_expression_the_source_computes_otherwise_is_computed_on_fetched_rows(
+    backend: str,
+    check: dict[str, Any],
+    fetched: bool,  # noqa: FBT001
+) -> None:
+    """Its fetch has no condition on the expression, which DuckDB applies (https://github.com/ottogroup/koality/issues/912).
+
+    E.g. `MAX(times[1])` is the second element's maximum in BigQuery.
+    """
+    source = _backend(backend)
+    created = _check(
+        {**check, "unit": "hours", "upper_threshold": 100}
+        if "Freshness" in check["check_type"]
+        else {**check, "upper_threshold": 0},
+    )
+
+    query, of_rows = source_fetch(created, source, columns_known=False)
+
+    assert of_rows is fetched
+    # Computed in DuckDB on the fetched rows, the expression's columns
+    assert ("MAX(" in query or "GROUP BY" in query) is not fetched
+    if fetched:
+        assert "times[1]" not in query, query
+        assert "/" not in query, query
+        # Bounded by the date filter's column still
+        assert ("WHERE" in query) is ("filters" in check), query
+
+
+@pytest.mark.parametrize(
+    ("column", "computes"),
+    [
+        # A division in a text DuckDB's reading would end at the escaped quote
+        ("CASE WHEN sku = 'it\\'s' THEN amount / 3 WHEN sku = 'x' THEN 0 END", False),
+        # A key, not an index
+        ("payload['it\\'s']", True),
+        ("CONCAT('it\\'s', ' / ')", True),
+        ("CONCAT('it''s', ' / ')", True),
+        # Doubled quotes, $$...$$ and names in double quotes, as Snowflake reads them
+        ("CONCAT('''', amount / 3)", False),
+        ("CONCAT($$it's$$, ' / ')", True),
+        ("CONCAT($$it's$$, items[1])", False),
+        ("payload[$$it's$$]", True),
+        ('"items"[1]', False),
+        ("fee$$usd / 2", False),
+    ],
+)
+def test_snowflake_reads_a_backslash_escaped_quote(column: str, computes: bool) -> None:  # noqa: FBT001
+    """Its texts take backslash escapes, as BigQuery's (https://github.com/ottogroup/koality/issues/932)."""
+    source = _backend("snowflake")
+
+    assert source.computes(column, "ds.orders") is computes
+    assert source.filter_at_source({"column": column, "value": 1}, "ds.orders") == ("exact" if computes else "none")

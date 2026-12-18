@@ -100,13 +100,22 @@ the extension doesn't escape, and which Postgres reads as an escape with `standa
 double precision, where the stored `0.1` isn't `0.1` ([#702](https://github.com/ottogroup/koality/issues/702),
 [duckdb-postgres#688](https://github.com/duckdb/duckdb-postgres/issues/688)); and one on an ENUM column, whose `=`, `!=`
 or one-value `IN` the extension can't push down ([#705](https://github.com/ottogroup/koality/issues/705),
-[duckdb-postgres#628](https://github.com/duckdb/duckdb-postgres/issues/628)). For that, koality reads the column types
+[duckdb-postgres#628](https://github.com/duckdb/duckdb-postgres/issues/628)); and one on a `numeric` without precision
+(or of more than 38 digits), which the extension reads as `DOUBLE` and Postgres compares as the exact number, where
+`= 1.123456789012345678`, sent rounded to a double, selects no row
+([#920](https://github.com/ottogroup/koality/issues/920)). For that, koality reads the column types
 of each table with a filter other than a date filter once per run: DuckDB's (a `SELECT * ... LIMIT 0`) and Postgres's
 own (a query of `pg_attribute` through `postgres_query`, see below); if DuckDB's can't be read, every filter on the
 table is applied in DuckDB only, and if Postgres's can't, every text filter. These rules also hold without a
 `database_accessor` (a table qualified with its catalog, whose rows a check with such a filter then reads staged without
 it) and for a DuckDB view over a Postgres table, whose text filters are then all applied in DuckDB only, as its columns'
 Postgres types aren't looked up ([#713](https://github.com/ottogroup/koality/issues/713)).
+
+Without a `database_accessor`, a check's query that DuckDB pushes to Postgres as a whole is computed by Postgres's
+rules: a sum or average of `double precision` values beyond its range is an error there (`value out of range:
+overflow`), where DuckDB's is infinite, and so is one of an `oid` column (`function sum(oid) does not exist`); the
+check's result is an ERROR. With a `database_accessor`, or with `SET pg_enable_remote_pushdown = false;` before the
+`ATTACH` in `database_setup`, DuckDB computes them ([#905](https://github.com/ottogroup/koality/issues/905)).
 
 A column with a nondeterministic collation (e.g. a case-insensitive ICU one, `deterministic = false`) compares and
 counts text by it in Postgres, e.g. `'ok'` and `'OK'` as one value, also in a query the extension pushes to

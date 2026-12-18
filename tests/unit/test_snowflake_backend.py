@@ -260,6 +260,31 @@ def test_a_reconciliation_side_s_query_has_no_float_literal(aggregate: str) -> N
 
 
 @pytest.mark.parametrize(
+    ("aggregate", "expected"),
+    [
+        # A backslash escapes a quote in Snowflake's text: the placeholder is in the text
+        (
+            "COUNT_IF(note = 'it\\'s {column:amount}') + SUM({column:amount})",
+            "COUNT_IF(note = 'it\\'s {column:amount}')",
+        ),
+        # Doubled quotes, and $$...$$, aren't BigQuery's triple quotes or a quote opening a text
+        ("SUM(IFF(note = , {column:amount}, 0))", "SUM(IFF(note = , amount, 0))"),
+        ("COUNT_IF(note = $$it's$$) + SUM({column:amount});", "COUNT_IF(note = $$it's$$) + SUM(amount)"),
+        ("SUM({column:amount}) // a comment's {column:x}", "SUM(amount) // a comment's {column:x}"),
+        # A name may have $ in it, which doesn't open a text
+        ("SUM(fee$$usd) + SUM({column:amount})", "SUM(fee$$usd) + SUM(amount)"),
+    ],
+)
+def test_a_reconciliation_side_s_aggregate_is_read_as_snowflake_reads_it(aggregate: str, expected: str) -> None:
+    """Its placeholders in code are its columns, not those in texts (https://github.com/ottogroup/koality/issues/932)."""
+    check = ReconciliationCheck("", None, "l", "orders", "n", aggregate, right_accessor="sf")
+
+    (expression,) = check.remote_expressions("right", SnowflakeBackend(duckdb.connect(), "sf", None))
+
+    assert expression.startswith(expected)
+
+
+@pytest.mark.parametrize(
     ("table", "source", "schema", "name"),
     [
         ("orders", "INFORMATION_SCHEMA.COLUMNS", "CURRENT_SCHEMA()", "'ORDERS'"),

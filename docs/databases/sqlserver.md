@@ -68,6 +68,11 @@ the checked tables and, for results, `SELECT` and `INSERT` on the result table (
 run, `CREATE TABLE` in the database and `ALTER` on its schema). To check without writing, leave `result_table` out and
 attach the database read-only: `ATTACH '' AS shop (TYPE mssql, SECRET shop_db, READ_ONLY)`.
 
+A connection SQL Server closed while the checks ran (e.g. an idle timeout, or a restart of the server) isn't opened
+again by the extension for the write: the run logs `Could not persist ... Not connected` and its results aren't
+written, where the `postgres` and `mysql` extensions reconnect. Run the checks again
+([#905](https://github.com/ottogroup/koality/issues/905)).
+
 ## Column types
 
 By default the extension gives a `VARCHAR(n)` or `NVARCHAR(n)` column the type `MSSQL_VARCHAR(n)` or

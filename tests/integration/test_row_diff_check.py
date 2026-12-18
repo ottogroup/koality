@@ -335,7 +335,7 @@ def test_a_side_at_a_source_comparing_text_by_a_collation_is_filtered_in_duckdb(
 
     assert (result["VALUE"], result["RESULT"]) == (0.0, "SUCCESS")
     assert queries == [
-        ('SELECT amount, day, order_id, s FROM "mart"."sales" WHERE\n    CAST(day AS DATE) = DATE \'2024-01-10\''),
+        ('SELECT amount, day, order_id, s FROM "mart"."sales" WHERE\n    day = DATE \'2024-01-10\''),
     ]
     assert "sales (rows read for row_diff_ratio at mart)" in [entry["table"] for entry in explanation["fetch_queries"]]
 

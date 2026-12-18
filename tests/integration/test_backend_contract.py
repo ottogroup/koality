@@ -4792,7 +4792,9 @@ def _values_per_filter(
 
 # Filters on columns of Postgres's own types that DuckDB reads as VARCHAR, compared as text there
 # (https://github.com/ottogroup/koality/issues/885); the rows are ('{"type": "order"}', '9.0.0.1', -1),
-# ('{"type": "refund"}', '10.0.0.1', 2) and ('{"type": "order"}', '192.168.0.1', 10), read as text with `/32` and `$`
+# ('{"type": "refund"}', '10.0.0.1', 2) and ('{"type": "order"}', '192.168.0.1', 10), read as text with `/32` and `$`;
+# a numeric without precision, read as DOUBLE, holds 1.123456789012345678 twice and 2
+# (https://github.com/ottogroup/koality/issues/920)
 POSTGRES_OWN_TYPE_FILTERS = {
     "json_like": ({"column": "payload", "operator": "LIKE", "value": '{"type": "order"%'}, 2.0),
     "json_equal": ({"column": "payload", "value": '{"type": "refund"}'}, 1.0),
@@ -4800,6 +4802,8 @@ POSTGRES_OWN_TYPE_FILTERS = {
     "inet_like": ({"column": "client", "operator": "LIKE", "value": "1%"}, 2.0),
     "money_below": ({"column": "price", "operator": "<", "value": "$2.00"}, 1.0),
     "money_like": ({"column": "price", "operator": "LIKE", "value": "$%"}, 2.0),
+    "numeric_equal": ({"column": "exact", "value": 1.123456789012345678}, 2.0),
+    "numeric_in": ({"column": "exact", "operator": "IN", "value": [1.123456789012345678, 3]}, 2.0),
 }
 
 
@@ -4820,11 +4824,11 @@ def test_a_filter_on_a_postgres_column_of_its_own_type_selects_duckdb_s_rows(
     statements = (
         "DROP TABLE IF EXISTS typed",
         "DROP TABLE IF EXISTS clients",
-        "CREATE TABLE typed (d DATE, payload jsonb, client inet, price money)",
+        "CREATE TABLE typed (d DATE, payload jsonb, client inet, price money, exact numeric)",
         (
-            "INSERT INTO typed VALUES ('2024-01-10', '{\"type\": \"order\"}', '9.0.0.1', -1), "
-            "('2024-01-10', '{\"type\": \"refund\"}', '10.0.0.1', 2), "
-            "('2024-01-10', '{\"type\": \"order\"}', '192.168.0.1', 10)"
+            "INSERT INTO typed VALUES ('2024-01-10', '{\"type\": \"order\"}', '9.0.0.1', -1, 1.123456789012345678), "
+            "('2024-01-10', '{\"type\": \"refund\"}', '10.0.0.1', 2, 1.123456789012345678), "
+            "('2024-01-10', '{\"type\": \"order\"}', '192.168.0.1', 10, 2)"
         ),
         "CREATE TABLE clients (client inet)",
         "INSERT INTO clients VALUES ('10.0.0.1')",
@@ -4873,7 +4877,8 @@ def test_a_filter_on_a_postgres_column_of_its_own_type_selects_duckdb_s_rows(
 # Filters on MySQL's JSON and TIME columns, read as VARCHAR, a TINYINT(1), read as BOOLEAN, and a BIT, read as BLOB
 # (https://github.com/ottogroup/koality/issues/898, https://github.com/ottogroup/koality/issues/911); the rows are of
 # the orders and the refund at 00:30, 09:00 and 100:00 hours, with the states 0, 1 and 2 and the flags 1, 65 ('A') and
-# 200
+# 200; a DECIMAL(40,10), read as DOUBLE, holds 12345678901234567890.123456789 twice and 2
+# (https://github.com/ottogroup/koality/issues/905), a DOUBLE 0, 1.5 and -2, compared there with a text by MySQL's rules
 MYSQL_OWN_TYPE_FILTERS = {
     "json_like": ({"column": "payload", "operator": "LIKE", "value": '{"type": "order"%'}, 2.0),
     "json_equal": ({"column": "payload", "value": '{"type": "refund"}'}, 1.0),
@@ -4884,6 +4889,19 @@ MYSQL_OWN_TYPE_FILTERS = {
     "states": ({"column": "state", "operator": "IN", "value": [True, False]}, 3.0),
     "bit_equal": ({"column": "flags", "value": "A"}, 1.0),
     "bit_below": ({"column": "flags", "operator": "<", "value": "A"}, 1.0),
+    "decimal_equal": ({"column": "exact", "value": 12345678901234567890.123456789}, 2.0),
+    # 'inf' is 0 there
+    "double_infinite": ({"column": "ratio", "operator": "<=", "value": "inf"}, 3.0),
+    # Pushed as `'-0.0'::DOUBLE`, a syntax error there
+    "double_negative_zero": ({"column": "ratio", "operator": "<=", "value": "-0.0"}, 2.0),
+    # Sent, converted alike
+    "double_text": ({"column": "ratio", "operator": ">=", "value": "1.5"}, 1.0),
+    # Sent, compared exactly there too: not 0.100000000000000001
+    "decimal_text": ({"column": "fine", "value": "0.1"}, 2.0),
+    # Compared as doubles there: 10000000000000001 too
+    "bigint_text": ({"column": "big", "value": "1e16"}, 1.0),
+    # -0.0 as a double
+    "double_underflow": ({"column": "ratio", "operator": "<=", "value": "-1e-400"}, 2.0),
 }
 
 
@@ -4906,11 +4924,17 @@ def test_a_filter_on_a_mysql_column_of_its_own_type_selects_duckdb_s_rows(
     setup = request.getfixturevalue(service).database_setup
     statements = (
         "DROP TABLE IF EXISTS typed",
-        "CREATE TABLE typed (d DATE, payload JSON, duration TIME, state TINYINT(1), flags BIT(8))",
         (
-            "INSERT INTO typed VALUES ('2024-01-10', '{\"type\": \"order\"}', '00:30:00', 0, 1), "
-            "('2024-01-10', '{\"type\": \"refund\"}', '09:00:00', 1, 65), "
-            "('2024-01-10', '{\"type\": \"order\"}', '100:00:00', 2, 200)"
+            "CREATE TABLE typed (d DATE, payload JSON, duration TIME, state TINYINT(1), flags BIT(8), "
+            "exact DECIMAL(40,10), ratio DOUBLE, fine DECIMAL(20,18), big BIGINT)"
+        ),
+        (
+            "INSERT INTO typed VALUES "
+            "('2024-01-10', '{\"type\": \"order\"}', '00:30:00', 0, 1, 12345678901234567890.123456789, 0, "
+            "0.100000000000000001, 10000000000000001), "
+            "('2024-01-10', '{\"type\": \"refund\"}', '09:00:00', 1, 65, 12345678901234567890.123456789, 1.5, 0.1, "
+            "10000000000000000), "
+            "('2024-01-10', '{\"type\": \"order\"}', '100:00:00', 2, 200, 2, -2, 0.1, 0)"
         ),
     )
     conn = _connect(setup)
@@ -5036,6 +5060,38 @@ def test_a_mysql_text_column_of_a_binary_collation_gives_duckdb_s_values(
     finally:
         conn.close()
     assert keys == [('{"code": "é"}',), ('{"code": "é"}',)]
+
+
+@pytest.mark.services
+@pytest.mark.parametrize("service", ["mysql_service", "mariadb_service"])
+@pytest.mark.parametrize("accessor", ["src", ""])
+def test_a_mysql_table_s_types_are_describe_s_and_a_date_is_compared_as_it_is(
+    service: str,
+    accessor: str,
+    request: pytest.FixtureRequest,
+) -> None:
+    """A text column of a binary collation is VARCHAR, and the date filter of a DATE column can use its index.
+
+    The query that looks the table up, which the extension sends whole, gives a BLOB; a date filter's
+    `CAST(d AS DATE)` sent whole can't use an index on `d` there (https://github.com/ottogroup/koality/issues/920).
+    """
+    setup = request.getfixturevalue(service).database_setup
+    conn = _connect(setup)
+    try:
+        conn.execute("CALL mysql_execute('src', 'DROP TABLE IF EXISTS typed_dates')")
+        conn.execute(
+            "CALL mysql_execute('src', 'CREATE TABLE typed_dates (d DATE, ts DATETIME, "
+            "code VARCHAR(10) COLLATE utf8mb4_bin)')",
+        )
+        conn.execute("CALL mysql_clear_cache()")
+        table = "typed_dates" if accessor else "src.typed_dates"
+        dialect = DuckDBBackend(conn, accessor, None).for_table(table)
+
+        assert [dialect.type_of(column) for column in ("d", "ts", "code")] == ["DATE", "TIMESTAMP", "VARCHAR"]
+        assert dialect.date_column("d") == "d"
+        assert dialect.date_column("ts") == "CAST(ts AS DATE)"
+    finally:
+        conn.close()
 
 
 # Filters on SQL Server's text, ntext and xml columns, which it can't compare with a value

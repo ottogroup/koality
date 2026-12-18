@@ -121,15 +121,30 @@ _SQL_CLOSED = {
     ),
     True: re.compile(r"'''.*'''|\"\"\".*\"\"\"|'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"|`[^`]*`", re.DOTALL),
 }
+# As Snowflake reads it (`SqlDialect.sql_lexer`): \' and '' in a string, $$...$$, "..." without backslash escapes,
+# -- and // comments, block comments not nested (https://github.com/ottogroup/koality/issues/932)
+_SNOWFLAKE_TOKENS = re.compile(
+    r"(?P<code>\{column:[^{}]*\})|(?P<literal>'(?:[^'\\]|\\.|'')*'?|(?<![\w$])\$\$.*?(?:\$\$|$)|\"(?:[^\"]|\"\")*\"?)"
+    r"|(?P<comment>--[^\n]*|//[^\n]*)",
+    re.DOTALL,
+)
 
 
-def _sql_parts(sql: str, *, backslash_escapes: bool | None = None) -> list[tuple[str, str]]:
+def _sql_parts(
+    sql: str,
+    *,
+    backslash_escapes: bool | None = None,
+    lexer: str | None = None,
+) -> list[tuple[str, str]]:
     """Return `sql` as its parts: ("code", ...), ("literal", ...) (also a quoted identifier) and ("comment", ...).
 
     Without `backslash_escapes` given (the source's SQL unknown), as DuckDB reads it, or with backslash escapes (e.g.
-    BigQuery's) if that reading closes its literals where DuckDB's doesn't, or finds more placeholders.
+    BigQuery's) if that reading closes its literals where DuckDB's doesn't, or finds more placeholders. With `lexer`
+    (`SqlDialect.sql_lexer`), as that dialect reads it.
     """
-    if backslash_escapes is None:
+    if lexer is not None and lexer != "snowflake":
+        backslash_escapes = lexer == "bigquery"
+    if lexer is None and backslash_escapes is None:
         # The reading whose literals all close, then whose code has more placeholders (a BigQuery 'it\\'s' may pair
         # under DuckDB's too, hiding one), then DuckDB's
         def score(escapes: bool) -> tuple[bool, int, bool]:  # noqa: FBT001
@@ -139,14 +154,16 @@ def _sql_parts(sql: str, *, backslash_escapes: bool | None = None) -> list[tuple
             return last_closed, placeholders, not escapes
 
         return _sql_parts(sql, backslash_escapes=max((False, True), key=score))
+    tokens = _SNOWFLAKE_TOKENS if lexer == "snowflake" else _SQL_TOKENS[bool(backslash_escapes)]
+    # DuckDB nests block comments, BigQuery and Snowflake don't
+    nested = lexer != "snowflake" and not backslash_escapes
     parts: list[tuple[str, str]] = []
     position = 0
     while position < len(sql):
-        match = _SQL_TOKENS[backslash_escapes].search(sql, position)
+        match = tokens.search(sql, position)
         block = sql.find("/*", position)
         if block != -1 and (match is None or block < match.start()):
-            # A block comment, which DuckDB nests (not BigQuery)
-            start, end, kind = block, _block_comment_end(sql, block, nested=not backslash_escapes), "comment"
+            start, end, kind = block, _block_comment_end(sql, block, nested=nested), "comment"
         elif match is not None:
             start, end = match.span()
             kind = next(kind for kind in ("code", "literal", "comment") if match.group(kind) is not None)
@@ -178,7 +195,7 @@ def _block_comment_end(sql: str, start: int, *, nested: bool) -> int:
     return len(sql)
 
 
-def strip_trailing_semicolons(sql: str, *, backslash_escapes: bool | None = None) -> str:
+def strip_trailing_semicolons(sql: str, *, backslash_escapes: bool | None = None, lexer: str | None = None) -> str:
     """Return `sql` without its trailing semicolons (and comments after them), which would end an enclosing query.
 
     A semicolon in a string literal or a comment isn't one (https://github.com/ottogroup/koality/issues/426).
@@ -192,7 +209,7 @@ def strip_trailing_semicolons(sql: str, *, backslash_escapes: bool | None = None
     """
     sql = sql.strip()
     cut, end = None, len(sql)
-    for kind, text in reversed(_sql_parts(sql, backslash_escapes=backslash_escapes)):
+    for kind, text in reversed(_sql_parts(sql, backslash_escapes=backslash_escapes, lexer=lexer)):
         start = end - len(text)
         if kind == "literal":
             break
@@ -727,13 +744,19 @@ class ColumnCheckOptions(CheckOptions, total=False):
     window_days: int | None
 
 
-def _with_columns(sql: str, name_of: Callable[[str], str], *, backslash_escapes: bool) -> str:
+def _with_columns(
+    sql: str,
+    name_of: Callable[[str], str],
+    *,
+    backslash_escapes: bool,
+    lexer: str | None = None,
+) -> str:
     """Return `sql` with each `{column:...}` of its code (see `in_sql_code`) as `name_of` names its column.
 
     Without the parentheses of an expression (`as_operand`) after a dot: `x.{column:id::TEXT}` of a table's alias `x`.
     """
     written, code = "", ""
-    for kind, text in _sql_parts(sql, backslash_escapes=backslash_escapes):
+    for kind, text in _sql_parts(sql, backslash_escapes=backslash_escapes, lexer=lexer):
         end = 0
         for match in CustomSqlCheck.COLUMN_PLACEHOLDER.finditer(text) if kind == "code" else ():
             column = match[1].strip()
@@ -1559,11 +1582,17 @@ class DataQualityCheck(abc.ABC):
             left, right = (self.left_table, self.filters_left), (self.right_table, self.filters_right)
             sides = [side for name, side in (("left", left), ("right", right)) if name not in self.remote_sides]
         for table, filters in sides:
-            # As configured, by their names in the queries
+            # As configured, by their names in the queries; a date filter's, compared as it is if a DATE
+            # (`SqlDialect.date_column`)
             columns = {
                 self.in_memory_name(str(config["column"]), table): str(config["column"])
                 for config in filters.values()
-                if config.get("column") is not None and config.get("type") != "date" and _filter_needs_type(config)
+                if config.get("column") is not None
+                and (
+                    _filter_needs_type(config)
+                    if config.get("type") != "date"
+                    else config.get("format") is None and config.get("value") is not None
+                )
             }
             if table == self.table:
                 columns |= {self.read_name(column): column for column in self.typed_columns()}
@@ -4470,7 +4499,7 @@ class MatchRateCheck(TwoTableCheck):
         """
 
 
-def _skeleton(aggregate: str, *, backslash_escapes: bool) -> str:
+def _skeleton(aggregate: str, *, backslash_escapes: bool, lexer: str | None = None) -> str:
     """Return `aggregate`'s code, of its length: a literal's or placeholder's characters as `x`, a comment's blank."""
     return "".join(
         " " * len(text)
@@ -4478,7 +4507,7 @@ def _skeleton(aggregate: str, *, backslash_escapes: bool) -> str:
         else text
         if kind == "code" and not text.startswith("{column:")
         else "x" * len(text)
-        for kind, text in _sql_parts(aggregate, backslash_escapes=backslash_escapes)
+        for kind, text in _sql_parts(aggregate, backslash_escapes=backslash_escapes, lexer=lexer)
     )
 
 
@@ -4755,9 +4784,10 @@ class ReconciliationCheck(TwoTableCheck):
         aggregate = self.aggregate if side == "left" else self.aggregate_right or self.aggregate
         # Also a semicolon only the source's reading finds trailing, e.g. before BigQuery's `# comment`
         # (https://github.com/ottogroup/koality/issues/472)
-        aggregate = strip_trailing_semicolons(aggregate, backslash_escapes=dialect.backslash_escapes)
+        lexer = dialect.sql_lexer
+        aggregate = strip_trailing_semicolons(aggregate, backslash_escapes=dialect.backslash_escapes, lexer=lexer)
         return [
-            _with_columns(aggregate, dialect.operand, backslash_escapes=dialect.backslash_escapes),
+            _with_columns(aggregate, dialect.operand, backslash_escapes=dialect.backslash_escapes, lexer=lexer),
         ]
 
     def text_order_error(
@@ -4877,7 +4907,7 @@ class ReconciliationCheck(TwoTableCheck):
         None of another aggregate, e.g. `COUNT(*)`, `SUM(DISTINCT x)`, `SUM(x) FILTER (...)` or `SUM(a) - SUM(b)`, or
         if `dialect` has no magnitude (https://github.com/ottogroup/koality/issues/676).
         """
-        skeleton = _skeleton(aggregate, backslash_escapes=dialect.backslash_escapes)
+        skeleton = _skeleton(aggregate, backslash_escapes=dialect.backslash_escapes, lexer=dialect.sql_lexer)
         if (call := re.match(r"\s*(SUM|AVG)\s*\(", skeleton, re.IGNORECASE)) is None:
             return None
         depth, end, top = 0, None, []
@@ -6118,6 +6148,17 @@ class SourceQueryCheck(DataQualityCheck, abc.ABC):
         """
         return None
 
+    def computed_at(self, dialect: SqlDialect) -> bool:
+        """Return whether the source computes the check column as DuckDB does (`SqlDialect.computes`).
+
+        Not e.g. `items[1]`, the second element in BigQuery: `source_where` doesn't filter on it then, and the executor
+        fetches its rows (`executor.fetches_source_rows`, https://github.com/ottogroup/koality/issues/912). But the date
+        filter's column, which every check sends to the source as it is.
+        """
+        date_column = (self.date_filter or {}).get("column")
+        is_date_column = date_column is not None and _column_key(str(date_column)) == _column_key(self.check_column)
+        return is_date_column or dialect.computes(self.check_column, self.table)
+
     @property
     @abc.abstractmethod
     def date_column(self) -> str | None:
@@ -6340,6 +6381,9 @@ class FreshnessCheck(SourceQueryCheck):
             # A cast value that can't be converted is kept, so its rows count as data (`koality_values`), if another
             # column bounds them to the day: otherwise rows of any day would count
             conditions = [f"({bound} OR {latest} IS NULL)" if latest != raw and other_date_column else bound]
+            if not self.computed_at(dialect):
+                # Applied in DuckDB to the rows fetched without it
+                conditions = []
             # Not on its check column as it is, if cast: a value that isn't a date would fail a conversion to a date
             if other_date_column:
                 # Also on the date filter's column: rows of later days don't count, and a partitioned source (e.g.

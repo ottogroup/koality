@@ -13,6 +13,7 @@ import re
 import time
 import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from decimal import Decimal
 from typing import Any, ClassVar, NamedTuple
 
 import duckdb
@@ -28,6 +29,7 @@ from koality.backends.base import (
     result_columns,
     result_key_conditions,
 )
+from koality.comparison import is_number_type
 from koality.exceptions import DatabaseError
 from koality.models import DatabaseProvider
 from koality.utils import (
@@ -84,19 +86,27 @@ _POSTGRES_LOOSE_TEXT = ("citext", "bpchar")
 # Postgres's types that compare as DuckDB's VARCHAR does; a column DuckDB reads as VARCHAR of any other type (e.g. json,
 # inet, money) is compared there as its own type, or not at all (https://github.com/ottogroup/koality/issues/885)
 _POSTGRES_PLAIN_TEXT = ("text", "varchar", "name", "char")
+# Postgres's type DuckDB reads as DOUBLE that compares as one: not a numeric without precision, an exact number there,
+# which a filter's value, rounded to a double, may not equal (https://github.com/ottogroup/koality/issues/920)
+_POSTGRES_DOUBLE = "float8"
 # Types of attached databases whose columns' own types (`_source_column_kinds`) tell a filter the source would apply
 # otherwise: the extension reads e.g. MySQL's JSON or TIME as VARCHAR, its TINYINT(1) as BOOLEAN, its BIT as BLOB
 # (https://github.com/ottogroup/koality/issues/898, https://github.com/ottogroup/koality/issues/911), SQL Server's
 # text, ntext or xml as VARCHAR (https://github.com/ottogroup/koality/issues/902)
 _TYPED_SOURCES = frozenset({"mysql", "postgres", "mssql"})
 # Of each, the DuckDB types of its columns whose own types are looked up
-_LOOKED_UP_TYPES = {"mysql": ("VARCHAR", "BOOLEAN", "BLOB"), "postgres": ("VARCHAR",), "mssql": ("VARCHAR",)}
+_LOOKED_UP_TYPES = {
+    "mysql": ("VARCHAR", "BOOLEAN", "BLOB", "DOUBLE"),
+    "postgres": ("VARCHAR", "DOUBLE"),
+    "mssql": ("VARCHAR",),
+}
 # A MySQL text column of a binary collation (e.g. utf8mb4_bin, MariaDB's JSON), which a query sent to MySQL whole reads
 # as a BLOB, comparing it with a number as MySQL does (https://github.com/ottogroup/koality/issues/917)
 _MYSQL_BINARY_TEXT = "binary text"
 # MySQL's (`information_schema.columns.data_type`, or `column_type` for TINYINT(1)) and SQL Server's
 # (`INFORMATION_SCHEMA.COLUMNS.DATA_TYPE`) types read as such, compared there otherwise than DuckDB compares the value
-_MYSQL_OWN_TYPES = ("json", "time", "tinyint(1)", "bit", _MYSQL_BINARY_TEXT)
+# A DECIMAL of more than 38 digits, read as DOUBLE, is exact there (https://github.com/ottogroup/koality/issues/905)
+_MYSQL_OWN_TYPES = ("json", "time", "tinyint(1)", "bit", _MYSQL_BINARY_TEXT, "decimal")
 _MSSQL_OWN_TYPES = ("text", "ntext", "xml", "sql_variant")
 
 
@@ -178,6 +188,39 @@ def _negative_infinity(value: object) -> bool:
         except ValueError:
             return False
     return isinstance(value, float) and value == -math.inf
+
+
+# A number as text, which MySQL converts as DuckDB does if it's finite, not -0 and of at most 15 significant digits
+_PLAIN_NUMBER = re.compile(r"\s*[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?\s*", re.ASCII)
+_DOUBLE_DIGITS = 15
+# From it on, a double doesn't hold every integer: MySQL compares a BIGINT with a text as doubles, DuckDB exactly
+_DOUBLE_INTEGERS = 2**53
+
+
+def _converted_alike(value: object) -> bool:
+    """Return whether MySQL compares the text `value` with a number column as DuckDB does, as the number it is.
+
+    Not e.g. 'inf' or 'nan', 0 there; '-0.0' (or '-1e-400', -0.0 as a double), which the extension sends as
+    `'-0.0'::DOUBLE`, a syntax error there; nor a number of more digits than a double holds, or from 2**53 on, which
+    MySQL compares as a double
+    (https://github.com/ottogroup/koality/issues/905).
+
+    Examples:
+        >>> [_converted_alike(value) for value in ("17", " 1.5", "1e3", 17, "inf", "nan", "-0.0", "1e400", "0x10")]
+        [True, True, True, True, False, False, False, False, False]
+        >>> [_converted_alike(value) for value in ("12345678901234567890", "1e1000000", "\u0661\u0667", "-1e-400")]
+        [False, False, False, False]
+        >>> [_converted_alike(value) for value in ("1e16", "9007199254740992", "999999999999999", "0.000001")]
+        [False, False, True, True]
+
+    """
+    if not isinstance(value, str) or not _PLAIN_NUMBER.fullmatch(value):
+        return not isinstance(value, str)
+    number = Decimal(value.strip())
+    double = float(number)
+    if not math.isfinite(double) or abs(double) >= _DOUBLE_INTEGERS or math.copysign(1, double) < 0 == double:
+        return False
+    return len(number.normalize().as_tuple().digits) <= _DOUBLE_DIGITS
 
 
 # Types of attached databases whose writes to two tables DuckDB commits in one transaction of theirs
@@ -396,8 +439,11 @@ class DuckDBBackend(Backend):
         "none" (https://github.com/ottogroup/koality/issues/706). "none" on a column the extension reads as another type
         than the source compares, e.g. Postgres's json or inet, MySQL's JSON, TIME or TINYINT(1), SQL Server's text
         (https://github.com/ottogroup/koality/issues/885, https://github.com/ottogroup/koality/issues/898,
-        https://github.com/ottogroup/koality/issues/902), and with a value that isn't text on a MySQL text column of a
-        binary collation, which a query sent whole compares as MySQL does (https://github.com/ottogroup/koality/issues/917).
+        https://github.com/ottogroup/koality/issues/902), Postgres's numeric without precision or MySQL's DECIMAL of
+        more than 38 digits, exact there, read as DOUBLE (https://github.com/ottogroup/koality/issues/920), and with a
+        value that isn't text on a MySQL text column of a binary collation, which a query sent whole compares as MySQL
+        does (https://github.com/ottogroup/koality/issues/917), or with a text value on a MySQL number column that MySQL
+        converts otherwise (`_converted_alike`, https://github.com/ottogroup/koality/issues/905).
 
         A column that's a comparison of its own (`ci != 'ok'`, `value: true`) is "none" for MySQL, MariaDB and
         Postgres: DuckDB pushes the comparison, whose literals and columns these checks don't see as the filter's
@@ -417,10 +463,19 @@ class DuckDBBackend(Backend):
         escaped = types & _BACKSLASH_ESCAPES and any(isinstance(value, str) and "\\" in value for value in values)
         if compared or escaped:
             return "none"
+        # MySQL converts a text compared with a number by its own rules (see `_converted_alike`)
+        text_number = (
+            "mysql" in types
+            and isinstance(column, str)
+            and not all(_converted_alike(value) for value in values)
+            and is_number_type(self.for_table(table).type_of(column))
+        )
         # MySQL compares a column with TRUE as a number (`'true' = TRUE` is false), DuckDB casts the column to a
         # BOOLEAN; its BOOLEANs are TINYINT(1)s and BIT(1)s, compared there as numbers too
-        if ("postgres" in types and any(_negative_infinity(value) for value in values)) or (
-            "mysql" in types and any(isinstance(value, bool) for value in values)
+        if (
+            ("postgres" in types and any(_negative_infinity(value) for value in values))
+            or ("mysql" in types and any(isinstance(value, bool) for value in values))
+            or text_number
         ):
             return "none"
         if table is None or not types & _TYPED_SOURCES or not isinstance(column, str):
@@ -475,7 +530,7 @@ class DuckDBBackend(Backend):
         """Return the lower-cased columns of `table` whose filters its catalog's extension may push wrongly, by kinds.
 
         "float" for a `FLOAT` of MySQL or Postgres (by `column_types`), "enum" for an ENUM of Postgres, and for a column
-        DuckDB reads as VARCHAR (or a MySQL one as BOOLEAN) its own type in the source's catalog
+        DuckDB reads as VARCHAR or DOUBLE (or a MySQL one as BOOLEAN) its own type in the source's catalog
         (`_source_column_kinds`) if that compares otherwise: "citext" or "bpchar" for a Postgres `citext` or
         `character(n)` column (also of a domain over one), e.g. "json" or "inet" for others; a set, for columns whose
         names differ only in case. If that lookup fails, or `table` is a DuckDB view over such a table (`catalog_types`,
@@ -547,10 +602,11 @@ class DuckDBBackend(Backend):
         return None if catalog is None else (catalog, parts)
 
     def _postgres_text_types(self, table: str) -> list[tuple[str, str]]:
-        """Return the lower-cased columns of the Postgres `table` whose type isn't plain text, with its name.
+        """Return the lower-cased columns of the Postgres `table` whose type isn't plain text or float8, with its name.
 
         Its base type's (`pg_type.typname`), also of a column of a domain over one: e.g. `citext` or `bpchar`
-        (`_POSTGRES_LOOSE_TEXT`), `json` or `inet`; not `text`, `varchar`, `name` or `char` (`_POSTGRES_PLAIN_TEXT`).
+        (`_POSTGRES_LOOSE_TEXT`), `json`, `inet` or `numeric`; not `text`, `varchar`, `name` or `char`
+        (`_POSTGRES_PLAIN_TEXT`), nor `float8` (`_POSTGRES_DOUBLE`).
 
         Of every schema's table of that name if `table` names no schema, which then are more columns, never fewer.
         """
@@ -572,7 +628,8 @@ class DuckDBBackend(Backend):
             "UNION ALL SELECT types.attname, t.typbasetype FROM types "
             "JOIN pg_catalog.pg_type t ON t.oid = types.oid WHERE t.typtype = 'd') "
             "SELECT DISTINCT types.attname, t.typname::text FROM types JOIN pg_catalog.pg_type t ON t.oid = types.oid "
-            f"WHERE t.typtype <> 'd' AND t.typname NOT IN ({', '.join(text(name) for name in _POSTGRES_PLAIN_TEXT)})"
+            "WHERE t.typtype <> 'd' "
+            f"AND t.typname NOT IN ({', '.join(text(name) for name in (*_POSTGRES_PLAIN_TEXT, _POSTGRES_DOUBLE))})"
         )
         rows = self.duckdb_client.execute(
             f"SELECT * FROM postgres_query({sql_literal(catalog)}, {sql_literal(query)})",  # noqa: S608
@@ -580,9 +637,9 @@ class DuckDBBackend(Backend):
         return [(str(name).lower(), str(type_name)) for name, type_name in rows]
 
     def _mysql_own_types(self, table: str) -> list[tuple[str, str]]:
-        """Return the lower-cased JSON, TIME, TINYINT(1), BIT and binary text columns of the MySQL `table`, by type.
+        """Return the lower-cased JSON, TIME, TINYINT(1), BIT, DECIMAL and binary text columns of the MySQL `table`.
 
-        Of the attached database's table if `table` names no schema (MySQL's database).
+        Each with its type. Of the attached database's table if `table` names no schema (MySQL's database).
         """
         if (name := self._source_table_name(table)) is None:
             return []
@@ -743,9 +800,15 @@ class DuckDBBackend(Backend):
         return self._table_refs[table]
 
     def _looked_up_ref(self, table: str) -> str:
-        """Return `table`'s reference, as `table_ref` does, looked up."""
+        """Return `table`'s reference, as `table_ref` does, looked up.
+
+        The types of its columns kept from that query (`_table_exists`), but of a MySQL table: its extension sends the
+        query whole and reads a text column of a binary collation as a BLOB, which `DESCRIBE`, the checks' reading,
+        has as VARCHAR (https://github.com/ottogroup/koality/issues/920).
+        """
         table_ref = qualify_table_name(self.database_accessor, table)
-        if not self._table_exists(table_ref, keep_types=True):
+        keep_types = "mysql" not in self._catalog_types_of(table)
+        if not self._table_exists(table_ref, keep_types=keep_types):
             fallback = self._temp_table_ref(table)
             if fallback and self._table_exists(fallback, keep_types=True):
                 log.warning("Table %s not found as %s, using TEMP table %s", table, table_ref, fallback)

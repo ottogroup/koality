@@ -156,7 +156,13 @@ database (e.g. a DuckDB file) with [`result_accessor`](../results.md#results-in-
   on the rows fetched without them, and a check with one isn't computed in Snowflake
   ([#860](https://github.com/ottogroup/koality/issues/860)). Nor is a check of such an expression, with
   `aggregate_at_source` too: DuckDB computes it on its fetched rows, which costs reading them
-  ([#883](https://github.com/ottogroup/koality/issues/883)).
+  ([#883](https://github.com/ottogroup/koality/issues/883)); a `FreshnessCheck` of one reads its rows up to its day,
+  not their maximum ([#912](https://github.com/ottogroup/koality/issues/912)).
+- **Texts** in SQL koality sends to Snowflake (a check's column, a filter's, a `ReconciliationCheck`'s aggregate) are
+  read as Snowflake reads them, a backslash escaping a quote (`'it\'s'`): `payload['it\'s']` is a key, computed there
+  ([#932](https://github.com/ottogroup/koality/issues/932)). DuckDB, which computes such SQL on fetched rows, reads a
+  backslash as itself: a text with one is read otherwise by the two
+  ([#938](https://github.com/ottogroup/koality/issues/938)).
 - **Types** a `SchemaCheck` compares are `INFORMATION_SCHEMA.COLUMNS.DATA_TYPE`'s, without precision or length:
   `NUMBER`, `FLOAT`, `TEXT`, `BOOLEAN`, `DATE`, `TIMESTAMP_NTZ`, `VARIANT`, ... The rows koality fetches arrive in
   DuckDB with the extension's types (e.g. `NUMBER` as `DECIMAL(38,0)`, `VARIANT` as `JSON`).

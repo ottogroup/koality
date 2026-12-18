@@ -244,7 +244,9 @@ otherwise: with `%`, `^` (an exclusive or there), an array's element by an index
 there; but by `OFFSET()` or `ORDINAL()`; not a list like `['DE', 'AT']`) or a column in double quotes, a text there
 ([#860](https://github.com/ottogroup/koality/issues/860)); a check of such an expression isn't computed at the source
 either, but on its fetched rows, which costs reading them
-([#883](https://github.com/ottogroup/koality/issues/883)). Neither is a check with a
+([#883](https://github.com/ottogroup/koality/issues/883)); a `FreshnessCheck`'s latest value of one is computed on
+its rows up to its day, by the date filter's column, or on all rows without one
+([#912](https://github.com/ottogroup/koality/issues/912)). Neither is a check with a
 [`cast`](#reading-columns-as-another-type), as BigQuery's `SAFE_CAST` converts some text otherwise than DuckDB's
 `TRY_CAST`. Likewise where a source compares text by a collation, by default case-insensitively, where DuckDB compares
 exactly: in SQL Server, a check with a filter on a text value, a `ValueSetCheck` with text values or a
