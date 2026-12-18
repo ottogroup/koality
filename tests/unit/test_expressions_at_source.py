@@ -214,3 +214,80 @@ def test_snowflake_reads_a_backslash_escaped_quote(column: str, computes: bool) 
 
     assert source.computes(column, "ds.orders") is computes
     assert source.filter_at_source({"column": column, "value": 1}, "ds.orders") == ("exact" if computes else "none")
+
+
+@pytest.mark.parametrize(
+    ("backend", "column", "computes"),
+    [
+        # A backslash escapes there, not in DuckDB: \d there, \\d in DuckDB
+        ("bigquery", r"REGEXP_REPLACE(sku, '\\d', '')", False),
+        ("bigquery", r"CONCAT(sku, '\\')", False),
+        ("bigquery", r"REGEXP_REPLACE(sku, '''\\d''', '')", False),
+        # 'a' in DuckDB
+        ("bigquery", "CONCAT(sku, '''a''')", False),
+        # A raw text, read as written; DuckDB reads `r'...'` as a cast to a type r, so can't compute it
+        ("bigquery", r"REGEXP_REPLACE(sku, r'\d', '')", True),
+        ("bigquery", r"REGEXP_REPLACE(sku, R'\d', '')", True),
+        ("bigquery", r"REGEXP_REPLACE(sku, rb'\d', b'')", True),
+        # A text in double quotes, which DuckDB reads as a name (https://github.com/ottogroup/koality/issues/876)
+        ("bigquery", r'CONCAT(sku, "\\")', True),
+        ("bigquery", "CONCAT(sku, '-') # \\d\n", True),
+        ("bigquery", "CONCAT(sku, '-') -- \\d\n", True),
+        ("bigquery", "CONCAT(sku, '-' /* \\d */)", True),
+        ("bigquery", "CONCAT(sku, '-')", True),
+        ("snowflake", r"REGEXP_REPLACE(sku, '\\d', '')", False),
+        ("snowflake", r"CONCAT(sku, '\\')", False),
+        # d there, an unknown escape's backslash ignored
+        ("snowflake", r"REGEXP_REPLACE(sku, '\d', '')", False),
+        ("snowflake", r"REGEXP_REPLACE(sku, E'\\d', '')", False),
+        # No escapes in $$...$$ and a name in double quotes
+        ("snowflake", r"REGEXP_REPLACE(sku, $$\d$$, '')", True),
+        ("snowflake", r'CONCAT("my\sku", $$\$$)', True),
+        ("snowflake", "CONCAT(sku, '-') -- \\d\n", True),
+        ("snowflake", "CONCAT(sku, 'it''s')", True),
+        # SQL DuckDB can't parse, which only Snowflake computes (https://github.com/ottogroup/koality/issues/932)
+        ("snowflake", r"payload['it\'s']", True),
+        # SQL DuckDB can't bind, a type or a function's schema it hasn't: only the source computes it
+        ("snowflake", r"CAST(REGEXP_REPLACE(sku, '\\d', '') AS NUMBER(10, 2))", True),
+        ("bigquery", r"CAST(REGEXP_EXTRACT(sku, '\\d+') AS FLOAT64)", True),
+        ("bigquery", r"SAFE.REGEXP_REPLACE(sku, '\\d', '')", True),
+        # BIGINT in DuckDB
+        ("bigquery", r"CAST(REGEXP_REPLACE(sku, '\\d', '') AS INT64)", False),
+    ],
+)
+def test_an_expression_with_a_text_read_otherwise_is_computed_in_duckdb(
+    backend: str,
+    column: str,
+    computes: bool,  # noqa: FBT001
+) -> None:
+    """A text with a backslash, which BigQuery and Snowflake read as an escape, DuckDB as itself.
+
+    A check of it is computed in DuckDB, as without aggregate_at_source, and a filter on it applied in DuckDB only
+    (https://github.com/ottogroup/koality/issues/938).
+    """
+    source = _backend(backend)
+    check = _check({"check_type": "NullRatioCheck", "check_column": column, "upper_threshold": 1})
+
+    assert source.computes(column, "ds.orders") is computes
+    assert source.filter_at_source({"column": column, "value": "AB"}, "ds.orders") == ("exact" if computes else "none")
+    assert (source_aggregate(check, source) is not None) is computes
+
+
+@pytest.mark.parametrize(
+    ("backend", "operator", "literal"),
+    [
+        ("bigquery", "=", r"'a\\b'"),
+        ("bigquery", "IN", r"('a\\b', 'it\'s')"),
+        # BigQuery's LIKE escapes with a backslash too
+        ("bigquery", "LIKE", r"'a\\\\b'"),
+        ("snowflake", "=", r"'a\\b'"),
+        ("snowflake", "IN", r"('a\\b', 'it''s')"),
+        # Snowflake's LIKE has no escape character but one given (ESCAPE)
+        ("snowflake", "LIKE", r"'a\\b'"),
+    ],
+)
+def test_a_filter_value_with_a_backslash_is_escaped(backend: str, operator: str, literal: str) -> None:
+    r"""`a\b` is the source's `a\b`, as the filter's value is DuckDB's (https://github.com/ottogroup/koality/issues/938)."""
+    value = [r"a\b", "it's"] if operator == "IN" else r"a\b"
+
+    assert _backend(backend).format_filter_value(value, operator) == literal

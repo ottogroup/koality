@@ -1811,6 +1811,49 @@ def test_each_identifier_value_gives_its_result(
 
 
 @pytest.mark.parametrize("at_source", [False, True], ids=["fetched", "at_source"])
+def test_a_text_with_a_backslash_is_read_as_duckdb_reads_it(
+    backend: Backend,
+    database_setup: str,
+    make_executor: Callable[[Config], CheckExecutor],
+    at_source: bool,  # noqa: FBT001
+) -> None:
+    r"""`'\\'` is two backslashes in DuckDB, one in BigQuery: a check of it and a filter on it are computed as DuckDB's.
+
+    Also with aggregate_at_source, which doesn't change a value (https://github.com/ottogroup/koality/issues/938).
+    """
+    column = r"LENGTH(CONCAT(shop, '\\'))"
+    checks = [
+        {"check_type": "AverageCheck", "check_column": column, "lower_threshold": 0},
+        {
+            "check_type": "CountCheck",
+            "check_column": "*",
+            "lower_threshold": 0,
+            "filters": {"len": {"column": column, "value": 3}},
+        },
+    ]
+    config = Config.model_validate(
+        {
+            "name": "contract",
+            "database_setup": database_setup,
+            "database_accessor": backend.accessor,
+            "defaults": {
+                "table": f"{backend.table_prefix}ShopOrders",
+                "filters": DATE_FILTER,
+                "aggregate_at_source": at_source,
+            },
+            "check_bundles": [{"name": "bundle", "checks": checks}],
+        },
+    )
+    executor = make_executor(config)
+
+    results = executor.run()
+
+    assert not executor.check_errored, executor.result_dicts
+    # A, O'Brien, O'Brien and B, each with two characters more; A and B have three
+    assert [result["VALUE"] for result in results] == [pytest.approx(6), 2]
+
+
+@pytest.mark.parametrize("at_source", [False, True], ids=["fetched", "at_source"])
 def test_each_distinct_value_gives_its_result(
     backend: Backend,
     database_setup: str,

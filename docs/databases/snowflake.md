@@ -161,8 +161,9 @@ database (e.g. a DuckDB file) with [`result_accessor`](../results.md#results-in-
 - **Texts** in SQL koality sends to Snowflake (a check's column, a filter's, a `ReconciliationCheck`'s aggregate) are
   read as Snowflake reads them, a backslash escaping a quote (`'it\'s'`): `payload['it\'s']` is a key, computed there
   ([#932](https://github.com/ottogroup/koality/issues/932)). DuckDB, which computes such SQL on fetched rows, reads a
-  backslash as itself: a text with one is read otherwise by the two
-  ([#938](https://github.com/ottogroup/koality/issues/938)).
+  backslash as itself (`'\\d'` is `\d` in Snowflake, `\\d` in DuckDB), so a check of an expression with a text with a
+  backslash isn't computed in Snowflake, with `aggregate_at_source` too, and a filter on one is applied in DuckDB only
+  ([#938](https://github.com/ottogroup/koality/issues/938)); but `$$\d$$`, read as written by both.
 - **Types** a `SchemaCheck` compares are `INFORMATION_SCHEMA.COLUMNS.DATA_TYPE`'s, without precision or length:
   `NUMBER`, `FLOAT`, `TEXT`, `BOOLEAN`, `DATE`, `TIMESTAMP_NTZ`, `VARIANT`, ... The rows koality fetches arrive in
   DuckDB with the extension's types (e.g. `NUMBER` as `DECIMAL(38,0)`, `VARIANT` as `JSON`).
