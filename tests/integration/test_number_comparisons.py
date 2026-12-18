@@ -15,6 +15,7 @@ from koality.exceptions import DatabaseError
 from koality.executor import CheckExecutor
 from koality.explain import explain
 from koality.models import Config
+from koality.utils import BoundTypes
 
 pytestmark = pytest.mark.integration
 
@@ -444,14 +445,17 @@ def test_a_type_that_cant_be_looked_up_is_an_error_not_rounded() -> None:
         check.check(failing)
 
 
-def test_a_source_s_type_that_cant_be_looked_up_stops_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
-    """As its rows' fetch that can't read the table does; a value isn't computed there, but on its rows."""
+class _LostTypes(BoundTypes):
+    """The types of a source's columns, which a lost connection can't look up."""
 
-    def lost(*_: Any) -> str:  # noqa: ANN401
-        msg = "IO Error: Connection refused"
+    def type_of(self, column: str, table_ref: str) -> str | None:
+        msg = f"IO Error: Connection refused ({column} of {table_ref})"
         raise duckdb.IOException(msg)
 
-    monkeypatch.setattr("koality.backends.duckdb_catalog.bound_type", lost)
+
+def test_a_source_s_type_that_cant_be_looked_up_stops_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    """As its rows' fetch that can't read the table does; a value isn't computed there, but on its rows."""
+    monkeypatch.setattr("koality.backends.duckdb_catalog.BoundTypes", _LostTypes)
     in_range = {"check_type": "RangeRatioCheck", "table": "t", "check_column": "j", "max_value": 10}
     of_number = {
         "check_type": "CountCheck",
@@ -542,12 +546,7 @@ def test_explain_shows_the_comparison_a_run_makes(accessor: str) -> None:
 
 def test_explain_of_a_table_that_cant_be_read_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
     """In its plan; the type of its column isn't known then."""
-
-    def lost(*_: Any) -> str:  # noqa: ANN401
-        msg = "IO Error: Connection refused"
-        raise duckdb.IOException(msg)
-
-    monkeypatch.setattr("koality.backends.duckdb_catalog.bound_type", lost)
+    monkeypatch.setattr("koality.backends.duckdb_catalog.BoundTypes", _LostTypes)
     filters = {"x": {"column": "t", "value": 10}}
     executor = _executor("src", {"check_type": "CountCheck", "table": "t", "check_column": "*", "filters": filters})
 

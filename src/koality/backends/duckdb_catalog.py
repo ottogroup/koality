@@ -32,9 +32,9 @@ from koality.exceptions import DatabaseError
 from koality.models import DatabaseProvider
 from koality.utils import (
     ZONED_TYPES,
+    BoundTypes,
     FilterAtSource,
     SqlDialect,
-    bound_type,
     column_names,
     filter_values,
     identifier_selects,
@@ -282,7 +282,10 @@ class DuckDBBackend(Backend):
         self._column_kinds: dict[str, dict[str, set[str]] | None] = {}
         # The table it writes SQL on (`for_table`), and the types of its columns compared with a value (`type_of`)
         self._table: str | None = None
-        self._column_types: dict[tuple[str, str], str] = {}
+        # Looked up once a run (`forget_types`), shared by its copies (`for_table`): each table's reference
+        # (`table_ref`), and the types of its columns (https://github.com/ottogroup/koality/issues/892)
+        self._table_refs: dict[str, str] = {}
+        self._column_types = BoundTypes(duckdb_client)
 
     def through_day(self, column: str, day: str, time_zone: str | None = None) -> str:
         """Return whether `column` is on or before `day`, also text with a time zone (see `SqlDialect.through_day`)."""
@@ -324,22 +327,20 @@ class DuckDBBackend(Backend):
         return dialect
 
     def forget_types(self) -> None:
-        """Forget the types `type_of` looked up, which may change from one run to the next."""
+        """Forget the types `type_of` and the references `table_ref` looked up, which may change between runs."""
+        self._table_refs.clear()
         self._column_types.clear()
 
     def type_of(self, column: str) -> str | None:
         """Return the type of `column` (SQL) of the table (`for_table`), looked up once a run; None without one.
 
         None too for a subclass sending its SQL to another engine, whose own types these aren't (`parses_like_duckdb`).
+        A table's columns' types are those of one `DESCRIBE` of it (`BoundTypes`), so that a check per column doesn't
+        look up its table and bind its column at the source (https://github.com/ottogroup/koality/issues/892).
         """
         if self._table is None or not self.parses_like_duckdb:
             return None
-        key = (self._table, column)
-        if key not in self._column_types:
-            if (type_ := bound_type(self.duckdb_client, column, self.table_ref(self._table))) is None:
-                return None
-            self._column_types[key] = type_
-        return self._column_types[key]
+        return self._column_types.type_of(column, self.table_ref(self._table))
 
     def filter_at_source(self, config: Mapping[str, Any], table: str | None = None) -> FilterAtSource:
         """Return how the source applies the filter `config` (see `SqlDialect.filter_at_source`).
@@ -585,11 +586,20 @@ class DuckDBBackend(Backend):
         }
 
     def table_ref(self, table: str) -> str:
-        """Return `table` qualified with the accessor catalog, or a TEMP table of that name if only that exists."""
+        """Return `table` qualified with the accessor catalog, or a TEMP table of that name if only that exists.
+
+        Looked up once a run (`forget_types`), not by each query on it (https://github.com/ottogroup/koality/issues/896).
+        """
+        if table not in self._table_refs:
+            self._table_refs[table] = self._looked_up_ref(table)
+        return self._table_refs[table]
+
+    def _looked_up_ref(self, table: str) -> str:
+        """Return `table`'s reference, as `table_ref` does, looked up."""
         table_ref = qualify_table_name(self.database_accessor, table)
-        if not self._table_exists(table_ref):
+        if not self._table_exists(table_ref, keep_types=True):
             fallback = self._temp_table_ref(table)
-            if fallback and self._table_exists(fallback):
+            if fallback and self._table_exists(fallback, keep_types=True):
                 log.warning("Table %s not found as %s, using TEMP table %s", table, table_ref, fallback)
                 return fallback
         return table_ref
@@ -1113,10 +1123,16 @@ class DuckDBBackend(Backend):
             return None
         return f'"temp".main.{quote_identifier(rest[0])}'
 
-    def _table_exists(self, table_ref: str) -> bool:
-        """Return whether `table_ref` binds; only the name is bound, so column or filter errors don't matter."""
+    def _table_exists(self, table_ref: str, *, keep_types: bool = False) -> bool:
+        """Return whether `table_ref` binds; only the name is bound, so column or filter errors don't matter.
+
+        With `keep_types`, `type_of` keeps the types of its columns, which the query found: not another look-up
+        (https://github.com/ottogroup/koality/issues/892).
+        """
         try:
-            self.duckdb_client.query(f"SELECT * FROM {table_ref} LIMIT 0")  # noqa: S608
+            relation = self.duckdb_client.query(f"SELECT * FROM {table_ref} LIMIT 0")  # noqa: S608
         except duckdb.CatalogException:
             return False
+        if keep_types:
+            self._column_types.keep(table_ref, relation)
         return True

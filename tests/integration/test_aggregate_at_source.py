@@ -4,11 +4,13 @@
 https://github.com/ottogroup/koality/issues/238 (the contract suite compares the values on every backend)
 """
 
+import datetime as dt
 from typing import Any
 
 import duckdb
 import pytest
 
+from koality import utils
 from koality.backends import DuckDBBackend
 from koality.exceptions import DatabaseError
 from koality.executor import CheckExecutor, aggregate_staging, create_checks, data_requirements
@@ -574,3 +576,83 @@ def test_an_interrupted_binding_stops_the_validation() -> None:
 
     with pytest.raises(duckdb.InterruptException):
         executor.find_missing_columns()
+
+
+def _spied_lookups(monkeypatch: pytest.MonkeyPatch) -> tuple[list[str], list[str]]:
+    """Return the tables described and the SQL bound to look up column types, as they're looked up."""
+    described: list[str] = []
+    bound: list[str] = []
+    describe, bind = utils._described, utils._bind_type  # noqa: SLF001
+
+    def spied_describe(client: duckdb.DuckDBPyConnection, table_ref: str) -> dict[str, list[str]] | None:
+        described.append(table_ref)
+        return describe(client, table_ref)
+
+    def spied_bind(client: duckdb.DuckDBPyConnection, column: str, table_ref: str) -> str | None:
+        bound.append(f"{column} FROM {table_ref}")
+        return bind(client, column, table_ref)
+
+    monkeypatch.setattr(utils, "_described", spied_describe)
+    monkeypatch.setattr(utils, "_bind_type", spied_bind)
+    return described, bound
+
+
+@pytest.mark.parametrize("aggregate_at_source", [True, False])
+def test_column_types_are_looked_up_once_a_table(monkeypatch: pytest.MonkeyPatch, *, aggregate_at_source: bool) -> None:
+    """A table's columns' types come from one look-up of it, not one per check, column or day.
+
+    At the source from the query that finds its reference; none of a table whose rows aren't staged, as a check
+    computed at the source reads its staged aggregate (https://github.com/ottogroup/koality/issues/892).
+    """
+    conn = duckdb.connect()
+    conn.execute("ATTACH ':memory:' AS src")
+    columns = ", ".join(f"(i * {k + 3} % 100)::DOUBLE AS w{k}" for k in range(8))
+    conn.execute(
+        f"CREATE TABLE src.wide AS SELECT DATE '2024-01-08' + (i % 3)::INT AS d, {columns} FROM range(30) t(i)",  # noqa: S608
+    )
+    types = ["AverageCheck", "MaxCheck", "MinCheck", "SumCheck"]
+    config = Config.model_validate(
+        {
+            "name": "types",
+            "database_setup": "",
+            "database_accessor": "src",
+            "defaults": {"table": "wide", "filters": DAY, "aggregate_at_source": aggregate_at_source},
+            "check_bundles": [
+                {
+                    "name": "b",
+                    "checks": [
+                        {
+                            "check_type": types[k % 4],
+                            "check_column": f"w{k}",
+                            "lower_threshold": -1,
+                            "upper_threshold": 1e6,
+                        }
+                        for k in range(8)
+                    ],
+                },
+            ],
+        },
+    )
+    described, bound = _spied_lookups(monkeypatch)
+    found: list[str] = []
+    exists = DuckDBBackend._table_exists  # noqa: SLF001
+
+    def spied_exists(backend: DuckDBBackend, table_ref: str, *, keep_types: bool = False) -> bool:
+        found.append(table_ref)
+        return exists(backend, table_ref, keep_types=keep_types)
+
+    monkeypatch.setattr(DuckDBBackend, "_table_exists", spied_exists)
+    days = [dt.date(2024, 1, 8), dt.date(2024, 1, 9), dt.date(2024, 1, 10)]
+
+    results = CheckExecutor(config, duckdb_client=conn, send_alerts=False).run(days)
+
+    assert [result["RESULT"] for result in results] == ["SUCCESS"] * 24
+    assert bound == []
+    # Its reference, and with it its columns' types at the source, once for the run's days
+    assert found == ['"src"."wide"']
+    if aggregate_at_source:
+        assert described == []
+    else:
+        # Its staged rows, once a day
+        assert len(described) == len(days)
+        assert all(table.endswith('.main."wide"') for table in described)

@@ -490,6 +490,16 @@ Types of changes:
 
 ### Fixed
 
+- `aggregate_at_source` sends about as few statements as 1.1.0 again: the types of a table's columns come from one
+  `DESCRIBE` of it per run, also for all days of `--from/--to`, not a look-up per check and column at the source and
+  per check of a table whose rows weren't staged; a check of staged rows looks up its columns' types once per table,
+  not before each of its queries, and a table's reference once per run. E.g. 400 checks of a 400-column SQLite table
+  send 411 statements instead of 1,475 ([#892](https://github.com/ottogroup/koality/issues/892),
+  [#896](https://github.com/ottogroup/koality/issues/896))
+- After one check's SQL error fails its table's fetch (e.g. a misspelled column), the checks of the same fetch are
+  bound once and those of others halved until the failing ones are found: a few `EXPLAIN`s or dry runs at the source,
+  not one per check and identifier value; if all fail (e.g. by a misspelled filter of all), one per fetch
+  ([#895](https://github.com/ottogroup/koality/issues/895))
 - Upgrading from 1.x: the `adaptive_thresholds` of a `NullRatioCheck`, `MatchRateCheck`, `RelCountChangeCheck`,
   `FreshnessCheck` or `DriftCheck` don't fail unchanged data because 1.x wrote these checks' values rounded into
   `result_table` (e.g. a NULL ratio of 0.0002 as `0.0`, which made both thresholds 0). While a check's window (28 days
