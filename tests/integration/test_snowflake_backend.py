@@ -223,6 +223,40 @@ def test_a_text_with_an_escaped_quote_is_read_as_snowflake_reads_it(client: duck
     assert [check.aggregate_table is not None for check in executor.checks] == [True, True]
 
 
+def test_a_text_with_a_backslash_is_computed_on_fetched_rows(client: duckdb.DuckDBPyConnection) -> None:
+    r"""`'\\d'` is `\d` in Snowflake, `\\d` in DuckDB: with aggregate_at_source too, a check of it and a filter on it.
+
+    Computed in DuckDB on the fetched rows, without the expression in the fetch, whose text the stand-in reads as
+    DuckDB does (https://github.com/ottogroup/koality/issues/938).
+    """
+    queries: list[str] = []
+
+    class Recording(SnowflakeBackend):
+        def query(self, sql: str) -> duckdb.DuckDBPyRelation:
+            queries.append(sql)
+            return super().query(sql)
+
+    column = r"LENGTH(CONCAT(sku, '\\d'))"
+    checks = [
+        {"check_type": "AverageCheck", "check_column": column, "lower_threshold": 0},
+        {
+            "check_type": "CountCheck",
+            "check_column": "*",
+            "lower_threshold": 0,
+            "filters": {"len": {"column": column, "value": 5}},
+        },
+    ]
+
+    executor = _run(client, backend=Recording, checks=checks, aggregate_at_source=True)
+
+    assert not executor.check_errored, executor.result_dicts
+    # A1, B2, B2 and b-3, each with three characters more
+    assert [result["VALUE"] for result in executor.result_dicts] == pytest.approx([5.25, 3])
+    assert [check.aggregate_table for check in executor.checks] == [None, None]
+    assert queries
+    assert not any("\\" in sql for sql in queries), queries
+
+
 @pytest.mark.parametrize("aggregate_at_source", [False, True])
 @pytest.mark.parametrize(("zone", "values"), [("UTC", [2, 1, 30, 2]), ("America/Los_Angeles", [3, 1 / 3, 30, 1])])
 def test_a_timestamp_with_a_time_zone_belongs_to_its_day_in_duckdb(

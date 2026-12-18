@@ -242,7 +242,9 @@ drop the NaN rows DuckDB selects: DuckDB applies it to the fetched rows, with or
 ([#754](https://github.com/ottogroup/koality/issues/754)). So is a filter on an expression that BigQuery computes
 otherwise: with `%`, `^` (an exclusive or there), an array's element by an index (`items[1]`, whose first is the 0th
 there; but by `OFFSET()` or `ORDINAL()`; not a list like `['DE', 'AT']`) or a column in double quotes, a text there
-([#860](https://github.com/ottogroup/koality/issues/860)); a check of such an expression isn't computed at the source
+([#860](https://github.com/ottogroup/koality/issues/860)), or a text with a backslash, an escape there (`'\\d'` is `\d`,
+`\\d` in DuckDB; not a raw `r'\d'`) or triple-quoted (`'''a'''` is `'a'` in DuckDB)
+([#938](https://github.com/ottogroup/koality/issues/938)); a check of such an expression isn't computed at the source
 either, but on its fetched rows, which costs reading them
 ([#883](https://github.com/ottogroup/koality/issues/883)); a `FreshnessCheck`'s latest value of one is computed on
 its rows up to its day, by the date filter's column, or on all rows without one

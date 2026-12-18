@@ -1280,6 +1280,11 @@ what's new in this release is part of its entry, by its link.
 - A date filter on a `DATE` column is written without a cast (`day = DATE '2024-01-10'`), which a query an extension
   sends whole (MySQL's, without a `database_accessor`) can use an index for
   ([#920](https://github.com/ottogroup/koality/issues/920))
+- BigQuery, Snowflake: with `aggregate_at_source`, a check of an expression with a single-quoted text with a backslash
+  (`REGEXP_REPLACE(sku, '\\d', '')`), which they read as an escape and DuckDB as itself, is computed in DuckDB on the
+  fetched rows, as without it, and a filter on one applied in DuckDB only: it selected the rows of both readings. So is
+  one with a triple-quoted text in BigQuery (`'''a'''` is `'a'` in DuckDB); not a raw text (`r'\d'`), `$$...$$` or
+  SQL DuckDB can't run ([#938](https://github.com/ottogroup/koality/issues/938))
 
 ### Security
 

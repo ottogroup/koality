@@ -1534,20 +1534,64 @@ def evaluates_unsized(expression: str) -> bool:
 
 @functools.lru_cache(maxsize=1024)
 def is_duckdb_sql(expression: str) -> bool:
-    """Return whether DuckDB can run the SQL `expression`: it parses it as one value and has each function it calls."""
+    """Return whether DuckDB can run the SQL `expression`: it parses it as one value and has each function it calls.
+
+    And each type it names (not e.g. BigQuery's `FLOAT64`), and a function only of its own schema (not BigQuery's
+    `SAFE.`, https://github.com/ottogroup/koality/issues/938).
+
+    Examples:
+        >>> [is_duckdb_sql(sql) for sql in ("CAST(x AS INT64)", "CAST(x AS FLOAT64)", "SAFE.LOWER(x)", "LOWER(x)")]
+        [True, False, False, True]
+
+    """
     try:
         with duckdb.connect() as connection:
             parsed = connection.execute("SELECT json_serialize_sql(CAST(? AS VARCHAR))", [f"SELECT ({expression})"])
             (serialized,) = parsed.fetchone() or ("",)
             functions = {name.lower() for name in re.findall(r'"function_name":"([^"]*)"', serialized)}
+            schemas = {name.lower() for name in re.findall(r'"function_name":"[^"]*","schema":"([^"]*)"', serialized)}
+            types = {name.lower() for name in re.findall(r'"type_name":"([^"]*)"', serialized)}
             found = connection.execute(
-                "SELECT COUNT(DISTINCT function_name) FROM duckdb_functions() WHERE list_contains(?, function_name)",
-                [sorted(functions)],
+                "SELECT (SELECT COUNT(DISTINCT function_name) FROM duckdb_functions() "
+                "WHERE list_contains($functions, function_name)), "
+                "(SELECT COUNT(DISTINCT lower(type_name)) FROM duckdb_types() "
+                "WHERE list_contains($types, lower(type_name)))",
+                {"functions": sorted(functions), "types": sorted(types)},
             ).fetchone()
     except duckdb.Error:
         return False
     # Not e.g. BigQuery's `x IN UNNEST([...])`: DuckDB's UNNEST isn't a value
-    return serialized.startswith('{"error":false') and found == (len(functions),) and "unnest" not in functions
+    return (
+        serialized.startswith('{"error":false')
+        and found == (len(functions), len(types))
+        and schemas <= {"", "main"}
+        and "unnest" not in functions
+    )
+
+
+def reads_texts_otherwise(expression: str, lexer: str) -> bool:
+    r"""Return whether the SQL `expression` has a text the source (`lexer`, `SqlDialect.sql_lexer`) reads otherwise.
+
+    A single-quoted text with a backslash, which BigQuery and Snowflake read as an escape (`'\\d'` is `\d`), DuckDB
+    as itself; or in BigQuery a triple-quoted one (`'''a'''` is `a`, `'a'` in DuckDB). Not Snowflake's `$$...$$` or a
+    name in quotes, without escapes, nor a comment; nor one of SQL that DuckDB can't run (`is_duckdb_sql`), which only
+    the source computes: e.g. Snowflake's `payload['it\'s']`, or BigQuery's raw text `r'\d'` (read as written, but a
+    cast to a type `r` in DuckDB) (https://github.com/ottogroup/koality/issues/938).
+
+    Examples:
+        >>> reads_texts_otherwise(r"REGEXP_REPLACE(sku, '\\d', '')", "snowflake")
+        True
+        >>> reads_texts_otherwise(r"REGEXP_REPLACE(sku, $$\d$$, '')", "snowflake")
+        False
+
+    """
+    from koality.checks import _sql_parts  # noqa: PLC0415 - checks imports this module
+
+    for kind, text in _sql_parts(expression, lexer=lexer):
+        escaped = "\\" in text or (lexer == "bigquery" and text.startswith("'''"))
+        if kind == "literal" and text.startswith("'") and escaped:
+            return is_duckdb_sql(expression)
+    return False
 
 
 #: DuckDB's functions of LIKE, ILIKE, GLOB and SIMILAR TO (`has_comparison`)
@@ -1741,10 +1785,14 @@ class SqlDialect:
         (`counts_elements_from_zero`, `has_index_subscript`; in SQL DuckDB can't parse, any bracket): a filter on it is
         applied in DuckDB only (`filter_at_source`, https://github.com/ottogroup/koality/issues/860), and a check of it
         computed in DuckDB on fetched rows (`DataQualityCheck.source_name`, https://github.com/ottogroup/koality/issues/883).
+        Nor, where texts take backslash escapes (`backslash_escapes`), one with a text read otherwise there
+        (`reads_texts_otherwise`, https://github.com/ottogroup/koality/issues/938).
         """
         quoted = {"bigquery": QUOTED_ESCAPED, "snowflake": QUOTED_SNOWFLAKE}.get(self.sql_lexer, QUOTED)
         code = quoted.sub("", expression)
         if self.computes_otherwise is not None and self.computes_otherwise.search(code):
+            return False
+        if self.backslash_escapes and reads_texts_otherwise(expression, self.sql_lexer):
             return False
         if not self.counts_elements_from_zero:
             return True
