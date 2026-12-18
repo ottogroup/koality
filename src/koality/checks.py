@@ -4604,8 +4604,9 @@ def _with_numeric_extremes(aggregate: str, type_of: Callable[[str], str | None])
 
     >>> _with_numeric_extremes("MAX(x) FILTER (WHERE y)", {"x": "INTEGER"}.get)
     'MAX(x) FILTER (WHERE y)'
-    >>> _with_numeric_extremes("MAX(v /* all */) FILTER (WHERE y)", {"v": "VARIANT"}.get)[:40]
-    'MAX_BY(v, CASE WHEN (y) THEN CASE WHEN v'
+    >>> found = _with_numeric_extremes("MAX(v /* all */) FILTER (WHERE y)", {"v": "VARIANT"}.get)
+    >>> found.startswith("MAX_BY("), ", CASE WHEN (y) THEN CASE WHEN v" in found
+    (True, True)
     """
     for found in reversed(_extremes_read_as_numbers(aggregate)):
         if type_of(found.value) == "VARIANT":

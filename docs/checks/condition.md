@@ -61,6 +61,9 @@ SELECT
 
 - **NULLs don't meet the condition:** to let a missing delivery pass, say so:
   `delivered_at >= ordered_at OR delivered_at IS NULL`, and check the NULLs with a [`NullRatioCheck`](null_ratio.md).
-- **DuckDB SQL:** the condition runs in DuckDB, also with a `database_accessor` (on the fetched data).
+- **DuckDB SQL:** the condition runs in DuckDB, also with a `database_accessor` (on the fetched data). It compares
+  as DuckDB does, so `x > 5` of a `UNION` column orders its values by their members first, e.g. any text above any
+  number, where a filter's `>` is an `ERROR`; compare one member, e.g. `union_extract(x, 'num') > 5`
+  ([#924](https://github.com/ottogroup/koality/issues/924)).
 - **`columns`:** with a `database_accessor`, a column the condition reads but `columns` doesn't list isn't fetched,
   and the check errors; name a nested field as `{column:info.shop}` (see [`CustomSqlCheck`](custom_sql.md)).

@@ -1230,7 +1230,8 @@ what's new in this release is part of its entry, by its link.
 - Every check reads a `VARIANT` column's numbers as numbers, as it reads a `DOUBLE` column's
   ([#851](https://github.com/ottogroup/koality/issues/851), [#878](https://github.com/ottogroup/koality/issues/878),
   [#921](https://github.com/ottogroup/koality/issues/921), [#922](https://github.com/ottogroup/koality/issues/922),
-  [#923](https://github.com/ottogroup/koality/issues/923)):
+  [#923](https://github.com/ottogroup/koality/issues/923), [#899](https://github.com/ottogroup/koality/issues/899),
+  [#924](https://github.com/ottogroup/koality/issues/924), [#928](https://github.com/ottogroup/koality/issues/928)):
   - `SumCheck`, `RelChangeCheck` with `sum` or `avg` and a `ReconciliationCheck`'s aggregate calculate with them: DuckDB
     rounded each to an integer, so three 9.5 summed to 30. A sum of integers and `DECIMAL`s is exact, also next to one
     another ([#859](https://github.com/ottogroup/koality/issues/859))
@@ -1248,6 +1249,10 @@ what's new in this release is part of its entry, by its link.
     `ARG_MIN`, `gcd` or `SUM(DISTINCT x)` ([#859](https://github.com/ottogroup/koality/issues/859)). Numbers of several
     types are read as the one that holds them all, e.g. ids and 1.5 as `DECIMAL`s; where there's none, a number that a
     `DOUBLE` would round is an `ERROR` that names the `cast`
+- A `BIT` column compared with a number or a boolean by a filter, a `RangeRatioCheck`'s bound or a `ValueSetCheck`'s set
+  is an `ERROR` that says to write the bits as text or cast the column: `=` found no rows, `>` was a Binder Error. And
+  `MaxCheck` and `MinCheck` of a `FLOAT` are the `DOUBLE` of its text, as it's compared: 29.62, not 29.6200008392334,
+  which failed an `upper_threshold` of 29.62 ([#924](https://github.com/ottogroup/koality/issues/924))
 
 ### Security
 
