@@ -20,6 +20,7 @@ from pydantic import ValidationError
 
 from koality.comparison import (
     NOT_COMPARABLE,
+    Numbers,
     aligned,
     condition,
     converts_first,
@@ -28,6 +29,7 @@ from koality.comparison import (
     extreme,
     is_exact_and_float,
     needs_type,
+    numbers_query,
     same_kind_of_number,
     total_of,
     variant_number,
@@ -82,7 +84,7 @@ from koality.utils import (
     to_set,
     today,
 )
-from koality.variant import exact_total, reads_numbers
+from koality.variant import KindsOf, by_type, exact_total, parses, reads_numbers
 
 FLOAT_PRECISION = 4
 #: How many offending values a failed check's diagnostics list by default
@@ -796,6 +798,12 @@ class DataQualityCheck(abc.ABC):
     _column_types: Mapping[str, Mapping[str, str | None]] = MappingProxyType({})
     #: The last query `_check` ran, and the types of its result's columns by their lower-cased names
     _result_types: tuple[str, Mapping[str, str]] | None = None
+    #: The kinds of the values of the VARIANTs that its SQL of the user's reads, per side of a two-table check ("" of
+    #: another's table) and the VARIANTs (`comparison.numbers_query`), looked up before its query is assembled
+    variant_kinds: Mapping[tuple[str, tuple[str, ...]], tuple[Any, ...]] = MappingProxyType({})
+    #: Returns the rows of a query for those kinds, set while they're looked up for a run; None where the check's
+    #: queries are only bound or shown, which reads no rows
+    read_rows: Callable[[str], Sequence[tuple[Any, ...]]] | None = None
     #: Whether the executor looked for the values of its `each_distinct` (then, found none, or the check's error)
     each_checked: bool = False
     #: Whether it found none: its day has no rows (`find_empty_table`), also where its window has some
@@ -1415,12 +1423,16 @@ class DataQualityCheck(abc.ABC):
             # The same filters' or column's error, which the check's own query may not read (e.g. a CustomSqlCheck
             # without {where})
             return [], self.data_check_error
+        self.variant_kinds = {}
+        self.read_rows = lambda query: execute_query(query, duckdb_client, None, None).fetchall()
         try:
             self.read_column_types(duckdb_client)
         except duckdb.InterruptException:
             raise
         except duckdb.Error as e:
             return [], e
+        finally:
+            self.read_rows = None
         return self._check(duckdb_client, self.query)
 
     def _check(self, duckdb_client: duckdb.DuckDBPyConnection, query: str) -> tuple[list[dict], QueryError]:
@@ -1581,6 +1593,41 @@ class DataQualityCheck(abc.ABC):
 
         yield read
         self._column_types = {**self._column_types, table: types}
+
+    def _kinds_of(
+        self,
+        side: str,
+        source: str | None = None,
+    ) -> KindsOf:
+        """Return the function that returns the kinds of the VARIANTs of a `side`'s SQL, None of rows not read.
+
+        As looked up before; with `source`, its table with the WHERE clause of its filters, in it if `read_rows` is set.
+        """
+
+        def looked_up(columns: tuple[str, ...]) -> tuple[Any, ...] | None:
+            if source is None or self.read_rows is None:
+                return None
+            try:
+                (found,) = self.read_rows(numbers_query(columns, source))
+            except duckdb.Error as e:
+                # E.g. of a filter's value, which the check's query reports; not of a lost connection
+                if not _is_check_error(e):
+                    raise
+                return None
+            return found
+
+        def read(columns: tuple[str, ...]) -> tuple[Any, ...] | None:
+            if source is not None and self.read_rows is not None and (side, columns) not in self.variant_kinds:
+                found = looked_up(columns)
+                if found is None:
+                    # Each on its own, e.g. next to one that is volatile
+                    found = tuple(
+                        value for column in columns for value in looked_up((column,)) or [None] * len(Numbers._fields)
+                    )
+                self.variant_kinds = {**self.variant_kinds, (side, columns): found}
+            return self.variant_kinds.get((side, columns))
+
+        return read
 
     def in_memory_dialect(self, table: str | None = None) -> SqlDialect:
         """Return DuckDB's SQL on `table` (by default the check's) as its queries read it (`read_column_types`)."""
@@ -4502,18 +4549,29 @@ def _without_keyword(sql: str, keyword: str) -> str:
     return re.sub(rf"^\s*({keyword})\b", "", code, flags=re.IGNORECASE).strip()
 
 
-def _by_numbers(aggregate: str, type_of: Callable[[str], str | None]) -> tuple[str, str, str | None]:
-    """Return a ReconciliationCheck's `aggregate` with a VARIANT's numbers read as such, by its values' `type_of`.
+def _by_numbers(
+    aggregate: str,
+    type_of: Callable[[str], str | None],
+    kinds_of: KindsOf | None = None,
+) -> tuple[str, str, str | None]:
+    """Return a ReconciliationCheck's `aggregate` with a VARIANT's numbers read as such (`koality.variant`).
 
-    And as one SUM or AVG of DOUBLEs, if it is one, for its `_scale`; and whether it's exact (`exact_total`).
+    By its values' `type_of` and `kinds_of`. And as one SUM or AVG of DOUBLEs, if it is one, for its `_scale`; and
+    whether it's exact (`exact_total`).
     """
-    aggregate = _with_numeric_extremes(aggregate, type_of)
     cast = "cast it in the aggregate, e.g. SUM(CAST(x AS DOUBLE)),"
-    return (
-        reads_numbers(aggregate, type_of, cast),
-        reads_numbers(aggregate, type_of, cast, exact=False),
-        exact_total(aggregate, type_of, cast),
-    )
+    if (typed := by_type(aggregate, type_of, cast, kinds_of)) is not None:
+        return typed, typed, None
+    if not parses(aggregate):
+        aggregate = _with_numeric_extremes(aggregate, type_of)
+        return aggregate, aggregate, None
+    extremes = [(found.function, found.value) for found in _extremes_read_as_numbers(aggregate)]
+    read = functools.partial(reads_numbers, aggregate, type_of, cast, kinds_of=kinds_of, extremes=extremes)
+    if (exact := read()) == aggregate:
+        # Of no VARIANT column, but e.g. of a MAP's VARIANTs
+        aggregate = _with_numeric_extremes(aggregate, type_of)
+        return aggregate, aggregate, None
+    return exact, read(exact=False), exact_total(aggregate, type_of, cast, kinds_of)
 
 
 def _with_numeric_extremes(aggregate: str, type_of: Callable[[str], str | None]) -> str:
@@ -4745,15 +4803,16 @@ class ReconciliationCheck(TwoTableCheck):
     ) -> None:
         """Look up the types also of what the aggregates compare and calculate with."""
         super().read_column_types(duckdb_client, type_of)
-        for side, table, aggregate in (
-            ("left", self.left_table, self.aggregate),
-            ("right", self.right_table, self.aggregate_right or self.aggregate),
+        for side, table, aggregate, filters in (
+            ("left", self.left_table, self.aggregate, self.filters_left),
+            ("right", self.right_table, self.aggregate_right or self.aggregate, self.filters_right),
         ):
             # Computed at its source, by the types there (`remote_query`)
             if side in self.remote_sides:
                 continue
+            kinds_of = self._kinds_of(side, f"{self.table_ref(table)} {self._where(filters, table)}")
             with self._types_of_sql(duckdb_client, table, aggregate, type_of) as read:
-                _by_numbers(self._in_memory_sql(aggregate, table), read)
+                _by_numbers(self._in_memory_sql(aggregate, table), read, kinds_of)
 
     def _in_memory_sql(self, sql: str, table: str) -> str:
         """Return `sql` with its `{column:...}` placeholders replaced with the names of `table`'s columns in memory."""
@@ -4776,7 +4835,8 @@ class ReconciliationCheck(TwoTableCheck):
         (aggregate,) = self.remote_expressions(side, dialect)
         filters = self.filters_left if side == "left" else self.filters_right
         where = self.assemble_where_statement(filters, strip_dotted_columns=False, dialect=dialect)
-        aggregate, scaled, exact = _by_numbers(aggregate, dialect.type_of)
+        kinds_of = self._kinds_of(side, f"{table_ref} {where}")
+        aggregate, scaled, exact = _by_numbers(aggregate, dialect.type_of, kinds_of)
         scale, summed = self._scale(scaled, dialect)
         scale = self._scale_unless(exact, scale)
         # The aggregate on lines of its own: a trailing comment in it ends at its line
@@ -4911,7 +4971,8 @@ class ReconciliationCheck(TwoTableCheck):
         aggregate = self.aggregate if side == "left" else self.aggregate_right or self.aggregate
         filters = self.filters_left if side == "left" else self.filters_right
         in_memory = self._in_memory_sql(aggregate, table)
-        by_numbers, scale_of, exact = _by_numbers(in_memory, self.in_memory_dialect(table).type_of)
+        type_of, kinds_of = self.in_memory_dialect(table).type_of, self._kinds_of(side)
+        by_numbers, scale_of, exact = _by_numbers(in_memory, type_of, kinds_of)
         scaled = self._scale(aggregate if by_numbers == in_memory else scale_of, DUCKDB_DIALECT)
         magnitude, summed = (self._in_memory_sql(sql, table) for sql in scaled)
         aggregate, magnitude = by_numbers, self._scale_unless(exact, magnitude)
@@ -6923,14 +6984,19 @@ class ConditionCheck(CustomSqlCheck):
 
     def meets(self) -> str:
         """Return whether a row meets the condition, FALSE (not NULL) for a NULL condition."""
-        condition = self._by_numbers(self.with_placeholders(self.condition), self.in_memory_dialect().type_of)
+        condition = self._by_numbers(
+            self.with_placeholders(self.condition),
+            self.in_memory_dialect().type_of,
+            self._kinds_of(""),
+        )
         # On lines of its own: a trailing comment in the condition ends at its line
         return f"COALESCE((\n{condition}\n), FALSE)"
 
     @staticmethod
-    def _by_numbers(condition: str, type_of: Callable[[str], str | None]) -> str:
+    def _by_numbers(condition: str, type_of: Callable[[str], str | None], kinds_of: KindsOf) -> str:
         """Return `condition` with a VARIANT's numbers read as such (`koality.variant`)."""
-        return reads_numbers(condition, type_of, "cast it in the condition, e.g. CAST(x AS DOUBLE),")
+        cast = "cast it in the condition, e.g. CAST(x AS DOUBLE),"
+        return reads_numbers(condition, type_of, cast, kinds_of=kinds_of)
 
     def assemble_query(self) -> str:
         """Assemble the query of the share of the rows that meet the condition."""
@@ -6949,8 +7015,9 @@ class ConditionCheck(CustomSqlCheck):
         """Look up the types also of what the condition compares and calculates with."""
         super().read_column_types(duckdb_client, type_of)
         condition = self.with_placeholders(self.condition)
+        kinds_of = self._kinds_of("", f"{self.table_ref(self.table)} {self.where_statement()}")
         with self._types_of_sql(duckdb_client, self.table, self.condition, type_of) as read:
-            self._by_numbers(condition, read)
+            self._by_numbers(condition, read, kinds_of)
 
     def diagnostics_query(self) -> tuple[str, str] | None:
         """Return the most frequent combinations of `columns` among the rows not meeting the condition.

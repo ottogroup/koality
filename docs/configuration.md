@@ -1036,7 +1036,8 @@ side is rounded or cut to the other's type.
 Two tables' columns of which one is a `DOUBLE` or `FLOAT` and the other an integer or `DECIMAL` are compared as that
 type up to 2<sup>53</sup> (a `FLOAT`: 2<sup>24</sup>), so 0.1 is 0.1, and by all their digits from there, so a migrated
 `BIGINT` ID that became a `DOUBLE` of another value differs
-([#861](https://github.com/ottogroup/koality/issues/861)). Text next to a `DOUBLE` is read as one.
+([#861](https://github.com/ottogroup/koality/issues/861)). A `VARIANT`'s numbers are compared so by their types, also
+with a filter's value ([#878](https://github.com/ottogroup/koality/issues/878)). Text next to a `DOUBLE` is read as one.
 
 Where it's an `ERROR`, or to compare otherwise, cast the column: with `cast` for a check's column, or in a filter's
 `column`, e.g. `CAST(x AS DOUBLE)`. The rule holds for a source DuckDB reads (e.g. a DuckDB file, Postgres, MySQL or
@@ -1051,12 +1052,33 @@ calculate with them, and order and tell them apart by their types. Where a check
 `ERROR` that names the `cast`; a [`SumCheck`](checks/sum.md) and others that calculate also take `true` as 1 and text
 that is a number.
 
-It also holds for a [`ConditionCheck`](checks/condition.md)'s condition and a
-[`ReconciliationCheck`](checks/reconciliation.md)'s aggregate, but not in their subqueries and window functions. In
-conditions joined by `AND` or `OR`, a value that isn't a number meets no comparison with one, so that another condition
-can leave it out, e.g. `variant_typeof(x) <> 'VARCHAR' AND x > 4`. It's still an `ERROR` where the comparison is part of
-another expression, e.g. `COALESCE(x > 4, FALSE)`. A [`CustomSqlCheck`](checks/custom_sql.md) runs its SQL as you wrote
-it: cast the column there, e.g. `SUM(CAST(x AS DOUBLE))` ([#851](https://github.com/ottogroup/koality/issues/851)).
+A [`ConditionCheck`](checks/condition.md)'s condition and a [`ReconciliationCheck`](checks/reconciliation.md)'s
+aggregate are run as on a column of the type the numbers have, which is looked up in the check's rows first (one more
+query per table, which reads the column):
+
+- **integers** are a `HUGEINT` column, so a long id isn't rounded, the square of one of 19 digits isn't out of range,
+  and `chr(65 + x)` or `CAST(x + 1 AS VARCHAR) = '2'` works; **`DECIMAL`s** are a `DECIMAL` column with digits to spare,
+  so 0.1 + 0.2 is 0.3 (a product with more than 38 digits or decimals, e.g. a cube of long ids, is an `ERROR`: cast it);
+  **`DOUBLE`s** are a `DOUBLE` column, whose text is e.g. `2.0`, and a `FLOAT` is the `DOUBLE` of its text, 0.1 not
+  0.10000000149011612 ([#857](https://github.com/ottogroup/koality/issues/857),
+  [#858](https://github.com/ottogroup/koality/issues/858), [#859](https://github.com/ottogroup/koality/issues/859),
+  [#861](https://github.com/ottogroup/koality/issues/861))
+- **of several types** are read as the one type that holds all of them and their sum, e.g. ids and 1.5 as `DECIMAL`s,
+  and 0.1 as a `FLOAT` and a `DOUBLE` as one number; text that is a number counts too. If there's none, e.g. of 19
+  digits and 1e-30, calculating with a number that a `DOUBLE` would round is an `ERROR` that names the `cast`; so is one
+  that isn't whole where DuckDB takes only integers, e.g. `chr(65 + x)` of 0.5, and a number that the type can't hold,
+  e.g. one added since it was looked up. A `//` stays a whole division, as DuckDB divides the integers it reads a
+  `VARIANT` as
+- **next to other values**, e.g. text, leave those out: in conditions joined by `AND` or `OR`, a value that isn't a
+  number meets no comparison with one, so that another condition can do so, e.g.
+  `variant_typeof(x) <> 'VARCHAR' AND x > 4`; in an aggregate with a `FILTER` or a `CASE`. It's an `ERROR` where the
+  comparison is part of another expression, e.g. `COALESCE(x > 4, FALSE)`
+- **subqueries** are run as you wrote them, and so are window functions of a column with other values than numbers: cast
+  the column there
+
+`koality explain` and `koality validate --connect` read no rows, so the SQL they show or bind is that of
+`DOUBLE`s. A [`CustomSqlCheck`](checks/custom_sql.md) runs its SQL as you wrote it: cast the column there, e.g.
+`SUM(CAST(x AS DOUBLE))` ([#851](https://github.com/ottogroup/koality/issues/851)).
 
 ### Default Filters
 

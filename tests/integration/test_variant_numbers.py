@@ -5,12 +5,14 @@ DuckDB rounds a VARIANT's numbers to integers to calculate with them, and tells 
 (https://github.com/ottogroup/koality/issues/851).
 """
 
+import math
 from typing import Any
 
 import duckdb
 import pytest
 
-from koality.checks import ConditionCheck, CountCheck, ReconciliationCheck, SumCheck
+from koality.checks import AverageCheck, ConditionCheck, CountCheck, DuplicateCheck, ReconciliationCheck, SumCheck
+from koality.comparison import Numbers, numbers_query
 from koality.executor import CHECK_MAP, CheckExecutor
 from koality.explain import explain
 from koality.models import Config
@@ -616,3 +618,575 @@ def test_a_sum_counts_booleans_and_text_that_is_a_number_as_before() -> None:
 
     assert SumCheck("", None, "t", "flag")(conn)["VALUE"] == 2
     assert SumCheck("", None, "t", "x")(conn)["VALUE"] == 28.5
+
+
+#: A typed column n, and its values
+_TYPED = {
+    "INTEGER": "(i * 7) % 11 - 3",
+    "BIGINT": "1234567890123456789 + i % 9",
+    "HUGEINT": "1234567890123456789012345678::HUGEINT + i % 9",
+    "DECIMAL(18, 2)": "1234567890123.11 + i * 0.1",
+    "DECIMAL(8, 1)": "i * 0.1",
+    "DOUBLE": "i * 0.1",
+}
+_CONDITIONS = [
+    "{} - 1234567890123456789 = i % 9",
+    "{} % 2 = 0",
+    "{} % 3 * 10 = 10 AND {} + 1 > {}",
+    "CAST({} + 1 AS VARCHAR) LIKE '%.%'",
+    "CAST({} AS VARCHAR) = CAST(n AS VARCHAR)",
+    "concat('n', {} + 1) = 'n2'",
+    "{} + 0.2 = 0.3",
+    "{} IN (0.1, 1234567890123456790, 2)",
+    "{} IN (SELECT 2) OR {} = ANY([1, 3])",
+    "{} BETWEEN 1 AND 1234567890123456791",
+    "CASE WHEN {} > 1 THEN {} < 1234567890123456792 ELSE {} = 0 END",
+    "{} = n AND GREATEST({}, n) = n",
+    "list_sum([{}, {}]) = 2 * n",
+]
+_AGGREGATES = [
+    "SUM({})",
+    "SUM({}) / 3",
+    "SUM({} + 1)",
+    "SUM(DISTINCT {})",
+    "AVG({})",
+    "MAX({}) - MIN({})",
+    "MEDIAN({})",
+    "QUANTILE_DISC({}, 0.3)",
+    "STDDEV({})",
+    "COUNT(DISTINCT {})",
+    "COUNT(DISTINCT {} + 1)",
+    "COUNT(DISTINCT ({}, i % 3))",
+    "ARG_MAX(i, {})",
+    "SUM({}) FILTER (WHERE {} <> 2)",
+    "LENGTH(STRING_AGG(CAST({} AS VARCHAR), ',' ORDER BY {}, i))",
+    "geomean(abs({}) + 1)",
+    "weighted_avg({}, 1)",
+    "BOOL_AND({} = n)",
+]
+
+
+def _condition(sql: str) -> dict[str, Any]:
+    return {"check_type": "ConditionCheck", "table": "t", "condition": sql}
+
+
+def _aggregate(sql: str) -> dict[str, Any]:
+    # The value is that of the difference: the aggregate's
+    tables = {"left_table": "t", "right_table": "t", "aggregate": "MAX(0)"}
+    return {"check_type": "ReconciliationCheck", **tables, "aggregate_right": sql, "difference": "absolute"}
+
+
+def _values(
+    columns: str,
+    checks: list[dict[str, Any]],
+    *,
+    accessor: str = "",
+    at_source: bool = False,
+) -> list[float | None]:
+    """Return each check's value on a table t of `columns` (SQL) of the rows i, NaN for an error."""
+    conn = duckdb.connect()
+    conn.execute("ATTACH ':memory:' AS src")
+    conn.execute(f"CREATE TABLE {'src.' if accessor else ''}t AS SELECT i, {columns} FROM range(40) r(i)")  # noqa: S608
+    named = [{"name": f"m{index}", "lower_threshold": 0, **check} for index, check in enumerate(checks)]
+    config = {"name": "v", "database_setup": "", "database_accessor": accessor}
+    config |= {"defaults": {"aggregate_at_source": at_source}, "check_bundles": [{"name": "b", "checks": named}]}
+    executor = CheckExecutor(Config.model_validate(config), duckdb_client=conn)
+    return [math.nan if row["RESULT"] == "ERROR" else row["VALUE"] for row in executor.run()]
+
+
+@READS
+@pytest.mark.parametrize("type_", _TYPED)
+def test_numbers_of_one_type_are_read_as_a_column_of_it(type_: str, accessor: str, at_source: bool) -> None:  # noqa: FBT001
+    """Whatever the SQL does with them: https://github.com/ottogroup/koality/issues/857 and its siblings."""
+    sqls = [*_CONDITIONS, *_AGGREGATES]
+    checks = [
+        (_condition if sql in _CONDITIONS else _aggregate)(sql.replace("{}", column)) for sql in sqls for column in "nv"
+    ]
+    columns = f"IF(i = 7, NULL, {_TYPED[type_]})::{type_} AS n, n::VARIANT AS v"
+
+    values = _values(columns, checks, accessor=accessor, at_source=at_source)
+
+    of_n, of_v = values[::2], values[1::2]
+    assert dict(zip(sqls, of_v, strict=True)) == pytest.approx(dict(zip(sqls, of_n, strict=True)), rel=1e-12, abs=0)
+
+
+#: Of the numbers i % 4, also of several types, or next to text
+_OF_SMALL_INTEGERS = {
+    "chr(65 + v) = 'B'": 0.25,
+    "left('abcd', v + 1) = 'ab'": 0.25,
+    "repeat('x', v) = 'xx'": 0.25,
+    "[10, 20, 30, 40][v + 1] = 20": 0.25,
+    "len(range(v + 1)) = 2": 0.25,
+    "(v + 1) & 1 = 0": 0.5,
+    "v << 1 = 2": 0.25,
+    "to_days(v) = INTERVAL 2 DAY": 0.25,
+    "DATE '2024-01-01' + (v + 1) > DATE '2024-01-03'": 0.5,
+    "DATE '2024-01-01' + v = DATE '2024-01-02'": 0.25,
+    "gcd(v, 4) = 2": 0.25,
+    "v > 1 AND chr(65 + v) = 'C'": 0.25,
+    "list_transform([1, 2], lambda y: y + v)[1] = 3": 0.25,
+}
+
+
+@READS
+@pytest.mark.parametrize(
+    ("value", "guard"),
+    [
+        ("(i % 4)::INTEGER::VARIANT", "TRUE"),
+        ("(i % 4)::UBIGINT::VARIANT", "TRUE"),
+        ("(i % 4)::DOUBLE::VARIANT", "TRUE"),
+        ("(i % 4)::DECIMAL(8, 2)::VARIANT", "TRUE"),
+        ("CASE WHEN i % 8 < 4 THEN (i % 4)::INTEGER::VARIANT ELSE (i % 4)::DOUBLE::VARIANT END", "TRUE"),
+        ("CASE WHEN i < 40 THEN (i % 4)::INTEGER::VARIANT ELSE 'x'::VARIANT END", "variant_typeof(v) <> 'VARCHAR'"),
+    ],
+    ids=["integer", "ubigint", "double", "decimal", "mixed", "text"],
+)
+def test_a_whole_number_is_an_argument_that_takes_an_integer(
+    value: str,
+    guard: str,
+    accessor: str,
+    at_source: bool,  # noqa: FBT001
+) -> None:
+    """Also calculated with: https://github.com/ottogroup/koality/issues/858."""
+    checks = [_condition(f"CASE WHEN {guard} THEN {sql} END") for sql in _OF_SMALL_INTEGERS]
+
+    values = _values(f"{value} AS v", checks, accessor=accessor, at_source=at_source)
+
+    assert dict(zip(_OF_SMALL_INTEGERS, values, strict=True)) == _OF_SMALL_INTEGERS
+
+
+@READS
+def test_numbers_of_several_types_are_exact(accessor: str, at_source: bool) -> None:  # noqa: FBT001
+    """Ids, read as the type that holds all of them, also of DOUBLEs or with fractions."""
+    columns = """1234567890123456789 + i AS id,
+        CASE i % 3 WHEN 0 THEN id::VARIANT WHEN 1 THEN id::HUGEINT::VARIANT ELSE id::DECIMAL(19, 0)::VARIANT END AS v,
+        CASE i % 4 WHEN 0 THEN 0.1::DECIMAL(5, 1)::VARIANT WHEN 1 THEN 0.1::DOUBLE::VARIANT WHEN 2
+            THEN 0.1::FLOAT::VARIANT ELSE 1::VARIANT END AS x,
+        CASE WHEN i % 2 = 0 THEN id::VARIANT ELSE 'x'::VARIANT END AS w,
+        CASE WHEN i % 2 = 0 THEN id::VARIANT ELSE i::DOUBLE::VARIANT END AS y,
+        CASE WHEN i % 2 = 0 THEN id::VARIANT ELSE 1.1::DOUBLE::VARIANT END AS z,
+        0.5::DECIMAL(2, 1)::VARIANT AS half"""
+    expected = [
+        (_condition("v - 1234567890123456789 = i"), 1),
+        (_condition("v + 1 = id + 1 AND v = id"), 1),
+        (_aggregate("COUNT(DISTINCT v + 1)"), 40),
+        (_aggregate("SUM(DISTINCT v) - SUM(id)"), 0),
+        (_condition("y - 1234567890123456789 = i"), 0.5),
+        (_condition("z - 1234567890123456789 = i"), 0.5),
+        (_condition("z % 2 = 1.1"), 0.5),
+        (_aggregate("COUNT(DISTINCT z + 0.5)"), 21),
+        # As DOUBLEs
+        (_condition("x + 0.2 = 0.3"), 0),
+        (_condition("x * 10 = 1"), 0.75),
+        (_aggregate("COUNT(DISTINCT x)"), 2),
+        (_aggregate("COUNT(DISTINCT x * 10)"), 2),
+        # Next to text
+        (_condition("variant_typeof(w) <> 'VARCHAR' AND w - 1234567890123456789 = i"), 0.5),
+        (_condition("CASE WHEN variant_typeof(w) <> 'VARCHAR' THEN w - 1234567890123456789 = i END"), 0.5),
+        (_aggregate("COUNT(DISTINCT w + 1) FILTER (WHERE variant_typeof(w) <> 'VARCHAR')"), 20),
+        (_aggregate("SUM(w - id) FILTER (WHERE variant_typeof(w) <> 'VARCHAR')"), 0),
+        (_aggregate("COUNT(DISTINCT w + half) FILTER (WHERE variant_typeof(w) <> 'VARCHAR')"), 20),
+        (_condition("variant_typeof(w) = 'VARCHAR' OR w % 2 = 1"), 1),
+    ]
+
+    values = _values(columns, [check for check, _ in expected], accessor=accessor, at_source=at_source)
+
+    assert values == pytest.approx([value for _, value in expected])
+
+
+@pytest.mark.parametrize(
+    ("sql", "is_error"),
+    [
+        # A fraction has no place in a string
+        ("COUNT_IF(chr(65 + v) = 'B')", True),
+        ("COUNT_IF(v < 1 AND chr(65 + v) = 'A')", True),
+        ("COUNT_IF(CASE WHEN v = trunc(v) THEN chr(65 + v::INTEGER) = 'A' END)", False),
+        # No type holds both the ids and 1e-30
+        ("VAR_POP(w)", False),
+        ("COUNT(DISTINCT w)", False),
+        ("COUNT(DISTINCT w + 0.5)", True),
+        ("SUM(DISTINCT w)", True),
+    ],
+)
+def test_a_number_that_no_type_holds_is_an_error(sql: str, is_error: bool) -> None:  # noqa: FBT001
+    """Rather than rounded."""
+    columns = "(i * 0.5)::DOUBLE::VARIANT AS v, "
+    columns += "CASE WHEN i % 2 = 0 THEN (1234567890123456789 + i)::VARIANT ELSE 1e-30::DOUBLE::VARIANT END AS w"
+
+    (value,) = _values(columns, [_aggregate(sql)])
+
+    assert (value is not None and math.isnan(value)) == is_error
+
+
+def test_a_float_is_the_double_of_its_text() -> None:
+    """As in a filter: https://github.com/ottogroup/koality/issues/861."""
+    conn = duckdb.connect()
+    conn.execute("CREATE TABLE t AS SELECT unnest([0.1::FLOAT::VARIANT, 0.1::DOUBLE::VARIANT]) AS v")
+    filters = {"v": {"column": "v", "value": 0.1}}
+
+    assert CountCheck("", None, "t", "*", filters=filters)(conn)["VALUE"] == 2
+    assert CountCheck("", None, "t", "v", distinct=True)(conn)["VALUE"] == 1
+    assert DuplicateCheck("", None, "t", "v")(conn)["VALUE"] == 1
+    # But a large whole one its own value, not that of its rounded text
+    conn.execute("CREATE TABLE u AS SELECT unnest([123456792::FLOAT::VARIANT, 123456792::INTEGER::VARIANT]) AS v")
+    assert CountCheck("", None, "u", "v", distinct=True)(conn)["VALUE"] == 1
+
+
+def test_a_sum_of_decimals_is_exact() -> None:
+    """As that of a DECIMAL column, also of long ones and next to integers."""
+    conn = duckdb.connect()
+    conn.execute(
+        "CREATE TABLE t AS SELECT unnest([0.1::DECIMAL(3, 1), 0.2::DECIMAL(3, 1), NULL]) AS n, n::VARIANT AS v, "
+        "unnest([1234567890123456789::VARIANT, 0.000000000000000001::DECIMAL(38, 18)::VARIANT, "
+        "(-1234567890123456789)::VARIANT]) AS w",
+    )
+
+    assert SumCheck("", None, "t", "v")(conn)["VALUE"] == 0.3
+    assert AverageCheck("", None, "t", "v")(conn)["VALUE"] == AverageCheck("", None, "t", "n")(conn)["VALUE"]
+    assert SumCheck("", None, "t", "w")(conn)["VALUE"] == 1e-18
+
+
+def test_a_config_s_validation_reads_no_rows() -> None:
+    """Nor shows its explain the kinds of numbers there are, but SQL that binds."""
+    conn = duckdb.connect()
+    conn.execute("CREATE TABLE t AS SELECT 1::VARIANT AS v, error('read')::INTEGER AS n WHERE FALSE")
+    conn.execute("CREATE VIEW u AS SELECT CASE WHEN random() >= 0 THEN error('read') END::VARIANT AS v FROM range(1)")
+    checks = [{"name": "c", "lower_threshold": 1, **_condition("chr(65 + v) = 'B'")}]
+    checks += [{"name": "r", "lower_threshold": 1, **_aggregate("SUM(v) / MAX(ascii(chr(65 + v)))")}]
+    checks = [{**check, **{key: "u" for key in check if "table" in key}} for check in checks]
+    config = {"name": "v", "database_setup": "", "database_accessor": "", "defaults": {}}
+    executor = CheckExecutor(
+        Config.model_validate({**config, "check_bundles": [{"name": "b", "checks": checks}]}),
+        duckdb_client=conn,
+    )
+
+    assert executor.find_missing_columns() == []
+    assert len(explain(executor.config, executor)["checks"]) == 2
+    assert [row["RESULT"] for row in executor.run()] == ["ERROR", "ERROR"]
+
+
+def test_the_kinds_are_those_of_the_filtered_rows() -> None:
+    """Other days' text leaves the day's integers what they are."""
+    conn = duckdb.connect()
+    conn.execute(
+        "CREATE TABLE t AS SELECT DATE '2024-01-10' AS d, 1::INTEGER::VARIANT AS v "
+        "UNION ALL SELECT DATE '2024-01-09', 'x'::VARIANT",
+    )
+
+    check = ConditionCheck("", None, "t", "c", "chr(65 + v) = 'B'", filters=DAY)
+
+    assert check(conn)["VALUE"] == 1
+
+
+def test_two_tables_in_other_databases_have_each_their_kinds() -> None:
+    """Whose aggregates are computed there (`left_accessor`)."""
+    conn = duckdb.connect()
+    for name, type_ in (("one", "BIGINT"), ("two", "HUGEINT")):
+        conn.execute(f"ATTACH ':memory:' AS {name}")
+        conn.execute(
+            f"CREATE TABLE {name}.t AS SELECT (1234567890123456789 + i)::{type_}::VARIANT AS v FROM range(9) r(i)",  # noqa: S608
+        )
+    sides = {"left_table": "t", "right_table": "t", "left_accessor": "one", "right_accessor": "two"}
+    sides |= {"difference": "absolute", "upper_threshold": 0}
+    checks = [
+        {"check_type": "ReconciliationCheck", "name": name, **sides, "aggregate": left, "aggregate_right": right}
+        for name, left, right in (
+            ("one", "SUM(v - 1234567890123456789)", "SUM(v % 1234567890123456789)"),
+            ("two", "MAX(27)", "SUM(v) % 99"),
+        )
+    ]
+    config = {"name": "v", "database_setup": "", "database_accessor": "", "defaults": {}}
+    executor = CheckExecutor(
+        Config.model_validate({**config, "check_bundles": [{"name": "b", "checks": checks}]}),
+        duckdb_client=conn,
+    )
+
+    assert [row["VALUE"] for row in executor.run()] == [0, 0]
+
+
+@READS
+@pytest.mark.parametrize("text", [False, True], ids=["numbers", "text"])
+def test_every_function_reads_numbers_of_several_types(accessor: str, at_source: bool, text: bool) -> None:  # noqa: FBT001
+    """Also one whose argument isn't the first, or an ORDER BY: https://github.com/ottogroup/koality/issues/859."""
+    aggregates = [
+        *("SUM(add({}, 1))", "SUM(subtract({}, 1))", "SUM(multiply({}, 2))", "SUM(divide({}, 2))", "SUM(@{})"),
+        *("SUM(mod(7, {}))", "SUM(roundbankers({}, 1))", "SUM(list_sum([{}, {}]))", "LIST_SUM(LIST({} * 2))"),
+        *("ARG_MIN(i, {})", "MIN_BY(i, {})", "FIRST(i ORDER BY {}, i)", "COUNT(DISTINCT ({}, i % 2))"),
+        *("APPROX_COUNT_DISTINCT({})", "ENTROPY({})", "len(map_keys(HISTOGRAM({})))", "SUM(DISTINCT {})"),
+        *("regr_slope({}, i)", "geomean({} + 2)"),
+    ]
+    number = "((i % 5) * 0.75 - 1.25)"
+    of_v = f"CASE i % 3 WHEN 0 THEN {number}::DOUBLE::VARIANT WHEN 1 THEN {number}::DECIMAL(8, 2)::VARIANT "
+    of_v += f"ELSE {number}::FLOAT::VARIANT END"
+    columns = f"IF(i % 7 = 6 AND {text}, NULL, {number})::DOUBLE AS n, IF(n IS NULL, 'x'::VARIANT, {of_v}) AS v"
+    checks = [
+        _aggregate(aggregate.replace("{}", "(CASE WHEN variant_typeof(v) <> 'VARCHAR' THEN v END)" if text else "v"))
+        for aggregate in aggregates
+    ]
+
+    values = _values(columns, checks, accessor=accessor, at_source=at_source)
+
+    expected = _values(columns, [_aggregate(aggregate.replace("{}", "n")) for aggregate in aggregates])
+    assert dict(zip(aggregates, values, strict=True)) == pytest.approx(dict(zip(aggregates, expected, strict=True)))
+
+
+@READS
+def test_a_guard_keeps_text_out_of_a_function_of_integers(accessor: str, at_source: bool) -> None:  # noqa: FBT001
+    """In conditions joined by AND or OR, of which DuckDB evaluates both."""
+    columns = "CASE WHEN i % 4 = 0 THEN 'x'::VARIANT ELSE (i % 4)::VARIANT END AS v"
+    expected = {
+        "variant_typeof(v) <> 'VARCHAR' AND chr(64 + v) = 'C'": 0.25,
+        "variant_typeof(v) = 'VARCHAR' OR chr(64 + v) = 'C'": 0.5,
+        "variant_typeof(v) <> 'VARCHAR' AND DATE '2024-01-01' + (v + 1) > DATE '2024-01-03'": 0.5,
+        "variant_typeof(v) <> 'VARCHAR' AND gcd(v, 2) = 2": 0.25,
+    }
+
+    values = _values(columns, [_condition(sql) for sql in expected], accessor=accessor, at_source=at_source)
+
+    assert dict(zip(expected, values, strict=True)) == expected
+
+
+def test_aggregates_between_decimals_and_their_products_arent_cut() -> None:
+    """DuckDB interpolates within a DECIMAL's digits, and multiplies within its width."""
+    columns = """IF(i < 2, (0.1 * (i + 1))::DECIMAL(3, 1)::VARIANT, NULL) AS v,
+        IF(i < 2, v, 'x'::VARIANT) AS w, 99999999.99::DECIMAL(10, 2)::VARIANT AS p"""
+    expected = {
+        "MEDIAN(v)": 0.15,
+        "QUANTILE_CONT(v, 0.5)": 0.15,
+        "MAD(v)": 0.05,
+        "MEDIAN(v * 2)": 0.3,
+        "MEDIAN(w) FILTER (WHERE i < 2)": 0.15,
+        "MAX(p * p)": 99999999.99**2,
+    }
+
+    values = _values(columns, [_aggregate(sql) for sql in expected])
+
+    assert dict(zip(expected, values, strict=True)) == pytest.approx(expected)
+
+
+def test_many_variants_are_read_by_one_query() -> None:
+    """Whatever the combinations of their values' types."""
+    names = [f"c{index}" for index in range(12)]
+    kinds = "CASE (hash(i) // {n}) % 4 WHEN 0 THEN 1::VARIANT WHEN 1 THEN 0.5::DOUBLE::VARIANT "
+    kinds += "WHEN 2 THEN 0.1::DECIMAL(3, 1)::VARIANT ELSE 'x'::VARIANT END AS {name}"
+    conn = duckdb.connect()
+    columns = ", ".join(kinds.format(n=4**index, name=name) for index, name in enumerate(names))
+    conn.execute(f"CREATE TABLE t AS SELECT i, {columns} FROM range(2000) r(i)")  # noqa: S608
+    guards = " AND ".join(f"variant_typeof({name}) <> 'VARCHAR'" for name in names)
+    check = ConditionCheck("", None, "t", "c", f"NOT ({guards}) OR {' + '.join(names)} > 1")
+
+    assert check(conn)["VALUE"] == 1
+    ((_, row),) = check.variant_kinds.items()
+    assert len(row) == 12 * len(Numbers._fields)
+
+
+@pytest.mark.parametrize(
+    ("numbers", "added"),
+    [
+        ("BIGINT", "2.5::DOUBLE"),
+        ("DECIMAL(3, 1)", "2.55::DOUBLE"),
+        ("DECIMAL(3, 1)", "1.2500::DECIMAL(10, 4)"),
+        ("INTEGER", "'x'"),
+    ],
+)
+def test_a_value_added_since_its_type_was_looked_up_is_an_error(numbers: str, added: str) -> None:
+    """Rather than rounded: the lookup is another query than the check's."""
+    conn = duckdb.connect()
+    conn.execute(f"CREATE TABLE t AS SELECT 2::{numbers}::VARIANT AS v")
+    check = ReconciliationCheck("", None, "t", "t", name="c", aggregate="SUM(v + 1)", difference="absolute")
+    check.read_rows = lambda query: conn.execute(query).fetchall()
+    check.read_column_types(conn)
+    check.read_rows = None
+    assert conn.execute(check.query).fetchall()[0][0] == 0
+
+    conn.execute(f"INSERT INTO t SELECT {added}::VARIANT")
+
+    with pytest.raises(duckdb.InvalidInputException, match="Not comparable: v is a VARIANT"):
+        conn.execute(check.query)
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        # Text that is a number is one, also of the type of the others
+        ("SUM(tx) FILTER (WHERE i < 3)", 8.5),
+        ("SUM(tx * 2) FILTER (WHERE i < 3)", 17),
+        ("SUM(td) FILTER (WHERE i < 2)", 1.75),
+        # Sums that the type of the numbers wouldn't hold: of ids and 0.30000000000000004, which a DOUBLE would round,
+        # and of 30 decimals
+        ("SUM(a) FILTER (WHERE i < 2000) / 1234567890123456789", math.nan),
+        ("SUM(b)", 3703500),
+        # Of a DECIMAL(38, 18) and an id, as DECIMALs of one decimal
+        ("SUM(ld) FILTER (WHERE i < 2) - 123456789012345678901", 1.5),
+        # A sum of numbers that no type holds, which a DOUBLE would round
+        ("SUM(odd) FILTER (WHERE i < 2)", math.nan),
+        ("SUM(w) FILTER (WHERE i < 2)", math.nan),
+        ("AVG(w) FILTER (WHERE i < 2)", math.nan),
+        # A product with more than 38 decimals, which a DOUBLE would round
+        ("SUM(d * d)", math.nan),
+        ("COUNT_IF(d * d > 1)", math.nan),
+    ],
+)
+def test_numbers_are_read_as_a_type_that_holds_them_and_their_sums(sql: str, expected: float) -> None:
+    """Or it's an error, not a rounded result."""
+    columns = """[1::VARIANT, 2::VARIANT, '5.5'::VARIANT][i % 3 + 1] AS tx,
+        [1.5::DECIMAL(4, 1)::VARIANT, '0.25'::VARIANT][i % 2 + 1] AS td,
+        IF(i = 0, 0.30000000000000004::DOUBLE::VARIANT, 1234567890123456789::VARIANT) AS a,
+        1234.5::DECIMAL(38, 30)::VARIANT AS b,
+        IF(i = 0, 1.5::DECIMAL(38, 18)::VARIANT, 123456789012345678901::VARIANT) AS ld,
+        IF(i = 0, 1e-30::DOUBLE::VARIANT, 1234567890123456789::VARIANT) AS w,
+        IF(i = 0, 1e-30::DOUBLE::VARIANT, 9007199254740993::VARIANT) AS odd,
+        1.00000000000000000001::DECIMAL(22, 20)::VARIANT AS d"""
+    conn = duckdb.connect()
+    conn.execute(f"CREATE TABLE t AS SELECT i, {columns} FROM range(3000) r(i)")  # noqa: S608
+    check = ReconciliationCheck(
+        "",
+        None,
+        "t",
+        "t",
+        name="c",
+        aggregate="MAX(0)",
+        aggregate_right=sql,
+        difference="absolute",
+    )
+
+    value = check(conn)["VALUE"]
+
+    assert (math.nan if value is None else value) == pytest.approx(expected, nan_ok=True)
+
+
+@pytest.mark.parametrize(
+    ("sql", "typed"),
+    [
+        # A // is whole, as DuckDB divides the integers it reads VARIANTs as, also of DECIMALs and DOUBLEs
+        ("SUM(v // 2)", "SUM(trunc(n / 2))"),
+        ("SUM(w // 2)", "SUM(trunc(n / 2))"),
+        # A DECIMAL column next to a VARIANT is read as it is
+        ("MEDIAN(d) + 0 * SUM(x) FILTER (WHERE variant_typeof(x) <> 'VARCHAR')", "MEDIAN(d)"),
+        # The FLOAT and the DOUBLE 0.1 are one value, also next to text
+        ("cardinality(histogram(f))", "COUNT(DISTINCT f)"),
+        # The text of DECIMALs, with the decimals of their type
+        ("COUNT_IF(concat('x', dv) = concat('x', nd2))", "COUNT(*)"),
+        # An ORDER BY that calculates
+        ("quantile_cont(0.5 ORDER BY v + 0)", "quantile_cont(0.5 ORDER BY n + 0)"),
+        ("quantile_cont(0.5 ORDER BY tn + 0)", "quantile_cont(0.5 ORDER BY n::DOUBLE + 0)"),
+        # Integers from 2^53, which a DOUBLE doesn't tell from the next
+        ("COUNT_IF(big + 1 > nb)", "COUNT_IF(nb + 1 > nb)"),
+        ("SUM(big) - SUM(nb)", "SUM(nb) - SUM(nb)"),
+        # Compared with a UHUGEINT, which DuckDB compares with a HUGEINT as DOUBLEs
+        ("COUNT_IF(id = u)", "COUNT_IF((1152921504606846976 + i)::BIGINT = u)"),
+        # A sum of exact DECIMALs next to text, of which the DOUBLEs' sum isn't taken
+        ("SUM(dec) + SUM(x) FILTER (WHERE i > 0) - SUM(nd)", "SUM(x::INTEGER) FILTER (WHERE i > 0)"),
+        # Integers that a DOUBLE holds next to numbers that no other type holds
+        ("COUNT_IF(us * 2 > 1)", "COUNT_IF(IF(i = 0, 1e-05, 1700000000123456) * 2 > 1)"),
+        ("SUM(us) - 39 * 1700000000123456", "SUM(IF(i = 0, 1e-05, 1700000000123456)) - 39 * 1700000000123456"),
+        # Integers next to a NaN, which a DOUBLE holds
+        ("COUNT_IF(nan > 0)", "COUNT_IF(IF(i = 0, 'nan'::DOUBLE, i) > 0)"),
+        # The largest of VARIANTs that aren't a column, by their numbers
+        (
+            "MAX(m['k']) FILTER (WHERE variant_typeof(m['k']) <> 'VARCHAR')",
+            "MAX(IF(i % 3 = 0, n::INTEGER, n)) FILTER (WHERE i % 3 <> 2)",
+        ),
+    ],
+)
+def test_functions_of_variants_are_those_of_their_type(sql: str, typed: str) -> None:
+    """And of other columns as they are."""
+    columns = """(i * 0.5)::DECIMAL(6, 1) AS n, n::VARIANT AS v, n::DOUBLE::VARIANT AS w,
+        IF(i % 2 = 0, 1.5, 2.0)::DECIMAL(3, 1) AS d, IF(i = 0, 'x'::VARIANT, i::VARIANT) AS x,
+        [0.1::FLOAT::VARIANT, 0.1::DOUBLE::VARIANT, 'x'::VARIANT][i % 3 + 1] AS f,
+        (10::HUGEINT ** 24 * (i % 2 + 1))::HUGEINT AS nb, nb::VARIANT AS big,
+        (1152921504606846976 + i)::BIGINT::VARIANT AS id, (1152921504606846976 + i + 1)::UHUGEINT AS u,
+        (12345678901234.11 + i)::DECIMAL(20, 2) AS nd, nd::VARIANT AS dec,
+        (i * 0.5)::DECIMAL(8, 2) AS nd2, nd2::VARIANT AS dv, CAST(n AS VARCHAR)::VARIANT AS tn,
+        IF(i = 0, 1e-05::DOUBLE::VARIANT, 1700000000123456::VARIANT) AS us,
+        IF(i = 0, 'nan'::DOUBLE::VARIANT, i::VARIANT) AS nan,
+        MAP {'k': [n::INTEGER::VARIANT, n::DOUBLE::VARIANT, 'x'::VARIANT][i % 3 + 1]} AS m"""
+
+    assert _values(columns, [_aggregate(sql)]) == pytest.approx(_values(columns, [_aggregate(typed)]))
+
+
+@pytest.mark.parametrize(
+    ("number", "digits"),
+    [("1.5e20::DOUBLE", 21), ("1e-05::DOUBLE", 1), ("12345.5::DOUBLE", 5), ("1234567890123456789", 19)],
+)
+def test_the_digits_of_a_number_are_those_of_its_value(number: str, digits: int) -> None:
+    """Also of a float that DuckDB writes with an exponent."""
+    conn = duckdb.connect()
+    conn.execute(f"CREATE TABLE t AS SELECT {number}::VARIANT AS v")
+
+    (row,) = conn.execute(numbers_query(["v"], "t")).fetchall()
+
+    assert Numbers(*row).digits == digits
+
+
+def test_a_lookup_that_fails_is_the_check_s_error() -> None:
+    """E.g. of a lost connection, rather than a result of rounded ids."""
+    conn = duckdb.connect()
+    conn.execute("CREATE TABLE t AS SELECT (1234567890123456789 + i)::VARIANT AS v FROM range(9) r(i)")
+    check = ConditionCheck("", None, "t", "c", "v - 1234567890123456789 < 9")
+
+    class Lost:
+        """A connection that is lost while the numbers are looked up."""
+
+        def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+            return getattr(conn, name)
+
+        def execute(self, query: str, *args: Any) -> Any:  # noqa: ANN401
+            if "koality_kind_0" in query:
+                message = "IO Error: connection reset"
+                raise duckdb.IOException(message)
+            return conn.execute(query, *args)
+
+        sql = query = execute
+
+    result = check(Lost())  # ty: ignore[invalid-argument-type]
+
+    assert (result["RESULT"], "connection reset" in str(check.message)) == ("ERROR", True)
+
+
+def test_a_value_the_condition_leaves_out_is_no_error_of_the_lookup() -> None:
+    """Which would end the caller's transaction."""
+    conn = duckdb.connect()
+    conn.execute("CREATE TABLE t AS SELECT unnest(['1', '{bad']) AS x")
+    conn.execute("BEGIN")
+    condition = "CASE WHEN x = '1' THEN CAST(x AS JSON)::VARIANT + 1 = 2 ELSE TRUE END"
+
+    assert ConditionCheck("", None, "t", "c", condition)(conn)["VALUE"] == 1
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        # A CASE's VARIANT that is compared with text, whose conditions compare numbers
+        ("COUNT_IF(CASE WHEN v > 4.6 THEN 'high' ELSE v END = 'high')", 30),
+        ("COUNT_IF(COALESCE(NULLIF(v, 2), 'none') = 'none')", 1),
+        ("COUNT_IF(lower(CASE WHEN v > 4.6 THEN v END) IS NULL)", 10),
+        # An ordered-set aggregate's ORDER BY is its value
+        ("percentile_disc(0.5) WITHIN GROUP (ORDER BY v DESC)", 10),
+        ("percentile_cont(0.5) WITHIN GROUP (ORDER BY h) - 10000000000", 19.5),
+        # Integers whose product a BIGINT doesn't hold, and those next to an infinity, which is an error
+        ("SUM(h * h) - SUM((10000000000 + i)::HUGEINT * (10000000000 + i))", 0),
+        ("SUM(f - id) FILTER (WHERE i > 0)", 0),
+        ("COUNT_IF(i > 0 AND f - id = 0)", 39),
+        ("COUNT_IF(f - id = 0)", math.nan),
+        # FLOATs as their text, also next to DOUBLEs, as a SumCheck sums them
+        ("SUM(fl) - SUM(fo) + 40", 0),
+        ("COUNT_IF(fl * 10 = i * 2 OR fl * 10 = i)", 40),
+        # The most frequent of ids next to text and DOUBLEs, by their own values
+        ("MODE(w) FILTER (WHERE i < 6) - 1234567890123456789", 1),
+        # Next to a VARIANT that can't be looked up, e.g. of a volatile function
+        ("COUNT_IF(i > 0 AND f - id = 0 OR (CASE WHEN random() >= 0 THEN i END)::VARIANT = w)", 39),
+    ],
+)
+def test_sql_that_reads_variants_otherwise_is_as_of_their_numbers(sql: str, expected: float) -> None:
+    """Of numbers of one type, of several, next to text, or that no one type holds."""
+    columns = """(i * 0.5)::DOUBLE::VARIANT AS v, (10000000000 + i)::HUGEINT::VARIANT AS h,
+        1234567890123456789 + i AS id, IF(i = 0, 'inf'::DOUBLE::VARIANT, id::VARIANT) AS f,
+        IF(i % 2 = 0, (0.2 * i)::FLOAT::VARIANT, (0.1 * i)::DOUBLE::VARIANT) AS fl, (0.2 * i)::FLOAT::VARIANT AS fo,
+        CASE WHEN i = 0 THEN 'x'::VARIANT WHEN i IN (1, 2) THEN 1.5::DOUBLE::VARIANT
+            ELSE (id - i + 1)::VARIANT END AS w"""
+
+    (value,) = _values(columns, [_aggregate(sql)])
+
+    # NaN for an error: of an infinity read as an integer
+    assert value == pytest.approx(expected, nan_ok=True)
