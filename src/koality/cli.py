@@ -1628,6 +1628,18 @@ def _undefined_variables(database_setup: str, variables: dict[str, str]) -> list
     return list(dict.fromkeys(name for name in VARIABLE_PATTERN.findall(database_setup) if name not in variables))
 
 
+def _warn_of_undefined_variables(database_setup: str, variables: dict[str, str], needed_by: str) -> None:
+    """Warn of database_setup's ${VAR} placeholders that `variables` don't define, which `needed_by` needs."""
+    if undefined := _undefined_variables(database_setup, variables):
+        names = ", ".join(f"${{{name}}}" for name in undefined)
+        isnt, it = ("isn't", "it") if len(undefined) == 1 else ("aren't", "them")
+        click.echo(
+            f"Warning: database_setup's {names} {isnt} given (-dsv or DATABASE_SETUP_VARIABLES): "
+            f"{needed_by} need {it}.",
+            err=True,
+        )
+
+
 @cli.command()
 @click.option(
     "--config_path",
@@ -1742,16 +1754,10 @@ def validate(  # noqa: C901, PLR0912, PLR0915
     _echo_warnings(config)
     for warning in url_warnings(config):
         click.echo(f"Warning: {escape_control(warning)}", err=True)
-    if not connect_database and (undefined := _undefined_variables(config.database_setup, variables)):
+    if not connect_database:
         # A secret's value isn't needed to validate, e.g. in a pull request's job without secrets
         # (https://github.com/ottogroup/koality/issues/884)
-        names = ", ".join(f"${{{name}}}" for name in undefined)
-        isnt, it = ("isn't", "it") if len(undefined) == 1 else ("aren't", "them")
-        click.echo(
-            f"Warning: database_setup's {names} {isnt} given (-dsv or DATABASE_SETUP_VARIABLES): "
-            f"koality run and validate --connect need {it}.",
-            err=True,
-        )
+        _warn_of_undefined_variables(config.database_setup, variables, "koality run and validate --connect")
     if not any(bundle.checks for bundle in config.check_bundles):
         # Valid, but its run checks nothing (https://github.com/ottogroup/koality/issues/635)
         click.echo("Warning: The configuration has no checks, so its run checks nothing.", err=True)
@@ -1894,8 +1900,9 @@ def explain(  # noqa: C901, PLR0912
 
         0: The configuration was explained.
 
-        2: The configuration is invalid, a variable is undefined, a bundle or tag doesn't exist, or (with --connect)
-        database_setup fails or a query can't be planned (the explanation is still printed, with the error).
+        2: The configuration is invalid, a variable is undefined (of database_setup: only with --connect, a warning
+        without), a bundle or tag doesn't exist, or (with --connect) database_setup fails or a query can't be planned
+        (the explanation is still printed, with the error).
 
         130: Interrupted (143: by SIGTERM).
 
@@ -1928,7 +1935,11 @@ def explain(  # noqa: C901, PLR0912
             config_variables=config_variables,
             database_setup_variables=database_setup_variable,
             include_outside=include_outside,
+            # database_setup runs only with --connect (https://github.com/ottogroup/koality/issues/916)
+            require_variables=connect_database,
         )
+        if not connect_database:
+            _warn_of_undefined_variables(config.database_setup, variables, "koality run and explain --connect")
         # Before database_setup runs, so a mistyped --bundle doesn't wait for (or change) the database
         Selection(bundles, check_types, tags, exclude_tags).check(config, allow_empty=True)
         # Masking the variables' values in what it logs (https://github.com/ottogroup/koality/issues/469)
@@ -2677,7 +2688,8 @@ def print_config(
 
         0: The configuration was printed.
 
-        2: The configuration is invalid or can't be read, or a variable is undefined.
+        2: The configuration is invalid or can't be read, or a variable is undefined (of database_setup: only with
+        --show-secrets, a warning without).
 
     Usage examples:
 
@@ -2708,7 +2720,11 @@ def print_config(
             config_variables=config_variables,
             database_setup_variables=database_setup_variable,
             include_outside=include_outside,
+            # Its placeholders shown without --show-secrets (https://github.com/ottogroup/koality/issues/916)
+            require_variables=show_secrets,
         )
+        if not show_secrets:
+            _warn_of_undefined_variables(config.database_setup, variables, "koality run and print --show-secrets")
     except click.UsageError:
         raise
     except click.ClickException as e:

@@ -33,7 +33,7 @@ def _run(conn: duckdb.DuckDBPyConnection, accessor: str, *checks: dict[str, Any]
         ({"x": {"column": "nope", "value": "A"}}, "status"),
         ({"x": {"column": "amount", "value": "abc"}}, "status"),
         ({"d": {"column": "day_text", "value": "2024-01-10", "type": "date"}}, "status"),
-        ({"x": {"column": "amount > 0", "value": True}}, "status"),
+        ({"x": {"column": "amount >", "value": True}}, "status"),
         ({"x": {"column": "nope(amount)", "value": 1}}, "status"),
         ({"x": {"column": "CAST(amount AS decimla)", "value": 1}}, "status"),
         ({"d": {"column": "day_text", "value": "2024-01-10", "type": "date", "format": "%Y-%m-%d"}}, "status"),

@@ -88,6 +88,21 @@ def test_a_filter_above_a_number_on_a_float64_column_is_applied_in_duckdb(
     [
         ({"column": "amount % 2", "value": 1}, "none"),
         ({"column": "items[1]", "value": 1}, "none"),
+        # A comparison of its own, which BigQuery makes otherwise for NaN (https://github.com/ottogroup/koality/issues/871)
+        ({"column": "score > 0", "value": True}, "none"),
+        ({"column": "status != 'ok'", "value": True}, "none"),
+        ({"column": "amount > 0", "value": True}, "exact"),
+        ({"column": "amount + price > 0", "value": True}, "exact"),
+        ({"column": "abs(amount) BETWEEN 1 AND 2 AND amount IS DISTINCT FROM price", "value": True}, "exact"),
+        ({"column": "amount IN (1, 2)", "value": True}, "exact"),
+        ({"column": "_TABLE_SUFFIX >= '20240101'", "value": True}, "exact"),
+        ({"column": "SAFE_CAST(sku AS FLOAT64) > 0", "value": True}, "exact"),
+        ({"column": "nope > 0", "value": True}, "none"),
+        ({"column": "shop IN ('a', 'b')", "value": True}, "exact"),
+        ({"column": "status IN ('a', 'b')", "value": False}, "none"),
+        ({"column": "SAFE_DIVIDE(amount, 2) > 1", "value": True}, "exact"),
+        # A text in double quotes, BigQuery's SQL
+        ({"column": 'IF(shop = "x", 1, 0) = 1', "value": True}, "exact"),
         ({"column": "\"amount\" || '-'", "value": "1-"}, "none"),
         ({"column": 'ABS("amount")', "value": 1}, "none"),
         ({"column": 'CASE WHEN "amount" IS NULL THEN 1 END', "value": 1}, "none"),

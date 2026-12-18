@@ -1789,6 +1789,47 @@ def test_a_semicolon_ending_a_checks_query_is_rejected(check: dict, field: str) 
 
 
 @pytest.mark.parametrize(
+    ("check", "field"),
+    [
+        pytest.param({"filters": {"f": {"column": "amount -- note", "value": 0}}}, "filter 'f'", id="filter"),
+        pytest.param(
+            {
+                "check_type": "OccurrenceCheck",
+                "check_column": "a -- most frequent",
+                "max_or_min": "max",
+                "lower_threshold": None,
+                "upper_threshold": 5,
+            },
+            "check_column",
+            id="check column",
+        ),
+    ],
+)
+def test_a_line_comment_in_a_column_is_rejected(check: dict, field: str) -> None:
+    """It would hide the SQL the check writes after the column (https://github.com/ottogroup/koality/issues/916)."""
+    with pytest.raises(ValueError, match=f"{field}.*has a line comment, hiding the rest of the check's query"):
+        Config.model_validate(_semicolon_config(check))
+
+
+@pytest.mark.parametrize(
+    "column",
+    [
+        "amount /* note */",
+        "'--' || shop",
+        '"a--b"',
+        "amount - -1",
+        "amount -- the amount\n",
+        "a -- x\r\n + 1",
+        # BigQuery's literal, with an escaped quote
+        "REGEXP_REPLACE(shop, 'it\\'s -- x', '')",
+    ],
+)
+def test_a_column_without_a_line_comment_is_accepted(column: str) -> None:
+    """Not a block comment, `--` in a literal (BigQuery's too) or a name, two minus signs, a comment a line ends."""
+    Config.model_validate(_semicolon_config({"filters": {"f": {"column": column, "value": 0}}}))
+
+
+@pytest.mark.parametrize(
     "check",
     [
         pytest.param({"filters": {"f": {"column": '"a;b"', "value": True}}}, id="quoted name"),

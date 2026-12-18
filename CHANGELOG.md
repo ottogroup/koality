@@ -584,6 +584,23 @@ Types of changes:
 - A `MatchRateCheck`'s `check_column`, which only names the result, isn't fetched with a `database_accessor` any more:
   one that isn't a column of the left table was an `ERROR` there, but not without a `database_accessor`
   ([#870](https://github.com/ottogroup/koality/issues/870))
+- A column that's an expression with an operator (a check's, a filter's, a key or join column, `{column:...}`) is
+  written in parentheses, so a check reads it as one value next to its own operators. `NOT (id > 3)` or `a OR b` gave a
+  `NullRatioCheck`, `DuplicateCheck`, `DistinctRatioCheck`, `DriftCheck` or `ValueSetCheck`, and `id - 5` in a
+  placeholder (`{column:id - 5} * 2`), a wrong value without an error. A comparison works as a filter's column too
+  (`column: amount > 0`, `value: true`), applied in DuckDB only where the source may compare otherwise: NaN in
+  BigQuery, text by a collation in Redshift, Snowflake, MySQL or Postgres. The SQL of other columns stays as it was
+  ([#871](https://github.com/ottogroup/koality/issues/871))
+- A filter's column with `IS [NOT] DISTINCT FROM`, or a comparison with the operator `IN` or `NOT IN`
+  (`column: amount > 0`, `value: [false]`, `operator: IN`), is compared as a whole: it selected other rows without an
+  error, as `amount > (0 IN (FALSE))` ([#915](https://github.com/ottogroup/koality/issues/915))
+- A check of an expression (`check_column: upper(code)`) without a `metric_name` is named by its words
+  (`upper_code_null_ratio`): it was a parser error (one ending in a name, e.g. `items[1].x`, keeps that name). A
+  column with a `--` comment, which hid the rest of the check's query (an `ERROR`, or a `KeyError` traceback), is a
+  validation error. `koality print` (without `--show-secrets`) and `koality explain` (without `--connect`) warn of a
+  `-dsv` variable that isn't given, as `validate` does, instead of exiting with 2. `include: ["**/*.yaml"]` warns of a
+  symlink out of the configuration's directory that it leaves out, as `include: ["**"]` does
+  ([#916](https://github.com/ottogroup/koality/issues/916))
 - A `FreshnessCheck` of a `TIMESTAMPTZ_NS` column (DuckDB 2's timestamp with a time zone and nanoseconds, e.g. an Arrow
   one's, so likely Snowflake's `TIMESTAMP_LTZ` and `TIMESTAMP_TZ`) isn't an error any more, and it, a `LagCheck`, the
   diagnostics, `each` with `value: "*"` and a `result_table`'s `INSERT_TIMESTAMP` treat one as a `TIMESTAMPTZ`

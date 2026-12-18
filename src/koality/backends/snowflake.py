@@ -36,6 +36,8 @@ from koality.utils import (
     compares_text,
     fetch_rows,
     format_filter_value,
+    has_comparison,
+    is_duckdb_sql,
     literal_with,
     quote_identifier,
     quote_reserved,
@@ -483,11 +485,14 @@ class SnowflakeBackend(Backend):
         account, database, schema or table may set one, so such a filter is applied as SQL Server's are
         (https://github.com/ottogroup/koality/issues/756). `=`, `IN` and `LIKE` select DuckDB's rows and maybe more;
         they're "exact", so a check with one is computed at the source, by the collation
-        (https://github.com/ottogroup/koality/issues/508).
+        (https://github.com/ottogroup/koality/issues/508). So is a filter whose column has a comparison of its own
+        (`status != 'ok'`), which DuckDB can run, as it may compare text (https://github.com/ottogroup/koality/issues/871).
         """
         at_source = super().filter_at_source(config, table)
         column = config.get("column")
-        if at_source != "exact" or not compares_text(config) or config.get("operator", "=") in ("=", "IN", "LIKE"):
+        collated = compares_text(config) and config.get("operator", "=") not in ("=", "IN", "LIKE")
+        compared = isinstance(column, str) and has_comparison(column) and is_duckdb_sql(column)
+        if at_source != "exact" or not (collated or compared):
             return at_source
         kinds = None if table is None or not isinstance(column, str) else self._column_kinds(table)
         names = column_names(str(column))

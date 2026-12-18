@@ -187,6 +187,23 @@ def test_a_filter_on_a_division_is_applied_in_duckdb_only() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("column", "at_source"),
+    [
+        # Which Redshift may compare by a case-insensitive collation (https://github.com/ottogroup/koality/issues/871)
+        ("status != 'ok'", "none"),
+        ("amount > 0", "none"),
+        # Redshift's own SQL, which DuckDB can't run on the fetched rows
+        ("DATEDIFF(day, created_at, GETDATE()) < 30", "exact"),
+    ],
+)
+def test_a_filter_on_a_comparison_of_its_own_is_applied_in_duckdb(column: str, at_source: str) -> None:
+    """As a filter with the comparison's operator."""
+    backend = RedshiftBackend(duckdb.connect(), "rs", None)
+
+    assert backend.filter_at_source({"column": column, "value": True}, "sales.orders") == at_source
+
+
 def test_no_aggregate_is_computed_in_redshift() -> None:
     """Redshift's AVG keeps a DECIMAL's scale and an integer's type, so a check's rows are fetched instead."""
     checks = create_checks(

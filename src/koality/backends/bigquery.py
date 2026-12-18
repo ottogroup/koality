@@ -38,6 +38,7 @@ from koality.utils import (
     format_filter_value,
     literal_with,
     quote_reserved,
+    referenced_names,
     split_table_name,
     sql_literal,
     without_query_context,
@@ -498,6 +499,25 @@ class BigQueryBackend(Backend):
         filter on it is applied in DuckDB only then (`filter_at_source`).
         """
         return super().computes(expression, table) and not self._has_quoted_column(expression, table, unknown=False)
+
+    def compares_within(self, column: str, table: str | None = None) -> bool:
+        """Return whether a filter's `column` has a comparison BigQuery makes otherwise (see `SqlDialect`): with NaN.
+
+        Not one only of pseudo-columns (`_TABLE_SUFFIX >= '2024'`) or of columns known to be neither FLOAT64 nor
+        collated (`_column_kinds`), whose values it compares as DuckDB does; nor one with a part in double quotes, a
+        text in BigQuery's own SQL (`shop = "a"`), which `computes` rates (https://github.com/ottogroup/koality/issues/871).
+        """
+        if not super().compares_within(column, table) or any(
+            part.startswith('"') for part in QUOTED_ESCAPED.findall(column)
+        ):
+            return False
+        # The columns it reads, by DuckDB's parse, which can run it
+        names = (referenced_names(column) or frozenset()) - {name.lower() for name in self.pseudo_columns}
+        if not names:
+            return False
+        kinds = None if table is None else self._column_kinds(table)
+        known = [kinds[name] for name in names if name in kinds] if kinds is not None else []
+        return len(known) < len(names) or any(kinds_of & {"FLOAT64", "collated"} for kinds_of in known)
 
     def _has_quoted_column(self, column: str, table: str | None, *, unknown: bool = True) -> bool:
         """Return whether the expression `column` has a column of `table` in double quotes, not (only) texts.

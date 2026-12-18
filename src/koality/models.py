@@ -409,7 +409,7 @@ def _included_files(  # noqa: C901
         return include_outside or Path(os.path.realpath(file)).is_relative_to(root)
 
     def matched_inside(file: Path) -> bool:
-        # Of one a pattern matches by its name, not any symlink `**` finds: if outside, warned of
+        # Of one a pattern matches by its name, or a symlink `**` finds: if outside, warned of
         if inside(file):
             return True
         if file not in left_out:
@@ -466,9 +466,10 @@ def _matches(
 ) -> list[Path]:
     """Return what a glob pattern's `parts` match below the directory `start`, as `glob.glob(recursive=True)` does.
 
-    But each directory once per part, however many symlinks lead to it, and only those `inside` (one a part other than
-    `**` matches: `matched_inside`, which notes it if it isn't): `glob.glob` follows a symlink cycle until its paths get
-    too long, and a symlink to / through the whole file system (https://github.com/ottogroup/koality/issues/795).
+    But each directory once per part, however many symlinks lead to it, and only those `inside` (one a part matches or
+    a symlink `**` finds: `matched_inside`, which notes it if it isn't): `glob.glob` follows a symlink cycle until its
+    paths get too long, and a symlink to / through the whole file system
+    (https://github.com/ottogroup/koality/issues/795).
     """
     if parts[-1] == "**":
         # As glob: the files at any depth
@@ -476,7 +477,7 @@ def _matches(
     directories = [start] if _is_directory(start) else []
     for part in parts[:-1]:
         if part == "**":
-            directories = _with_subdirectories(directories, inside)
+            directories = _with_subdirectories(directories, inside, matched_inside)
             continue
         found: dict[object, Path] = {}
         for directory in directories:
@@ -496,10 +497,15 @@ def _is_directory(path: Path) -> bool:
     return os.path.isdir(path)  # noqa: PTH112
 
 
-def _with_subdirectories(directories: list[Path], inside: Callable[[Path], bool]) -> list[Path]:
+def _with_subdirectories(
+    directories: list[Path],
+    inside: Callable[[Path], bool],
+    matched_inside: Callable[[Path], bool],
+) -> list[Path]:
     """Return `directories` and all directories below them, hidden ones but for `directories` left out (as glob's **).
 
-    Each once, and a symlink's only if `inside` (see `_matches`).
+    Each once, and a symlink's only if `inside` (see `_matches`); one that isn't is noted (`matched_inside`), as a
+    pattern's other parts note one, whatever it points to (https://github.com/ottogroup/koality/issues/916).
     """
     found: dict[object, Path] = {}
     # In the order of their paths, so that a directory is found by the first of the paths to it
@@ -517,7 +523,10 @@ def _with_subdirectories(directories: list[Path], inside: Callable[[Path], bool]
                     continue
                 path = directory / entry.name
                 linked = entry.is_symlink() or entry.is_junction()
-                if (inside(path) and _is_directory(path)) if linked else entry.is_dir():
+                if linked and not inside(path):
+                    # Whatever it points to, which isn't read
+                    matched_inside(path)
+                elif _is_directory(path) if linked else entry.is_dir():
                     below.append(path)
         left += sorted(below, reverse=True)
     return list(found.values())
@@ -1670,6 +1679,8 @@ class _Check(_CheckDefaults):
     def validate_one_statement(self) -> Self:
         """Reject a semicolon in a column's or an expression's SQL, but in a quote or a comment, or trailing in `sql`.
 
+        And a column's `--` comment, which would hide the SQL the check writes after it (`_has_line_comment`).
+
         It would end the check's query, whose last statement's result the check would read instead of failing, e.g. a
         filter's `amount; SELECT 1` (https://github.com/ottogroup/koality/issues/760). A CustomSqlCheck's `sql`, a
         ConditionCheck's `condition` and a ReconciliationCheck's aggregates may end in one, which the check drops.
@@ -1701,7 +1712,37 @@ class _Check(_CheckDefaults):
                 )
                 msg = f"{field} ({text!r}) has a semicolon, which would end the check's query: {hint}"
                 raise ValueError(msg)
+        for field, text in texts:
+            # A column, which the check writes into its query with SQL after it
+            # (https://github.com/ottogroup/koality/issues/915, https://github.com/ottogroup/koality/issues/916)
+            if text is not None and field not in _SQL_EXPRESSIONS and _has_line_comment(text):
+                msg = f"{field} ({text!r}) has a line comment, hiding the rest of the check's query: use /* */"
+                raise ValueError(msg)
         return self
+
+
+def _has_line_comment(text: str) -> bool:
+    r"""Return whether the SQL `text` ends in a `--` comment, as DuckDB reads it: not in a literal or a quoted name.
+
+    Not one a line break ends, e.g. in a YAML block, which hides nothing after the column; nor one in what BigQuery,
+    with its backslash escapes, reads as a literal (`'it\'s -- x'`), where the column may be its SQL.
+    """
+    from koality.checks import _sql_parts  # noqa: PLC0415 - checks imports this module
+
+    try:
+        tokens = duckdb.tokenize(text)
+    except (duckdb.Error, TypeError, ValueError):
+        # Text DuckDB can't take, e.g. a lone surrogate
+        return False
+    encoded = text.encode()
+    as_duckdb = any(
+        type_ == duckdb.token_type.comment
+        and encoded[start : start + 2] == b"--"
+        and not re.search(rb"[\r\n]", encoded[start:])
+        for start, type_ in tokens
+    )
+    *_, (kind, last) = _sql_parts(text, backslash_escapes=True) or [("code", "")]
+    return as_duckdb and kind == "comment" and last.startswith("--") and not re.search(r"[\r\n]", last)
 
 
 def _ends_statement(text: str, readings: tuple[bool, ...], *, expression: bool) -> bool:

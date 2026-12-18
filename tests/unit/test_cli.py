@@ -173,6 +173,34 @@ class TestValidateCommand:
         assert result.exit_code == 2
         assert "Variable '${PG_PASSWORD}' is not defined" in result.output
 
+    @pytest.mark.parametrize(("command", "needing"), [("print", "--show-secrets"), ("explain", "--connect")])
+    def test_print_and_explain_warn_of_undefined_database_setup_variables(
+        self,
+        runner: CliRunner,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        command: str,
+        needing: str,
+    ) -> None:
+        """As validate does: database_setup doesn't run, or its placeholders are shown.
+
+        https://github.com/ottogroup/koality/issues/916
+        """
+        monkeypatch.delenv("DATABASE_SETUP_VARIABLES", raising=False)
+        config_path = tmp_path / "checks.yaml"
+        setup = "SET VARIABLE p = '${PG_PASSWORD}';"
+        config_path.write_text(VALID_CONFIG.replace("CREATE TABLE test_table AS SELECT 1 AS id;", setup))
+        args = [command, "--config_path", str(config_path)]
+
+        result = runner.invoke(cli, args)
+        assert result.exit_code == 0, result.output
+        warning = "Warning: database_setup's ${PG_PASSWORD} isn't given (-dsv or DATABASE_SETUP_VARIABLES): "
+        assert f"{warning}koality run and {command} {needing} need it." in result.output
+
+        result = runner.invoke(cli, [*args, needing])
+        assert result.exit_code == 2
+        assert "Variable '${PG_PASSWORD}' is not defined" in result.output
+
 
 class TestPrintCommand:
     """Tests for the print command."""
@@ -432,7 +460,7 @@ class TestPrintCommand:
         assert "Traceback" not in result.output
 
     def test_print_reports_an_undefined_variable(self, runner: CliRunner, tmp_path: Path) -> None:
-        """An undefined ${VAR} is reported, naming the variable, with exit code 2."""
+        """An undefined ${VAR} is reported, naming the variable, with exit code 2 where it's shown filled in."""
         config_path = tmp_path / "checks.yaml"
         config_path.write_text(
             'name: x\ndatabase_setup: "ATTACH \'${TOKEN}\' ${MISSING}"\ndatabase_accessor: ""\ndefaults: {}\n'
@@ -440,7 +468,10 @@ class TestPrintCommand:
             "      - {check_type: CountCheck, table: t, check_column: '*', lower_threshold: 1}\n",
         )
 
-        result = runner.invoke(cli, ["print", "--config_path", str(config_path), "-dsv", "TOKEN=value"])
+        result = runner.invoke(
+            cli,
+            ["print", "--config_path", str(config_path), "-dsv", "TOKEN=value", "--show-secrets"],
+        )
 
         assert result.exit_code == EXIT_ERROR
         assert "MISSING" in result.output
@@ -1750,7 +1781,7 @@ class TestDatabaseSetupVariables:
         assert "bigquery_db" in parsed["database_setup"]
 
     def test_print_with_undefined_variable_shows_error(self, runner: CliRunner, tmp_path: Path) -> None:
-        """Test print command with undefined variable shows error."""
+        """Test print command with undefined variable shows error, or without --show-secrets a warning."""
         config_yaml = dedent("""\
             name: test_config
             database_setup: |
@@ -1779,11 +1810,14 @@ class TestDatabaseSetupVariables:
                 "print",
                 "--config_path",
                 str(config_path),
+                "--show-secrets",
             ],
         )
         assert result.exit_code != 0
         assert "PROJECT_ID" in result.output
         assert "not defined" in result.output
+        result = runner.invoke(cli, ["print", "--config_path", str(config_path)])
+        assert (result.exit_code, "Warning: database_setup's ${PROJECT_ID} isn't given" in result.output) == (0, True)
 
     def test_print_without_variables_when_none_needed(self, runner: CliRunner, tmp_path: Path) -> None:
         """Test print command works without variables when none are referenced."""

@@ -26,6 +26,7 @@ from koality.executor import (
     _groups_of,
     _has_column,
     _inexact_readers,
+    _parsed_condition,
     _referenced_columns,
     _required_columns,
     _table_qualifiers,
@@ -866,6 +867,10 @@ BY_COLUMN_TYPE = {
     "unicode_float": {"column": "Größe", "operator": ">", "value": 1},
     # A FLOAT whose name differs from a citext column's only in case
     "case_float": {"column": '"Code"', "value": 0.1},
+    # A comparison of its own, as the filter's operator, with a literal as its value
+    # (https://github.com/ottogroup/koality/issues/871)
+    "citext_compared": {"column": "ci != 'ok'", "value": True},
+    "backslash_compared": {"column": "s = 'a\\b'", "value": True},
 }
 
 
@@ -875,7 +880,11 @@ BY_COLUMN_TYPE = {
     [
         ("duckdb", [], []),
         # In double precision (https://github.com/ottogroup/koality/issues/702)
-        ("mysql", ["float", "float_expression", "unicode_float", "case_float"], []),
+        (
+            "mysql",
+            ["float", "float_expression", "unicode_float", "case_float", "citext_compared", "backslash_compared"],
+            [],
+        ),
         # Also an ENUM, which it can't push (https://github.com/ottogroup/koality/issues/705); citext and character(n)
         # as a collation (https://github.com/ottogroup/koality/issues/706)
         (
@@ -889,6 +898,8 @@ BY_COLUMN_TYPE = {
                 "char_like",
                 "unicode_float",
                 "case_float",
+                "citext_compared",
+                "backslash_compared",
             ],
             ["citext_equal", "char_equal", "citext_like"],
         ),
@@ -2179,10 +2190,10 @@ def test_day_configs_of_a_date_filter_of_the_tables_only() -> None:
         ("ts::DATE -- local\n", {("ts",)}),
         ("ts::DATE -- local\r", {("ts",)}),
         ("(SELECT max(d) FROM t)", set()),
-        ("d ORDER BY 1", "more than one expression"),
-        ("d; SELECT 1", "more than one expression"),
+        ("d ORDER BY 1", 'syntax error at or near "ORDER"'),
+        ("d; SELECT 1", "a semicolon, which ends the run's statement"),
         ("d + $1", "a parameter, which the run doesn't set"),
-        ("amount > 0", "Chained comparisons are not supported, use AND to combine comparisons"),
+        ("amount > 0", {("amount",)}),
         ("SUM(amount)", "an aggregate or a window function, which a filter (WHERE) can't take"),
         ("row_number() OVER ()", "an aggregate or a window function, which a filter (WHERE) can't take"),
         ("list_sum(l) + greatest(1, 2)", {("l",)}),
@@ -2192,7 +2203,7 @@ def test_day_configs_of_a_date_filter_of_the_tables_only() -> None:
         ("lag(k)", "an aggregate or a window function, which a filter (WHERE) can't take"),
         ("unnest(l)", "an aggregate or a window function, which a filter (WHERE) can't take"),
         ("d -- why", "a line comment hides the rest of the run's line"),
-        ("d;", 'syntax error at or near "="'),
+        ("d;", "a semicolon, which ends the run's statement"),
         ("d; --", "a semicolon, which ends the run's statement"),
         ("replace(\"menge_ä\", ';', ',')", {("menge_ä",)}),
         ('concat("ä") -- c', "a line comment hides the rest of the run's line"),
@@ -2207,6 +2218,12 @@ def test_the_columns_an_expression_references(column: str, read: set[tuple[str, 
     https://github.com/ottogroup/koality/issues/616
     """
     assert _referenced_columns(column) == (read if isinstance(read, str) else frozenset(read))
+
+
+@pytest.mark.unit
+def test_a_column_duckdb_can_t_take_has_no_condition() -> None:
+    """A lone surrogate, which can't be encoded, isn't an error of the run (https://github.com/ottogroup/koality/issues/871)."""
+    assert _parsed_condition("a\ud800 + 1") is None
 
 
 @pytest.mark.unit

@@ -292,7 +292,7 @@ def test_a_column_qualified_with_its_table_is_looked_up_with_connect(tmp_path: P
 def test_a_filter_column_that_isn_t_valid_sql_is_reported_with_connect(tmp_path: Path) -> None:
     """Without an accessor, as DuckDB's parser reads it in the run: not as the column it starts with.
 
-    Its query is bound, and fails; one with more than one expression binds, but the run reads it otherwise
+    Its query is bound, and fails, also of more than one expression
     (https://github.com/ottogroup/koality/issues/616, https://github.com/ottogroup/koality/issues/650).
     """
     # A semicolon is the configuration's error (https://github.com/ottogroup/koality/issues/760)
@@ -310,19 +310,22 @@ def test_a_filter_column_that_isn_t_valid_sql_is_reported_with_connect(tmp_path:
     assert [line.split(": ", 1)[1] for line in output.splitlines()[1:]] == [
         "query errored with Parser Error: unterminated string literal",
         'query errored with Parser Error: syntax error at or near "x"',
-        "column 'amount LIMIT 1' of table 'orders' isn't valid SQL here: more than one expression",
+        'query errored with Parser Error: syntax error at or near "LIMIT"',
         'query errored with Parser Error: syntax error at or near "col"',
     ]
 
 
 def test_another_column_that_the_run_can_t_read_is_reported_with_connect(tmp_path: Path) -> None:
-    """A check column that is an expression, which the run can't read (it's in the metric's name too), and malformed
-    `{column:...}` placeholders of a CustomSqlCheck's sql, a ConditionCheck's condition and a ReconciliationCheck's
-    aggregate, as their queries fail to bind (https://github.com/ottogroup/koality/issues/616,
-    https://github.com/ottogroup/koality/issues/617, https://github.com/ottogroup/koality/issues/650).
+    """Malformed `{column:...}` placeholders: their queries fail to bind.
 
-    A date filter's column `CAST(d AS DATE)` that is also the check column binds, as in the run.
-    """  # noqa: D205
+    Of a CustomSqlCheck's sql, a ConditionCheck's condition and a ReconciliationCheck's aggregate
+    (https://github.com/ottogroup/koality/issues/616, https://github.com/ottogroup/koality/issues/617,
+    https://github.com/ottogroup/koality/issues/650).
+
+    A check column that is an expression, named by its words in the metric's name, binds
+    (https://github.com/ottogroup/koality/issues/916); so does a date filter's column `CAST(d AS DATE)` that is also
+    the check column, as in the run.
+    """
     checks = [
         {"check_type": "NullRatioCheck", "check_column": "CAST(amount AS INT)"},
         # Its check column the date filter's column, which isn't read as an expression there
@@ -345,7 +348,6 @@ def test_another_column_that_the_run_can_t_read_is_reported_with_connect(tmp_pat
     assert exit_code == EXIT_ERROR
     parser_error = "query errored with Parser Error:"
     assert _problems(output) == [
-        f"bundle 'orders', check 0 (NullRatioCheck): {parser_error} syntax error at or near \"(\"",
         f"bundle 'orders', check 2 (CustomSqlCheck): {parser_error} unterminated quoted identifier",
         f"bundle 'orders', check 3 (ConditionCheck): {parser_error} unterminated quoted identifier",
         f"bundle 'orders', check 4 (ReconciliationCheck): {parser_error} syntax error at or near \"amount\"",
@@ -528,7 +530,7 @@ def test_a_source_that_can_t_bind_has_its_columns_looked_up_by_name(tmp_path: Pa
         "check_column": "amount",
         "filters": {"f": {"column": "amount || d", "value": "x"}},
     }
-    # A comparison isn't one that a filter's value can be compared with
+    # Nor a comparison's (https://github.com/ottogroup/koality/issues/871)
     compared = {**filtered, "metric_name": "positive", "filters": {"f": {"column": "amount > 0", "value": True}}}
     executor = _executor(tmp_path, source, [*TYPE_AND_NAME_ERRORS, filtered, compared])
 
@@ -541,8 +543,7 @@ def test_a_source_that_can_t_bind_has_its_columns_looked_up_by_name(tmp_path: Pa
     finally:
         executor.duckdb_client.close()
 
-    missing = "bundle 'orders', check {} (NullRatioCheck): column '{}' not found in table 'orders'"
-    assert problems == [missing.format(1, "amout"), missing.format(len(TYPE_AND_NAME_ERRORS) + 1, "amount > 0")]
+    assert problems == ["bundle 'orders', check 1 (NullRatioCheck): column 'amout' not found in table 'orders'"]
 
 
 @pytest.mark.parametrize("method", ["bind", "columns"])

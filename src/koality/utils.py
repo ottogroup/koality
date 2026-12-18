@@ -6,6 +6,7 @@ import datetime as dt
 import difflib
 import functools
 import itertools
+import json
 import logging
 import math
 import os
@@ -290,7 +291,8 @@ def column_name_part(column: str) -> str:
 
     In a quoted name, characters other than letters, digits and underscores become underscores, and one starting with
     a digit gets a leading underscore, so that the metric name stays a name
-    (https://github.com/ottogroup/koality/issues/294).
+    (https://github.com/ottogroup/koality/issues/294). So in an expression whose last part isn't a name (`items[1].x`
+    keeps `x`), which is all of the name (https://github.com/ottogroup/koality/issues/916).
 
     Examples:
         >>> column_name_part('meta."x"')
@@ -299,8 +301,29 @@ def column_name_part(column: str) -> str:
         'my_amount'
         >>> column_name_part('"1st"')
         '_1st'
+        >>> column_name_part("upper(code)"), column_name_part("items[1].x")
+        ('upper_code', 'x')
 
     """
+    part = _last_name_part(column)
+    # As before where it's a name in DuckDB's SQL, the start of the metric name: also with `$`, `€` or a combining mark
+    if column == "*" or is_column_path(column) or _is_name_start(part):
+        return part
+    name = re.sub(r"\W+", "_", column).strip("_") or "expression"
+    return f"_{name}" if name[:1].isdigit() else name
+
+
+def _is_name_start(part: str) -> bool:
+    """Return whether DuckDB reads `part`, with a metric name's rest after it, as a name (`amount_€`, not `5`)."""
+    try:
+        return [type_ for _, type_ in duckdb.tokenize(f"{part}_x")] == [duckdb.token_type.identifier]
+    except (duckdb.Error, TypeError, ValueError):
+        # Text DuckDB can't take, e.g. a lone surrogate
+        return False
+
+
+def _last_name_part(column: str) -> str:
+    """Return the last part of `column`'s name, a quoted one's other characters as underscores (`column_name_part`)."""
     try:
         last = split_table_name(column)[-1]
     except ValueError:
@@ -1381,6 +1404,61 @@ def filter_values(config: Mapping[str, Any]) -> list[object]:
 QUOTED = re.compile(r"""'(?:[^']|'')*'|"(?:[^"]|"")*"|`[^`]*`""")
 # The same in SQL whose texts escape a quote with a backslash (`backslash_escapes`, BigQuery's: 'it\'s')
 QUOTED_ESCAPED = re.compile(r"""'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`[^`]*`""")
+#: `QUOTED`, or a comment: a line comment only if it ends in the column, as an open one hides what follows it
+QUOTED_OR_COMMENT = re.compile(QUOTED.pattern + r"|--[^\r\n]*[\r\n]|/\*.*?\*/", re.DOTALL)
+_BRACKETS = re.compile(r"\([^()\[\]{}]*\)|\[[^()\[\]{}]*\]|\{[^()\[\]{}]*\}")
+# Of a column whose quoted parts are \0 and whose brackets, with what's in them, are \1: a name, a struct field's path,
+# a call or something in brackets (`info.shop`, `lower(x)`, `items[1]`), but not an operator
+_OPERAND = re.compile(r"\s*(?:(?!NOT\x01)(?:[\w$]+|\0)|\x01)\x01*(?:\s*\.\s*(?:[\w$]+|\0)\x01*)*\s*", re.IGNORECASE)
+# Of the same: what isn't one value, and is only read as written, e.g. `SUM(DISTINCT amount)`, or not at all (`a, b`,
+# a row in parentheses, which is never NULL)
+_NO_VALUE = re.compile(
+    r"\s*(?:\*|(?:DISTINCT|ALL)\b)|.*(?:[,()\[\]{}]|[\s\0\x01](?:AS|ORDER\s+BY)\b"
+    r"|[\s\0\x01](?:(?:ASC|DESC)(?:\s+NULLS\s+\w+)?|NULLS\s+(?:FIRST|LAST))\s*\Z)",
+    re.IGNORECASE | re.DOTALL,
+)
+# A quoted part is a name of its own, not next to a word (`NOT"flag"`)
+_PATH = re.compile(r"\s*(?:[\w$]+|\0)(?:\s*\.\s*(?:[\w$]+|\0))*\s*")
+
+
+def is_column_path(column: str) -> bool:
+    """Return whether the configured `column` is a name or a struct field's path, not an expression.
+
+    Examples:
+        >>> [is_column_path(column) for column in ("shop", 'info."my shop"', "lower(shop)", "id + 1")]
+        [True, True, False, False]
+
+    """
+    return _PATH.fullmatch(QUOTED.sub("\0", column)) is not None
+
+
+def as_operand(column: str, *, strict: bool = False) -> str:
+    """Return the SQL `column` as it's written next to an operator: an expression with one of its own in parentheses.
+
+    `NOT a IS NULL` is `NOT (a IS NULL)`, and `a OR b = 1` is `a OR (b = 1)`, which is true whatever the other filters
+    (https://github.com/ottogroup/koality/issues/871). A name or a call stays as it is, and so does what isn't one value
+    (`DISTINCT a`, `a AS b`, `a, b`, `a ORDER BY b`), which only some SQL takes; but not if `strict` (e.g. a filter's
+    column, compared with its value), so that it's an error there, not read as another clause.
+
+    Examples:
+        >>> [as_operand(column) for column in ("shop", "info.shop", "lower(shop)", "NOT(a)", "a || b")]
+        ['shop', 'info.shop', 'lower(shop)', '(NOT(a))', '(a || b)']
+
+    """
+    return f"({column})" if _has_operator(column, strict=strict) else column
+
+
+def _has_operator(column: str, *, strict: bool = False) -> bool:
+    """Return whether the SQL `column` is an expression with an operator outside of any brackets (see `as_operand`)."""
+    text = QUOTED_OR_COMMENT.sub(lambda match: "\0" if match[0][0] in "'\"`" else " ", column)
+    # Hides what follows, also a closing parenthesis: its query fails, not read otherwise
+    if "--" in text:
+        return True
+    while (without := _BRACKETS.sub("\x01", text)) != text:
+        text = without
+    return bool(text.strip()) and not _OPERAND.fullmatch(text) and (strict or not _NO_VALUE.match(text))
+
+
 # A quoted name (in double quotes or backticks) or a word of a filter's column, which may be an expression
 _COLUMN_NAME = re.compile(r'"((?:[^"]|"")*)"|`((?:[^`\\]|\\.)*)`|([^\W\d][\w$]*)')
 _WORD = re.compile(r"[^\W\d][\w$]*")
@@ -1450,6 +1528,96 @@ def evaluates_unsized(expression: str) -> bool:
     return not _UNSIZED_WORDS.search(expression) and all(
         _SIZED_CALLS.fullmatch(call) for call in _SQL_CALL.findall(expression)
     )
+
+
+@functools.lru_cache(maxsize=1024)
+def is_duckdb_sql(expression: str) -> bool:
+    """Return whether DuckDB can run the SQL `expression`: it parses it as one value and has each function it calls."""
+    try:
+        with duckdb.connect() as connection:
+            parsed = connection.execute("SELECT json_serialize_sql(CAST(? AS VARCHAR))", [f"SELECT ({expression})"])
+            (serialized,) = parsed.fetchone() or ("",)
+            functions = {name.lower() for name in re.findall(r'"function_name":"([^"]*)"', serialized)}
+            found = connection.execute(
+                "SELECT COUNT(DISTINCT function_name) FROM duckdb_functions() WHERE list_contains(?, function_name)",
+                [sorted(functions)],
+            ).fetchone()
+    except duckdb.Error:
+        return False
+    # Not e.g. BigQuery's `x IN UNNEST([...])`: DuckDB's UNNEST isn't a value
+    return serialized.startswith('{"error":false') and found == (len(functions),) and "unnest" not in functions
+
+
+#: DuckDB's functions of LIKE, ILIKE, GLOB and SIMILAR TO (`has_comparison`)
+_COMPARING_FUNCTIONS = frozenset(
+    {"~~", "!~~", "~~*", "!~~*", "~~~", "!~~~", "like_escape", "not_like_escape", "ilike_escape", "not_ilike_escape"}
+    | {"regexp_full_match"},
+)
+
+
+def has_comparison(expression: str) -> bool:
+    """Return whether the SQL `expression` is a comparison (`amount > 0`, `shop IN ('a')`) by DuckDB's parse.
+
+    Or one of them with AND, OR or NOT, but not a value compared within (`CASE WHEN amount > 0 THEN 1 END`, `data->>'a'`
+    or `position('-' IN code)`); not SQL DuckDB can't parse.
+
+    Examples:
+        >>> has_comparison("amount > 0 AND NOT shop LIKE 'a%'"), has_comparison("CASE WHEN a > 0 THEN 1 END")
+        (True, False)
+
+    """
+    root = _parsed_value(expression)
+    return root is not None and _compares(root)
+
+
+def referenced_names(expression: str) -> frozenset[str] | None:
+    """Return the lower-cased names of the columns (or a struct's fields: the last part) the SQL `expression` reads.
+
+    By DuckDB's parse, so not its keywords, functions or literals; None if DuckDB can't parse it.
+
+    Examples:
+        >>> sorted(referenced_names("abs(amount) > 0 AND info.Code IN ('a')"))
+        ['amount', 'code']
+
+    """
+    root = _parsed_value(expression)
+    if root is None:
+        return None
+    names: set[str] = set()
+    left: list[object] = [root]
+    while left:
+        node = left.pop()
+        if isinstance(node, list):
+            left += node
+        elif isinstance(node, dict):
+            if node.get("class") == "COLUMN_REF" and node.get("column_names"):
+                names.add(str(node["column_names"][-1]).lower())
+            else:
+                left += node.values()
+    return frozenset(names)
+
+
+@functools.lru_cache(maxsize=1024)
+def _parsed_value(expression: str) -> dict[str, Any] | None:
+    """Return DuckDB's parse (`json_serialize_sql`) of the SQL `expression` as one value; None if it can't parse it."""
+    try:
+        with duckdb.connect() as connection:
+            parsed = connection.execute("SELECT json_serialize_sql(CAST(? AS VARCHAR))", [f"SELECT ({expression})"])
+            (serialized,) = parsed.fetchone() or ("{}",)
+        root = json.loads(serialized)["statements"][0]["node"]["select_list"][0]
+    except (duckdb.Error, ValueError, KeyError, IndexError, TypeError):
+        return None
+    return root if isinstance(root, dict) else None
+
+
+def _compares(node: dict[str, Any]) -> bool:
+    """Return whether DuckDB's parsed expression `node` is a comparison, or one of them with AND, OR or NOT."""
+    class_, type_ = node.get("class"), node.get("type")
+    if class_ in ("COMPARISON", "BETWEEN") or type_ in ("COMPARE_IN", "COMPARE_NOT_IN"):
+        return True
+    if class_ == "CONJUNCTION" or type_ == "OPERATOR_NOT":
+        return any(_compares(child) for child in node.get("children") or [] if isinstance(child, dict))
+    return class_ == "FUNCTION" and str(node.get("function_name", "")).lower() in _COMPARING_FUNCTIONS
 
 
 class SqlDialect:
@@ -1550,13 +1718,17 @@ class SqlDialect:
         is "wider" with `=`, `IN` or `LIKE`, else "none": e.g. `!= 'ok'` would drop 'OK' there
         (https://github.com/ottogroup/koality/issues/526). Where NaN isn't the largest value (`nan_is_largest`), a
         filter with a NaN value is "none": NaN equals itself in DuckDB, not e.g. in BigQuery
-        (https://github.com/ottogroup/koality/issues/754); so is one on an expression that the source's rows may give
+        (https://github.com/ottogroup/koality/issues/754), and so is a column with a comparison of its own
+        (`amount > 0`) at such a source or one comparing text by a collation
+        (https://github.com/ottogroup/koality/issues/871); so is one on an expression that the source's rows may give
         another value as scanned (`evaluates`, but a date filter's), or that its SQL computes otherwise
         (`computes`, https://github.com/ottogroup/koality/issues/860). Every other filter is "exact".
         """
         if config.get("type") != "date" and not self.computes(str(config.get("column", "")), table):
             return "none"
         if config.get("type") != "date" and not self.evaluates(str(config.get("column", ""))):
+            return "none"
+        if config.get("type") != "date" and self.compares_within(str(config.get("column", "")), table):
             return "none"
         if not self.nan_is_largest and any(isinstance(v, float) and math.isnan(v) for v in filter_values(config)):
             return "none"
@@ -1572,6 +1744,16 @@ class SqlDialect:
         """
         return False
 
+    def compares_within(self, column: str, table: str | None = None) -> bool:  # noqa: ARG002
+        """Return whether a filter's `column` has a comparison of its own (`amount > 0`) the source may make otherwise.
+
+        Where NaN isn't the largest value or text is compared by a collation, as the filter's own operator would be
+        (https://github.com/ottogroup/koality/issues/871).
+        """
+        differs = not self.nan_is_largest or not self.compares_text_exactly
+        # Not the source's own SQL, which DuckDB can't apply to the fetched rows (e.g. Redshift's GETDATE())
+        return differs and has_comparison(column) and is_duckdb_sql(column)
+
     def column(self, column: str) -> str:
         """Return a configured column as this SQL names it: a DuckDB keyword quoted (see `quote_reserved`).
 
@@ -1579,6 +1761,12 @@ class SqlDialect:
         this.
         """
         return quote_reserved(column)
+
+    def operand(self, column: str, *, strict: bool = False) -> str:
+        """Return a configured column (`column`) as it's written next to an operator (`as_operand`)."""
+        # By the column as configured: a source may quote its texts otherwise
+        name = self.column(column)
+        return f"({name})" if _has_operator(column, strict=strict) else name
 
     def type_of(self, column: str) -> str | None:  # noqa: ARG002
         """Return the DuckDB type of `column` (SQL) of the table this dialect is for (`for_table`); None if not known.
