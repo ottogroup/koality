@@ -426,8 +426,8 @@ class _Rewriter:
         """
         types = _narrower(type_)
         read_as = types[min(step, len(types) - 1)]
-        # Not a DECIMAL rounded to a DOUBLE
-        return number_as(leaf, read_as, self.cast, checked=read_as != type_)
+        # Not a DECIMAL rounded to a DOUBLE, nor a long id of a row added since (https://github.com/ottogroup/koality/issues/923)
+        return number_as(leaf, read_as, self.cast, checked=read_as != type_ or read_as == "DOUBLE")
 
     def _cast(  # noqa: C901, PLR0911, PLR0912 - one per kind of node
         self,
