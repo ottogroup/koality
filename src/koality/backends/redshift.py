@@ -273,8 +273,8 @@ class RedshiftBackend(Backend):
     # A database or column can be CASE_INSENSITIVE, and Redshift ignores trailing blanks when it compares text
     compares_text_exactly = False
     counts_distinct_exactly = False
-    # Integers are divided without a fraction, and an array's first element is its 0th: any subscript but a key in
-    # quotes (`['a']`, without its quoted part)
+    # Integers are divided without a fraction, and an array's first element is its 0th: any bracket but a key in quotes
+    # (`['a']`, without its quoted part), as Redshift has no list in brackets (`[1, 2]`, DuckDB's)
     computes_otherwise = re.compile(r"/|\[(?!\s*\])")
 
     @property

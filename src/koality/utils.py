@@ -1610,6 +1610,45 @@ def _parsed_value(expression: str) -> dict[str, Any] | None:
     return root if isinstance(root, dict) else None
 
 
+def has_index_subscript(expression: str, positions: frozenset[str] = frozenset()) -> bool | None:
+    """Return whether the SQL `expression` takes an array's element (or a slice) by an index, by DuckDB's parse.
+
+    A subscript is an operator on an expression (`items[1]`, `items[i]`, `items[1:2]`), but not by a key in quotes
+    (`payload['shop']`) or by a function of `positions` that says where it counts from (BigQuery's `ORDINAL(1)`); a
+    list (`[1, 2]`, `x IN UNNEST(['DE', 'AT'])`) isn't one (https://github.com/ottogroup/koality/issues/930). None if
+    DuckDB can't parse it (e.g. BigQuery's `items[OFFSET(0)]`).
+
+    Examples:
+        >>> [has_index_subscript(e) for e in ("items[1]", "payload['shop']", "x IN UNNEST(['DE', 'AT'])")]
+        [True, False, False]
+
+    """
+    root = _parsed_value(expression)
+    if root is None:
+        return None
+    left: list[object] = [root]
+    while left:
+        node = left.pop()
+        if isinstance(node, list):
+            left += node
+        elif isinstance(node, dict):
+            if node.get("type") in ("ARRAY_EXTRACT", "ARRAY_SLICE") and any(
+                not _is_position(child, positions) for child in (node.get("children") or [])[1:]
+            ):
+                return True
+            left += node.values()
+    return False
+
+
+def _is_position(node: object, positions: frozenset[str]) -> bool:
+    """Return whether DuckDB's parsed index `node` is a key in quotes or a call of one of the functions `positions`."""
+    if not isinstance(node, dict):
+        return False
+    if node.get("class") == "CONSTANT":
+        return (node.get("literal") or {}).get("kind") == "STRING"
+    return node.get("class") == "FUNCTION" and str(node.get("function_name")).lower() in positions
+
+
 def _compares(node: dict[str, Any]) -> bool:
     """Return whether DuckDB's parsed expression `node` is a comparison, or one of them with AND, OR or NOT."""
     class_, type_ = node.get("class"), node.get("type")
@@ -1642,6 +1681,11 @@ class SqlDialect:
     #: Matches an expression (without its quoted parts) this SQL computes otherwise than DuckDB, or not at all, e.g. an
     #: integer's division: see `computes`
     computes_otherwise: re.Pattern[str] | None = None
+    #: Whether an array's first element is its 0th, not its 1st as in DuckDB: an expression with a subscript by an index
+    #: is computed otherwise (`computes`, `has_index_subscript`), but by a function of `element_positions`
+    counts_elements_from_zero: bool = False
+    #: Functions (lowercase) of an index that say where it counts from, e.g. BigQuery's ORDINAL(1)
+    element_positions: frozenset[str] = frozenset()
     #: Whether `try_cast` converts text as DuckDB's TRY_CAST does. A source where it doesn't (e.g. BigQuery, whose
     #: SAFE_CAST of '2024-01-10 08:00' to a DATE is NULL) computes no check with a `cast` at the source
     #: (https://github.com/ottogroup/koality/issues/455)
@@ -1682,12 +1726,24 @@ class SqlDialect:
     def computes(self, expression: str, table: str | None = None) -> bool:  # noqa: ARG002
         """Return whether this SQL computes `expression` (a column of a check or a filter on `table`) as DuckDB does.
 
-        Not one `computes_otherwise` matches: a filter on it is applied in DuckDB only (`filter_at_source`,
-        https://github.com/ottogroup/koality/issues/860), and a check of it computed in DuckDB on fetched rows
-        (`DataQualityCheck.source_name`, https://github.com/ottogroup/koality/issues/883).
+        Not one `computes_otherwise` matches, nor one with an array's element by an index where the first is the 0th
+        (`counts_elements_from_zero`, `has_index_subscript`; in SQL DuckDB can't parse, any bracket): a filter on it is
+        applied in DuckDB only (`filter_at_source`, https://github.com/ottogroup/koality/issues/860), and a check of it
+        computed in DuckDB on fetched rows (`DataQualityCheck.source_name`, https://github.com/ottogroup/koality/issues/883).
         """
         quoted = QUOTED_ESCAPED if self.backslash_escapes else QUOTED
-        return self.computes_otherwise is None or not self.computes_otherwise.search(quoted.sub("", expression))
+        code = quoted.sub("", expression)
+        if self.computes_otherwise is not None and self.computes_otherwise.search(code):
+            return False
+        if not self.counts_elements_from_zero:
+            return True
+        if self.backslash_escapes:  # its texts as DuckDB parses them: only whether one is a key matters
+            expression = quoted.sub(lambda text: text[0] if text[0].startswith("`") else "''", expression)
+        subscript = has_index_subscript(expression, self.element_positions)
+        if subscript is None:  # not DuckDB's SQL: any bracket may be one, but `[]` or one of `element_positions`
+            positions = "".join(rf"|\s*{re.escape(name)}\s*\(" for name in sorted(self.element_positions))
+            subscript = re.search(rf"\[(?!\s*\]{positions})", code, re.IGNORECASE) is not None
+        return not subscript
 
     def evaluates(self, expression: str) -> bool:
         """Return whether the source's rows give `expression` (a column or an aggregate) the right value as scanned."""

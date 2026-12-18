@@ -306,9 +306,10 @@ class SnowflakeBackend(Backend):
     # DOUBLE is a synonym of FLOAT (https://github.com/ottogroup/koality/issues/752)
     float_one = "CAST(1 AS DOUBLE)"
     float_zero = "CAST(0 AS DOUBLE)"
-    # Numbers are divided to 6 decimals, and an array's first element is its 0th: any subscript but a key in quotes
-    # (`['a']`, without its quoted part)
-    computes_otherwise = re.compile(r"/|\[(?!\s*\])")
+    # Numbers are divided to 6 decimals
+    computes_otherwise = re.compile(r"/")
+    # An array's first element is its 0th
+    counts_elements_from_zero = True
     #: Seconds after which a failed lookup of a table's column types is tried again
     TYPES_RETRY_DELAY: ClassVar[float] = 60.0
     # The table it writes SQL on, see `for_table`

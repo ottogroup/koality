@@ -591,9 +591,11 @@ class BigQueryBackend(Backend):
 
     # MIN returns NaN if any value is NaN, and a comparison with NaN is false
     nan_is_largest = False
-    # It has no operator %, ^ is an exclusive or, and an array's first element is its 0th: any subscript but
-    # OFFSET(...) or ORDINAL(...), or a key in quotes (`['a']`, without its quoted part)
-    computes_otherwise = re.compile(r"%|\^|\[(?!\s*\]|\s*(?:SAFE_)?(?:OFFSET|ORDINAL)\s*\()", re.IGNORECASE)
+    # It has no operator %, and ^ is an exclusive or
+    computes_otherwise = re.compile(r"%|\^")
+    # An array's first element is its 0th, but by ORDINAL(...)
+    counts_elements_from_zero = True
+    element_positions = frozenset({"offset", "ordinal", "safe_offset", "safe_ordinal"})
 
     def date_column(self, column: str, date_format: str | None = None) -> str:
         """Return `column` converted to a date, as BigQuery's SQL writes `SqlDialect.date_column`.
