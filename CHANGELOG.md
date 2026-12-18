@@ -1301,6 +1301,10 @@ what's new in this release is part of its entry, by its link.
   collection, as did a check reading a `VARIANT`'s numbers with its connection; many runs in one process could reach
   macOS's 4,096 threads. Nor does the progress bar's thread keep the first run's connection on a free-threaded Python
   ([#943](https://github.com/ottogroup/koality/issues/943))
+- Redshift: a filter on an expression with a single-quoted text with a backslash (`LENGTH(CONCAT(sku, '\\'))`), which
+  Redshift reads as an escape and DuckDB as itself, is applied in DuckDB only, on the rows fetched without it; it was
+  sent to Redshift too, selecting the rows of both readings. So is one with an `E'...'` text with a backslash; not
+  `$$...$$` or SQL DuckDB can't run ([#949](https://github.com/ottogroup/koality/issues/949))
 
 ### Security
 

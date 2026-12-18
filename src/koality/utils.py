@@ -1614,8 +1614,9 @@ def is_duckdb_sql(expression: str) -> bool:
 def reads_texts_otherwise(expression: str, lexer: str) -> bool:
     r"""Return whether the SQL `expression` has a text the source (`lexer`, `SqlDialect.sql_lexer`) reads otherwise.
 
-    A single-quoted text with a backslash, which BigQuery and Snowflake read as an escape (`'\\d'` is `\d`), DuckDB
-    as itself; or in BigQuery a triple-quoted one (`'''a'''` is `a`, `'a'` in DuckDB). Not Snowflake's `$$...$$` or a
+    A single-quoted text with a backslash, which BigQuery, Snowflake and Redshift read as an escape (`'\\d'` is `\d`),
+    DuckDB as itself; or in BigQuery a triple-quoted one (`'''a'''` is `a`, `'a'` in DuckDB); or in Redshift an `E'...'`
+    one, which AWS doesn't document (https://github.com/ottogroup/koality/issues/949). Not Snowflake's `$$...$$` or a
     name in quotes, without escapes, nor a comment; nor one of SQL that DuckDB can't run (`is_duckdb_sql`), which only
     the source computes: e.g. Snowflake's `payload['it\'s']`, or BigQuery's raw text `r'\d'` (read as written, but a
     cast to a type `r` in DuckDB) (https://github.com/ottogroup/koality/issues/938).
@@ -1631,7 +1632,8 @@ def reads_texts_otherwise(expression: str, lexer: str) -> bool:
 
     for kind, text in _sql_parts(expression, lexer=lexer):
         escaped = "\\" in text or (lexer == "bigquery" and text.startswith("'''"))
-        if kind == "literal" and text.startswith("'") and escaped:
+        single_quoted = text.startswith("'") or (lexer == "redshift" and text[:2] in ("e'", "E'"))
+        if kind == "literal" and single_quoted and escaped:
             return is_duckdb_sql(expression)
     return False
 
@@ -1763,7 +1765,8 @@ class SqlDialect:
         """Return how a user's SQL in this dialect is split into code, texts and comments: "duckdb" or "bigquery".
 
         "bigquery" (triple-quoted texts, `#` comments) with `backslash_escapes`; Snowflake's is "snowflake"
-        (https://github.com/ottogroup/koality/issues/932).
+        (https://github.com/ottogroup/koality/issues/932), Redshift's "redshift", split as "duckdb"
+        (https://github.com/ottogroup/koality/issues/949).
         """
         return "bigquery" if self.backslash_escapes else "duckdb"
 

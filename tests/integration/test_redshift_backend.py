@@ -125,6 +125,37 @@ def test_a_filter_value_with_a_question_mark_and_a_backslash(client: duckdb.Duck
     assert [result["VALUE"] for result in executor.result_dicts] == [1.0]
 
 
+def test_a_filter_on_a_text_with_a_backslash_is_applied_in_duckdb(client: duckdb.DuckDBPyConnection) -> None:
+    r"""`'\\'` is one backslash in Redshift, two in DuckDB: the filter isn't sent, DuckDB applies it to fetched rows.
+
+    The stand-in reads the text as DuckDB does, so that it's not sent is what's checked
+    (https://github.com/ottogroup/koality/issues/949).
+    """
+    queries: list[str] = []
+
+    class Recording(RedshiftBackend):
+        def query(self, sql: str) -> duckdb.DuckDBPyRelation:
+            queries.append(sql)
+            return super().query(sql)
+
+    executor = _executor(
+        client,
+        [{"check_type": "CountCheck", "check_column": "*", "lower_threshold": 1}],
+        filters={
+            "day": {"column": "d", "value": "2024-01-10", "type": "date"},
+            "length": {"column": r"LENGTH(CONCAT(sku, '\\'))", "value": 4},
+        },
+    )
+    executor.backend = Recording(client, "rs", executor.backend.database_provider)
+    executor.run()
+
+    assert not executor.check_errored, executor.result_dicts
+    # A1, B2 and B2, each with DuckDB's two backslashes
+    assert [result["VALUE"] for result in executor.result_dicts] == [3.0]
+    assert queries
+    assert not any("\\" in sql for sql in queries), queries
+
+
 def test_source_queries_run_in_redshift(client: duckdb.DuckDBPyConnection) -> None:
     """A FreshnessCheck's latest value, a DateGapCheck's rows per day, a SchemaCheck's types from SVV_ALL_COLUMNS."""
     executor = _executor(
