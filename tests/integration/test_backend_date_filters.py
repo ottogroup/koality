@@ -1,6 +1,7 @@
 # Copyright (c) 2026 koality maintainers
 """Integration tests: date filters in the fetch query are written by the source's backend."""
 
+import itertools
 from typing import ClassVar
 
 import duckdb
@@ -9,6 +10,7 @@ import pytest
 from koality.backends import BigQueryBackend, DuckDBBackend, register_backend
 from koality.executor import CheckExecutor
 from koality.models import Config, DatabaseProvider
+from koality.utils import DUCKDB_DIALECT, TypedDialect
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("no_installed_plugins")]
 
@@ -139,11 +141,11 @@ def test_backend_writes_date_filters_in_the_fetch_query(registry: None) -> None:
 
 
 @pytest.mark.parametrize("accessor", ["src", ""])
-def test_a_date_column_is_compared_as_it_is_a_timestamp_cast(accessor: str) -> None:
+def test_a_date_column_is_compared_as_it_is_a_timestamp_as_a_range(accessor: str) -> None:
     """A DATE column's day isn't cast, which a source sent the query whole couldn't use an index for.
 
     E.g. MySQL's, sent `CAST(day AS DATE) = DATE '...'` (https://github.com/ottogroup/koality/issues/920); a TIMESTAMP's
-    is cast.
+    is the range of the day (https://github.com/ottogroup/koality/issues/937).
     """
     client = duckdb.connect()
     client.execute("ATTACH ':memory:' AS src")
@@ -182,4 +184,91 @@ def test_a_date_column_is_compared_as_it_is_a_timestamp_cast(accessor: str) -> N
     assert [(result["METRIC_NAME"], result["VALUE"]) for result in results] == [("amount_avg", 3.0), ("row_count", 3.0)]
     average, count = (" ".join(check.query.split()) for check in executor.checks)
     assert "WHERE d = DATE '2024-01-10'" in average
-    assert "CAST(ts AS DATE) = DATE '2024-01-10'" in count
+    assert "WHERE (ts >= TIMESTAMP '2024-01-10' AND ts < TIMESTAMP '2024-01-11')" in count
+
+
+# Of each day around midnight: its last microsecond (millisecond, second for the coarser types), its midnight and the
+# next instant, noon; on days of a change of the clocks in Europe/Berlin, America/Santiago (no midnight on 2024-09-08)
+# and America/Havana (two on 2024-11-03), the first and last days, infinity and NULL
+_EDGE_DAYS = ["2024-03-31", "2024-09-08", "2024-11-03", "2024-01-10", "0001-01-01", "9999-12-31"]
+_EDGE_ROWS = """
+CREATE TABLE stamps AS
+WITH days(day) AS (SELECT unnest([{days}]::DATE[])),
+     offsets(o) AS (SELECT unnest([-1000000, -1000, -1, 0, 1, 1000, 43200000000, 86400000000 - 1]))
+SELECT CAST(day AS TIMESTAMP) + to_microseconds(o) AS ts FROM days, offsets
+WHERE CAST(day AS TIMESTAMP) + to_microseconds(o) < TIMESTAMP '10000-01-01'
+UNION ALL SELECT unnest(['infinity', '-infinity', NULL]::TIMESTAMP[]);
+ALTER TABLE stamps ADD COLUMN ts_s TIMESTAMP_S;
+ALTER TABLE stamps ADD COLUMN ts_ms TIMESTAMP_MS;
+UPDATE stamps SET ts_s = CAST(ts AS TIMESTAMP_S), ts_ms = CAST(ts AS TIMESTAMP_MS);
+"""
+
+
+@pytest.mark.parametrize("time_zone", ["UTC", "Europe/Berlin", "America/Santiago", "America/Havana", "Pacific/Apia"])
+def test_a_timestamp_s_day_as_a_range_selects_the_rows_of_its_cast(time_zone: str) -> None:
+    """A date filter on a TIMESTAMP is a range of it, which selects the rows its cast to DATE does, in any time zone.
+
+    By each operator and day, of TIMESTAMP, TIMESTAMP_S and TIMESTAMP_MS, a NULL value and a window's BETWEEN too
+    (https://github.com/ottogroup/koality/issues/937).
+    """
+    client = duckdb.connect()
+    client.execute(f"SET TimeZone = '{time_zone}'")
+    client.execute(_EDGE_ROWS.format(days=", ".join(f"'{day}'" for day in _EDGE_DAYS)))
+    types = dict(
+        client.execute("SELECT column_name, data_type FROM duckdb_columns() WHERE table_name = 'stamps'").fetchall(),
+    )
+    typed = TypedDialect(types.get)
+    comparisons = [
+        *itertools.product(["=", "!=", "<", "<=", ">", ">="], [*_EDGE_DAYS, "2024-09-07", "2024-11-02"]),
+        ("=", None),
+        ("!=", None),
+        ("BETWEEN", ("2024-03-31", "2024-09-08")),
+        ("BETWEEN", ("2024-09-08", "2024-03-31")),
+        ("BETWEEN", (None, "2024-11-03")),
+        ("BETWEEN", ("0001-01-01", "9999-12-31")),
+    ]
+    ranges = 0
+    for column, (operator, value) in itertools.product(types, comparisons):
+        as_range = typed.day_condition(column, operator, value)
+        as_cast = DUCKDB_DIALECT.day_condition(column, operator, value)
+        ranges += "CAST(" not in as_range
+        selected = [
+            client.execute(f"SELECT list(ts ORDER BY ts) FROM stamps WHERE {condition}").fetchone()  # noqa: S608
+            for condition in (as_range, as_cast)
+        ]
+
+        assert selected[0] == selected[1], (as_range, as_cast)
+    # Each but those of 9999-12-31, which has no next day to end its range
+    assert ranges == len(types) * (len(comparisons) - 7)
+
+
+@pytest.mark.parametrize(
+    ("type_", "day_condition"),
+    [
+        ("TIMESTAMP", "(ts >= TIMESTAMP '2024-01-10' AND ts < TIMESTAMP '2024-01-11')"),
+        ("TIMESTAMP_MS", "(ts >= TIMESTAMP '2024-01-10' AND ts < TIMESTAMP '2024-01-11')"),
+        # Its day is the session time zone's
+        ("TIMESTAMP WITH TIME ZONE", "CAST(ts AS DATE) = DATE '2024-01-10'"),
+        # Whose 23:59:59.9999995 DuckDB casts to the next day
+        ("TIMESTAMP_NS", "CAST(ts AS DATE) = DATE '2024-01-10'"),
+        ("DATE", "ts = DATE '2024-01-10'"),
+        ("VARCHAR", "CAST(ts AS DATE) = DATE '2024-01-10'"),
+    ],
+)
+def test_only_a_timestamp_without_a_time_zone_s_day_is_a_range(type_: str, day_condition: str) -> None:
+    """The day of a TIMESTAMP, TIMESTAMP_S or TIMESTAMP_MS is a range of it; another type's is cast."""
+    client = duckdb.connect()
+    client.execute(f"CREATE TABLE src_rows (ts {type_})")
+    count = {"check_type": "CountCheck", "check_column": "*", "upper_threshold": 9}
+    config = {
+        "name": "dates",
+        "database_setup": "",
+        "database_accessor": "",
+        "defaults": {"table": "src_rows", "filters": {"day": {"column": "ts", "value": "2024-01-10", "type": "date"}}},
+        "check_bundles": [{"name": "b", "checks": [count]}],
+    }
+    executor = CheckExecutor(Config.model_validate(config), duckdb_client=client)
+
+    executor.run()
+
+    assert f"WHERE {day_condition}" in " ".join(executor.checks[0].query.split())

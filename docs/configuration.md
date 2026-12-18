@@ -940,7 +940,9 @@ starts, which relative dates are of too, also when it runs past midnight
 
 The column is converted to a date (`CAST(column AS DATE)`): a `DATE`, `TIMESTAMP`, `TIMESTAMPTZ` or ISO text. A
 value of the column that DuckDB can't convert (e.g. an empty text) is an `ERROR` of the checks filtering on it; the
-other checks run, also those of the same table.
+other checks run, also those of the same table. A `DATE` column is compared as it is, and a `TIMESTAMP` column as the
+range of its day (`ts >= TIMESTAMP '2024-01-10' AND ts < TIMESTAMP '2024-01-11'`), the same rows, which a database can
+use an index on the column for ([#937](https://github.com/ottogroup/koality/issues/937)).
 
 A column that holds its day otherwise takes a `format` ([#686](https://github.com/ottogroup/koality/issues/686)):
 

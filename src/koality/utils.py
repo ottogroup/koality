@@ -1382,6 +1382,44 @@ def date_format_problem(date_format: str) -> str | None:
     return None
 
 
+#: The types of a timestamp without a time zone whose day (`CAST(ts AS DATE)`) DuckDB takes as it is: not
+#: TIMESTAMP_NS, which it rounds to microseconds first (23:59:59.9999995 is the next day's,
+#: https://github.com/ottogroup/koality/issues/951), nor a TIMESTAMPTZ, whose day is the session time zone's (see
+#: `SqlDialect.day_condition`, https://github.com/ottogroup/koality/issues/937)
+_RANGED_TIMESTAMPS = frozenset({"TIMESTAMP", "TIMESTAMP_S", "TIMESTAMP_MS"})
+#: A day's comparison as a range of such a timestamp `column`: `first` is the first midnight of the days (one, or a
+#: BETWEEN's), `after` the one after them
+_DAY_RANGES = {
+    "=": "({column} >= {first} AND {column} < {after})",
+    "BETWEEN": "({column} >= {first} AND {column} < {after})",
+    "!=": "({column} < {first} OR {column} >= {after})",
+    "<": "{column} < {first}",
+    "<=": "{column} < {after}",
+    ">": "{column} >= {after}",
+    ">=": "{column} >= {first}",
+}
+
+
+def _day_bounds(start: object, end: object) -> tuple[str | None, str] | None:
+    """Return the TIMESTAMP literals of the midnights starting the day `start` (None for None) and after the day `end`.
+
+    None if one isn't an ISO date, or `end` is the last date (9999-12-31), which Python has no next day for.
+
+    Examples:
+        >>> _day_bounds("2024-01-10", "2024-01-31")
+        ("TIMESTAMP '2024-01-10'", "TIMESTAMP '2024-02-01'")
+        >>> _day_bounds(None, "9999-12-31") is None, _day_bounds("2024-01-10 10:00", "2024-01-10") is None
+        (True, True)
+
+    """
+    try:
+        first = None if start is None else dt.date.fromisoformat(str(start))
+        after = dt.date.fromisoformat(str(end)) + dt.timedelta(days=1)
+    except (ValueError, OverflowError):
+        return None
+    return None if first is None else f"TIMESTAMP '{first.isoformat()}'", f"TIMESTAMP '{after.isoformat()}'"
+
+
 def day_of(dialect: "SqlDialect", column: str, date_format: object = None) -> str:
     """Return `dialect.date_column` of `column` with the date filter's `format` (`date_format`), if it has one.
 
@@ -1903,21 +1941,50 @@ class SqlDialect:
         (https://github.com/ottogroup/koality/issues/920).
         """
         if date_format is None:
-            return column if self._is_date(column) else f"CAST({column} AS DATE)"
+            return column if self._known_type(column) == "DATE" else f"CAST({column} AS DATE)"
         if divisor := EPOCH_FORMATS.get(date_format):
             seconds = f"CAST({column} AS DOUBLE)" + (f" / {divisor}" if divisor > 1 else "")
             return f"CAST(to_timestamp({seconds}) AS DATE)"
         return f"CAST(strptime(CAST({column} AS VARCHAR), {self.format_filter_value(date_format, '=')}) AS DATE)"
 
-    def _is_date(self, column: str) -> bool:
-        """Return whether `column`'s type is DATE; not if it can't be looked up, as a cast is right for any type."""
+    def day_condition(self, column: str, operator: str, value: object, date_format: object = None) -> str:
+        """Return the condition that `column`'s day (`date_column`) is `operator` the date `value` (an ISO date).
+
+        `operator` is one of `=`, `!=`, `<`, `<=`, `>`, `>=`, or `BETWEEN` with a pair of dates (the first None for
+        all days up to the second); a `value` of None is `IS NULL` (`IS NOT NULL` with `!=`).
+
+        A TIMESTAMP column's (`type_of`, `_RANGED_TIMESTAMPS`) without a `date_format` as a range of the column, e.g.
+        `(ts >= TIMESTAMP '2024-01-10' AND ts < TIMESTAMP '2024-01-11')` for `= '2024-01-10'`: the same rows as its
+        cast to DATE, but a source can use an index on the column for it, e.g. MySQL, to which its extension sends a
+        query whole without a database_accessor (https://github.com/ottogroup/koality/issues/937).
+        """
+        ranged = not date_format and operator in _DAY_RANGES and self._known_type(column) in _RANGED_TIMESTAMPS
+        if value is None:
+            day = column if ranged else day_of(self, column, date_format)
+            return f"{day} IS {'NOT ' if operator == '!=' else ''}NULL"
+        start, end = value if operator == "BETWEEN" else (value, value)  # ty: ignore[not-iterable]
+        if not ranged or (bounds := _day_bounds(start, end)) is None:
+            day = day_of(self, column, date_format)
+            if operator != "BETWEEN":
+                return f"{day} {operator} {self.date_literal(value)}"
+            if start is None:
+                return f"{day} <= {self.date_literal(end)}"
+            return f"{day} BETWEEN {self.date_literal(start)} AND {self.date_literal(end)}"
+        # The first midnight of the days, and the one after them
+        first, after = bounds
+        if operator == "BETWEEN" and first is None:
+            operator = "<="
+        return _DAY_RANGES[operator].format(column=column, first=first, after=after)
+
+    def _known_type(self, column: str) -> str | None:
+        """Return `column`'s type (`type_of`); None if it can't be looked up, as a cast is right for any type."""
         try:
-            return self.type_of(column) == "DATE"
+            return self.type_of(column)
         except duckdb.InterruptException:
             raise
         except duckdb.Error:
             # The query reading it reports e.g. a lost connection
-            return False
+            return None
 
     def date_literal(self, value: object) -> str:
         """Return the date `value` (an ISO date string) as a date literal."""

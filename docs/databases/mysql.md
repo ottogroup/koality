@@ -134,11 +134,11 @@ into whose scan DuckDB pushes a filter on the view
 `result_table` is read so too: a check's key with a backslash isn't sent
 ([#737](https://github.com/ottogroup/koality/issues/737)).
 
-A date filter on a `DATE` column is written as the column's comparison with the date (`day = DATE '2024-01-10'`),
-which MySQL can use an index on the column for, also in a query sent whole without a `database_accessor`; on a
-`DATETIME` or `TIMESTAMP` column it's `CAST(ts AS DATE) = DATE '2024-01-10'`, which DuckDB sends to MySQL as a range of
-the column with a `database_accessor`, but as it is in a query sent whole without one, which can't use an index then
-([#920](https://github.com/ottogroup/koality/issues/920), [#937](https://github.com/ottogroup/koality/issues/937)).
+A date filter on a `DATE` column is written as the column's comparison with the date (`day = DATE '2024-01-10'`), and
+on a `DATETIME` or `TIMESTAMP` column as a range of it (`ts >= TIMESTAMP '2024-01-10' AND ts < TIMESTAMP '2024-01-11'`,
+the same rows as its day), which MySQL can use an index on the column for, also in a query sent whole without a
+`database_accessor` ([#920](https://github.com/ottogroup/koality/issues/920),
+[#937](https://github.com/ottogroup/koality/issues/937)). Not with a `format`, which converts the column first.
 
 MySQL and MariaDB compare text by a collation, by default case-insensitively (e.g. MySQL's `utf8mb4_0900_ai_ci`). The
 extension compares a filter's value with a binary collation, as exactly as DuckDB, but would count distinct values by

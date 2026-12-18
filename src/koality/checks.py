@@ -2122,8 +2122,12 @@ class DataQualityCheck(abc.ABC):
 
             operator = filter_dict.get("operator", "=")
 
-            # Cast date columns for proper comparison
+            # A date filter compares its column's day (a TIMESTAMP's as a range of it, `SqlDialect.day_condition`)
             is_date_filter = filter_dict.get("type") == "date"
+            if is_date_filter and operator not in ("BETWEEN", "IN", "NOT IN"):
+                day = dialect.day_condition(column, operator, value, filter_dict.get("format"))
+                filters_statements.append(f"    {day}")
+                continue
             if is_date_filter:
                 column = day_of(dialect, column, filter_dict.get("format"))
 
@@ -2135,12 +2139,7 @@ class DataQualityCheck(abc.ABC):
                     filters_statements.append(f"    {column} IS NULL")
                 continue
 
-            if is_date_filter and operator not in ("BETWEEN", "IN", "NOT IN"):
-                formatted_value = dialect.date_literal(value)
-            else:
-                filters_statements.append(f"    {condition(dialect, column, operator, value)}")
-                continue
-            filters_statements.append(f"    {column} {operator} {formatted_value}")
+            filters_statements.append(f"    {condition(dialect, column, operator, value)}")
 
         if len(filters_statements) == 0:
             return ""
@@ -6730,9 +6729,8 @@ class DateGapCheck(SourceQueryCheck):
             self.table,
         )
         where = self.assemble_where_statement(filters, strip_dotted_columns=False, dialect=dialect)
-        day = day_of(dialect, dialect.operand(self.check_column), self.date_format)
-        first, last = (dialect.date_literal(date.isoformat()) for date in (self.first_day, self.last_day))
-        window = f"{day} BETWEEN {first} AND {last}"
+        days = (self.first_day.isoformat(), self.last_day.isoformat())
+        window = dialect.day_condition(dialect.operand(self.check_column), "BETWEEN", days, self.date_format)
         return f"{where}\n    AND {window}" if where else f"WHERE\n    {window}"
 
     def _counts(self) -> str:
