@@ -144,6 +144,20 @@ def test_aggregates_computed_at_the_source_equal_those_of_fetched_rows(client: d
     assert [check.aggregate_table is not None for check in executor.checks] == [True, True, False, True, True]
 
 
+def test_a_check_of_a_division_is_computed_on_fetched_rows(client: duckdb.DuckDBPyConnection) -> None:
+    """Snowflake divides to 6 decimals: with aggregate_at_source too (https://github.com/ottogroup/koality/issues/883)."""
+    checks = [
+        {"check_type": "AverageCheck", "check_column": "amount / 3", "lower_threshold": 0},
+        {"check_type": "AverageCheck", "check_column": "amount", "lower_threshold": 0},
+    ]
+    fetched = [result["VALUE"] for result in _run(client, checks=checks).result_dicts]
+
+    executor = _run(client, checks=checks, aggregate_at_source=True)
+
+    assert [result["VALUE"] for result in executor.result_dicts] == pytest.approx(fetched)
+    assert [check.aggregate_table is not None for check in executor.checks] == [False, True]
+
+
 @pytest.mark.parametrize("aggregate_at_source", [False, True])
 @pytest.mark.parametrize(("zone", "values"), [("UTC", [2, 1, 30, 2]), ("America/Los_Angeles", [3, 1 / 3, 30, 1])])
 def test_a_timestamp_with_a_time_zone_belongs_to_its_day_in_duckdb(

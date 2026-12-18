@@ -497,6 +497,13 @@ Types of changes:
   make their connections with a method of `do_open`'s signature, and `RangeRatioCheck`'s timestamp bounds are compared
   as instants of one kind; nothing else changes ([#889](https://github.com/ottogroup/koality/issues/889))
 
+- With `aggregate_at_source`, a check of an expression the source computes otherwise than DuckDB is computed in DuckDB
+  on its fetched rows, as a filter on one is applied there: an array's element (`items[1]`, the second in BigQuery
+  and Snowflake; by any index, `items[n]` too, but BigQuery's `OFFSET()` and `ORDINAL()`), a division in Snowflake
+  (to 6 decimals), `%` and `^` (an exclusive or) in BigQuery, and in BigQuery a column in double quotes (a text there,
+  so a `NullRatioCheck` of `"first" || "last"` was always 0). Reading their rows costs more than an aggregate; a filter
+  with `^` or an index other than a number is applied in DuckDB only too
+  ([#883](https://github.com/ottogroup/koality/issues/883), [#876](https://github.com/ottogroup/koality/issues/876))
 - `aggregate_at_source` sends about as few statements as 1.1.0 again: the types of a table's columns come from one
   `DESCRIBE` of it per run, also for all days of `--from/--to`, not a look-up per check and column at the source and
   per check of a table whose rows weren't staged; a check of staged rows looks up its columns' types once per table,

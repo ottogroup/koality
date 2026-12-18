@@ -28,7 +28,7 @@ from koality.exceptions import DatabaseError, KoalityError
 from koality.models import DatabaseProvider
 from koality.utils import (
     EPOCH_FORMATS,
-    QUOTED,
+    QUOTED_ESCAPED,
     FilterAtSource,
     column_names,
     compares_text,
@@ -488,15 +488,29 @@ class BigQueryBackend(Backend):
         unknown = kind == "FLOAT64" and len(known) < len(names)
         return "exact" if known and not unknown and not any(kind in kinds_of for kinds_of in known) else "none"
 
-    def _has_quoted_column(self, column: str, table: str | None) -> bool:
-        """Return whether the expression `column` has a column of `table` in double quotes, not (only) texts."""
-        quoted = {part[1:-1].lower() for part in QUOTED.findall(column) if part.startswith('"')}
-        parts = QUOTED.sub("\0", column).split(".")
+    def computes(self, expression: str, table: str | None = None) -> bool:
+        """Return whether BigQuery computes `expression` as DuckDB does (see `SqlDialect.computes`).
+
+        Also not one with a column of `table` in double quotes (`"user" || shop`), which is a text in BigQuery
+        (https://github.com/ottogroup/koality/issues/860, https://github.com/ottogroup/koality/issues/876). Where
+        `table`'s columns can't be looked up, a check with a part in double quotes stays at the source, which can't
+        tell a column (`"first"`) from a text (`COALESCE(shop, "unknown")`), which DuckDB would read as a column; a
+        filter on it is applied in DuckDB only then (`filter_at_source`).
+        """
+        return super().computes(expression, table) and not self._has_quoted_column(expression, table, unknown=False)
+
+    def _has_quoted_column(self, column: str, table: str | None, *, unknown: bool = True) -> bool:
+        """Return whether the expression `column` has a column of `table` in double quotes, not (only) texts.
+
+        `unknown` if `table`'s columns can't be looked up.
+        """
+        quoted = {part[1:-1].lower() for part in QUOTED_ESCAPED.findall(column) if part.startswith('"')}
+        parts = QUOTED_ESCAPED.sub("\0", column).split(".")
         # Not in a name (`info."group"`), whose parts are put in backticks (`column`)
         if not quoted or not any("\0" in part and part.strip() != "\0" for part in parts):
             return False
         kinds = None if table is None else self._column_kinds(table)
-        return kinds is None or not quoted.isdisjoint(kinds)
+        return unknown if kinds is None else not quoted.isdisjoint(kinds)
 
     def _column_kinds(self, table: str) -> dict[str, set[str]] | None:
         """Return the lower-cased columns and fields of `table`, each with "FLOAT64" and "collated" if they apply.
@@ -557,8 +571,9 @@ class BigQueryBackend(Backend):
 
     # MIN returns NaN if any value is NaN, and a comparison with NaN is false
     nan_is_largest = False
-    # It has no operator %, and an array's first element is its 0th
-    computes_otherwise = re.compile(r"%|\[\s*-?\d")
+    # It has no operator %, ^ is an exclusive or, and an array's first element is its 0th: any subscript but
+    # OFFSET(...) or ORDINAL(...), or a key in quotes (`['a']`, without its quoted part)
+    computes_otherwise = re.compile(r"%|\^|\[(?!\s*\]|\s*(?:SAFE_)?(?:OFFSET|ORDINAL)\s*\()", re.IGNORECASE)
 
     def date_column(self, column: str, date_format: str | None = None) -> str:
         """Return `column` converted to a date, as BigQuery's SQL writes `SqlDialect.date_column`.

@@ -1379,6 +1379,8 @@ def filter_values(config: Mapping[str, Any]) -> list[object]:
 
 #: A string literal or a quoted name of a filter's column, which may be an expression
 QUOTED = re.compile(r"""'(?:[^']|'')*'|"(?:[^"]|"")*"|`[^`]*`""")
+# The same in SQL whose texts escape a quote with a backslash (`backslash_escapes`, BigQuery's: 'it\'s')
+QUOTED_ESCAPED = re.compile(r"""'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`[^`]*`""")
 # A quoted name (in double quotes or backticks) or a word of a filter's column, which may be an expression
 _COLUMN_NAME = re.compile(r'"((?:[^"]|"")*)"|`((?:[^`\\]|\\.)*)`|([^\W\d][\w$]*)')
 _WORD = re.compile(r"[^\W\d][\w$]*")
@@ -1470,7 +1472,7 @@ class SqlDialect:
     #: whose value depends on it (https://github.com/ottogroup/koality/issues/385)
     nan_is_largest: bool = True
     #: Matches an expression (without its quoted parts) this SQL computes otherwise than DuckDB, or not at all, e.g. an
-    #: integer's division: a filter on it is applied in DuckDB only (`filter_at_source`)
+    #: integer's division: see `computes`
     computes_otherwise: re.Pattern[str] | None = None
     #: Whether `try_cast` converts text as DuckDB's TRY_CAST does. A source where it doesn't (e.g. BigQuery, whose
     #: SAFE_CAST of '2024-01-10 08:00' to a DATE is NULL) computes no check with a `cast` at the source
@@ -1509,6 +1511,16 @@ class SqlDialect:
         """Format a filter value (or the parenthesized list for IN / NOT IN) as an SQL literal."""
         return format_filter_value(value, operator)
 
+    def computes(self, expression: str, table: str | None = None) -> bool:  # noqa: ARG002
+        """Return whether this SQL computes `expression` (a column of a check or a filter on `table`) as DuckDB does.
+
+        Not one `computes_otherwise` matches: a filter on it is applied in DuckDB only (`filter_at_source`,
+        https://github.com/ottogroup/koality/issues/860), and a check of it computed in DuckDB on fetched rows
+        (`DataQualityCheck.source_name`, https://github.com/ottogroup/koality/issues/883).
+        """
+        quoted = QUOTED_ESCAPED if self.backslash_escapes else QUOTED
+        return self.computes_otherwise is None or not self.computes_otherwise.search(quoted.sub("", expression))
+
     def evaluates(self, expression: str) -> bool:
         """Return whether the source's rows give `expression` (a column or an aggregate) the right value as scanned."""
         return self.evaluates_scans or evaluates_unsized(expression)
@@ -1529,7 +1541,7 @@ class SqlDialect:
         """
         return self
 
-    def filter_at_source(self, config: Mapping[str, Any], table: str | None = None) -> FilterAtSource:  # noqa: ARG002
+    def filter_at_source(self, config: Mapping[str, Any], table: str | None = None) -> FilterAtSource:
         """Return how the source applies the filter `config` (of a check on `table`) to the rows it sends.
 
         "exact": it selects DuckDB's rows, so a check's value may be computed there. "wider": DuckDB's rows and maybe
@@ -1540,13 +1552,9 @@ class SqlDialect:
         filter with a NaN value is "none": NaN equals itself in DuckDB, not e.g. in BigQuery
         (https://github.com/ottogroup/koality/issues/754); so is one on an expression that the source's rows may give
         another value as scanned (`evaluates`, but a date filter's), or that its SQL computes otherwise
-        (`computes_otherwise`, https://github.com/ottogroup/koality/issues/860). Every other filter is "exact".
+        (`computes`, https://github.com/ottogroup/koality/issues/860). Every other filter is "exact".
         """
-        if (
-            config.get("type") != "date"
-            and self.computes_otherwise is not None
-            and self.computes_otherwise.search(QUOTED.sub("", str(config.get("column", ""))))
-        ):
+        if config.get("type") != "date" and not self.computes(str(config.get("column", "")), table):
             return "none"
         if config.get("type") != "date" and not self.evaluates(str(config.get("column", ""))):
             return "none"
