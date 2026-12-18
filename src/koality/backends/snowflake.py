@@ -153,6 +153,13 @@ _TABLE_NOT_FOUND = re.compile(r"\b(object|table) '.*?' does not exist or not aut
 _MAX_NAME_PARTS = 3
 # Snowflake's types of a timestamp with a time zone, whose day depends on the session's TIMEZONE or the value's offset
 _ZONED_TYPES = frozenset({"TIMESTAMP_LTZ", "TIMESTAMP_TZ"})
+# A type of DESCRIBE TABLE: its name, and its collation, e.g. VARCHAR(16777216) COLLATE 'en-ci'
+_DESCRIBED_TYPE = re.compile(r"\s*(\w+)(?:.*\bCOLLATE\s+'((?:[^']|'')*)')?", re.IGNORECASE | re.DOTALL)
+# DESCRIBE TABLE's names of a text type, which INFORMATION_SCHEMA.COLUMNS calls TEXT
+_TEXT_TYPES = frozenset({"VARCHAR", "CHAR", "CHARACTER", "STRING", "TEXT", "NCHAR", "NVARCHAR", "NVARCHAR2"})
+# The collations that compare, sort and count text by its code points, as DuckDB does: none ('') and 'utf8', which is
+# 'bin' (https://docs.snowflake.com/en/sql-reference/collation)
+_EXACT_COLLATIONS = frozenset({"", "utf8", "bin"})
 # An offset after a text timestamp's time, as Snowflake reads it, e.g. 10:00+02:00, 10:00:00.5 -0500, 10:00:00Z,
 # 04:01:07 PM +0200 or Mon Jul 08 18:09:51 +0000 2013; without a backslash, which a Snowflake literal escapes
 _TEXT_OFFSET = "[0-9]:[0-9]{2}(:[0-9]{2}([.][0-9]+)?)?( *[AaPp][Mm])? *([+-][0-9:]+( +[0-9]{4})?|[Zz])$"
@@ -329,6 +336,8 @@ class SnowflakeBackend(Backend):
         """Bind the backend as `Backend` does, with no column types looked up yet (see `_types_of`)."""
         super().__init__(duckdb_client, database_accessor, database_provider, owns_connection=owns_connection)
         self._types: dict[str, dict[str, str]] = {}
+        # Of each table in `_types`, its lower-cased columns with a collation (`_collated_columns`), None if not known
+        self._collated: dict[str, set[str] | None] = {}
         # The tables whose types couldn't be looked up, with the time (`time.monotonic`)
         self._failed: dict[str, float] = {}
         # The expressions warned about in `date_column`, by table
@@ -337,11 +346,33 @@ class SnowflakeBackend(Backend):
     def for_table(self, table: str | None) -> "SnowflakeBackend":
         """Return this backend as it writes SQL on `table`, by its columns' types (`date_column`, `regex_match`).
 
-        The types are looked up when one of them needs them, once per table (`_types_of`).
+        And by their collations (`compares_text_exactly`). Both are looked up when one of them needs them, once per
+        table (`_types_of`).
         """
         dialect = copy.copy(self)
         dialect._table = table  # noqa: SLF001
         return dialect
+
+    @property
+    def compares_text_exactly(self) -> bool:  # ty: ignore[incompatible-property-override]
+        """Whether text is compared with a literal exactly, as in DuckDB: not on a table with a collated column.
+
+        A column's collation (e.g. `en-ci`, also from the table's, schema's, database's or account's
+        `DEFAULT_DDL_COLLATION`) compares, groups and counts text by it, `'OK' = 'ok'`
+        (https://docs.snowflake.com/en/sql-reference/collation), as SQL Server's does: a check with a text value or
+        counting distinct values (`counts_distinct_exactly`) on a table (`for_table`) with such a column, or whose
+        collations can't be looked up (`_collated_columns`), isn't computed at the source
+        (https://github.com/ottogroup/koality/issues/963). Looked up only when asked.
+        """
+        if self._table is None:
+            return True
+        collated = self._collated_columns(self._table)
+        return collated is not None and not collated
+
+    @property
+    def counts_distinct_exactly(self) -> bool:  # ty: ignore[incompatible-property-override]
+        """Whether distinct text values are told apart exactly, as in DuckDB: as `compares_text_exactly`."""
+        return self.compares_text_exactly
 
     @property
     def secret(self) -> str:
@@ -431,9 +462,15 @@ class SnowflakeBackend(Backend):
         None for anything but a text column of the table (`for_table`): Snowflake coerces e.g. a DATE or NUMBER to text
         by the session's output formats (https://docs.snowflake.com/en/sql-reference/data-type-conversion), where
         DuckDB, which then matches the fetched rows, raises an error (https://github.com/ottogroup/koality/issues/615).
+
+        On a table with a collated column (`compares_text_exactly`), of `value` without a collation: a function that
+        doesn't support one, as the regular expressions, raises an error on it
+        (https://docs.snowflake.com/en/sql-reference/collation).
         """
         if self._table is not None and self._column_type(value) != "TEXT":
             return None
+        if not self.compares_text_exactly:
+            value = f"COLLATE({value}, '')"
         return f"REGEXP_INSTR({value}, {pattern}) > 0"
 
     # Snowflake's TRY_CAST parses text otherwise than DuckDB's, so a check with a `cast` isn't computed at the source;
@@ -490,23 +527,36 @@ class SnowflakeBackend(Backend):
 
         A text filter that selects fewer rows under a case-insensitive collation (`!=`, `NOT IN`, `NOT LIKE`, `<`,
         `<=`, `>`, `>=`, e.g. `!= 'ok'` drops 'OK' under `en-ci`) is "none" unless the columns it references are known
-        not to be text (`_column_kinds`): Snowflake doesn't tell a column's collation in INFORMATION_SCHEMA, and an
-        account, database, schema or table may set one, so such a filter is applied as SQL Server's are
-        (https://github.com/ottogroup/koality/issues/756). `=`, `IN` and `LIKE` select DuckDB's rows and maybe more;
-        they're "exact", so a check with one is computed at the source, by the collation
-        (https://github.com/ottogroup/koality/issues/508). So is a filter whose column has a comparison of its own
-        (`status != 'ok'`), which DuckDB can run, as it may compare text (https://github.com/ottogroup/koality/issues/871).
+        not to be text (`_column_kinds`): an account, database, schema or table may set a collation, so such a filter is
+        applied as SQL Server's are (https://github.com/ottogroup/koality/issues/756). So is a filter whose column has a
+        comparison of its own (`status != 'ok'`), which DuckDB can run, as it may compare text
+        (https://github.com/ottogroup/koality/issues/871). `=`, `IN` and `LIKE` select DuckDB's rows and maybe more
+        there: "wider", so a check with one isn't computed at the source, unless the columns it references are known
+        to have no collation (`_collated_columns`, https://github.com/ottogroup/koality/issues/963).
+
+        By the columns it references, not by the other columns of the table `for_table` returned this backend for.
         """
+        if self._table is not None:
+            plain = copy.copy(self)
+            plain._table = None  # noqa: SLF001
+            return plain.filter_at_source(config, table)
         at_source = super().filter_at_source(config, table)
         column = config.get("column")
-        collated = compares_text(config) and config.get("operator", "=") not in ("=", "IN", "LIKE")
+        text = compares_text(config)
+        collated = text and config.get("operator", "=") not in ("=", "IN", "LIKE")
         compared = isinstance(column, str) and has_comparison(column) and is_duckdb_sql(column)
-        if at_source != "exact" or not (collated or compared):
+        if at_source != "exact" or not (text or compared):
             return at_source
         kinds = None if table is None or not isinstance(column, str) else self._column_kinds(table)
         names = column_names(str(column))
-        referenced = set().union(*(kinds[name] for name in names if name in kinds)) if kinds is not None else set()
-        return "exact" if referenced and "TEXT" not in referenced and "collate" not in names else "none"
+        if collated or compared:
+            referenced = set().union(*(kinds[name] for name in names if name in kinds)) if kinds is not None else set()
+            return "exact" if referenced and "TEXT" not in referenced and "collate" not in names else "none"
+        # By a collation, `=`, `IN` and `LIKE` select DuckDB's rows and maybe more ('OK' for 'ok')
+        collations = None if kinds is None or table is None else self._collated_columns(table)
+        known = names & kinds.keys() if kinds is not None else set()
+        exact = collations is not None and known and not known & collations and "collate" not in names
+        return "exact" if exact else "wider"
 
     def _column_kinds(self, table: str) -> dict[str, set[str]] | None:
         """Return `table`'s lower-cased columns with their `column_types`; None if they can't be read (`_types_of`).
@@ -540,18 +590,35 @@ class SnowflakeBackend(Backend):
                 self._table,
             )
 
-    def _types_of(self, table: str) -> dict[str, str] | None:
-        """Return `table`'s `column_types`, looked up once; None if they can't be read (logged).
+    def _collated_columns(self, table: str) -> set[str] | None:
+        """Return `table`'s lower-cased columns with a collation (see `_described`); None if it isn't known."""
+        if self._types_of(table) is None:
+            return None
+        return self._collated.get(table)
 
-        They're then looked up again only after `TYPES_RETRY_DELAY`, not for every check, but for later queries: the
-        connection may have been lost, or the table created before the executor's next run.
+    def _types_of(self, table: str) -> dict[str, str] | None:
+        """Return `table`'s column types, as `column_types` names them, looked up once; None if they can't be read.
+
+        From DESCRIBE TABLE, which also tells their collations (`_described`): one query per table and run. If it fails,
+        from INFORMATION_SCHEMA (`column_types`), which doesn't tell them, so they're not known (logged). They're then
+        looked up again only after `TYPES_RETRY_DELAY`, not for every check, but for later queries: the connection may
+        have been lost, or the table created before the executor's next run.
         """
         failed = self._failed.get(table)
         if failed is not None and time.monotonic() - failed < self.TYPES_RETRY_DELAY:
             return None
         if table not in self._types:
             try:
-                self._types[table] = self.column_types(table)
+                self._types[table], self._collated[table] = self._described(table)
+            except duckdb.InterruptException:
+                raise
+            except (duckdb.Error, DatabaseError) as e:
+                # Its text, not the error, whose traceback would keep this frame (https://github.com/ottogroup/koality/issues/943)
+                described = self.masked(e)
+            else:
+                return self._types[table]
+            try:
+                types = self.column_types(table)
             except duckdb.InterruptException:
                 raise
             except (duckdb.Error, DatabaseError) as e:
@@ -559,13 +626,52 @@ class SnowflakeBackend(Backend):
                 # Also of a table not found, which its fetch may find, e.g. in another schema of the SEARCH_PATH
                 log.warning(
                     "Could not look up the column types of %s in Snowflake; its text filters with !=, NOT IN, "
-                    "NOT LIKE, <, <=, > or >= and its RegexMatchChecks are applied in DuckDB only, and the day of a "
-                    "TIMESTAMP_LTZ or TIMESTAMP_TZ column is Snowflake's, which may not be DuckDB's: %s",
+                    "NOT LIKE, <, <=, > or >= and its RegexMatchChecks are applied in DuckDB only, as are its checks "
+                    "with a text filter or value or counting distinct values, and the day of a TIMESTAMP_LTZ or "
+                    "TIMESTAMP_TZ column is Snowflake's, which may not be DuckDB's: %s",
                     table,
                     self.masked(e),
                 )
                 return None
+            log.warning(
+                "Could not look up the collations of %s in Snowflake (DESCRIBE TABLE); its checks with a text filter "
+                "or value or counting distinct values are computed in DuckDB: %s",
+                table,
+                described,
+            )
+            self._types[table], self._collated[table] = types, None
         return self._types[table]
+
+    def _described(self, table: str) -> tuple[dict[str, str], set[str]]:
+        """Return `table`'s columns with their types, as `column_types` names them, and its collated columns.
+
+        From DESCRIBE TABLE, whose `type` includes a column's collation, e.g. `VARCHAR(16777216) COLLATE 'en-ci'`
+        (https://docs.snowflake.com/en/sql-reference/sql/desc-table); also one set by a default collation
+        (`DEFAULT_DDL_COLLATION`) when the column was added. INFORMATION_SCHEMA.COLUMNS' `collation_name` is "Not
+        applicable for Snowflake" (https://docs.snowflake.com/en/sql-reference/info-schema/columns). The collated
+        columns are the lower-cased names of those with a collation other than none and `utf8` (`_EXACT_COLLATIONS`):
+        e.g. `en-ci`, `en-ai`, `utf8-upper` or `utf8-rtrim` compare text otherwise than DuckDB.
+        """
+        relation = self.query(f"DESCRIBE TABLE {self.table_ref(table)}")
+        columns = [str(column).lower() for column in relation.columns]
+        if "name" not in columns or "type" not in columns:
+            msg = f"DESCRIBE TABLE {table} has no columns name and type, but {columns}"
+            raise DatabaseError(msg)
+        name_at, type_at = columns.index("name"), columns.index("type")
+        types: dict[str, str] = {}
+        collated: set[str] = set()
+        for row in relation.fetchall():
+            name, described = str(row[name_at]), str(row[type_at])
+            match = _DESCRIBED_TYPE.match(described)
+            type_ = match[1].upper() if match else described
+            collation = match[2] if match else None
+            types[name] = "TEXT" if type_ in _TEXT_TYPES or collation is not None else type_
+            if collation is not None and collation.replace("''", "'").lower() not in _EXACT_COLLATIONS:
+                collated.add(name.lower())
+        if not types:
+            msg = f"Table {table!r} not found in Snowflake"
+            raise DatabaseError(msg)
+        return types, collated
 
     def query(self, sql: str) -> duckdb.DuckDBPyRelation:
         """Run `sql` in Snowflake through `snowflake_query`, once, and return its result.

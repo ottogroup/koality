@@ -1319,6 +1319,12 @@ what's new in this release is part of its entry, by its link.
   `= 'ok'` filter counted 3 rows instead of 1, a `DistinctRatioCheck` 0.5 instead of 1). A `RegexMatchCheck` there
   matches the text without its collation, which `REGEXP_CONTAINS` refused
   ([#508](https://github.com/ottogroup/koality/issues/508), [#756](https://github.com/ottogroup/koality/issues/756))
+- Snowflake (unverified there) with `aggregate_at_source`: likewise a table with a collated column (e.g.
+  `COLLATE 'en-ci'`, also from a `DEFAULT_DDL_COLLATION`; any collation but `utf8`), which koality reads from
+  `DESCRIBE TABLE` with the column types (`INFORMATION_SCHEMA` doesn't tell it), or whose collations can't be read; an
+  identifier filter's `each` values of such a column are fetched. It was documented as a limitation to work around with
+  `aggregate_at_source: false` ([#508](https://github.com/ottogroup/koality/issues/508),
+  [#963](https://github.com/ottogroup/koality/issues/963))
 
 ### Security
 

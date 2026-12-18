@@ -58,12 +58,24 @@ def client() -> duckdb.DuckDBPyConnection:
         "WHEN 'TIMESTAMP WITH TIME ZONE' THEN 'TIMESTAMP_LTZ' WHEN 'INTEGER' THEN 'NUMBER' ELSE data_type END "
         "AS data_type FROM information_schema.columns",
     )
+    # And Snowflake's DESCRIBE TABLE, whose type has the column's collation (a test's rows of snowflake_collations)
+    client.execute("CREATE TABLE snowflake_collations (table_name VARCHAR, column_name VARCHAR, spec VARCHAR)")
+    client.execute(
+        "CREATE VIEW snowflake_describe AS SELECT upper(c.table_name) AS table_name, upper(c.column_name) AS name, "
+        "CASE c.data_type WHEN 'VARCHAR' THEN 'VARCHAR(16777216)' WHEN 'INTEGER' THEN 'NUMBER(38,0)' "
+        "WHEN 'TIMESTAMP WITH TIME ZONE' THEN 'TIMESTAMP_LTZ(9)' ELSE c.data_type END "
+        "|| coalesce(' COLLATE ''' || s.spec || '''', '') AS type, c.ordinal_position "
+        "FROM information_schema.columns c LEFT JOIN snowflake_collations s "
+        "ON upper(c.table_name) = upper(s.table_name) AND upper(c.column_name) = upper(s.column_name)",
+    )
     # DuckDB's `query` runs only a SELECT: an EXPLAIN (the backend's `plan`) binds its query and gives no rows. A
     # TIMESTAMP_LTZ's day is the session's, by default America/Los_Angeles
     client.execute(
         "CREATE MACRO snowflake_query(sql, profile) AS TABLE SELECT * FROM query(replace(replace(replace(replace("
         "replace(CASE WHEN starts_with(sql, 'EXPLAIN USING TEXT ') "
-        "THEN 'SELECT 1 AS plan FROM (' || sql[20:] || chr(10) || ') LIMIT 0' ELSE sql END, "
+        "THEN 'SELECT 1 AS plan FROM (' || sql[20:] || chr(10) || ') LIMIT 0' "
+        "WHEN starts_with(sql, 'DESCRIBE TABLE ') THEN 'SELECT name, type FROM snowflake_describe "
+        "WHERE table_name = upper(''' || sql[16:] || ''') ORDER BY ordinal_position' ELSE sql END, "
         # Snowflake's escaped quote in a text, as DuckDB writes it (no other escape)
         r"'\''', ''''''), "
         "'INFORMATION_SCHEMA.COLUMNS', 'snowflake_columns'), "
@@ -160,6 +172,75 @@ def test_a_check_of_a_division_is_computed_on_fetched_rows(client: duckdb.DuckDB
     assert [check.aggregate_table is not None for check in executor.checks] == [False, True]
 
 
+class _Transferred(SnowflakeBackend):
+    """Its results' texts without the stand-in's collation, as they arrive from Snowflake."""
+
+    def query(self, sql: str) -> duckdb.DuckDBPyRelation:
+        relation = super().query(sql)
+        for name, type_ in zip(relation.columns, relation.types, strict=True):
+            if str(type_) == "VARCHAR":
+                self.duckdb_client.execute(
+                    f'ALTER TABLE "temp".main.{self.RESULT_TABLE} ALTER "{name}" TYPE VARCHAR',
+                )
+        return self.duckdb_client.query(f'SELECT * FROM "temp".main.{self.RESULT_TABLE}')  # noqa: S608
+
+
+COLLATED_CHECKS = [
+    {"check_type": "CountCheck", "check_column": "*", "filters": {"open": {"column": "status", "value": "ok"}}},
+    {"check_type": "DistinctRatioCheck", "check_column": "status"},
+    {"check_type": "CountCheck", "check_column": "status", "distinct": True},
+    {"check_type": "DuplicateCheck", "check_column": "status"},
+    {"check_type": "ValueSetCheck", "check_column": "status", "direction": "values_in_set", "value_set": ["ok"]},
+    {"check_type": "RangeRatioCheck", "check_column": "status", "min_value": "a", "max_value": "z"},
+    {
+        "check_type": "CountCheck",
+        "check_column": "*",
+        "filters": {"status": {"column": "status", "type": "identifier", "each": True, "value": "*"}},
+    },
+]
+
+
+@pytest.mark.parametrize("collation", ["en-ci", None])
+def test_a_table_with_a_collated_column_compares_its_text_in_duckdb(
+    client: duckdb.DuckDBPyConnection,
+    collation: str | None,
+) -> None:
+    """Snowflake compares, groups and counts a collated column's text by it, `'ok'` and `'OK'` as one value.
+
+    So with aggregate_at_source, a check comparing or counting text on a table with such a column (by DESCRIBE TABLE)
+    is computed on its fetched rows (https://github.com/ottogroup/koality/issues/963). The stand-in's column compares
+    case-insensitively too (NOCASE): without the collation in DESCRIBE TABLE, the values computed there are its.
+    """
+    client.execute(
+        "CREATE TABLE tickets (d DATE, status VARCHAR COLLATE NOCASE); INSERT INTO tickets VALUES "
+        "('2024-01-10', 'ok'), ('2024-01-10', 'OK'), ('2024-01-10', 'Ok'), ('2024-01-10', 'no')",
+    )
+    if collation is not None:
+        client.execute("INSERT INTO snowflake_collations VALUES ('tickets', 'status', ?)", [collation])
+    checks = [{**check, "table": "tickets", "monitor_only": True} for check in COLLATED_CHECKS]
+
+    executor = _run(client, backend=_Transferred, checks=checks, aggregate_at_source=True)
+
+    assert not executor.check_errored, executor.result_dicts
+    values = [(result["METRIC_NAME"], result["IDENTIFIER"], result["VALUE"]) for result in executor.result_dicts]
+    fetched = [
+        ("row_count", "ALL", 1.0),
+        ("status_distinct_ratio", "ALL", 1.0),
+        ("status_distinct_count", "ALL", 4.0),
+        ("status_duplicates", "ALL", 0.0),
+        ("status_values_in_set_ratio", "ALL", 0.25),
+        ("status_range_ratio", "ALL", 0.5),
+        *(("row_count", f"status={value}", 1.0) for value in ("OK", "Ok", "no", "ok")),
+    ]
+    if collation is None:
+        # The stand-in's own collation, as Snowflake's computes them
+        assert values != fetched
+        assert all(check.aggregate_table is not None for check in executor.checks)
+    else:
+        assert sorted(values) == sorted(fetched)
+        assert all(check.aggregate_table is None for check in executor.checks)
+
+
 def test_the_latest_value_of_a_division_is_computed_on_fetched_rows(
     client: duckdb.DuckDBPyConnection,
     caplog: pytest.LogCaptureFixture,
@@ -185,7 +266,7 @@ def test_the_latest_value_of_a_division_is_computed_on_fetched_rows(
 
     # From 2024-01-10 12:00 UTC to the day's end
     assert [result["VALUE"] for result in executor.result_dicts] == [12]
-    (fetch,) = [sql for sql in queries if "loads" in sql]
+    (fetch,) = [sql for sql in queries if "loads" in sql and not sql.startswith("DESCRIBE TABLE ")]
     assert "MAX(" not in fetch
     assert "/" not in fetch
     assert "on all its rows" not in caplog.text

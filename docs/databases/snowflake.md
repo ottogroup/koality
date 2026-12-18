@@ -119,28 +119,35 @@ database (e.g. a DuckDB file) with [`result_accessor`](../results.md#results-in-
   runs in DuckDB. Only a text column's pattern runs in Snowflake, which would also match a date's or number's text in
   the session's output format; another column's (or an expression's) rows are fetched, so it's the error it is in
   DuckDB, which names `cast: VARCHAR` ([#615](https://github.com/ottogroup/koality/issues/615)).
-- **Collations:** a column, table, schema or account with a case-insensitive collation (e.g. `COLLATE 'en-ci'`)
-  compares and counts its text by it in Snowflake, e.g. `'ok'` and `'OK'` as one value, which koality doesn't detect.
-  So for such a column, a value computed in Snowflake follows the collation, where DuckDB compares exactly: a check
-  computed with `aggregate_at_source` that has a filter on a text value, compares text (a `ValueSetCheck`, a
-  `RangeRatioCheck` with text bounds) or counts distinct values, a `FreshnessCheck`'s latest value or a `DateGapCheck`'s
-  rows per day with a text filter, and a `ReconciliationCheck`'s side there. Set `aggregate_at_source: false` for its
-  checks (e.g. in their bundle's defaults) to compute them in DuckDB
-  ([#508](https://github.com/ottogroup/koality/issues/508)). A filter with `!=`, `NOT IN`, `NOT LIKE`, `<`, `<=`, `>`
-  or `>=` and a text value, which would select fewer rows under such a collation (`!= 'ok'` drops `'OK'`), isn't sent
-  to Snowflake on a text column (or one whose type koality can't look up in `INFORMATION_SCHEMA`, which doesn't tell
-  the collation): DuckDB applies it to the fetched rows, with or without `aggregate_at_source`
-  ([#756](https://github.com/ottogroup/koality/issues/756)).
+- **Collations:** a column with a collation (e.g. `COLLATE 'en-ci'`, also one set by its table's, schema's, database's
+  or account's `DEFAULT_DDL_COLLATION` when it was added) compares, sorts and counts its text by it in Snowflake, e.g.
+  `'ok'` and `'OK'` as one value, where DuckDB compares exactly
+  ([collations](https://docs.snowflake.com/en/sql-reference/collation)). koality reads the collations from `DESCRIBE
+  TABLE`, whose type has them (`VARCHAR(16777216) COLLATE 'en-ci'`), with the column types it needs anyway: one query
+  per table and run, when a query needs them (e.g. for a date or text filter). `INFORMATION_SCHEMA.COLUMNS` doesn't tell
+  them (its `COLLATION_NAME` is "Not applicable for Snowflake"). Every collation but `utf8` (also `bin`) counts: `en`
+  too sorts by its locale, `upper` or `rtrim` compare otherwise. With `aggregate_at_source`, on a table with such a
+  column, a check with a text filter on it, a `ValueSetCheck` with text values, a `RangeRatioCheck` with a text bound or
+  a check counting distinct values is computed in DuckDB on the fetched rows, as are an identifier filter's `each`
+  values of such a column and a `FreshnessCheck`'s latest value or `DateGapCheck`'s rows per day with such a filter; a
+  `RegexMatchCheck` computed there matches the text without its collation (`COLLATE(column, '')`), which Snowflake's
+  regular expressions don't take. So too where `DESCRIBE TABLE` fails: the types then come from `INFORMATION_SCHEMA`
+  ([#508](https://github.com/ottogroup/koality/issues/508), [#963](https://github.com/ottogroup/koality/issues/963); not
+  verified against Snowflake yet). A filter with `!=`, `NOT IN`, `NOT LIKE`, `<`, `<=`, `>` or `>=` and a text value,
+  which would select fewer rows under such a collation (`!= 'ok'` drops `'OK'`), isn't sent to Snowflake on a text
+  column (or one whose type koality can't look up): DuckDB applies it to the fetched rows, with or without
+  `aggregate_at_source` ([#756](https://github.com/ottogroup/koality/issues/756)). A `ReconciliationCheck`'s side in
+  Snowflake without such a filter still computes its aggregate there, by the collation
+  ([#966](https://github.com/ottogroup/koality/issues/966)).
 - **The day of a `TIMESTAMP_LTZ` or `TIMESTAMP_TZ` column** is its day in koality's DuckDB session, where the checks
-  run: the UTC day, unless `database_setup` sets another `TimeZone`, by its
-  IANA name (e.g. `Europe/Berlin`), as Snowflake takes it
-  ([#574](https://github.com/ottogroup/koality/issues/574)). Snowflake itself would take it in its session's `TIMEZONE`
-  (by default `America/Los_Angeles`) or the value's own offset, so koality looks up the table's column types in
-  `INFORMATION_SCHEMA` (one query per table and run) and filters such a column by
-  `CAST(CONVERT_TIMEZONE('UTC', column) AS DATE)`, others, e.g. a `DATE` or `TIMESTAMP_NTZ`, by `CAST(column AS DATE)`.
-  Two cases keep Snowflake's day, with a warning in the log: an expression of such a column as the date filter's column
-  (e.g. `CAST(ts AS DATE)`: filter on `ts` itself), and a table whose types can't be looked up, e.g. one without its
-  schema that isn't in the session's current one: write it as `SCHEMA.TABLE`.
+  run: the UTC day, unless `database_setup` sets another `TimeZone`, by its IANA name (e.g. `Europe/Berlin`), as
+  Snowflake takes it ([#574](https://github.com/ottogroup/koality/issues/574)). Snowflake itself would take it in its
+  session's `TIMEZONE` (by default `America/Los_Angeles`) or the value's own offset, so koality looks up the table's
+  column types with `DESCRIBE TABLE` (or in `INFORMATION_SCHEMA` where that fails; one query per table and run) and
+  filters such a column by `CAST(CONVERT_TIMEZONE('UTC', column) AS DATE)`, others, e.g. a `DATE` or `TIMESTAMP_NTZ`, by
+  `CAST(column AS DATE)`. Two cases keep Snowflake's day, with a warning in the log: an expression of such a column as
+  the date filter's column (e.g. `CAST(ts AS DATE)`: filter on `ts` itself), and a table whose types can't be looked up,
+  e.g. one without its schema that isn't in the session's current one: write it as `SCHEMA.TABLE`.
 - **Text timestamps** a [FreshnessCheck](../checks/freshness.md) reads with `cast: TIMESTAMPTZ` are read by their
   offset (`+02:00`, `-0500`, `Z`), or without one as UTC (in the time zone of koality's DuckDB session if
   `database_setup` sets another), not in the Snowflake session's `TIMEZONE`

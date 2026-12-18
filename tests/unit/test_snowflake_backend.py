@@ -56,6 +56,7 @@ class _Recording(SnowflakeBackend):
         self,
         answer: str = "SELECT 1 AS n WHERE FALSE",
         errors: list[str | duckdb.Error] | None = None,
+        described: str | None = None,
     ) -> None:
         super().__init__(duckdb.connect(), "sf", _provider())
         # As koality's own connection
@@ -63,12 +64,17 @@ class _Recording(SnowflakeBackend):
         self.sent: list[str] = []
         self.answer = answer
         self.errors = errors or []
+        # DESCRIBE TABLE's answer, else `answer`'s rows of INFORMATION_SCHEMA.COLUMNS as its (an error of others)
+        self.described = described
 
     def query(self, sql: str) -> duckdb.DuckDBPyRelation:
         self.sent.append(sql)
         if self.errors:
             error = self.errors.pop(0)
             raise error if isinstance(error, duckdb.Error) else duckdb.Error(error)
+        if sql.startswith("DESCRIBE TABLE "):
+            described = self.described or f"SELECT column_name AS name, data_type AS type FROM ({self.answer})"  # noqa: S608
+            return self.duckdb_client.query(described)
         return self.duckdb_client.query(self.answer)
 
 
@@ -518,20 +524,198 @@ def test_a_text_filter_selecting_fewer_rows_by_a_collation_is_applied_in_duckdb(
 @pytest.mark.parametrize(
     "filter_",
     [
-        {"column": "status", "value": "ok"},
-        {"column": "status", "value": ["ok"], "operator": "IN"},
-        {"column": "status", "value": "o%", "operator": "LIKE"},
         {"column": "amount", "value": 0, "operator": "!="},
         {"column": "status", "value": None, "operator": "!="},
         {"column": "d", "value": "2024-01-10", "type": "date", "operator": ">="},
     ],
 )
 def test_other_filters_are_exact_without_looking_up_the_types(filter_: dict[str, object]) -> None:
-    """`=`, `IN` and `LIKE` select DuckDB's rows and maybe more (https://github.com/ottogroup/koality/issues/508)."""
+    """A filter without a text value compares no text by a collation."""
     backend = _Recording(TYPES)
 
     assert backend.filter_at_source(filter_, "orders") == "exact"
     assert backend.sent == []
+
+
+# DESCRIBE TABLE's answer of a table with a case-insensitive collation on STATUS
+COLLATED = (
+    "SELECT * FROM (VALUES ('STATUS', 'VARCHAR(16777216) COLLATE ''en-ci'''), ('SKU', 'VARCHAR(30)'), "
+    "('AMOUNT', 'NUMBER(38,0)'), ('LTZ', 'TIMESTAMP_LTZ(9)')) t(name, type)"
+)
+# And of one without
+UNCOLLATED = (
+    "SELECT * FROM (VALUES ('STATUS', 'VARCHAR(16777216)'), ('SKU', 'VARCHAR(30) COLLATE ''utf8'''), "
+    "('AMOUNT', 'NUMBER(38,0)')) t(name, type)"
+)
+
+
+@pytest.mark.parametrize(
+    "filter_",
+    [
+        {"column": "status", "value": "ok"},
+        {"column": "status", "value": ["ok"], "operator": "IN"},
+        {"column": "status", "value": "o%", "operator": "LIKE"},
+        {"column": "LOWER(status)", "value": "ok"},
+    ],
+)
+@pytest.mark.parametrize(("described", "at_source"), [(UNCOLLATED, "exact"), (COLLATED, "wider")])
+def test_an_equal_text_filter_on_a_collated_column_is_wider(
+    filter_: dict[str, object],
+    described: str,
+    at_source: str,
+) -> None:
+    """`=`, `IN` and `LIKE` select DuckDB's rows and maybe more there, `'OK'` for `= 'ok'` under `en-ci`.
+
+    So a check with one isn't computed at the source (https://github.com/ottogroup/koality/issues/963). The collations
+    come from DESCRIBE TABLE, as INFORMATION_SCHEMA doesn't tell them.
+    """
+    backend = _Recording(described=described)
+
+    assert backend.filter_at_source(filter_, "orders") == at_source
+    assert backend.sent == ["DESCRIBE TABLE orders"]
+
+
+@pytest.mark.parametrize(
+    ("filter_", "at_source"),
+    [
+        # Of other columns than the collated one
+        ({"column": "sku", "value": "A1"}, "exact"),
+        ({"column": "amount", "value": ["1"], "operator": "IN"}, "exact"),
+        # A collation of its own, or a column the table hasn't
+        ({"column": "COLLATE(sku, 'en-ci')", "value": "a1"}, "wider"),
+        ({"column": "nope", "value": "ok"}, "wider"),
+        ({"column": "sku || status", "value": "A1ok"}, "wider"),
+    ],
+)
+def test_an_equal_text_filter_goes_by_the_columns_it_references(filter_: dict[str, object], at_source: str) -> None:
+    """Not by the table's other columns, also as the table's dialect (`for_table`)."""
+    backend = _Recording(described=COLLATED)
+
+    assert backend.filter_at_source(filter_, "orders") == at_source
+    assert backend.for_table("orders").filter_at_source(filter_, "orders") == at_source
+
+
+def test_an_equal_text_filter_is_wider_where_the_collations_are_not_known(caplog: pytest.LogCaptureFixture) -> None:
+    """DESCRIBE TABLE failed: the types come from INFORMATION_SCHEMA, which doesn't tell the collations."""
+    backend = _Recording(ZONED, errors=["SQL compilation error: DESCRIBE not allowed"])
+
+    assert backend.filter_at_source({"column": "sku", "value": "A1"}, "orders") == "wider"
+    # The types are known: the day of a TIMESTAMP_LTZ column is DuckDB's
+    assert backend.for_table("orders").date_column("ltz") == "CAST(CONVERT_TIMEZONE('UTC', ltz) AS DATE)"
+    assert not backend.for_table("orders").compares_text_exactly
+    assert len(backend.sent) == 2
+    assert "Could not look up the collations of orders in Snowflake (DESCRIBE TABLE)" in caplog.text
+    assert "DESCRIBE not allowed" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("type_", "exact"),
+    [
+        ("VARCHAR(16777216)", True),
+        ("VARCHAR(16777216) COLLATE ''", True),
+        ("VARCHAR(16777216) COLLATE 'utf8'", True),
+        ("VARCHAR(16777216) COLLATE 'UTF8'", True),
+        ("VARCHAR(16777216) COLLATE 'bin'", True),
+        ("VARCHAR(16777216) COLLATE 'en-ci'", False),
+        ("VARCHAR(16777216) COLLATE 'en'", False),
+        ("VARCHAR(16777216) COLLATE 'de-ai'", False),
+        ("VARCHAR(16777216) COLLATE 'utf8-upper'", False),
+        ("VARCHAR(16777216) COLLATE 'utf8-rtrim'", False),
+        ("VARCHAR(10) collate 'en-pi'", False),
+    ],
+)
+def test_a_table_compares_text_exactly_without_a_collation_but_utf8(type_: str, *, exact: bool) -> None:
+    """`utf8` (also `bin`) compares by the code points, as DuckDB; any other collation may not, e.g. by its locale.
+
+    https://docs.snowflake.com/en/sql-reference/collation
+    """
+    sql_type = type_.replace("'", "''")
+    backend = _Recording(described=f"SELECT * FROM (VALUES ('S', '{sql_type}'), ('N', 'NUMBER(38,0)')) t(name, type)")  # noqa: S608
+    dialect = backend.for_table("orders")
+
+    assert dialect.compares_text_exactly is exact
+    assert dialect.counts_distinct_exactly is exact
+    # The backend itself, of no table, looks nothing up
+    assert backend.compares_text_exactly
+    assert backend.counts_distinct_exactly
+    assert backend.sent == ["DESCRIBE TABLE orders"]
+
+
+def test_the_types_of_describe_table_are_named_as_information_schema_names_them() -> None:
+    """A VARCHAR is TEXT, a NUMBER(38,0) a NUMBER and a TIMESTAMP_LTZ(9) a TIMESTAMP_LTZ, as `column_types` has them."""
+    backend = _Recording(described=COLLATED)
+
+    assert backend._types_of("orders") == {  # noqa: SLF001
+        "STATUS": "TEXT",
+        "SKU": "TEXT",
+        "AMOUNT": "NUMBER",
+        "LTZ": "TIMESTAMP_LTZ",
+    }
+    assert backend._collated_columns("orders") == {"status"}  # noqa: SLF001
+
+
+def test_a_table_whose_types_cannot_be_looked_up_compares_text_otherwise() -> None:
+    """Its columns may have a collation."""
+    dialect = _Recording(errors=["connection reset", "connection reset"]).for_table("orders")
+
+    assert not dialect.compares_text_exactly
+    assert not dialect.counts_distinct_exactly
+
+
+@pytest.mark.parametrize(("described", "computed_there"), [(UNCOLLATED, True), (COLLATED, False)])
+@pytest.mark.parametrize(
+    "check",
+    [
+        {"check_type": "DistinctRatioCheck", "check_column": "sku", "lower_threshold": 0},
+        {"check_type": "CountCheck", "check_column": "amount", "distinct": True, "lower_threshold": 0},
+        {"check_type": "DuplicateCheck", "check_column": "sku", "upper_threshold": 1},
+        {
+            "check_type": "ValueSetCheck",
+            "check_column": "amount",
+            "direction": "values_in_set",
+            "value_set": ["1"],
+            "lower_threshold": 0,
+        },
+        {"check_type": "RangeRatioCheck", "check_column": "sku", "min_value": "A", "lower_threshold": 0},
+        {
+            "check_type": "CountCheck",
+            "check_column": "*",
+            "lower_threshold": 0,
+            "filters": {"open": {"column": "status", "value": "ok"}},
+        },
+    ],
+)
+def test_a_check_comparing_or_counting_text_is_not_computed_on_a_collated_table(
+    check: dict[str, object],
+    described: str,
+    *,
+    computed_there: bool,
+) -> None:
+    """Snowflake would compare and count a column's text by its collation, `'ok'` and `'OK'` as one value.
+
+    Also of another column than the collated one, as SQL Server's checks are (https://github.com/ottogroup/koality/issues/963).
+    """
+    config = Config.model_validate(
+        {
+            "name": "sf",
+            "database_setup": "",
+            "database_accessor": "sf",
+            "defaults": {"table": "orders", "aggregate_at_source": True},
+            "check_bundles": [{"name": "b", "checks": [check]}],
+        },
+    )
+    (created,) = create_checks(config)
+
+    assert (source_aggregate(created, _Recording(described=described)) is not None) == computed_there
+
+
+def test_a_pattern_on_a_collated_table_is_matched_without_the_collation() -> None:
+    """Snowflake's regular expressions don't take a collated text (https://docs.snowflake.com/en/sql-reference/collation)."""
+    collated = _Recording(described=COLLATED).for_table("orders")
+    uncollated = _Recording(described=UNCOLLATED).for_table("orders")
+
+    assert collated.regex_match("sku", "'^A'") == "REGEXP_INSTR(COLLATE(sku, ''), '^A') > 0"
+    assert uncollated.regex_match("sku", "'^A'") == "REGEXP_INSTR(sku, '^A') > 0"
 
 
 def test_a_text_column_named_as_another_column_but_in_case_counts() -> None:
@@ -542,14 +726,16 @@ def test_a_text_column_named_as_another_column_but_in_case_counts() -> None:
 
 
 def test_the_types_are_looked_up_once_per_table() -> None:
-    """In INFORMATION_SCHEMA, as `column_types` does."""
+    """By DESCRIBE TABLE, with their collations."""
     backend = _Recording(TYPES)
 
     for _ in range(2):
         backend.filter_at_source({"column": "status", "value": "ok", "operator": "!="}, "orders")
+        backend.filter_at_source({"column": "status", "value": "ok"}, "orders")
         backend.filter_at_source({"column": "created_at", "value": "2024", "operator": ">"}, "orders")
+        assert backend.for_table("orders").compares_text_exactly
 
-    assert len(backend.sent) == 1
+    assert backend.sent == ["DESCRIBE TABLE orders"]
 
 
 def test_a_failed_type_lookup_applies_the_filter_in_duckdb(caplog: pytest.LogCaptureFixture) -> None:
@@ -637,7 +823,8 @@ def test_a_failed_type_lookup_is_tried_again_later(error: str | None, monkeypatc
     for _ in range(2):
         assert backend.for_table("orders").date_column("ltz") == "CAST(ltz AS DATE)"
         assert backend.filter_at_source({"column": "n", "value": "1", "operator": "!="}, "orders") == "none"
-    assert len(backend.sent) == 1
+    # DESCRIBE TABLE, then INFORMATION_SCHEMA
+    assert len(backend.sent) == 2
     backend.answer = ZONED
     monkeypatch.setattr(SnowflakeBackend, "TYPES_RETRY_DELAY", 0.0)
 

@@ -203,3 +203,60 @@ def test_a_share_computed_in_snowflake_is_a_float(snowflake: Snowflake) -> None:
 
     assert type_.startswith("FLOAT"), type_
     assert share == pytest.approx(1 / 3_000_000)
+
+
+@pytest.mark.parametrize("aggregate_at_source", [False, True])
+def test_a_table_with_a_collated_column_compares_its_text_as_duckdb(
+    snowflake: Snowflake,
+    *,
+    aggregate_at_source: bool,
+) -> None:
+    """A column `COLLATE 'en-ci'` (`'ok' = 'OK'` there) gives DuckDB's values, with and without aggregate_at_source.
+
+    DESCRIBE TABLE tells its collation, so its checks comparing or counting text are computed on its fetched rows
+    (https://github.com/ottogroup/koality/issues/963).
+    """
+    if not snowflake.results_schema:
+        pytest.skip("Set KOALITY_SNOWFLAKE_RESULTS_SCHEMA to a schema the user may create tables in.")
+    table = f"{snowflake.results_schema}.KOALITY_LIVE_CI_{uuid.uuid4().hex.upper()}"
+    checks = [
+        {"check_type": "CountCheck", "check_column": "*", "filters": {"open": {"column": "STATUS", "value": "ok"}}},
+        {"check_type": "DistinctRatioCheck", "check_column": "STATUS"},
+        {"check_type": "CountCheck", "check_column": "STATUS", "distinct": True},
+        {"check_type": "ValueSetCheck", "check_column": "STATUS", "direction": "values_in_set", "value_set": ["ok"]},
+        {"check_type": "RangeRatioCheck", "check_column": "STATUS", "min_value": "a", "max_value": "z"},
+        {"check_type": "RegexMatchCheck", "check_column": "STATUS", "regex_to_match": "^o"},
+    ]
+    config = Config.model_validate(
+        {
+            "name": "snowflake-live-collation",
+            "extensions": [{"name": "snowflake", "repository": "community"}],
+            "database_setup": snowflake.database_setup,
+            "database_accessor": "sf",
+            "defaults": {
+                "table": table,
+                "aggregate_at_source": aggregate_at_source,
+                "monitor_only": True,
+                "filters": {"day": {"column": "D", "value": "2024-01-10", "type": "date"}},
+            },
+            "check_bundles": [{"name": "ci", "checks": checks}],
+        },
+    )
+    executor = CheckExecutor(config)
+    executor.backend.query(f"CREATE TABLE {table} (D DATE, STATUS VARCHAR COLLATE 'en-ci')")
+    try:
+        executor.backend.query(
+            f"INSERT INTO {table} VALUES ('2024-01-10', 'ok'), ('2024-01-10', 'OK'), ('2024-01-10', 'Ok'), "  # noqa: S608
+            "('2024-01-10', 'no')",
+        )
+        # Snowflake's own comparison, by the collation
+        ((matched,),) = executor.backend.query(f"SELECT COUNT(*) FROM {table} WHERE STATUS = 'ok'").fetchall()  # noqa: S608
+        assert matched == 3
+
+        results = executor.run()
+
+        assert not executor.check_errored, results
+        assert [result["VALUE"] for result in results] == pytest.approx([1, 1, 4, 0.25, 0.5, 0.25])
+        assert executor.backend._collated_columns(table) == {"status"}  # noqa: SLF001
+    finally:
+        executor.backend.query(f"DROP TABLE IF EXISTS {table}")
