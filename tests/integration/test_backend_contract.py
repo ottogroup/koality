@@ -1466,6 +1466,44 @@ CASES = [
         },
         60,
     ),
+    # A date filter on a TIMESTAMP, a range of it (https://github.com/ottogroup/koality/issues/937): the day's 4 rows,
+    # the 1 before it, and the null ratio of loaded_at in the 5 rows of a window of 2 days
+    Case(
+        "count_timestamp_day",
+        {
+            "check_type": "CountCheck",
+            "check_column": "*",
+            "table": "loads",
+            "filters": {"d": {"column": "event_time", "value": DATE, "type": "date"}},
+            "lower_threshold": 4,
+            "upper_threshold": 4,
+        },
+        4,
+    ),
+    Case(
+        "count_before_timestamp_day",
+        {
+            "check_type": "CountCheck",
+            "check_column": "*",
+            "table": "loads",
+            "filters": {"d": {"column": "event_time", "value": DATE, "operator": "<", "type": "date"}},
+            "lower_threshold": 1,
+            "upper_threshold": 1,
+        },
+        1,
+    ),
+    Case(
+        "null_ratio_timestamp_window",
+        {
+            "check_type": "NullRatioCheck",
+            "check_column": "loaded_at",
+            "table": "loads",
+            "window_days": 2,
+            "filters": {"d": {"column": "event_time", "value": DATE, "type": "date"}},
+            "upper_threshold": 0.5,
+        },
+        0.2,
+    ),
     Case(
         "iqr_outlier",
         {
@@ -5140,6 +5178,119 @@ def test_a_mysql_table_s_types_are_describe_s_and_a_date_is_compared_as_it_is(
         assert dialect.date_column("d") == "d"
         assert dialect.date_column("ts") == "CAST(ts AS DATE)"
     finally:
+        conn.close()
+
+
+# The edges of 2024-01-10 in a DATETIME(6) and a TIMESTAMP(6) (of the server's time zone, UTC) column: ids 1 to 5 at
+# 2024-01-09 23:59:59.999999, 2024-01-10 00:00:00, 12:00:00.5 and 23:59:59.999999, 2024-01-11 00:00:00, and a NULL;
+# the hours of 2025, many rows an index on the column passes over
+_STAMPED_DAYS = [
+    "2024-01-09 23:59:59.999999",
+    "2024-01-10 00:00:00",
+    "2024-01-10 12:00:00.5",
+    "2024-01-10 23:59:59.999999",
+    "2024-01-11 00:00:00",
+]
+_STAMPED_ROWS = [
+    *(f"('{stamp}', '{stamp}')" for stamp in _STAMPED_DAYS),
+    "(NULL, NULL)",
+    *(f"(TIMESTAMP '2025-01-01 00:00:00' + INTERVAL {hour} HOUR, NULL)" for hour in range(500)),
+]
+
+
+@pytest.mark.services
+@pytest.mark.parametrize("service", ["mysql_service", "mariadb_service"])
+def test_a_mysql_date_filter_on_a_timestamp_is_sent_as_a_range_of_it(
+    service: str,
+    request: pytest.FixtureRequest,
+) -> None:
+    """Without a database_accessor, a DATETIME's or TIMESTAMP's day is sent to MySQL as a range, which an index serves.
+
+    MySQL was sent a row count's query whole with `CAST(ts AS DATE) = DATE '2024-01-10'`, a scan of the table, and
+    so was the query staging the rows of a window; the range selects the same rows as with an accessor, whose scan
+    DuckDB sends a range (https://github.com/ottogroup/koality/issues/937).
+    """
+    conn = _connect(request.getfixturevalue(service).database_setup)
+
+    def mysql(statement: str) -> None:
+        conn.execute(f"CALL mysql_execute('src', {sql_literal(statement)})")
+
+    def rows(query: str) -> list[tuple]:
+        return conn.execute(f"SELECT * FROM mysql_query('src', {sql_literal(query)})").fetchall()  # noqa: S608
+
+    day = {"column": "dt", "value": "2024-01-10", "type": "date"}
+    checks = [
+        {"check_type": "CountCheck", "check_column": "*", "upper_threshold": 9},
+        {
+            "check_type": "CountCheck",
+            "check_column": "*",
+            "upper_threshold": 9,
+            "metric_name": "rows_through_day",
+            "filters": {"day": {**day, "column": "ts", "operator": "<="}},
+        },
+        {"check_type": "AverageCheck", "check_column": "id", "window_days": 2, "upper_threshold": 9},
+    ]
+    try:
+        mysql("DROP TABLE IF EXISTS stamped")
+        mysql(
+            "CREATE TABLE stamped (id INT AUTO_INCREMENT PRIMARY KEY, dt DATETIME(6), ts TIMESTAMP(6) NULL, "
+            "INDEX (dt), INDEX (ts))",
+        )
+        mysql(f"INSERT INTO stamped (dt, ts) VALUES {', '.join(_STAMPED_ROWS)}")  # noqa: S608
+        conn.execute("CALL mysql_clear_cache()")
+        if service == "mysql_service":
+            mysql("UPDATE performance_schema.setup_consumers SET enabled = 'YES' WHERE name LIKE '%history_long'")
+        values = {}
+        for accessor in ("src", ""):
+            mysql("SET GLOBAL log_output = 'TABLE'")
+            mysql("TRUNCATE TABLE mysql.general_log")
+            if service == "mysql_service":
+                mysql("TRUNCATE TABLE performance_schema.events_statements_history_long")
+            mysql("SET GLOBAL general_log = 1")
+            config = {
+                "name": "stamped",
+                "database_setup": "",
+                "database_accessor": accessor,
+                "defaults": {"table": "stamped" if accessor else "src.stamped", "filters": {"day": day}},
+                "check_bundles": [{"name": "b", "checks": checks}],
+            }
+            results = CheckExecutor(Config.model_validate(config), duckdb_client=conn).run()
+            mysql("SET GLOBAL general_log = 0")
+            values[accessor] = [(result["METRIC_NAME"], result["VALUE"]) for result in results]
+        # The most rows a statement of the run without an accessor read
+        statements = "performance_schema.events_statements_history_long WHERE event_name = 'statement/com/Execute'"
+        examined = rows(f"SELECT max(rows_examined) FROM {statements}") if service == "mysql_service" else []  # noqa: S608
+        sent = [
+            row[0]
+            for row in rows(
+                "SELECT CONVERT(argument USING utf8mb4) FROM mysql.general_log "
+                "WHERE command_type IN ('Query', 'Execute') AND argument LIKE '%stamped%'",
+            )
+        ]
+
+        # The day's 3 rows, the 4 up to its end, and ids 1 to 4 of 2024-01-09 and 2024-01-10, as with an accessor
+        assert values[""] == values["src"] == [("row_count", 3.0), ("rows_through_day", 4.0), ("id_avg_2d", 2.5)]
+        assert not [query for query in sent if "CAST(" in query], sent
+        counts = [query for query in sent if "count(" in query.lower()]
+        assert any("`dt` >= TIMESTAMP '2024-01-10 00:00:00'" in query for query in counts), sent
+        assert any("`dt` < TIMESTAMP '2024-01-11 00:00:00'" in query for query in counts), sent
+        assert any("`ts` < TIMESTAMP '2024-01-11 00:00:00'" in query for query in counts), sent
+        # The window's rows, staged
+        assert any("`dt` >= TIMESTAMP '2024-01-09 00:00:00'" in query for query in sent), sent
+        if service == "mariadb_service":
+            for query in counts:
+                plan = conn.execute(
+                    f"SELECT type, key FROM mysql_query('src', {sql_literal(f'EXPLAIN {query}')})",  # noqa: S608
+                ).fetchall()
+
+                # The index read as a range
+                assert plan in ([("range", "dt")], [("range", "ts")]), (query, plan)
+        else:
+            # Whose EXPLAIN, which the extension prepares, gives it no rows: no statement read the table's 506 rows (a
+            # count's `CAST(dt AS DATE)` was a scan of its index, all of them)
+            assert examined[0][0] < 500, examined
+    finally:
+        mysql("SET GLOBAL general_log = 0")
         conn.close()
 
 

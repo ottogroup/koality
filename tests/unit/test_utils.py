@@ -1045,3 +1045,61 @@ def test_a_date_column_is_compared_as_it_is(type_of: Callable[[str], str | None]
 
     assert dialect.date_column("d") == date_column
     assert dialect.date_column("d", "%Y%m%d").startswith("CAST(strptime(")
+
+
+@pytest.mark.parametrize(
+    ("operator", "value", "condition"),
+    [
+        ("=", "2024-01-10", "(ts >= TIMESTAMP '2024-01-10' AND ts < TIMESTAMP '2024-01-11')"),
+        ("!=", "2024-01-10", "(ts < TIMESTAMP '2024-01-10' OR ts >= TIMESTAMP '2024-01-11')"),
+        ("<", "2024-01-10", "ts < TIMESTAMP '2024-01-10'"),
+        ("<=", "2024-01-10", "ts < TIMESTAMP '2024-01-11'"),
+        (">", "2024-01-10", "ts >= TIMESTAMP '2024-01-11'"),
+        (">=", "2024-01-10", "ts >= TIMESTAMP '2024-01-10'"),
+        ("<=", "2024-02-29", "ts < TIMESTAMP '2024-03-01'"),
+        ("=", "0001-01-01", "(ts >= TIMESTAMP '0001-01-01' AND ts < TIMESTAMP '0001-01-02')"),
+        ("BETWEEN", ("2024-01-01", "2024-01-10"), "(ts >= TIMESTAMP '2024-01-01' AND ts < TIMESTAMP '2024-01-11')"),
+        ("BETWEEN", (None, "2024-01-10"), "ts < TIMESTAMP '2024-01-11'"),
+        ("=", None, "ts IS NULL"),
+        ("!=", None, "ts IS NOT NULL"),
+        # The last date has no next day to end its range
+        ("=", "9999-12-31", "CAST(ts AS DATE) = DATE '9999-12-31'"),
+        ("BETWEEN", ("2024-01-01", "9999-12-31"), "CAST(ts AS DATE) BETWEEN DATE '2024-01-01' AND DATE '9999-12-31'"),
+        # Not a date, which is cast as before
+        ("=", "2024-01-10 10:00", "CAST(ts AS DATE) = DATE '2024-01-10 10:00'"),
+    ],
+)
+def test_a_timestamp_s_day_is_a_range_of_it(operator: str, value: object, condition: str) -> None:
+    """Which a source can use an index on the column for (https://github.com/ottogroup/koality/issues/937)."""
+    dialect = TypedDialect({"ts": "TIMESTAMP"}.get)
+
+    assert dialect.day_condition("ts", operator, value) == condition
+
+
+@pytest.mark.parametrize(
+    ("type_of", "date_format", "condition"),
+    [
+        ({"ts": "TIMESTAMP_S"}.get, None, "(ts >= TIMESTAMP '2024-01-10' AND ts < TIMESTAMP '2024-01-11')"),
+        (
+            {"ts": "TIMESTAMP"}.get,
+            "%Y%m%d",
+            "CAST(strptime(CAST(ts AS VARCHAR), '%Y%m%d') AS DATE) = DATE '2024-01-10'",
+        ),
+        ({"ts": "TIMESTAMP WITH TIME ZONE"}.get, None, "CAST(ts AS DATE) = DATE '2024-01-10'"),
+        ({"ts": "TIMESTAMP_NS"}.get, None, "CAST(ts AS DATE) = DATE '2024-01-10'"),
+        ({"ts": "DATE"}.get, None, "ts = DATE '2024-01-10'"),
+        ({}.get, None, "CAST(ts AS DATE) = DATE '2024-01-10'"),
+        (_lost, None, "CAST(ts AS DATE) = DATE '2024-01-10'"),
+    ],
+)
+def test_another_column_s_day_is_compared_as_before(
+    type_of: Callable[[str], str | None],
+    date_format: str | None,
+    condition: str,
+) -> None:
+    """Only a TIMESTAMP's (or TIMESTAMP_S's, TIMESTAMP_MS's) day without a format is a range of it.
+
+    A TIMESTAMPTZ's day is the session time zone's, and DuckDB rounds a TIMESTAMP_NS to microseconds to cast it
+    (https://github.com/ottogroup/koality/issues/937).
+    """
+    assert TypedDialect(type_of).day_condition("ts", "=", "2024-01-10", date_format) == condition

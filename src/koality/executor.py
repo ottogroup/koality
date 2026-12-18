@@ -88,7 +88,6 @@ from koality.utils import (
     as_operand,
     attached_databases,
     bound_type,
-    day_of,
     escape_control,
     escaped_error,
     escaped_traceback,
@@ -1853,12 +1852,9 @@ def _group_condition(
         if name != "__date_range__":
             filters[name] = cfg
             continue
-        column = day_of(dialect, dialect.operand(str(cfg["column"]), strict=True), cfg.get("format"))
         start, end = cfg["value"]
-        if start:
-            ranges.append(f"{column} BETWEEN {backend.date_literal(start)} AND {backend.date_literal(end)}")
-        else:
-            ranges.append(f"{column} <= {backend.date_literal(end)}")
+        column = dialect.operand(str(cfg["column"]), strict=True)
+        ranges.append(dialect.day_condition(column, "BETWEEN", (start or None, end), cfg.get("format")))
 
     def where(selected: dict[str, dict[str, Any]]) -> list[str]:
         # Dotted columns (e.g. "value.shopId") stay as they are, as the source names them

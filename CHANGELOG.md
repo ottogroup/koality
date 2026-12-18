@@ -1287,6 +1287,11 @@ what's new in this release is part of its entry, by its link.
   fetched rows, as without it, and a filter on one applied in DuckDB only: it selected the rows of both readings. So is
   one with a triple-quoted text in BigQuery (`'''a'''` is `'a'` in DuckDB); not a raw text (`r'\d'`), `$$...$$` or
   SQL DuckDB can't run ([#938](https://github.com/ottogroup/koality/issues/938))
+- A date filter on a `TIMESTAMP` column (MySQL's `DATETIME` and `TIMESTAMP`) is written as a range of the column, the
+  same rows as its day (`ts >= TIMESTAMP '2024-01-10' AND ts < TIMESTAMP '2024-01-11'`), which MySQL can use an index
+  for in a query sent whole without a `database_accessor`; `CAST(ts AS DATE) = DATE '2024-01-10'` scanned the table.
+  Not with a `format`, nor on a `TIMESTAMPTZ` or `TIMESTAMP_NS`
+  ([#937](https://github.com/ottogroup/koality/issues/937))
 
 ### Security
 
