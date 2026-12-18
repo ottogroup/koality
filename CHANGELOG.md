@@ -615,7 +615,12 @@ what's new in this release is part of its entry, by its link.
   Snowflake; by any index, `items[n]` too, but BigQuery's `OFFSET()` and `ORDINAL()`), a division in Snowflake (to 6
   decimals), `%` and `^` (an exclusive or) in BigQuery, and in BigQuery a column in double quotes (a text there, so a
   `NullRatioCheck` of `"first" || "last"` was always 0). Reading their rows costs more than an aggregate; a filter with
-  `^` or an index other than a number is applied in DuckDB only too
+  `^` or an index other than a number is applied in DuckDB only too. So is a `FreshnessCheck`'s latest value of such an
+  expression, on its rows up to its day, not the source's `MAX`; without a date filter, which bounds them, it logs a
+  warning that it reads all rows ([#912](https://github.com/ottogroup/koality/issues/912)). Snowflake's SQL is read as
+  Snowflake reads it: `'it\'s'` and `'it''s'` are texts, so are `$$...$$`, and `//` starts a comment; a key with an
+  escaped quote (`payload['it\'s']`) isn't taken for an array's element, and a `ReconciliationCheck`'s placeholders
+  after such a text are replaced ([#932](https://github.com/ottogroup/koality/issues/932))
   ([#883](https://github.com/ottogroup/koality/issues/883), [#876](https://github.com/ottogroup/koality/issues/876),
   [#930](https://github.com/ottogroup/koality/issues/930))
 - Without a `database_accessor`, the checks of a table in an attached MySQL, MariaDB or SQL Server read its rows staged
@@ -625,7 +630,8 @@ what's new in this release is part of its entry, by its link.
   MySQL, text averaged as numbers), and SQL Server's ignored a `RelChangeCheck`'s filters but its date and text
   filters, giving each identifier the value of all rows. A text column of a binary collation (e.g. `utf8mb4_bin`,
   MariaDB's `JSON`), which MySQL's result of the staging query gives as a `BLOB`, is staged as text, and a
-  `FreshnessCheck`'s or `DateGapCheck`'s rows, of every day up to its, apart with their own columns
+  `FreshnessCheck`'s or `DateGapCheck`'s rows, of every day up to its, apart with their own columns. The types a check
+  compares a MySQL column by are `DESCRIBE`'s too ([#920](https://github.com/ottogroup/koality/issues/920))
   ([#891](https://github.com/ottogroup/koality/issues/891), [#901](https://github.com/ottogroup/koality/issues/901),
   [#917](https://github.com/ottogroup/koality/issues/917), [#919](https://github.com/ottogroup/koality/issues/919))
 - A filter with a boolean value (`value: true`) on a MySQL or MariaDB table is applied in DuckDB: without a
@@ -640,7 +646,13 @@ what's new in this release is part of its entry, by its link.
   equalled a JSON value, `'100:00:00'` was after `'10:00:00'`, a stored 2 wasn't `true`; without an accessor, a row
   count's filter on a `BIT` was MySQL's) and SQL Server's `text`, `ntext`, `xml` and `sql_variant` (it stopped the
   run). Without a `database_accessor`, a `MatchRateCheck` or `RowDiffCheck` joining on such a Postgres column reads
-  its rows staged in DuckDB, instead of failing with `operator does not exist: inet = text`
+  its rows staged in DuckDB, instead of failing with `operator does not exist: inet = text`. So is a filter on
+  Postgres's `numeric` without precision or MySQL's `DECIMAL` of more than 38 digits, which DuckDB reads as `DOUBLE`
+  (the source compared the exact number, so `= 1.123456789012345678` or a value `each: true` with `value: "*"` found
+  selected no row; [#920](https://github.com/ottogroup/koality/issues/920)), and one with a text value on a MySQL
+  number column that MySQL compares otherwise (`'inf'` and `'nan'` are 0 there, `'-0.0'` was sent as
+  `'-0.0'::DOUBLE`, which stopped the run; a plain number as text, `value: "17"`, is still sent;
+  [#905](https://github.com/ottogroup/koality/issues/905))
   ([#885](https://github.com/ottogroup/koality/issues/885), [#898](https://github.com/ottogroup/koality/issues/898),
   [#902](https://github.com/ottogroup/koality/issues/902), [#911](https://github.com/ottogroup/koality/issues/911))
 - The JSON report, a webhook's alert and a JUnit report list a value of the data in a check's diagnostics (`rows`,
@@ -1253,6 +1265,9 @@ what's new in this release is part of its entry, by its link.
   is an `ERROR` that says to write the bits as text or cast the column: `=` found no rows, `>` was a Binder Error. And
   `MaxCheck` and `MinCheck` of a `FLOAT` are the `DOUBLE` of its text, as it's compared: 29.62, not 29.6200008392334,
   which failed an `upper_threshold` of 29.62 ([#924](https://github.com/ottogroup/koality/issues/924))
+- A date filter on a `DATE` column is written without a cast (`day = DATE '2024-01-10'`), which a query an extension
+  sends whole (MySQL's, without a `database_accessor`) can use an index for
+  ([#920](https://github.com/ottogroup/koality/issues/920))
 
 ### Security
 

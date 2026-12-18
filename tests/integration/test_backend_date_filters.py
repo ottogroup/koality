@@ -136,3 +136,50 @@ def test_backend_writes_date_filters_in_the_fetch_query(registry: None) -> None:
     assert "strptime(CAST(d AS VARCHAR), '%Y-%m-%d')::DATE = strptime('2024-01-08', '%Y-%m-%d')::DATE" in first_fetch
     assert "CAST(d AS DATE)" not in first_fetch
     assert "BETWEEN strptime('2024-01-01', '%Y-%m-%d')::DATE AND strptime('2024-01-08'" in range_fetch
+
+
+@pytest.mark.parametrize("accessor", ["src", ""])
+def test_a_date_column_is_compared_as_it_is_a_timestamp_cast(accessor: str) -> None:
+    """A DATE column's day isn't cast, which a source sent the query whole couldn't use an index for.
+
+    E.g. MySQL's, sent `CAST(day AS DATE) = DATE '...'` (https://github.com/ottogroup/koality/issues/920); a TIMESTAMP's
+    is cast.
+    """
+    client = duckdb.connect()
+    client.execute("ATTACH ':memory:' AS src")
+    client.execute(
+        "CREATE TABLE src.orders AS SELECT DATE '2024-01-09' + CAST(i % 2 AS INTEGER) AS d, "
+        "TIMESTAMP '2024-01-09 10:00' + INTERVAL (i % 2) DAY AS ts, i AS amount FROM range(6) r(i)",
+    )
+    table = "orders" if accessor else "src.orders"
+    checks = [
+        {"check_type": "AverageCheck", "check_column": "amount", "lower_threshold": 0},
+        {
+            "check_type": "CountCheck",
+            "check_column": "*",
+            "lower_threshold": 0,
+            "filters": {"day": {"column": "ts", "value": "2024-01-10", "type": "date"}},
+        },
+    ]
+    executor = CheckExecutor(
+        Config.model_validate(
+            {
+                "name": "dates",
+                "database_setup": "",
+                "database_accessor": accessor,
+                "defaults": {
+                    "table": table,
+                    "filters": {"day": {"column": "d", "value": "2024-01-10", "type": "date"}},
+                },
+                "check_bundles": [{"name": "b", "checks": checks}],
+            },
+        ),
+        duckdb_client=client,
+    )
+
+    results = executor.run()
+
+    assert [(result["METRIC_NAME"], result["VALUE"]) for result in results] == [("amount_avg", 3.0), ("row_count", 3.0)]
+    average, count = (" ".join(check.query.split()) for check in executor.checks)
+    assert "WHERE d = DATE '2024-01-10'" in average
+    assert "CAST(ts AS DATE) = DATE '2024-01-10'" in count

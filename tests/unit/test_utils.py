@@ -6,7 +6,7 @@ import logging
 import re
 import time
 import traceback
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import ClassVar
 
 import duckdb
@@ -16,6 +16,7 @@ from koality.backends import BigQueryBackend, bigquery_literal
 from koality.models import DatabaseProvider
 from koality.utils import (
     EscapingFormatter,
+    TypedDialect,
     as_operand,
     bound_type,
     column_name_part,
@@ -563,7 +564,10 @@ def test_a_backend_bounds_a_day_by_its_date_duckdb_also_text_with_an_offset() ->
     assert BigQueryBackend.through_day(object.__new__(BigQueryBackend), "`d`", "2024-01-10") == (
         "CAST(`d` AS DATE) <= DATE '2024-01-10'"
     )
-    duckdb_sql = DuckDBBackend.through_day(object.__new__(DuckDBBackend), "d", "2024-01-10")
+    duckdb_backend = object.__new__(DuckDBBackend)
+    # For no table, whose columns' types aren't known
+    duckdb_backend._table = None
+    duckdb_sql = DuckDBBackend.through_day(duckdb_backend, "d", "2024-01-10")
     assert "TIMESTAMPTZ '2024-01-11 00:00:00+00'" in duckdb_sql
     assert duckdb_sql.endswith("ELSE CAST(d AS DATE) <= DATE '2024-01-10' END")
 
@@ -1017,3 +1021,27 @@ def test_the_operand_of_a_source_is_by_the_configured_column() -> None:
 def test_a_metric_name_s_column_part(column: str, part: str) -> None:
     """Is a name, so that the check's query takes it as its alias."""
     assert column_name_part(column) == part
+
+
+def _lost(column: str) -> str:
+    msg = f"IO Error: Connection refused ({column})"
+    raise duckdb.IOException(msg)
+
+
+@pytest.mark.parametrize(
+    ("type_of", "date_column"),
+    [
+        ({"d": "DATE"}.get, "d"),
+        ({"d": "TIMESTAMP"}.get, "CAST(d AS DATE)"),
+        ({"d": "VARCHAR"}.get, "CAST(d AS DATE)"),
+        ({}.get, "CAST(d AS DATE)"),
+        # As cast, which is right for any type, if its type can't be looked up
+        (_lost, "CAST(d AS DATE)"),
+    ],
+)
+def test_a_date_column_is_compared_as_it_is(type_of: Callable[[str], str | None], date_column: str) -> None:
+    """Not cast, which an extension sends to its database whole, unindexed (https://github.com/ottogroup/koality/issues/920)."""
+    dialect = TypedDialect(type_of)
+
+    assert dialect.date_column("d") == date_column
+    assert dialect.date_column("d", "%Y%m%d").startswith("CAST(strptime(")

@@ -1593,8 +1593,13 @@ freshness_staging = source_query_staging
 
 
 def fetches_source_rows(check: SourceQueryCheck, backend: Backend) -> bool:
-    """Return whether a run fetches the rows of `check`'s source query from `backend` (see `source_fetch`)."""
-    evaluates = backend.for_table(check.table).evaluates(backend.column(check.check_column))
+    """Return whether a run fetches the rows of `check`'s source query from `backend` (see `source_fetch`).
+
+    Also of a check column the source computes otherwise than DuckDB (`SourceQueryCheck.computed_at`, e.g. `items[1]`,
+    the second element in BigQuery), which the fetch doesn't filter on (https://github.com/ottogroup/koality/issues/912).
+    """
+    dialect = backend.for_table(check.table)
+    evaluates = dialect.evaluates(backend.column(check.check_column)) and check.computed_at(dialect)
     inexact = not evaluates or _inexact_filter(_filter_key(check.filters), backend, check.table)
     return inexact and check.source_where(backend) is not None
 
@@ -3945,6 +3950,14 @@ class CheckExecutor:
     def _stage_fetched_source_query(self, check: SourceQueryCheck, staged: str, backend: Backend) -> None:
         """Stage `check`'s source query computed at the source, or on the rows fetched from it (see `source_fetch`)."""
         query, of_rows = source_fetch(check, backend)
+        if of_rows and check.date_column is None and not check.computed_at(backend.for_table(check.table)):
+            log.warning(
+                "The %s of %s is computed in DuckDB on all its rows, which a date filter would bound: %s computes it "
+                "otherwise (https://github.com/ottogroup/koality/issues/912)",
+                check.source_label,
+                check.table,
+                type(backend).__name__,
+            )
         if self.verbose:
             what = f"the rows of {check.source_label}" if of_rows else check.source_label
             log.debug("Fetching %s for %s\nQuery:\n%s", what, staged, format_sql(query))

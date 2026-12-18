@@ -515,7 +515,8 @@ def test_a_local_table_named_as_one_in_another_database_isnt_read(monkeypatch: p
     executor.duckdb_client.execute("CREATE TABLE src.orders AS FROM t; CREATE VIEW orders AS FROM t")
 
     assert _values(executor) == [-4]
-    assert looked_up == []
+    # The local left table's date column's, not that of the local right table's namesake
+    assert "orders" not in str(looked_up)
 
 
 @pytest.mark.parametrize("accessor", ["", "src"])
