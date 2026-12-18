@@ -25,6 +25,11 @@ Types of changes:
 - They also warn of a declared variable's `${NAME}` in a key that doesn't take the `variables` (e.g. a `value_set`),
   which stays as it is, and of a file or directory that an `include` pattern matches but leaves out, as it's a symlink
   out of the configuration's directory ([#870](https://github.com/ottogroup/koality/issues/870))
+- An alert's `required: true` makes `koality run` exit with the new code `3` if the alert had something to send but
+  couldn't send it (e.g. its webhook can't be reached), also with `--exit-zero`, so that the scheduler reports the
+  run; a run that errored still exits with `2` (`CheckExecutor.alert_failed` in Python). With `changes: true`, a new
+  failure whose alert couldn't be sent isn't sent by the next run, which finds it unchanged. The default stays
+  `false`: a failure to send is only logged ([#869](https://github.com/ottogroup/koality/issues/869))
 - An alert's `include_values: false` keeps values of the data out of it, for Slack, Teams and webhooks: no diagnostics,
   error texts or identifiers, only the checks' names, tables, columns, dates, results, measured values (a `MaxCheck`'s
   or `MinCheck`'s is a value of the data) and thresholds. The default stays `true`

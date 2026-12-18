@@ -635,6 +635,7 @@ class TestRunCommand:
         class DummyExecutor:
             check_failed = False
             check_errored = False
+            alert_failed = False
 
             def __init__(self, config: object, verbose: bool | None = None, **_: object) -> None:  # noqa: FBT001
                 captured["config_verbose"] = config.defaults.verbose

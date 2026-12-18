@@ -69,7 +69,7 @@
     },
     "AlertConfig": {
       "additionalProperties": false,
-      "description": "Where to send an alert when checks of a run fail or error: a Slack or Microsoft Teams channel, or a webhook.\n\nAn alert is one message per run and destination, sent after the checks ran (see `koality.alerts`), with the\ncounts and the failed checks' messages. In a config, `defaults.alerts` applies to every bundle, a bundle's\n`defaults.alerts` replaces it for that bundle (`[]`: none). A failure to send is logged, the run's result stays.",
+      "description": "Where to send an alert when checks of a run fail or error: a Slack or Microsoft Teams channel, or a webhook.\n\nAn alert is one message per run and destination, sent after the checks ran (see `koality.alerts`), with the\ncounts and the failed checks' messages. In a config, `defaults.alerts` applies to every bundle, a bundle's\n`defaults.alerts` replaces it for that bundle (`[]`: none). A failure to send is logged, the run's result stays\n(with `required`, `koality run`'s exit code doesn't).",
       "properties": {
         "type": {
           "enum": [
@@ -106,6 +106,11 @@
         "include_values": {
           "default": true,
           "title": "Include Values",
+          "type": "boolean"
+        },
+        "required": {
+          "default": false,
+          "title": "Required",
           "type": "boolean"
         }
       },

@@ -119,6 +119,8 @@ DATABASE_SETUP_VARIABLES_ENV = "DATABASE_SETUP_VARIABLES"
 EXIT_OK = 0
 EXIT_CHECKS_FAILED = 1
 EXIT_ERROR = 2
+# An alert with `required: true` couldn't be sent (https://github.com/ottogroup/koality/issues/869)
+EXIT_ALERT_FAILED = 3
 EXIT_INTERRUPTED = 130
 # A run stopped by SIGTERM (128 + 15), e.g. by `docker stop`, a Kubernetes pod's termination or a task's timeout
 EXIT_TERMINATED = 143
@@ -399,7 +401,7 @@ def _selection_options(verb: str) -> Callable[[Callable[..., Any]], Callable[...
     is_flag=True,
     default=False,
     help="Exit with code 0 even if checks fail or error. Configuration, database setup and data loading errors "
-    "still exit with 2.",
+    "still exit with 2, and an alert with required: true that couldn't be sent with 3.",
 )
 @click.option(
     "--format",
@@ -524,6 +526,8 @@ def run(
 
         2: At least one check errored, the configuration or database setup is invalid, or a table is missing.
 
+        3: An alert with `required: true` couldn't be sent, also with --exit-zero (not over 2).
+
         130: The run was interrupted (Ctrl-C, SIGINT).
 
         143: The run was stopped by SIGTERM (e.g. docker stop, a Kubernetes pod's termination).
@@ -582,8 +586,8 @@ def run(
     except KeyboardInterrupt:
         _exit_interrupted()
 
-    exit_code = _exit_code(check_executor)
-    if exit_code != EXIT_OK and not exit_zero:
+    exit_code = _exit_code(check_executor, exit_zero=exit_zero)
+    if exit_code != EXIT_OK:
         raise SystemExit(exit_code)
 
 
@@ -750,11 +754,16 @@ def _exit_interrupted() -> NoReturn:
     raise SystemExit(EXIT_TERMINATED if _terminated else EXIT_INTERRUPTED) from None
 
 
-def _exit_code(check_executor: CheckExecutor) -> int:
-    """Return the exit code for the executed checks: errors take precedence over failures."""
-    if check_executor.check_errored:
+def _exit_code(check_executor: CheckExecutor, *, exit_zero: bool = False) -> int:
+    """Return the exit code for the executed checks: errors over a required alert not sent over failures.
+
+    With `exit_zero`, only a required alert not sent counts (https://github.com/ottogroup/koality/issues/869).
+    """
+    if check_executor.check_errored and not exit_zero:
         return EXIT_ERROR
-    if check_executor.check_failed:
+    if check_executor.alert_failed:
+        return EXIT_ALERT_FAILED
+    if check_executor.check_failed and not exit_zero:
         return EXIT_CHECKS_FAILED
     return EXIT_OK
 

@@ -262,7 +262,7 @@ of `❌`.
   the alert, e.g. from a CI secret, and keep the URL out of the configuration. koality never logs it.
 - **Per bundle:** a bundle's `defaults.alerts` replaces `defaults.alerts` for its checks, e.g. to alert the team
   that owns its table; `alerts: []` sends none. Bundles with the same alert (type, URL, `on`, `changes` and
-  `include_values`) share its message.
+  `include_values`) share its message, `required` if one of them is.
 - **Run errors:** a run that fails before its checks have results, e.g. because `database_setup` fails or their data
   can't be loaded, sends the error's type to the alerts with `error` in their `on`; its message, which may repeat
   secrets of `database_setup`, is only in the run's log. So does a run whose checks ran but whose `result_table` or
@@ -294,6 +294,7 @@ of `❌`.
         url: ${SLACK_WEBHOOK_URL}
         on: [fail, error, recovered]
         changes: true             # a failure once, not every run until it's fixed
+        required: true            # koality run exits with 3 if it can't be sent
       - type: webhook
         url: ${PAGER_URL}
         on: [error]               # every run, as without changes
@@ -306,9 +307,12 @@ of `❌`.
   of an error's body is read, for 2 seconds at most. A webhook that fails, after its last try, is logged as an
   error, with its status and up to 200 characters of its reason and of its body, its URL and a proxy's credentials
   (`HTTP_PROXY`'s or `HTTPS_PROXY`'s `user:password`) masked, or that it timed out or its answer isn't HTTP,
-  without the answer; the run's result, exit code and report stay as they are. It isn't sent again by a later run:
-  with `changes: true`, the next run finds the new failure's result unchanged and sends nothing about it, so add an
-  alert without `changes` (e.g. to a pager, `on: [error, fail]`) where no failure may be missed
+  without the answer; the run's result and report stay as they are. It isn't sent again by a later run: with
+  `changes: true`, the next run finds the new failure's result unchanged and sends nothing about it. So give such an
+  alert `required: true`: if it had something to send but couldn't send it, `koality run` exits with
+  [`3`](#exit-codes), also with `--exit-zero`, so that the scheduler reports the failed run (a run that errored
+  exits with `2` as before; in Python, `CheckExecutor.alert_failed` is `True`). Or add an alert without `changes`
+  (e.g. to a pager, `on: [error, fail]`) where no failure may be missed
   ([#869](https://github.com/ottogroup/koality/issues/869)).
 - **Markup:** names and values from the data are shown as they are: a Teams card has their Markdown characters
   escaped and a `{{` (a date or time function) broken with a zero-width space, a Slack message their `*`, `_` (other
@@ -407,6 +411,7 @@ delete or rotate them as your retention rules say (e.g. a scheduled `DELETE ... 
 | `0`  | All checks passed, or only warned (`severity: warning`, or `missing_data: warn`).                         |
 | `1`  | At least one check failed: its value is outside its thresholds, or its data is missing.                   |
 | `2`  | At least one check errored (e.g. its query failed), the configuration or database setup is invalid, a table is missing (except for a `SchemaCheck` without a `database_accessor`, which fails as `table_exists`), or data could not be loaded from the `database_accessor` database. |
+| `3`  | An alert with [`required: true`](#alerts) had something to send but couldn't send it (the checks may also have failed: see the log or report), unless the run exits with `2`. |
 | `130`| The run was interrupted (e.g. Ctrl-C or SIGINT).                                                       |
 | `143`| The run was stopped by SIGTERM (e.g. `docker stop`, a Kubernetes pod's termination, an orchestrator's timeout): as on SIGINT, the running query is interrupted and `log_path` says `INTERRUPTED`. |
 
@@ -418,7 +423,8 @@ results; the reason is the exception, not in `get_failed_checks_msg()`. A warnin
 `CheckExecutor.check_warned` instead.
 
 Use `--exit-zero` to exit with `0` even if checks fail or error. Configuration, database setup, data loading
-(e.g. a missing table) and result persistence (`result_table`) errors still exit with `2`.
+(e.g. a missing table) and result persistence (`result_table`) errors still exit with `2`, and an alert with
+`required: true` that couldn't be sent with `3`.
 
 ## Failure messages and the log file
 

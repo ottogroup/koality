@@ -2445,6 +2445,9 @@ class CheckExecutor:
         log.
         """
         self.send_alerts = send_alerts
+        # An alert with `required` had something to send but couldn't send it, which `koality run` exits with 3 for
+        # (https://github.com/ottogroup/koality/issues/869)
+        self.alert_failed = False
         self.selection = selection
         self.progress = progress
         # A single value is one, not its characters
@@ -2652,7 +2655,7 @@ class CheckExecutor:
                 update={"check_bundles": [bundle for bundle in config.check_bundles if bundle.name in names]},
             )
         try:
-            send_run_error_alerts(
+            failed = send_run_error_alerts(
                 config,
                 error,
                 checks_ran=checks_ran,
@@ -2663,6 +2666,8 @@ class CheckExecutor:
         except Exception as e:  # noqa: BLE001 - logged with its traceback
             # An alert never changes the run's result
             self._log_traceback(logging.ERROR, "Could not send the alerts", e)
+            failed = self._requires_alerts(config)
+        self.alert_failed |= failed
 
     def _check_selection(self) -> None:
         """Raise `selection`'s KoalityError if it names what the config doesn't have (`Selection.check`).
@@ -5311,7 +5316,7 @@ class CheckExecutor:
         # Not a clean run's state while it raises before its checks ran, as in `execute_checks`
         self.checks, self.result_dicts = [], []
         self.check_failed = self.check_errored = True
-        self.check_warned = False
+        self.check_warned = self.alert_failed = False
         self._check_open()
         self._log_config_warnings()
         # Also one set after creating the executor
@@ -5377,7 +5382,7 @@ class CheckExecutor:
     def _send_checks_alerts(self) -> None:
         """Send the config's alerts about the checks' results (`koality.alerts.send_alerts`), if `send_alerts`.
 
-        A failure to send is logged: an alert never changes the run's result.
+        A failure to send is logged: an alert never changes the run's result, one with `required` sets `alert_failed`.
         """
         if not self.send_alerts:
             return
@@ -5385,9 +5390,19 @@ class CheckExecutor:
         from koality.alerts import send_alerts  # noqa: PLC0415
 
         try:
-            send_alerts(self)
+            failed = send_alerts(self)
         except Exception as e:  # noqa: BLE001 - logged with its traceback
             self._log_traceback(logging.ERROR, "Could not send the alerts", e)
+            failed = self._requires_alerts(self.config)
+        self.alert_failed |= failed
+
+    @staticmethod
+    def _requires_alerts(config: Config) -> bool:
+        """Return whether an alert of `config` has `required`."""
+        # Imported here: koality.alerts uses koality.report, which imports this module
+        from koality.alerts import destinations  # noqa: PLC0415
+
+        return any(alert.required for alert, _ in destinations(config))
 
     def _report_stopped_run(self, error: BaseException) -> None:
         """Report `error`, which stopped the run, to `log_path` and the alerts.

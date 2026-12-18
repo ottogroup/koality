@@ -1105,7 +1105,8 @@ class AlertConfig(BaseModel):
 
     An alert is one message per run and destination, sent after the checks ran (see `koality.alerts`), with the
     counts and the failed checks' messages. In a config, `defaults.alerts` applies to every bundle, a bundle's
-    `defaults.alerts` replaces it for that bundle (`[]`: none). A failure to send is logged, the run's result stays.
+    `defaults.alerts` replaces it for that bundle (`[]`: none). A failure to send is logged, the run's result stays
+    (with `required`, `koality run`'s exit code doesn't).
     """
 
     # The URL is a secret: validation errors don't repeat it (in a Config, as Config's own setting)
@@ -1129,6 +1130,10 @@ class AlertConfig(BaseModel):
     #: data) and thresholds (`koality.alerts.without_values`,
     #: https://github.com/ottogroup/koality/issues/740)
     include_values: bool = True
+    #: With `true`, `koality run` exits with 3 if the alert had something to send but couldn't send it (e.g. its
+    #: webhook can't be reached), also with `--exit-zero`, so that the scheduler reports it; a run that errored exits
+    #: with 2 (https://github.com/ottogroup/koality/issues/869)
+    required: bool = False
 
     @property
     def reads_history(self) -> bool:
