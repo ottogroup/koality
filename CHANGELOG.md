@@ -505,8 +505,14 @@ Types of changes:
   to the database, which computed it by its collation and coercions (`'ab1'` and `'AB1'` one value for a
   `DuplicateCheck`, a distinct `CountCheck` or an `each` with `value: "*"`, whose value's result went missing; at
   MySQL, text averaged as numbers), and SQL Server's ignored a `RelChangeCheck`'s filters but its date and text
-  filters, giving each identifier the value of all rows ([#891](https://github.com/ottogroup/koality/issues/891),
-  [#901](https://github.com/ottogroup/koality/issues/901))
+  filters, giving each identifier the value of all rows. A text column of a binary collation (e.g. `utf8mb4_bin`,
+  MariaDB's `JSON`), which MySQL's result of the staging query gives as a `BLOB`, is staged as text, and a
+  `FreshnessCheck`'s or `DateGapCheck`'s rows, of every day up to its, apart with their own columns
+  ([#891](https://github.com/ottogroup/koality/issues/891), [#901](https://github.com/ottogroup/koality/issues/901),
+  [#917](https://github.com/ottogroup/koality/issues/917), [#919](https://github.com/ottogroup/koality/issues/919))
+- A filter with a boolean value (`value: true`) on a MySQL or MariaDB table is applied in DuckDB: without a
+  `database_accessor`, MySQL compared it as a number in the queries sent to it whole, so a text `'true'` wasn't true
+  and the checks read other rows ([#918](https://github.com/ottogroup/koality/issues/918))
 - Runs that create the same `result_table` or `keys_table` in SQL Server at once all keep their results: the
   extension's cached catalog didn't know the table another run created, so all runs but the first failed to persist
   ([#900](https://github.com/ottogroup/koality/issues/900))

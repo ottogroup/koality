@@ -90,9 +90,12 @@ _POSTGRES_PLAIN_TEXT = ("text", "varchar", "name", "char")
 _TYPED_SOURCES = frozenset({"mysql", "postgres", "mssql"})
 # Of each, the DuckDB types of its columns whose own types are looked up
 _LOOKED_UP_TYPES = {"mysql": ("VARCHAR", "BOOLEAN", "BLOB"), "postgres": ("VARCHAR",), "mssql": ("VARCHAR",)}
+# A MySQL text column of a binary collation (e.g. utf8mb4_bin, MariaDB's JSON), which a query sent to MySQL whole reads
+# as a BLOB, comparing it with a number as MySQL does (https://github.com/ottogroup/koality/issues/917)
+_MYSQL_BINARY_TEXT = "binary text"
 # MySQL's (`information_schema.columns.data_type`, or `column_type` for TINYINT(1)) and SQL Server's
 # (`INFORMATION_SCHEMA.COLUMNS.DATA_TYPE`) types read as such, compared there otherwise than DuckDB compares the value
-_MYSQL_OWN_TYPES = ("json", "time", "tinyint(1)", "bit")
+_MYSQL_OWN_TYPES = ("json", "time", "tinyint(1)", "bit", _MYSQL_BINARY_TEXT)
 _MSSQL_OWN_TYPES = ("text", "ntext", "xml", "sql_variant")
 
 
@@ -380,7 +383,8 @@ class DuckDBBackend(Backend):
         as an escape, so another value, an invalid statement or one the value changes
         (https://github.com/ottogroup/koality/issues/701), and for Postgres, which may too (`_BACKSLASH_ESCAPES`);
         negative infinity for Postgres, sent as `'inf'` (https://github.com/ottogroup/koality/issues/704,
-        https://github.com/duckdb/duckdb-postgres/issues/687).
+        https://github.com/duckdb/duckdb-postgres/issues/687); a boolean value for MySQL and MariaDB, compared there as
+        a number (https://github.com/ottogroup/koality/issues/918).
 
         And by the type of a column the filter references (`_column_kinds_of`): "none" on a `FLOAT` column of MySQL,
         MariaDB or Postgres (`real`), compared there in double precision (https://github.com/ottogroup/koality/issues/702),
@@ -391,7 +395,8 @@ class DuckDBBackend(Backend):
         "none" (https://github.com/ottogroup/koality/issues/706). "none" on a column the extension reads as another type
         than the source compares, e.g. Postgres's json or inet, MySQL's JSON, TIME or TINYINT(1), SQL Server's text
         (https://github.com/ottogroup/koality/issues/885, https://github.com/ottogroup/koality/issues/898,
-        https://github.com/ottogroup/koality/issues/902).
+        https://github.com/ottogroup/koality/issues/902), and with a value that isn't text on a MySQL text column of a
+        binary collation, which a query sent whole compares as MySQL does (https://github.com/ottogroup/koality/issues/917).
         """
         at_source = SqlDialect.filter_at_source(self.for_table(table), config, table)
         values = filter_values(config)
@@ -402,7 +407,11 @@ class DuckDBBackend(Backend):
         types = self._catalog_types_of(table)
         if types & _BACKSLASH_ESCAPES and any(isinstance(value, str) and "\\" in value for value in values):
             return "none"
-        if "postgres" in types and any(_negative_infinity(value) for value in values):
+        # MySQL compares a column with TRUE as a number (`'true' = TRUE` is false), DuckDB casts the column to a
+        # BOOLEAN; its BOOLEANs are TINYINT(1)s and BIT(1)s, compared there as numbers too
+        if ("postgres" in types and any(_negative_infinity(value) for value in values)) or (
+            "mysql" in types and any(isinstance(value, bool) for value in values)
+        ):
             return "none"
         column = config.get("column")
         if table is None or not types & _TYPED_SOURCES or not isinstance(column, str):
@@ -414,7 +423,29 @@ class DuckDBBackend(Backend):
             # Postgres matches a pattern on character(n) with its trailing blanks, which DuckDB doesn't read
             wider = ("=", "IN") if "bpchar" in referenced else ("=", "IN", "LIKE")
             return "wider" if config.get("operator", "=") in wider else "none"
-        return "none" if referenced else at_source
+        # Compared with text exactly there, as in DuckDB
+        texts = referenced == {_MYSQL_BINARY_TEXT} and all(isinstance(v, str) or v is None for v in values)
+        return "none" if referenced and not texts else at_source
+
+    def retype_copy(self, table: str, copy: str) -> None:
+        """Give `copy`, the rows of `table` staged in DuckDB, the types of `table`'s scan (see `Backend.retype_copy`).
+
+        MySQL's and MariaDB's extension sends the staging query whole and takes the result's types from MySQL's, where
+        a text column of a binary collation (e.g. `utf8mb4_bin`, MariaDB's JSON) is a BLOB of the text's UTF-8 bytes,
+        which a scan reads as VARCHAR: decoded (https://github.com/ottogroup/koality/issues/917).
+        """
+        if "mysql" not in self._catalog_types_of(table):
+            return
+        scanned = {
+            str(name).lower(): type_
+            for name, type_, *_ in self.duckdb_client.execute(f"DESCRIBE {self.table_ref(table)}").fetchall()
+        }
+        for name, type_, *_ in self.duckdb_client.execute(f"DESCRIBE {copy}").fetchall():
+            if type_ == "BLOB" and scanned.get(str(name).lower()) == "VARCHAR":
+                column = quote_identifier(name)
+                self.duckdb_client.execute(
+                    f"ALTER TABLE {copy} ALTER {column} SET DATA TYPE VARCHAR USING decode({column})",
+                )
 
     def compares_otherwise(self, table: str, columns: Iterable[str]) -> bool:
         """Return whether the source compares one of `columns` of `table` as another type than DuckDB reads it.
@@ -540,7 +571,7 @@ class DuckDBBackend(Backend):
         return [(str(name).lower(), str(type_name)) for name, type_name in rows]
 
     def _mysql_own_types(self, table: str) -> list[tuple[str, str]]:
-        """Return the lower-cased JSON, TIME, TINYINT(1) and BIT columns of the MySQL (or MariaDB) `table`, by type.
+        """Return the lower-cased JSON, TIME, TINYINT(1), BIT and binary text columns of the MySQL `table`, by type.
 
         Of the attached database's table if `table` names no schema (MySQL's database).
         """
@@ -555,6 +586,7 @@ class DuckDBBackend(Backend):
         schema = f"lower({text(parts[-2])})" if len(parts) > 1 else "lower(DATABASE())"
         query = (
             "SELECT column_name, CASE WHEN lower(data_type) = 'tinyint' THEN lower(column_type) "  # noqa: S608
+            f"WHEN right(lower(collation_name), 4) = '_bin' THEN '{_MYSQL_BINARY_TEXT}' "
             "ELSE lower(data_type) END FROM information_schema.columns "
             f"WHERE lower(table_schema) = {schema} AND lower(table_name) = lower({text(parts[-1])})"
         )

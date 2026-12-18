@@ -270,6 +270,13 @@ class Backend(SqlDialect, abc.ABC):
             raise NotImplementedError(msg)
         return None
 
+    def retype_copy(self, table: str, copy: str) -> None:
+        """Give `copy`, the rows of the source `table` staged in DuckDB without a database_accessor, the scan's types.
+
+        The query staging them (`executor.direct_copy_query`) may take its result's types from the source where a scan
+        of the table reads others. None differ by default.
+        """
+
     def columns(self, table: str) -> list[str]:
         """Return the column names of the source `table`, e.g. to check a config's columns against the database.
 

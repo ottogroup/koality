@@ -92,7 +92,13 @@ pushes its filters down to MySQL, so only the rows they select leave the databas
 MySQL, add `SET mysql_debug_show_queries = true;` to `database_setup`. So it does without a `database_accessor` (a
 table qualified with its catalog, e.g. `src.orders`): the rows of each table its checks read are staged in DuckDB
 first, with one query, and the checks run on them; a count of rows (a `CountCheck` of `*`) is still sent to MySQL as
-it is. Run on the table itself, a check's query would be sent to MySQL
+it is. A `FreshnessCheck` or `DateGapCheck` whose rows are staged (with a filter that isn't sent to MySQL, see below)
+gets a query of its own, of every day up to its, with only its date column and its filters' columns; its latest value
+or rows per day are DuckDB's ([#919](https://github.com/ottogroup/koality/issues/919)). The extension takes the types
+of a query it sends whole from MySQL's result, where a text column of a binary collation (e.g. `utf8mb4_bin`,
+`latin1_bin`, MariaDB's `JSON`) is a `BLOB`; koality stages it as text, as a scan reads it, and applies a filter on it
+with a value that isn't text (e.g. `12`, which MySQL compares as a number) in DuckDB only
+([#917](https://github.com/ottogroup/koality/issues/917)). Run on the table itself, a check's query would be sent to MySQL
 whole (`mysql_enable_remote_pushdown`) and computed by MySQL's rules: `'ab1'` and `'AB1'` counted as one value, text
 summed as numbers ([#891](https://github.com/ottogroup/koality/issues/891)).
 
@@ -108,7 +114,9 @@ table with a filter other than a date filter once per run (a `SELECT * ... LIMIT
 `true`), or a `BIT`, which it reads as `BLOB`: MySQL would compare the value as JSON (no string equals a JSON value), as
 a time (`'100:00:00'` is after `'10:00:00'`) or as a number (`= true` is `= 1`). Koality looks these columns up in
 `information_schema.columns` with `mysql_query` ([#898](https://github.com/ottogroup/koality/issues/898),
-[#911](https://github.com/ottogroup/koality/issues/911)). These rules also hold without a
+[#911](https://github.com/ottogroup/koality/issues/911)). So is a filter with a boolean value (`value: true`), which
+MySQL compares as a number (`'true' = TRUE` is false), where DuckDB reads a text `'true'`, `'t'` or `'1'` as true
+([#918](https://github.com/ottogroup/koality/issues/918)). These rules also hold without a
 `database_accessor` (a table qualified with its catalog, e.g. `src.paths`) and for a DuckDB view over a MySQL table,
 into whose scan DuckDB pushes a filter on the view
 ([#713](https://github.com/ottogroup/koality/issues/713)). The history of `adaptive_thresholds` in a MySQL
