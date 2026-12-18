@@ -186,8 +186,8 @@ translates. Where it compares text by a collation (SQL Server, see its
 instead, on its rows fetched from there: its `columns_left` or `columns_right` and the filters' columns, all columns
 without them. Its aggregate may then qualify a column with the table's name (`orders.amount`), not with its schema
 ([#528](https://github.com/ottogroup/koality/issues/528)). So too a side in BigQuery or Snowflake with a filter those
-apply otherwise than DuckDB: a text filter with `!=`, `NOT IN`, `NOT LIKE`, `<`, `<=`, `>` or `>=` (BigQuery: on a
-collated column; Snowflake: on a text column), or in BigQuery `>`/`>=` a number on a `FLOAT64` column
+apply otherwise than DuckDB: in BigQuery a text filter on a collated column, in Snowflake one with `!=`, `NOT IN`,
+`NOT LIKE`, `<`, `<=`, `>` or `>=` on a text column, or in BigQuery `>`/`>=` a number on a `FLOAT64` column
 ([#754](https://github.com/ottogroup/koality/issues/754), [#756](https://github.com/ottogroup/koality/issues/756)).
 And a side in ClickHouse whose aggregate has an `IS NULL`, an `IN` or an uncommon function (see its
 [page](../databases/clickhouse.md#what-clickhouse-runs-and-how-values-arrive)).

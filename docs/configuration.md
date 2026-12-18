@@ -256,18 +256,25 @@ exactly: in SQL Server, a check with a filter on a text value, a `ValueSetCheck`
 check counting distinct values (`DuplicateCheck`, `DistinctRatioCheck`, a distinct `CountCheck`, a `ValueSetCheck`
 with `reference_days`), also on a numeric column, whose type koality doesn't look up for it
 ([#476](https://github.com/ottogroup/koality/issues/476)); `koality explain` shows this with `--connect`, which finds
-the source's type. A case-insensitive collation configured in BigQuery (`default_collation = 'und:ci'`, or
-`COLLATE 'und:ci'` on a column) or Snowflake (e.g. `COLLATE 'en-ci'`) isn't detected for the checks: set
+the source's type. BigQuery compares, groups and counts text by a column's collation (`COLLATE 'und:ci'`, also set
+by the table's or dataset's `DEFAULT COLLATE`), under which `'OK' = 'ok'`; koality reads it from
+`INFORMATION_SCHEMA.COLUMN_FIELD_PATHS` (of every table a wildcard table matches). A text filter on such a column with
+`=`, `IN` or `LIKE`, which selects more rows there, is sent and applied again in DuckDB; one with `!=`, `NOT IN`,
+`NOT LIKE`, `<`, `<=`, `>` or `>=`, which selects fewer, is applied in DuckDB only, with or without
+`aggregate_at_source`. And as in SQL Server, on a table with such a column, a check with a text filter on it, a
+`ValueSetCheck` with text values, a `RangeRatioCheck` with a text bound or a check counting distinct values isn't
+computed at the source; a `FreshnessCheck`'s or `DateGapCheck`'s rows with such a filter are fetched. So too where the
+lookup fails ([#508](https://github.com/ottogroup/koality/issues/508),
+[#756](https://github.com/ottogroup/koality/issues/756); verified against BigQuery). The types and collations are
+looked up once per table and run (also by `koality explain --connect`, whose cost estimate leaves that query out), only
+for a table with a text filter, a `>` or `>=` filter on a number, or (with `aggregate_at_source`) such a check. A
+case-insensitive collation in Snowflake (e.g. `COLLATE 'en-ci'`) isn't detected for the checks: set
 `aggregate_at_source: false` for the checks of such a column, whose `=`, `IN` and `LIKE` text filters, compared texts
 and distinct counts would follow it there; a `FreshnessCheck`'s or `DateGapCheck`'s such filter, computed at the source
-either way, follows it too ([#508](https://github.com/ottogroup/koality/issues/508)). A text filter with `!=`,
-`NOT IN`, `NOT LIKE`, `<`, `<=`, `>` or `>=`, which would select fewer rows under the collation, is applied in DuckDB
-only, with or without `aggregate_at_source`: in BigQuery on a column with a collation (from
-`INFORMATION_SCHEMA.COLUMN_FIELD_PATHS`, of every table a wildcard table matches), in Snowflake on a text column, as
-its `INFORMATION_SCHEMA` doesn't tell the collation; also where these can't be looked up
-([#756](https://github.com/ottogroup/koality/issues/756)). The types and collations are looked up once per table and
-run (also by `koality explain --connect`, whose cost estimate leaves that query out), only for a table with such a
-filter. If a source can't run a query (e.g. a function it lacks),
+either way, follows it too ([#508](https://github.com/ottogroup/koality/issues/508)). Its text filters with `!=`,
+`NOT IN`, `NOT LIKE`, `<`, `<=`, `>` or `>=` are applied in DuckDB only on any text column, as its `INFORMATION_SCHEMA`
+doesn't tell the collation ([#756](https://github.com/ottogroup/koality/issues/756)). If a source can't run a query
+(e.g. a function it lacks),
 koality runs its aggregates in parts to find those that fail (unless it can't even count the rows), logs a warning
 naming their checks, and fetches only those checks' rows instead ([#559](https://github.com/ottogroup/koality/issues/559)).
 `koality explain` shows the queries. Without a `database_accessor`, the checks read the source directly, so the

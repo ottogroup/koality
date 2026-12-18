@@ -2,6 +2,7 @@
 """Backend for BigQuery, attached through DuckDB's community `bigquery` extension."""
 
 import contextlib
+import copy
 import datetime as dt
 import fnmatch
 import logging
@@ -285,6 +286,37 @@ class BigQueryBackend(Backend):
         super().__init__(duckdb_client, database_accessor, database_provider, owns_connection=owns_connection)
         self._kinds: dict[str, dict[str, set[str]] | None] = {}
 
+    # The table `for_table` returned this backend for, by whose collations it compares text
+    _collation_table: str | None = None
+
+    def for_table(self, table: str | None) -> "BigQueryBackend":
+        """Return this backend as it computes a value on `table`, by its collations (`compares_text_exactly`)."""
+        if table is None or table == self._collation_table:
+            return self
+        dialect = copy.copy(self)
+        dialect._collation_table = table  # noqa: SLF001
+        return dialect
+
+    @property
+    def compares_text_exactly(self) -> bool:  # ty: ignore[incompatible-property-override]
+        """Whether text is compared with a literal exactly, as in DuckDB: not on a table with a collated column.
+
+        A column's collation (e.g. `und:ci`, also from the table's or dataset's default collation) compares, groups and
+        counts text by it, `'OK' = 'ok'` (https://github.com/ottogroup/koality/issues/508), as SQL Server's does: a
+        check with a text filter or value, or counting distinct values (`counts_distinct_exactly`), on a table
+        (`for_table`) with such a column, or whose columns can't be looked up (`_column_kinds`), isn't computed at the
+        source. Looked up only when asked.
+        """
+        if self._collation_table is None:
+            return True
+        kinds = self._column_kinds(self._collation_table)
+        return kinds is not None and not any("collated" in kinds_of for kinds_of in kinds.values())
+
+    @property
+    def counts_distinct_exactly(self) -> bool:  # ty: ignore[incompatible-property-override]
+        """Whether distinct text values are told apart exactly, as in DuckDB: as `compares_text_exactly`."""
+        return self.compares_text_exactly
+
     def table_ref(self, table: str) -> str:
         """Return `table` in backticks, as BigQuery resolves it.
 
@@ -452,13 +484,18 @@ class BigQueryBackend(Backend):
         - `!=`, `NOT IN`, `NOT LIKE`, `<`, `<=`, `>` or `>=` a text value on a column with a collation (e.g. `und:ci`,
           under which `!= 'ok'` drops 'OK'), as SQL Server's text filters are
           (https://github.com/ottogroup/koality/issues/756). `=`, `IN` and `LIKE` select DuckDB's rows and maybe
-          more; they're "exact", so a check with one is computed at the source, by the collation
+          more there: "wider", so a check with one isn't computed at the source
           (https://github.com/ottogroup/koality/issues/508);
         - on an expression with a column in double quotes (`"user" || shop`), which is a text in BigQuery
           (https://github.com/ottogroup/koality/issues/860).
 
         A pseudo-column (e.g. `_TABLE_SUFFIX`) has none.
         """
+        if self._collation_table is not None:
+            # By the collations of the columns it references, not by those of the table's other columns
+            plain = copy.copy(self)
+            plain._collation_table = None  # noqa: SLF001
+            return plain.filter_at_source(config, table)
         at_source = super().filter_at_source(config, table)
         column = config.get("column")
         operator = config.get("operator", "=")
@@ -467,8 +504,6 @@ class BigQueryBackend(Backend):
         if self._has_quoted_column(column, table):
             return "none"
         if compares_text(config):
-            if operator in ("=", "IN", "LIKE"):
-                return at_source
             kind = "collated"
         elif operator in (">", ">=") and any(
             isinstance(value, int | float) and not isinstance(value, bool) for value in filter_values(config)
@@ -476,10 +511,12 @@ class BigQueryBackend(Backend):
             kind = "FLOAT64"
         else:
             return at_source
+        # By a collation, `=`, `IN` and `LIKE` select DuckDB's rows and maybe more ('OK' for 'ok')
+        otherwise: FilterAtSource = "wider" if kind == "collated" and operator in ("=", "IN", "LIKE") else "none"
         names = column_names(column)
         # An expression may set a collation itself, e.g. COLLATE(status, 'und:ci')
         if kind == "collated" and "collate" in names:
-            return "none"
+            return otherwise
         if names <= {name.lower() for name in self.pseudo_columns}:
             return at_source
         kinds = None if table is None else self._column_kinds(table)
@@ -487,7 +524,7 @@ class BigQueryBackend(Backend):
         # A number's comparison only of the columns' values: an expression may make a FLOAT64 of others, e.g. with
         # SAFE_CAST or IEEE_DIVIDE, whose names aren't columns
         unknown = kind == "FLOAT64" and len(known) < len(names)
-        return "exact" if known and not unknown and not any(kind in kinds_of for kinds_of in known) else "none"
+        return "exact" if known and not unknown and not any(kind in kinds_of for kinds_of in known) else otherwise
 
     def computes(self, expression: str, table: str | None = None) -> bool:
         """Return whether BigQuery computes `expression` as DuckDB does (see `SqlDialect.computes`).
@@ -618,7 +655,13 @@ class BigQueryBackend(Backend):
         return f"DATE(PARSE_DATETIME({self.format_filter_value(date_format, '=')}, CAST({column} AS STRING)))"
 
     def regex_match(self, value: str, pattern: str) -> str:
-        """Return BigQuery's `REGEXP_CONTAINS`, which matches anywhere in `value` as DuckDB's `regexp_matches`."""
+        """Return BigQuery's `REGEXP_CONTAINS`, which matches anywhere in `value` as DuckDB's `regexp_matches`.
+
+        On a table with a collated column, of `value` without a collation, which `REGEXP_CONTAINS` refuses
+        ("Collation is not allowed on argument 1").
+        """
+        if not self.compares_text_exactly:
+            value = f"COLLATE({value}, '')"
         return f"REGEXP_CONTAINS({value}, {pattern})"
 
     def row_value(self, columns: list[str]) -> None:  # noqa: ARG002
