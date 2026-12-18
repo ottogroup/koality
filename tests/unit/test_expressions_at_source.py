@@ -269,8 +269,12 @@ def test_an_expression_with_a_text_read_otherwise_is_computed_in_duckdb(
     source = _backend(backend)
     check = _check({"check_type": "NullRatioCheck", "check_column": column, "upper_threshold": 1})
 
+    # Snowflake's columns can't be looked up here, so nor can their collations: a text filter selects maybe more there
+    # (https://github.com/ottogroup/koality/issues/963)
+    sent = "wider" if backend == "snowflake" else "exact"
+
     assert source.computes(column, "ds.orders") is computes
-    assert source.filter_at_source({"column": column, "value": "AB"}, "ds.orders") == ("exact" if computes else "none")
+    assert source.filter_at_source({"column": column, "value": "AB"}, "ds.orders") == (sent if computes else "none")
     assert (source_aggregate(check, source) is not None) is computes
 
 

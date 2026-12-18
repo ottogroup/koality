@@ -267,14 +267,14 @@ computed at the source; a `FreshnessCheck`'s or `DateGapCheck`'s rows with such 
 lookup fails ([#508](https://github.com/ottogroup/koality/issues/508),
 [#756](https://github.com/ottogroup/koality/issues/756); verified against BigQuery). The types and collations are
 looked up once per table and run (also by `koality explain --connect`, whose cost estimate leaves that query out), only
-for a table with a text filter, a `>` or `>=` filter on a number, or (with `aggregate_at_source`) such a check. A
-case-insensitive collation in Snowflake (e.g. `COLLATE 'en-ci'`) isn't detected for the checks: set
-`aggregate_at_source: false` for the checks of such a column, whose `=`, `IN` and `LIKE` text filters, compared texts
-and distinct counts would follow it there; a `FreshnessCheck`'s or `DateGapCheck`'s such filter, computed at the source
-either way, follows it too ([#508](https://github.com/ottogroup/koality/issues/508)). Its text filters with `!=`,
-`NOT IN`, `NOT LIKE`, `<`, `<=`, `>` or `>=` are applied in DuckDB only on any text column, as its `INFORMATION_SCHEMA`
-doesn't tell the collation ([#756](https://github.com/ottogroup/koality/issues/756)). If a source can't run a query
-(e.g. a function it lacks),
+for a table with a text filter, a `>` or `>=` filter on a number, or (with `aggregate_at_source`) such a check.
+Snowflake likewise, by a column's collation (e.g. `COLLATE 'en-ci'`, also set by the table's, schema's, database's
+or account's `DEFAULT_DDL_COLLATION` when the column was added; any but `utf8`, as `en` sorts and compares otherwise
+too), which koality reads from `DESCRIBE TABLE` with the column types, once per table and run; where that fails, the
+types come from `INFORMATION_SCHEMA`, which doesn't tell the collations, and the checks are computed as of a table
+with such a column ([#963](https://github.com/ottogroup/koality/issues/963); unverified against Snowflake). Its text
+filters with `!=`, `NOT IN`, `NOT LIKE`, `<`, `<=`, `>` or `>=` are applied in DuckDB only on any text column
+([#756](https://github.com/ottogroup/koality/issues/756)). If a source can't run a query (e.g. a function it lacks),
 koality runs its aggregates in parts to find those that fail (unless it can't even count the rows), logs a warning
 naming their checks, and fetches only those checks' rows instead ([#559](https://github.com/ottogroup/koality/issues/559)).
 `koality explain` shows the queries. Without a `database_accessor`, the checks read the source directly, so the

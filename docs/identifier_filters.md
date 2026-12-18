@@ -147,7 +147,7 @@ history and alert line). NULL is a value of its own, named `shop=NULL` and selec
   no other query at the source); without one, from the table itself. With `aggregate_at_source`, the aggregates are
   one query with a row per value (`GROUP BY` the column, at most `max_identifiers` and one more rows), whose rows give
   the values. Where the source would group the column's values otherwise than DuckDB (a text column at a source with a
-  collation, e.g. SQL Server, MySQL, a Postgres `citext` or a BigQuery `COLLATE 'und:ci'`; a Postgres `real`; or a source counting distinct values
+  collation, e.g. SQL Server, MySQL, a Postgres `citext`, a BigQuery `COLLATE 'und:ci'` or a Snowflake `COLLATE 'en-ci'`; a Postgres `real`; or a source counting distinct values
   otherwise), and for a check of a window of days,
   the rows are fetched instead. `koality explain` shows the query of the values.
 - **A two-table check** takes the values of its left table, whose day it checks; a value of its right table alone
