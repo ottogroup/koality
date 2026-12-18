@@ -10,7 +10,7 @@ import os
 import re
 from collections.abc import Callable, Collection, Hashable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from logging import getLogger
 from pathlib import Path
@@ -1264,6 +1264,17 @@ class _CheckDefaults(_Defaults):
         return _names(value)
 
 
+def _instant(moment: datetime) -> tuple[bool, timedelta]:
+    """Return whether `moment` has a time zone, and its time since the year 1's start (in UTC if it has a time zone).
+
+    To compare it with another of its kind as Python compares them, also near the years 1 and 9999, which a conversion
+    to UTC could leave.
+    """
+    if moment.tzinfo is None:
+        return False, moment - datetime(1, 1, 1)  # noqa: DTZ001 - one without a time zone
+    return True, moment - datetime(1, 1, 1, tzinfo=UTC)
+
+
 def _names(value: object) -> object:
     """Return text of names separated by commas (e.g. "day, shop") as their list, anything else as it is."""
     return [name.strip() for name in value.split(",") if name.strip()] if isinstance(value, str) else value
@@ -1990,8 +2001,11 @@ class _RangeRatioCheck(_WindowedCheck):
             # ISO timestamps (an unquoted YAML one is its text, https://github.com/ottogroup/koality/issues/682):
             # inverted if both as instants and as text, so in any column type
             if all(isinstance(bound, str) for bound in bounds) and bounds[0] > bounds[1]:  # ty: ignore[unsupported-operator]
-                first, last = (datetime.fromisoformat(str(bound).upper()) for bound in bounds)
-                inverted = first > last
+                (zoned, first), (zoned_last, last) = (
+                    _instant(datetime.fromisoformat(str(bound).upper())) for bound in bounds
+                )
+                # One with a time zone and one without aren't compared, as Python doesn't
+                inverted = zoned == zoned_last and first > last
         except (TypeError, ValueError):
             # Bounds of different types (e.g. a number and a date) are compared by the database, as is other text
             inverted = False
