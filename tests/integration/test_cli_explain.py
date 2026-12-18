@@ -531,7 +531,7 @@ def test_explain_shows_the_copy_a_run_without_an_accessor_stages(monkeypatch: py
     explanation = explain(config, executor)
 
     (copy,) = explanation["fetch_queries"]
-    assert copy["table"] == 'src.paths (rows for the filters its source applies otherwise, as "koality_copy_0")'
+    assert copy["table"] == 'src.paths (rows staged for its checks, as "koality_copy_0")'
     assert copy["read_by"] == ["backslash"]
     assert "a\\b" not in copy["query"]
     assert "plan" in copy

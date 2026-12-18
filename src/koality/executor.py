@@ -33,6 +33,7 @@ from koality.checks import (
     _NUMBER_TYPE,
     CheckOrigin,
     ColumnTransformationCheck,
+    CountCheck,
     CustomSqlCheck,
     DataQualityCheck,
     DateGapCheck,
@@ -1245,8 +1246,11 @@ def _inexact_readers(
     """Return each table with a filter of a check that `backend` applies otherwise than DuckDB (`_inexact_filter`).
 
     With the checks reading it with one (`_direct_row_groups`), and all their filter groups of it. Of a table whose
-    scanned rows DuckDB may evaluate wrongly (`SqlDialect.evaluates_scans`, ClickHouse's), all checks reading it, but
-    one whose source query of every day (e.g. a FreshnessCheck's) is right on them.
+    scanned rows DuckDB may evaluate wrongly (`SqlDialect.evaluates_scans`, ClickHouse's) or whose extension computes a
+    query otherwise (`SqlDialect.computes_scans`, MySQL's and SQL Server's), all checks reading it, but one whose
+    source query of every day (e.g. a FreshnessCheck's) is right on them, as it is with a database_accessor, and of the
+    latter a count of rows, which would stage all rows of a table without filters (but not of an `each` with
+    `value: "*"`, whose values the source would tell apart otherwise).
     """
     readers: dict[str, tuple[list[DataQualityCheck], set[frozenset]]] = {}
     for check in checks:
@@ -1258,6 +1262,9 @@ def _inexact_readers(
             misread = not dialect.evaluates_scans and not (
                 isinstance(check, SourceQueryCheck) and dialect.evaluates(check.check_column)
             )
+            # A count of rows is right there too, as it reads no column (but an `each` "*"'s values)
+            counts_rows = isinstance(check, CountCheck) and check.check_column == "*" and check.each_distinct is None
+            misread = misread or not (dialect.computes_scans or isinstance(check, SourceQueryCheck) or counts_rows)
             if misread or any(_inexact_filter(group, backend, table) for group in groups):
                 table_readers, table_groups = readers.setdefault(table, ([], set()))
                 table_readers.append(check)
@@ -2381,6 +2388,8 @@ class CheckExecutor:
         self._stopped: DatabaseError | None = None
         # The staged tables of each table's fetch (see `_fetch_table`), and the one of each filter group
         self._staged_parts: dict[str, int] = {}
+        # The tables `_stage_direct_copies` found missing, whose checks report it (and aren't staged again)
+        self._missing_copies: set[str] = set()
         self._staged_groups: dict[str, dict[frozenset, int]] = {}
         # Why each of a table's diagnostics' key columns that weren't fetched wasn't (see `_keys_error_of`)
         self._unfetched_keys: dict[str, dict[str, str]] = {}
@@ -4459,13 +4468,9 @@ class CheckExecutor:
             self._stage_direct_copies()
             self._stage_source_queries()
         self._expand_each_distinct()
-        if not self.config.database_accessor and any(
-            table not in check.staged_copies and check.fetch_error is None
-            for table, (readers, _) in _inexact_readers(self.checks, self.backend).items()
-            for check in readers
-        ):
+        if not self.config.database_accessor:
             # A value's filter its source applies otherwise (e.g. a text with a backslash at MySQL): its rows too
-            self._stage_direct_copies()
+            self._stage_direct_copies(again=True)
 
     def _forget_types(self) -> None:
         """Let the backends look up the types of their tables' columns again, which may change between runs."""
@@ -4685,7 +4690,7 @@ class CheckExecutor:
             segment.each_error = conflict
         return segment
 
-    def _stage_direct_copies(self) -> None:  # noqa: C901, PLR0912
+    def _stage_direct_copies(self, *, again: bool = False) -> None:  # noqa: C901, PLR0912
         """Without a database_accessor, stage the rows of a table whose source applies a check's filter otherwise.
 
         DuckDB pushes a check's filters into its scan of a table of an attached database, also through a view, whose
@@ -4695,13 +4700,26 @@ class CheckExecutor:
         all their filters in DuckDB (https://github.com/ottogroup/koality/issues/713). An error of the SQL or the data
         is the error of the checks whose own rows fail with it (`_own_copy_errors`), or of all if that can't be told;
         rows that fail only together stay in copies apart (https://github.com/ottogroup/koality/issues/819); of a
-        missing table, no rows are staged: the checks read the table as it is, and report its error.
+        missing table, no rows are staged: the checks read the table as it is, and report its error. So too the rows of
+        a table whose source computes a query otherwise (`SqlDialect.computes_scans`), for all its checks
+        (https://github.com/ottogroup/koality/issues/891).
+
+        `again`, after the checks of an `each` with `value: "*"` were made: only the rows of the checks without a copy
+        yet (whose value's filter needs one), in copies of their own.
         """
         backend = self.backend
-        for check in self.checks:
-            check.staged_copies, check.fetch_error = {}, None
-        for index, (table, (table_readers, _)) in enumerate(_inexact_readers(self.checks, backend).items()):
+        if not again:
+            self._missing_copies = set()
+            for check in self.checks:
+                check.staged_copies, check.fetch_error = {}, None
+        for position, (table, (table_readers, _)) in enumerate(_inexact_readers(self.checks, backend).items()):
+            index: int | str = position
             readers = table_readers
+            if again:
+                readers = [c for c in readers if table not in c.staged_copies and c.fetch_error is None]
+                if not readers or table in self._missing_copies:
+                    continue
+                index = f"{position}_again"
             # Whether an error of the SQL was already attributed to some checks
             attributed = False
             # The further copies left to tell apart errors of the data
@@ -4718,6 +4736,7 @@ class CheckExecutor:
                     # (e.g. a lost connection) stops the run (`_is_check_error`,
                     # https://github.com/ottogroup/koality/issues/767)
                     if _is_missing_table(e) or _is_missing_table(e.__cause__):
+                        self._missing_copies.add(table)
                         break
                     if not (isinstance(e, ValueError) or _is_checks_own(e)):
                         self._stop(f"Failed to stage the rows of {table} for its checks' filters", e, readers)
@@ -4773,7 +4792,7 @@ class CheckExecutor:
 
     def _own_copy_errors(
         self,
-        index: int,
+        index: int | str,
         table: str,
         readers: list[DataQualityCheck],
         backend: Backend,

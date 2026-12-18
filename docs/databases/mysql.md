@@ -85,7 +85,12 @@ session (`TimeZone`) changes neither. A date filter on a `TIMESTAMP` column then
 Koality reads each table once per run, with one query for all checks on it (or a query per part of the fetch
 where checks of other days read other columns, see `koality explain`); the extension
 pushes its filters down to MySQL, so only the rows they select leave the database. To see the statements sent to
-MySQL, add `SET mysql_debug_show_queries = true;` to `database_setup`.
+MySQL, add `SET mysql_debug_show_queries = true;` to `database_setup`. So it does without a `database_accessor` (a
+table qualified with its catalog, e.g. `src.orders`): the rows of each table its checks read are staged in DuckDB
+first, with one query, and the checks run on them; a count of rows (a `CountCheck` of `*`) is still sent to MySQL as
+it is. Run on the table itself, a check's query would be sent to MySQL
+whole (`mysql_enable_remote_pushdown`) and computed by MySQL's rules: `'ab1'` and `'AB1'` counted as one value, text
+summed as numbers ([#891](https://github.com/ottogroup/koality/issues/891)).
 
 A filter whose text value has a backslash (e.g. a Windows path, `C:\data`) isn't sent to MySQL: the extension writes it
 unescaped into the filter it pushes down, where MySQL and MariaDB read a backslash as an escape, so it would select
@@ -95,8 +100,8 @@ the source with `aggregate_at_source` ([#701](https://github.com/ottogroup/koali
 ([#702](https://github.com/ottogroup/koality/issues/702),
 [duckdb-mysql#394](https://github.com/duckdb/duckdb-mysql/issues/394)); for that, koality reads the column types of each
 table with a filter other than a date filter once per run (a `SELECT * ... LIMIT 0`). These rules also hold without a
-`database_accessor` (a table qualified with its catalog, e.g. `src.paths`, whose rows a check with such a filter then
-reads staged without it) and for a DuckDB view over a MySQL table, into whose scan DuckDB pushes a filter on the view
+`database_accessor` (a table qualified with its catalog, e.g. `src.paths`) and for a DuckDB view over a MySQL table,
+into whose scan DuckDB pushes a filter on the view
 ([#713](https://github.com/ottogroup/koality/issues/713)). The history of `adaptive_thresholds` in a MySQL
 `result_table` is read so too: a check's key with a backslash isn't sent
 ([#737](https://github.com/ottogroup/koality/issues/737)).

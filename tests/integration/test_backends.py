@@ -248,6 +248,55 @@ def test_duckdb_backend_contract() -> None:
     ]
 
 
+@pytest.mark.parametrize("refreshes", [True, False])
+def test_a_sql_server_table_another_run_created_is_found_after_refreshing_the_catalog(
+    monkeypatch: pytest.MonkeyPatch,
+    refreshes: bool,  # noqa: FBT001
+) -> None:
+    """The mssql extension's cached catalog doesn't know it until it's refreshed, so the results are appended to it.
+
+    Here the table exists, but isn't found before `mssql_refresh_cache` (a stand-in) is called, and the CREATE fails,
+    as SQL Server's does (https://github.com/ottogroup/koality/issues/900). If the refresh fails, the CREATE's error is
+    reported.
+    """
+    conn = duckdb.connect()
+    conn.execute("ATTACH ':memory:' AS src")
+    backend = DuckDBBackend(conn, "src", _provider("mssql"))
+    row = {"DATE": "2024-01-01", "METRIC_NAME": "row_count", "TABLE": "t", "IDENTIFIER": "ALL", "RESULT": "SUCCESS"}
+    now = dt.datetime(2024, 1, 2, tzinfo=dt.UTC)
+    # Another run's
+    backend.write_results("dqm_results", [row], "IDENTIFIER", now)
+    refreshed: list[object] = []
+    found = DuckDBBackend._table_exists  # noqa: SLF001
+    monkeypatch.setattr(DuckDBBackend, "_table_exists", lambda self, ref: bool(refreshed) and found(self, ref))
+    monkeypatch.setattr(DuckDBBackend, "_attached_database", lambda _self, _table: ("src", None, "mssql", False))
+
+    class Connection:
+        """The session: SQL Server fails a CREATE TABLE IF NOT EXISTS of a table the extension's catalog lacks."""
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(conn, name)
+
+        def execute(self, sql: str, parameters: list | None = None) -> duckdb.DuckDBPyConnection:
+            if sql.startswith("SELECT mssql_refresh_cache("):
+                if not refreshes:
+                    return conn.execute("SELECT no_such_function()")
+                refreshed.extend(parameters or [])
+                return conn.execute("SELECT true")
+            return conn.execute(sql.replace("CREATE TABLE IF NOT EXISTS", "CREATE TABLE"), parameters)
+
+    backend.duckdb_client = Connection()  # ty: ignore[invalid-assignment]
+    if not refreshes:
+        with pytest.raises(koality.exceptions.DatabaseError) as raised:
+            backend.write_results("dqm_results", [row], "IDENTIFIER", now)
+        assert "already exists" in str(raised.value.__cause__)
+        return
+
+    assert backend.write_results("dqm_results", [row], "IDENTIFIER", now) == '"src"."dqm_results"'
+    assert refreshed == ["src"]
+    assert conn.execute("SELECT count(*) FROM src.dqm_results").fetchall() == [(2,)]
+
+
 class _ApiBackend(Backend):
     """A backend whose data doesn't come from a DuckDB catalog, e.g. an API: rows are served from Python."""
 

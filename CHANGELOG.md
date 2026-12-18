@@ -500,6 +500,16 @@ Types of changes:
   bound once and those of others halved until the failing ones are found: a few `EXPLAIN`s or dry runs at the source,
   not one per check and identifier value; if all fail (e.g. by a misspelled filter of all), one per fetch
   ([#895](https://github.com/ottogroup/koality/issues/895))
+- Without a `database_accessor`, the checks of a table in an attached MySQL, MariaDB or SQL Server read its rows staged
+  in DuckDB, one query per table, as with an accessor (but a count of rows). The extensions sent a check's whole query
+  to the database, which computed it by its collation and coercions (`'ab1'` and `'AB1'` one value for a
+  `DuplicateCheck`, a distinct `CountCheck` or an `each` with `value: "*"`, whose value's result went missing; at
+  MySQL, text averaged as numbers), and SQL Server's ignored a `RelChangeCheck`'s filters but its date and text
+  filters, giving each identifier the value of all rows ([#891](https://github.com/ottogroup/koality/issues/891),
+  [#901](https://github.com/ottogroup/koality/issues/901))
+- Runs that create the same `result_table` or `keys_table` in SQL Server at once all keep their results: the
+  extension's cached catalog didn't know the table another run created, so all runs but the first failed to persist
+  ([#900](https://github.com/ottogroup/koality/issues/900))
 - Upgrading from 1.x: the `adaptive_thresholds` of a `NullRatioCheck`, `MatchRateCheck`, `RelCountChangeCheck`,
   `FreshnessCheck` or `DriftCheck` don't fail unchanged data because 1.x wrote these checks' values rounded into
   `result_table` (e.g. a NULL ratio of 0.0002 as `0.0`, which made both thresholds 0). While a check's window (28 days

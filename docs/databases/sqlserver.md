@@ -84,7 +84,14 @@ where checks of other days read other columns, see `koality explain`), and with
 `aggregate_at_source` it asks for the checks' values instead. Koality writes these queries in DuckDB's SQL, not
 T-SQL: the extension pushes their filters down to SQL Server, so only the rows they select leave the database, and
 sends a query it can translate as a whole (e.g. a plain count) as one T-SQL statement. `koality explain --connect`
-shows each query's plan: a `Mssql Scan` with the T-SQL sent, or a `Mssql Catalog Scan` of the filtered rows.
+shows each query's plan: a `Mssql Scan` with the T-SQL sent, or a `Mssql Catalog Scan` of the filtered rows. So it
+does without a `database_accessor` (a table qualified with its catalog, e.g. `src.orders`): the rows of each table its
+checks read are staged in DuckDB first, with one query, and the checks run on them; a count of rows (a `CountCheck` of
+`*`) is still sent as one T-SQL statement. Run on the table itself, a check's query would be sent to SQL Server whole
+and count distinct values by the collation (`'ab1'` and `'AB1'` as one,
+[#891](https://github.com/ottogroup/koality/issues/891)), and one that reads the table in a CTE twice (a
+`RelChangeCheck`'s day and days before) would lose its filters other than the date and text filters: the extension
+doesn't apply a filter in such a CTE ([#901](https://github.com/ottogroup/koality/issues/901)).
 
 SQL Server compares text by the column's collation, by default case-insensitive and ignoring trailing spaces (e.g.
 `SQL_Latin1_General_CP1_CI_AS`), where DuckDB compares exactly. Without `aggregate_at_source` that doesn't change a

@@ -634,11 +634,15 @@ def test_a_source_whose_scan_misreads_expressions_computes_only_the_others() -> 
 
 
 @pytest.mark.unit
-def test_the_rows_of_a_source_whose_scan_misreads_expressions_are_staged() -> None:
-    """Without a database_accessor, the checks of a ClickHouse table read a copy of their rows.
+@pytest.mark.parametrize("catalog_type", ["clickhouse", "mysql", "mssql"])
+def test_the_rows_of_a_source_whose_scan_misreads_expressions_are_staged(catalog_type: str) -> None:
+    """Without a database_accessor, the checks of a ClickHouse, MySQL or SQL Server table read a copy of their rows.
 
     All rows for a CustomSqlCheck without {where}, and none for a FreshnessCheck, whose latest value is right on the
-    scan and whose rows are those of every day (https://github.com/ottogroup/koality/issues/580).
+    scan and whose rows are those of every day (https://github.com/ottogroup/koality/issues/580). MySQL's extension
+    would send a check's whole query to MySQL (https://github.com/ottogroup/koality/issues/891), SQL Server's loses a
+    filter of a CTE read twice (https://github.com/ottogroup/koality/issues/901): there a count of rows, right at the
+    source, reads the table, but one whose `each` finds its values.
     """
     day = {"d": {"column": "d", "value": "2024-01-10", "type": "date"}}
     checks_config = {
@@ -651,6 +655,11 @@ def test_the_rows_of_a_source_whose_scan_misreads_expressions_are_staged() -> No
             "columns": ["v"],
         },
         "freshness": {"check_type": "FreshnessCheck", "check_column": "ts", "unit": "days"},
+        "each_count": {
+            "check_type": "CountCheck",
+            "check_column": "*",
+            "filters": {"shop": {"column": "shop", "type": "identifier", "each": True, "value": "*"}},
+        },
     }
     config = Config.model_validate(
         {
@@ -662,14 +671,18 @@ def test_the_rows_of_a_source_whose_scan_misreads_expressions_are_staged() -> No
         },
     )
     checks = dict(zip(checks_config, create_checks(config), strict=True))
-    backend = DuckDBBackend(duckdb.connect(), "", _provider("clickhouse"))
+    backend = DuckDBBackend(duckdb.connect(), "", _provider(catalog_type))
 
     def copied(*names: str) -> str:
         readers = [checks[name] for name in names]
         assert list(_inexact_readers(readers, backend)) == ["ch.t"]
         return " ".join(direct_copy_query("ch.t", readers, _groups_of("ch.t", readers), backend).split())
 
-    assert copied("count") == 'SELECT * FROM "ch"."t"'
+    if catalog_type == "clickhouse":
+        assert copied("count") == 'SELECT * FROM "ch"."t"'
+    else:
+        assert _inexact_readers([checks["count"]], backend) == {}
+    assert copied("each_count").startswith('SELECT d, shop FROM "ch"."t" WHERE')
     assert copied("nulls").startswith('SELECT d, v FROM "ch"."t" WHERE')
     assert copied("custom") == 'SELECT d, v FROM "ch"."t"'
     assert _inexact_readers([checks["freshness"]], backend) == {}
@@ -1082,7 +1095,8 @@ def test_a_check_without_an_accessor_reads_rows_staged_without_a_filter_its_sour
     """DuckDB would push the filter into the source's scan: it's applied to rows staged without it instead.
 
     Only of checks with such a filter, with their other filters; the others read the table as it is
-    (https://github.com/ottogroup/koality/issues/713).
+    (https://github.com/ottogroup/koality/issues/713), here a count of rows, which is right at MySQL
+    (https://github.com/ottogroup/koality/issues/891).
     """
     conn = duckdb.connect()
     conn.execute("ATTACH ':memory:' AS src")
@@ -1126,8 +1140,10 @@ def test_a_check_without_an_accessor_reads_rows_staged_without_a_filter_its_sour
     copies: list[dict[str, int]] = []
     stage = CheckExecutor._stage_direct_copies  # noqa: SLF001
 
-    def staged(self: CheckExecutor) -> None:
-        stage(self)
+    def staged(self: CheckExecutor, *, again: bool = False) -> None:
+        stage(self, again=again)
+        if again:
+            return
         copies.extend(
             {
                 table: conn.execute(f"SELECT COUNT(*) FROM {ref}").fetchall()[0][0]  # noqa: S608
@@ -1144,6 +1160,111 @@ def test_a_check_without_an_accessor_reads_rows_staged_without_a_filter_its_sour
     # One copy, of the rows of all its readers; not the plain count's
     assert copies == [{"src.paths": 4}, {}, {"src.paths": 4}, {"src.paths": 4}, {"src.paths": 4}]
     assert all(not check.staged_copies for check in executor.checks)
+
+
+@pytest.mark.unit
+def test_the_values_of_an_each_staged_after_they_re_found_don_t_stage_the_other_tables_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only the rows of the checks without a copy are staged then (https://github.com/ottogroup/koality/issues/891).
+
+    A value with a backslash, which Postgres may read as an escape, needs its rows staged once it's found.
+    """
+    conn = duckdb.connect()
+    conn.execute("ATTACH ':memory:' AS src; ATTACH ':memory:' AS pg")
+    conn.execute("CREATE TABLE src.t AS SELECT DATE '2024-01-10' AS d, 1 AS n")
+    conn.execute(
+        "CREATE TABLE pg.paths AS SELECT * FROM (VALUES (DATE '2024-01-10', 'a\\b', 1), (DATE '2024-01-10', 'x', NULL))"
+        " v(d, s, n)",
+    )
+    # `src` stands for a MySQL database, all of whose checks read staged rows, `pg` for a Postgres one
+    monkeypatch.setattr(
+        DuckDBBackend,
+        "_database_of",
+        lambda _self, table: (None, "mysql" if "src" in table else "postgres" if "pg" in table else None),
+    )
+    each = {"s": {"column": "s", "type": "identifier", "each": True, "value": "*"}}
+    config = Config.model_validate(
+        {
+            "name": "again",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {"filters": {"day": {"column": "d", "value": "2024-01-10", "type": "date"}}},
+            "check_bundles": [
+                {
+                    "name": "b",
+                    "checks": [
+                        {"check_type": "NullRatioCheck", "check_column": "n", "table": "src.t", "upper_threshold": 1},
+                        {
+                            "check_type": "NullRatioCheck",
+                            "check_column": "n",
+                            "table": "pg.paths",
+                            "upper_threshold": 1,
+                            "filters": each,
+                        },
+                    ],
+                },
+            ],
+        },
+    )
+    executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
+    staged: list[str] = []
+    stage_copy = CheckExecutor._stage_copy  # noqa: SLF001
+
+    def counted(self: CheckExecutor, index: int | str, table: str, *args: Any) -> str:  # noqa: ANN401
+        staged.append(table)
+        return stage_copy(self, index, table, *args)
+
+    monkeypatch.setattr(CheckExecutor, "_stage_copy", counted)
+
+    results = {(result["TABLE"], result["IDENTIFIER"]): result["VALUE"] for result in executor.run()}
+
+    assert results == {("src.t", "ALL"): 0, ("pg.paths", "s=a\\b"): 0, ("pg.paths", "s=x"): 1}
+    assert staged == ["src.t", "pg.paths"]
+
+
+@pytest.mark.unit
+def test_a_missing_table_doesn_t_stage_the_other_tables_rows_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The rows of a table that exists are staged once (https://github.com/ottogroup/koality/issues/891).
+
+    The missing table is reported when its check runs.
+    """
+    conn = duckdb.connect()
+    conn.execute("ATTACH ':memory:' AS src")
+    conn.execute("CREATE TABLE src.paths AS SELECT DATE '2024-01-10' AS d, 1 AS n")
+    # `src` stands for a MySQL database, all of whose checks read staged rows
+    monkeypatch.setattr(DuckDBBackend, "_database_of", lambda _self, table: (None, "mysql" if "src" in table else None))
+    config = Config.model_validate(
+        {
+            "name": "missing",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {"filters": {"day": {"column": "d", "value": "2024-01-10", "type": "date"}}},
+            "check_bundles": [
+                {
+                    "name": "b",
+                    "checks": [
+                        {"check_type": "NullRatioCheck", "check_column": "n", "table": table, "upper_threshold": 1}
+                        for table in ("src.paths", "src.gone")
+                    ],
+                },
+            ],
+        },
+    )
+    executor = CheckExecutor(config, duckdb_client=conn, send_alerts=False)
+    staged: list[str] = []
+    stage_copy = CheckExecutor._stage_copy  # noqa: SLF001
+
+    def counted(self: CheckExecutor, index: int | str, table: str, *args: Any) -> str:  # noqa: ANN401
+        staged.append(table)
+        return stage_copy(self, index, table, *args)
+
+    monkeypatch.setattr(CheckExecutor, "_stage_copy", counted)
+
+    with pytest.raises(DatabaseError, match=r"src\.gone"):
+        executor.run()
+
+    assert staged == ["src.paths", "src.gone"]
 
 
 @pytest.mark.unit
