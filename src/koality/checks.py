@@ -7110,7 +7110,9 @@ class DriftCheck(DataQualityCheck):
     - `method="psi"`: the Population Stability Index, `SUM((actual - expected) * LN(actual / expected))` over the
       shares of each value (a category), or with `bins`, of each of `bins` quantile bins of the reference days'
       values (for a numeric, date or time column). A share below `PSI_EPSILON` (e.g. 0) counts as `PSI_EPSILON`.
-      If one value alone fills the lowest bin, values below the reference days' smallest are a bin of their own.
+      If one value alone fills the lowest bin, values below the reference days' smallest are a bin of their own;
+      a repeated value with less than a bin's share can still be the lowest edge, so that values below it moving
+      onto it go unseen (https://github.com/ottogroup/koality/issues/934).
       Below 0.1 is commonly read as stable, above 0.25 as a significant shift.
     - `method="ks"`: the Kolmogorov-Smirnov statistic, the largest difference of the two cumulative distributions
       (between 0 and 1), for a column whose values are ordered (e.g. numbers or dates).

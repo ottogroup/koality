@@ -488,8 +488,10 @@ what's new in this release is part of its entry, by its link.
   one drifts, by about 0.31 if they're 5% of the reference days' values (0.11 for 2%), which a small day may miss by
   chance; and with `bins: 2`, a frequent value in the middle is a bin of its own, so a day on which it's spread out
   drifts (4.9 instead of 0.08 for half the values 10 and the others from 0 to 20, each shifted by up to 5). Without a
-  value that fills the lowest bin (e.g. of most prices), it's as before
-  ([#863](https://github.com/ottogroup/koality/issues/863), [#872](https://github.com/ottogroup/koality/issues/872))
+  value that fills the lowest bin (e.g. of most prices), it's as before. The DriftCheck page documents that a repeated
+  value with less than a bin's share can still be the lowest edge, so values below it moving onto it go unseen, and
+  what catches that ([#863](https://github.com/ottogroup/koality/issues/863),
+  [#872](https://github.com/ottogroup/koality/issues/872), [#934](https://github.com/ottogroup/koality/issues/934))
 - An extension whose `repository` in the config isn't the one it's installed from (e.g. `core_nightly`, while DuckDB
   installed it from `core` on first use) is reinstalled from the config's, logged at INFO, by `koality run`, `setup`
   and `extensions install NAME@REPOSITORY` alike; it was kept, and the config's repository unused. A run that can't

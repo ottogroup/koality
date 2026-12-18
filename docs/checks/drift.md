@@ -61,6 +61,16 @@ missing data ([#886](https://github.com/ottogroup/koality/issues/886)). The valu
   the values are 10, the others from 0 to 20) is a bin between the values below and above it, so a day on which it's
   spread out (e.g. each value shifted by up to 5) drifts: 4.9, not 0.08 as when it shared its bin with the values
   below it.
+
+  A repeated value with less than `1 / bins` of the reference days' values has no bin of its own, but its ties can
+  pull the lowest edge onto it: the lowest bin then holds the values below it and all its rows, up to about twice a
+  bin's share, and a day on which the values below it move onto it has a PSI of 0: e.g. with `bins: 10` and the
+  reference days' values 1 to 9, 2 to 9 rows of 10 and 11 to 90, a day of the same values with 1 to 9 as 10
+  ([#934](https://github.com/ottogroup/koality/issues/934)). Such a shift is caught by `method: ks` (about 0.1 here,
+  the share of values that moved, so an `upper_threshold` below it fails, e.g. 0.05), by no `bins` for a column of few
+  distinct values (PSI 0.48 to 0.63), or by `bins` enough for a bin's share to be less than that of the values below
+  the repeated one (here `bins: 11`, as they're 9 of 91 to 98 values: PSI 0.69 to 0.76); both PSIs fail an
+  `upper_threshold: 0.2`.
 - **`ks`:** the largest difference between the two cumulative distributions, from 0 (the same) to 1 (no overlap), for
   a column whose values are ordered (numbers, dates). It measures how far apart the distributions are, not how
   significant the difference is.
