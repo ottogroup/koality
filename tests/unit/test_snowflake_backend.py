@@ -709,6 +709,30 @@ def test_a_check_comparing_or_counting_text_is_not_computed_on_a_collated_table(
     assert (source_aggregate(created, _Recording(described=described)) is not None) == computed_there
 
 
+@pytest.mark.parametrize(
+    ("aggregate", "collated"),
+    [
+        ("COUNT(DISTINCT status)", True),
+        ("SUM(CASE WHEN status = 'ok' THEN 1 ELSE 0 END)", True),
+        ("COUNT(DISTINCT sku)", False),
+        ("SUM(amount)", False),
+        ("COUNT(*)", False),
+        # `day` is no column: DuckDB would read it as one
+        ("MAX(DATEDIFF(day, ltz, ltz) + LENGTH(status))", False),
+    ],
+)
+def test_a_reconciliation_aggregate_reading_a_collated_column_collates(aggregate: str, *, collated: bool) -> None:
+    """By the columns it reads; any column where the collations aren't known (https://github.com/ottogroup/koality/issues/966)."""
+    assert _Recording(described=COLLATED).for_table("orders").collates(aggregate) is collated
+    assert _Recording(described=UNCOLLATED).for_table("orders").collates(aggregate) is False
+    # DESCRIBE TABLE failed, INFORMATION_SCHEMA tells the columns
+    columns = (
+        "SELECT * FROM (VALUES ('STATUS', 'TEXT'), ('SKU', 'TEXT'), ('AMOUNT', 'NUMBER')) t(column_name, data_type)"
+    )
+    unknown = _Recording(columns, errors=["DESCRIBE denied"]).for_table("orders")
+    assert unknown.collates(aggregate) is (aggregate != "COUNT(*)" and "day" not in aggregate)
+
+
 def test_a_pattern_on_a_collated_table_is_matched_without_the_collation() -> None:
     """Snowflake's regular expressions don't take a collated text (https://docs.snowflake.com/en/sql-reference/collation)."""
     collated = _Recording(described=COLLATED).for_table("orders")

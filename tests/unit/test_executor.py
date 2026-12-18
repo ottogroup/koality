@@ -1831,6 +1831,41 @@ def test_a_two_table_check_s_side_at_a_source_comparing_text_by_a_collation_fetc
     assert remote_fetch(two_table_check, "right", exact)[1] is False
 
 
+@pytest.mark.unit
+@pytest.mark.parametrize("catalog_type", ["mssql", "mysql", "postgres"])
+def test_a_text_aggregate_of_a_side_in_an_attached_catalog_is_computed_on_its_scan(catalog_type: str) -> None:
+    """Not on fetched rows: DuckDB computes it on the catalog's scan.
+
+    Also SQL Server's, whose collation only its filters follow (https://github.com/ottogroup/koality/issues/531,
+    https://github.com/ottogroup/koality/issues/966).
+    """
+    check = {
+        "check_type": "ReconciliationCheck",
+        "left_table": "t",
+        "right_table": "t",
+        "right_accessor": "mart",
+        "name": "n",
+        "aggregate": "COUNT(DISTINCT status)",
+        "upper_threshold": 0,
+    }
+    config = Config.model_validate(
+        {
+            "name": "c",
+            "database_setup": "",
+            "database_accessor": "src",
+            "defaults": {},
+            "check_bundles": [{"name": "b", "checks": [check]}],
+        },
+    )
+    (reconciliation,) = create_checks(config)
+
+    assert not fetches_remote_rows(
+        reconciliation,
+        "right",
+        DuckDBBackend(duckdb.connect(), "mart", _provider(catalog_type)),
+    )
+
+
 class _FailingColumns:
     """A backend whose column lookup raises `error`."""
 

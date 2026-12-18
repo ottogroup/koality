@@ -145,4 +145,7 @@ extension compares a filter's value with a binary collation, as exactly as DuckD
 the column's: `'ok'` and `'OK'` as one value (in MariaDB, `'ok '` too). So with `aggregate_at_source`, koality doesn't
 compute a check counting distinct values (`DuplicateCheck`, `DistinctRatioCheck`, a distinct `CountCheck`, a
 `ValueSetCheck` with `reference_days`) at the source; their rows are fetched, and the values are DuckDB's
-([#476](https://github.com/ottogroup/koality/issues/476)).
+([#476](https://github.com/ottogroup/koality/issues/476)). A `ReconciliationCheck`'s side in MySQL (`left_accessor` or
+`right_accessor`) is DuckDB's too, e.g. its `COUNT(DISTINCT status)`, with or without `mysql_enable_remote_pushdown`:
+koality stages its query in DuckDB's own catalog, which computes it on the extension's scan
+([#966](https://github.com/ottogroup/koality/issues/966)).

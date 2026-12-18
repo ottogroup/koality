@@ -6,7 +6,7 @@ from typing import Any
 import duckdb
 import pytest
 
-from koality.backends import DuckDBBackend
+from koality.backends import BigQueryBackend, DuckDBBackend
 from koality.checks import ReconciliationCheck
 from koality.exceptions import DatabaseError
 from koality.executor import CheckExecutor
@@ -805,3 +805,91 @@ def test_another_error_of_the_query_on_fetched_rows_stops_the_run(caplog: pytest
     assert type(raised.value) is DatabaseError
     assert isinstance(raised.value.__cause__, duckdb.IOException)
     assert caplog.text.count("Failed to compute the aggregate of sales at mart") == 1
+
+
+# The issue's rows, in DuckDB and at the stand-in for BigQuery: 4 distinct values of status, 1 'ok', 2 below 'a'
+TICKETS = (
+    "SELECT * FROM (VALUES (DATE '2024-01-10', 'ok', 1), (DATE '2024-01-10', 'OK', 2), (DATE '2024-01-10', 'Ok', 3), "
+    "(DATE '2024-01-10', 'no', 4)) v(d, status, amount)"
+)
+
+
+class _CollatedBigQuery(BigQueryBackend):
+    """DuckDB standing in for BigQuery, whose `ds.tickets` has a case-insensitive `status` (NOCASE, as `und:ci`).
+
+    Its INFORMATION_SCHEMA tells the collation if `reported`; its results arrive without it, as from BigQuery.
+    """
+
+    def __init__(self, duckdb_client: duckdb.DuckDBPyConnection, *, reported: bool) -> None:
+        super().__init__(duckdb_client, "bq", None)
+        self.reported = reported
+        # The queries but INFORMATION_SCHEMA's
+        self.sent: list[str] = []
+
+    def query(self, sql: str) -> duckdb.DuckDBPyRelation:
+        if "INFORMATION_SCHEMA.COLUMN_FIELD_PATHS" in sql:
+            collation = "'und:ci'" if self.reported else "NULL"
+            return self.duckdb_client.query(
+                "SELECT * FROM (VALUES ('d', 'DATE', NULL), ('status', 'STRING', "  # noqa: S608
+                f"{collation}), ('amount', 'INT64', NULL)) t(field_path, data_type, collation_name)",
+            )
+        self.sent.append(sql)
+        self.duckdb_client.execute(f"CREATE OR REPLACE TEMP TABLE {self.RESULT_TABLE} AS {sql.replace('`', '')}")
+        relation = self.duckdb_client.table(self.RESULT_TABLE)
+        for name, type_ in zip(relation.columns, relation.types, strict=True):
+            if str(type_) == "VARCHAR":
+                self.duckdb_client.execute(f'ALTER TABLE {self.RESULT_TABLE} ALTER "{name}" TYPE VARCHAR')
+        return self.duckdb_client.table(self.RESULT_TABLE)
+
+
+@pytest.mark.parametrize("reported", [True, False], ids=["collation reported", "collation not reported"])
+def test_a_text_aggregate_of_a_side_with_a_collated_column_is_computed_in_duckdb(*, reported: bool) -> None:
+    """A side at a source computing its own SQL whose table has a collated column, e.g. BigQuery's `und:ci`.
+
+    Its aggregate reading that column is computed in DuckDB on its fetched rows, which compares exactly: 4 distinct
+    values of 'ok', 'OK', 'Ok', 'no', not the collation's 2; one of other columns (`SUM(amount)`) still at the source
+    (https://github.com/ottogroup/koality/issues/966). Without the collation in INFORMATION_SCHEMA (the control), the
+    stand-in's case-insensitive values are those the side gets.
+    """
+    conn = duckdb.connect()
+    conn.execute(f"ATTACH ':memory:' AS src; CREATE TABLE src.tickets AS {TICKETS}")
+    conn.execute(
+        "CREATE SCHEMA ds; CREATE TABLE ds.tickets AS SELECT d, status::VARCHAR COLLATE NOCASE AS status, amount "  # noqa: S608
+        f"FROM ({TICKETS})",
+    )
+    aggregates = {
+        "distinct_status": "COUNT(DISTINCT status)",
+        "ok_status": "SUM(CASE WHEN status = 'ok' THEN 1 ELSE 0 END)",
+        "below_a": "COUNT_IF(status < 'a')",
+        "amount": "SUM(amount)",
+    }
+    checks = [
+        {
+            "check_type": "ReconciliationCheck",
+            "left_table": "tickets",
+            "right_table": "ds.tickets",
+            "right_accessor": "bq",
+            "name": name,
+            "aggregate": aggregate,
+            "difference": "absolute",
+            "filters": {"day": {"column": "d", "value": "2024-01-10", "type": "date"}},
+            "monitor_only": True,
+        }
+        for name, aggregate in aggregates.items()
+    ]
+    executor = CheckExecutor(_config("src", *checks), duckdb_client=conn, send_alerts=False)
+    bigquery = _CollatedBigQuery(conn, reported=reported)
+    executor._accessor_backends["bq"] = bigquery  # noqa: SLF001
+
+    results = executor.run()
+
+    assert not executor.check_errored, results
+    values = {result["METRIC_NAME"]: result["VALUE"] for result in results}
+    fetched = [sql.lstrip().startswith("SELECT") and "koality_rows" not in sql for sql in bigquery.sent]
+    if reported:
+        assert values == dict.fromkeys(aggregates, 0.0)
+        assert fetched == [True, True, True, False]
+    else:
+        # 2, 3 and 0 at the source
+        assert values == {"distinct_status": -2.0, "ok_status": 2.0, "below_a": -2.0, "amount": 0.0}
+        assert fetched == [False, False, False, False]

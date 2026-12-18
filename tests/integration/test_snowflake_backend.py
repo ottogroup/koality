@@ -247,6 +247,77 @@ def test_a_table_with_a_collated_column_compares_its_text_in_duckdb(
         assert all(check.aggregate_table is None for check in executor.checks)
 
 
+@pytest.mark.parametrize("collation", ["en-ci", None])
+def test_a_reconciliation_side_reading_a_collated_column_is_computed_in_duckdb(
+    client: duckdb.DuckDBPyConnection,
+    collation: str | None,
+) -> None:
+    """A side in Snowflake whose aggregate reads a collated column: 4 distinct values of 'ok', 'OK', 'Ok', 'no'.
+
+    Its rows are fetched and DuckDB computes it; `SUM(amount)` is still computed in Snowflake
+    (https://github.com/ottogroup/koality/issues/966). Without the collation in DESCRIBE TABLE (the control), the
+    stand-in's case-insensitive values are those the side gets.
+    """
+    rows = "('2024-01-10', 'ok', 1), ('2024-01-10', 'OK', 2), ('2024-01-10', 'Ok', 3), ('2024-01-10', 'no', 4)"
+    client.execute(
+        "CREATE TABLE tickets (d DATE, status VARCHAR COLLATE NOCASE, amount INTEGER); "  # noqa: S608
+        f"INSERT INTO tickets VALUES {rows}; ATTACH ':memory:' AS loc; "
+        f"CREATE TABLE loc.tickets AS SELECT d::DATE AS d, status, amount FROM (VALUES {rows}) v(d, status, amount)",
+    )
+    if collation is not None:
+        client.execute("INSERT INTO snowflake_collations VALUES ('tickets', 'status', ?)", [collation])
+    aggregates = {
+        "distinct_status": "COUNT(DISTINCT status)",
+        "ok_status": "SUM(CASE WHEN status = 'ok' THEN 1 ELSE 0 END)",
+        "amount": "SUM(amount)",
+    }
+    checks = [
+        {
+            "check_type": "ReconciliationCheck",
+            "left_table": "tickets",
+            "right_table": "tickets",
+            "right_accessor": "sf",
+            "name": name,
+            "aggregate": aggregate,
+            "difference": "absolute",
+            "filters": {"day": {"column": "d", "value": "2024-01-10", "type": "date"}},
+            "monitor_only": True,
+        }
+        for name, aggregate in aggregates.items()
+    ]
+    config = Config.model_validate(
+        {
+            "name": "sf",
+            "database_setup": "",
+            "database_accessor": "loc",
+            "defaults": {},
+            "check_bundles": [{"name": "tickets", "checks": checks}],
+        },
+    )
+    executor = CheckExecutor(config, duckdb_client=client)
+    provider = identify_database_provider(client, "sf")
+    provider.type = "snowflake"
+    provider.options = {"secret": "my_secret"}
+    snowflake = _Transferred(client, "sf", provider)
+    sent: list[str] = []
+    original = snowflake.query
+    snowflake.query = lambda sql: sent.append(sql) or original(sql)  # ty: ignore[invalid-assignment]
+    executor._accessor_backends["sf"] = snowflake  # noqa: SLF001
+
+    executor.run()
+
+    assert not executor.check_errored, executor.result_dicts
+    values = {result["METRIC_NAME"]: result["VALUE"] for result in executor.result_dicts}
+    aggregated = ["koality_rows" in sql for sql in sent if not sql.startswith("DESCRIBE")]
+    if collation is None:
+        # 2 and 3 in the stand-in, by its collation
+        assert values == {"distinct_status": -2.0, "ok_status": 2.0, "amount": 0.0}
+        assert aggregated == [True, True, True]
+    else:
+        assert values == dict.fromkeys(aggregates, 0.0)
+        assert aggregated == [False, False, True]
+
+
 def test_the_latest_value_of_a_division_is_computed_on_fetched_rows(
     client: duckdb.DuckDBPyConnection,
     caplog: pytest.LogCaptureFixture,
