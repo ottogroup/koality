@@ -16,8 +16,16 @@ Types of changes:
 
 ## [Unreleased]
 
+koality 2.0 is the first major release since 1.0. **Upgrading from 1.1.0:** the [upgrade
+guide](https://ottogroup.github.io/koality/upgrading/) lists what changes for a 1.1.0 setup and what to do. The entries
+marked **BREAKING**, each first in its section, are those that need you to act. Fixed lists the fixes of 1.1.0; a fix of
+what's new in this release is part of its entry, by its link.
+
 ### Added
 
+- The docs' "Upgrading from 1.x" page: each change a 1.1.0 setup may notice, grouped by results, refused configurations,
+  result history, output and Python API, with what to do, and what an upgrade can rely on
+  ([#867](https://github.com/ottogroup/koality/issues/867))
 - `koality validate`, `explain` and `run` warn of a check that can't fail, whatever the data's values, as its thresholds
   include every value it can have, e.g. a share's `upper_threshold: 1` (meant: `lower_threshold: 1`) or a count's
   `lower_threshold: 0` (`Config.warnings()`); the configuration stays valid
@@ -49,63 +57,60 @@ Types of changes:
   28 such days (28 × `period`), `min_history` counts them (by default 7, or `window_days // period` if fewer), and
   `koality explain` shows it ([#629](https://github.com/ottogroup/koality/issues/629))
 - Alerts with `changes: true` list only the checks whose result isn't their last one in `result_table`, so a known
-  failure isn't sent again every run, and `on: [recovered]` lists the checks that pass again; a webhook's checks
-  then have their `previous_result` and `previous_metric`. `Backend.read_latest` reads each check's latest row
-  ([#630](https://github.com/ottogroup/koality/issues/630))
+  failure isn't sent again every run, and `on: [recovered]` lists the checks that pass again; a webhook's checks then
+  have their `previous_result` and `previous_metric`. `Backend.read_latest` reads each check's latest row
+  ([#630](https://github.com/ottogroup/koality/issues/630), [#870](https://github.com/ottogroup/koality/issues/870))
 - `SECURITY.md`, how to report a vulnerability privately and the supported versions, and the docs' "Security model":
   a configuration is code; only plain `koality validate` may run on a configuration from others, e.g. a pull
   request's, in a job without secrets ([#745](https://github.com/ottogroup/koality/issues/745))
 - The results page's "Personal data": a failed check's diagnostics list values of the data, which go to the log,
   `log_path`, the reports and the alerts, and `keys_table` keeps failing rows' keys; how to keep them out
   ([#740](https://github.com/ottogroup/koality/issues/740))
-- `CheckExecutor.close()` and `with CheckExecutor(config) as executor:` close the connection the executor created,
-  with what its `database_setup` attached, so another executor of the configuration can attach the same files; a
-  connection passed in stays open. `koality validate --connect`, `explain --connect` and the Python examples use it
-  ([#691](https://github.com/ottogroup/koality/issues/691))
+- `CheckExecutor.close()` and `with CheckExecutor(config) as executor:` close the connection the executor created, with
+  what its `database_setup` attached, so another executor of the configuration can attach the same files; a connection
+  passed in stays open. `koality validate --connect`, `explain --connect` and the Python examples use it
+  ([#691](https://github.com/ottogroup/koality/issues/691), [#764](https://github.com/ottogroup/koality/issues/764))
 - `CheckExecutor(progress=...)` and `koality run --progress/--no-progress` show or hide the progress bar of the
   checks ([#692](https://github.com/ottogroup/koality/issues/692))
 - `koality.exceptions` has `ConfigError` (also a `ValueError`), `ConfigSyntaxError` (also of PyYAML's error's type),
   `ConfigValidationError` (also pydantic's `ValidationError`) and `DatabaseSetupError` (a `DatabaseError`, also of
   DuckDB's error's type), each with the message of the error it replaces, which is its `__cause__`; the
   getting-started guide lists what each call raises ([#693](https://github.com/ottogroup/koality/issues/693))
-- An identifier filter's `each: true` gives a check a result per value of its list (e.g. per shop), as if the check were
-  written once per value: each value is compared to the thresholds alone, has its own row in `result_table` and
-  `keys_table`, its own `adaptive_thresholds` history and alert line, and a value without rows has missing data. One
-  line in the `defaults` fans out every check; reports keep the check's `bundle` and `index` for each of its results,
-  told apart by their `identifier`. With `aggregate_at_source`, checks differing only in their identifier filter's value
-  share one query at the source, with a row per value (`GROUP BY`), also when written one by one. Each created check has
-  its place in the config, `DataQualityCheck.origin` (bundle, its position, index), which replaces
-  `CheckExecutor.check_positions` (new in this release) ([#538](https://github.com/ottogroup/koality/issues/538))
 - `each: true` with `value: "*"` on an identifier filter gives a check a result per distinct value of its column in the
   checked day's rows, found as it runs, NULL as a value of its own (`shop=NULL`, selecting `IS NULL`): a new shop is
   checked from its first day, each value with its own `result_table` row, `keys_table` rows, `adaptive_thresholds`
   history and alert line. More values than `max_identifiers` (default 100) give the check one `ERROR` naming how many.
   The values come from the fetched rows, or with `aggregate_at_source` from one `GROUP BY` query of the aggregates;
   `--from/--to` find each day's, `koality explain` shows their query and `validate --connect` binds it. Adaptive
-  thresholds are now set once the checks' data is staged ([#538](https://github.com/ottogroup/koality/issues/538))
-- `koality run --from/--to` runs the checks once per day of a range, oldest first, in one call (backfills, the
-  history of `adaptive_thresholds`): each day moves the date filters to it and relative dates by as many days, and its
-  results are written before the next day runs, so its adaptive thresholds read them. One `database_setup`, report,
-  alert and `log_path` block of all days, and the worst day's exit code. `CheckExecutor.run(days)` and
-  `executor.day_configs` do the same in Python ([#539](https://github.com/ottogroup/koality/issues/539))
-- `adaptive_thresholds.exclude_failed`: leave the days whose result was `FAIL` or `WARN` (e.g. an anomaly the
-  thresholds caught) out of a check's history, so that one anomaly doesn't widen its `zscore` thresholds for the next
-  `window_days` days; off by default. A backend's `read_results` returns each row's `RESULT` too: `HISTORY_COLUMNS`
-  has it, so a third party's backend that zips its own SELECT with it selects `RESULT` before `INSERT_TIMESTAMP`
+  thresholds are now set once the checks' data is staged ([#538](https://github.com/ottogroup/koality/issues/538),
+  [#870](https://github.com/ottogroup/koality/issues/870))
+- `koality run --from/--to` runs the checks once per day of a range, oldest first, in one call (backfills, the history
+  of `adaptive_thresholds`): each day moves the date filters to it and relative dates by as many days, and its results
+  are written before the next day runs, so its adaptive thresholds read them. One `database_setup`, report, alert and
+  `log_path` block of all days, and the worst day's exit code. `CheckExecutor.run(days)` and `executor.day_configs` do
+  the same in Python ([#539](https://github.com/ottogroup/koality/issues/539),
+  [#649](https://github.com/ottogroup/koality/issues/649))
+- `adaptive_thresholds.exclude_failed`: leave the days whose result was `FAIL` or `WARN` (e.g. an anomaly the thresholds
+  caught) out of a check's history, so that one anomaly doesn't widen its `zscore` thresholds for the next `window_days`
+  days; off by default. A backend's `read_results` returns each row's `RESULT` too
   ([#558](https://github.com/ottogroup/koality/issues/558))
 - Databricks through a SQL warehouse, with the community `databricks` extension, is documented next to the Delta route
   (with when to use which): it attaches a catalog that koality's default backend reads, with the fetch query's columns
   and filters sent to the warehouse, for what only Databricks' engine serves (views, masked tables, other formats).
   Not tested against Databricks: opt-in live tests (`tests/live_databricks/`, `poe test_databricks_live`) need a
   workspace ([#572](https://github.com/ottogroup/koality/issues/572))
-- Snowflake: the docs say which day a `TIMESTAMP_LTZ` or `TIMESTAMP_TZ` value may belong to (the session's or its
-  offset's in Snowflake, the UTC day in DuckDB) and how to make them agree, and the opt-in live tests have a test of
-  it; not verified against Snowflake ([#574](https://github.com/ottogroup/koality/issues/574))
-- `koality run --bundle/--check-type/--tag/--exclude-tag` runs some of the checks (e.g. an orchestrator task per
-  table, or the expensive checks nightly): only they are fetched for, run, written, reported and alerted about, with
-  their positions in the configuration; an unknown bundle or tag, or a selection without checks, exits with 2. A
-  check's `tags` (also from the `defaults`, a check's own replace them) select it, in `koality explain` too
-  ([#537](https://github.com/ottogroup/koality/issues/537))
+- Snowflake: the date filter takes the day of a `TIMESTAMP_LTZ` or `TIMESTAMP_TZ` column in the DuckDB session's time
+  zone (UTC by default), as DuckDB does, not in Snowflake's session's `TIMEZONE` or the value's offset, so a check gets
+  all its day's rows, also with `aggregate_at_source`; an expression of such a column as the date filter's column, and a
+  table whose types can't be looked up, are warned about. The docs say how the days of Snowflake's own SQL and DuckDB's
+  agree, and the opt-in live tests have a test of it; not verified against Snowflake
+  ([#574](https://github.com/ottogroup/koality/issues/574))
+- `koality run --bundle/--check-type/--tag/--exclude-tag` runs some of the checks (e.g. an orchestrator task per table,
+  or the expensive checks nightly): only they are fetched for, run, written, reported and alerted about, with their
+  positions in the configuration; an unknown bundle or tag, or a selection without checks, exits with 2. A check's
+  `tags` (also from the `defaults`, a check's own replace them) select it, in `koality explain` too
+  ([#537](https://github.com/ottogroup/koality/issues/537), [#738](https://github.com/ottogroup/koality/issues/738),
+  [#642](https://github.com/ottogroup/koality/issues/642), [#698](https://github.com/ottogroup/koality/issues/698))
 - `koality` commands stop on SIGTERM (e.g. `docker stop`, a Kubernetes pod's termination, an orchestrator's
   timeout) as on SIGINT: the running query is interrupted, `log_path` says `INTERRUPTED`, and `koality run` exits with
   143 instead of being killed with an earlier run's log file. Both signals now also interrupt the query DuckDB may
@@ -126,10 +131,10 @@ Types of changes:
 - Amazon Redshift, through AWS's `redshift` extension: a `RedshiftBackend` for a handle it attaches, which isn't a
   catalog, so koality sends its queries to Redshift through `redshift_query`, in Redshift's SQL (a `?` in a literal as
   `CHR(63)`, which the driver would read as a parameter marker): only the needed rows and columns are fetched,
-  `result_table` and `keys_table` are written there, and column types come from `SVV_ALL_COLUMNS`.
-  `aggregate_at_source` computes nothing in Redshift, whose `AVG` keeps a `DECIMAL`'s scale (a backend's new
-  `aggregates_like_duckdb`). Not tested against Redshift: opt-in live tests (`tests/live_redshift/`,
-  `poe test_redshift_live`) need an AWS account ([#567](https://github.com/ottogroup/koality/issues/567))
+  `result_table` and `keys_table` are written there, and column types come from `SVV_ALL_COLUMNS`. `aggregate_at_source`
+  computes nothing in Redshift, whose `AVG` keeps a `DECIMAL`'s scale (a backend's new `aggregates_like_duckdb`). Not
+  tested against Redshift: opt-in live tests (`tests/live_redshift/`, `poe test_redshift_live`) need an AWS account
+  ([#567](https://github.com/ottogroup/koality/issues/567), [#817](https://github.com/ottogroup/koality/issues/817))
 - `window_days`: a check of a column's values or statistics (e.g. a `NullRatioCheck`, `SumCheck` or `ValueSetCheck`
   with a `value_set`) computes its value over a window of that many days, the date filter's day included, instead of
   the day's rows alone; its metric name ends in `_<window_days>d`. Not for a `CountCheck` or the checks with a window
@@ -155,16 +160,19 @@ Types of changes:
   and columns are fetched, `aggregate_at_source` computes in Snowflake, `result_table` and `keys_table` are written
   there, and column types come from `INFORMATION_SCHEMA`. Not tested against Snowflake: opt-in live tests
   (`tests/live_snowflake/`, `poe test_snowflake_live`) need an account
-  ([#448](https://github.com/ottogroup/koality/issues/448))
+  ([#448](https://github.com/ottogroup/koality/issues/448), [#830](https://github.com/ottogroup/koality/issues/830),
+  [#615](https://github.com/ottogroup/koality/issues/615), [#752](https://github.com/ottogroup/koality/issues/752),
+  [#753](https://github.com/ottogroup/koality/issues/753))
 - `ValueSetCheck`: a column against a set of values, with a required `direction` and one of two sets: a fixed
-  `value_set` or the column's values of the `reference_days` days before the checked day. `values_in_set` is the
-  share of the day's rows whose value is in the set (with a `value_set`, what `ValuesInSetCheck` checks, under the
-  same metric name; with `reference_days`, the rows whose value isn't new, `<column>_known_values_ratio`);
-  `set_in_values` the share of the set's distinct values that occur on the day (`<column>_expected_values_ratio`; with
-  `reference_days`, `<column>_reference_values_ratio`), so a shop, country or source system that stops arriving fails
-  it, with `reference_days` without a list of them. A failed check lists the values that are missing or not in the
-  set. All but `reference_days` with `values_in_set` are computed at the source with `aggregate_at_source`.
-  `koality init` proposes a `ValueSetCheck` ([#452](https://github.com/ottogroup/koality/issues/452))
+  `value_set` or the column's values of the `reference_days` days before the checked day. `values_in_set` is the share
+  of the day's rows whose value is in the set (with a `value_set`, what `ValuesInSetCheck` checks, under the same metric
+  name; with `reference_days`, the rows whose value isn't new, `<column>_known_values_ratio`); `set_in_values` the share
+  of the set's distinct values that occur on the day (`<column>_expected_values_ratio`; with `reference_days`,
+  `<column>_reference_values_ratio`), so a shop, country or source system that stops arriving fails it, with
+  `reference_days` without a list of them. A failed check lists the values that are missing or not in the set. All but
+  `reference_days` with `values_in_set` are computed at the source with `aggregate_at_source`. `koality init` proposes a
+  `ValueSetCheck` ([#452](https://github.com/ottogroup/koality/issues/452),
+  [#688](https://github.com/ottogroup/koality/issues/688))
 - `DistinctRatioCheck`: a column's distinct values divided by its values (NULLs left out), e.g. 1 for a key; unlike a
   distinct count, its thresholds don't follow the day's volume. Computed at the source with `aggregate_at_source`
   ([#457](https://github.com/ottogroup/koality/issues/457))
@@ -173,8 +181,9 @@ Types of changes:
   day has passed. A failed check lists the days. Like a `FreshnessCheck`'s latest value, only the rows per day are
   read, fetched from the source with a `database_accessor`, not the window's rows
   ([#453](https://github.com/ottogroup/koality/issues/453))
-- MySQL and MariaDB are tested: the services suite runs every check type against MySQL 8.4 and MariaDB 11.4 and
-  writes results to them; the docs have a setup page ([#447](https://github.com/ottogroup/koality/issues/447))
+- MySQL and MariaDB are tested: the services suite runs every check type against MySQL 8.4 and MariaDB 11.4 and writes
+  results to them; the docs have a setup page ([#447](https://github.com/ottogroup/koality/issues/447),
+  [#812](https://github.com/ottogroup/koality/issues/812))
 - SQL Server is tested: the services suite runs every check type against SQL Server 2022 through the community `mssql`
   extension, and writes results and failing keys to it; the docs have a setup page
   ([#450](https://github.com/ottogroup/koality/issues/450))
@@ -184,13 +193,6 @@ Types of changes:
   `keys_table`. Like a `ReconciliationCheck`, it takes per-table filters and a table in another database
   (`left_accessor`/`right_accessor`), whose rows are read there
   ([#454](https://github.com/ottogroup/koality/issues/454))
-- A `cast` option for checks of one table: `TRY_CAST(column AS type)` wherever the check reads a column, e.g. text
-  dates or numbers in a staging table; a type alone (`cast: DATE`) for the checked column, or a mapping of columns to
-  types, merged key by key from the defaults. Filter columns aren't cast, and a cast column's metric name says its
-  type (e.g. `amount_as_decimal_18_2_range_ratio`). With `aggregate_at_source`, a cast check is computed at a source
-  DuckDB reads, but from fetched rows for BigQuery, whose `SAFE_CAST` converts some text otherwise; a
-  `FreshnessCheck`'s latest value is read with it there
-  ([#455](https://github.com/ottogroup/koality/issues/455))
 - The MySQL docs say how a `TIMESTAMP` is read on a server whose time zone isn't UTC (as the connection's local time)
   and recommend `SET mysql_session_time_zone = '+00:00'` before the `ATTACH`, which the services suite tests
   ([#485](https://github.com/ottogroup/koality/issues/485))
@@ -202,26 +204,29 @@ Types of changes:
   runs every check type against Delta tables in a directory, and the contract suite against emulated services against
   Parquet files on Azurite and fake-gcs-server, where it also pins that a date filter reads only its hive partition
   ([#570](https://github.com/ottogroup/koality/issues/570), [#573](https://github.com/ottogroup/koality/issues/573))
-- `missing_data` (a check's, or in the defaults): what filters that select no rows give. `fail` (the default, as
-  before) fails as `data_exists`; `warn` makes it a `WARN` that doesn't fail the run; `pass` runs the check on no
-  rows: a `CountCheck`, `RelCountChangeCheck`, `CustomSqlCheck`, `ReconciliationCheck` or `RowDiffCheck` compares its
-  value (e.g. a count of 0) with its thresholds, any other check passes without a value; a two-table check with rows
-  in one table runs as usual (but a `MatchRateCheck` without rows on the left passes). So a count that should be 0,
-  or a table that is empty by design on some days, can pass ([#569](https://github.com/ottogroup/koality/issues/569))
+- `missing_data` (a check's, or in the defaults): what filters that select no rows give. `fail` (the default, as before)
+  fails as `data_exists`; `warn` makes it a `WARN` that doesn't fail the run; `pass` runs the check on no rows: a
+  `CountCheck`, `RelCountChangeCheck`, `CustomSqlCheck`, `ReconciliationCheck` or `RowDiffCheck` compares its value
+  (e.g. a count of 0) with its thresholds, any other check passes without a value; a two-table check with rows in one
+  table runs as usual (but a `MatchRateCheck` without rows on the left passes). So a count that should be 0, or a table
+  that is empty by design on some days, can pass ([#569](https://github.com/ottogroup/koality/issues/569),
+  [#638](https://github.com/ottogroup/koality/issues/638))
 - `include`: bundles in files of their own, next to one file with the connection and the defaults. It takes paths or
   glob patterns relative to the including file, each file a bundle or a list of bundles, added to `check_bundles` in
   sorted order; the CLI (`-o`, `explain`, `validate`, `print`) and `Config.from_yaml(text, path)` read them as if
   written there, and a validation error names the files of its bundles
-  ([#541](https://github.com/ottogroup/koality/issues/541))
+  ([#541](https://github.com/ottogroup/koality/issues/541), [#640](https://github.com/ottogroup/koality/issues/640))
 - `drop_filters`: the names of the defaults' filters a check doesn't take, set on a check or in a bundle's defaults,
   e.g. the date filter for a table without its column; a check's own filter of a dropped name is its alone. A name
   that isn't a filter of the defaults is an error ([#549](https://github.com/ottogroup/koality/issues/549))
-- `SchemaCheck`: `allow_extra_columns: false` counts each column of the table that isn't in `expected`, `forbidden`
-  each column the table must not have (names with `*` and `?` as wildcards, e.g. `"*_ssn"`); the diagnostics list
-  them after the expected ones ([#540](https://github.com/ottogroup/koality/issues/540))
-- `RegexMatchCheck`: `format` instead of `regex_to_match`, one of `email`, `uuid`, `url`, `ipv4`, `ipv6`, `iso_date`
-  and `iso_timestamp`, each a vetted pattern that DuckDB, BigQuery and Snowflake match alike; its metric is named
-  `<column>_<format>_format_ratio` ([#542](https://github.com/ottogroup/koality/issues/542))
+- `SchemaCheck`: `allow_extra_columns: false` counts each column of the table that isn't in `expected`, `forbidden` each
+  column the table must not have (names with `*` and `?` as wildcards, e.g. `"*_ssn"`); the diagnostics list them after
+  the expected ones ([#540](https://github.com/ottogroup/koality/issues/540),
+  [#645](https://github.com/ottogroup/koality/issues/645))
+- `RegexMatchCheck`: `format` instead of `regex_to_match`, one of `email`, `uuid`, `url`, `ipv4`, `ipv6`, `iso_date` and
+  `iso_timestamp`, each a vetted pattern that DuckDB, BigQuery and Snowflake match alike; its metric is named
+  `<column>_<format>_format_ratio` ([#542](https://github.com/ottogroup/koality/issues/542),
+  [#868](https://github.com/ottogroup/koality/issues/868))
 - Reports have the run's metadata and durations: the JSON report its `started_at` (UTC), `duration_seconds`,
   `koality_version` and `insert_timestamp` (of its rows in `result_table` and `keys_table`), and each check's
   `duration_seconds`; the JUnit XML a `time` per test case, suite and the run, and a suite's `timestamp`; the
@@ -244,11 +249,11 @@ Types of changes:
   `PARSE_DATETIME`, Snowflake's and Redshift's format elements). A date filter without one is as before
   ([#686](https://github.com/ottogroup/koality/issues/686))
 - `time_zone`: the time zone of the run's days (an IANA name, e.g. `Europe/Berlin`), for `today`/`yesterday` (also of
-  `--from/--to`), the results' `DATE` without a date filter, the DuckDB session's `TimeZone` while the checks run
-  (set back after, also on a connection passed in), a FreshnessCheck's day and the timestamps without a time zone a
-  FreshnessCheck or LagCheck reads. Without it, all of it is UTC, as before.
-  BigQuery, Snowflake and Redshift, which compute days in their own SQL, refuse it for now
-  ([#687](https://github.com/ottogroup/koality/issues/687))
+  `--from/--to`), the results' `DATE` without a date filter, the DuckDB session's `TimeZone` while the checks run (set
+  back after, also on a connection passed in), a FreshnessCheck's day and the timestamps without a time zone a
+  FreshnessCheck or LagCheck reads. Without it, all of it is UTC, as before. BigQuery, Snowflake and Redshift, which
+  compute days in their own SQL, refuse it for now ([#687](https://github.com/ottogroup/koality/issues/687),
+  [#762](https://github.com/ottogroup/koality/issues/762))
 - `-o` sets the configuration's own settings too: `name`, `database_setup`, `database_accessor`,
   `extension_directory` and `time_zone`, e.g. `-o database_accessor=prod_db` for another environment's database
   ([#700](https://github.com/ottogroup/koality/issues/700))
@@ -256,12 +261,14 @@ Types of changes:
   written once per value: each value is compared to the thresholds alone, has its own row in `result_table` and
   `keys_table`, its own `adaptive_thresholds` history and alert line, and a value without rows has missing data (the
   values without rows share their table's one `data_exists` row, as all missing data does,
-  [#743](https://github.com/ottogroup/koality/issues/743)). One
-  line in the `defaults` fans out every check; reports keep the check's `bundle` and `index` for each of its results,
-  told apart by their `identifier`. With `aggregate_at_source`, checks differing only in their identifier filter's value
-  share one query at the source, with a row per value (`GROUP BY`), also when written one by one. Each created check has
-  its place in the config, `DataQualityCheck.origin` (bundle, its position, index), which replaces
-  `CheckExecutor.check_positions` (new in this release) ([#538](https://github.com/ottogroup/koality/issues/538))
+  [#743](https://github.com/ottogroup/koality/issues/743)). One line in the `defaults` fans out every check; reports
+  keep the check's `bundle` and `index` for each of its results, told apart by their `identifier`. With
+  `aggregate_at_source`, checks differing only in their identifier filter's value share one query at the source, with a
+  row per value (`GROUP BY`), also when written one by one. Each created check has its place in the config,
+  `DataQualityCheck.origin` (bundle, its position, index), which replaces `CheckExecutor.check_positions` (new in this
+  release) ([#538](https://github.com/ottogroup/koality/issues/538),
+  [#893](https://github.com/ottogroup/koality/issues/893), [#894](https://github.com/ottogroup/koality/issues/894),
+  [#896](https://github.com/ottogroup/koality/issues/896))
 - A `cast` option for checks of one table: `TRY_CAST(column AS type)` wherever the check reads a column, e.g. text
   dates or numbers in a staging table; a type alone (`cast: DATE`) for the checked column, or a mapping of columns to
   types, merged key by key from the defaults. Filter columns aren't cast, and a cast column's metric name says its
@@ -280,13 +287,109 @@ Types of changes:
 
 ### Changed
 
+- **BREAKING:** koality's own DuckDB connection runs in UTC (`SET TimeZone = 'UTC'`): a date filter on a TIMESTAMPTZ
+  column selects its rows of the UTC day, not of the machine's time zone's day, as koality's dates (e.g. `today`) are
+  UTC, and so do your own SQL's time functions (`current_date`, `date_trunc('day', …)` of a TIMESTAMPTZ) in a
+  `CustomSqlCheck` or `database_setup`. To keep 1.1.0's behaviour on a machine whose time zone isn't UTC, set that zone
+  in `database_setup` (`SET TimeZone = 'Europe/Berlin';`), or `time_zone` for days in that zone throughout; a connection
+  passed to `CheckExecutor` keeps its own time zone ([#422](https://github.com/ottogroup/koality/issues/422))
+- **BREAKING:** `IqrOutlierCheck`'s `iqr_factor` is at most 3, Tukey's far-out factor; a larger one, which flags hardly
+  any row, is a configuration error (a factor of 1e16 or more gave a metric name that was invalid SQL). Lower it to 3 at
+  most, which flags more rows than the larger factor did, and widen the check's thresholds if they're too many
+  ([#444](https://github.com/ottogroup/koality/issues/444))
+- **BREAKING:** Two checks measuring different values as the same metric of the same table, column and identifier
+  are rejected when their results have the same `DATE`, not only the same date filter value: a check without a date
+  filter (or without a date filter's value) next to one with `value: today` is rejected, as both write the run's day,
+  and so is one next to a fixed date (e.g. `value: 2024-01-10`) on that day only; give one a `metric_name`
+  ([#463](https://github.com/ottogroup/koality/issues/463))
+- **BREAKING:** `NullRatioCheck` and `MatchRateCheck` compare their unrounded ratio with the thresholds, as the other
+  ratio checks do, and store it unrounded in `result_table` (e.g. `0.0004`, not `0.0`): rounded to 3 decimals, a strict
+  threshold (`upper_threshold: 0`, `lower_threshold: 1`) passed with up to 0.05% offending rows. A strict threshold
+  fails on a single offending row now, e.g. the `upper_threshold: 0.0` that 1.1.0's `koality init --table` wrote for a
+  ratio rounding to 0: keep it, or allow what 1.1.0 allowed with `upper_threshold: 0.0005` (`lower_threshold: 0.9995`)
+  ([#544](https://github.com/ottogroup/koality/issues/544))
+- **BREAKING:** `RelCountChangeCheck` compares its unrounded change with the thresholds and stores it unrounded (e.g.
+  `0.0004`, not `0.0`), computed from the counts' sum without floating-point error; `RelChangeCheck` rounds to 9
+  decimals, which leaves out floating-point error: rounded to 3 decimals, `lower_threshold: 0` or `upper_threshold: 0`
+  passed a change of up to ±0.0005. To allow what 1.1.0 allowed, widen a threshold of 0 by 0.0005
+  ([#584](https://github.com/ottogroup/koality/issues/584))
+- **BREAKING:** Result identifiers change for two kinds of checks, so their history in `result_table` (of
+  `adaptive_thresholds`) starts anew: an identifier filter with another operator than `=` names its results with it,
+  `shop!=DE`, `shop>=3`, `shop IN (AT, DE)` (a list sorted, without duplicates), `shop LIKE D%` (`!=DE`, `IN (AT, DE)`
+  and so on with `filter_name` or `column_name` as `identifier_format`), no longer as `=` (`shop=DE`, a list as
+  `shop=['DE', 'AT']`), the results of `shop = 'DE'`; and a two-table check is named after the table whose identifier
+  filter selects rows, no longer after a left table's filter that only names the results (`ALL`), and after both tables'
+  (`shop_l=DE vs shop_r=AT`) when both select other rows. To keep a check's history, rename its rows once, by metric,
+  table and column, as the upgrade guide shows, e.g. in DuckDB `UPDATE dqm_results SET IDENTIFIER = 'shop IN (AT, DE)'
+  WHERE IDENTIFIER = 'shop=[''DE'', ''AT'']' AND METRIC_NAME = 'row_count' AND "TABLE" = 'orders'`
+  ([#608](https://github.com/ottogroup/koality/issues/608), [#610](https://github.com/ottogroup/koality/issues/610))
+- **BREAKING:** `CheckExecutor` takes only its documented arguments: an unknown keyword raises a `TypeError` instead of
+  being accepted and ignored since 0.x (e.g. a misspelled `send_alert=False`, which sent the alerts), and its unused
+  `kwargs` attribute is gone. Correct or drop such a keyword ([#695](https://github.com/ottogroup/koality/issues/695))
+- **BREAKING:** A `ValueSetCheck` (and `ValuesInSetCheck`, `RollingValuesInSetCheck`) whose `value_set` has a number or
+  boolean (e.g. `[1, 2]`) compares it as text with a text or ENUM column, as a set mixing text and numbers: DuckDB cast
+  the column to the numbers' type, counting `'01'` as `1` and erroring on text that isn't a number instead of failing. A
+  boolean is the text `'true'` or `'false'` then (not `'True'` or `'t'`). With `aggregate_at_source`, such a set is
+  computed at a source DuckDB reads (e.g. a DuckDB file, Postgres or MySQL), and on fetched rows where the source's SQL
+  can't tell a text column by its type (BigQuery, Snowflake, Redshift), compares text by a collation (SQL Server) or is
+  untested (Athena). Write the set as the column's text (`['9', '01']`) to compare text, or set a `cast` on the check to
+  compare numbers ([#546](https://github.com/ottogroup/koality/issues/546),
+  [#585](https://github.com/ottogroup/koality/issues/585))
+- **BREAKING:** A check that takes a text column's largest or smallest value as a number is an `ERROR`, as text isn't in
+  the order of the numbers it holds: a `MaxCheck` found `'9'`, not `'100'`, so `upper_threshold: 50` passed. The error
+  names the column's type and the fix, `cast: DOUBLE` on the check (an ENUM's and a JSON column's too; a BLOB, e.g. of a
+  SQLite column without a type, is an error as well; so is a `DECIMAL` or `NUMERIC` column of a table DuckDB created in
+  a SQLite file, which DuckDB reads as text there). It applies to `MaxCheck`, `MinCheck` (also with
+  `aggregate_at_source`), `RelChangeCheck` with `aggregate: min` or `max` and `ReconciliationCheck` with a `MIN` or
+  `MAX` of text in its aggregate, read or cast to a number (there the fix is `MAX(CAST(x AS DOUBLE))`), and `koality
+  validate --connect` reports it. A `DriftCheck` with `method: ks` is an `ERROR` only if the column's text puts numbers
+  in another order, which only a run finds. Nothing is cast implicitly
+  ([#837](https://github.com/ottogroup/koality/issues/837))
+- **BREAKING:** So is one that takes the largest or smallest value of a `UNION` or `BIT` column: DuckDB orders a `UNION`
+  by its members, so the largest of 100 and the text `'9'` was 9, and a `BIT` was read by its digits, `'100'` as 100,
+  not 4. Check a member (`check_column: amount.num`), or a `BIT` with `cast: HUGEINT`. A filter by `<`, `<=`, `>` or
+  `>=` and a `RangeRatioCheck` of a `UNION` are an `ERROR` too ([#864](https://github.com/ottogroup/koality/issues/864))
+- **BREAKING:** A `StringLengthCheck` of a column that isn't text is an `ERROR` that names its type: a `LIST`'s was its
+  number of elements, a `BIT`'s that of its bits. Set `cast: VARCHAR` for the length of its text; for a list's elements,
+  use a `CustomSqlCheck` with `MAX(len({column:tags}))`. With `aggregate_at_source`, BigQuery's and Snowflake's own
+  `LENGTH` still decides ([#868](https://github.com/ottogroup/koality/issues/868))
+- **BREAKING:** A `FreshnessCheck` with only an `upper_threshold` and `reference: now` (or no date filter) is an `ERROR`
+  if the column's latest value is more than a day in the future: its negative age is below any `upper_threshold`, so one
+  row of `2099-01-01` passed a table whose loads had stopped. If the column may be in the future, e.g. a planned date,
+  set a `lower_threshold` (or a negative `upper_threshold`), which then judges the age as before; else leave such rows
+  out with a filter. Up to a day ahead, e.g. of a clock that is off, the age is compared as before
+  ([#865](https://github.com/ottogroup/koality/issues/865))
+- **BREAKING:** An `IqrOutlierCheck` or `DriftCheck` of a day whose rows are all NULL in its column fails with its own
+  metric and the value NULL, as an `AverageCheck` of the column does, not as `data_exists` ("No data in ..."): the day
+  has rows, so `missing_data: pass` or `warn` no longer lets a column that went entirely NULL pass. An
+  `IqrOutlierCheck` without `min_history` values the days before is then an `ERROR`, as on a day with values. As
+  the NULL value of any check, it's recorded as `MONITOR_ONLY` with `monitor_only: true` and a `WARN` with `severity:
+  warning`, where missing data failed them: set `monitor_only` back once the check has settled, or add a
+  `NullRatioCheck` of the column. A query or dashboard of `result_table` that looks for `data_exists` rows of these
+  checks finds such a day under the check's `METRIC_NAME` with a NULL `VALUE`
+  ([#886](https://github.com/ottogroup/koality/issues/886))
+- **BREAKING:** `koality.backends.base.HISTORY_COLUMNS`, the columns `Backend.read_results` returns, has `RESULT` before
+  `INSERT_TIMESTAMP` (for `exclude_failed`): a third party's `read_results` that zips its own SELECT with it fails
+  (`zip() argument 2 is shorter than argument 1`) until it selects `RESULT` there too
+  ([#558](https://github.com/ottogroup/koality/issues/558))
+- **BREAKING:** `RollingValuesInSetCheck` is no longer a subclass of `ValuesInSetCheck`: both are `ValueSetCheck`s, so
+  `isinstance(check, ValueSetCheck)` finds both ([#452](https://github.com/ottogroup/koality/issues/452),
+  [#867](https://github.com/ottogroup/koality/issues/867))
+- Upgrading from 1.x: the `adaptive_thresholds` of a `NullRatioCheck`, `MatchRateCheck`, `RelCountChangeCheck`,
+  `FreshnessCheck` or `DriftCheck` don't fail unchanged data because 1.x wrote these checks' values rounded into
+  `result_table` (e.g. a NULL ratio of 0.0002 as `0.0`, which made both thresholds 0). While a check's window (28 days
+  by default) has a value of 1.x, its thresholds from history are wider by that rounding: by 0.0005, a `DriftCheck`'s
+  by 0.00005. After that they're those of the unrounded values alone. Nothing to do, but fixed thresholds aren't
+  widened. To tell the rows apart, an `INSERT_TIMESTAMP` is now in whole milliseconds, 1.x's has microseconds: a
+  `result_table` whose column doesn't keep them (one you created or copied; koality creates it with them) gets no
+  wider thresholds ([#862](https://github.com/ottogroup/koality/issues/862)), e.g. a MySQL `DATETIME` without
+  fractions: `ALTER TABLE ... MODIFY INSERT_TIMESTAMP datetime(6)` while 1.x still writes. In MySQL, 1.x couldn't
+  write a result with an open threshold, so such checks start without history
+  ([#905](https://github.com/ottogroup/koality/issues/905))
 - Plain `koality validate` (without `--connect`), which doesn't run `database_setup`, warns about a variable of
   `database_setup` that `-dsv` or `DATABASE_SETUP_VARIABLES` doesn't give, instead of exiting 2, so the GitHub Actions
   recipe's pull-request job validates a configuration whose run takes a password from the secrets; with `--connect`
   it's still an error ([#884](https://github.com/ottogroup/koality/issues/884))
-- With `aggregate_at_source`, computing the aggregates of an identifier filter's values in a query each (e.g. as rows
-  match several values) is a warning naming the number of queries and why, not an INFO line
-  ([#896](https://github.com/ottogroup/koality/issues/896))
 - The progress bar of the checks is shown only if stderr is a terminal, not in CI or scheduler logs or a captured
   stderr; `--progress` or `progress=True` shows it anyway ([#692](https://github.com/ottogroup/koality/issues/692))
 - `Config.from_yaml` raises koality's exceptions, each also the type it raised before: `ConfigSyntaxError` for text that
@@ -294,47 +397,10 @@ Types of changes:
   be read or an `include` that fails (also from `include_bundles`), each also a `ValueError`; `CheckExecutor` raises a
   `DatabaseSetupError` for a `database_setup` that fails, so `except KoalityError` catches each
   ([#693](https://github.com/ottogroup/koality/issues/693))
-- koality's own DuckDB connection runs in UTC (`SET TimeZone = 'UTC'`): a date filter on a TIMESTAMPTZ column selects
-  its rows of the UTC day, not of the machine's time zone's day, as koality's dates (e.g. `today`) are UTC, and so
-  do your own SQL's time functions (`current_date`, `date_trunc('day', …)` of a TIMESTAMPTZ) in a `CustomSqlCheck` or
-  `database_setup`. Set another time zone in `database_setup` to keep the old behaviour; a connection passed to
-  `CheckExecutor` keeps its own time zone ([#422](https://github.com/ottogroup/koality/issues/422))
-- **BREAKING:** `IqrOutlierCheck`'s `iqr_factor` is at most 3, Tukey's far-out factor; a larger one, which flags
-  hardly any row, is a configuration error (a factor of 1e16 or more gave a metric name that was invalid SQL)
-  ([#444](https://github.com/ottogroup/koality/issues/444))
-- The aggregates computed with `aggregate_at_source` are written with `CASE` instead of `IF` and `COUNTIF`, which
-  Snowflake lacks, and their shares, averages and standard deviations of floats (`1e0`), which Snowflake doesn't
-  round to 6 decimals as it does integers'; their values are unchanged
-  ([#448](https://github.com/ottogroup/koality/issues/448))
-- **BREAKING:** Two checks measuring different values as the same metric of the same table, column and identifier
-  are rejected when their results have the same `DATE`, not only the same date filter value: a check without a date
-  filter (or without a date filter's value) next to one with `value: today` is rejected, as both write the run's day,
-  and so is one next to a fixed date (e.g. `value: 2024-01-10`) on that day only; give one a `metric_name`
-  ([#463](https://github.com/ottogroup/koality/issues/463))
 - Every workflow installs the uv pinned in the checked-out `pyproject.toml` (the `ci` dependency group's `uv==…`,
   which `astral-sh/setup-uv` reads and Dependabot bumps) instead of the newest uv, so the release's `publish` job,
   which can run days after its `build` job, uses the same uv; a pull request changing only a workflow runs the tests,
   which check the workflows ([#519](https://github.com/ottogroup/koality/issues/519))
-- `NullRatioCheck` and `MatchRateCheck` compare their unrounded ratio with the thresholds, as the other ratio checks
-  do, and store it unrounded in `result_table` (e.g. `0.0004`, not `0.0`): rounded to 3 decimals, a strict threshold
-  (`upper_threshold: 0`, `lower_threshold: 1`) passed with up to 0.05% offending rows
-  ([#544](https://github.com/ottogroup/koality/issues/544))
-- `RelCountChangeCheck` compares its unrounded change with the thresholds and stores it unrounded (e.g. `0.0004`, not
-  `0.0`), computed from the counts' sum without floating-point error; `RelChangeCheck` rounds to 9 decimals, which
-  leaves out floating-point error: rounded to 3 decimals, `lower_threshold: 0` or `upper_threshold: 0` passed a change
-  of up to ±0.0005 ([#584](https://github.com/ottogroup/koality/issues/584))
-- With `aggregate_at_source`, a `ValueSetCheck` (and `ValuesInSetCheck`, `RollingValuesInSetCheck`) whose `value_set`
-  has a number or boolean is computed at a source DuckDB reads (e.g. a DuckDB file, Postgres or MySQL) again, its
-  text comparison with a text column included; its rows are fetched where the source's SQL can't tell a text column
-  by its type (e.g. BigQuery, Snowflake, Redshift) or compares text by a collation (SQL Server), and in Athena, where
-  it's untested
-  ([#585](https://github.com/ottogroup/koality/issues/585))
-- A `ValueSetCheck` (and `ValuesInSetCheck`, `RollingValuesInSetCheck`) whose `value_set` has a number or boolean
-  (e.g. `[1, 2]`) compares it as text with a text or ENUM column, as a set mixing text and numbers: DuckDB cast the
-  column to the numbers' type, counting `'01'` as `1` and erroring on text that isn't a number instead of failing. A
-  boolean is the text `'true'` or `'false'` then (not `'True'` or `'t'`). Such a set is computed in DuckDB, not at
-  the source with `aggregate_at_source`
-  ([#546](https://github.com/ottogroup/koality/issues/546))
 - `database_setup`, `database_accessor` and `defaults` are optional: left out or empty (e.g. `database_accessor:`),
   they're `""`, `""` and `{}`, as configs wrote them out for tables in DuckDB itself; a bundle's empty `defaults:` is
   none too
@@ -344,15 +410,7 @@ Types of changes:
   ([#564](https://github.com/ottogroup/koality/issues/564))
 - An error raised while a check is created (e.g. a `RelCountChangeCheck` without a date filter) names its bundle and
   index, as the config's validation errors do: `Bundle 'orders', check 1 (RelCountChangeCheck): ...`
-  ([#604](https://github.com/ottogroup/koality/issues/604))
-- **BREAKING:** Result identifiers change for two kinds of checks, so their history in `result_table` (of
-  `adaptive_thresholds`) starts anew: an identifier filter with another operator than `=` names its results with it,
-  `shop!=DE`, `shop>=3`, `shop IN (AT, DE)` (a list sorted, without duplicates), `shop LIKE D%` (`!=DE`, `IN (AT, DE)`
-  and so on with `filter_name` or `column_name` as `identifier_format`), no longer as `=` (`shop=DE`, a list as
-  `shop=['DE', 'AT']`), the results of `shop = 'DE'`; and a two-table check is named after the table whose identifier
-  filter selects rows, no longer after a left table's filter that only names the results (`ALL`), and after both tables'
-  (`shop_l=DE vs shop_r=AT`) when both select other rows ([#608](https://github.com/ottogroup/koality/issues/608),
-  [#610](https://github.com/ottogroup/koality/issues/610))
+  ([#604](https://github.com/ottogroup/koality/issues/604), [#639](https://github.com/ottogroup/koality/issues/639))
 - The checks' alert goes out after the run wrote its results and `log_path`, no longer before: a SIGTERM or SIGINT
   while a webhook answers slowly lost the finished run (no rows in `result_table`, no report, an earlier run's
   `log_path`). If writing the results fails, the checks' alert still goes out, then the error's; if it's interrupted,
@@ -380,34 +438,16 @@ Types of changes:
   the directory ([#656](https://github.com/ottogroup/koality/issues/656))
 - README: 29 check types, and `koality extensions list` among the commands; a unit test compares both with the code
   ([#660](https://github.com/ottogroup/koality/issues/660))
-- **BREAKING:** `CheckExecutor` takes only its documented arguments: an unknown keyword raises a `TypeError` instead
-  of being accepted and ignored since 0.x (e.g. a misspelled `send_alert=False`, which sent the alerts), and its
-  unused `kwargs` attribute is gone ([#695](https://github.com/ottogroup/koality/issues/695))
-- `adaptive_thresholds` reads the history of its checks only: `Backend.read_results` takes their (metric, table,
-  column, identifier) as `result_keys` and the built-in backends filter `TABLE`, `COLUMN` and the identifier column by
-  them in SQL, so a run no longer reads the rows of every table and identifier with the same metric (e.g. all shops'
-  `row_count` for one shop's run: 30 rows instead of 600,000 with 20,000 shops in the history). A third party's
-  `read_results` without `result_keys` is called as before ([#671](https://github.com/ottogroup/koality/issues/671))
+- `adaptive_thresholds` reads the history of its checks only: `Backend.read_results` takes their (metric, table, column,
+  identifier) as `result_keys` and the built-in backends filter `TABLE`, `COLUMN` and the identifier column by them in
+  SQL, so a run no longer reads the rows of every table and identifier with the same metric (e.g. all shops' `row_count`
+  for one shop's run: 30 rows instead of 600,000 with 20,000 shops in the history). A third party's `read_results`
+  without `result_keys` is called as before ([#671](https://github.com/ottogroup/koality/issues/671),
+  [#737](https://github.com/ottogroup/koality/issues/737))
 - `keys_table`: a run's keys are made as the backend writes them (`write_keys` gets a `Sequence`, no longer a list of
   them all), and DuckDB binds at most `DuckDBBackend.INSERT_BATCH_SIZE` (10,000) rows per statement; more are bound
   batch by batch into a TEMP table and appended from it in one INSERT, so a failing row still persists nothing. 1
   million keys took 1.5 GB of memory to write, now 0.24 GB ([#694](https://github.com/ottogroup/koality/issues/694))
-- `koality validate --connect` binds the queries a run sends instead of looking names up, so that it fails where the run
-  would: at the source each table's fetch query, each query of aggregates computed at the source, each source query and
-  each query of a side in another database (`Backend.bind`: DuckDB binds a `LIMIT 0` of it, which reads no rows;
-  BigQuery's dry run; Snowflake's and Redshift's `EXPLAIN`), then each check's own queries in DuckDB on empty tables of
-  the columns and types those return (`DataQualityCheck.query_error`). So a type error or a function DuckDB lacks is
-  reported too, and no column the run binds is reported missing: an expression filter column computed at the source with
-  `aggregate_at_source` ([#650](https://github.com/ottogroup/koality/issues/650)), a schema-qualified column on a side
-  in another database or a schema's macro ([#668](https://github.com/ottogroup/koality/issues/668)). Each problem is the
-  run's error for the check (`Failed to load data for table orders: Binder Error: ...`), masked as the run's; the
-  message starts `Configuration '...' would fail when run:`, and a valid one ends `its queries bind on its database.`
-  Names are still looked up where a source's backend can't bind a query (`Backend.bind` raises `NotImplementedError`),
-  and for what only the diagnostics read. Where a source can't tell a query's columns without running it (BigQuery,
-  Snowflake, Redshift), the checks' own queries on its data aren't bound. An error a query raises only on rows (e.g. a
-  filter value that can't be cast) still shows in the run only ([#650](https://github.com/ottogroup/koality/issues/650))
-- `koality explain --connect` plans Snowflake's and Redshift's queries with their `EXPLAIN` (`Backend.plan`)
-  ([#650](https://github.com/ottogroup/koality/issues/650))
 - A table's fetch reads a column only of the days that read it: where checks of other days (e.g. a rolling window's,
   `rolling_days`, `interval_days`, `reference_days`) read other columns than the day's checks, each set of days is a
   part of the fetch (`executor.fetch_parts`), a query and a staged table of its own, which its checks read. One
@@ -421,13 +461,6 @@ Types of changes:
 - A key that only a check sets (e.g. a `ValueSetCheck`'s `direction`, `metric_name`) in the `defaults` is still an
   unknown key, now said to be an argument of those check types that isn't taken from the defaults
   ([#744](https://github.com/ottogroup/koality/issues/744))
-- A `ValueSetCheck` (and `ValuesInSetCheck`, `RollingValuesInSetCheck`) whose `value_set` has a number or boolean
-  (e.g. `[1, 2]`) compares it as text with a text or ENUM column, as a set mixing text and numbers: DuckDB cast the
-  column to the numbers' type, counting `'01'` as `1` and erroring on text that isn't a number instead of failing. A
-  boolean is the text `'true'` or `'false'` then (not `'True'` or `'t'`). With `aggregate_at_source`, such a set is
-  computed in DuckDB where the source's SQL can't tell a text column by its type (see the entry of
-  [#585](https://github.com/ottogroup/koality/issues/585))
-  ([#546](https://github.com/ottogroup/koality/issues/546))
 - `koality validate --connect` binds the queries a run sends instead of looking names up, so that it fails where the run
   would: at the source each table's fetch query, each query of aggregates computed at the source, each source query and
   each query of a side in another database (`Backend.bind`: DuckDB binds a `LIMIT 0` of it, which reads no rows;
@@ -443,55 +476,20 @@ Types of changes:
   [#599](https://github.com/ottogroup/koality/issues/599) and [#616](https://github.com/ottogroup/koality/issues/616)),
   whose problem the bind may report too, so it can be listed twice for a check. Where a source can't tell a query's
   columns without running it (BigQuery, Snowflake, Redshift), the checks' own queries on its data aren't bound. An error
-  a query raises only on rows (e.g. a filter value that can't be cast) still shows in the run only
-  ([#650](https://github.com/ottogroup/koality/issues/650))
-- **BREAKING:** A check that takes a text column's largest or smallest value as a number is an `ERROR`, as text isn't in
-  the order of the numbers it holds: a `MaxCheck` found `'9'`, not `'100'`, so `upper_threshold: 50` passed. The error
-  names the column's type and the fix, `cast: DOUBLE` on the check (an ENUM's and a JSON column's too; a BLOB, e.g. of a
-  SQLite column without a type, is an error as well). It applies to `MaxCheck`, `MinCheck` (also with
-  `aggregate_at_source`), `RelChangeCheck` with `aggregate: min` or `max` and `ReconciliationCheck` with a `MIN` or
-  `MAX` of text in its aggregate, read or cast to a number (there the fix is `MAX(CAST(x AS DOUBLE))`), and
-  `koality validate --connect` reports it. A `DriftCheck` with `method: ks` is an `ERROR` only if the column's text puts
-  numbers in another order, which only a run finds. Nothing is cast implicitly
-  ([#837](https://github.com/ottogroup/koality/issues/837))
-- **BREAKING:** So is one that takes the largest or smallest value of a `UNION` or `BIT` column: DuckDB orders a `UNION`
-  by its members, so the largest of 100 and the text `'9'` was 9, and a `BIT` was read by its digits, `'100'` as 100,
-  not 4. Check a member (`check_column: amount.num`), or a `BIT` with `cast: HUGEINT`. A filter by `<`, `<=`, `>` or
-  `>=` and a `RangeRatioCheck` of a `UNION` are an `ERROR` too ([#864](https://github.com/ottogroup/koality/issues/864))
-- **BREAKING:** A `StringLengthCheck` of a column that isn't text is an `ERROR` that names its type: a `LIST`'s was its
-  number of elements, a `BIT`'s that of its bits. Set `cast: VARCHAR` for the length of its text; for a list's elements,
-  use a `CustomSqlCheck` with `MAX(len({column:tags}))`. With `aggregate_at_source`, BigQuery's and Snowflake's own
-  `LENGTH` still decides ([#868](https://github.com/ottogroup/koality/issues/868))
-- **BREAKING:** A `FreshnessCheck` with only an `upper_threshold` and `reference: now` (or no date filter) is an `ERROR`
-  if the column's latest value is more than a day in the future: its negative age is below any `upper_threshold`, so one
-  row of `2099-01-01` passed a table whose loads had stopped. If the column may be in the future, e.g. a planned date,
-  set a `lower_threshold` (or a negative `upper_threshold`), which then judges the age as before; else leave such rows
-  out with a filter. Up to a day ahead, e.g. of a clock that is off, the age is compared as before
-  ([#865](https://github.com/ottogroup/koality/issues/865))
-- A `DriftCheck` with `bins` gives values below the reference days' smallest a bin of their own if one repeated value
-  alone fills the lowest bin (at least `1 / bins` of the reference days' values): they were in its bin, so a constant
-  column that dropped had a PSI of 0. Where the checked day has such values, its PSI rises, e.g. by 0.05 for 1% of them
-  and by 18.4 for 100%, and so does the history of `adaptive_thresholds`; without any, or where no value fills the
-  lowest bin (e.g. of most prices), it's as before ([#863](https://github.com/ottogroup/koality/issues/863))
-- A `DriftCheck` with `bins` gives all values below a repeated value that alone fills the lowest bin a bin of their
-  own, not only those below the reference days' smallest, as the values above a frequent largest edge have: a day of
-  only the rare values below a frequent one had a PSI of 0 or almost, now about 11. It changes the PSI of such columns
-  within their range, and so the history of `adaptive_thresholds`: a day missing all values below the frequent one
-  now drifts, by about 0.31 if they're 5% of the reference days' values (0.11 for 2%), which a small day may miss by
+  a query raises only on rows (e.g. a filter value that can't be cast) still shows in the run only. `koality explain
+  --connect` plans Snowflake's and Redshift's queries with their `EXPLAIN` (`Backend.plan`)
+  ([#650](https://github.com/ottogroup/koality/issues/650), [#773](https://github.com/ottogroup/koality/issues/773))
+- A `DriftCheck` with `bins` gives the values below a repeated value that alone fills the lowest bin (at least `1 /
+  bins` of the reference days' values) a bin of their own, as the values above a frequent largest edge have: they were
+  in its bin, so a constant column that dropped, or a day of only the rare values below a frequent one, had a PSI of 0
+  or almost (now about 11). It changes the PSI of such columns, and so the history of `adaptive_thresholds`: a day with
+  values below the reference days' smallest drifts, e.g. by 0.05 for 1% of them and by 18.4 for 100% (less where values
+  below the frequent one were in the reference days, e.g. 6.7, not 17.9); a day missing all values below the frequent
+  one drifts, by about 0.31 if they're 5% of the reference days' values (0.11 for 2%), which a small day may miss by
   chance; and with `bins: 2`, a frequent value in the middle is a bin of its own, so a day on which it's spread out
-  drifts (4.9 instead of 0.08 for half the values 10 and the others from 0 to 20, each shifted by up to 5). Values
-  below the reference days' smallest drift less where values below the frequent one were in the reference days, as
-  their bin isn't empty there (6.7 instead of 17.9 in one case)
-  ([#872](https://github.com/ottogroup/koality/issues/872))
-- **BREAKING:** An `IqrOutlierCheck` or `DriftCheck` of a day whose rows are all NULL in its column fails with its own
-  metric and the value NULL, as an `AverageCheck` of the column does, not as `data_exists` ("No data in ..."): the day
-  has rows, so `missing_data: pass` or `warn` no longer lets a column that went entirely NULL pass. An
-  `IqrOutlierCheck` without `min_history` values the days before is then an `ERROR`, as on a day with values. As
-  the NULL value of any check, it's recorded as `MONITOR_ONLY` with `monitor_only: true` and a `WARN` with `severity:
-  warning`, where missing data failed them: set `monitor_only` back once the check has settled, or add a
-  `NullRatioCheck` of the column. A query or dashboard of `result_table` that looks for `data_exists` rows of these
-  checks finds such a day under the check's `METRIC_NAME` with a NULL `VALUE`
-  ([#886](https://github.com/ottogroup/koality/issues/886))
+  drifts (4.9 instead of 0.08 for half the values 10 and the others from 0 to 20, each shifted by up to 5). Without a
+  value that fills the lowest bin (e.g. of most prices), it's as before
+  ([#863](https://github.com/ottogroup/koality/issues/863), [#872](https://github.com/ottogroup/koality/issues/872))
 
 ### Deprecated
 
@@ -502,37 +500,124 @@ Types of changes:
 
 ### Removed
 
-- `CustomSqlCheck.TRAILING_SEMICOLONS`, a regular expression that also cut at a semicolon in a string literal:
-  `koality.checks.strip_trailing_semicolons(sql)` strips the trailing ones
+- **BREAKING:** `CustomSqlCheck.TRAILING_SEMICOLONS`, a regular expression that also cut at a semicolon in a string
+  literal: `koality.checks.strip_trailing_semicolons(sql)` strips the trailing ones
   ([#426](https://github.com/ottogroup/koality/issues/426))
+- **BREAKING:** `koality.explain.CHECK_MAP`: `koality.executor.CHECK_MAP` is the same mapping of each `check_type` to
+  its class ([#867](https://github.com/ottogroup/koality/issues/867))
 
 ### Fixed
 
-- A list in a filter or a check's column on BigQuery or Snowflake (`country IN UNNEST(['DE', 'AT'])`) was taken for
-  an array's element by an index, whose first is the 0th there, so its filter was applied in DuckDB only and its check
-  computed on fetched rows; DuckDB's parse now tells a subscript (`items[1]`) from a list
-  ([#930](https://github.com/ottogroup/koality/issues/930))
+- **BREAKING:** A key written twice in a mapping of a configuration or an included file (e.g. a second `checks:` of a
+  bundle, which dropped the first one's checks) is a configuration error naming the key and its line, not the last one
+  kept silently. Merge the two ([#634](https://github.com/ottogroup/koality/issues/634))
+- **BREAKING:** A bundle without `checks` is a configuration error (`check_bundles.N.checks: Field required`), as the
+  model and the JSON Schema declare, not a bundle of no checks (one meant to be empty, e.g. an included file still being
+  written, takes `checks: []`); `koality validate` and `koality run` warn about a configuration without any check, whose
+  run is green ([#635](https://github.com/ottogroup/koality/issues/635))
+- **BREAKING:** `FreshnessCheck`, `LagCheck` and `DriftCheck` no longer round their value in SQL (3 or 4 decimals)
+  before comparing and storing it, so that a value just over a threshold fails it, in any unit: an age of 24 hours and a
+  second passed `upper_threshold: 24` in hours and days, and a PSI of 0.00004 passed `upper_threshold: 0`. Ages and lags
+  are computed from whole microseconds and divided once, and the KS statistic from whole counts, so that a value right
+  at a threshold isn't moved across it by floating-point error. Stored `VALUE`s have more decimals. To allow what 1.1.0
+  allowed, widen a `FreshnessCheck`'s threshold by 0.0005 of its unit, a `DriftCheck`'s by 0.00005
+  ([#643](https://github.com/ottogroup/koality/issues/643))
+- **BREAKING:** The checks reading a window of days ending on the date filter's day (`RollingValuesInSetCheck`,
+  `ValueSetCheck` with `reference_days`, `RelCountChangeCheck`, `RelChangeCheck`, `IqrOutlierCheck`, `DriftCheck`,
+  `DateGapCheck`) silently replaced a date filter with another operator than `=` (e.g. `>=`) by their window; they
+  reject it now, so a configuration with such a date filter (also one from the defaults) fails to load. Use the operator
+  `=`: the window ends on the filter's day ([#520](https://github.com/ottogroup/koality/issues/520))
+- **BREAKING:** An unquoted YAML date as a filter value (e.g. `value: 2024-01-10`) was compared as a midnight timestamp
+  (`'2024-01-10 00:00:00'`), which matches nothing on a text column; it's now the date, as when quoted. An identifier
+  filter's such value is now written as the date in the results' identifier too (`snapshot=2024-01-10`, before
+  `snapshot=2024-01-10 00:00:00`), so adaptive thresholds start a new history for it; and `value_set` takes an unquoted
+  date, which it rejected. To keep such a check's history, rename its rows' identifier (`snapshot=2024-01-10 00:00:00`
+  to `snapshot=2024-01-10`), as for the identifiers of other operators
+  ([#432](https://github.com/ottogroup/koality/issues/432))
+- **BREAKING:** `value_set`'s `0.0` and `1.0` became booleans and fractional numbers were rejected; numbers now stay
+  numbers. A boolean with the number it equals (`true` and `1`, `false` and `0`), of which the set kept the first, is a
+  configuration error. Drop one of them ([#445](https://github.com/ottogroup/koality/issues/445))
+- **BREAKING:** `koality print --format json` wrote an open threshold as `null`, which koality rejects; it's now
+  `1e999`, which koality and readers parsing numbers as doubles (Python, JavaScript) read as infinity, while strict ones
+  (e.g. Go's) reject it; a NaN, which JSON can't write, is an error. A strict parser reads `koality print`'s YAML
+  instead, where it's `.inf` ([#436](https://github.com/ottogroup/koality/issues/436))
+- **BREAKING:** with `identifier_format: column_name`, a quoted identifier column (`'"shop id"'`) named the results'
+  identifier field and `result_table` column with its quotes (`"SHOP ID"`, which BigQuery rejects); its quoted parts
+  are unquoted (`SHOP_ID`), as in a metric name, while an unquoted one stays as it was (`meta.shop` is `META.SHOP`).
+  An existing `result_table` or `keys_table` with such a column needs it renamed
+  (in DuckDB `ALTER TABLE results RENAME COLUMN """SHOP ID""" TO SHOP_ID`)
+  ([#420](https://github.com/ottogroup/koality/issues/420))
+- **BREAKING:** `ReconciliationCheck`'s relative difference divides by the left aggregate's absolute value: from a
+  negative left aggregate (e.g. a `SUM` of refunds), a right one below it was a positive difference. Such a check's
+  earlier results in `result_table` (e.g. the history of its `adaptive_thresholds`) have the other sign. With
+  `adaptive_thresholds`, set fixed thresholds until those rows have left the window, or negate their `VALUE`
+  ([#548](https://github.com/ottogroup/koality/issues/548))
+- **BREAKING:** An identifier filter with `value: null` and the operator `!=` selects `IS NOT NULL`, as other filters
+  do; it was dropped, so the check read the rows with a NULL too
+  ([#551](https://github.com/ottogroup/koality/issues/551)). Its results are named so (`shop!=NULL`, or `!=NULL` with
+  `identifier_format: filter_name` or `column_name`), not with `identifier_placeholder` as a check over every row
+  (`shop=ALL`), whose results in `result_table` and `adaptive_thresholds`' history they shared. In a two-table check, a
+  table's own filter of its name that only names the results (`operator: "="`, no value) gives it no condition there, as
+  a column does, so the shared one needs none. Leave the filter out of a check that means every row; to keep the history
+  of one that means the rows with a value, rename its rows' identifier from `shop=ALL` to `shop!=NULL` (see the upgrade
+  guide) ([#593](https://github.com/ottogroup/koality/issues/593))
+- **BREAKING:** A `log_path` that can't be written was found only by the first run with failed checks, which exited with
+  a traceback; the executor and `koality validate --connect` now refuse it up front, and a failure to write it after the
+  checks is reported as `Could not write the log file`. Set it to a file in an existing directory
+  ([#556](https://github.com/ottogroup/koality/issues/556))
+- **BREAKING:** Importing `koality.executor` (also through `koality.report` and others) configured the root logger
+  (`logging.basicConfig`), and `CheckExecutor(verbose=True)` left its logger at DEBUG level for later executors; only
+  the CLI configures logging now, and sets that logger to DEBUG for `koality run --verbose`. In Python, `verbose`
+  queries are logged at DEBUG level on `koality.executor`, which the application configures. An application that shows
+  koality's log configures logging itself, e.g. `logging.basicConfig(level=logging.INFO)`
+  ([#555](https://github.com/ottogroup/koality/issues/555))
+- **BREAKING:** An identifier filter with `operator: "!="` but no `column` passed validation and filtered nothing, so
+  its check read the rows it was meant to drop; it's now rejected as missing a column, as a filter of another type. Give
+  it its `column` ([#586](https://github.com/ottogroup/koality/issues/586))
+- **BREAKING:** An unquoted ISO timestamp in YAML (`2024-03-20T12:00:00Z`) as a filter value, in a `value_set` or as a
+  `RangeRatioCheck` bound is the text it's written as, as a quoted one, not Python's text of a datetime (`'2024-03-20
+  12:00:00+00:00'`), which a text column of ISO timestamps doesn't match. As of a quoted one, an identifier filter's
+  results get it in their `IDENTIFIER`, and at a source comparing text by a collation (SQL Server, MySQL, MariaDB) a
+  range filter of it is applied in DuckDB. To keep such a check's history, rename its rows' identifier, as for an
+  unquoted date ([#682](https://github.com/ottogroup/koality/issues/682))
+- **BREAKING:** A check with a `database_accessor` (or a two-table check's `left_accessor`/`right_accessor`) run on its
+  own (`check.check(con)`, e.g. one of `create_checks`) raises a `KoalityError` instead of reading the same-named table
+  of the connection's current database, also for an accessor naming that database (e.g. `memory`): only `CheckExecutor`
+  fetches the accessor's data, which the check reads. Run it through `CheckExecutor`, or create it with
+  `database_accessor=""` for a table of the connection ([#689](https://github.com/ottogroup/koality/issues/689))
+- **BREAKING:** A check's filter with `IN` or `NOT IN` and an empty list is a configuration error (`koality validate`
+  too), not missing data at every run; a placeholder in the defaults that the checks fill in stays valid. Give it
+  values, or leave it out ([#785](https://github.com/ottogroup/koality/issues/785))
+- **BREAKING:** A filter's value, a `RangeRatioCheck`'s bound, a `ValueSetCheck`'s set and the columns of a
+  `RowDiffCheck` and a `MatchRateCheck` are compared with a column of another type by one rule, without rounding or
+  cutting either side (`koality.comparison`). DuckDB rounded or cut one to the other's type, without an error. Where a
+  check now selects other rows than meant, write the value as the column holds it, or set a `cast` on the check. Results
+  that change:
+  - quoted numbers with an integer or `DECIMAL` column: `"10.6"` no longer equals 11, and 11 is above it
+    ([#843](https://github.com/ottogroup/koality/issues/843))
+  - timestamps with a `DATE` column: `"2024-01-01T12:00:00"` no longer equals the day, which is before it; and a
+    timestamp's time zone with a `DATE` or `TIMESTAMP` column is no longer dropped. With a `TIME` column, a timestamp
+    is an `ERROR` ([#843](https://github.com/ottogroup/koality/issues/843))
+  - quoted numbers as a bound of a JSON column, which order its numbers, not their text; and `true`, which selects no
+    number but 1 ([#843](https://github.com/ottogroup/koality/issues/843))
+  - a `VARIANT` column, whose numbers are compared as numbers whatever their types: 10.4 was above 10.5. Ordering a
+    value with one of another kind (e.g. a date with a number) is an `ERROR` that names the `cast`
+    ([#841](https://github.com/ottogroup/koality/issues/841))
+  - two tables' columns of different types: text or JSON `'10.4'` no longer equals 10, nor text with a time a `DATE`,
+    and a `VARIANT`'s value equals the same one of another type. A `RowDiffCheck`'s join column of text and of another
+    type was an `ERROR`, and one of two `DECIMAL`s, one of 38 digits, merged keys
+    ([#842](https://github.com/ottogroup/koality/issues/842))
 - `poe type` passes with ty 1.x as with the locked 0.0.x, so the dev dependency can go up: the alert's HTTP handlers
   make their connections with a method of `do_open`'s signature, and `RangeRatioCheck`'s timestamp bounds are compared
   as instants of one kind; nothing else changes ([#889](https://github.com/ottogroup/koality/issues/889))
-
 - With `aggregate_at_source`, a check of an expression the source computes otherwise than DuckDB is computed in DuckDB
-  on its fetched rows, as a filter on one is applied there: an array's element (`items[1]`, the second in BigQuery
-  and Snowflake; by any index, `items[n]` too, but BigQuery's `OFFSET()` and `ORDINAL()`), a division in Snowflake
-  (to 6 decimals), `%` and `^` (an exclusive or) in BigQuery, and in BigQuery a column in double quotes (a text there,
-  so a `NullRatioCheck` of `"first" || "last"` was always 0). Reading their rows costs more than an aggregate; a filter
-  with `^` or an index other than a number is applied in DuckDB only too
-  ([#883](https://github.com/ottogroup/koality/issues/883), [#876](https://github.com/ottogroup/koality/issues/876))
-- `aggregate_at_source` sends about as few statements as 1.1.0 again: the types of a table's columns come from one
-  `DESCRIBE` of it per run, also for all days of `--from/--to`, not a look-up per check and column at the source and
-  per check of a table whose rows weren't staged; a check of staged rows looks up its columns' types once per table,
-  not before each of its queries, and a table's reference once per run. E.g. 400 checks of a 400-column SQLite table
-  send 409 statements instead of 1,475 ([#892](https://github.com/ottogroup/koality/issues/892),
-  [#896](https://github.com/ottogroup/koality/issues/896))
-- After one check's SQL error fails its table's fetch (e.g. a misspelled column), the checks of the same fetch are
-  bound once and those of others halved until the failing ones are found: a few `EXPLAIN`s or dry runs at the source,
-  not one per check and identifier value; if all fail (e.g. by a misspelled filter of all), one per fetch
-  ([#895](https://github.com/ottogroup/koality/issues/895))
+  on its fetched rows, as a filter on one is applied there: an array's element (`items[1]`, the second in BigQuery and
+  Snowflake; by any index, `items[n]` too, but BigQuery's `OFFSET()` and `ORDINAL()`), a division in Snowflake (to 6
+  decimals), `%` and `^` (an exclusive or) in BigQuery, and in BigQuery a column in double quotes (a text there, so a
+  `NullRatioCheck` of `"first" || "last"` was always 0). Reading their rows costs more than an aggregate; a filter with
+  `^` or an index other than a number is applied in DuckDB only too
+  ([#883](https://github.com/ottogroup/koality/issues/883), [#876](https://github.com/ottogroup/koality/issues/876),
+  [#930](https://github.com/ottogroup/koality/issues/930))
 - Without a `database_accessor`, the checks of a table in an attached MySQL, MariaDB or SQL Server read its rows staged
   in DuckDB, one query per table, as with an accessor (but a count of rows). The extensions sent a check's whole query
   to the database, which computed it by its collation and coercions (`'ab1'` and `'AB1'` one value for a
@@ -558,27 +643,10 @@ Types of changes:
   its rows staged in DuckDB, instead of failing with `operator does not exist: inet = text`
   ([#885](https://github.com/ottogroup/koality/issues/885), [#898](https://github.com/ottogroup/koality/issues/898),
   [#902](https://github.com/ottogroup/koality/issues/902), [#911](https://github.com/ottogroup/koality/issues/911))
-- Checks of an identifier filter's `each` with a list of about 1,000 values or more: with `aggregate_at_source` their
-  aggregates are one query again, not a query per value, which DuckDB's parser refused as nested too deeply
-  ([#893](https://github.com/ottogroup/koality/issues/893)); a SQLite source takes their fetch, whose filter of a group
-  per value it refused from 999 values, which stopped the run ([#894](https://github.com/ottogroup/koality/issues/894)).
-  The text and integer values of one identifier filter are now written as `IN` lists of up to 1,000 values of one
-  type, where each value's filter is that its column equals it
 - The JSON report, a webhook's alert and a JUnit report list a value of the data in a check's diagnostics (`rows`,
   `keys`) of more than 1,000 characters as its first 999 and `…`, as a message cuts it to 40: two failed checks of
   values of 1 MB made a webhook's body of 20 MB, which receivers refuse
   ([#896](https://github.com/ottogroup/koality/issues/896))
-- Upgrading from 1.x: the `adaptive_thresholds` of a `NullRatioCheck`, `MatchRateCheck`, `RelCountChangeCheck`,
-  `FreshnessCheck` or `DriftCheck` don't fail unchanged data because 1.x wrote these checks' values rounded into
-  `result_table` (e.g. a NULL ratio of 0.0002 as `0.0`, which made both thresholds 0). While a check's window (28 days
-  by default) has a value of 1.x, its thresholds from history are wider by that rounding: by 0.0005, a `DriftCheck`'s
-  by 0.00005. After that they're those of the unrounded values alone. Nothing to do, but fixed thresholds aren't
-  widened. To tell the rows apart, an `INSERT_TIMESTAMP` is now in whole milliseconds, 1.x's has microseconds: a
-  `result_table` whose column doesn't keep them (one you created or copied; koality creates it with them) gets no
-  wider thresholds ([#862](https://github.com/ottogroup/koality/issues/862)), e.g. a MySQL `DATETIME` without
-  fractions: `ALTER TABLE ... MODIFY INSERT_TIMESTAMP datetime(6)` while 1.x still writes. In MySQL, 1.x couldn't
-  write a result with an open threshold, so such checks start without history
-  ([#905](https://github.com/ottogroup/koality/issues/905))
 - A `DOUBLE` or `FLOAT` column isn't equal to an integer it can't hold, which DuckDB rounds to it: the filter `id =
   9007199254740993` selected the row with 9007199254740992, and a `MatchRateCheck` or `RowDiffCheck` of a `BIGINT` or
   `DECIMAL` ID or amount migrated to a `DOUBLE` (or an `INTEGER` to a `FLOAT`, from 16777217) found the two equal. A
@@ -589,17 +657,8 @@ Types of changes:
   ([#861](https://github.com/ottogroup/koality/issues/861))
 - A `TIME` column compared with a day alone (`"2024-01-01"`) is an `ERROR`, as with a timestamp: DuckDB read the day as
   `00:00:00` ([#868](https://github.com/ottogroup/koality/issues/868))
-- `format: url` of a `RegexMatchCheck` doesn't match a host that ends in a number but isn't an IPv4 address, e.g.
-  `http://999.1.1.1` ([#868](https://github.com/ottogroup/koality/issues/868))
 - A `FreshnessCheck` of a `TIME` or `INTERVAL` column, which has no day, is an `ERROR`, not the hours since 1970
   ([#868](https://github.com/ottogroup/koality/issues/868))
-- An identifier's control characters (a value of the data with an identifier filter's `each` and `value: "*"`) are
-  escaped in the checks' messages, so in the log, `log_path` and alerts, and in the JUnit and Markdown reports: one
-  with a line break or a terminal's escape sequence could add a line of its own. `result_table` and the JSON report
-  keep the value ([#870](https://github.com/ottogroup/koality/issues/870))
-- An alert's line for a recovered check names its identifier, metric and date, as a failure's does, e.g. `shop=A: Metric
-  row_count passes again on 2024-01-10 (last result: FAIL)`; without the identifier with `include_values: false`
-  ([#870](https://github.com/ottogroup/koality/issues/870))
 - A `MatchRateCheck`'s `check_column`, which only names the result, isn't fetched with a `database_accessor` any more:
   one that isn't a column of the left table was an `ERROR` there, but not without a `database_accessor`
   ([#870](https://github.com/ottogroup/koality/issues/870))
@@ -607,12 +666,9 @@ Types of changes:
   written in parentheses, so a check reads it as one value next to its own operators. `NOT (id > 3)` or `a OR b` gave a
   `NullRatioCheck`, `DuplicateCheck`, `DistinctRatioCheck`, `DriftCheck` or `ValueSetCheck`, and `id - 5` in a
   placeholder (`{column:id - 5} * 2`), a wrong value without an error. A comparison works as a filter's column too
-  (`column: amount > 0`, `value: true`), applied in DuckDB only where the source may compare otherwise: NaN in
-  BigQuery, text by a collation in Redshift, Snowflake, MySQL or Postgres. The SQL of other columns stays as it was
-  ([#871](https://github.com/ottogroup/koality/issues/871))
-- A filter's column with `IS [NOT] DISTINCT FROM`, or a comparison with the operator `IN` or `NOT IN`
-  (`column: amount > 0`, `value: [false]`, `operator: IN`), is compared as a whole: it selected other rows without an
-  error, as `amount > (0 IN (FALSE))` ([#915](https://github.com/ottogroup/koality/issues/915))
+  (`column: amount > 0`, `value: true`), applied in DuckDB only where the source may compare otherwise: NaN in BigQuery,
+  text by a collation in Redshift, Snowflake, MySQL or Postgres. The SQL of other columns stays as it was
+  ([#871](https://github.com/ottogroup/koality/issues/871), [#915](https://github.com/ottogroup/koality/issues/915))
 - A check of an expression (`check_column: upper(code)`) without a `metric_name` is named by its words
   (`upper_code_null_ratio`): it was a parser error (one ending in a name, e.g. `items[1].x`, keeps that name). A
   column with a `--` comment, which hid the rest of the check's query (an `ERROR`, or a `KeyError` traceback), is a
@@ -626,22 +682,6 @@ Types of changes:
   ([#828](https://github.com/ottogroup/koality/issues/828))
 - An executor can run after `koality.explain.explain` was called with it: the call left its connection with an
   unfinished result, so the next query on it failed ([#844](https://github.com/ottogroup/koality/issues/844))
-- Snowflake: a `FreshnessCheck` with `cast: TIMESTAMPTZ` reads text without an offset in the DuckDB session's time
-  zone (UTC by default), not in Snowflake's session's `TIMEZONE`, and cuts text with one at the UTC day's end, not at
-  its offset's, as in DuckDB ([#830](https://github.com/ottogroup/koality/issues/830))
-- Snowflake (not tested against it): the date filter takes the day of a `TIMESTAMP_LTZ` or `TIMESTAMP_TZ` column in the
-  DuckDB session's time zone (UTC by default), as DuckDB does, not in Snowflake's session's `TIMEZONE` or the value's
-  offset, so a check gets all its day's rows, the same with `aggregate_at_source`; koality looks up a table's column
-  types once per run. An expression of such a
-  column as the date filter's column, and a table whose types can't be looked up, are warned about
-  ([#574](https://github.com/ottogroup/koality/issues/574))
-- Snowflake: with `aggregate_at_source`, a `RegexMatchCheck` of a column that isn't text (or of an expression) is
-  computed on fetched rows, so it's the error it is without, not the share of matches of the text Snowflake makes of
-  e.g. a date ([#615](https://github.com/ottogroup/koality/issues/615))
-- Redshift: a table's columns are looked up in `SVV_ALL_COLUMNS` by its names as Redshift stores them, not with
-  `LOWER()` in the filters, which AWS advises against; ignoring case only if that finds none. A quoted name with
-  upper-case letters is looked up as written first, then in lower case
-  ([#817](https://github.com/ottogroup/koality/issues/817))
 - BigQuery: the columns of a table of a domain-scoped project, written `` `example.com:shop`.sales.orders ``, are looked
   up in its dataset, not in one that doesn't exist ([#820](https://github.com/ottogroup/koality/issues/820))
 - Checks of a ClickHouse table gave wrong values without an error: a `NullRatioCheck` 0 whatever the NULLs, without a
@@ -651,12 +691,6 @@ Types of changes:
   rows of the `clickhouse_scanner` extension for DuckDB 2.0: koality now stages the rows first, or computes the value
   without them. A `value_set` with a number is now computed there too with `aggregate_at_source`
   ([#580](https://github.com/ottogroup/koality/issues/580))
-- Without a `database_accessor`, a `CustomSqlCheck` without `{where}` read only some rows of a table whose source
-  applies the check's filter otherwise (e.g. MySQL a value with a backslash), not all
-  ([#580](https://github.com/ottogroup/koality/issues/580))
-- The MySQL page warns that `CREATE TABLE IF NOT EXISTS` in `database_setup` empties an existing MySQL or MariaDB table
-  (a bug of DuckDB 2.0.1's `mysql` extension; koality's own tables aren't affected), and the MySQL and Postgres pages
-  link the extensions' issues koality works around ([#812](https://github.com/ottogroup/koality/issues/812))
 - Under `SET integer_division = true` (e.g. in `database_setup`), koality's SQL still divides as DOUBLEs:
   `NullRatioCheck`'s, `MatchRateCheck`'s and `RowDiffCheck`'s shares and `DriftCheck`'s PSI shares (also in its
   diagnostics) were integer divisions, 0 or 1, so e.g. any drift's PSI was about 0
@@ -672,18 +706,16 @@ Types of changes:
 - An errored two-table check whose side in another database couldn't be read (or a source query check whose result
   couldn't be fetched) has no `query` in its diagnostics, which showed the connection's own table in place of the
   side's ([#723](https://github.com/ottogroup/koality/issues/723))
-- With a `database_accessor`, an error of one check's SQL (e.g. a misspelled filter column) in its table's fetch is
-  that check's `ERROR`, not the run's: each check's fetch is bound, and the others' rows fetched without it; at
-  BigQuery, Snowflake or Redshift the run still stops if every check of the table fails, or the error's type doesn't
-  tell an SQL error (e.g. Snowflake's) ([#766](https://github.com/ottogroup/koality/issues/766))
+- With a `database_accessor`, an error of one check's SQL (e.g. a misspelled filter column) in its table's fetch is that
+  check's `ERROR`, not the run's: each check's fetch is bound, and the others' rows fetched without it; at BigQuery,
+  Snowflake or Redshift the run still stops if every check of the table fails, or the error's type doesn't tell an SQL
+  error (e.g. Snowflake's) ([#766](https://github.com/ottogroup/koality/issues/766),
+  [#895](https://github.com/ottogroup/koality/issues/895))
 - A source query (`FreshnessCheck`, `DateGapCheck`), a side in another database, a `SchemaCheck`'s column types and a
   copy staged without an accessor take the rule of the data-exists query: an error of the SQL or the data is the
   checks', a lost connection or another error stops the run; at BigQuery, Snowflake or Redshift, whose errors don't
   tell, any error of a check's query but a missing table is the checks'
   ([#767](https://github.com/ottogroup/koality/issues/767))
-- `koality explain` lists the copy a run without a `database_accessor` stages for a filter its source applies
-  otherwise, and the checks reading it; unconnected, a row fetch selects an expression's columns, not the expression
-  ([#770](https://github.com/ottogroup/koality/issues/770))
 - BigQuery: a composite-key `DuplicateCheck` with `aggregate_at_source` is counted on fetched rows, not by
   `TO_JSON_STRING` texts, which may tell `0` from `-0` ([#771](https://github.com/ottogroup/koality/issues/771))
 - MySQL, MariaDB and Postgres: the rules for filters the extensions push wrongly into their scans (a backslash, negative
@@ -698,30 +730,12 @@ Types of changes:
   expression (e.g. `x * 10`) or on a column qualified with its table (`orders.x`), not the expression as a column, which
   failed the fetch; a column whose name looks like an expression (e.g. `my-col`) is still fetched as it is, by the
   table's columns ([#731](https://github.com/ottogroup/koality/issues/731))
-- `adaptive_thresholds` with `result_table` in MySQL, MariaDB or Postgres: a check whose identifier, table or column
-  has a backslash finds its history; the conditions of the history read with such a value aren't sent, where the
-  extension wrote them unescaped, so the history was empty or the run stopped
-  ([#737](https://github.com/ottogroup/koality/issues/737))
-- Python API: `CheckExecutor` refuses a selection whose bundles, check types and tags all exist but together select no
-  check, as `koality run` does (`KoalityError`: "No check matches the selection"), instead of a green run of none;
-  `Selection.check` has the rule, `allow_empty=True` leaves it out (`koality explain` says so instead)
-  ([#738](https://github.com/ottogroup/koality/issues/738))
-- Python API: a closed `CheckExecutor`'s `execute_checks()`, `find_missing_columns()`, `fetch_data_into_memory()`,
-  `load_to_database()` and `write_failing_keys()` raise the `KoalityError` that says it's closed, as `run()` does,
-  instead of a table's error or a closed connection as each check's problem
-  ([#764](https://github.com/ottogroup/koality/issues/764))
 - `defaults.aggregate_at_source`: a failed check with an expression filter column (e.g. `upper(shop_id)`) gets its
   diagnostics and failing rows' keys: its rows are fetched with the columns the expression reads, not a Binder Error
   ([#758](https://github.com/ottogroup/koality/issues/758))
 - A FreshnessCheck's or DateGapCheck's source query that fails names the check's table ("Failed to load the latest
   value of orders"), not its internal staged table, so `koality validate --connect` lists it once per check, not once
   per value of an identifier filter's `each` ([#759](https://github.com/ottogroup/koality/issues/759))
-- Snowflake (unverified): shares and averages computed with `aggregate_at_source` are of `CAST(1 AS DOUBLE)`, not
-  `1e0`, a fixed-point NUMBER there, which divided to 6 decimals, so a tiny share of failing rows was 0
-  ([#752](https://github.com/ottogroup/koality/issues/752))
-- Snowflake: a composite-key `DuplicateCheck` with `aggregate_at_source` counts on fetched rows, not on Snowflake's
-  `TO_VARCHAR` texts, which drop a timestamp's microseconds and a FLOAT's digits
-  ([#753](https://github.com/ottogroup/koality/issues/753))
 - BigQuery (unverified): a filter with `>` or `>=` a number on a `FLOAT64` column, or with a NaN value, is applied in
   DuckDB only, as BigQuery dropped the NaN rows DuckDB selects (NaN is its largest number)
   ([#754](https://github.com/ottogroup/koality/issues/754))
@@ -731,9 +745,10 @@ Types of changes:
   in DuckDB only on a column a case-insensitive collation may compare (BigQuery: one with a collation; Snowflake: any
   text column), as it would drop rows such as `'OK'` there ([#756](https://github.com/ottogroup/koality/issues/756))
 - Postgres `real` and MySQL/MariaDB `FLOAT` columns: a filter selects DuckDB's rows (`x = 0.1` those of 0.1). The
-  extensions compared the value they push into their scan in double precision, where the stored `0.1` isn't `0.1`, so
-  `x = 0.1` reported missing data. A filter on such a column is applied in DuckDB only, and a check with it isn't
-  computed at the source; the column types are read per table ([#702](https://github.com/ottogroup/koality/issues/702))
+  extensions compared the value they push into their scan in double precision, where the stored `0.1` isn't `0.1`, so `x
+  = 0.1` reported missing data. A filter on such a column is applied in DuckDB only, and a check with it isn't computed
+  at the source; the column types are read per table ([#702](https://github.com/ottogroup/koality/issues/702),
+  [#892](https://github.com/ottogroup/koality/issues/892), [#896](https://github.com/ottogroup/koality/issues/896))
 - Postgres: a filter with `=`, `!=` or a one-value `IN` on an ENUM column no longer stops the run with the extension's
   "Unsupported filter pushdown"; a filter on an ENUM column is applied in DuckDB only
   ([#705](https://github.com/ottogroup/koality/issues/705))
@@ -746,26 +761,8 @@ Types of changes:
   the `postgres` extension sent it as `'inf'` in the filter it pushes into its scan, so `x > -inf` selected no rows
   and `x = -inf` the `+Infinity` ones. Such a filter is applied in DuckDB only, and a check with it isn't computed at
   the source ([#704](https://github.com/ottogroup/koality/issues/704))
-- A key written twice in a mapping of a configuration or an included file (e.g. a second `checks:` of a bundle,
-  which dropped the first one's checks) is a configuration error naming the key and its line, not the last one kept
-  silently ([#634](https://github.com/ottogroup/koality/issues/634))
-- A bundle without `checks` is a configuration error (`check_bundles.N.checks: Field required`), as the model and the
-  JSON Schema declare, not a bundle of no checks (one meant to be empty, e.g. an included file still being written,
-  takes `checks: []`); `koality validate` and `koality run` warn about a configuration without any check, whose run
-  is green ([#635](https://github.com/ottogroup/koality/issues/635))
 - `koality print` writes a date that several checks share (e.g. of a filter of the defaults) in full in each, not as
   a YAML anchor and aliases (`&id001`, `*id001`) ([#637](https://github.com/ottogroup/koality/issues/637))
-- `koality run` names a check's creation error once, not again as its cause
-  ([#639](https://github.com/ottogroup/koality/issues/639))
-- `include` tells files apart by their identity, not their path: the including file isn't read as a bundle, and a
-  file matched twice is read once, also in another case on a case-insensitive file system (macOS's default) or by a
-  hard link ([#640](https://github.com/ottogroup/koality/issues/640))
-- `FreshnessCheck`, `LagCheck` and `DriftCheck` no longer round their value in SQL (3 or 4 decimals) before comparing
-  and storing it, so that a value just over a threshold fails it, in any unit: an age of 24 hours and a second passed
-  `upper_threshold: 24` in hours and days, and a PSI of 0.00004 passed `upper_threshold: 0`. Ages and lags are
-  computed from whole microseconds and divided once, and the KS statistic from whole counts, so that a value right at
-  a threshold isn't moved across it by floating-point error. Stored `VALUE`s have more decimals
-  ([#643](https://github.com/ottogroup/koality/issues/643))
 - `ReconciliationCheck`'s relative difference of a DOUBLE or FLOAT aggregate is 0 up to 1e-12 of the larger
   aggregate, as floating-point error: the same DOUBLEs summed in another order failed thresholds of 0. That of exact
   aggregates (e.g. COUNTs, DECIMAL SUMs) is as it was. The failure message shows both aggregates with the
@@ -774,13 +771,6 @@ Types of changes:
 - `adaptive_thresholds` rounded a learned bound's floating-point error outwards to a whole sixth digit (0.105 became
   0.105001, 0.18 became 0.179999): a bound within a few units in the last place of a number of 12 significant digits
   is that number before it's rounded outwards ([#646](https://github.com/ottogroup/koality/issues/646))
-- `SchemaCheck`'s `forbidden` names were lower-cased in Python and the table's columns in DuckDB, which disagree on
-  some letters (`İ`, a final `Σ`), so a forbidden column named as configured wasn't found: both are now lower-cased
-  by DuckDB ([#645](https://github.com/ottogroup/koality/issues/645))
-- With `missing_data: pass`, a `RelChangeCheck` of `count` or `distinct_count` on a day without rows passed without a
-  value, while a `RelCountChangeCheck` of the same counts failed with −100%: the day's count is now 0, compared with
-  the thresholds as there; `sum`, `avg`, `min` and `max` still pass without a value
-  ([#638](https://github.com/ottogroup/koality/issues/638))
 - `QuantileCheck` of a `DECIMAL` column cut the interpolated quantile off at the column's scale (the median of 2 and
   3 was 2), and of a `FLOAT` column interpolated in 32 bits: it's now the quantile of the column as DOUBLEs
   (`column * 1e0`). `DriftCheck`'s bin edges of a `DECIMAL` or `FLOAT` column are too
@@ -832,9 +822,6 @@ Types of changes:
 - `adaptive_thresholds` couldn't read the history from a `result_table` in SQLite, which stores `DATE` and
   `INSERT_TIMESTAMP` as text: from the second run on, the run stopped before any check ran; both are now read as a
   date and a timestamp from any catalog ([#545](https://github.com/ottogroup/koality/issues/545))
-- `keys_table` outside BigQuery and Snowflake was written in one INSERT of a parameter per value, which took DuckDB
-  about 20 KB of memory per row to prepare (about 2 GB for 100,000 keys); it's now one INSERT of a list per column
-  ([#553](https://github.com/ottogroup/koality/issues/553))
 - BigQuery: `result_table` and `keys_table` were sent as written, so one with a dash in its table name or a
   double-quoted part failed after every check ran; they're now put in backticks as a check's `table` is
   ([#554](https://github.com/ottogroup/koality/issues/554))
@@ -848,7 +835,8 @@ Types of changes:
   extension's text types; they're compared as text too ([#509](https://github.com/ottogroup/koality/issues/509))
 - SQL Server: a `FreshnessCheck`'s latest value or a `DateGapCheck`'s rows per day with a filter on a text value
   followed SQL Server's collation (e.g. `'ok'` matched `'OK'`); the rows the filter selects there are fetched and
-  computed in DuckDB instead ([#506](https://github.com/ottogroup/koality/issues/506))
+  computed in DuckDB instead ([#506](https://github.com/ottogroup/koality/issues/506),
+  [#532](https://github.com/ottogroup/koality/issues/532))
 - SQL Server: a `!=`, `NOT IN`, `NOT LIKE` or range filter (`<`, `>=`, ...) on a text value dropped the rows SQL
   Server's collation excludes but DuckDB keeps (e.g. `'OK'` for `!= 'ok'`), before DuckDB could filter the fetched rows
   again. Such a filter is no longer sent to SQL Server with the query of a check's rows (also a `FreshnessCheck`'s or
@@ -858,27 +846,15 @@ Types of changes:
   and filtered again in DuckDB, which computes its aggregate or compared columns. A `ReconciliationCheck`'s side then
   fetches the columns its `columns_left` or `columns_right` names (with the filters'), all without them
   ([#528](https://github.com/ottogroup/koality/issues/528))
-- SQL Server: a `FreshnessCheck`'s or `DateGapCheck`'s rows fetched for a text filter lost a column name's quotes
-  (e.g. `"load time"`), which made the query invalid ([#532](https://github.com/ottogroup/koality/issues/532))
 - A missing table on a two-table check's side in another database didn't stop the run when its backend wrapped the
   error in a `DatabaseError`; it now does, as a `FreshnessCheck`'s or `DateGapCheck`'s source query's does
   ([#533](https://github.com/ottogroup/koality/issues/533))
-- **BREAKING:** The checks reading a window of days ending on the date filter's day (`RollingValuesInSetCheck`,
-  `ValueSetCheck` with `reference_days`, `RelCountChangeCheck`, `RelChangeCheck`, `IqrOutlierCheck`, `DriftCheck`,
-  `DateGapCheck`) silently replaced a date filter with another operator than `=` (e.g. `>=`) by their window; they
-  reject it now, so a configuration with such a date filter (also one from the defaults) fails to load
-  ([#520](https://github.com/ottogroup/koality/issues/520))
 - Case-insensitive collations configured in BigQuery and Snowflake aren't detected, which the docs now say, with
   `aggregate_at_source: false` for such columns; a Postgres column's nondeterministic collation doesn't change
   koality's values, which a test pins ([#508](https://github.com/ottogroup/koality/issues/508))
 - A filter's `value: null` with the `=` operator, documented as IS NULL, was rejected as missing a value; a check's
   own explicit `null` is now IS NULL. A value left out, or a `null` in the defaults (a value left for each check to
   set), is still an error ([#430](https://github.com/ottogroup/koality/issues/430))
-- An unquoted YAML date as a filter value (e.g. `value: 2024-01-10`) was compared as a midnight timestamp
-  (`'2024-01-10 00:00:00'`), which matches nothing on a text column; it's now the date, as when quoted. An identifier
-  filter's such value is now written as the date in the results' identifier too (`snapshot=2024-01-10`, before
-  `snapshot=2024-01-10 00:00:00`), so adaptive thresholds start a new history for it; and `value_set` takes an
-  unquoted date, which it rejected ([#432](https://github.com/ottogroup/koality/issues/432))
 - A list of dates with `parse_as_date` (`IN`/`NOT IN`) and a timestamp ending in `Z` made every check raise a
   `ValueError` when created; each date of a list is now parsed, and `Z` is accepted. A value parsed as a date that
   isn't one, and a list or an explicit `null` with `=` as the date filter's value (the results' `DATE` is one date),
@@ -886,9 +862,6 @@ Types of changes:
 - A date filter without a value (e.g. `operator: "!="`) gave results a NULL `DATE`, so adaptive thresholds never found
   their history; their `DATE` is now the day the check runs, as without a date filter
   ([#429](https://github.com/ottogroup/koality/issues/429))
-- `value_set`'s `0.0` and `1.0` became booleans and fractional numbers were rejected; numbers now stay numbers. A
-  boolean with the number it equals (`true` and `1`, `false` and `0`), of which the set kept the first, is a
-  configuration error ([#445](https://github.com/ottogroup/koality/issues/445))
 - The docs leave out no filter operator: `NOT LIKE` is listed ([#421](https://github.com/ottogroup/koality/issues/421))
 - A report's check that shared an earlier check's missing table read `No data in <table> on <date>`; it reads
   `Table <table> not found`, as the earlier check's ([#459](https://github.com/ottogroup/koality/pull/459))
@@ -901,9 +874,6 @@ Types of changes:
   (now read as UTF-8 whatever the locale), which the other commands report in one line; and every command for
   `-o lower_threshold=²`
   ([#435](https://github.com/ottogroup/koality/issues/435))
-- `koality print --format json` wrote an open threshold as `null`, which koality rejects; it's now `1e999`, which
-  koality and readers parsing numbers as doubles (Python, JavaScript) read as infinity, while strict ones (e.g. Go's)
-  reject it; a NaN, which JSON can't write, is an error ([#436](https://github.com/ottogroup/koality/issues/436))
 - `-o monitor_only=…` and `-o filters.<name>.parse_as_date=…` were false for anything but `true`, `1` or `yes`, a typo
   too; they're now read as the configuration reads booleans (`on` is true, a typo an error)
   ([#437](https://github.com/ottogroup/koality/issues/437))
@@ -931,12 +901,6 @@ Types of changes:
 - A `FreshnessCheck` on a text timestamp (e.g. from SQLite) dropped a UTC offset written in it
   (`2024-01-01T12:00:00+02:00`); read through DuckDB, it counts it, for the age and for which rows are of the
   checked day, and text without one is read as UTC ([#423](https://github.com/ottogroup/koality/issues/423))
-- **BREAKING:** with `identifier_format: column_name`, a quoted identifier column (`'"shop id"'`) named the results'
-  identifier field and `result_table` column with its quotes (`"SHOP ID"`, which BigQuery rejects); its quoted parts
-  are unquoted (`SHOP_ID`), as in a metric name, while an unquoted one stays as it was (`meta.shop` is `META.SHOP`).
-  An existing `result_table` or `keys_table` with such a column needs it renamed
-  (in DuckDB `ALTER TABLE results RENAME COLUMN """SHOP ID""" TO SHOP_ID`)
-  ([#420](https://github.com/ottogroup/koality/issues/420))
 - A `CustomSqlCheck`'s, `ConditionCheck`'s or `ReconciliationCheck`'s SQL was cut at a semicolon in a string literal,
   and its placeholders (`{table}`, `{where}`, `{column:...}`) were replaced in literals and comments too; both now
   leave literals and comments alone ([#426](https://github.com/ottogroup/koality/issues/426))
@@ -978,10 +942,6 @@ Types of changes:
   error ([#481](https://github.com/ottogroup/koality/issues/481))
 - A `FreshnessCheck`'s or `DateGapCheck`'s error of a failed fetch of its source query stayed for a later fetch of the
   same checks, which then succeeded ([#483](https://github.com/ottogroup/koality/issues/483))
-- A `ValueSetCheck`, `ValuesInSetCheck` or `RollingValuesInSetCheck` whose `value_set` mixes text (or dates) with
-  numbers or booleans (e.g. `[x, 5]`) errored on a text column; such a set is compared as text with a text column, as
-  before with another one, and computed in DuckDB, not at the source
-  ([#484](https://github.com/ottogroup/koality/issues/484))
 - With `aggregate_at_source`, a value computed at a source comparing text by a case-insensitive collation differed
   from DuckDB's (a filter on `'ok'` also counted `'OK'` and `'ok '`). Now a check isn't computed in SQL Server if it
   has a filter on a text value, a `ValueSetCheck`'s text values or a `RangeRatioCheck`'s text bound, nor in SQL
@@ -1021,12 +981,6 @@ Types of changes:
 - A filter with `type: date` and the operator `LIKE` or `NOT LIKE` loaded and failed to run (with a
   `database_accessor`, stopping the run); it's a configuration error now
   ([#547](https://github.com/ottogroup/koality/issues/547))
-- `ReconciliationCheck`'s relative difference divides by the left aggregate's absolute value: from a negative left
-  aggregate (e.g. a `SUM` of refunds), a right one below it was a positive difference. Such a check's earlier results
-  in `result_table` (e.g. the history of its `adaptive_thresholds`) have the other sign
-  ([#548](https://github.com/ottogroup/koality/issues/548))
-- An identifier filter with `value: null` and the operator `!=` selects `IS NOT NULL`, as other filters do; it was
-  dropped, so the check read the rows with a NULL too ([#551](https://github.com/ottogroup/koality/issues/551))
 - The Markdown report (`--format markdown`) shows Markdown in values and names as it is written: an image, a link or
   emphasis (e.g. in a value not in a check's set) is escaped, and a `@mention` or an issue reference such as `#1` is
   broken with a zero-width space, so posting the report doesn't notify anyone; a carriage return no longer ends a table
@@ -1048,14 +1002,6 @@ Types of changes:
 - An existing `result_table` or `keys_table` without a column the run writes (e.g. the identifier column after
   `identifier_format` changed) was found only when the results were written; a run and `koality validate --connect`
   now report it before the checks ([#557](https://github.com/ottogroup/koality/issues/557))
-- A `log_path` that can't be written was found only by the first run with failed checks, which exited with a
-  traceback; the executor and `koality validate --connect` now refuse it up front, and a failure to write it after the
-  checks is reported as `Could not write the log file` ([#556](https://github.com/ottogroup/koality/issues/556))
-- Importing `koality.executor` (also through `koality.report` and others) configured the root logger
-  (`logging.basicConfig`), and `CheckExecutor(verbose=True)` left its logger at DEBUG level for later executors; only
-  the CLI configures logging now, and sets that logger to DEBUG for `koality run --verbose`. In Python, `verbose`
-  queries are logged at DEBUG level on `koality.executor`, which the application configures
-  ([#555](https://github.com/ottogroup/koality/issues/555))
 - With `aggregate_at_source`, one aggregate the source can't compute (e.g. a `SumCheck` of a text column) made every
   check of its table and filters fetch rows; if the source counts the rows, the aggregates are now run in parts (with
   a bound on failing parts), and only the failing ones' checks fetch rows
@@ -1073,15 +1019,6 @@ Types of changes:
 - A malformed column fetched as rows (e.g. `"my col`, an unbalanced quote) was quietly balanced in the fetch query
   (`"my col"`), so it only failed later in the check's own query; it is fetched as written
   ([#575](https://github.com/ottogroup/koality/issues/575))
-- An identifier filter with `operator: "!="` but no `column` passed validation and filtered nothing, so its check
-  read the rows it was meant to drop; it's now rejected as missing a column, as a filter of another type
-  ([#586](https://github.com/ottogroup/koality/issues/586))
-- An identifier filter with `value: null` and `operator: "!="`, which selects the rows whose column isn't NULL, names
-  its results so (`shop!=NULL`, or `!=NULL` with `identifier_format: filter_name` or `column_name`), not with
-  `identifier_placeholder` as a check over every row, whose results in `result_table` and `adaptive_thresholds`'
-  history they shared. In a two-table check, a table's own filter of its name that only names the results
-  (`operator: "="`, no value) gives it no condition there, as a column does, so the shared one needs none
-  ([#593](https://github.com/ottogroup/koality/issues/593))
 - A check called again (Python API) drops an earlier call's message, e.g. of missing data, when it passes
   ([#602](https://github.com/ottogroup/koality/issues/602))
 - A `RegexMatchCheck` of a column that isn't text (e.g. UUID, DATE, TIMESTAMP or a number) errored with DuckDB's
@@ -1099,11 +1036,6 @@ Types of changes:
 - The README's databases table lists the databases the docs' support table has (DuckLake, ClickHouse, files on Azure
   and Google Cloud Storage, Delta, Unity Catalog, Redshift, Databricks, Oracle), as tested there, which a unit test
   keeps so, and its commands `koality print` ([#633](https://github.com/ottogroup/koality/issues/633))
-- An unquoted ISO timestamp in YAML (`2024-03-20T12:00:00Z`) as a filter value, in a `value_set` or as a
-  `RangeRatioCheck` bound is the text it's written as, as a quoted one, not Python's text of a datetime
-  (`'2024-03-20 12:00:00+00:00'`), which a text column of ISO timestamps doesn't match. As of a quoted one, an
-  identifier filter's results get it in their `IDENTIFIER`, and at a source comparing text by a collation (SQL Server,
-  MySQL, MariaDB) a range filter of it is applied in DuckDB ([#682](https://github.com/ottogroup/koality/issues/682))
 - With a `database_accessor`, a value of a table's date filter column that DuckDB can't convert to a date (e.g. an
   empty text) is the `ERROR` of the checks reading that table's rows, as without one, not the run's error, which
   stopped the other tables' checks and wrote no results or report
@@ -1121,16 +1053,10 @@ Types of changes:
   headline with a line that says why, a JUnit suite `koality run` with an `<error>`, and the JSON report's `error` and
   `stopped_on`; also a run interrupted after its checks had results writes its report
   ([#648](https://github.com/ottogroup/koality/issues/648))
-- The JSON report of a `--from/--to` run had only the last day's `insert_timestamp`, so the other days' checks couldn't
-  be joined to their rows: each check now has the `insert_timestamp` of its own rows
-  ([#649](https://github.com/ottogroup/koality/issues/649))
 - A run interrupted while writing its results wrote `log_path` with its checks' result, as for a run that went through:
   its header now says `INTERRUPTED: the run was interrupted after <n> checks had results, writing them`; and an
   interruption while looking up whether `result_table` can be written was taken for a table that can't be read, and
   the run went on ([#647](https://github.com/ottogroup/koality/issues/647))
-- `koality explain --bundle/--check-type/--tag` showed fetch and aggregate queries that read the columns, rows and
-  aggregates of the checks it left out, and estimated their cost; it now stages and fetches for the selected checks
-  only, as a run of them ([#642](https://github.com/ottogroup/koality/issues/642))
 - `koality init --table` no longer proposes a threshold that can't fail: a `NullRatioCheck` with
   `upper_threshold: 1.0` (a column NULL in (nearly) all profiled rows; one NULL in 95% gets 0.99) or a
   `ValueSetCheck` with `lower_threshold: 0.0` isn't proposed, and a `RelCountChangeCheck` gets a `lower_threshold` of
@@ -1149,23 +1075,12 @@ Types of changes:
   Markdown (a value `[text](url)` was a link, `**x**` bold) and breaks a `{{DATE(...)}}` function's `{{`, and a Slack
   message sets their `*`, `_` (other than within a word), `~` and backticks apart with a zero-width space, as Slack
   has no escape for them ([#672](https://github.com/ottogroup/koality/issues/672))
-- **BREAKING:** A check with a `database_accessor` (or a two-table check's `left_accessor`/`right_accessor`) run on its
-  own (`check.check(con)`, e.g. one of `create_checks`) raises a `KoalityError` instead of reading the same-named table
-  of the connection's current database, also for an accessor naming that database (e.g. `memory`): only `CheckExecutor`
-  fetches the accessor's data, which the check reads ([#689](https://github.com/ottogroup/koality/issues/689))
 - `Config.model_dump_json()` reads back with `Config.model_validate_json()`: an open threshold is written as
   `"-Infinity"` or `"Infinity"`, not as `null`, also by `model_dump(mode="json")`
   ([#690](https://github.com/ottogroup/koality/issues/690))
-- **BREAKING:** `Selection(bundles="orders_eu")` selects the bundle `orders_eu`, not every bundle whose name is part of
-  the text (a single name of any field is that one); and `CheckExecutor` refuses a selection naming what the
-  configuration doesn't have (e.g. a misspelled bundle, or an `exclude_tags` tag no check has), as
-  `koality run --bundle` does, instead of running no check and reading green
-  ([#698](https://github.com/ottogroup/koality/issues/698))
 - A two-table check's side computed at its source whose query names a table that doesn't exist (e.g. in a subquery of
   its aggregate) is the check's error, not the side's table missing, which stopped the run
   ([#667](https://github.com/ottogroup/koality/issues/667))
-- `ValueSetCheck` with `reference_days` names its subquery `known_rows` again, not `knno_own_rows`
-  ([#688](https://github.com/ottogroup/koality/issues/688))
 - A run writes its results and failing rows' keys together: in one transaction where both tables are in one database
   DuckDB attaches as a catalog (a DuckDB file, DuckLake, PostgreSQL, MySQL, MariaDB, SQLite), so a run whose keys
   can't be written leaves no results behind, which running it again appended a second time; elsewhere (BigQuery,
@@ -1215,10 +1130,6 @@ Types of changes:
   that doesn't match its `format` (where DuckDB reads it, not BigQuery, Snowflake or Redshift) stopped it with and
   without one. Each is now the `ERROR` of the checks reading those rows, and the other checks run
   ([#749](https://github.com/ottogroup/koality/issues/749))
-- `koality explain` shows the time zone of a run's DuckDB session (the configuration's `time_zone`, or else UTC, with
-  `--connect` the zone `database_setup` left the session in), on which the days of the queries shown depend: a
-  `Time zone:` line with the `SET TimeZone` to run before a copied query, and `time_zone` and `time_zone_configured`
-  in the JSON ([#762](https://github.com/ottogroup/koality/issues/762))
 - `-o` gives a filter that takes a list of values (an identifier filter's `each`, `IN`, `NOT IN`, as a check's filter
   is merged from the defaults; also a check's `each: false`, for one result over all of them) a YAML list
   (`-o 'shop=[A, C]'`) instead of the one text value `[A, C]`, and an `IN` or `NOT IN` filter one value as the list of
@@ -1256,7 +1167,7 @@ Types of changes:
 - A `ValueSetCheck`, `ValuesInSetCheck` or `RollingValuesInSetCheck` whose `value_set` mixes text (or dates) with
   numbers or booleans (e.g. `[x, 5]`) errored on a text column; such a set is compared as text with a text column, as
   before with another one (with `aggregate_at_source`, computed at the source as the entry of
-  [#585](https://github.com/ottogroup/koality/issues/585) says)
+  [#546](https://github.com/ottogroup/koality/issues/546) says)
   ([#484](https://github.com/ottogroup/koality/issues/484))
 - `koality init --table 'sales."my.orders"'` names its bundle `my_orders`, not `orders"`: the table's own name, with
   other characters than letters, digits and `_` as `_` ([#768](https://github.com/ottogroup/koality/issues/768))
@@ -1264,12 +1175,6 @@ Types of changes:
   comments, is a configuration error of `run`, `validate` and `explain`: without a `database_accessor`, the check read
   the second statement's result instead of failing. A trailing one in `sql`, `condition` or `aggregate` is still
   dropped ([#760](https://github.com/ottogroup/koality/issues/760))
-- `koality validate --connect`: a problem quoting a value with a line that starts with `LINE ` (e.g. a cast's
-  `Could not convert string`) is no longer cut short there; only DuckDB's quote of the query at the end is dropped
-  ([#773](https://github.com/ottogroup/koality/issues/773))
-- A check's filter with `IN` or `NOT IN` and an empty list is a configuration error (`koality validate` too), not
-  missing data at every run; a placeholder in the defaults that the checks fill in stays valid
-  ([#785](https://github.com/ottogroup/koality/issues/785))
 - `-o check_bundles.<bundle>.<filter>=…` (or `.filters.<filter>`) sets a filter that only the bundle's checks have,
   not its defaults, on each of them, instead of failing with "Unknown key(s)"
   ([#786](https://github.com/ottogroup/koality/issues/786))
@@ -1297,9 +1202,6 @@ Types of changes:
   of the table: after such an error, the table is fetched for fewer checks at a time, at most 16 more times, to find
   them. If they can't be told apart, and at BigQuery, Snowflake and Redshift, it stays the error of them all
   ([#804](https://github.com/ottogroup/koality/issues/804))
-- Without a `database_accessor`, an error of one check (e.g. a misspelled column) in the copy staged for a filter its
-  source applies otherwise than DuckDB (e.g. a backslash at MySQL) is that check's `ERROR`, not that of every check
-  reading the copy ([#799](https://github.com/ottogroup/koality/issues/799))
 - A column that can't be read on the rows of another check of its table (e.g. a view's cast) no longer makes all the
   table's checks an `ERROR` if each check's own rows can be read: after the shared fetch (with a `database_accessor`)
   or copy failed, the checks read the rows as they were fetched for fewer checks at a time, within the same 16 fetches.
@@ -1319,23 +1221,6 @@ Types of changes:
   DuckDB fetches from a source ([#838](https://github.com/ottogroup/koality/issues/838))
 - A failed `IqrOutlierCheck` of a text column of numbers lists the values outside its bounds, not a binder error; of a
   JSON column, it compares them without rounding ([#839](https://github.com/ottogroup/koality/issues/839))
-- A filter's value, a `RangeRatioCheck`'s bound, a `ValueSetCheck`'s set and the columns of a `RowDiffCheck` and a
-  `MatchRateCheck` are compared with a column of another type by one rule, without rounding or cutting either side
-  (`koality.comparison`). DuckDB rounded or cut one to the other's type, without an error. Results that change:
-  - quoted numbers with an integer or `DECIMAL` column: `"10.6"` no longer equals 11, and 11 is above it
-    ([#843](https://github.com/ottogroup/koality/issues/843))
-  - timestamps with a `DATE` column: `"2024-01-01T12:00:00"` no longer equals the day, which is before it; and a
-    timestamp's time zone with a `DATE` or `TIMESTAMP` column is no longer dropped. With a `TIME` column, a timestamp
-    is an `ERROR` ([#843](https://github.com/ottogroup/koality/issues/843))
-  - quoted numbers as a bound of a JSON column, which order its numbers, not their text; and `true`, which selects no
-    number but 1 ([#843](https://github.com/ottogroup/koality/issues/843))
-  - a `VARIANT` column, whose numbers are compared as numbers whatever their types: 10.4 was above 10.5. Ordering a
-    value with one of another kind (e.g. a date with a number) is an `ERROR` that names the `cast`
-    ([#841](https://github.com/ottogroup/koality/issues/841))
-  - two tables' columns of different types: text or JSON `'10.4'` no longer equals 10, nor text with a time a `DATE`,
-    and a `VARIANT`'s value equals the same one of another type. A `RowDiffCheck`'s join column of text and of another
-    type was an `ERROR`, and one of two `DECIMAL`s, one of 38 digits, merged keys
-    ([#842](https://github.com/ottogroup/koality/issues/842))
 - The largest or smallest value of a `VARIANT` column is that of its numbers, whatever their types: DuckDB orders the
   values by type, so a `DOUBLE` 9.5 was above an `INTEGER` 100. It applies to `MaxCheck`, `MinCheck`, `RelChangeCheck`
   with `aggregate: min` or `max`, `ReconciliationCheck` with a `MIN` or `MAX` read or cast to a number, and the order
@@ -1343,7 +1228,9 @@ Types of changes:
   isn't a number (e.g. a date, or text) is an `ERROR` that names the `cast`, but not in a `DriftCheck`
   ([#850](https://github.com/ottogroup/koality/issues/850))
 - Every check reads a `VARIANT` column's numbers as numbers, as it reads a `DOUBLE` column's
-  ([#851](https://github.com/ottogroup/koality/issues/851)):
+  ([#851](https://github.com/ottogroup/koality/issues/851), [#878](https://github.com/ottogroup/koality/issues/878),
+  [#921](https://github.com/ottogroup/koality/issues/921), [#922](https://github.com/ottogroup/koality/issues/922),
+  [#923](https://github.com/ottogroup/koality/issues/923)):
   - `SumCheck`, `RelChangeCheck` with `sum` or `avg` and a `ReconciliationCheck`'s aggregate calculate with them: DuckDB
     rounded each to an integer, so three 9.5 summed to 30. A sum of integers and `DECIMAL`s is exact, also next to one
     another ([#859](https://github.com/ottogroup/koality/issues/859))
@@ -1361,23 +1248,22 @@ Types of changes:
     `ARG_MIN`, `gcd` or `SUM(DISTINCT x)` ([#859](https://github.com/ottogroup/koality/issues/859)). Numbers of several
     types are read as the one that holds them all, e.g. ids and 1.5 as `DECIMAL`s; where there's none, a number that a
     `DOUBLE` would round is an `ERROR` that names the `cast`
-- A `VARIANT`'s whole `DOUBLE` or `FLOAT`, or its integer, is compared exactly with a `DOUBLE` or `FLOAT` column, a
-  filter's value or an integer column, as two such columns are: a `RowDiffCheck` or `MatchRateCheck` found the `BIGINT`
-  1152921504606846976 unequal to the same `DOUBLE`, and the `DOUBLE` of it didn't meet the filter
-  `id = 1152921504606846976` ([#878](https://github.com/ottogroup/koality/issues/878))
-- A `VARIANT`'s integer or `DECIMAL` is compared with each of a filter's values, a `ValueSetCheck`'s set and a
-  `RangeRatioCheck`'s bound as its values are told apart, by up to 18 decimals, and a float with each as a column of its
-  type, not all as DOUBLEs or with 9 decimals: `"1234567890123456.7"` was found in 1234567890123456.78, and
-  2.000000000001 was in the set `[9007199254740993, 2]` ([#921](https://github.com/ottogroup/koality/issues/921))
-- A `VARIANT`'s numbers from 1e19 that differ only by a fraction are different values, for `CountCheck` with
-  `distinct`, `DuplicateCheck`, `DistinctRatioCheck`, `OccurrenceCheck` and a comparison with a number of another type,
-  as in 1.1.0 ([#922](https://github.com/ottogroup/koality/issues/922))
-- A number added to a `VARIANT` column after its type was looked up, which that type doesn't hold, is the documented
-  `ERROR`: a long id next to `DOUBLE`s, or a `DECIMAL` of 17 or more digits with a fraction next to integers, was
-  rounded ([#923](https://github.com/ottogroup/koality/issues/923))
 
 ### Security
 
+- **BREAKING:** A query's error quoting a value of the data (e.g. a cast's `Could not convert string '...'`), and a
+  webhook's answer to a failed alert, are logged and reported with their control characters escaped as a failed check's
+  diagnostics show values (e.g. `\x1b`, `\n`): in the log, the `log_path` file, the Markdown report and the error of
+  `koality run` (and so in a check's `message` and `diagnostics.error` in the JSON and JUnit reports and a webhook's
+  payload, where a line break is now `\n` too), an escape sequence of the data could clear the terminal, and a line
+  break add lines of its choosing, e.g. a forged log line or a GitHub Actions workflow command (`::error ...`). The
+  CLI's log escapes a traceback's messages too (`koality.utils.EscapingFormatter`); a record's `exc_info` stays the
+  error, for an application's handlers. A tool that reads these texts unescapes them
+  ([#739](https://github.com/ottogroup/koality/issues/739), [#712](https://github.com/ottogroup/koality/issues/712))
+- **BREAKING:** An alert URL these entries reject, written in the configuration (not `${VAR}`), is a configuration
+  error, so `koality validate` reports it and `koality run` stops before its checks, instead of only that alert failing
+  after them; but for the guess of a user above, which fails only that alert. Correct it, percent-encoding `?`, `#` and
+  `/` in a user or password ([#417](https://github.com/ottogroup/koality/issues/417))
 - `include` reads only files in the including configuration's directory or below, symlinks resolved, so that
   `koality validate` of a configuration someone else wrote (e.g. a pull request's) reads only its own tree: a path
   elsewhere (`..`, an absolute path, a symlink out of it) is an error, and a glob's match through a symlink out of it
@@ -1399,25 +1285,18 @@ Types of changes:
 - A merge list (`<<: [*strict, *lenient]`) is read the same with every version of PyYAML: the first mapping that has a
   key gives its value, also if a mapping is merged twice, for which PyYAML 6.0.5 takes a later mapping's
   ([#880](https://github.com/ottogroup/koality/issues/880))
-- A query's error quoting a value of the data (e.g. a cast's `Could not convert string '...'`), and a webhook's answer
-  to a failed alert, are logged and reported with their control characters escaped as a failed check's diagnostics
-  show values (e.g. `\x1b`, `\n`): in the log, the `log_path` file, the Markdown report and the error of
-  `koality run`, an escape sequence of the data could clear the terminal, and a line break add lines of its choosing,
-  e.g. a forged log line or a GitHub Actions workflow command (`::error ...`). The CLI's log escapes a traceback's
-  messages too (`koality.utils.EscapingFormatter`); a record's `exc_info` stays the error, for an application's
-  handlers
-  ([#739](https://github.com/ottogroup/koality/issues/739), [#712](https://github.com/ottogroup/koality/issues/712))
 - CI: the CodeQL workflow grants no permissions at the workflow level, where a job added without its own would have
   had `security-events: write` ([#651](https://github.com/ottogroup/koality/issues/651))
-- MySQL and MariaDB: a filter's text value with a backslash (e.g. a Windows path) on a table of the
-  `database_accessor` (or a two-table check's side there) can't change the statement sent to the server any more, and
-  selects DuckDB's rows. The `mysql` extension wrote it unescaped into the filter it pushes
-  into its scan, where MySQL reads a backslash as an escape: other rows, a syntax error, or, with
-  `aggregate_at_source`, a value (e.g. from a `database_setup` variable) that ended the literal and added a condition
-  (`OR 1=1`). Such a filter is applied in DuckDB only, and a check with it isn't computed at the source; a backend says
-  per filter whether its source applies it as DuckDB does (`SqlDialect.filter_at_source`)
-  ([#701](https://github.com/ottogroup/koality/issues/701)). So too at Postgres, which reads a backslash so with
-  `standard_conforming_strings` off ([#716](https://github.com/ottogroup/koality/issues/716))
+- MySQL and MariaDB: a filter's text value with a backslash (e.g. a Windows path) on a table of the `database_accessor`
+  (or a two-table check's side there) can't change the statement sent to the server any more, and selects DuckDB's rows.
+  The `mysql` extension wrote it unescaped into the filter it pushes into its scan, where MySQL reads a backslash as an
+  escape: other rows, a syntax error, or, with `aggregate_at_source`, a value (e.g. from a `database_setup` variable)
+  that ended the literal and added a condition (`OR 1=1`). Such a filter is applied in DuckDB only, and a check with it
+  isn't computed at the source; a backend says per filter whether its source applies it as DuckDB does
+  (`SqlDialect.filter_at_source`) ([#701](https://github.com/ottogroup/koality/issues/701)). So too at Postgres, which
+  reads a backslash so with `standard_conforming_strings` off ([#716](https://github.com/ottogroup/koality/issues/716),
+  [#580](https://github.com/ottogroup/koality/issues/580), [#770](https://github.com/ottogroup/koality/issues/770),
+  [#799](https://github.com/ottogroup/koality/issues/799))
 - An alert URL that Python's `urlsplit` rejects (e.g. an unclosed `[`, a character NFKC changes in a
   `user:password@`, or a password with an unencoded `?` or `#`) no longer raises out of sending, which skipped the
   other destinations and logged the URL's netloc with its password: that destination's failure is logged without the
@@ -1431,10 +1310,6 @@ Types of changes:
   written, so this is a guess: a user name with a dot (`first.last:12?…`) isn't caught, and an alert to a service's
   dotless host (`http://relay/x?to=a@b.example`) isn't sent; percent-encode `?`, `#` and `/` in a user or password
   ([#461](https://github.com/ottogroup/koality/issues/461))
-- An alert URL these entries reject, written in the configuration (not `${VAR}`), is a configuration error, so
-  `koality validate` reports it and `koality run` stops before its checks, instead of only that alert failing after
-  them; but for the guess of a user above, which fails only that alert
-  ([#417](https://github.com/ottogroup/koality/issues/417))
 - An alert URL with a control character inside (e.g. a secret wrapped across lines in an environment variable) is no
   longer sent and its path logged unmasked: it's a failure to send, logged without the URL; whitespace around it (e.g.
   a trailing line break) is dropped ([#418](https://github.com/ottogroup/koality/issues/418))

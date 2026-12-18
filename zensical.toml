@@ -14,6 +14,7 @@ nav = [
   { "Identifier placeholder" = "identifier_placeholder.md" },
   { "Results" = "results.md" },
   { "Security model" = "security.md" },
+  { "Upgrading from 1.x" = "upgrading.md" },
   { "Checks" = [
     { "Overview" = "checks/index.md" },
     { "AverageCheck" = "checks/average.md" },
