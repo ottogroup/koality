@@ -32,7 +32,7 @@ check_bundles:
 | `aggregate_right` | no | the right table's aggregate, if it differs, e.g. `SUM(revenue)` for other column names; `aggregate` by default |
 | `difference` | no | `relative` (default): `(right - left) / ABS(left)`; `absolute`: `right - left` |
 | `filters_left`, `filters_right` | no | filters of one table only, each merged into the shared filter of its name, as in a [`MatchRateCheck`](matchrate.md#pitfalls) |
-| `columns_left`, `columns_right` | no | with a `database_accessor` (or a side computed on its fetched rows, [below](#tables-in-two-databases)), the columns each table's aggregate reads, which koality fetches with the filters' columns; all columns by default |
+| `columns_left`, `columns_right` | no | with a `database_accessor` (or a side computed on its fetched rows, [below](#tables-in-two-databases)), the columns each table's aggregate reads, which koality fetches with the filters' columns; by default all columns with a `database_accessor`, and of a side computed on its fetched rows those its aggregate references |
 | `left_accessor`, `right_accessor` | no | the attached database a table is read from, if not the configuration's `database_accessor` ([below](#tables-in-two-databases)); `""` for a table in DuckDB itself |
 | `check_column` | no | only shown in the results (`COLUMN`, otherwise `*`); the aggregates don't use it |
 
@@ -183,8 +183,11 @@ query, and `koality validate --connect` binds it in its database
 A database DuckDB attaches as a catalog (e.g. SQL Server or Postgres) is queried in DuckDB's SQL, which its extension
 translates. Where it compares text by a collation (SQL Server, see its
 [page](../databases/sqlserver.md#what-sql-server-runs)), a side with a filter on a text value is computed in DuckDB
-instead, on its rows fetched from there: its `columns_left` or `columns_right` and the filters' columns, all columns
-without them. Its aggregate may then qualify a column with the table's name (`orders.amount`), not with its schema
+instead, on its rows fetched from there: its `columns_left` or `columns_right` and the filters' columns; without them,
+the table's columns its aggregate references, as DuckDB binds them (ignoring case), and all columns only if they can't
+be told: SQL DuckDB can't parse, a subquery, a star (`COLUMNS(*)`) or a position (`#2`), a name that isn't one column of
+the table (e.g. the row itself, `COUNT(DISTINCT orders)`), or if the table's columns can't be looked up
+([#968](https://github.com/ottogroup/koality/issues/968)). Its aggregate may then qualify a column with the table's name (`orders.amount`), not with its schema
 ([#528](https://github.com/ottogroup/koality/issues/528)). So too a side in BigQuery or Snowflake with a filter those
 apply otherwise than DuckDB: a text filter on a collated column, in Snowflake also one with `!=`, `NOT IN`,
 `NOT LIKE`, `<`, `<=`, `>` or `>=` on any text column, or in BigQuery `>`/`>=` a number on a `FLOAT64` column
@@ -197,9 +200,8 @@ compute by it (`'OK'` as `'ok'`), or any column of a table whose collations can'
 of none (`COUNT(*)`) is still computed there, and so is one in SQL DuckDB can't run (e.g. `REGEXP_CONTAINS`) or reads
 otherwise (e.g. `"ok"`, a text in BigQuery and a column in DuckDB), by the collation. SQL DuckDB runs otherwise gives
 DuckDB's value (e.g. BigQuery's `CONCAT` with a NULL) or error (e.g. Snowflake's `COUNT(DISTINCT a, b)`): write the
-aggregate in DuckDB's SQL, and name the columns it reads in `columns_right` (`columns_left`) to fetch only those. A
-side in SQL Server's or MySQL's catalog is computed by DuckDB on the extension's scan, which sends the source only its
-filters ([#531](https://github.com/ottogroup/koality/issues/531)).
+aggregate in DuckDB's SQL. A side in SQL Server's or MySQL's catalog is computed by DuckDB on the extension's scan,
+which sends the source only its filters ([#531](https://github.com/ottogroup/koality/issues/531)).
 And a side in ClickHouse whose aggregate has an `IS NULL`, an `IN` or an uncommon function (see its
 [page](../databases/clickhouse.md#what-clickhouse-runs-and-how-values-arrive)).
 Its aggregate then runs in DuckDB, so write it in SQL DuckDB runs too (e.g. `SUM(CASE WHEN ...)`, not `IFF` or

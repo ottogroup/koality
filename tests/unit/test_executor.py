@@ -2,6 +2,7 @@
 """Unit tests for CheckExecutor."""
 
 import datetime as dt
+import functools
 import logging
 import math
 import subprocess
@@ -14,12 +15,13 @@ import duckdb
 import pytest
 
 from koality import executor as executor_module
-from koality.backends import AthenaBackend, DuckDBBackend
+from koality.backends import AthenaBackend, DuckDBBackend, SnowflakeBackend
 from koality.checks import CountCheck, NullRatioCheck, ValueSetCheck
 from koality.exceptions import DatabaseError, KoalityError
 from koality.executor import (
     CheckExecutor,
     Selection,
+    _aggregate_columns,
     _fetch_where,
     _fetched_select,
     _filter_key,
@@ -1781,7 +1783,8 @@ def test_a_fetched_malformed_column_is_kept_as_written() -> None:
             {"check_type": "RowDiffCheck", "join_columns": ["k"], "compare_columns": ["Amount", '"my col"', "my-col"]},
             'SELECT Amount, d, k, "my col", "my-col", shop, status FROM',
         ),
-        ({"check_type": "ReconciliationCheck", "name": "n", "aggregate": "COUNT(*)"}, "SELECT * FROM"),
+        # Its filters' columns, of COUNT(*) (https://github.com/ottogroup/koality/issues/968)
+        ({"check_type": "ReconciliationCheck", "name": "n", "aggregate": "COUNT(*)"}, "SELECT d, shop, status FROM"),
     ],
 )
 def test_a_two_table_check_s_side_at_a_source_comparing_text_by_a_collation_fetches_its_rows(
@@ -1829,6 +1832,129 @@ def test_a_two_table_check_s_side_at_a_source_comparing_text_by_a_collation_fetc
     # Filtered in DuckDB, on the fetched rows
     assert "status != 'cancelled'" in two_table_check.remote_query("right", collated, "rows")
     assert remote_fetch(two_table_check, "right", exact)[1] is False
+
+
+#: The columns of `sales.orders` the aggregates below reference
+ORDERS_COLUMNS = ["d", "status", "Amount", "my col", "group", "info", "x", "sum", "count", "l", "y", "sku", "ts"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("aggregate", "columns"),
+    [
+        ("COUNT(DISTINCT status)", ["status"]),
+        # As stored, which DuckDB binds ignoring case, also quoted
+        ('COUNT(DISTINCT "STATUS") + SUM(amount)', ["Amount", "status"]),
+        ('SUM("my col") + COUNT(DISTINCT "group")', ['"my col"', "group"]),
+        # A struct field's column; the table's column of one qualified with the table's name
+        ("MAX(info.shop) + MAX(info['code'])", ["info"]),
+        ("SUM(orders.x)", ["x"]),
+        # A column named like a function, a lambda's parameter, a name DuckDB reads without a table
+        ("SUM(sum) + COUNT(count)", ["count", "sum"]),
+        ("SUM(list_sum(list_transform(l, x -> x + y)))", ["l", "y"]),
+        ("COUNT(*) FILTER (WHERE d < current_date)", ["d"]),
+        ("string_agg(sku, ',' ORDER BY ts)", ["sku", "ts"]),
+        # No column
+        ("COUNT(*)", []),
+        # Can't be told: all columns
+        ("SUM(x) + (SELECT 1)", None),
+        ("SUM(COLUMNS(*))", None),
+        ("COUNT(DISTINCT orders.*)", None),
+        ("SUM(#2)", None),
+        ("SUM(x", None),
+        # The row itself, or no column of the table
+        ("COUNT(DISTINCT orders)", None),
+        ("SUM(nope)", None),
+    ],
+)
+def test_the_columns_an_aggregate_references_are_those_duckdb_binds(
+    monkeypatch: pytest.MonkeyPatch,
+    aggregate: str,
+    columns: list[str] | None,
+) -> None:
+    """Each the table's column once; None if they can't be told (https://github.com/ottogroup/koality/issues/968)."""
+    backend = DuckDBBackend(duckdb.connect(), "mart", _provider("mssql"))
+    monkeypatch.setattr(backend, "columns", lambda _table: ORDERS_COLUMNS)
+
+    assert _aggregate_columns(aggregate, "sales.orders", backend) == columns
+
+
+@pytest.mark.unit
+def test_the_columns_an_aggregate_references_are_fetched_as_stored(monkeypatch: pytest.MonkeyPatch) -> None:
+    """At Snowflake, which folds a plain name to upper case, quoted unless stored so: `"status"` is `STATUS`.
+
+    All columns of names told apart by case only, or if the columns can't be looked up; as written without them.
+    """
+    backend = SnowflakeBackend.__new__(SnowflakeBackend)
+    monkeypatch.setattr(backend, "columns", lambda _table: ["STATUS", "Amount", "lower", "A", "a"])
+
+    assert _aggregate_columns('COUNT(DISTINCT "status") + SUM(amount) + MAX(lower)', "orders", backend) == [
+        '"Amount"',
+        '"lower"',
+        "STATUS",
+    ]
+    assert _aggregate_columns("SUM(a)", "orders", backend) is None
+
+    def missing(_table: str) -> list[str]:
+        msg = "Table 'orders' not found"
+        raise DatabaseError(msg)
+
+    monkeypatch.setattr(backend, "columns", missing)
+    assert _aggregate_columns("SUM(a)", "orders", backend) is None
+    known = functools.partial(_aggregate_columns, table="sales.orders", backend=backend, columns_known=False)
+    assert known('SUM("Amount") + SUM(orders.x) + MAX(info.shop)') == ['"Amount"', "info", "x"]
+    assert known("COUNT(DISTINCT orders)") is None
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("options", "selected"),
+    [
+        ({"aggregate": "COUNT(DISTINCT sku)"}, "SELECT d, shop, sku, status FROM"),
+        # The table's column `x` of its name `orders.x`; a struct's column of its field
+        ({"aggregate": 'SUM(orders.x) + MAX(info.code) + SUM("AMOUNT")'}, "SELECT Amount, d, info, shop, status, x"),
+        ({"aggregate": "SUM({column:info.amount})"}, "SELECT d, info, shop, status FROM"),
+        # As configured
+        ({"aggregate": "SUM(amount)", "columns_right": ["amount", "sku"]}, "SELECT amount, d, shop, sku, status FROM"),
+        ({"aggregate": "SUM(amount)", "columns_right": ["*"]}, "SELECT * FROM"),
+        # All columns, if the aggregate's can't be told
+        ({"aggregate": "SUM(amount) + (SELECT 1)"}, "SELECT * FROM"),
+    ],
+)
+def test_a_reconciliation_side_s_fetched_rows_have_the_columns_its_aggregate_and_filters_read(
+    monkeypatch: pytest.MonkeyPatch,
+    options: dict[str, Any],
+    selected: str,
+) -> None:
+    """Not all columns: e.g. BigQuery bills each column it reads (https://github.com/ottogroup/koality/issues/968).
+
+    The date and identifier filters' columns too, which DuckDB filters the fetched rows by again.
+    """
+    filters = {
+        "day": {"column": "d", "value": "2024-01-10", "type": "date"},
+        "shop": {"column": "shop", "value": "ok", "type": "identifier"},
+        "status": {"column": "status", "operator": "!=", "value": "cancelled"},
+    }
+    check = {"check_type": "ReconciliationCheck", "name": "n", "left_table": "t", "right_table": "sales.orders"}
+    config = Config.model_validate(
+        {
+            "name": "collation",
+            "database_setup": "",
+            "database_accessor": "src",
+            "defaults": {"filters": filters},
+            "check_bundles": [
+                {"name": "b", "checks": [{**check, **options, "right_accessor": "mart", "upper_threshold": 0}]},
+            ],
+        },
+    )
+    (reconciliation,) = create_checks(config)
+    collated = DuckDBBackend(duckdb.connect(), "mart", _provider("mssql"))
+    monkeypatch.setattr(collated, "columns", lambda _table: ["d", "shop", "status", "sku", "x", "info", "Amount"])
+
+    query, of_rows = remote_fetch(reconciliation, "right", collated)
+
+    assert of_rows
+    assert query.startswith(selected)
 
 
 @pytest.mark.unit

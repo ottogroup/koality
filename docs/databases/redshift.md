@@ -28,8 +28,9 @@ for adaptive thresholds) in Redshift, `koality validate --connect` binds its que
 `aggregate_at_source` computes nothing in Redshift: the checks' rows are fetched, as without it. Redshift's `AVG` keeps
 a `DECIMAL`'s scale and an integer's type (the average of 1 and 2 is 1), so koality's aggregates would give other values
 there rather than fail. For the same reason, a `ReconciliationCheck` or `RowDiffCheck` side in Redshift
-(`left_accessor`/`right_accessor`) fetches the rows its filters select and is computed in DuckDB: give a
-`ReconciliationCheck` `columns_left`/`columns_right`, or it fetches all of the side's columns.
+(`left_accessor`/`right_accessor`) fetches the rows its filters select and is computed in DuckDB: a
+`ReconciliationCheck`'s side only the columns its aggregate references (or its `columns_left`/`columns_right`), all of
+them if those can't be told, e.g. of a subquery ([#968](https://github.com/ottogroup/koality/issues/968)).
 
 ## Setup
 

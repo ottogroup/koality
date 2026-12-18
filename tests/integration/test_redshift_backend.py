@@ -162,6 +162,66 @@ def test_a_filter_on_a_text_with_a_backslash_is_applied_in_duckdb(client: duckdb
     assert not any("\\" in sql for sql in queries), queries
 
 
+def test_a_reconciliation_side_s_rows_are_fetched_with_only_the_columns_it_reads(
+    client: duckdb.DuckDBPyConnection,
+) -> None:
+    """Its aggregate's and filters' columns, not all of them (https://github.com/ottogroup/koality/issues/968).
+
+    Redshift computes no aggregate, so a side there is computed in DuckDB on its fetched rows; the values are those of
+    all columns, `*` if the aggregate's can't be told.
+    """
+    client.execute("ATTACH ':memory:' AS loc; CREATE TABLE loc.orders AS SELECT * FROM orders")
+    aggregates = {
+        "amount": ("SUM(amount)", "SELECT amount, d FROM"),
+        "skus": ('COUNT(DISTINCT "SKU")', "SELECT d, sku FROM"),
+        "rows": ("COUNT(*)", "SELECT d FROM"),
+        "unknown": ("SUM(amount) + (SELECT 0)", "SELECT * FROM"),
+    }
+    checks = [
+        {
+            "check_type": "ReconciliationCheck",
+            "left_table": "orders",
+            "right_table": "orders",
+            "right_accessor": "rs",
+            "name": name,
+            "aggregate": aggregate,
+            "difference": "absolute",
+            "monitor_only": True,
+        }
+        for name, (aggregate, _) in aggregates.items()
+    ]
+    config = Config.model_validate(
+        {
+            "name": "rs",
+            "database_setup": "",
+            "database_accessor": "loc",
+            "defaults": {"filters": {"day": {"column": "d", "value": "2024-01-10", "type": "date"}}},
+            "check_bundles": [{"name": "orders", "checks": checks}],
+        },
+    )
+    executor = CheckExecutor(config, duckdb_client=client, send_alerts=False)
+    provider = identify_database_provider(client, "rs")
+    provider.type = "redshift"
+    redshift = RedshiftBackend(client, "rs", provider)
+    sent: list[str] = []
+    original = redshift.query
+    redshift.query = lambda sql: sent.append(sql) or original(sql)  # ty: ignore[invalid-assignment]
+    executor._accessor_backends["rs"] = redshift  # noqa: SLF001
+
+    executor.run()
+
+    assert not executor.check_errored, executor.result_dicts
+    assert {result["METRIC_NAME"]: result["VALUE"] for result in executor.result_dicts} == dict.fromkeys(
+        aggregates,
+        0.0,
+    )
+    # Not the lookups of its columns and schema
+    fetches = [sql.lstrip() for sql in sent if " FROM orders " in sql]
+    assert [sql[: len(selected)] for sql, (_, selected) in zip(fetches, aggregates.values(), strict=True)] == [
+        selected for _, selected in aggregates.values()
+    ]
+
+
 def test_source_queries_run_in_redshift(client: duckdb.DuckDBPyConnection) -> None:
     """A FreshnessCheck's latest value, a DateGapCheck's rows per day, a SchemaCheck's types from SVV_ALL_COLUMNS."""
     executor = _executor(
