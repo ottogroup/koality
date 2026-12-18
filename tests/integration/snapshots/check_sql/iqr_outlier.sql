@@ -2,12 +2,12 @@
 WITH
             base AS (
                 SELECT
-                    DATE(d) AS koality_day,
+                    CAST(d AS DATE) AS koality_day,
                     revenue AS koality_value
                 FROM
                     "koality_stage".main."daily_metrics"
                 WHERE
-                    DATE(d) BETWEEN (DATE '2024-01-10' - INTERVAL 9 DAY)
+                    CAST(d AS DATE) BETWEEN (DATE '2024-01-10' - INTERVAL 9 DAY)
                     AND DATE '2024-01-10'
 
             ),

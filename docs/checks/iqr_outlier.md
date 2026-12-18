@@ -47,12 +47,12 @@ The query koality runs for the example above, on the rows it fetched for the che
 WITH
     base AS (
         SELECT
-            DATE(order_date) AS koality_day,
+            CAST(order_date AS DATE) AS koality_day,
             revenue AS koality_value
         FROM
             "daily_revenue"
         WHERE
-            DATE(order_date) BETWEEN (DATE '2024-01-31' - INTERVAL 28 DAY)
+            CAST(order_date AS DATE) BETWEEN (DATE '2024-01-31' - INTERVAL 28 DAY)
             AND DATE '2024-01-31'
     ),
     compare AS (

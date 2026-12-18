@@ -249,14 +249,14 @@ def test_a_timestamp_s_day_as_a_range_selects_the_rows_of_its_cast(time_zone: st
         ("TIMESTAMP_MS", "(ts >= TIMESTAMP '2024-01-10' AND ts < TIMESTAMP '2024-01-11')"),
         # Its day is the session time zone's
         ("TIMESTAMP WITH TIME ZONE", "CAST(ts AS DATE) = DATE '2024-01-10'"),
-        # Whose 23:59:59.9999995 DuckDB casts to the next day
-        ("TIMESTAMP_NS", "CAST(ts AS DATE) = DATE '2024-01-10'"),
+        # Whose 23:59:59.9999995 DuckDB casts to the next day (https://github.com/ottogroup/koality/issues/951)
+        ("TIMESTAMP_NS", "(ts >= TIMESTAMP '2024-01-10' AND ts < TIMESTAMP '2024-01-11')"),
         ("DATE", "ts = DATE '2024-01-10'"),
         ("VARCHAR", "CAST(ts AS DATE) = DATE '2024-01-10'"),
     ],
 )
 def test_only_a_timestamp_without_a_time_zone_s_day_is_a_range(type_: str, day_condition: str) -> None:
-    """The day of a TIMESTAMP, TIMESTAMP_S or TIMESTAMP_MS is a range of it; another type's is cast."""
+    """The day of a TIMESTAMP, TIMESTAMP_S, TIMESTAMP_MS or TIMESTAMP_NS is a range of it; another type's is cast."""
     client = duckdb.connect()
     client.execute(f"CREATE TABLE src_rows (ts {type_})")
     count = {"check_type": "CountCheck", "check_column": "*", "upper_threshold": 9}

@@ -1386,11 +1386,14 @@ def date_format_problem(date_format: str) -> str | None:
     return None
 
 
-#: The types of a timestamp without a time zone whose day (`CAST(ts AS DATE)`) DuckDB takes as it is: not
-#: TIMESTAMP_NS, which it rounds to microseconds first (23:59:59.9999995 is the next day's,
-#: https://github.com/ottogroup/koality/issues/951), nor a TIMESTAMPTZ, whose day is the session time zone's (see
-#: `SqlDialect.day_condition`, https://github.com/ottogroup/koality/issues/937)
-_RANGED_TIMESTAMPS = frozenset({"TIMESTAMP", "TIMESTAMP_S", "TIMESTAMP_MS"})
+#: The types of a timestamp without a time zone whose day is compared as a range of it (`SqlDialect.day_condition`),
+#: which selects the rows its day does: not a TIMESTAMPTZ, whose day is the session time zone's
+#: (https://github.com/ottogroup/koality/issues/937). A TIMESTAMP_NS is compared with a bound as it is, not rounded to
+#: microseconds as DuckDB does to cast it to DATE (https://github.com/ottogroup/koality/issues/951)
+_RANGED_TIMESTAMPS = frozenset({"TIMESTAMP", "TIMESTAMP_S", "TIMESTAMP_MS", "TIMESTAMP_NS"})
+#: The first and the last midnight a TIMESTAMP_NS holds, from 1677-09-21 00:12:43.145224194 to
+#: 2262-04-11 23:47:16.854775806 (`_ns_midnight`)
+_NS_MIDNIGHTS = (dt.date(1677, 9, 22), dt.date(2262, 4, 11))
 #: A day's comparison as a range of such a timestamp `column`: `first` is the first midnight of the days (one, or a
 #: BETWEEN's), `after` the one after them
 _DAY_RANGES = {
@@ -1404,24 +1407,47 @@ _DAY_RANGES = {
 }
 
 
-def _day_bounds(start: object, end: object) -> tuple[str | None, str] | None:
+def _day_bounds(start: object, end: object, *, nanoseconds: bool = False) -> tuple[str | None, str] | None:
     """Return the TIMESTAMP literals of the midnights starting the day `start` (None for None) and after the day `end`.
 
-    None if one isn't an ISO date, or `end` is the last date (9999-12-31), which Python has no next day for.
+    None if one isn't an ISO date, or `end` is the last date (9999-12-31), which Python has no next day for. Compared
+    with a TIMESTAMP_NS if `nanoseconds` (`_ns_midnight`).
 
     Examples:
         >>> _day_bounds("2024-01-10", "2024-01-31")
         ("TIMESTAMP '2024-01-10'", "TIMESTAMP '2024-02-01'")
         >>> _day_bounds(None, "9999-12-31") is None, _day_bounds("2024-01-10 10:00", "2024-01-10") is None
         (True, True)
+        >>> _day_bounds("1600-01-01", "9999-12-31", nanoseconds=True)
+        ("TIMESTAMP_NS '1677-09-21 00:12:43.145224194'", "TIMESTAMP_NS 'infinity'")
 
     """
     try:
         first = None if start is None else dt.date.fromisoformat(str(start))
-        after = dt.date.fromisoformat(str(end)) + dt.timedelta(days=1)
-    except (ValueError, OverflowError):
+        last = dt.date.fromisoformat(str(end))
+    except ValueError:
         return None
+    if nanoseconds:
+        after = None if last == dt.date.max else last + dt.timedelta(days=1)
+        return None if first is None else _ns_midnight(first), _ns_midnight(after)
+    if last == dt.date.max:
+        return None
+    after = last + dt.timedelta(days=1)
     return None if first is None else f"TIMESTAMP '{first.isoformat()}'", f"TIMESTAMP '{after.isoformat()}'"
+
+
+def _ns_midnight(day: dt.date | None) -> str:
+    """Return the literal of the midnight starting `day` (None: after 9999-12-31) to compare a TIMESTAMP_NS with.
+
+    One beyond the TIMESTAMP_NS's range (`_NS_MIDNIGHTS`) as its first instant or infinity, which each of its values
+    compares with as with the midnight: DuckDB can't convert a TIMESTAMP beyond it to compare it with one, an error
+    (https://github.com/ottogroup/koality/issues/951).
+    """
+    if day is not None and day < _NS_MIDNIGHTS[0]:
+        return "TIMESTAMP_NS '1677-09-21 00:12:43.145224194'"
+    if day is None or day > _NS_MIDNIGHTS[1]:
+        return "TIMESTAMP_NS 'infinity'"
+    return f"TIMESTAMP '{day.isoformat()}'"
 
 
 def day_of(dialect: "SqlDialect", column: str, date_format: object = None) -> str:
@@ -1948,7 +1974,12 @@ class SqlDialect:
         (https://github.com/ottogroup/koality/issues/920).
         """
         if date_format is None:
-            return column if self._known_type(column) == "DATE" else f"CAST({column} AS DATE)"
+            type_ = self._known_type(column)
+            if type_ == "TIMESTAMP_NS":
+                # By its text: DuckDB rounds it to microseconds to cast it, 23:59:59.9999995 to the next day
+                # (https://github.com/ottogroup/koality/issues/951)
+                return f"CAST(strftime({column}, '%Y-%m-%d') AS DATE)"
+            return column if type_ == "DATE" else f"CAST({column} AS DATE)"
         if divisor := EPOCH_FORMATS.get(date_format):
             seconds = f"CAST({column} AS DOUBLE)" + (f" / {divisor}" if divisor > 1 else "")
             return f"CAST(to_timestamp({seconds}) AS DATE)"
@@ -1962,15 +1993,17 @@ class SqlDialect:
 
         A TIMESTAMP column's (`type_of`, `_RANGED_TIMESTAMPS`) without a `date_format` as a range of the column, e.g.
         `(ts >= TIMESTAMP '2024-01-10' AND ts < TIMESTAMP '2024-01-11')` for `= '2024-01-10'`: the same rows as its
-        cast to DATE, but a source can use an index on the column for it, e.g. MySQL, to which its extension sends a
-        query whole without a database_accessor (https://github.com/ottogroup/koality/issues/937).
+        day (`date_column`), but a source can use an index on the column for it, e.g. MySQL, to which its extension
+        sends a query whole without a database_accessor (https://github.com/ottogroup/koality/issues/937). A
+        TIMESTAMP_NS's too, whose cast DuckDB rounds (https://github.com/ottogroup/koality/issues/951).
         """
-        ranged = not date_format and operator in _DAY_RANGES and self._known_type(column) in _RANGED_TIMESTAMPS
+        type_ = None if date_format or operator not in _DAY_RANGES else self._known_type(column)
+        ranged = type_ in _RANGED_TIMESTAMPS
         if value is None:
             day = column if ranged else day_of(self, column, date_format)
             return f"{day} IS {'NOT ' if operator == '!=' else ''}NULL"
         start, end = value if operator == "BETWEEN" else (value, value)  # ty: ignore[not-iterable]
-        if not ranged or (bounds := _day_bounds(start, end)) is None:
+        if not ranged or (bounds := _day_bounds(start, end, nanoseconds=type_ == "TIMESTAMP_NS")) is None:
             day = day_of(self, column, date_format)
             if operator != "BETWEEN":
                 return f"{day} {operator} {self.date_literal(value)}"

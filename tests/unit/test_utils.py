@@ -1086,7 +1086,9 @@ def test_a_timestamp_s_day_is_a_range_of_it(operator: str, value: object, condit
             "CAST(strptime(CAST(ts AS VARCHAR), '%Y%m%d') AS DATE) = DATE '2024-01-10'",
         ),
         ({"ts": "TIMESTAMP WITH TIME ZONE"}.get, None, "CAST(ts AS DATE) = DATE '2024-01-10'"),
-        ({"ts": "TIMESTAMP_NS"}.get, None, "CAST(ts AS DATE) = DATE '2024-01-10'"),
+        # A TIMESTAMP_NS's is a range too, not its cast, which DuckDB rounds
+        # (https://github.com/ottogroup/koality/issues/951)
+        ({"ts": "TIMESTAMP_NS"}.get, None, "(ts >= TIMESTAMP '2024-01-10' AND ts < TIMESTAMP '2024-01-11')"),
         ({"ts": "DATE"}.get, None, "ts = DATE '2024-01-10'"),
         ({}.get, None, "CAST(ts AS DATE) = DATE '2024-01-10'"),
         (_lost, None, "CAST(ts AS DATE) = DATE '2024-01-10'"),
@@ -1097,9 +1099,8 @@ def test_another_column_s_day_is_compared_as_before(
     date_format: str | None,
     condition: str,
 ) -> None:
-    """Only a TIMESTAMP's (or TIMESTAMP_S's, TIMESTAMP_MS's) day without a format is a range of it.
+    """Only a TIMESTAMP's (or TIMESTAMP_S's, TIMESTAMP_MS's, TIMESTAMP_NS's) day without a format is a range of it.
 
-    A TIMESTAMPTZ's day is the session time zone's, and DuckDB rounds a TIMESTAMP_NS to microseconds to cast it
-    (https://github.com/ottogroup/koality/issues/937).
+    A TIMESTAMPTZ's day is the session time zone's (https://github.com/ottogroup/koality/issues/937).
     """
     assert TypedDialect(type_of).day_condition("ts", "=", "2024-01-10", date_format) == condition
