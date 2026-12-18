@@ -317,6 +317,25 @@ class BigQueryBackend(Backend):
         """Whether distinct text values are told apart exactly, as in DuckDB: as `compares_text_exactly`."""
         return self.compares_text_exactly
 
+    def collates(self, expression: str) -> bool:
+        """Return whether `expression` may read a collated column of the table (`for_table`), computed by its collation.
+
+        If the columns can't be looked up (`_column_kinds`), an expression reading any column (`SqlDialect.collates`),
+        not e.g. `COUNT(*)`. Its text without a collation, e.g. of a cast or a literal, BigQuery compares exactly. Not
+        one whose names DuckDB reads as others than the table's columns (`referenced_names`), e.g. `"ok"`, a text in
+        BigQuery, or `DAY` of `DATE_DIFF(d, e, DAY)`: only BigQuery computes it as written
+        (https://github.com/ottogroup/koality/issues/966).
+        """
+        if self.compares_text_exactly:
+            return False
+        kinds = self._column_kinds(self._collation_table) if self._collation_table is not None else None
+        if kinds is None:
+            return super().collates(expression)
+        read = referenced_names(expression)
+        if read is None or not read <= kinds.keys():
+            return False
+        return any("collated" in kinds[name] for name in read)
+
     def table_ref(self, table: str) -> str:
         """Return `table` in backticks, as BigQuery resolves it.
 

@@ -190,6 +190,15 @@ apply otherwise than DuckDB: a text filter on a collated column, in Snowflake al
 `NOT LIKE`, `<`, `<=`, `>` or `>=` on any text column, or in BigQuery `>`/`>=` a number on a `FLOAT64` column
 ([#754](https://github.com/ottogroup/koality/issues/754), [#756](https://github.com/ottogroup/koality/issues/756),
 [#963](https://github.com/ottogroup/koality/issues/963)).
+So too a side in BigQuery or Snowflake whose aggregate reads a column of a collation (e.g. `COUNT(DISTINCT status)` or
+`SUM(CASE WHEN status = 'ok' THEN 1 ELSE 0 END)` of a `COLLATE 'und:ci'` or `'en-ci'` column), which the source would
+compute by it (`'OK'` as `'ok'`), or any column of a table whose collations can't be looked up; an aggregate of its
+other columns (e.g. `SUM(amount)`) or of none (`COUNT(*)`) is still computed there, and so is one in SQL DuckDB can't
+run (e.g. `REGEXP_CONTAINS`) or reads otherwise (e.g. `"ok"`, a text in BigQuery and a column in DuckDB), by the
+collation: write it in DuckDB's SQL to have DuckDB's value, and name the columns it reads in `columns_right`
+(`columns_left`) to fetch only those ([#966](https://github.com/ottogroup/koality/issues/966)). A side in SQL Server's
+or MySQL's catalog is computed by DuckDB on the extension's scan, which sends the source only its filters
+([#531](https://github.com/ottogroup/koality/issues/531)).
 And a side in ClickHouse whose aggregate has an `IS NULL`, an `IN` or an uncommon function (see its
 [page](../databases/clickhouse.md#what-clickhouse-runs-and-how-values-arrive)).
 Its aggregate then runs in DuckDB, so write it in SQL DuckDB runs too (e.g. `SUM(CASE WHEN ...)`, not `IFF` or

@@ -1686,6 +1686,17 @@ def has_comparison(expression: str) -> bool:
     return root is not None and _compares(root)
 
 
+def may_be_text(type_: str | None) -> bool:
+    """Return whether a value of DuckDB's `type_` may be or hold text, which a collation compares; True if unknown.
+
+    Examples:
+        >>> [may_be_text(type_) for type_ in ("VARCHAR", "STRUCT(a VARCHAR)", "JSON", "DECIMAL(18,2)", None)]
+        [True, True, True, False, True]
+
+    """
+    return type_ is None or re.search(r"VARCHAR|JSON|ENUM\(|UNION\(|VARIANT", type_, re.IGNORECASE) is not None
+
+
 def referenced_names(expression: str) -> frozenset[str] | None:
     """Return the lower-cased names of the columns (or a struct's fields: the last part) the SQL `expression` reads.
 
@@ -1879,6 +1890,28 @@ class SqlDialect:
     def evaluates(self, expression: str) -> bool:
         """Return whether the source's rows give `expression` (a column or an aggregate) the right value as scanned."""
         return self.evaluates_scans or evaluates_unsized(expression)
+
+    def collates(self, expression: str) -> bool:
+        """Return whether the source may compute `expression` (its SQL, e.g. an aggregate) on the table by a collation.
+
+        Of the table this dialect is for (`for_table`): comparing, ordering or counting text otherwise than DuckDB,
+        which does so exactly, e.g. `'OK'` as `'ok'`. Where text isn't compared or counted exactly
+        (`compares_text_exactly`, `counts_distinct_exactly`), an expression reading a column that may be text: of a
+        text type, or whose type isn't known (`type_of`), any column of an expression DuckDB can't parse; not e.g.
+        `COUNT(*)`. A backend knowing the table's collated columns tells by those (e.g. BigQuery's,
+        https://github.com/ottogroup/koality/issues/966).
+
+        Examples:
+            >>> dialect = SqlDialect()
+            >>> dialect.counts_distinct_exactly = False
+            >>> dialect.collates("COUNT(DISTINCT status)"), dialect.collates("COUNT(*)")
+            (True, False)
+
+        """
+        if self.compares_text_exactly and self.counts_distinct_exactly:
+            return False
+        names = referenced_names(expression)
+        return names is None or any(may_be_text(self.type_of(name)) for name in names)
 
     def is_in(self, value: str, values: list[Any]) -> str:
         """Return whether `value` is one of `values`, without `IN` where that can crash (see `evaluates_scans`)."""

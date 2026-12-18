@@ -4269,6 +4269,79 @@ def test_a_text_aggregate_of_a_side_at_sql_server_is_duckdb_s(
 
 
 @pytest.mark.services
+@pytest.mark.parametrize("pushdown", [True, False], ids=["remote pushdown", "no remote pushdown"])
+def test_a_text_aggregate_of_a_side_at_mysql_is_duckdb_s(
+    mysql_service: Service,
+    make_executor: Callable[[Config], CheckExecutor],
+    *,
+    pushdown: bool,
+) -> None:
+    """A side's aggregate that compares or counts distinct text gives DuckDB's value, not that of MySQL's collation.
+
+    MySQL's default `utf8mb4_0900_ai_ci` takes 'ok', 'OK' and 'Ok' as one value; the side's query is staged into
+    DuckDB's own catalog, which computes it on the extension's scan, with or without its remote pushdown
+    (https://github.com/ottogroup/koality/issues/966).
+    """
+    setup = mysql_service.database_setup
+    rows = "('2024-01-10', 'ok', 1), ('2024-01-10', 'OK', 2), ('2024-01-10', 'Ok', 3), ('2024-01-10', 'no', 4)"
+    conn = _connect(setup)
+    try:
+        conn.execute("CALL mysql_execute('src', 'DROP TABLE IF EXISTS tickets')")
+        conn.execute("CALL mysql_execute('src', 'CREATE TABLE tickets (d DATE, status VARCHAR(10), amount INT)')")
+        conn.execute("CALL mysql_execute('src', ?)", [f"INSERT INTO tickets VALUES {rows}"])  # noqa: S608
+        # MySQL's own collation counts them as 2 distinct values
+        assert conn.execute(
+            "SELECT * FROM mysql_query('src', 'SELECT COUNT(DISTINCT status) FROM tickets')",
+        ).fetchall() == [(2,)]
+    finally:
+        conn.close()
+    local = (
+        "ATTACH ':memory:' AS loc; CREATE TABLE loc.tickets AS "  # noqa: S608
+        f"SELECT d::DATE AS d, status, amount FROM (VALUES {rows}) v(d, status, amount)"
+    )
+    aggregates = {
+        "distinct_status": "COUNT(DISTINCT status)",
+        "ok_status": "COUNT_IF(status = 'ok')",
+        "below_a": "SUM(CASE WHEN status < 'a' THEN 1 ELSE 0 END)",
+    }
+    checks = [
+        {
+            "check_type": "ReconciliationCheck",
+            "left_table": "tickets",
+            "right_table": "tickets",
+            "right_accessor": "src",
+            "name": name,
+            "aggregate": aggregate,
+            "difference": "absolute",
+            "lower_threshold": 0,
+            "upper_threshold": 0,
+        }
+        for name, aggregate in aggregates.items()
+    ]
+    option = f"SET mysql_enable_remote_pushdown = {str(pushdown).lower()}"
+    executor = make_executor(
+        Config.model_validate(
+            {
+                "name": "remote-text-aggregates",
+                "database_setup": f"{setup}; {option}; {local}",
+                "database_accessor": "loc",
+                "defaults": {},
+                "check_bundles": [{"name": "bundle", "checks": checks}],
+            },
+        ),
+    )
+    executor.run()
+
+    assert not executor.check_errored, executor.result_dicts
+    assert all(check.remote_staged.keys() == {"right"} for check in executor.checks)
+    # DuckDB's on both sides: 4 distinct values, 1 'ok', 2 below 'a'; by MySQL's collation 2, 3 and 0
+    assert {result["METRIC_NAME"]: result["VALUE"] for result in executor.result_dicts} == dict.fromkeys(
+        aggregates,
+        0.0,
+    )
+
+
+@pytest.mark.services
 def test_sql_server_s_own_text_types_are_text(
     sqlserver_service: Service,
     make_executor: Callable[[Config], CheckExecutor],

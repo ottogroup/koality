@@ -319,6 +319,122 @@ def test_a_check_with_a_text_filter_on_a_collated_column_is_computed_in_duckdb()
     assert source_aggregate(on_shop, backend) is not None
 
 
+@pytest.mark.parametrize(
+    ("aggregate", "collated", "unknown"),
+    [
+        ("COUNT(DISTINCT status)", True, True),
+        ("SUM(CASE WHEN status = 'ok' THEN 1 ELSE 0 END)", True, True),
+        ("COUNTIF(status LIKE 'o%')", True, True),
+        ("COUNT(DISTINCT {column:info.Code})", True, True),
+        ("SUM(IF(`status` < 'a', 1, 0))", True, True),
+        # Columns without a collation, or text without one: BigQuery's values are DuckDB's
+        ("COUNT(DISTINCT shop)", False, True),
+        ("SUM(amount)", False, True),
+        ("COUNTIF(CAST(amount AS STRING) = '1')", False, True),
+        # No column at all
+        ("COUNT(*)", False, False),
+        # SQL only BigQuery runs stays there, rather than fail in DuckDB, as does SQL DuckDB reads otherwise: "ok" a
+        # column, DAY too
+        ("COUNTIF(REGEXP_CONTAINS(status, r'^o'))", False, False),
+        ('SUM(CASE WHEN status = "ok" THEN 1 ELSE 0 END)', False, True),
+        ("MAX(DATE_DIFF(d, d, DAY) + LENGTH(status))", False, True),
+    ],
+)
+def test_a_reconciliation_side_reading_a_collated_column_is_computed_in_duckdb(
+    aggregate: str,
+    *,
+    collated: bool,
+    unknown: bool,
+) -> None:
+    """Its rows are fetched; an aggregate reading other columns is computed there.
+
+    With the collations unknown, also one reading any column (https://github.com/ottogroup/koality/issues/966).
+    """
+    from koality.executor import fetches_remote_rows  # noqa: PLC0415
+
+    backend = _Recording()
+    config = Config.model_validate(
+        {
+            "name": "bq",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {},
+            "check_bundles": [
+                {
+                    "name": "b",
+                    "checks": [
+                        {
+                            "check_type": "ReconciliationCheck",
+                            "left_table": "orders",
+                            "right_table": "ds.orders",
+                            "right_accessor": "bq",
+                            "name": "n",
+                            "aggregate": aggregate,
+                            "upper_threshold": 0,
+                        },
+                        {
+                            "check_type": "RowDiffCheck",
+                            "left_table": "orders",
+                            "right_table": "ds.orders",
+                            "right_accessor": "bq",
+                            "join_columns": ["status"],
+                            "compare_columns": ["shop"],
+                            "upper_threshold": 0,
+                        },
+                    ],
+                },
+            ],
+        },
+    )
+    reconciliation, row_diff = create_checks(config)
+
+    assert fetches_remote_rows(reconciliation, "right", backend) is collated
+    # Its rows are compared in DuckDB anyway
+    assert fetches_remote_rows(row_diff, "right", backend) is False
+    # Of a table without a collated column, at the source
+    assert fetches_remote_rows(reconciliation, "right", _Recording(COLUMNS.replace("'und:ci'", "NULL"))) is False
+    assert fetches_remote_rows(reconciliation, "right", _Recording(errors=["Access Denied"])) is unknown
+
+
+def test_a_reconciliation_side_s_rows_fetched_with_all_columns_keep_a_filter_s_pseudo_column() -> None:
+    """`*` leaves out `_PARTITIONDATE`, which DuckDB filters the fetched rows by again."""
+    from koality.executor import remote_fetch  # noqa: PLC0415
+
+    config = Config.model_validate(
+        {
+            "name": "bq",
+            "database_setup": "",
+            "database_accessor": "",
+            "defaults": {},
+            "check_bundles": [
+                {
+                    "name": "b",
+                    "checks": [
+                        {
+                            "check_type": "ReconciliationCheck",
+                            "left_table": "orders",
+                            "right_table": "ds.orders",
+                            "right_accessor": "bq",
+                            "name": "n",
+                            "aggregate": "COUNT(DISTINCT status)",
+                            "filters_right": {
+                                "day": {"column": "_PARTITIONDATE", "value": "2024-01-10", "type": "date"},
+                            },
+                            "upper_threshold": 0,
+                        },
+                    ],
+                },
+            ],
+        },
+    )
+    (reconciliation,) = create_checks(config)
+
+    query, of_rows = remote_fetch(reconciliation, "right", _Recording())
+
+    assert of_rows
+    assert query.startswith("SELECT *, _PARTITIONDATE FROM `ds.orders`")
+
+
 @pytest.mark.parametrize("operator", ["!=", "NOT IN", "<", "=", "LIKE"])
 def test_a_text_filter_on_a_column_without_a_collation_is_kept_in_a_source_query(operator: str) -> None:
     """Also on a table with a collated column: a FreshnessCheck's filter on another is BigQuery's, as DuckDB's."""

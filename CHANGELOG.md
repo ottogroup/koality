@@ -1323,6 +1323,14 @@ what's new in this release is part of its entry, by its link.
   identifier filter's `each` values of such a column are fetched. It was documented as a limitation to work around with
   `aggregate_at_source: false` ([#508](https://github.com/ottogroup/koality/issues/508),
   [#963](https://github.com/ottogroup/koality/issues/963))
+- BigQuery and Snowflake (unverified there): a `ReconciliationCheck`'s side there (`left_accessor`,
+  `right_accessor`) whose aggregate reads a column of a case-insensitive collation (e.g. `COUNT(DISTINCT status)`,
+  `SUM(CASE WHEN status = 'ok' ...)`) is computed in DuckDB on its fetched rows; the source computed it by the
+  collation (2 distinct values of `'ok'`, `'OK'`, `'Ok'`, `'no'` instead of 4). An aggregate of other columns
+  (`SUM(amount)`, `COUNT(*)`; of any column but `COUNT(*)` if the collations can't be looked up) or in SQL DuckDB
+  can't run or reads otherwise is still computed there; a side in an attached catalog (SQL Server, MySQL) was already
+  DuckDB's. Such a side's rows fetched with all columns keep a filter's pseudo-column (e.g. `_PARTITIONDATE`)
+  ([#966](https://github.com/ottogroup/koality/issues/966))
 
 ### Security
 
