@@ -163,10 +163,12 @@ type = "ty check src/koality"
 check_vulnerable_dependencies = "uv audit"
 check_unused_dependencies = "deptry src/koality"
 check_githubactions = "zizmor .github/"
-# Testing.
-test_unit = "pytest -m unit"
-test_integration = "pytest -m \"integration and not services\""
-test = "pytest -m \"not bigquery_live and not athena_live and not snowflake_live and not redshift_live and not databricks_live and not services\"" # runs unit + integration, excludes opt-in live and service tests
+# Testing. test, test_unit and test_integration run on a worker per CPU (pytest-xdist); `-n 0` runs them serially,
+# e.g. `poe test -n 0 --pdb`. test_services and the live tests stay serial: several service containers at once exhaust
+# a small Docker VM's memory, and the live tests use real accounts
+test_unit = "pytest -n auto -m unit"
+test_integration = "pytest -n auto -m \"integration and not services\""
+test = "pytest -n auto -m \"not bigquery_live and not athena_live and not snowflake_live and not redshift_live and not databricks_live and not services\"" # runs unit + integration, excludes opt-in live and service tests
 test_bigquery_live = "pytest -m bigquery_live"
 test_athena_live = "pytest -m athena_live"
 test_snowflake_live = "pytest -m snowflake_live"

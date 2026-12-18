@@ -1,12 +1,27 @@
 # Copyright (c) 2026 koality maintainers
 """Pytest fixtures for integration tests."""
 
+import gc
+import itertools
 from collections.abc import Iterator
 
 import duckdb
 import pytest
 
 import koality.backends
+
+_TESTS_RUN = itertools.count(1)
+
+
+def pytest_runtest_teardown() -> None:
+    """Collect the executors kept in reference cycles every 20 tests, with their DuckDB connections' threads.
+
+    An executor whose check errored lives until a full collection, which a large heap rarely gets, and its connection's
+    dozens of threads with it: a process (an xdist worker) reached macOS's 4,096 threads, where starting another fails
+    (https://github.com/ottogroup/koality/issues/943).
+    """
+    if next(_TESTS_RUN) % 20 == 0:
+        gc.collect()
 
 
 @pytest.fixture

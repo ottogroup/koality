@@ -1942,7 +1942,13 @@ def test_generated_sql_matches_snapshot(case: Case) -> None:
 
 def test_every_snapshot_belongs_to_a_case() -> None:
     """A renamed or removed case leaves no stale snapshot behind."""
-    assert {path.stem for path in SNAPSHOTS.glob("*.sql")} == {case.id for case in CASES}
+    snapshots, cases = {path.stem for path in SNAPSHOTS.glob("*.sql")}, {case.id for case in CASES}
+    if os.environ.get("KOALITY_UPDATE_SNAPSHOTS") == "1":
+        # A new case's snapshot is written by its own test, which another pytest-xdist worker may run after this one
+        # (https://github.com/ottogroup/koality/issues/942)
+        assert snapshots <= cases
+    else:
+        assert snapshots == cases
 
 
 @pytest.mark.services

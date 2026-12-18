@@ -60,6 +60,10 @@ pip install -e . --group dev --group docs  # pip >= 25.1
 
 ### Running Tests
 
+`poe test`, `poe test_unit` and `poe test_integration` run on a worker per CPU
+([pytest-xdist](https://pytest-xdist.readthedocs.io/)'s `-n auto`); add `-n 0` to run
+them serially, e.g. to debug a test (`poe test -n 0 --pdb`).
+
 ```bash
 # Run all tests
 poe test

@@ -41,7 +41,7 @@ Purpose: Guide Copilot to produce accurate, minimal, and maintainable changes fo
 
 ## Setup and developer commands
 - Dependencies: `uv sync --all-groups` (the `docs` group needs a non-free-threaded CPython; `uv sync --group dev` otherwise)
-- Tests: `poe test` (or `poe test_unit`, `poe test_integration`)
+- Tests: `poe test` (or `poe test_unit`, `poe test_integration`), on a worker per CPU (pytest-xdist's `-n auto`; `-n 0` runs them serially, e.g. with `--pdb`)
 - Lint/format: `poe lint` (check), `poe format` (auto-fix)
 - Docs (Zensical, configured in `zensical.toml`): `poe docs_serve`, `poe docs_build` (strict); needs a non-free-threaded CPython
 - Security: `poe check_vulnerable_dependencies`, `poe check_unused_dependencies`, `poe check_githubactions` (zizmor on `.github/`: the workflows and `dependabot.yml`)
