@@ -599,6 +599,63 @@ def test_a_variant_s_whole_float_is_compared_with_a_value_as_a_column_of_its_typ
     assert as_variant == _run(accessor, at_source, f"SELECT {number}", _checks(value))
 
 
+@READS
+@pytest.mark.parametrize(
+    ("number", "value"),
+    [
+        ("1234567890123456.78::DECIMAL(18, 2)", "1234567890123456.7"),
+        ("1234567890123456.78::DECIMAL(18, 2)", "1234567890123456.78"),
+        ("2.000000000001::DECIMAL(13, 12)", [9007199254740993, 2]),
+        ("2.000000000001::DECIMAL(13, 12)", [9007199254740993, "2.000000000001"]),
+        # Of more whole digits than the value, or more decimals than the type has
+        ("10000000000000001::BIGINT", 9999999999999999),
+        ("(-10000000000000001)::BIGINT", -9999999999999999),
+        ("1e-40::DOUBLE", 0),
+        ("(-1e-40)::DOUBLE", 0),
+        ("2.000000000000000001::DECIMAL(19, 18)", 2),
+        # Not the float that a number rounds to, but of a float
+        ("2::INTEGER", "2.000000000001"),
+        ("123456792::INTEGER", 123456790),
+        ("0.12345679::DECIMAL(9, 8)", 0.123456789),
+        # As a column of the row's type
+        ("0.12345678901234568::DOUBLE", "0.1234567890123456789"),
+        ("12345678901234567.25::DECIMAL(38, 2)", 1.2345678901234568e16),
+        ("100000000000000000000.5::DECIMAL(38, 1)", 1e20),
+        ("2.000000000001::DOUBLE", [9007199254740993, 2]),
+        # Each value on its own, as `=` compares it
+        ("2.0000000000000001::DECIMAL(17, 16)", [1e20, 2]),
+        ("9999999999999999999999999999.9999999999::DECIMAL(38, 10)", 10**28),
+        ("1.5e-32::DOUBLE", "0.000000000000000000000000000000015"),
+    ],
+)
+def test_a_variant_s_decimal_is_compared_with_a_value_by_all_their_digits(
+    accessor: str,
+    at_source: bool,  # noqa: FBT001
+    number: str,
+    value: object,
+) -> None:
+    """As a DECIMAL column is, also of 16 digits, or next to a long id (https://github.com/ottogroup/koality/issues/921)."""
+    checks = (
+        _checks(value)
+        if not isinstance(value, list)
+        else [
+            {
+                "check_type": "CountCheck",
+                "check_column": "*",
+                "filters": {"x": {"column": "x", "operator": "IN", "value": value}},
+            },
+            {"check_type": "ValueSetCheck", "check_column": "x", "value_set": value, "direction": "values_in_set"},
+        ]
+    )
+
+    assert _run(accessor, at_source, f"SELECT {number}::VARIANT", checks) == _run(
+        accessor,
+        at_source,
+        f"SELECT {number}",
+        checks,
+    )
+
+
 @pytest.mark.parametrize("real", ["DOUBLE", "FLOAT"])
 @pytest.mark.parametrize(
     ("exact", "values"),

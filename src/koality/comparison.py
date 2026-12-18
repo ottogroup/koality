@@ -11,12 +11,15 @@ https://github.com/ottogroup/koality/issues/841, https://github.com/ottogroup/ko
 https://github.com/ottogroup/koality/issues/843).
 """
 
+import functools
 import math
 import re
 import struct
 from collections.abc import Callable, Iterable, Sequence
 from decimal import ROUND_FLOOR, Context, Decimal, InvalidOperation
 from typing import Literal, NamedTuple
+
+import duckdb
 
 from koality.utils import (
     TEXT_TIME_ZONE,
@@ -399,7 +402,9 @@ def _variant_condition(column: str, operator: str, values: Sequence[object]) -> 
 
     A number is compared with numbers, also quoted ones, another value's text with text. A value ordered with one of
     another kind is an error; with `=` or `IN` it's another value. A whole float by its exact digits, as a DOUBLE or
-    FLOAT column (https://github.com/ottogroup/koality/issues/878), which also equals the fewest that tell it.
+    FLOAT column (https://github.com/ottogroup/koality/issues/878), which also equals the fewest that tell it. Each
+    value on its own (`=`s alike), another number with it as they're told apart (`_exact_number`), unless it's a float
+    written with an exponent, with which a DECIMAL column is compared as a DOUBLE.
     """
     text = f"CAST({column} AS VARCHAR)"
     is_float = f"variant_typeof({column}) IN ('DOUBLE', 'FLOAT')"
@@ -407,16 +412,21 @@ def _variant_condition(column: str, operator: str, values: Sequence[object]) -> 
     quoted = [str(v) for v in values if v is not None and not isinstance(v, int | float)]
     numbers = [v for v in values if isinstance(v, int | float) and not isinstance(v, bool)]
     read = [number for item in quoted if (number := _number(item)) is not None]
-    number_type = _variant_number_type(numbers, read)
     literals = [*(sql_literal(v) for v in numbers), *(format(v, "f") for v in read)]
+    types = [*(_variant_number_type([n], []) for n in numbers), *(_variant_number_type([], [n]) for n in read)]
+    # Not as DOUBLEs, nor by 9 decimals (https://github.com/ottogroup/koality/issues/921)
+    # Nor of more digits than a DECIMAL has, which DuckDB reads as a DOUBLE
+    spared = [
+        None
+        if (isinstance(n, float) and _as_doubles([n])) or len(Decimal(str(n)).as_tuple().digits) > _DIGITS
+        else literal
+        for n, literal in zip([*numbers, *read], literals, strict=True)
+    ]
+    keys = _literal_keys(tuple(spared))
     if operator in _EQUALITY:
-        # One that the type has no digits for equals none
-        listed = ", ".join(literals)
         is_number = (
-            f"COALESCE(TRY_CAST({exact} AS {number_type}) IN ({listed}) "
-            f"OR ({is_float} AND TRY_CAST({text} AS {number_type}) IN ({listed})), FALSE)"
+            _variant_equal(column, exact, list(zip(literals, types, keys, strict=True))) if literals else "FALSE"
         )
-        is_number = is_number if literals else "FALSE"
         others = [
             *([f"{text} IN ({', '.join(sql_literal(item) for item in quoted)})"] if quoted else []),
             *(f"{column} = {sql_literal(v)}" for v in values if isinstance(v, bool)),
@@ -438,6 +448,7 @@ def _variant_condition(column: str, operator: str, values: Sequence[object]) -> 
     )
     branches = [f"WHEN {column} IS NULL THEN NULL"]
     if literals:
+        (number_type,), (literal_key,) = types, keys
         # As equal if it's written so
         written = f"{is_float} AND TRY_CAST({text} AS {number_type}) = {literals[0]}"
         ordered = (
@@ -446,10 +457,87 @@ def _variant_condition(column: str, operator: str, values: Sequence[object]) -> 
         )
         if number_type != "DOUBLE":
             ordered = f"COALESCE({ordered}, CAST({text} AS DOUBLE) {operator} {literals[0]})"
+        if literal_key:
+            keyed = f"{_exact_number(column)} {operator} {literal_key[0]}"
+            ordered = f"CASE WHEN {_as_before(column)} THEN {ordered} ELSE {keyed} END"
         branches.append(f"WHEN {_is_variant_number(column)} THEN {ordered}")
     if quoted:
         branches.append(f"WHEN variant_typeof({column}) = 'VARCHAR' THEN {text} {operator} {sql_literal(quoted[0])}")
     return f"CASE {' '.join(branches)} ELSE error({message} || variant_typeof({column}) || {advice}) END"
+
+
+def _variant_equal(column: str, exact: str, literals: Sequence[tuple[str, str, tuple[str, str] | None]]) -> str:
+    """Return the condition that the number of the VARIANT `column` (SQL; `exact`: `_plain_number`) is in `literals`.
+
+    Each a literal, the type in which a float is compared with it, and its `_literal_keys`, by which another number is;
+    without one, also in that type. One that the type has no digits for equals none.
+    """
+    text = f"CAST({column} AS VARCHAR)"
+    floats: dict[str, list[str]] = {}
+    others: dict[str, list[str]] = {}
+    for literal, type_, literal_key in literals:
+        floats.setdefault(type_, []).append(literal)
+        if literal_key is None:
+            others.setdefault(type_, []).append(literal)
+    of_floats = [
+        f"TRY_CAST({side} AS {type_}) IN ({', '.join(listed)})"
+        for type_, listed in floats.items()
+        for side in (exact, text)
+    ]
+    of_others = [f"TRY_CAST({exact} AS {type_}) IN ({', '.join(listed)})" for type_, listed in others.items()]
+    if keys := [literal_key[1] for _, _, literal_key in literals if literal_key]:
+        # By their text, which DuckDB looks up faster than a ROW
+        of_others.append(f"CAST({_exact_number(column)} AS VARCHAR) IN ({', '.join(keys)})")
+    compared = f"CASE WHEN {_as_before(column)} THEN {' OR '.join(of_floats)} ELSE {' OR '.join(of_others)} END"
+    return f"COALESCE({compared}, FALSE)"
+
+
+def _as_before(column: str) -> str:
+    """Return the condition that the number of the VARIANT `column` (SQL) is a float, or one beyond a DOUBLE.
+
+    Which aren't compared by `_exact_number`, which can't read the latter.
+    """
+    return f"(variant_typeof({column}) IN ('DOUBLE', 'FLOAT') OR TRY_CAST({column} AS DOUBLE) IS NULL)"
+
+
+@functools.cache
+def _connection() -> duckdb.DuckDBPyConnection:
+    """Return the connection that computes `_literal_keys`, made once; a cursor of it is one of its own, for threads."""
+    return duckdb.connect()
+
+
+@functools.lru_cache(maxsize=4096)
+def _literal_keys(numbers: tuple[str | None, ...]) -> tuple[tuple[str, str] | None, ...]:
+    """Return SQL of `_exact_number` of each constant of `numbers` (SQL) as a VARIANT, and of its text; None of None.
+
+    Its value, computed once, not per row of a query.
+    """
+    listed = ", ".join(f"({index}, CAST({number} AS VARIANT))" for index, number in enumerate(numbers) if number)
+    if not listed:
+        return (None,) * len(numbers)
+    with _connection().cursor() as connection:
+        query = (
+            f"SELECT i, k, CAST(k AS VARCHAR) FROM (SELECT i, {_exact_number('x')} AS k FROM (VALUES {listed}) t(i, x))"  # noqa: S608
+        )
+        try:
+            rows = {index: (key, text) for index, key, text in connection.execute(query).fetchall()}
+        except duckdb.Error:
+            # As before
+            return (None,) * len(numbers)
+    types = ("DOUBLE", "DECIMAL(38, 18)", "HUGEINT", "DECIMAL(38, 37)")
+
+    def constant(value: object, type_: str) -> str:
+        text = (
+            "NULL" if value is None else sql_literal(format(value, "f") if isinstance(value, Decimal) else str(value))
+        )
+        return f"CAST({text} AS {type_})"
+
+    return tuple(
+        (f"ROW({', '.join(constant(v, type_) for v, type_ in zip(row[0], types, strict=True))})", sql_literal(row[1]))
+        if row
+        else None
+        for row in (rows.get(index) for index in range(len(numbers)))
+    )
 
 
 def extreme(function: Literal["MIN", "MAX"], column: str, type_: str | None, cast: str, where: str = "") -> str:
@@ -622,7 +710,12 @@ def number_as(column: str, type_: str, cast: str, *, checked: bool = False) -> s
         lost = f"{kind} IN ('INTEGER', 'DECIMAL') AND NOT ({_is_exact_double(f'CAST({column} AS VARCHAR)')})"
         return f"CASE WHEN {lost} THEN {inexact} ELSE {double_of(column, cast)} END"
     read = f"TRY_CAST({column} AS {type_})"
-    own = f"WHEN {kind} = 'INTEGER' THEN CAST({column} AS {type_})"
+    # A fraction, which the DOUBLEs compared below may round away (https://github.com/ottogroup/koality/issues/923)
+    fraction = rf"regexp_matches(CAST({column} AS VARCHAR), '^\s*-?[0-9]*[.][0-9]*[1-9][0-9]*\s*$')"
+    own = (
+        f"WHEN {kind} = 'INTEGER' THEN CAST({column} AS {type_}) "
+        f"WHEN {kind} IN ('DECIMAL', 'OTHER') AND {fraction} THEN {inexact}"
+    )
     if "DECIMAL" in type_:
         # A DOUBLE's or FLOAT's digits are those of its shortest text, but for a large FLOAT (`float_as_double`)
         text = f"CAST({column} AS VARCHAR)"
@@ -799,9 +892,14 @@ def _exact_number(column: str) -> str:
     beyond = f"ABS({number}) >= 1e19"
     # A long DOUBLE as an integer, as DuckDB's cast to a DECIMAL adds other digits
     decimal = f"COALESCE(TRY_CAST({whole} AS DECIMAL(38, 18)), TRY_CAST({text} AS DECIMAL(38, 18)))"
-    integer = f"COALESCE({whole}, TRY_CAST({text} AS HUGEINT))"
+    # Its whole part and its fraction, which a cast to a HUGEINT would round to the next integer; a float's text with
+    # an exponent as before (https://github.com/ottogroup/koality/issues/922)
+    integer = f"COALESCE({whole}, TRY_CAST(regexp_extract({text}, '^(-?[0-9]+)([.][0-9]*)?$', 1) AS HUGEINT))"
+    signed = f"regexp_extract({text}, '^-') || '0.' || regexp_extract({text}, '^-?[0-9]+[.]([0-9]+)$', 1)"
+    fraction = f"TRY_CAST({signed} AS DECIMAL(38, 37))"
     number = f"CASE WHEN {is_float} THEN {float_as_double(number, text)} ELSE {number} END"
-    return f"ROW({number}, CASE WHEN {beyond} THEN NULL ELSE {decimal} END, CASE WHEN {beyond} THEN {integer} END)"
+    beyond_parts = f"CASE WHEN {beyond} THEN {integer} END, CASE WHEN {beyond} THEN COALESCE({fraction}, 0) END"
+    return f"ROW({number}, CASE WHEN {beyond} THEN NULL ELSE {decimal} END, {beyond_parts})"
 
 
 def float_as_double(number: str, text: str) -> str:
@@ -830,9 +928,14 @@ def same_kind_of_number(column: str) -> str:
     return f"IF({_is_variant_number(column)}, CAST({number} AS VARIANT), {column})"
 
 
+def _as_doubles(numbers: Sequence[float]) -> bool:
+    """Return whether `numbers` has a float written with an exponent, or not finite."""
+    return any(isinstance(n, float) and ("e" in repr(n) or not math.isfinite(n)) for n in numbers)
+
+
 def _variant_number_type(numbers: Sequence[float], read: Sequence[Decimal]) -> str:
     """Return the type that tells a VARIANT's numbers from `numbers` and those `read` from text."""
-    if any(isinstance(n, float) and ("e" in repr(n) or not math.isfinite(n)) for n in numbers):
+    if _as_doubles(numbers):
         return "DOUBLE"
     exact = [*(Decimal(str(n)) for n in numbers), *read]
     largest = max((abs(n) for n in exact), default=0)

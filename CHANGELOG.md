@@ -1329,6 +1329,16 @@ Types of changes:
   filter's value or an integer column, as two such columns are: a `RowDiffCheck` or `MatchRateCheck` found the `BIGINT`
   1152921504606846976 unequal to the same `DOUBLE`, and the `DOUBLE` of it didn't meet the filter
   `id = 1152921504606846976` ([#878](https://github.com/ottogroup/koality/issues/878))
+- A `VARIANT`'s integer or `DECIMAL` is compared with each of a filter's values, a `ValueSetCheck`'s set and a
+  `RangeRatioCheck`'s bound as its values are told apart, by up to 18 decimals, and a float with each as a column of its
+  type, not all as DOUBLEs or with 9 decimals: `"1234567890123456.7"` was found in 1234567890123456.78, and
+  2.000000000001 was in the set `[9007199254740993, 2]` ([#921](https://github.com/ottogroup/koality/issues/921))
+- A `VARIANT`'s numbers from 1e19 that differ only by a fraction are different values, for `CountCheck` with
+  `distinct`, `DuplicateCheck`, `DistinctRatioCheck`, `OccurrenceCheck` and a comparison with a number of another type,
+  as in 1.1.0 ([#922](https://github.com/ottogroup/koality/issues/922))
+- A number added to a `VARIANT` column after its type was looked up, which that type doesn't hold, is the documented
+  `ERROR`: a long id next to `DOUBLE`s, or a `DECIMAL` of 17 or more digits with a fraction next to integers, was
+  rounded ([#923](https://github.com/ottogroup/koality/issues/923))
 
 ### Security
 

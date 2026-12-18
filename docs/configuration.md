@@ -1083,6 +1083,11 @@ query per table, which reads the column):
 `DOUBLE`s. A [`CustomSqlCheck`](checks/custom_sql.md) runs its SQL as you wrote it: cast the column there, e.g.
 `SUM(CAST(x AS DOUBLE))` ([#851](https://github.com/ottogroup/koality/issues/851)).
 
+Known limits: reading a `VARIANT`'s numbers takes time, about 1 s per check on 3 million rows, against 0.01 s for a
+`DECIMAL` column; cast the column in your source where that matters. A nested `GREATEST` or `LEAST` of a `VARIANT`,
+e.g. `GREATEST(LEAST(x, 100), 0)`, takes time to assemble that grows exponentially with its depth: seconds, or about a
+minute for a deeper one ([#899](https://github.com/ottogroup/koality/issues/899)).
+
 ### Default Filters
 
 Filters can be defined at any level (global defaults, bundle defaults, or individual checks) and are merged with inheritance:

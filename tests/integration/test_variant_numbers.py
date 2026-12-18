@@ -6,13 +6,14 @@ DuckDB rounds a VARIANT's numbers to integers to calculate with them, and tells 
 """
 
 import math
+import time
 from typing import Any
 
 import duckdb
 import pytest
 
 from koality.checks import AverageCheck, ConditionCheck, CountCheck, DuplicateCheck, ReconciliationCheck, SumCheck
-from koality.comparison import Numbers, numbers_query
+from koality.comparison import Numbers, _connection, _variant_condition, distinct_key, numbers_query
 from koality.executor import CHECK_MAP, CheckExecutor
 from koality.explain import explain
 from koality.models import Config
@@ -987,6 +988,9 @@ def test_many_variants_are_read_by_one_query() -> None:
         ("DECIMAL(3, 1)", "2.55::DOUBLE"),
         ("DECIMAL(3, 1)", "1.2500::DECIMAL(10, 4)"),
         ("INTEGER", "'x'"),
+        # Which the DOUBLEs that the check compares would round (https://github.com/ottogroup/koality/issues/923)
+        ("BIGINT", "12345678901234567.5::DECIMAL(18, 1)"),
+        ("DOUBLE", "9007199254740993::BIGINT"),
     ],
 )
 def test_a_value_added_since_its_type_was_looked_up_is_an_error(numbers: str, added: str) -> None:
@@ -1117,6 +1121,109 @@ def test_the_digits_of_a_number_are_those_of_its_value(number: str, digits: int)
     (row,) = conn.execute(numbers_query(["v"], "t")).fetchall()
 
     assert Numbers(*row).digits == digits
+
+
+@pytest.mark.parametrize(("at_source", "accessor"), [(False, ""), (False, "src"), (True, "src")])
+def test_numbers_from_1e19_that_differ_by_a_fraction_are_different_values(at_source: bool, accessor: str) -> None:  # noqa: FBT001
+    """Not rounded to the next integer (https://github.com/ottogroup/koality/issues/922)."""
+    numbers = "100000000000000000007::HUGEINT, 100000000000000000006.75::DECIMAL(38, 2)"
+    columns = f"[{numbers}, 100000000000000000007.25::DECIMAL(38, 2), 5][i % 4 + 1]::VARIANT AS v"
+    counts = [
+        {"check_type": check_type, "table": "t", "check_column": "v", "metric_name": f"c{index}", "lower_threshold": 0}
+        for index, check_type in enumerate(["DistinctRatioCheck", "DuplicateCheck"])
+    ]
+    conn = duckdb.connect()
+    conn.execute("ATTACH ':memory:' AS src")
+    conn.execute(f"CREATE TABLE {'src.' if accessor else ''}t AS SELECT {columns} FROM range(40) r(i)")  # noqa: S608
+    checks = [
+        *counts,
+        *(
+            {**_condition(sql), "name": f"m{n}", "lower_threshold": 0.1}
+            for n, sql in enumerate(["v = 100000000000000000007", "v >= 100000000000000000007"])
+        ),
+    ]
+    config = {"name": "v", "database_setup": "", "database_accessor": accessor}
+    config |= {"defaults": {"aggregate_at_source": at_source}, "check_bundles": [{"name": "b", "checks": checks}]}
+
+    rows = CheckExecutor(Config.model_validate(config), duckdb_client=conn).run()
+
+    # 4 values of 10 rows each, 36 of which repeat one
+    assert [row["VALUE"] for row in rows] == pytest.approx([0.1, 36, 0.25, 0.5])
+
+
+def test_a_filter_selects_the_numbers_told_apart_as_its_value() -> None:
+    """As an identifier filter's `each` of its distinct values does: by 18 decimals, also next to a long id."""
+    conn = duckdb.connect()
+    conn.execute("CREATE TABLE t AS SELECT unnest([2::VARIANT, 2.00000000000000000001::DECIMAL(38, 20)::VARIANT]) AS v")
+    selected = _variant_condition("v", "IN", [9007199254740993, 2])
+
+    found = conn.execute(f"SELECT COUNT(DISTINCT {distinct_key('v')}), COUNT_IF({selected}) FROM t").fetchone()  # noqa: S608
+
+    assert found == (1, 2)
+
+
+def test_a_set_s_numbers_are_constants() -> None:
+    """Computed once, not per row: a set of many isn't a query of many times its size."""
+    for numbers in ([2**60 + index for index in range(1000)], [index * 10**8 for index in range(1000)]):
+        assert len(_variant_condition("v", "IN", numbers)) < 150 * len(numbers)
+
+
+def test_a_number_s_key_mentions_its_column_a_few_times() -> None:
+    """Which a nested GREATEST or LEAST repeats (https://github.com/ottogroup/koality/issues/899)."""
+    assert distinct_key("qq").count("qq") <= 24
+
+
+@pytest.mark.parametrize(
+    ("operator", "value", "expected"),
+    [
+        ("=", [5], [False, True, False]),
+        ("IN", [5, 7], [False, True, False]),
+        (">", [5], [True, False, False]),
+        # Of more digits than a DECIMAL has: as a DOUBLE, as before
+        ("<", ["0.1234567890123456789012345678901234567890"], [False, False, False]),
+    ],
+)
+def test_a_number_beyond_a_double_or_a_decimal_is_compared_as_before(
+    operator: str,
+    value: list[object],
+    expected: list[bool],
+) -> None:
+    """A BIGNUM beyond a DOUBLE isn't an error, nor a value of more digits than a DECIMAL's cut to a DOUBLE's."""
+    conn = duckdb.connect()
+    big = "('1' || repeat('0', 400))::BIGNUM::VARIANT"
+    conn.execute(
+        f"CREATE TABLE t AS SELECT unnest([{big}, 5::VARIANT, 0.123456789012345679::DECIMAL(18, 18)::VARIANT]) v",
+    )
+
+    found = conn.execute(f"SELECT list({_variant_condition('v', operator, value)}) FROM t").fetchone()  # noqa: S608
+
+    assert found == (expected,)
+
+
+def test_the_numbers_of_conditions_are_computed_on_one_connection() -> None:
+    """Not a connection of each, which takes time to open, e.g. for each value of an `each`."""
+    _variant_condition("v", "=", [1])
+    connection = _connection()
+    _variant_condition("v", "=", [2])
+
+    assert _connection() is connection
+
+
+def test_a_number_beyond_a_double_is_compared_as_before() -> None:
+    """Whose key can't be computed: the SQL is still made, soon, also of many others."""
+    started = time.monotonic()
+
+    assert str(10**400) in _variant_condition("v", "IN", [*range(5000), 10**400])
+    assert time.monotonic() - started < 3
+
+
+def test_a_float_beyond_a_hugeint_is_the_double_of_it() -> None:
+    """Not told apart by the digits of its text (https://github.com/ottogroup/koality/issues/922)."""
+    conn = duckdb.connect()
+    floats = "2e38::FLOAT::VARIANT, (2e38::FLOAT)::DOUBLE::VARIANT"
+    conn.execute(f"CREATE TABLE t AS SELECT unnest([{floats}, 5::VARIANT]) AS v")
+
+    assert conn.execute(f"SELECT COUNT(DISTINCT {distinct_key('v')}) FROM t").fetchone() == (2,)  # noqa: S608
 
 
 def test_a_lookup_that_fails_is_the_check_s_error() -> None:
