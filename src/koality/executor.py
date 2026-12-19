@@ -2423,7 +2423,8 @@ def _as_stored(columns: list, table: str, backend: Backend) -> list:
     If `table` has it in another case only, as one column (e.g. `STATUS`, created unquoted), as `_fetched_name` writes
     it, as DuckDB reads it ignoring case: e.g. an expression's `"status"` or `"order"` (a keyword DuckDB reads only
     quoted), which the fetch keeps quoted (`_with_expression_columns`) for a column created quoted, e.g. `"MyCol"`
-    (https://github.com/ottogroup/koality/issues/972). Looked up only for such a name; kept if they can't be.
+    (https://github.com/ottogroup/koality/issues/972). Looked up only for such a name; kept as written if they can't be
+    (as a configured quoted name always was), so then an expression's `"status"` of `STATUS` fails the fetch.
     """
 
     def reads_case(column: object) -> bool:
