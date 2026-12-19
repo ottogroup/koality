@@ -15,7 +15,7 @@ import duckdb
 import pytest
 
 from koality import executor as executor_module
-from koality.backends import AthenaBackend, DuckDBBackend, SnowflakeBackend
+from koality.backends import AthenaBackend, Backend, BigQueryBackend, DuckDBBackend, RedshiftBackend, SnowflakeBackend
 from koality.checks import CountCheck, NullRatioCheck, ValueSetCheck
 from koality.exceptions import DatabaseError, KoalityError
 from koality.executor import (
@@ -33,6 +33,7 @@ from koality.executor import (
     _required_columns,
     _table_qualifiers,
     _top_level_name,
+    _with_expression_columns,
     aggregate_staging,
     create_checks,
     day_configs,
@@ -1761,6 +1762,58 @@ def test_a_fetched_expression_reads_the_columns_it_references_if_it_isn_t_one_of
     assert _fetched_select(["orders.gone"], backend, "sales.orders") == "gone"
     # Without the table's columns, as before: a call's or a cast's columns, anything else as a name
     assert _fetched_select(["ts", "CAST(x AS DOUBLE)", "x * 10"], backend) == 'ts, x, "x * 10"'
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("backend_type", "selected", "unknown"),
+    [
+        # Folds a plain name to upper case: one stored otherwise is quoted, as is one the expression quotes
+        (SnowflakeBackend, 'D, "MyCol", "status"', 'D, "MyCol", status'),
+        # As before: names told apart ignoring case, or folded to lower case
+        (BigQueryBackend, "D, MyCol, status", "D, MyCol, status"),
+        (RedshiftBackend, 'D, "MyCol", status', 'D, "MyCol", status'),
+    ],
+)
+def test_an_expression_s_column_is_fetched_as_the_source_reads_it(
+    monkeypatch: pytest.MonkeyPatch,
+    backend_type: type[Backend],
+    selected: str,
+    unknown: str,
+) -> None:
+    """Snowflake's `"MyCol"` of `CAST("MyCol" AS DATE)` quoted, not `MyCol`, which it reads as `MYCOL`.
+
+    As the table stores it; as the expression writes it if the table's columns can't be looked up
+    (https://github.com/ottogroup/koality/issues/972).
+    """
+    backend = backend_type.__new__(backend_type)
+    monkeypatch.setattr(backend, "columns", lambda _table: ["MyCol", "D", "status"])
+    columns = ['CAST("MyCol" AS DATE)', "D", "status IS NULL"]
+
+    assert _fetched_select(columns, backend, "orders") == selected
+
+    def missing(_table: str) -> list[str]:
+        msg = "Table 'orders' not found"
+        raise DatabaseError(msg)
+
+    monkeypatch.setattr(backend, "columns", missing)
+    assert _fetched_select(['CAST("MyCol" AS DATE)', "D", "CAST(status AS DATE)"], backend, "orders") == unknown
+
+
+@pytest.mark.unit
+def test_an_expression_s_column_at_duckdb_is_fetched_as_before(monkeypatch: pytest.MonkeyPatch) -> None:
+    """DuckDB tells names apart ignoring case: unquoted (https://github.com/ottogroup/koality/issues/972)."""
+    backend = DuckDBBackend(duckdb.connect(), "", None)
+    monkeypatch.setattr(backend, "columns", lambda _table: ["MyCol", "D"])
+
+    assert _fetched_select(['CAST("MyCol" AS DATE)', "D"], backend, "orders") == "D, MyCol"
+    assert _fetched_select(['CAST("MyCol" AS DATE)', "D"], backend) == "D, MyCol"
+    # A fetch of a table's rows: quoted as the expression writes it, which DuckDB reads ignoring case
+    assert _with_expression_columns(['CAST("MyCol" AS DATE)', "upper(shop)", '"current_date" + 1']) == {
+        '"MyCol"',
+        "shop",
+        '"current_date"',
+    }
 
 
 @pytest.mark.unit

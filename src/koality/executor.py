@@ -1660,11 +1660,7 @@ def _fetched_select(
             referenced = []
         if referenced:
             for name in referenced:
-                # As a plain name is fetched (DuckDB's parse doesn't say whether it was quoted)
-                names.setdefault(
-                    name.lower(),
-                    backend.column(name if _PLAIN_NAME.fullmatch(name) else quote_identifier(name)),
-                )
+                names.setdefault(name.lower(), backend.column(_referenced_name(name, column, backend, table_columns)))
             continue
         try:
             name = split_table_name(column)[0]
@@ -1674,6 +1670,20 @@ def _fetched_select(
         quoted = column.lstrip().startswith('"') or not _PLAIN_NAME.fullmatch(name)
         names.setdefault(name.lower(), backend.column(quote_identifier(name) if quoted else name))
     return ", ".join([*(names[key] for key in sorted(names)), *malformed])
+
+
+def _referenced_name(name: str, expression: str, backend: Backend, table_columns: Mapping[str, str] | None) -> str:
+    """Return the column `name` that `expression` references, as a fetch from `backend` names it.
+
+    One of `table_columns` (as stored) quoted unless the source reads it unquoted so (`_fetched_name`), e.g. Snowflake's
+    `"MyCol"`, which it would read as `MYCOL` unquoted; another quoted so too if `expression` quotes it
+    (https://github.com/ottogroup/koality/issues/972). Else unquoted if it's a plain name: DuckDB's and BigQuery's
+    names are told apart ignoring case.
+    """
+    stored = table_columns is not None and table_columns.get(name.lower()) == name
+    if stored or _written_name(name, expression) != name:
+        return _fetched_name(name, backend)
+    return name
 
 
 def _may_be_expression(column: str, table: str | None) -> bool:
@@ -2221,10 +2231,13 @@ def _with_expression_columns(columns: Iterable[str]) -> set[str]:
     fetched: set[str] = set()
     for column in columns:
         if referenced := _expression_columns(column):
-            # As a plain name is fetched (DuckDB's parse doesn't say whether it was quoted), but e.g. `"current_date"`,
-            # which was, as a source may read it as the function, too
+            # As the expression writes it: quoted if it quotes it, e.g. Snowflake's `"MyCol"`, which it would read
+            # unquoted as `MYCOL` (https://github.com/ottogroup/koality/issues/972); so is e.g. `current_date`, as a
+            # source may read it as the function
             fetched.update(
-                name if _PLAIN_NAME.fullmatch(name) and not _is_session_value([name], name) else quote_identifier(name)
+                name
+                if _written_name(name, column) == name and not _is_session_value([name], name)
+                else quote_identifier(name)
                 for name in referenced
             )
         else:
