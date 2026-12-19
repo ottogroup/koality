@@ -2417,6 +2417,45 @@ def check_groups(check: DataQualityCheck) -> dict[str, frozenset]:
     return {check.table: _row_group(check)}
 
 
+def _as_stored(columns: list, table: str, backend: Backend) -> list:
+    """Return `columns` with each quoted name the source reads in its case (e.g. Snowflake's `"status"`) as stored.
+
+    If `table` has it in another case only, as one column (e.g. `STATUS`, created unquoted), as `_fetched_name` writes
+    it, as DuckDB reads it ignoring case: e.g. an expression's `"status"` or `"order"` (a keyword DuckDB reads only
+    quoted), which the fetch keeps quoted (`_with_expression_columns`) for a column created quoted, e.g. `"MyCol"`
+    (https://github.com/ottogroup/koality/issues/972). Looked up only for such a name; kept if they can't be.
+    """
+
+    def reads_case(column: object) -> bool:
+        if not isinstance(column, str) or not column.startswith('"') or "." in column:
+            return False
+        name = _top_level_name(column)
+        try:
+            return _PLAIN_NAME.fullmatch(name) is not None and backend.stored_name(column) != backend.stored_name(name)
+        except ValueError:
+            return False
+
+    if not any(reads_case(column) for column in columns):
+        return columns
+    try:
+        listed = backend.columns(table)
+    except (duckdb.Error, DatabaseError) as e:
+        if _is_interruption(e):
+            raise
+        log.debug("Could not look up the columns of %s: %s", table, backend.masked(e))
+        return columns
+    stored: dict[str, list[str]] = {}
+    for column in listed:
+        stored.setdefault(column.lower(), []).append(column)
+
+    def as_stored(column: str) -> str:
+        name = _top_level_name(column)
+        found = stored.get(name.lower(), [])
+        return _fetched_name(found[0], backend) if name not in found and len(found) == 1 else column
+
+    return [as_stored(column) if reads_case(column) else column for column in columns]
+
+
 def fetch_query(
     table: str,
     requirements: Mapping[str, set],
@@ -2437,12 +2476,16 @@ def fetch_query(
     # All columns (e.g. for a CustomSqlCheck): a column named as well would be fetched twice, except a struct
     # field (fetched flattened) and a pseudo-column, which `*` leaves out (e.g. BigQuery's _PARTITIONTIME)
     # A pseudo-column (e.g. BigQuery's `_PARTITIONTIME`) unquoted, also one an expression quotes (`"_PARTITIONTIME"`)
-    raw_cols = [
-        _top_level_name(col)
-        if isinstance(col, str) and "." not in col and _top_level_name(col).upper() in backend.pseudo_columns
-        else col
-        for col in raw_cols
-    ]
+    raw_cols = _as_stored(
+        [
+            _top_level_name(col)
+            if isinstance(col, str) and "." not in col and _top_level_name(col).upper() in backend.pseudo_columns
+            else col
+            for col in raw_cols
+        ],
+        table,
+        backend,
+    )
     if "*" in raw_cols:
         raw_cols = [
             "*",

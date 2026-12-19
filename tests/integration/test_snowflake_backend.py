@@ -251,11 +251,12 @@ def test_an_expression_s_column_of_a_case_sensitive_name_is_fetched_quoted(clien
     """A column created quoted (`"MyCol"`, `"lower"`) in a filter's or a check column's expression is fetched so.
 
     Snowflake would read it unquoted as `MYCOL` (https://github.com/ottogroup/koality/issues/972); the stand-in's
-    INFORMATION_SCHEMA keeps their case, as Snowflake's does, and its other names upper-cased.
+    INFORMATION_SCHEMA keeps their case, as Snowflake's does, and its other names upper-cased. One created unquoted
+    (`ORDER`), which an expression quotes as DuckDB needs a keyword quoted (`"order"`), is fetched as stored.
     """
     client.execute(
-        "CREATE TABLE cased AS SELECT * FROM (VALUES (DATE '2024-01-10', 1, 'a'), (DATE '2024-01-10', 2, NULL), "
-        "(DATE '2024-01-10', 3, 'c'), (DATE '2024-01-09', 4, NULL)) t(d, \"MyCol\", \"lower\")",
+        "CREATE TABLE cased AS SELECT * FROM (VALUES (DATE '2024-01-10', 1, 'a', 0), (DATE '2024-01-10', 2, NULL, 0), "
+        "(DATE '2024-01-10', 3, 'c', 0), (DATE '2024-01-09', 4, NULL, 0)) t(d, \"MyCol\", \"lower\", \"order\")",
     )
     client.execute(
         "CREATE OR REPLACE VIEW snowflake_columns AS SELECT table_schema, upper(table_name) AS table_name, "
@@ -267,7 +268,10 @@ def test_an_expression_s_column_of_a_case_sensitive_name_is_fetched_quoted(clien
         {
             "check_type": "CountCheck",
             "check_column": "*",
-            "filters": {"big": {"column": 'CAST("MyCol" AS DOUBLE)', "value": 2, "operator": ">="}},
+            "filters": {
+                "big": {"column": 'CAST("MyCol" AS DOUBLE)', "value": 2, "operator": ">="},
+                "ordered": {"column": 'CAST("order" AS DOUBLE)', "value": 0, "operator": ">="},
+            },
         },
         {"check_type": "NullRatioCheck", "check_column": 'UPPER("lower")'},
     ]
@@ -283,7 +287,7 @@ def test_an_expression_s_column_of_a_case_sensitive_name_is_fetched_quoted(clien
     assert not executor.check_errored, executor.result_dicts
     assert [result["VALUE"] for result in executor.result_dicts] == [2.0, 1 / 3]
     (fetch,) = [sql for sql in sent if "FROM cased" in sql]
-    assert 'SELECT "MyCol", "lower", d' in fetch
+    assert 'SELECT "MyCol", "lower", "ORDER", d' in fetch
 
 
 def test_a_reconciliation_side_s_rows_are_fetched_with_only_the_columns_it_reads(

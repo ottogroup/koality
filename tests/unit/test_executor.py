@@ -22,6 +22,7 @@ from koality.executor import (
     CheckExecutor,
     Selection,
     _aggregate_columns,
+    _as_stored,
     _fetch_where,
     _fetched_select,
     _filter_key,
@@ -1805,6 +1806,39 @@ def test_an_expression_s_column_is_fetched_as_the_source_reads_it(
         "orders",
         columns_known=False,
     ) == unknown.removesuffix(", status")
+
+
+@pytest.mark.unit
+def test_a_quoted_name_snowflake_reads_in_another_case_is_fetched_as_stored(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`"status"` of `STATUS` (e.g. `"order"`, a keyword DuckDB reads only quoted), not `"lower"` stored so.
+
+    Kept if the table has two such columns or can't be looked up; BigQuery's isn't looked up
+    (https://github.com/ottogroup/koality/issues/972).
+    """
+    snowflake = SnowflakeBackend.__new__(SnowflakeBackend)
+    monkeypatch.setattr(snowflake, "columns", lambda _table: ["STATUS", "ORDER", "lower", "A", "a", "MyCol"])
+    columns = ["*", '"status"', '"order"', '"lower"', '"a"', '"MyCol"', "d", '"X Y"']
+
+    assert _as_stored(columns, "orders", snowflake) == [
+        "*",
+        "STATUS",
+        "ORDER",
+        '"lower"',
+        '"a"',
+        '"MyCol"',
+        "d",
+        '"X Y"',
+    ]
+
+    def missing(_table: str) -> list[str]:
+        msg = "Table 'orders' not found"
+        raise DatabaseError(msg)
+
+    monkeypatch.setattr(snowflake, "columns", missing)
+    assert _as_stored(columns, "orders", snowflake) == columns
+    bigquery = BigQueryBackend.__new__(BigQueryBackend)
+    monkeypatch.setattr(bigquery, "columns", missing)
+    assert _as_stored(columns, "orders", bigquery) == columns
 
 
 @pytest.mark.unit
