@@ -1340,9 +1340,11 @@ what's new in this release is part of its entry, by its link.
   DuckDB's. Such a side's rows fetched with all columns keep a filter's pseudo-column (e.g. `_PARTITIONDATE`)
   ([#966](https://github.com/ottogroup/koality/issues/966))
 - Snowflake (unverified there): a column created quoted (e.g. `"MyCol"`) that a filter's or a check column's expression
-  reads (e.g. `CAST("MyCol" AS DOUBLE)`) is fetched quoted; it was fetched unquoted, which Snowflake reads as `MYCOL`,
-  so the fetch failed. An expression's column is fetched as the table stores it, or quoted as the expression writes it;
-  DuckDB's, BigQuery's and Redshift's names are read as before
+  reads (e.g. `CAST("MyCol" AS DOUBLE)`) is fetched quoted, as a quoted column name is; it was fetched unquoted, which
+  Snowflake reads as `MYCOL`, so the fetch failed. So a quoted name keeps its case in an expression too: write one
+  created unquoted unquoted or upper-cased (`amount`, `"AMOUNT"`, not `"amount"`). Where koality looks up the table's
+  columns (a source query's or a two-table check side's fetch), it's fetched as the table stores it. DuckDB's,
+  BigQuery's and Redshift's fetches read the same columns
   ([#972](https://github.com/ottogroup/koality/issues/972))
 
 ### Security

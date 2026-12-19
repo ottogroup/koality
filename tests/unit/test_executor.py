@@ -1798,6 +1798,13 @@ def test_an_expression_s_column_is_fetched_as_the_source_reads_it(
 
     monkeypatch.setattr(backend, "columns", missing)
     assert _fetched_select(['CAST("MyCol" AS DATE)', "D", "CAST(status AS DATE)"], backend, "orders") == unknown
+    # Not looked up (`koality explain` without a connection): as written too
+    assert _fetched_select(
+        ['CAST("MyCol" AS DATE)', "D"],
+        backend,
+        "orders",
+        columns_known=False,
+    ) == unknown.removesuffix(", status")
 
 
 @pytest.mark.unit

@@ -682,3 +682,20 @@ def test_datasets_that_differ_in_case_are_two() -> None:
         "sales.orders",
         "my-project.sales.orders",
     ]
+
+
+@pytest.mark.parametrize("column", ["DATE(_PARTITIONTIME)", 'DATE("_PARTITIONTIME")'])
+def test_a_pseudo_column_an_expression_reads_is_fetched_with_all_columns(column: str) -> None:
+    """`*` leaves it out; unquoted also if the expression quotes it (https://github.com/ottogroup/koality/issues/972)."""
+    check = {
+        "check_type": "CustomSqlCheck",
+        "name": "n",
+        "sql": "SELECT COUNT(*) FROM {table} {where}",
+        "monitor_only": True,
+    }
+    (custom,) = _checks_of([check], {"day": {"column": column, "value": "2024-01-10", "type": "date"}})
+    backend = _Recording()
+
+    query = fetch_query("ds.orders", data_requirements([custom])["ds.orders"], backend)
+
+    assert "SELECT *, _PARTITIONTIME" in " ".join(query.split())

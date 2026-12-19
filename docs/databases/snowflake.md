@@ -112,8 +112,8 @@ database (e.g. a DuckDB file) with [`result_accessor`](../results.md#results-in-
   reported as `table_exists`, as for other databases.
 - **Columns** likewise: `customer_id` is `CUSTOMER_ID` in Snowflake. A column named like a Snowflake reserved keyword
   (e.g. `order`) is quoted upper-cased (`"ORDER"`); a quoted one (`'"order"'`) keeps its case, also in an expression
-  (`CAST("MyCol" AS DOUBLE)`, whose column is fetched as the table stores it,
-  [#972](https://github.com/ottogroup/koality/issues/972)). Struct fields
+  (`CAST("MyCol" AS DOUBLE)`), so write a column created unquoted unquoted or upper-cased there (`amount`,
+  `"AMOUNT"`, not `"amount"`) ([#972](https://github.com/ottogroup/koality/issues/972)). Struct fields
   (`info.shop`) are DuckDB's syntax, not Snowflake's for a `VARIANT` path (`info:shop`), so they can't be checked.
 - **Regular expressions** of a `RegexMatchCheck` computed with `aggregate_at_source` run in Snowflake
   (`REGEXP_INSTR`, POSIX with Perl's `\d`, `\s` and `\w`), not DuckDB's RE2, so a pattern using syntax only RE2 has

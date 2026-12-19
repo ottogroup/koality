@@ -1741,6 +1741,12 @@ def _columns_of_expression(column: str, table: str, table_columns: Mapping[str, 
         qualifiers = tuple(part.lower() for part in split_table_name(table))
     except ValueError:
         qualifiers = ()
+    parsed = _parsed_condition(column)
+    spelled = {
+        name.lower(): name
+        for names in (_column_references(parsed, frozenset()) if isinstance(parsed, dict) else [])
+        for name in names
+    }
     referenced = []
     for path in sorted(read):
         # The part after the table's name (or a suffix of its qualified name) qualifying it, if any
@@ -1750,7 +1756,8 @@ def _columns_of_expression(column: str, table: str, table_columns: Mapping[str, 
             if len(path) > length and path[:length] == qualifiers[len(qualifiers) - length :]
         ]
         found = next((path[length] for length in lengths if path[length] in table_columns), path[lengths[-1]])
-        referenced.append(table_columns.get(found, found))
+        # One the table hasn't (or without its columns) as the expression spells it, e.g. `MyCol` of `"MyCol"`
+        referenced.append(table_columns.get(found) or spelled.get(found, found))
     return referenced
 
 
@@ -2429,6 +2436,13 @@ def fetch_query(
     raw_cols = sorted(fetch_part.columns)
     # All columns (e.g. for a CustomSqlCheck): a column named as well would be fetched twice, except a struct
     # field (fetched flattened) and a pseudo-column, which `*` leaves out (e.g. BigQuery's _PARTITIONTIME)
+    # A pseudo-column (e.g. BigQuery's `_PARTITIONTIME`) unquoted, also one an expression quotes (`"_PARTITIONTIME"`)
+    raw_cols = [
+        _top_level_name(col)
+        if isinstance(col, str) and "." not in col and _top_level_name(col).upper() in backend.pseudo_columns
+        else col
+        for col in raw_cols
+    ]
     if "*" in raw_cols:
         raw_cols = [
             "*",
