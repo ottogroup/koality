@@ -134,7 +134,8 @@ def test_a_quoted_column_named_like_a_function_is_fetched_quoted() -> None:
 
     requirements = data_requirements(create_checks(config))
 
-    assert requirements["orders"]["columns"] == {'"current_date"', "user", "id"}
+    # Each quoted as written (https://github.com/ottogroup/koality/issues/972)
+    assert requirements["orders"]["columns"] == {'"current_date"', '"user"', "id"}
 
 
 def test_the_fetch_selects_the_columns_an_expression_reads() -> None:

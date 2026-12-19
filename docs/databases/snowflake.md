@@ -111,7 +111,10 @@ database (e.g. a DuckDB file) with [`result_accessor`](../results.md#results-in-
   Snowflake upper-cases a plain name; a double-quoted part (`SALES."Orders"`) keeps its case. A missing table is
   reported as `table_exists`, as for other databases.
 - **Columns** likewise: `customer_id` is `CUSTOMER_ID` in Snowflake. A column named like a Snowflake reserved keyword
-  (e.g. `order`) is quoted upper-cased (`"ORDER"`); a quoted one (`'"order"'`) keeps its case. Struct fields
+  (e.g. `order`) is quoted upper-cased (`"ORDER"`); a quoted one (`'"order"'`) keeps its case, also in an expression
+  (`CAST("MyCol" AS DOUBLE)`), unless the table has it in another case only (a column `ORDER` created unquoted), as
+  DuckDB reads names ignoring case: then it's fetched as stored
+  ([#972](https://github.com/ottogroup/koality/issues/972)). Struct fields
   (`info.shop`) are DuckDB's syntax, not Snowflake's for a `VARIANT` path (`info:shop`), so they can't be checked.
 - **Regular expressions** of a `RegexMatchCheck` computed with `aggregate_at_source` run in Snowflake
   (`REGEXP_INSTR`, POSIX with Perl's `\d`, `\s` and `\w`), not DuckDB's RE2, so a pattern using syntax only RE2 has

@@ -1339,6 +1339,12 @@ what's new in this release is part of its entry, by its link.
   can't run or reads otherwise is still computed there; a side in an attached catalog (SQL Server, MySQL) was already
   DuckDB's. Such a side's rows fetched with all columns keep a filter's pseudo-column (e.g. `_PARTITIONDATE`)
   ([#966](https://github.com/ottogroup/koality/issues/966))
+- Snowflake (unverified there): a column created quoted (e.g. `"MyCol"`) that a filter's or a check column's expression
+  reads (e.g. `CAST("MyCol" AS DOUBLE)`) is fetched quoted, as the table stores it; it was fetched unquoted, which
+  Snowflake reads as `MYCOL`, so the fetch failed. A quoted name the table has in another case only (e.g. `"order"`, a
+  keyword DuckDB reads only quoted, of a column `ORDER` created unquoted), also a configured one, is fetched as stored,
+  as DuckDB reads names ignoring case. DuckDB's, BigQuery's and Redshift's fetches read the same columns
+  ([#972](https://github.com/ottogroup/koality/issues/972))
 
 ### Security
 
