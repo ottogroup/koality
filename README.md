@@ -26,8 +26,9 @@
 **koality** checks the quality of your data every day: you describe the checks in a YAML file (no NULL customer IDs,
 no duplicate order IDs, at least 50 rows a day, a load that matches its source), and `koality run` computes them for
 the day's rows, compares each value with its thresholds, reports the failures and keeps the results for monitoring.
-The checks run in [DuckDB](https://duckdb.org/), which reads your tables in BigQuery, PostgreSQL, S3, Iceberg, a
-DuckDB file and more, without a server to operate.
+The checks run in [DuckDB](https://duckdb.org/), which reads your tables in BigQuery, Snowflake, PostgreSQL, MySQL,
+SQL Server, Parquet files on S3, Iceberg, a DuckDB file and
+[more](https://ottogroup.github.io/koality/databases/), without a server to operate.
 
 **[Documentation](https://ottogroup.github.io/koality/)** ·
 [Quickstart](https://ottogroup.github.io/koality/quickstart/) ·
@@ -59,15 +60,18 @@ pip install koality
 
 Or run it without installing: `uvx koality …`. koality needs Python 3.12 or newer.
 
-Releases after 1.1.0 carry attestations (PEP 740 on PyPI, build provenance on GitHub) that they were built from this
+Releases from 2.0.0 on carry attestations (PEP 740 on PyPI, build provenance on GitHub) that they were built from this
 repository by its release workflow; [Verifying a release](https://ottogroup.github.io/koality/getting-started/#verifying-a-release)
 shows how to check them.
 
 koality follows [Semantic Versioning](https://semver.org/) since 1.0: the configuration format, the CLI (commands,
 options, exit codes) and the documented Python API change incompatibly only in a new major version, which the
 [changelog](https://github.com/ottogroup/koality/blob/main/CHANGELOG.md) marks **BREAKING**. Pin the major version,
-e.g. `koality>=1,<2`.
-[Upgrading from 1.x](https://ottogroup.github.io/koality/upgrading/) lists what changes with 2.0 and what to do.
+e.g. `koality>=2,<3`.
+
+**Upgrading from 1.x:** replace each `ValuesInSetCheck` (every configuration of 1.x's `koality init` has one) with a
+`ValueSetCheck` with `direction: values_in_set`; [Upgrading from 1.x](https://ottogroup.github.io/koality/upgrading/)
+lists what else changes with 2.0 and what to do.
 
 ## Example
 
